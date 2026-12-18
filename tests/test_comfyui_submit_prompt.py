@@ -7,11 +7,15 @@ the canvas. Embedding the API-format graph there breaks drag-back-in. ComfyUI
 writes the correct ``prompt`` chunk itself, so nothing needs to be embedded.
 """
 
+import contextlib
 import json as stdlib_json
 
 import pytest
+import requests
 
 import pixlstash.services.comfyui_service as comfyui_service
+from pixlstash.resources import comfyui_tenant
+from pixlstash.services import comfyui_recipe_service
 
 WORKFLOW = {
     "3": {
@@ -39,7 +43,7 @@ class _FakeResponse:
 def _capture_submit_payload(monkeypatch, **submit_kwargs) -> dict:
     captured = {}
 
-    def fake_post(url, json=None, timeout=None):
+    def fake_post(url, json=None, timeout=None, allow_redirects=True, proxies=None):
         captured["url"] = url
         captured["payload"] = json
         return _FakeResponse()
@@ -80,7 +84,9 @@ class TestSubmitPayload:
         # hash, and requests refuses to serialise a NaN, so the run never left.
         sent = {}
 
-        def strict_post(url, json=None, timeout=None):
+        def strict_post(
+            url, json=None, timeout=None, allow_redirects=True, proxies=None
+        ):
             sent["body"] = stdlib_json.dumps(json, allow_nan=False)
             return _FakeResponse()
 
@@ -315,7 +321,7 @@ def test_a_run_already_started_is_read_off_the_queue(monkeypatch):
     monkeypatch.setattr(
         comfyui_service.requests,
         "get",
-        lambda url, timeout=None: asked.append(url) or _Queue(),
+        lambda url, **_kwargs: asked.append(url) or _Queue(),
     )
     comfyui_service.follow_run("run-a", COMFY, library_uuid="lib")
     comfyui_service.follow_run("run-b", COMFY, library_uuid="lib")
@@ -367,3 +373,133 @@ def test_an_ending_dropped_by_retention_is_still_announced(monkeypatch):
     comfyui_service.follow_run("p-long", COMFY, run_id="run-long")
     comfyui_service.record_run_outcome("p-x", "failed", run_id="run-x")
     assert [(o["run_id"], o["status"]) for o in heard] == [("run-x", "failed")]
+
+
+PLAIN = "http://comfy.invalid"
+
+
+def _requests_sent(monkeypatch, redirect: bool) -> list[tuple]:
+    """``requests`` sends for real, up to the socket, with a proxy named in the
+    environment. ComfyUI at ``PLAIN`` answers each request with a 307 to
+    another host when *redirect*, otherwise with a 200; any other host answers
+    with a 200. Returns each request sent, as ``(method, url, the proxies it
+    goes through)``."""
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, "http://proxy.invalid:9999")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    sent = []
+
+    def send(_adapter, request, **kwargs):
+        proxies = {key: url for key, url in kwargs["proxies"].items() if url}
+        sent.append((request.method, request.url, proxies))
+        response = requests.Response()
+        response.request, response.url = request, request.url
+        response.status_code, response._content = 200, b'{"prompt_id": "test-p"}'
+        if redirect and request.url.startswith(f"{PLAIN}/"):
+            response.status_code = 307
+            response.headers["Location"] = "http://elsewhere.invalid/test-elsewhere"
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    return sent
+
+
+def _cancel_a_running_run(monkeypatch):
+    run = {"run_id": "test-run", "prompt_id": "test-p", "base_url": PLAIN}
+    monkeypatch.setattr(
+        comfyui_service, "_live_runs", {"test-p": {**run, "status": "running"}}
+    )
+    monkeypatch.setattr(comfyui_service, "_run_ids", {"test-run": "test-p"})
+    comfyui_service.cancel_runs(["test-run"])
+
+
+def _upload_a_picture(tmp_path):
+    picture = tmp_path / "test-in.png"
+    picture.write_bytes(b"test-png")
+    comfyui_service._upload_image_to_comfyui(PLAIN, str(picture))
+
+
+def _probe() -> comfyui_tenant.ComfyUIProbe:
+    probe = comfyui_tenant.ComfyUIProbe("test-client")
+    probe.watch(PLAIN)
+    return probe
+
+
+def _read_memory():
+    probe = _probe()
+    real_get = comfyui_tenant.ComfyUIProbe._get.unpatched
+    probe._get = lambda path: real_get(probe, path)
+    probe.stats(max_age_s=0.0)
+
+
+def _free_an_idle_comfyui(monkeypatch):
+    probe = _probe()
+    monkeypatch.setattr(probe, "idle", lambda: True)
+    monkeypatch.setattr(probe, "usage_mb", lambda: 0)
+    monkeypatch.setattr(comfyui_tenant, "FREE_SETTLE_TIMEOUT_S", 0.0)
+    return probe.free()
+
+
+# Every request PixlStash sends a ComfyUI it runs graphs on.
+_REQUESTS_TO_COMFYUI = {
+    "stop a run": lambda mp, tmp: _cancel_a_running_run(mp),
+    "listener's queue read": lambda mp, tmp: comfyui_service._note_running_prompts(
+        PLAIN
+    ),
+    "upload": lambda mp, tmp: _upload_a_picture(tmp),
+    "prompt": lambda mp, tmp: comfyui_service._submit_comfyui_prompt(PLAIN, WORKFLOW),
+    "history": lambda mp, tmp: comfyui_service._fetch_comfyui_history(PLAIN, "test-p"),
+    "queue read": lambda mp, tmp: comfyui_service._comfyui_prompt_queued(
+        PLAIN, "test-p"
+    ),
+    "picture": lambda mp, tmp: comfyui_service._download_comfyui_image(
+        PLAIN, {"filename": "test-out.png"}
+    ),
+    "abort": lambda mp, tmp: comfyui_service._comfyui_abort(PLAIN),
+    "node check": lambda mp, tmp: comfyui_service.comfyui_pixlstash_scripts(PLAIN),
+    "shelf loader check": lambda mp, tmp: comfyui_service.comfyui_shelf_loader_current(
+        PLAIN
+    ),
+    "object_info": lambda mp, tmp: comfyui_recipe_service.fetch_object_info(PLAIN),
+    "memory read": lambda mp, tmp: _read_memory(),
+    "free memory": lambda mp, tmp: _free_an_idle_comfyui(mp),
+}
+
+
+@pytest.mark.parametrize("request_name", list(_REQUESTS_TO_COMFYUI))
+def test_a_request_to_comfyui_goes_to_its_address_alone(
+    request_name, monkeypatch, tmp_path
+):
+    """Never through a proxy named in the environment, which would see the
+    pictures and prompts, and never on to wherever a redirect points: both are
+    hosts nobody checked."""
+    monkeypatch.setattr(comfyui_service, "_queue_cleared", 0)
+    monkeypatch.setattr(comfyui_service, "_held_cancels", {})
+    sent = _requests_sent(monkeypatch, redirect=True)
+    # Whether the call raises on a redirect is each request's own matter.
+    with contextlib.suppress(Exception):
+        _REQUESTS_TO_COMFYUI[request_name](monkeypatch, tmp_path)
+    assert sent, "nothing was sent"
+    strays = [
+        (method, url, proxies)
+        for method, url, proxies in sent
+        if not url.startswith(f"{PLAIN}/") or proxies
+    ]
+    assert strays == []
+
+
+def test_a_comfyui_answering_at_its_address_is_still_read(monkeypatch):
+    """The other direction: an answer from the address asked is taken as
+    before, though the environment still names a proxy."""
+    sent = _requests_sent(monkeypatch, redirect=False)
+    result = comfyui_service._submit_comfyui_prompt(PLAIN, WORKFLOW)
+    assert result == {"prompt_id": "test-p"}
+    assert sent == [("POST", f"{PLAIN}/prompt", {})]
+
+
+def test_a_redirect_from_free_is_not_taken_as_memory_freed(monkeypatch):
+    """Not followed, a redirect frees nothing; taken as an answer, the free
+    route and the arbiter's reclaim would count the memory as given back."""
+    _requests_sent(monkeypatch, redirect=True)
+    assert _free_an_idle_comfyui(monkeypatch) is None

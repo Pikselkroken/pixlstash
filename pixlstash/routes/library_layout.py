@@ -32,6 +32,7 @@ from pixlstash.services.layout_migration_service import (
 from pixlstash.services.layout_move_service import (
     move_to_match,
     picture_exists,
+    library_folder_pictures,
     library_folders,
     picture_layout,
 )
@@ -244,8 +245,8 @@ class MigrationPreviewResponse(BaseModel):
             "How many sit on a different filesystem from where the layout "
             "would put them - a mount point or a bind mount inside the "
             "library. Those **cannot be moved**: the destination is claimed "
-            "with `os.link` and then `os.replace`, and both refuse to cross a "
-            "device. They are refused in the plan rather than attempted, so "
+            "with `os.link` and then `os.replace` (on Windows, `os.rename`), "
+            "and each refuses to cross a device. They are refused in the plan rather than attempted, so "
             "they also appear in `skipped_counts` as "
             "`destination_other_volume`, and they stay exactly where they are."
         )
@@ -356,6 +357,12 @@ class LibraryFolder(BaseModel):
 
 class LibraryFoldersResponse(BaseModel):
     folders: list[LibraryFolder]
+
+
+class LibraryFolderPicturesResponse(BaseModel):
+    picture_ids: list[int] = Field(
+        description="The pictures filed in the folder and below it."
+    )
 
 
 class OpenTreeFolderRequest(BaseModel):
@@ -591,6 +598,25 @@ def create_router(server) -> APIRouter:
     def list_library_folders():
         folders = library_folders(server.vault)
         return LibraryFoldersResponse(folders=folders)
+
+    @router.get(
+        "/library/folders/pictures",
+        include_in_schema=False,
+        summary="The pictures filed in one Folders-tree folder",
+        description=(
+            "The ids of the pictures filed in a folder of GET /library/folders "
+            "and below it: the pictures its count counts. Backs the Folders "
+            "tree's Create set and Create person. A path nothing is filed in "
+            "answers an empty list."
+        ),
+        response_model=LibraryFolderPicturesResponse,
+    )
+    def list_library_folder_pictures(
+        path: str = Query(description="A `path` from GET /library/folders."),
+    ):
+        return LibraryFolderPicturesResponse(
+            picture_ids=library_folder_pictures(server.vault, path)
+        )
 
     @router.post(
         "/library/folders/open",

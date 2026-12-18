@@ -147,12 +147,16 @@
          the picker (see its `footer-start` slot below), so the library route is
          the one that is offered first. A real <input type=file> because it is
          the platform's own chooser and keyboard-accessible for free; hidden
-         rather than styled, because the button beside it is the affordance. -->
+         rather than styled, because the button beside it is the affordance.
+         So it is no Tab stop and nothing a screen reader names: that button
+         is how the keyboard reaches it, as in WorkflowsView. -->
     <input
       ref="iconInputRef"
       class="visually-hidden"
       type="file"
       accept="image/png,image/jpeg,image/webp"
+      tabindex="-1"
+      aria-hidden="true"
       @change="onIconChosen"
     />
 

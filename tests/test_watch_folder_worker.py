@@ -1,4 +1,6 @@
 import builtins
+import errno
+import io
 import logging
 import os
 import shutil
@@ -365,7 +367,7 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
     could never become a candidate again. The fix has the task report the failed
     path back to the finder, which forgets it and re-discovers it on the next
     scan. We simulate the transient failure by making
-    ``ImageUtils.calculate_hash_from_file`` raise once for the target file,
+    ``ImageUtils.calculate_hash_from_bytes`` raise once for the target file,
     then succeed, and assert the file is eventually imported.
     """
     from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -396,27 +398,19 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
         old_ts = time.time() - (7 * 24 * 60 * 60)
         os.utime(target_dst, (old_ts, old_ts))
 
-        # realpath on both sides: the scan walks the folder's resolved path,
-        # and on Windows the temp directory's short name resolves to its
-        # long one.
-        target_normcase = os.path.normcase(os.path.realpath(target_dst))
-        real_calculate_hash = ImageUtils.calculate_hash_from_file
+        target_bytes = Path(target_dst).read_bytes()
+        real_calculate_hash = ImageUtils.calculate_hash_from_bytes
         failed_once = {"done": False}
 
-        def flaky_calculate_hash(handle, file_path):
-            if (
-                not failed_once["done"]
-                and os.path.normcase(os.path.realpath(file_path)) == target_normcase
-            ):
+        def flaky_calculate_hash(image_bytes, source_label=None):
+            if not failed_once["done"] and image_bytes == target_bytes:
                 failed_once["done"] = True
-                raise PermissionError(
-                    f"[Errno 13] Permission denied (simulated): {file_path}"
-                )
-            return real_calculate_hash(handle, file_path)
+                raise PermissionError("[Errno 13] Permission denied (simulated)")
+            return real_calculate_hash(image_bytes, source_label)
 
         monkeypatch.setattr(
             ImageUtils,
-            "calculate_hash_from_file",
+            "calculate_hash_from_bytes",
             staticmethod(flaky_calculate_hash),
         )
 
@@ -762,15 +756,15 @@ def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkey
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
-        real_calculate_hash = ImageUtils.calculate_hash_from_file
+        real_calculate_hash = ImageUtils.calculate_hash_from_bytes
 
-        def hash_then_stop(handle, file_path):
+        def hash_then_stop(image_bytes, source_label=None):
             task.on_cancel()
-            return real_calculate_hash(handle, file_path)
+            return real_calculate_hash(image_bytes, source_label)
 
         # The stop lands while the first file is read, so it is imported.
         monkeypatch.setattr(
-            ImageUtils, "calculate_hash_from_file", staticmethod(hash_then_stop)
+            ImageUtils, "calculate_hash_from_bytes", staticmethod(hash_then_stop)
         )
         task.run()
         unreached = task.candidate_paths[1:]
@@ -929,6 +923,7 @@ def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeyp
                         format=copy.format,
                         width=copy.width,
                         height=copy.height,
+                        size_bytes=copy.size_bytes,
                         original_file_name=os.path.basename(copy.file_path),
                         imported_at=datetime.now(timezone.utc),
                     )
@@ -958,6 +953,49 @@ def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeyp
         pictures = db.run_task(lambda session: Picture.find(session))
 
     assert [pic.file_path for pic in pictures] == indexed
+
+
+def test_a_file_whose_import_fails_after_its_copy_is_written_leaves_no_copy(
+    tmp_path, monkeypatch
+):
+    """The import writes a file's library copy, then reads its sidecars before
+    it lists the copy for saving. Wrong if a failure in between leaves the copy
+    or its thumbnail behind, where each retry would add another."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        written = []
+        real_create = ImageUtils.create_picture_from_bytes
+
+        def create_and_note(*args, **kwargs):
+            picture = real_create(*args, **kwargs)
+            written.append(picture.file_path)
+            return picture
+
+        def the_sidecar_read_fails(*args, **kwargs):
+            raise OSError("test-induced sidecar read error")
+
+        monkeypatch.setattr(
+            ImageUtils, "create_picture_from_bytes", staticmethod(create_and_note)
+        )
+        monkeypatch.setattr(
+            watch_folder_import_task, "attach_sidecars", the_sidecar_read_fails
+        )
+        task.run()
+
+        assert written, "the import never wrote a library copy"
+        copy = ImageUtils.resolve_picture_path(db.image_root, written[0])
+        assert not os.path.exists(copy), "a copy with no row was left"
+        thumbnail = ImageUtils.get_thumbnail_path(db.image_root, written[0])
+        assert not os.path.exists(thumbnail), "its thumbnail was left"
 
 
 def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
@@ -1052,6 +1090,77 @@ def test_two_new_files_that_share_a_sampled_hash_add_two_pictures(
     assert ImageUtils.calculate_hash_from_file_path(
         str(watch / "first.png")
     ) == ImageUtils.calculate_hash_from_file_path(str(watch / "second.png"))
+
+    pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    assert sorted(pic.original_file_name for pic in pictures) == [
+        "first.png",
+        "second.png",
+    ]
+
+
+def test_a_file_edited_while_it_is_imported_is_stored_under_the_hash_of_its_copy(
+    tmp_path, monkeypatch
+):
+    """The picture hash, the full hash and the library copy are taken from one
+    read of the file. Wrong if an edit made while the file is imported leaves
+    the new picture under a hash its copy does not have, so a later scan of
+    the kept file adds it a second time."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 200, 200)).save(watch / "first.png")
+    padded = bytearray((watch / "first.png").read_bytes())
+    padded.extend(bytes(256 * 1024 - len(padded)))
+    (watch / "first.png").write_bytes(padded)
+    real_open_within = watch_folder_import_task.open_within
+
+    class EditedAfterFirstRead(io.BufferedReader):
+        edited = False
+
+        def read(self, size=-1):
+            data = super().read(size)
+            if not self.edited:
+                self.edited = True
+                with open(watch / "first.png", "r+b") as handle:
+                    # Byte 4096 lies in the first sampled chunk.
+                    handle.seek(4096)
+                    handle.write(b"\x01")
+            return data
+
+    def open_then_edit(file_path, folder):
+        return EditedAfterFirstRead(real_open_within(file_path, folder).detach())
+
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(watch_folder_import_task, "open_within", open_then_edit)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+        [picture] = db.run_task(lambda session: Picture.find(session))
+        copy_path = ImageUtils.resolve_picture_path(db.image_root, picture.file_path)
+
+        assert picture.pixel_sha == ImageUtils.calculate_hash_from_file_path(copy_path)
+
+
+def test_a_new_file_that_shares_a_sampled_hash_with_a_library_picture_is_added(
+    tmp_path, monkeypatch
+):
+    """The library lookup confirms a sampled-hash match with the full hash.
+    Wrong if a new file that differs from a picture already in the library only
+    between the sampled chunks is skipped as its copy, or if the kept original
+    is added a second time when the folder is scanned again."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "first.png")
+    padded = bytearray((watch / "first.png").read_bytes())
+    padded.extend(bytes(256 * 1024 - len(padded)))
+    (watch / "first.png").write_bytes(padded)
+    _import_watch_folder(tmp_path, monkeypatch, watch)
+    # Byte 20000 lies between the first two sampled chunks.
+    padded[20000] = 1
+    (watch / "second.png").write_bytes(padded)
 
     pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
 
@@ -1251,8 +1360,61 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     assert len(reads) == 2
 
 
+@pytest.fixture(scope="module")
+def listing_server():
+    """One logged-in server for the tests that read the import folder list. In
+    its own folder, so the data folder does not contain the tests' folders.
+
+    The watch-folder scan is taken out of the planner, which keeps running: the
+    scan keeps state by import folder id, and the tests add and remove those
+    rows."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        with Server(f"{temp_dir}/server-config.json") as server:
+            server.vault._planner_work_finders.pop(TaskType.WATCH_FOLDERS)
+            server.vault._work_planner.detach_finders([TaskType.WATCH_FOLDERS])
+            with TestClient(server.api) as client:
+                response = client.post(
+                    f"{API_PREFIX}/login",
+                    json={"username": "testuser", "password": "testpassword"},
+                )
+                assert response.status_code == 200, response.text
+                yield server, client
+
+
+def _list_import_folders(listing_server, folders: dict[str, str]) -> dict:
+    """Save ``folders`` (label to path) as import folders, read the list and
+    remove them again. Returns the listed rows of those labels, by label."""
+    server, client = listing_server
+
+    def add_rows(session):
+        rows = [
+            ImportFolder(folder=folder, label=label)
+            for label, folder in folders.items()
+        ]
+        session.add_all(rows)
+        session.commit()
+        return [row.id for row in rows]
+
+    def remove_rows(session):
+        for row_id in row_ids:
+            session.delete(session.get(ImportFolder, row_id))
+        session.commit()
+
+    row_ids = server.vault.db.run_task(add_rows)
+    try:
+        response = client.get(f"{API_PREFIX}/import-folders")
+    finally:
+        server.vault.db.run_task(remove_rows)
+    assert response.status_code == 200, response.text
+    return {
+        row["label"]: row
+        for row in response.json()["folders"]
+        if row["label"] in folders
+    }
+
+
 def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, listing_server
 ):
     """A saved watch folder the scan refuses imports nothing (#3040). Wrong if
     the list gives no reason for a folder on a blocked path, one inside the
@@ -1273,34 +1435,24 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
     # macOS keeps tmp_path under /private/var, which the aliases let through.
     monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
 
-    # In its own folder, so the data folder does not contain the others.
-    with Server(str(tmp_path / "server" / "server-config.json")) as server:
-        in_data = os.path.join(server.vault.image_root, "inbox")
-        os.mkdir(in_data)
-        rows = {
-            "blocked": str(blocked),
-            "in-data": in_data,
-            "plain": str(plain),
-            "outer": str(outer),
-            "inner": str(inner),
-        }
+    server, _ = listing_server
+    in_data = os.path.join(server.vault.image_root, "inbox")
+    os.mkdir(in_data)
+    try:
+        listed = _list_import_folders(
+            listing_server,
+            {
+                "blocked": str(blocked),
+                "in-data": in_data,
+                "plain": str(plain),
+                "outer": str(outer),
+                "inner": str(inner),
+            },
+        )
+    finally:
+        os.rmdir(in_data)
 
-        def add_rows(session):
-            for label, folder in rows.items():
-                session.add(ImportFolder(folder=folder, label=label))
-            session.commit()
-
-        server.vault.db.run_task(add_rows)
-        with TestClient(server.api) as client:
-            response = client.post(
-                f"{API_PREFIX}/login",
-                json={"username": "testuser", "password": "testpassword"},
-            )
-            assert response.status_code == 200, response.text
-            response = client.get(f"{API_PREFIX}/import-folders")
-            assert response.status_code == 200, response.text
-
-    refused = {row["label"]: row.get("refused") for row in response.json()["folders"]}
+    refused = {label: row.get("refused") for label, row in listed.items()}
     assert refused["blocked"] == (
         f"Path is in a restricted system directory: {os.path.realpath(blocked)}"
     )
@@ -1313,6 +1465,164 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
         "Two of them must not cover the same files."
     )
     assert refused["plain"] is None
+
+
+# A folder is locked with `chmod 000`. Windows does not honour it and root reads
+# through it, so the tests that need a folder the server cannot read skip there.
+_CANNOT_LOCK_A_FOLDER = os.name == "nt" or os.geteuid() == 0
+_LOCK_SKIP_REASON = "chmod 000 does not lock a folder on Windows or for root"
+_CANNOT_READ_REASON = (
+    "PixlStash cannot read this folder. Check that the account it runs as may "
+    "open this folder and every folder above it."
+)
+
+
+@pytest.mark.skipif(_CANNOT_LOCK_A_FOLDER, reason=_LOCK_SKIP_REASON)
+def test_a_watch_folder_the_server_cannot_read_is_said_once(
+    tmp_path, monkeypatch, caplog
+):
+    """A watch folder, or a folder in it, that the server may not list imports
+    nothing. Wrong if the scan says nothing about it, passes over a folder
+    behind a parent it may not enter as missing, says it again on every scan,
+    leaves out a folder in it that it could not list, or stops importing the
+    rest of the watch folder."""
+    locked = tmp_path / "locked"
+    behind = tmp_path / "gate" / "watch"
+    part = tmp_path / "part"
+    unlisted = (part / "sub", part / "other")
+    for folder in (locked, behind, *unlisted):
+        folder.mkdir(parents=True)
+    (part / "picture.png").write_bytes(b"png")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [
+        ImportFolder(id=index, folder=str(folder), label=folder.name)
+        for index, folder in enumerate((locked, behind, part), 1)
+    ]
+    locks = (locked, behind.parent, *unlisted)
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    try:
+        for folder in locks:
+            folder.chmod(0)
+        with caplog.at_level(logging.WARNING, logger=logger_name):
+            finder._find_task_from_db(rows)
+            task = finder._find_task_from_db(rows)
+            finder._find_task_from_db(rows)
+    finally:
+        for folder in locks:
+            folder.chmod(0o755)
+
+    said = {
+        folder.name: sum(str(folder) in r.getMessage() for r in caplog.records)
+        for folder in (locked, behind, part)
+    }
+    assert said == {"locked": 1, "watch": 1, "part": 1}
+    (part_said,) = [
+        r.getMessage() for r in caplog.records if str(part) in r.getMessage()
+    ]
+    for folder in unlisted:
+        assert os.path.join(os.path.realpath(part), folder.name) in part_said
+    assert [c["file_path"] for c in task._candidate_files] == [
+        os.path.join(os.path.realpath(part), "picture.png")
+    ]
+
+
+@pytest.mark.skipif(_CANNOT_LOCK_A_FOLDER, reason=_LOCK_SKIP_REASON)
+def test_the_import_folder_list_says_the_server_cannot_read_a_folder(
+    tmp_path, listing_server
+):
+    """Wrong if a folder the server may not list reads as one with nothing new
+    in it, one behind a parent the server may not enter reads as not found, or
+    one it may list but not enter (``r`` without ``x``) reads as healthy,
+    although no file in it can be opened."""
+    locked = tmp_path / "locked"
+    behind = tmp_path / "gate" / "watch"
+    unentered = tmp_path / "unentered"
+    plain = tmp_path / "plain"
+    for folder in (locked, behind, unentered, plain):
+        folder.mkdir(parents=True)
+
+    locks = (locked, behind.parent, unentered)
+    try:
+        for folder in (locked, behind.parent):
+            folder.chmod(0)
+        unentered.chmod(0o400)
+        listed = _list_import_folders(
+            listing_server,
+            {folder.name: str(folder) for folder in (locked, behind, unentered, plain)},
+        )
+    finally:
+        for folder in locks:
+            folder.chmod(0o755)
+
+    assert {
+        label: (row["missing"], row["refused"]) for label, row in listed.items()
+    } == {
+        "locked": (False, _CANNOT_READ_REASON),
+        "watch": (False, _CANNOT_READ_REASON),
+        "unentered": (False, _CANNOT_READ_REASON),
+        "plain": (False, None),
+    }
+
+
+def test_a_watch_folder_on_a_mount_that_stopped_answering_reads_as_missing(
+    tmp_path, monkeypatch, caplog
+):
+    """A dropped network share or FUSE mount fails ``stat`` with an error that
+    is not a refusal. Wrong if such a folder reads as there, which sends it on
+    to the refusal and its advice about permissions, or if the log does not
+    keep the error."""
+    folder = tmp_path / "share"
+    folder.mkdir()
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if os.fspath(path) == str(folder):
+            raise OSError(errno.ENOTCONN, os.strerror(errno.ENOTCONN), str(folder))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    logger_name = missing_watch_folder_import_finder.logger.name
+    with caplog.at_level(logging.DEBUG, logger=logger_name):
+        assert missing_watch_folder_import_finder.watch_folder_missing(str(folder))
+    assert any(os.strerror(errno.ENOTCONN) in r.getMessage() for r in caplog.records)
+
+
+def test_the_import_folder_list_says_a_folder_the_system_will_not_list_cannot_be_read(
+    tmp_path, monkeypatch, listing_server
+):
+    """On Windows ``os.access`` reads only the read-only flag, not the folder's
+    access list, and on macOS it does not see a privacy (TCC) denial, so it
+    calls such a folder readable while listing it fails. Wrong if the row of a
+    folder whose listing is refused says nothing, or if a folder that lists is
+    refused."""
+    denied = tmp_path / "denied"
+    plain = tmp_path / "plain"
+    for folder in (denied, plain):
+        folder.mkdir()
+    refused_path = os.path.realpath(denied)
+    scandir = os.scandir
+
+    def refuse_listing(path="."):
+        if os.fspath(path) == refused_path:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+        return scandir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", refuse_listing)
+        assert os.access(refused_path, os.R_OK | os.X_OK)
+        listed = _list_import_folders(
+            listing_server, {folder.name: str(folder) for folder in (denied, plain)}
+        )
+
+    assert {
+        label: (row["missing"], row["refused"]) for label, row in listed.items()
+    } == {
+        "denied": (False, _CANNOT_READ_REASON),
+        "plain": (False, None),
+    }
 
 
 def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
