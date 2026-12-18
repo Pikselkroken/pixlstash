@@ -1693,6 +1693,9 @@ function onPickerKey(event) {
 
 // ── the prompt and the shoot ──────────────────────────────────────────────
 const cards = ref([]);
+// "loading", "read" or "failed": until the cards answer, an empty list says
+// nothing about which workflows there are.
+const cardsState = ref("loading");
 // Set from the kept choice once the cards are read: only a card says whether
 // a workflow is the 3D-figure route, which Shoot must not run as a workflow.
 const stillWorkflow = ref(null);
@@ -1795,7 +1798,17 @@ const stillOptions = computed(() =>
           : `${c.name} · ${c.reference_inputs} ${c.reference_inputs === 1 ? "picture" : "pictures"} in`,
         value: c.id,
       }))
-    : [{ label: "No workflow here takes reference pictures in", value: "", disabled: true }],
+    : [
+        {
+          label: {
+            loading: "Loading workflows…",
+            failed: "Couldn't list the workflows",
+            read: "No workflow here takes reference pictures in",
+          }[cardsState.value],
+          value: "",
+          disabled: true,
+        },
+      ],
 );
 // A clip starts from a still: a video workflow that takes a picture, as its
 // pre-flight says (a card cannot). Each is asked once.
@@ -1836,6 +1849,7 @@ async function loadCards() {
     const { cards: list } = await listWorkflowCards();
     if (!alive) return;
     cards.value = list;
+    cardsState.value = "read";
     // A choice kept from before that is no longer offered gives way.
     const stills = new Set(stillCards.value.map((c) => c.id));
     const kept = readChoice("still");
@@ -1850,6 +1864,7 @@ async function loadCards() {
     }
   } catch (e) {
     console.warn("Couldn't list the workflows for the Studio", e);
+    cardsState.value = "failed";
     shootError.value = `Couldn't list the workflows, so Shoot is off. ${errorMessage(e, "Please open the scene again.")}`;
   }
 }

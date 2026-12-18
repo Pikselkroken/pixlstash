@@ -98,6 +98,14 @@ describe("a scene's Shoot before the workflow cards answer", () => {
     expect(mounted.find('[data-testid="scene-shoot"]').text()).toContain("Shoot 1");
   });
 
+  it("says the workflows are loading, not that none fits, while the cards are read", async () => {
+    api.listWorkflowCards.mockImplementation(() => new Promise(() => {}));
+    mounted = mount(StudioScene, { props: { sceneId: 1 }, attachTo: document.body });
+    await flushPromises();
+
+    expect(mounted.find('[data-testid="scene-still-workflow"] select').text()).toBe("Loading workflows…");
+  });
+
   it("says why Shoot is off when the cards cannot be read", async () => {
     localStorage.setItem("pixlstash:studioWorkflow:still", FIGURES.id);
     api.listWorkflowCards.mockRejectedValue(new Error("offline"));
@@ -105,5 +113,7 @@ describe("a scene's Shoot before the workflow cards answer", () => {
     await flushPromises();
 
     expect(mounted.find('[role="alert"]').text()).toContain("Couldn't list the workflows");
+    // The picker does not claim the library has no such workflow.
+    expect(mounted.find('[data-testid="scene-still-workflow"] select').text()).toBe("Couldn't list the workflows");
   });
 });
