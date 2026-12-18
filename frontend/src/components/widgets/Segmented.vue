@@ -210,6 +210,11 @@ function onKeydown(event) {
     background-color: Highlight;
     color: HighlightText;
   }
+  /* The global focus outline is Highlight, drawn inside the box, so on this
+     fill it would vanish. HighlightText is the colour that reads on it. */
+  .seg__opt--on:focus-visible {
+    outline-color: HighlightText !important;
+  }
 }
 
 .seg--icon .seg__opt {

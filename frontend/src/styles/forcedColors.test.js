@@ -74,6 +74,10 @@ describe("forced colors", () => {
       expect(rule, path).toContain("forced-color-adjust: none");
       expect(rule, path).toContain("background-color: Highlight");
       expect(rule, path).toContain("color: HighlightText");
+      // The global focus outline is Highlight and would vanish on the fill.
+      expect(forcedRule(path, `${selector}:focus-visible`), path).toContain(
+        "outline-color: HighlightText !important",
+      );
     }
   });
 

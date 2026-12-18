@@ -817,6 +817,11 @@ const close = () => desktop?.windowClose?.();
     background-color: Highlight;
     color: HighlightText;
   }
+  /* The global focus outline is Highlight, drawn inside the box, so on this
+     fill it would vanish. HighlightText is the colour that reads on it. */
+  .titlebar-ws--current:focus-visible {
+    outline-color: HighlightText !important;
+  }
 }
 
 /* Visible and tabbable for its explanation, but offers no response. */

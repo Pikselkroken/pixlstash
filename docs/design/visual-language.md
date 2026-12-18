@@ -929,7 +929,8 @@ These get skipped and that is exactly why a UI looks cheap.
   the outline in `Highlight` (one global rule in `style.css`); a filled
   selection (a segment, the current workspace) takes `Highlight` with
   `HighlightText` and `forced-color-adjust: none`, or the browser lays a Canvas
-  plate behind the label; a row's rail rests at `Canvas` and turns `Highlight`
+  plate behind the label, and its focus outline turns `HighlightText` so it
+  does not vanish on the fill; a row's rail rests at `Canvas` and turns `Highlight`
   on `.active`; a selected tile gets a `--rail-w` `Highlight` ring inside it.
 - **Disabled:** drop to `--opacity-disabled` (0.38) of the token, never a
   different grey. The fade is legal here and only here: WCAG 1.4.3 exempts an
