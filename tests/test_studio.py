@@ -143,6 +143,22 @@ def test_a_three_person_shot_names_everyone_in_their_outfit_with_the_prop_held()
     assert shot["loras"] == []
 
 
+def test_a_word_that_holds_side_is_not_the_side_angle():
+    people, outfits, cast = _three_people()
+    basket = {32: Item("Basket", "a wicker basket", [81, 82, 83, 84])}
+    juno = {**cast[1], "pose": "standing beside the taxi"}
+    theo = {**cast[2], "pose": "turned sideways"}
+    scene = _scene(
+        cast=[juno, theo],
+        props=[{"set_id": 32, "state": "with bread and fruit inside", "box": None}],
+    )
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props=basket
+    )
+    # Juno's and the basket's Front angles; Theo's Side.
+    assert shot["references"] == [10, 51, 63, 81]
+
+
 def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
     people, outfits, cast = _three_people()
     shot = compose_shot(
