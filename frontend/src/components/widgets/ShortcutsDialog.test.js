@@ -103,6 +103,12 @@ describe("ShortcutsDialog: the lightbox's left-hand keys (#3898)", () => {
       "Add or remove a tag you choose: press R to choose it (on the Edit tab, with ComfyUI: Rectangle)",
     ]);
   });
+
+  it("lists full screen and hiding the controls", () => {
+    const rows = lightboxRows();
+    expect(rows).toContainEqual(["F", "Toggle full screen"]);
+    expect(rows).toContainEqual(["Space", "Hide or show the controls"]);
+  });
 });
 
 describe("ShortcutsDialog: the shelf's cut and paste (#2204)", () => {
