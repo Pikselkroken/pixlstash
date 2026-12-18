@@ -376,15 +376,6 @@ async function toggleRateRow(item, event) {
   rateOpener = fromKeyboard ? event.currentTarget : null;
   rateRowLeft.value = props.offsets[item.index] ?? 0;
   await nextTick();
-  if (fromKeyboard) {
-    const stars = rateRowRef.value?.querySelectorAll(
-      "button, [tabindex='0']",
-    );
-    if (stars?.length) {
-      const at = Math.min(Math.max((item.rating || 1) - 1, 0), stars.length - 1);
-      stars[at].focus();
-    }
-  }
   // Wider than a narrow thumb, so one at the strip's right edge slides back
   // into view. A short strip is centred, which moves its origin.
   const el = viewportRef.value;
@@ -394,6 +385,14 @@ async function toggleRateRow(item, event) {
   const viewLeft = el.scrollLeft - origin;
   const max = viewLeft + el.clientWidth - row.offsetWidth;
   rateRowLeft.value = Math.max(viewLeft, Math.min(rateRowLeft.value, max));
+  if (!fromKeyboard) return;
+  // Once the row is in view, and with no scroll of the browser's own to the
+  // star: a scroll of the strip shuts the row.
+  await nextTick();
+  const stars = row.querySelectorAll("button, [tabindex='0']");
+  if (!stars.length) return;
+  const at = Math.min(Math.max((item.rating || 1) - 1, 0), stars.length - 1);
+  stars[at].focus({ preventScroll: true });
 }
 
 function rateAndClose(n) {

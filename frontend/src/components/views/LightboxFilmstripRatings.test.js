@@ -197,6 +197,46 @@ describe("the lane under a thumb", () => {
     }
   });
 
+  it("moves the row into view before the keyboard's focus goes into it", async () => {
+    // A scroll shuts the row, so the focus must not scroll the strip to it.
+    const strip = mountStrip(
+      [{ id: 7 }, { id: 5, rating: 5 }],
+      { offsets: [0, 560], widths: [558, 40] },
+      {
+        StarRatingOverlay: {
+          name: "StarRatingOverlay",
+          template: `<span><button v-for="n in 5" :key="n" type="button"
+            :data-n="n">{{ n }}</button></span>`,
+        },
+      },
+    );
+    const view = strip.find(".filmstrip-viewport").element;
+    Object.defineProperty(view, "clientWidth", { value: 600 });
+    const width = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockReturnValue(130);
+    const realFocus = HTMLElement.prototype.focus;
+    const seen = [];
+    const focus = vi
+      .spyOn(HTMLElement.prototype, "focus")
+      .mockImplementation(function (options) {
+        if (this.dataset.n) {
+          seen.push([this.dataset.n, options, this.closest("[style]").style.left]);
+        }
+        return realFocus.call(this, options);
+      });
+    try {
+      const rate = thumb(strip, 1).find(".filmstrip-rate").element;
+      rate.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+      await flush();
+      expect(seen).toEqual([["5", { preventScroll: true }, "470px"]]);
+      expect(row(strip).exists()).toBe(true);
+    } finally {
+      focus.mockRestore();
+      width.mockRestore();
+    }
+  });
+
   it("says why a locked picture cannot be rated, and opens nothing", async () => {
     const strip = mountStrip([{ id: 7, ratingLock: "Locked by the set Final" }]);
     const rate = thumb(strip, 0).find(".filmstrip-rate");
