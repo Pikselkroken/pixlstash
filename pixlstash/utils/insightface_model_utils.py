@@ -393,12 +393,13 @@ def _provision_pack(model_pack: str) -> None:
             )
             for name in sorted(os.listdir(staging_dir)):
                 target = os.path.join(pack_dir, name)
-                # A move to another drive copies, and a copy writes through a
-                # link into the file it points at. A rename replaces the link,
-                # so drop it first and both end the same way.
-                if os.path.islink(target):
-                    os.unlink(target)
-                shutil.move(os.path.join(staging_dir, name), target)
+                # A move to another drive copies, so it lands under a
+                # temporary name first: a copy cut short then leaves no short
+                # file under the pack's own name, and the rename replaces a
+                # link at that name rather than writing through it.
+                partial = target + PARTIAL_SUFFIX
+                shutil.move(os.path.join(staging_dir, name), partial)
+                os.replace(partial, target)
             os.rmdir(staging_dir)
         else:
             # One rename, so the pack appears whole or not at all. pack_dir can
