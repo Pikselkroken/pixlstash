@@ -511,6 +511,31 @@ describe("full screen", () => {
     expect(wrapper.vm.inspectorShown).toBe(false);
   });
 
+  it("keeps keyboard focus on the canvas when its button swaps", async () => {
+    const wrapper = await openMeasured();
+    const canvas = wrapper.find(".lightbox-canvas").element;
+    const enter = wrapper.find(".lightbox-fullscreen-btn").element;
+    enter.focus();
+    enter.click();
+    await flush();
+    expect(wrapper.find(".lightbox-fullscreen-btn").exists()).toBe(false);
+    expect(document.activeElement).toBe(canvas);
+    const exit = wrapper.find(".lightbox-fullscreen-exit").element;
+    exit.focus();
+    exit.click();
+    await flush();
+    expect(wrapper.find(".lightbox-fullscreen-exit").exists()).toBe(false);
+    expect(document.activeElement).toBe(canvas);
+  });
+
+  it("Esc out of the tag field puts keyboard focus on the canvas", async () => {
+    const wrapper = await openMeasured();
+    document.body.focus();
+    wrapper.findComponent({ name: "RailTags" }).vm.$emit("leave");
+    await flush();
+    expect(document.activeElement).toBe(wrapper.find(".lightbox-canvas").element);
+  });
+
   it("is left when the lightbox closes", async () => {
     const wrapper = await openMeasured();
     press("f");
