@@ -7,6 +7,8 @@ import { COLOUR_AMOUNT_DEFAULT } from "../utils/colourSwatches";
 
 // Query keys about the lightbox rather than the view under it.
 const LIGHTBOX_ONLY_QUERY = ["overlay", "from", "window", "pair"];
+// Detached window: the Lightbox's tab and Edit instruction over a reload.
+const RELOAD_HANDOFF_KEY = "pixlstash:lightboxReloadHandoff";
 
 // The grid's listing state that no route holds: the filter menu, the text
 // search and the sort, as `[store, key, default]`. The detached window starts
@@ -145,12 +147,15 @@ export function useDetachedLightbox({
   // Main window: the selection a display-2 cursor move made, which must not
   // be sent back as a new picture to show (a stack member selects its cover).
   let selectedByCursor = null;
+  // Main window: the `?listing=` display 2 was last sent.
+  let sentListing = null;
 
   /** Where a picture opens on display 2, and that window's URL for it. */
   function display2Location(id) {
     const query = { ...viewQuery(route.query), overlay: String(id) };
     const listing = listingQuery();
     if (listing) query.listing = listing;
+    sentListing = listing;
     const location = { path: route.path, query };
     const href = router.resolve({
       ...location,
@@ -220,6 +225,43 @@ export function useDetachedLightbox({
     lightboxRef.value?.restoreHandoff?.(state);
   }
 
+  /**
+   * Detached window: keep the Lightbox's tab and Edit instruction over a
+   * reload onto the same picture (a new listing), as Detach hands them over.
+   */
+  function keepForReload(id) {
+    const picture = lightboxRef.value?.currentPicture?.();
+    if (picture?.id == null || String(picture.id) !== String(id)) return;
+    const state = {
+      ...lightboxRef.value?.handoffState?.(),
+      railOpen: sidebarStore.lightboxRailOpen,
+      id: String(picture.id),
+    };
+    try {
+      window.sessionStorage.setItem(RELOAD_HANDOFF_KEY, JSON.stringify(state));
+    } catch (err) {
+      console.warn(
+        "[lightbox-window] could not keep the Lightbox's tab and Edit instruction; they reset on the new listing",
+        err,
+      );
+    }
+  }
+
+  /** Detached window: what `keepForReload` kept before this load, once. */
+  function takeKeptState() {
+    try {
+      const raw = window.sessionStorage.getItem(RELOAD_HANDOFF_KEY);
+      window.sessionStorage.removeItem(RELOAD_HANDOFF_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (err) {
+      console.warn(
+        "[lightbox-window] could not read the Lightbox's kept tab and Edit instruction; they reset",
+        err,
+      );
+      return null;
+    }
+  }
+
   /** Detached window: show what the main window asked for. */
   function follow({ location, href }) {
     const id = location?.query?.overlay;
@@ -229,6 +271,7 @@ export function useDetachedLightbox({
       !sameView(location.query, route.query)
     ) {
       // Another view: its grid is the filmstrip, so load the window on it.
+      keepForReload(id);
       store.reloadTo(href);
       return;
     }
@@ -244,6 +287,11 @@ export function useDetachedLightbox({
       return;
     }
     if (message.type === "here" && message.id != null) {
+      // A filter, search or sort change made while display 2 loaded found no
+      // window to send to: it goes now, on the picture display 2 answered on.
+      if (store.detached && listingQuery() !== sentListing) {
+        openOnDisplay2(message.id);
+      }
       const ids = selectedImageIds.value || [];
       if (ids.length === 1 && String(ids[0]) === String(message.id)) return;
       // The selection the reveal made (a stack member selects its cover),
@@ -294,10 +342,17 @@ export function useDetachedLightbox({
       new URLSearchParams(window.location.search).get("listing"),
     );
     // The shared cursor: every picture shown here, filmstrip steps included.
+    // The first one gets back what a reload onto it kept.
+    let kept = takeKeptState();
     watch(
       () => lightboxRef.value?.currentPicture?.()?.id,
       (id) => {
-        if (id != null) store.announce(id);
+        if (id == null) return;
+        store.announce(id);
+        if (!kept) return;
+        const state = kept;
+        kept = null;
+        if (String(id) === state.id) void restore(state);
       },
     );
     // The window is the Lightbox: when it closes (the back button, the last
@@ -306,6 +361,7 @@ export function useDetachedLightbox({
       if (!open) window.close();
     });
   } else {
+    sentListing = listingQuery();
     // A single selection in the grid follows onto display 2 while it is up.
     watch(selectedImageIds, (ids) => {
       if (!store.detached || !store.live || ids?.length !== 1) return;

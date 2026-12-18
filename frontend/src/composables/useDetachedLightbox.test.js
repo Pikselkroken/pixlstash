@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { defineComponent, nextTick, ref } from "vue";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { useDetachedLightbox } from "./useDetachedLightbox";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
@@ -25,7 +25,7 @@ class QuietChannel {
 const COVER = 30;
 const MEMBER = 31;
 
-function mountMain({ answered = true, picture = null } = {}) {
+function mountMain({ answered = true, picture = null, lightbox = null } = {}) {
   const selectedImageIds = ref([]);
   const openOnDisplay = vi.fn();
   const deps = {
@@ -35,14 +35,15 @@ function mountMain({ answered = true, picture = null } = {}) {
       push: vi.fn(),
       beforeEach: vi.fn(() => () => {}),
     },
-    lightboxOpen: ref(Boolean(picture)),
+    lightboxOpen: ref(Boolean(picture || lightbox)),
     lightboxRef: ref(
-      picture
-        ? {
-            currentPicture: () => picture,
-            handoffState: () => ({ tab: "info" }),
-          }
-        : null,
+      lightbox ??
+        (picture
+          ? {
+              currentPicture: () => picture,
+              handoffState: () => ({ tab: "info" }),
+            }
+          : null),
     ),
     selectedImageIds,
     sidebarStore: { lightboxRailOpen: true },
@@ -202,6 +203,19 @@ describe("the filmstrip lists what the main grid lists (#3886)", () => {
     expect(carriedListing(show)).toEqual({ tagFilter: ["boat"] });
   });
 
+  it("sends a change made while display 2 reloads once it answers", async () => {
+    const { show, fromDisplay2 } = mountMain();
+    // Display 2 is loading the last listing: it is gone until it answers.
+    fromDisplay2({ type: "gone", reload: true });
+    useFilterStore().tagFilter = ["boat"];
+    await nextTick();
+    expect(show).not.toHaveBeenCalled();
+    fromDisplay2({ type: "here", id: 10 });
+    await nextTick();
+    expect(show.mock.lastCall[0].query.overlay).toBe("10");
+    expect(carriedListing(show)).toEqual({ tagFilter: ["boat"] });
+  });
+
   it("sends nothing when no Lightbox window is up", async () => {
     const { store, show } = mountMain({ answered: false });
     useFilterStore().tagFilter = ["boat"];
@@ -233,5 +247,44 @@ describe("the filmstrip lists what the main grid lists (#3886)", () => {
     expect(useSearchStore().searchQuery).toBe("harbour");
     expect(useSearchStore().textMatchesOnly).toBe(true);
     expect(useSortStore().selectedSort).toBe("DATE");
+  });
+
+  it("a new listing keeps display 2's tab and typed Edit instruction", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/?overlay=10&window=lightbox&pair=p",
+    );
+    const before = mountMain({
+      answered: false,
+      lightbox: {
+        currentPicture: () => ({ id: 10 }),
+        handoffState: () => ({ tab: "edit", instruction: "make it blue" }),
+      },
+    });
+    const reloadTo = vi
+      .spyOn(before.store, "reloadTo")
+      .mockImplementation(() => {});
+    const listing = JSON.stringify({ tagFilter: ["boat"] });
+    before.fromDisplay2({
+      type: "show",
+      location: { path: "/", query: { overlay: "10", listing } },
+      href: `/?overlay=10&listing=${encodeURIComponent(listing)}`,
+    });
+    expect(reloadTo).toHaveBeenCalled();
+    before.wrapper.unmount();
+
+    // The reloaded window: its Lightbox comes up on the same picture.
+    setActivePinia(createPinia());
+    const restoreHandoff = vi.fn();
+    const after = mountMain({ answered: false });
+    after.deps.lightboxRef.value = {
+      currentPicture: () => ({ id: 10 }),
+      restoreHandoff,
+    };
+    await flushPromises();
+    expect(restoreHandoff).toHaveBeenCalledWith(
+      expect.objectContaining({ tab: "edit", instruction: "make it blue" }),
+    );
   });
 });
