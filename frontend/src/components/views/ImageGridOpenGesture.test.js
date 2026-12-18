@@ -68,6 +68,7 @@ vi.mock("vue-router", () => ({
 }));
 
 import ImageGrid from "./ImageGrid.vue";
+import ImageGridContextMenu from "../widgets/ImageGridContextMenu.vue";
 
 function mountGrid() {
   const selectionStore = useSelectionStore();
@@ -188,5 +189,61 @@ describe("grid under the review board", () => {
     expect(wrapper.vm.reviewOverlayOpen).toBe(false);
     reviews.overlayOpen = true;
     expect(wrapper.vm.reviewOverlayOpen).toBe(true);
+  });
+});
+
+// A tile's menu from the keyboard. The native contextmenu the Menu key fires
+// opened it with focus left on the tile, so ArrowDown closed it and moved the
+// grid cursor instead of walking its rows. The tile takes the key itself.
+describe("grid tile menu from the keyboard", () => {
+  const gridMenu = (wrapper) =>
+    wrapper
+      .findAllComponents(ImageGridContextMenu)
+      .find((menu) => !menu.props("lightboxMode"));
+  const tileKey = (init) => {
+    const tile = document.createElement("div");
+    tile.getBoundingClientRect = () => ({
+      left: 100,
+      top: 40,
+      width: 200,
+      height: 160,
+    });
+    return { currentTarget: tile, preventDefault: vi.fn(), ...init };
+  };
+
+  it.each([
+    ["Shift+F10", { key: "F10", shiftKey: true }],
+    ["the Menu key", { key: "ContextMenu", shiftKey: false }],
+  ])("%s opens it over the tile, set to take focus", async (_label, init) => {
+    const wrapper = mountGrid();
+    const event = tileKey(init);
+    await wrapper.vm.handleImageCardKeydown(IMG, event);
+    await wrapper.vm.$nextTick();
+
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(wrapper.vm.selectedImageIds).toEqual([41]);
+    const menu = gridMenu(wrapper);
+    expect(menu.props("visible")).toBe(true);
+    expect(menu.props("focusOnOpen")).toBe(true);
+    expect([menu.props("x"), menu.props("y")]).toEqual([200, 120]);
+  });
+
+  it("leaves other keys to the grid", async () => {
+    const wrapper = mountGrid();
+    const event = tileKey({ key: "F10", shiftKey: false });
+    await wrapper.vm.handleImageCardKeydown(IMG, event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(wrapper.vm.contextMenuVisible).toBe(false);
+  });
+
+  it("a right-click after a keyboard open stays focus-neutral", async () => {
+    const wrapper = mountGrid();
+    await wrapper.vm.handleImageCardKeydown(
+      IMG,
+      tileKey({ key: "ContextMenu" }),
+    );
+    wrapper.vm.handleImageContextMenu(IMG, { clientX: 5, clientY: 6 });
+    await wrapper.vm.$nextTick();
+    expect(gridMenu(wrapper).props("focusOnOpen")).toBe(false);
   });
 });

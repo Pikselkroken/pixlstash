@@ -1038,6 +1038,10 @@ const props = defineProps({
   // applies the dark-surface skin, and enables keyboard focus management
   // (auto-focus first item, arrow roving, focus-return to the invoker on close).
   lightboxMode: { type: Boolean, default: false },
+  // Opened from the keyboard (the Menu key or Shift+F10 on a grid tile): the
+  // same focus management as lightbox mode, without its action set or skin.
+  // A right-click leaves it off, so the pointer user's focus stays put.
+  focusOnOpen: { type: Boolean, default: false },
 });
 
 // The dark-surface skin is tied to overlay invocation - the menu renders over
@@ -1346,8 +1350,8 @@ async function clampPosition() {
 
 // Element focused before the menu opened, so Escape / an action can return
 // focus to the invoker (e.g. the lightbox media) instead of dropping it to
-// document.body. Only tracked in lightbox mode (grid right-click keeps its
-// mouse-driven, focus-neutral behaviour).
+// document.body. Only tracked in lightbox mode and when the grid opens the menu
+// from the keyboard (a grid right-click keeps its focus-neutral behaviour).
 let previouslyFocused = null;
 
 // The Project / Person / Set triggers are `.ate-btn` (in this flyout placement
@@ -1397,7 +1401,7 @@ watch(
   (val) => {
     if (val) {
       clampPosition();
-      if (props.lightboxMode) {
+      if (props.lightboxMode || props.focusOnOpen) {
         previouslyFocused =
           document.activeElement instanceof HTMLElement
             ? document.activeElement
@@ -1407,7 +1411,7 @@ watch(
     } else {
       // Reset transient submenu state so a reopen starts clean.
       openGroup.value = null;
-      if (props.lightboxMode && previouslyFocused) {
+      if (previouslyFocused) {
         try {
           previouslyFocused.focus();
         } catch {
@@ -1421,8 +1425,8 @@ watch(
 );
 
 // Roving focus for keyboard users: Up/Down move between enabled items, Home/End
-// jump to the ends. Only fires while focus is inside the menu, so the grid menu
-// (never auto-focused) is unaffected. Every keystroke handled here also stops
+// jump to the ends. Only fires while focus is inside the menu, so a grid menu
+// opened by right-click (never auto-focused) is unaffected. Every keystroke handled here also stops
 // bubbling so it never reaches the lightbox's window-level key handler - which
 // would otherwise navigate prev/next on arrows or toggle chrome on Space while
 // the user is driving the menu. (Escape is intercepted earlier, in the
