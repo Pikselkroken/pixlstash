@@ -1862,7 +1862,9 @@ async function refreshShot() {
     const answer = await writeShot(props.sceneId, ask);
     if (alive && asked === shotEpoch) shot.value = answer;
   } catch (e) {
-    console.warn("Couldn't write the scene's prompt", props.sceneId, e);
+    console.warn("Couldn't write the scene's prompt", props.sceneId, workflowId, e);
+    // The prompt shown before is no longer the one Shoot would send.
+    if (alive && asked === shotEpoch) shot.value = null;
   }
 }
 

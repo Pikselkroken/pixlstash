@@ -124,4 +124,17 @@ describe("a scene's whole prompt", () => {
 
     expect(await shoot(wrapper)).toEqual(shown);
   });
+
+  it("drops the old prompt when the workflow's check fails", async () => {
+    const wrapper = await openScene();
+    expect(wrapper.find('[data-testid="scene-prompt"]').text()).toBe("A medium shot.");
+    api.preflightWorkflowRun.mockRejectedValue(new Error("Workflow not found"));
+    const picker = wrapper
+      .findAllComponents(AppSelect)
+      .find((select) => select.attributes("data-testid") === "scene-still-workflow");
+    picker.vm.$emit("update:modelValue", "builtin:krea");
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="scene-prompt"]').text()).toBe("…");
+  });
 });
