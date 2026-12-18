@@ -593,10 +593,10 @@ SIMILARITY_SOURCE_REFUSAL_DETAIL = (
 
 
 def _face_picture_id(server, face_id: int) -> int | None:
-    """Return the picture a face belongs to, or ``None`` when no such face exists."""
-    if not 0 < face_id < 2**63:
-        # No SQLite rowid: binding it would raise, where the answer is "none".
-        return None
+    """Return the picture a face belongs to, or ``None`` when no such face exists.
+
+    The caller checks that ``face_id`` fits a SQLite rowid.
+    """
 
     def _lookup(session):
         face = session.get(Face, face_id)
@@ -627,9 +627,12 @@ def enforce_similarity_source_scope(server, request: Request) -> None:
                 continue
             try:
                 obj_id = int(raw)
+                if not 0 < obj_id < 2**63:
+                    # No SQLite rowid: binding it would raise, not refuse.
+                    raise ValueError(raw)
             except ValueError:
                 logger.warning(
-                    "enforce_similarity_source_scope: non-numeric %s=%r on %s %s; "
+                    "enforce_similarity_source_scope: %s=%r is no id on %s %s; "
                     "refusing",
                     param,
                     raw,
