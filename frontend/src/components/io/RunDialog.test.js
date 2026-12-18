@@ -888,6 +888,35 @@ describe("a refusal the popup offers to fix", () => {
   });
 });
 
+describe("while the popup is still being read", () => {
+  const runButton = (wrapper) =>
+    wrapper.findAll("button").find((b) => b.text().trim().startsWith("Run"));
+
+  it("holds Run back until the pre-flight answers, and says why", async () => {
+    // The form is read in before the pre-flight is asked, while the body
+    // still says "Reading what this runs…". A Run that looked live then
+    // could start a run the pre-flight was about to refuse.
+    let answer;
+    preflightWorkflowRun.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const wrapper = await mountRun();
+    expect(wrapper.text()).toContain("Reading what this runs…");
+    expect(runButton(wrapper).attributes("aria-disabled")).toBe("true");
+    const why = runButton(wrapper).attributes("aria-describedby");
+    expect(wrapper.find(`[id="${why}"]`).text()).toBe("Reading this workflow…");
+    await wrapper.vm.submit();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+
+    answer({ ok: true, runs: 1, groups: [] });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("Reading what this runs…");
+    expect(runButton(wrapper).attributes("aria-disabled")).toBeUndefined();
+  });
+});
+
 describe("a number field that has been emptied", () => {
   it("is not the number zero", async () => {
     // `AppInput` is `type="number"`, so an emptied box hands back `""`, and

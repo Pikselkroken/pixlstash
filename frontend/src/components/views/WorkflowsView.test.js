@@ -2527,6 +2527,26 @@ describe("Mine | Templates", () => {
     expect(cardKeys(wrapper)).toEqual(["a", "b", "c", "d", "e", "f"]);
   });
 
+  it("shows no filter chips or count over the not-set-up card", async () => {
+    // With no ComfyUI saved the list read is the shipped copy, which the card
+    // stands in for: "1 of 2" and "Partner API hidden (1)" would count
+    // templates nobody can see.
+    useFilterStore().comfyuiConfigured = false;
+    listTemplates.mockResolvedValue({ reachable: false, templates: TEMPLATES });
+    const wrapper = await grid();
+    await showTemplates();
+    await flush();
+    expect(wrapper.find('[data-testid="wtp-not-set-up"]').exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("hidden (1)");
+    expect(wrapper.text()).not.toContain("1 of 2");
+
+    // Once one is saved the list is drawn, and its chips with it.
+    useFilterStore().comfyuiConfigured = true;
+    await flush();
+    expect(wrapper.find('[data-testid="wtp-not-set-up"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("hidden (1)");
+  });
+
   it("shows Mine with the workflow a file dropped on Templates made", async () => {
     listTemplates.mockResolvedValue({ reachable: true, templates: [] });
     importWorkflow.mockReset();

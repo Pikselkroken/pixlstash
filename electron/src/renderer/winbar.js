@@ -1,4 +1,4 @@
-/* global window, document, navigator */
+/* global window, document, navigator, console */
 // Injects the frameless-window title bar (a drag region + window controls) into
 // the splash + setup pages and wires the controls to the Electron preload
 // bridge. macOS keeps its native traffic lights instead of custom controls.
@@ -27,4 +27,26 @@
   click('.wb-min', () => api.windowMinimize && api.windowMinimize());
   click('.wb-max', () => api.windowToggleMaximize && api.windowToggleMaximize());
   click('.wb-close', () => api.windowClose && api.windowClose());
+
+  // The middle control offers what a click does: Restore while the window is
+  // maximized, Maximize otherwise. Same glyphs as the app's TitleBar.vue.
+  const MAXIMIZE_GLYPH =
+    '<svg width="10" height="10" viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg>';
+  const RESTORE_GLYPH =
+    '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5,2.5 V0.5 H9.5 V7.5 H7.5" fill="none" stroke="currentColor"/><rect x="0.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor"/></svg>';
+  const maxButton = host.querySelector('.wb-max');
+  const showMaximized = (maximized) => {
+    if (!maxButton) return;
+    maxButton.setAttribute('aria-label', maximized ? 'Restore' : 'Maximize');
+    maxButton.innerHTML = maximized ? RESTORE_GLYPH : MAXIMIZE_GLYPH;
+  };
+  if (maxButton && api.windowIsMaximized) {
+    api
+      .windowIsMaximized()
+      .then((value) => showMaximized(Boolean(value)))
+      .catch((err) => console.warn('Could not read whether the window is maximized', err));
+  }
+  if (maxButton && api.onWindowMaximized) {
+    api.onWindowMaximized((value) => showMaximized(Boolean(value)));
+  }
 })();

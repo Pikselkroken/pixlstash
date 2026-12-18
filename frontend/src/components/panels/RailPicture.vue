@@ -290,7 +290,11 @@ import {
   removeCharacterFacesByFaceId,
 } from "../../api/characters";
 import { faceBoxColor, formatUserDate } from "../../utils/utils.js";
-import { getLightboxFormat, isSupportedVideoFile } from "../../utils/media.js";
+import {
+  displayedSize,
+  getLightboxFormat,
+  isSupportedVideoFile,
+} from "../../utils/media.js";
 import { formatModelSize } from "../../utils/modelShelf.js";
 import { errorDetail } from "../../utils/apiError";
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
@@ -662,11 +666,11 @@ const properties = computed(() => {
       path: img.file_path || "",
     });
   }
-  const width = Number(img.width) || 0;
-  const height = Number(img.height) || 0;
-  if (width && height) {
-    rows.push({ label: "Dimensions", value: `${width} × ${height}` });
-    rows.push({ label: "Aspect", value: aspectRatio(width, height) });
+  // As shown: a phone's portrait photo is stored on its side.
+  const shown = displayedSize(img);
+  if (shown) {
+    rows.push({ label: "Dimensions", value: `${shown.width} × ${shown.height}` });
+    rows.push({ label: "Aspect", value: aspectRatio(shown.width, shown.height) });
   }
   const size = formatModelSize(img.size_bytes);
   if (size) rows.push({ label: "Size", value: size });

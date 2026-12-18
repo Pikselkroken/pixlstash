@@ -580,15 +580,27 @@ export function displayedAspectRatio(image) {
   if (Number.isFinite(tw) && tw > 0 && Number.isFinite(th) && th > 0) {
     return tw / th;
   }
-  const w = Number(image.width);
-  const h = Number(image.height);
-  if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
-    const turned =
-      QUARTER_TURNED_ORIENTATIONS.has(Number(image.orientation)) &&
-      !UPRIGHT_ON_OPEN_FORMATS.has(MediaFormat(image));
-    return turned ? h / w : w / h;
-  }
-  return 1;
+  const size = displayedSize(image);
+  return size ? size.width / size.height : 1;
+}
+
+/**
+ * The width and height a picture is DISPLAYED at, from its RAW stored
+ * `width`/`height`: swapped for a quarter turn, as `displayedAspectRatio`
+ * does, so a portrait photo's size reads as portrait.
+ *
+ * @param {Object|null} image - a grid or metadata picture record.
+ * @returns {{width: number, height: number}|null} null when the record has no
+ *   usable pair.
+ */
+export function displayedSize(image) {
+  const w = Number(image?.width);
+  const h = Number(image?.height);
+  if (!(Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0)) return null;
+  const turned =
+    QUARTER_TURNED_ORIENTATIONS.has(Number(image.orientation)) &&
+    !UPRIGHT_ON_OPEN_FORMATS.has(MediaFormat(image));
+  return turned ? { width: h, height: w } : { width: w, height: h };
 }
 
 export function buildMediaUrl({ backendUrl, image, format } = {}) {

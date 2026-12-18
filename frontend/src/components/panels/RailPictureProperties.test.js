@@ -57,6 +57,15 @@ describe("RailPicture's Properties", () => {
     expect(value({ id: 1, width: 1600, height: 1200 }, "Aspect")).toBe("4:3");
   });
 
+  it("gives a quarter-turned photo's size as it is shown", () => {
+    // A phone's portrait photo is stored on its side with orientation 6 or 8;
+    // its stored width and height are the sideways ones.
+    const turned = { id: 1, width: 4032, height: 3024, orientation: 6 };
+    expect(value(turned, "Dimensions")).toBe("3024 × 4032");
+    expect(value(turned, "Aspect")).toBe("3:4");
+    expect(value({ ...turned, orientation: 1 }, "Dimensions")).toBe("4032 × 3024");
+  });
+
   it("has no id row without an id", () => {
     expect(rows({ width: 10, height: 20 }).map((r) => r.label)).not.toContain("ID");
   });
