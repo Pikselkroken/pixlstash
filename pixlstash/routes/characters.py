@@ -68,7 +68,10 @@ from pixlstash.routes._helpers import (
     read_json_object,
 )
 from pixlstash.routes.pictures import FaceListResponse
-from pixlstash.routes.pictures._helpers import _token_scope_clause
+from pixlstash.routes.pictures._helpers import (
+    _get_hidden_tags_from_request,
+    _token_scope_clause,
+)
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.field_allowlist import (
     CHARACTER_CROSS_OBJECT_FIELDS,
@@ -85,11 +88,9 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.scoring import (
     select_reference_faces_for_character,
 )
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.filter_helpers import (
     combine_likeness_scores,
     fetch_scope_allowed_character_ids,
@@ -743,22 +744,6 @@ def create_router(server) -> APIRouter:
         """
         enforce_character_scope(server, request, character_id)
 
-    def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        # Owner only, as _get_hidden_tags_from_request in pictures/_helpers.py.
-        if not (
-            is_truthy_flag(request.query_params.get("apply_tag_filter"))
-            and server.auth.is_unscoped_owner_request(request)
-        ):
-            return []
-        try:
-            user = server.auth.get_user_for_request(request)
-        except HTTPException:
-            user = server.auth.get_user()
-        if not user:
-            return []
-        normalized = normalize_hidden_tags(getattr(user, "hidden_tags", None))
-        return normalized or []
-
     @router.get(
         "/characters/{id}/summary",
         summary="Get character category summary",
@@ -777,7 +762,7 @@ def create_router(server) -> APIRouter:
         - If character_id is set: that character's pictures
         """
         start = time.time()
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
         hidden_tag_filter = None
         if hidden_tag_set:

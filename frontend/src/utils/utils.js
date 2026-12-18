@@ -40,6 +40,7 @@ const LOCALE_DATETIME_OPTIONS = {
   hour: '2-digit',
   minute: '2-digit'
 };
+const LOCALE_TIME_OPTIONS = {hour: '2-digit', minute: '2-digit'};
 
 // An `Intl.DateTimeFormat` costs far more to CONSTRUCT than to run, and
 // `toLocaleString` builds one per call - `locale` is the DEFAULT format, so a
@@ -55,40 +56,58 @@ function intlFormat(date, options) {
   return formatter.format(date);
 }
 
+/**
+ * The time of day alone, in the clock the user's date format names.
+ *
+ * Only `us` and `british` ask for AM/PM, and `locale` follows the browser.
+ * Every other format is a 24-hour clock. Takes a `Date`, so each caller keeps
+ * its own parsing of the timestamp it was handed.
+ *
+ * @param {Date} date
+ * @param {string} format - the user's `dateFormat` preference.
+ * @returns {string} e.g. `14:02`, `02:02 PM`, or `""` for an invalid date.
+ */
+export function formatUserClock(date, format) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+  const {hour, minute} = formatDateParts(date);
+  switch (format) {
+    case 'us':
+    case 'british': {
+      const h = date.getHours();
+      const h12 = String(h % 12 || 12).padStart(2, '0');
+      return `${h12}:${minute} ${h >= 12 ? 'PM' : 'AM'}`;
+    }
+    case 'locale':
+      return intlFormat(date, LOCALE_TIME_OPTIONS);
+    default:
+      return `${hour}:${minute}`;
+  }
+}
+
 export function formatUserDate(dateStr, format) {
   if (!dateStr) return '';
   const d = parseUserDate(dateStr);
   if (!d) return dateStr;
-  const {year, month, day, hour, minute} = formatDateParts(d);
-  // Helper for AM/PM time
-  function ampmTime(date) {
-    let h = date.getHours();
-    const m = date.getMinutes();
-    const ampm = h >= 12 ? 'PM' : 'AM';
-    h = h % 12;
-    if (h === 0) h = 12;
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} ${
-        ampm}`;
-  }
-  const time24 = `${hour}:${minute}`;
+  const {year, month, day} = formatDateParts(d);
+  const time = formatUserClock(d, format);
   switch (format) {
     case 'us':
-      return `${month}/${day}/${year} ${ampmTime(d)}`;
+      return `${month}/${day}/${year} ${time}`;
     case 'british':
-      return `${day}/${month}/${year} ${ampmTime(d)}`;
+      return `${day}/${month}/${year} ${time}`;
     case 'eu':
-      return `${day}/${month}/${year} ${time24}`;
+      return `${day}/${month}/${year} ${time}`;
     case 'ymd-slash':
-      return `${year}/${month}/${day} ${time24}`;
+      return `${year}/${month}/${day} ${time}`;
     case 'ymd-dot':
-      return `${year}.${month}.${day} ${time24}`;
+      return `${year}.${month}.${day} ${time}`;
     case 'ymd-jp':
-      return `${year}年${month}月${day}日 ${time24}`;
+      return `${year}年${month}月${day}日 ${time}`;
     case 'locale':
       return intlFormat(d, LOCALE_DATETIME_OPTIONS);
     case 'iso':
     default:
-      return `${year}-${month}-${day} ${time24}`;
+      return `${year}-${month}-${day} ${time}`;
   }
 }
 
@@ -177,6 +196,60 @@ export function getStackHue(color) {
   return Number.isFinite(hue) ? hue : null;
 }
 
+const STACK_EDGE_SOLID = 'linear-gradient(var(--stack-mat), var(--stack-mat))'
+
+/**
+ * The parts of span `own` that none of `spans` covers.
+ *
+ * @param {[number, number]} own
+ * @param {Array<[number, number]>} spans
+ * @returns {Array<[number, number]>} in order along the row.
+ */
+export function spanGaps(own, spans) {
+  const gaps = []
+  let x = own[0]
+  const sorted = [...spans].sort((p, q) => p[0] - q[0])
+  for (const [a, b] of sorted) {
+    if (b <= x) continue
+    if (a >= own[1]) break
+    if (a > x) gaps.push([x, a])
+    x = b
+  }
+  if (x < own[1]) gaps.push([x, own[1]])
+  return gaps
+}
+
+/**
+ * A CSS background image that paints `--stack-mat` over the parts of span
+ * `own` that `spans` cover, and nothing elsewhere: one top or bottom edge of
+ * an open-stack member, drawn only where it faces what `spans` names.
+ *
+ * Spans are along the row, in any one unit: pixels in the justified grid,
+ * columns in the square grid (where the answer is always all or nothing).
+ *
+ * @param {[number, number]} own - the member's span.
+ * @param {Array<[number, number]>} spans
+ * @returns {string} solid, `none`, or a stripe, its stops in px from the
+ *   member's left.
+ */
+export function stackEdgeStripe(own, spans) {
+  const parts = spans
+    .map(([a, b]) => [Math.max(a, own[0]) - own[0], Math.min(b, own[1]) - own[0]])
+    .filter(([a, b]) => b > a)
+    .sort((p, q) => p[0] - q[0])
+  if (!parts.length) return 'none'
+  const width = own[1] - own[0]
+  if (parts.length === 1 && parts[0][0] <= 0 && parts[0][1] >= width) {
+    return STACK_EDGE_SOLID
+  }
+  const stops = parts.flatMap(([a, b]) => [
+    `transparent ${a}px`,
+    `var(--stack-mat) ${a}px ${b}px`,
+    `transparent ${b}px`,
+  ])
+  return `linear-gradient(to right, ${stops.join(', ')})`
+}
+
 /**
  * Renormalise a stack colour for the badge glyph, or null if it is not an
  * `hsl()` colour.
@@ -214,30 +287,6 @@ export function getInfoFont(el) {
   if (typeof window === 'undefined' || !el) return null;
   const style = window.getComputedStyle(el);
   return `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-}
-
-export function applyStackBackgroundAlpha(color) {
-  if (!color || typeof color !== 'string') return color;
-  const trimmed = color.trim();
-  if (!trimmed) return color;
-  if (trimmed.startsWith('hsla(') || trimmed.startsWith('rgba(')) {
-    return trimmed;
-  }
-  if (trimmed.startsWith('hsl(')) {
-    const inner = trimmed.slice(4, -1).trim();
-    if (inner.includes(',')) {
-      return `hsla(${inner}, 0.6)`;
-    }
-    return `hsl(${inner} / 0.6)`;
-  }
-  if (trimmed.startsWith('rgb(')) {
-    const inner = trimmed.slice(4, -1).trim();
-    if (inner.includes(',')) {
-      return `rgba(${inner}, 0.6)`;
-    }
-    return `rgb(${inner} / 0.6)`;
-  }
-  return trimmed;
 }
 
 export function getStackColorIndexFromId(stackId) {

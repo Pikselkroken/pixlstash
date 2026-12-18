@@ -83,9 +83,11 @@ from pixlstash.services import builtin_caches, builtin_models, comfyui_service
 from pixlstash.services import civitai_lookup
 from pixlstash.services import model_downloads, model_mover
 from pixlstash.services import model_shelf_service, model_workflow_sets
+from pixlstash.services import model_folder_scanner
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import JUNCTION_TAG
 from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.services import workflow_set_verdicts as verdicts
 from pixlstash.services import workflow_templates
@@ -4775,6 +4777,30 @@ def test_a_crashed_scan_reports_failed_rather_than_looking_slow(
     assert row["last_checked"] is None, row
 
 
+def test_a_scan_counts_the_links_it_skipped(shelf_env, tmp_path, monkeypatch):
+    """``system`` stands in for ``/etc``. A link skipped on a folder's first
+    scan gets no row, so the folder's answer is the one place to count it."""
+    system = tmp_path / "system"
+    system.mkdir()
+    write_adapter(system / "inside.safetensors")
+    monkeypatch.setattr(
+        model_folder_scanner, "_LINK_BLOCKLIST", (os.path.realpath(system),)
+    )
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    try:
+        (folder / "inside.safetensors").symlink_to(system / "inside.safetensors")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    r = shelf_env.owner.post(f"{API}/model-folders", json={"path": str(folder)})
+    assert r.status_code == 200, r.text
+
+    row = _await_scan(shelf_env, r.json()["id"])
+    assert row["scan_status"] == "completed", row
+    assert row["skipped_links"] == 1, row
+
+
 def test_forgetting_a_folder_forgets_the_scan_recorded_against_it(shelf_env, tmp_path):
     """SQLite reuses rowids, so a remembered scan outliving its folder would let
     a folder registered later inherit a previous one's outcome."""
@@ -4783,7 +4809,7 @@ def test_forgetting_a_folder_forgets_the_scan_recorded_against_it(shelf_env, tmp
 
     r = shelf_env.owner.delete(f"{API}/model-folders/{folder_id}")
     assert r.status_code == 200, r.text
-    assert model_folder_scan_task.scan_state(folder_id) == (None, None)
+    assert model_folder_scan_task.scan_state(folder_id) == (None, None, None)
 
 
 # ===========================================================================
@@ -10871,6 +10897,40 @@ def test_the_spawn_helper_reads_the_openers_exit_status(tmp_path):
         assert host_open.open_in_file_manager(str(tmp_path)) is False
 
 
+def test_show_in_file_manager_selects_the_file_where_the_os_can(tmp_path):
+    """Explorer and Finder get the file to select; Linux gets its folder.
+
+    Explorer's status is not read (it exits 1 on success), Finder's is.
+    """
+    from unittest import mock
+
+    from pixlstash.utils import host_open
+
+    picture = tmp_path / "a, b.png"
+    picture.write_bytes(b"x")
+    assert host_open.show_in_file_manager(str(tmp_path / "gone.png")) is False
+    with (
+        mock.patch.object(host_open.subprocess, "Popen") as popen,
+        mock.patch.object(host_open.sys, "platform", "win32"),
+    ):
+        assert host_open.show_in_file_manager(str(picture)) is True
+    # Quoted as one argument whatever it holds: Explorer splits on commas too.
+    popen.assert_called_once_with(f'explorer /select,"{os.path.normpath(picture)}"')
+
+    with mock.patch.object(host_open.subprocess, "run") as run:
+        run.return_value = SimpleNamespace(returncode=1)
+        with mock.patch.object(host_open.sys, "platform", "darwin"):
+            assert host_open.show_in_file_manager(str(picture)) is False
+            run.return_value = SimpleNamespace(returncode=0)
+            assert host_open.show_in_file_manager(str(picture)) is True
+        run.assert_called_with(["open", "-R", str(picture)], check=False)
+
+        run.reset_mock()
+        with mock.patch.object(host_open.sys, "platform", "linux"):
+            assert host_open.show_in_file_manager(str(picture)) is True
+        run.assert_called_once_with(["xdg-open", str(tmp_path)], check=False)
+
+
 # ---------------------------------------------------------------------------
 # The folder tree's `Open in file manager`: the same spawn, for a directory
 # ---------------------------------------------------------------------------
@@ -12783,7 +12843,7 @@ def test_a_junction_is_listed_as_a_link_and_never_walked(tmp_path, monkeypatch):
                 st_mode=stat.S_IFDIR,
                 st_size=0,
                 st_mtime_ns=0,
-                st_reparse_tag=model_files_routes._JUNCTION_TAG,
+                st_reparse_tag=JUNCTION_TAG,
             )
         return real_lstat(path, *args, **kwargs)
 

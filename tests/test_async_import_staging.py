@@ -30,6 +30,7 @@ from PIL import Image
 from sqlmodel import select
 
 from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
+from pixlstash.event_types import EventType
 from pixlstash.routes.pictures import _import as import_routes
 from pixlstash.routes.pictures._helpers import _create_picture_imports
 from pixlstash.server import Server
@@ -40,7 +41,7 @@ from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
 from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import wait_for_import_task
+from tests.utils import upload_pictures_and_wait, wait_for_import_task
 
 API = "/api/v1"
 
@@ -542,7 +543,8 @@ def test_a_commit_still_checking_reads_committing_and_keeps_its_files(
     owner_server, monkeypatch
 ):
     """A client whose commit got no answer cannot take a slow one for one that
-    never started; once the commit is refused the session can be cancelled."""
+    never started; once the commit is refused the status says why and the
+    session can be cancelled."""
     srv, client = owner_server
     staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
         "staging_id"
@@ -580,6 +582,48 @@ def test_a_commit_still_checking_reads_committing_and_keeps_its_files(
         committer.join(30)
 
     assert answers[0].status_code == 400, answers[0].text
+    r = client.get(f"{API}/pictures/import/staging/{staging_id}/status")
+    assert r.json()["stage"] == "staging", r.text
+    assert r.json()["error"] == "Cannot import: test-face worker down.", r.text
+    r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+    assert r.json()["stage"] == "cancelled", r.text
+
+
+def test_a_commit_that_fails_after_a_refusal_gives_no_old_reason(
+    owner_server, monkeypatch
+):
+    """A refusal's reason is that commit's: when the next commit fails without
+    a refusal, the status does not give the old reason."""
+    srv, client = owner_server
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("x.png", _png_bytes(), "image/png"))],
+    )
+    worker_unavailable_reason = srv.vault.worker_unavailable_reason
+    monkeypatch.setattr(
+        srv.vault, "worker_unavailable_reason", lambda _: "test-face worker down"
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 400, r.text
+
+    def broken_submit(task):
+        raise RuntimeError("test-runner refused the task")
+
+    monkeypatch.setattr(
+        srv.vault, "worker_unavailable_reason", worker_unavailable_reason
+    )
+    monkeypatch.setattr(srv.vault, "submit_task", broken_submit)
+    failing = TestClient(srv.api, raise_server_exceptions=False)
+    failing.cookies = client.cookies
+    r = failing.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 500, r.text
+
+    r = client.get(f"{API}/pictures/import/staging/{staging_id}/status")
+    assert r.json()["stage"] == "staging", r.text
+    assert r.json()["error"] is None, r.text
     r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
     assert r.json()["stage"] == "cancelled", r.text
 
@@ -1450,6 +1494,72 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
     assert response.status_code == 200, response.text
     next_task_id = response.json()["task_id"]
     assert wait_for_import_task(client, next_task_id)["status"] == "completed"
+
+
+def test_a_one_shot_import_announces_its_pictures_before_it_reports_completed(
+    owner_server, monkeypatch
+):
+    """A caller that polls until "completed" has already been sent the
+    import's announcements, so a watcher it installs next sees none of them."""
+    srv, client = owner_server
+    delivered = []
+    real_notify = srv.vault.notify
+
+    def slow_notify(kind, payload=None):
+        if kind in (EventType.CHANGED_PICTURES, EventType.PICTURE_IMPORTED):
+            time.sleep(0.5)  # a slow listener
+        delivered.append((kind, payload))
+        return real_notify(kind, payload)
+
+    monkeypatch.setattr(srv.vault, "notify", slow_notify)
+    files = [("file", ("a.png", _png_bytes(), "image/png"))]
+
+    status = upload_pictures_and_wait(client, files)
+    assert EventType.PICTURE_IMPORTED in [kind for kind, _ in delivered]
+
+    # Importing the file again after scrapheaping its picture restores it and
+    # imports nothing new.
+    picture_id = status["results"][0]["picture_id"]
+    assert client.delete(f"{API}/pictures/{picture_id}").status_code == 200
+    delivered.clear()
+    upload_pictures_and_wait(client, files)
+    restored = {
+        "source": "external",
+        "origin_client_id": None,
+        "change_kind": "updated",
+    }
+    assert (EventType.CHANGED_PICTURES, restored) in delivered
+
+
+def test_a_staged_import_announces_its_pictures_before_it_reports_completed(
+    owner_server, monkeypatch
+):
+    """The staged import's task is COMPLETED before the vault announces its
+    pictures, so the status waits for the announcement to say "completed"."""
+    srv, client = owner_server
+    delivered = []
+    real_notify = srv.vault.notify
+
+    def slow_notify(kind, payload=None):
+        if kind in (EventType.CHANGED_PICTURES, EventType.PICTURE_IMPORTED):
+            time.sleep(0.5)  # a slow listener
+        delivered.append(kind)
+        return real_notify(kind, payload)
+
+    monkeypatch.setattr(srv.vault, "notify", slow_notify)
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("a.png", _png_bytes((7, 77, 177)), "image/png"))],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+
+    status = _wait_for_stage(client, staging_id, target=("completed",))
+    assert status["imported_count"] == 1, status
+    assert EventType.PICTURE_IMPORTED in delivered
 
 
 def _record_planner_holds(srv, monkeypatch) -> tuple:

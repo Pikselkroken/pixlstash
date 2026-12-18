@@ -363,6 +363,47 @@ def test_update_and_delete_picture_set():
         gc.collect()
 
 
+def test_set_membership_changes_announce_set_ids():
+    """Every membership route names the pictures whose ``set_ids`` changed, so a
+    card's set tabs follow a change made in another window."""
+    temp_dir, client, server = setup_server_with_temp_db()
+    real_notify = server.vault.notify
+    try:
+        picture_id = _import_one_picture(client)
+        resp = client.post("/picture_sets", json={"name": "Tabs"})
+        set_id = resp.json()["picture_set"]["id"]
+        announced = []
+
+        def capture(event_type, data=None):
+            if isinstance(data, dict) and data.get("fields") == ["set_ids"]:
+                announced.append(data["picture_ids"])
+            return real_notify(event_type, data)
+
+        server.vault.notify = capture
+        # `client.request` gets no automatic API prefix, unlike `client.post`.
+        members = f"/api/v1/picture_sets/{set_id}/members"
+        steps = [
+            ("bulk add", "POST", members, {"picture_ids": [picture_id]}),
+            ("remove", "DELETE", f"{members}/{picture_id}", None),
+            ("replace", "PUT", members, {"picture_ids": [picture_id]}),
+            ("evict", "PUT", members, {"picture_ids": [], "allow_empty": True}),
+            ("add", "POST", f"{members}/{picture_id}", None),
+            ("delete set", "DELETE", f"/api/v1/picture_sets/{set_id}", None),
+        ]
+        seen = {}
+        for label, method, path, body in steps:
+            announced.clear()
+            resp = client.request(method, path, json=body)
+            assert resp.status_code == 200, (label, resp.text)
+            seen[label] = list(announced)
+        assert seen == {label: [[picture_id]] for label, *_ in steps}
+    finally:
+        server.vault.notify = real_notify
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_new_sets_rotate_default_icon_and_color():
     """A set created without an appearance differs from the previous one (#457).
 

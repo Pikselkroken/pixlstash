@@ -236,7 +236,7 @@ async function setHideToTray(value) {
 // only reaches a shell started after it, so the row has to say so.
 const shellCommandSub = computed(
   () =>
-    `Puts a pixlstash command in ${shellCommandDir.value || "your user bin directory"} so you can attach libraries and install plugins from a terminal. Open a new terminal.`,
+    `Puts the pixlstash and pixlstash-mcp commands in ${shellCommandDir.value || "your user bin directory"} so you can attach libraries, install plugins and connect an AI agent from a terminal. Open a new terminal.`,
 );
 
 // Installing can be refused (a `pixlstash` the user wrote themselves is in the

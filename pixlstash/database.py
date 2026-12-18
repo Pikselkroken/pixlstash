@@ -34,6 +34,7 @@ from rapidfuzz.distance import Levenshtein
 
 import numpy as np
 
+from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError, create_private_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -368,7 +369,9 @@ def _before_flush_layout_tracker(session, flush_context, instances) -> None:
     whenever something about it changes.
     """
     dirty_pids: set = session.info.setdefault("_layout_dirty_pids", set())
-    for obj in itertools.chain(session.new, session.dirty, session.deleted):
+    # Rebuilt on every access; once per flush, not per row.
+    dirty, deleted = session.dirty, session.deleted
+    for obj in itertools.chain(session.new, dirty, deleted):
         if isinstance(obj, (PictureSetMember, PictureProjectMember)):
             if obj.picture_id is not None:
                 dirty_pids.add(obj.picture_id)
@@ -380,7 +383,7 @@ def _before_flush_layout_tracker(session, flush_context, instances) -> None:
             # narrowing, so face *detection* does not stamp the library.
             changed = (
                 obj.character_id is not None
-                if obj in session.deleted
+                if obj in deleted
                 else _attribute_changed(obj, "character_id")
             )
             if changed:
@@ -389,7 +392,7 @@ def _before_flush_layout_tracker(session, flush_context, instances) -> None:
             # Deliberately NOT session.new: a picture that has just been created
             # is either where the engine placed it or where the owner already
             # had it, and both are true by construction.
-            if obj in session.dirty and _attribute_changed(obj, "project_id"):
+            if obj in dirty and _attribute_changed(obj, "project_id"):
                 dirty_pids.add(obj.id)
 
 
@@ -1026,7 +1029,7 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
     try:
         from alembic import command
         from alembic.config import Config
-        from alembic.util.exc import CommandError
+        from alembic.script import ScriptDirectory
     except Exception as exc:
         logger.error("Alembic is required for database migrations: %s", exc)
         raise
@@ -1061,46 +1064,48 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
     # connection. Alembic must use it rather than reopening the path and giving
     # a replacement database migration authority.
     config.attributes["connection"] = connection
+    script = ScriptDirectory.from_config(config)
+    known = {rev.revision for rev in script.walk_revisions()}
 
     if db_exists:
-        inspector = sa_inspect(connection)
         table_names = [
             name
-            for name in inspector.get_table_names()
+            for name in sa_inspect(connection).get_table_names()
             if not name.startswith("sqlite_")
         ]
-        has_version = "alembic_version" in table_names
-        if has_version:
-            try:
-                command.upgrade(config, "head")
-                # Alembic is running on our already-open, security-validated
-                # SQLAlchemy connection. Introspection above may have started
-                # an implicit SQLAlchemy 2.x transaction before Alembic enters
-                # its own context; without this explicit commit, upgrades of an
-                # existing vault can be rolled back when the connection closes.
+        if "alembic_version" in table_names:
+            unknown = schema_compat.unknown_revisions(connection, known)
+            if unknown:
+                # Another build migrated this vault. Nothing here may migrate or
+                # restamp it, or that build would run its migrations again. It
+                # opens as it is only if that build was newer than this one and
+                # left a floor this one knows (schema_compat).
+                if schema_compat.blocking_revisions(connection, known):
+                    raise RuntimeError(
+                        f"The library at {db_path} is at schema revision "
+                        f"{', '.join(unknown)}, which this version of PixlStash "
+                        "cannot open: it was written by a version that is not "
+                        "simply newer than this one, or that changed the "
+                        "library in a way this one cannot read."
+                    )
+                logger.info(
+                    "Library %s is at %s, newer than this build; it is opened as "
+                    "it is, without migrating.",
+                    db_path,
+                    ", ".join(unknown),
+                )
+                schema_compat.record_older_open(connection, script.get_heads())
                 connection.commit()
                 return
-            except CommandError as exc:
-                msg = str(exc)
-                if "Can't locate revision identified by" in msg:
-                    logger.warning(
-                        "Missing Alembic revision detected (%s). Stamping head.",
-                        msg,
-                    )
-                    try:
-                        command.stamp(config, "head")
-                    except CommandError as stamp_exc:
-                        if "Can't locate revision identified by" in str(stamp_exc):
-                            logger.warning(
-                                "Stamp failed due to missing revision; clearing alembic_version and retrying."
-                            )
-                            connection.exec_driver_sql("DELETE FROM alembic_version")
-                            connection.commit()
-                            command.stamp(config, "head")
-                        else:
-                            raise
-                    return
-                raise
+            command.upgrade(config, "head")
+            schema_compat.write_floor(connection, known)
+            # Alembic is running on our already-open, security-validated
+            # SQLAlchemy connection. Introspection above may have started
+            # an implicit SQLAlchemy 2.x transaction before Alembic enters
+            # its own context; without this explicit commit, upgrades of an
+            # existing vault can be rolled back when the connection closes.
+            connection.commit()
+            return
         if table_names:
             logger.info(
                 "Existing database without Alembic version table detected; "
@@ -1108,33 +1113,13 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
             )
             command.stamp(config, "0001_baseline")
             command.upgrade(config, "head")
+            schema_compat.write_floor(connection, known)
             connection.commit()
             return
 
-    try:
-        command.upgrade(config, "head")
-        connection.commit()
-    except CommandError as exc:
-        msg = str(exc)
-        if "Can't locate revision identified by" in msg:
-            logger.warning(
-                "Missing Alembic revision detected (%s). Stamping head.",
-                msg,
-            )
-            try:
-                command.stamp(config, "head")
-            except CommandError as stamp_exc:
-                if "Can't locate revision identified by" in str(stamp_exc):
-                    logger.warning(
-                        "Stamp failed due to missing revision; clearing alembic_version and retrying."
-                    )
-                    connection.exec_driver_sql("DELETE FROM alembic_version")
-                    connection.commit()
-                    command.stamp(config, "head")
-                else:
-                    raise
-            return
-        raise
+    command.upgrade(config, "head")
+    schema_compat.write_floor(connection, known)
+    connection.commit()
 
 
 def _ensure_user_stack_strictness(connection) -> None:

@@ -1477,7 +1477,7 @@ def _extensions_answer(monkeypatch, answer, loader=None):
     ``GET /object_info/PixlStashCheckpointLoader`` (*loader*; ``{}``, no such
     class, by default)."""
 
-    def fake_get(url, timeout):
+    def fake_get(url, timeout, allow_redirects=True, proxies=None):
         got = answer
         if "/object_info/" in url:
             got = {} if loader is None else loader
@@ -2627,6 +2627,7 @@ _COMFYUI_SCOPE_REQUESTS = {
     ("GET", f"{API}/picture_sets"): (f"{API}/picture_sets", None),
     ("GET", f"{API}/characters"): (f"{API}/characters", None),
     ("GET", f"{API}/sort_mechanisms"): (f"{API}/sort_mechanisms", None),
+    ("GET", f"{API}/studio/overview"): (f"{API}/studio/overview", None),
     ("GET", f"{API}/pictures"): (f"{API}/pictures", None),
     ("GET", f"{API}/pictures/count"): (f"{API}/pictures/count", None),
     ("GET", f"{API}/pictures/comfyui_models"): (
@@ -2737,6 +2738,14 @@ _COMFYUI_SCOPE_REFUSED = (
     # A sibling of the admitted count, with its policy and its prefix: the
     # admission is that one route, not the listing family.
     ("GET", f"{API}/pictures/stats", f"{API}/pictures/stats", None),
+    # The Studio's overview is admitted, not the Studio: a scene is another
+    # route under the same prefix.
+    (
+        "GET",
+        f"{API}/studio/scenes/{{scene_id}}",
+        f"{API}/studio/scenes/{_NO_ROW}",
+        None,
+    ),
     # The shape of an admitted template (a character's field), another route.
     (
         "GET",
@@ -6568,6 +6577,115 @@ def test_a_built_in_a_release_changed_is_updated_as_a_new_version(
     # Idempotent: the next start finds the copy holding the file.
     comfyui_module.list_builtin_workflows(hub)
     assert len(workflow_versions.list_versions(hub, key)) == 2
+
+
+def test_a_release_that_only_declares_a_type_updates_the_built_in(
+    workflow_env, tmp_path, monkeypatch
+):
+    """The Z-Image Face Detailer was filed before its file declared it a
+    detailer. Wrong if that copy stays an inpaint card ("Not a face detailer"
+    on the Detail face menu), or if a start with nothing new writes a version.
+    """
+    name = "Z-Image Face Detailer (PixlStash).json"
+    path = _shipped_builtin(tmp_path, monkeypatch, name)
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    older = {k: v for k, v in declared.items() if k != "pixlstash_workflow_type"}
+    path.write_text(json.dumps(older), encoding="utf-8")
+    (key,) = comfyui_module.list_builtin_workflows(hub)
+    assert _by_key(_cards(owner))[key]["type"] == "inpaint"
+
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    comfyui_module.list_builtin_workflows(hub)
+    assert _by_key(_cards(owner))[key]["type"] == "detailer"
+    assert [v["source"] for v in workflow_versions.list_versions(hub, key)] == [
+        workflow_versions.FROM_RELEASE,
+        "builtin",
+    ]
+
+    comfyui_module.list_builtin_workflows(hub)
+    assert len(workflow_versions.list_versions(hub, key)) == 2
+
+    # The owner's save that changes only those keys is theirs: the graph
+    # hashes the same, and the next start must not store the file back.
+    edited = {
+        k: v
+        for k, v in manual_document(hub, key).items()
+        if k != "pixlstash_workflow_type"
+    }
+    comfyui_module.store_over_workflow(hub, key, edited, "mcp", expected_version=2)
+    comfyui_module.list_builtin_workflows(hub)
+    assert [v["source"] for v in workflow_versions.list_versions(hub, key)][0] == "mcp"
+    assert _by_key(_cards(owner))[key]["type"] == "inpaint"
+
+
+def test_a_key_only_release_skips_a_save_made_meanwhile_and_follows_a_revert(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Wrong if an owner's key-only save made while start-up reads the copy is
+    buried under the release, or if the release is withheld once the owner
+    went back to the version filed."""
+    name = "Z-Image Face Detailer (PixlStash).json"
+    path = _shipped_builtin(tmp_path, monkeypatch, name)
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    older = {k: v for k, v in declared.items() if k != "pixlstash_workflow_type"}
+    path.write_text(json.dumps(older), encoding="utf-8")
+    (key,) = comfyui_module.list_builtin_workflows(hub)
+    path.write_text(json.dumps(declared), encoding="utf-8")
+
+    real_written = comfyui_module._keys_start_up_wrote
+
+    def save_meanwhile(hub_, workflow_id):
+        monkeypatch.setattr(comfyui_module, "_keys_start_up_wrote", real_written)
+        edited = {
+            k: v
+            for k, v in manual_document(hub, key).items()
+            if k != "pixlstash_parameters"
+        }
+        comfyui_module.store_over_workflow(hub, key, edited, "mcp", expected_version=1)
+        return real_written(hub_, workflow_id)
+
+    monkeypatch.setattr(comfyui_module, "_keys_start_up_wrote", save_meanwhile)
+    comfyui_module.list_builtin_workflows(hub)
+    sources = [v["source"] for v in workflow_versions.list_versions(hub, key)]
+    assert sources == ["mcp", "builtin"]
+
+    # The owner's save stays theirs at the next start too.
+    comfyui_module.list_builtin_workflows(hub)
+    assert len(workflow_versions.list_versions(hub, key)) == 2
+
+    # Back to the version filed, the copy is untouched again.
+    with hub.transaction() as conn:
+        workflow_versions.restore_version(conn, key, 1)
+    comfyui_module.list_builtin_workflows(hub)
+    assert workflow_versions.list_versions(hub, key)[0]["source"] == (
+        workflow_versions.FROM_RELEASE
+    )
+    assert _by_key(_cards(owner))[key]["type"] == "detailer"
+
+
+def test_no_shipped_built_in_gets_a_version_at_a_second_start(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Wrong if any shipped file's own keys read as changed against the copy
+    just filed from it: that built-in would gain a version at every start."""
+    hub = workflow_env.server.hub
+    _builtin_folder(
+        tmp_path,
+        monkeypatch,
+        {
+            entry: entry
+            for entry in os.listdir(REAL_BUILTIN_DIR)
+            if entry.endswith(".json")
+        },
+    )
+    filed = comfyui_module.list_builtin_workflows(hub)
+    assert filed
+    comfyui_module.list_builtin_workflows(hub)
+    assert {key: len(workflow_versions.list_versions(hub, key)) for key in filed} == {
+        key: 1 for key in filed
+    }
 
 
 def test_a_built_in_the_owner_edited_keeps_their_graph_after_a_release(
@@ -22312,6 +22430,103 @@ def test_the_runs_pictures_are_linked_to_the_person(runnable, person_lora):
         runnable.owner.delete(f"{API}/characters/{other}")
 
 
+def test_an_edit_names_the_face_where_its_source_shows_the_person(
+    runnable, person_lora
+):
+    """Detail face on the smaller of two people: their LoRA's name goes on the
+    face where the source shows them, not on the larger face beside it. A
+    source of another size says nothing about where anyone is."""
+    server, picture_id = runnable.server, runnable.picture_id
+    created = runnable.owner.post(f"{API}/characters", json={"name": "Someone"})
+    assert created.status_code == 200, created.text
+    other = created.json()["character"]["id"]
+    small, large = [100, 100, 200, 200], [600, 100, 900, 400]
+    source_ids: list[int] = []
+    before: dict = {}
+
+    def seed(session, source_size):
+        picture = session.get(Picture, picture_id)
+        before.setdefault(
+            "fields",
+            (
+                picture.width,
+                picture.height,
+                picture.source_picture_id,
+                picture.pending_character_id,
+            ),
+        )
+        source = Picture(
+            file_path=f"source_{len(source_ids)}.png",
+            width=source_size[0],
+            height=source_size[1],
+            deleted=False,
+        )
+        session.add(source)
+        session.commit()
+        source_ids.append(source.id)
+        session.add(
+            Face(
+                picture_id=source.id,
+                face_index=0,
+                character_id=person_lora,
+                bbox=small,
+            )
+        )
+        session.add(
+            Face(picture_id=source.id, face_index=1, character_id=other, bbox=large)
+        )
+        session.exec(delete(Face).where(Face.picture_id == picture_id))
+        picture.width, picture.height = 1000, 500
+        picture.source_picture_id = source.id
+        picture.pending_character_id = person_lora
+        session.add(picture)
+        # The person's face is neither the first nor the largest.
+        session.add(Face(picture_id=picture_id, face_index=0, bbox=large))
+        session.add(Face(picture_id=picture_id, face_index=1, bbox=small))
+        session.commit()
+
+    def faces(session):
+        return {
+            face.face_index: face.character_id
+            for face in session.exec(
+                select(Face).where(Face.picture_id == picture_id)
+            ).all()
+        }
+
+    def clear(session):
+        ids = [picture_id, *source_ids]
+        session.exec(delete(Face).where(Face.picture_id.in_(ids)))
+        picture = session.get(Picture, picture_id)
+        if "fields" in before:
+            # Before the sources go: the picture's source is a foreign key.
+            (
+                picture.width,
+                picture.height,
+                picture.source_picture_id,
+                picture.pending_character_id,
+            ) = before["fields"]
+            session.add(picture)
+        session.flush()
+        session.exec(delete(Picture).where(Picture.id.in_(source_ids)))
+        session.commit()
+
+    try:
+        server.vault.db.run_task(lambda session: seed(session, (1000, 500)))
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
+        assert server.vault.db.run_task(faces) == {0: None, 1: person_lora}
+
+        server.vault.db.run_task(lambda session: seed(session, (2000, 1000)))
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
+        assert server.vault.db.run_task(faces) == {0: person_lora, 1: None}
+    finally:
+        server.vault.db.run_task(clear)
+        runnable.owner.delete(f"{API}/characters/{other}")
+
+
 def test_a_deleted_person_keeps_no_lora_and_no_pending_picture(runnable, person_lora):
     """The next person created gets the id, and must get neither with it."""
     server, picture_id = runnable.server, runnable.picture_id
@@ -29578,8 +29793,6 @@ def test_a_layout_that_cannot_be_kept_never_fails_the_save(saving):
 
 
 def test_a_hub_failure_while_writing_a_layout_never_fails_the_save(saving):
-    import sqlite3
-
     r = _put_graph(saving, saving.manual, _strength(0.7), editor=_editor())
     assert r.status_code == 200, r.text
 
