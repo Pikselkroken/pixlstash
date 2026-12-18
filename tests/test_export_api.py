@@ -1057,6 +1057,35 @@ def test_a_binned_stack_exports_each_binned_picture():
         gc.collect()
 
 
+def test_a_selection_named_in_the_body_exports_only_its_pictures():
+    """A selection's ids go in the body, so a large one makes no URL a proxy
+    refuses (#3496); the options stay in the query string."""
+    temp_dir, client, server = _setup()
+    try:
+        chosen = _upload_picture(client, "Bad1.png")
+        _upload_picture(client, "Bad2.png")
+        resp = client.post(
+            "/pictures/export",
+            params={"caption_mode": "none", "use_original_file_names": "true"},
+            json={"picture_ids": [chosen]},
+        )
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        _wait_for_export(client, task_id)
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+        assert resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+            assert [os.path.splitext(n)[0] for n in zf.namelist()] == ["Bad1"]
+
+        # No ids would read as the whole library.
+        resp = client.post("/pictures/export", json={"picture_ids": []})
+        assert resp.status_code == 422, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 # ---------------------------------------------------------------------------
 # Export to folder (#291): writes straight onto the host disk instead of
 # packaging a ZIP to download, then opens the destination in the host file
@@ -1113,6 +1142,47 @@ def test_pictures_export_folder_writes_files_and_opens_it():
             f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
         )
         assert resp.status_code == 404
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_selection_named_in_the_body_exports_to_a_folder():
+    from unittest import mock
+
+    temp_dir, client, server = _setup()
+    try:
+        chosen = _upload_picture(client, "Bad1.png")
+        _upload_picture(client, "Bad2.png")
+        destination = os.path.join(temp_dir.name, "destination")
+        os.makedirs(destination)
+        params = {
+            "destination": destination,
+            "caption_mode": "none",
+            "use_original_file_names": "true",
+        }
+
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ):
+            resp = client.post(
+                "/pictures/export/folder/selection",
+                params=params,
+                json={"picture_ids": [chosen]},
+            )
+            assert resp.status_code == 200, resp.text
+            _wait_for_export(client, resp.json()["task_id"])
+
+        assert [os.path.splitext(n)[0] for n in os.listdir(destination)] == ["Bad1"]
+        # The folder export's checks on the destination still apply.
+        resp = client.post(
+            "/pictures/export/folder/selection",
+            params=params,
+            json={"picture_ids": [chosen]},
+        )
+        assert resp.status_code == 409, resp.text
     finally:
         server.close()
         temp_dir.cleanup()

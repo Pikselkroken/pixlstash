@@ -1049,6 +1049,22 @@ class TestReadTokenBlocksWrites(_SharedPictureLibrary):
             f"READ token should not PATCH user config, got {r.status_code}: {r.text}"
         )
 
+    def test_can_export_a_selection_but_not_to_a_host_folder(self, library_env):
+        """POST /pictures/export carries the ids the GET export takes in its
+        query, so a READ token may start it; the folder form writes to the
+        host and stays closed."""
+        folder = f"{API}/pictures/export/folder/selection"
+        assert_real_route(library_env.server.api, "POST", folder)
+        reader = bearer_client(library_env.server, library_env.read_token)
+        body = {"picture_ids": library_env.picture_ids}
+
+        r = reader.post(f"{API}/pictures/export", json=body)
+        assert r.status_code == 200, r.text
+
+        r = reader.post(folder, params={"destination": "/nonexistent"}, json=body)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == "Token is read-only"
+
     def test_cannot_restore_deleted_pictures(self, library_env):
         r = TestClient(library_env.server.api).post(
             f"{API}/pictures/scrapheap/restore",
@@ -2337,6 +2353,31 @@ class TestResourceScopedReadTokenIsolation:
     # from the "block non-GET for READ tokens" rule.  A scoped token must only
     # ever receive data for ids inside its grant; posting an out-of-scope id
     # (pic_b) must never leak it back.  Regression guard for the BOLA fix.
+
+    def test_an_export_named_in_the_body_cannot_include_out_of_scope_pictures(
+        self, env
+    ):
+        """The owner's export of both pictures takes both; the set-A token's
+        takes only pic_a."""
+        body = {"picture_ids": [env.pic_a, env.pic_b]}
+        for client, total in (
+            (env.owner_client, 2),
+            (bearer_client(env.server, env.token_a), 1),
+        ):
+            r = client.post(f"{API}/pictures/export", json=body)
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                sr = client.get(
+                    f"{API}/pictures/export/status", params={"task_id": task_id}
+                )
+                assert sr.status_code == 200, sr.text
+                if sr.json()["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert sr.json()["status"] == "completed", sr.json()
+            assert sr.json()["total"] == total, sr.json()
 
     def test_bulk_fetch_tags_cannot_leak_out_of_scope_pictures(self, env):
         r = TestClient(env.server.api).post(
