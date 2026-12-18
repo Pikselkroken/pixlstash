@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
   getPictureStackId,
+  groupCardsByStackId,
+  indexCardsById,
   normalizeStackIdValue,
   getStackPositionValue,
   getStackSmartScoreValue,
@@ -173,6 +175,24 @@ describe('buildStackLeaderMap', () => {
     const leaders = buildStackLeaderMap(images)
     expect(leaders.size).toBe(1)
   })
+
+  it('picks the cover, not the first member in grid order (#3709)', () => {
+    const images = [
+      { id: 11, stack_id: 1, stack_position: 2 },
+      { id: 12, stack_id: 1 },
+      { id: 10, stack_id: 1, stack_position: 0 },
+      { id: 13, stack_id: 1, stack_position: 1 },
+    ]
+    expect(buildStackLeaderMap(images).get('1')).toBe('10')
+  })
+
+  it('keeps the first member met when none has a position', () => {
+    const images = [
+      { id: 11, stack_id: 1 },
+      { id: 10, stack_id: 1 },
+    ]
+    expect(buildStackLeaderMap(images).get('1')).toBe('11')
+  })
 })
 
 describe('getStackBadgeCount', () => {
@@ -241,5 +261,30 @@ describe('stackOrdinal', () => {
     expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 111].map(stackOrdinal)).toEqual([
       '1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '23rd', '111th',
     ])
+  })
+})
+
+// The grid's id indexes (ImageGrid's gridCardById and gridCardsByStackId).
+describe('indexCardsById', () => {
+  it('finds each card by its id as a string and skips cards with no id', () => {
+    const a = { id: 1 }
+    const b = { id: '2' }
+    const byId = indexCardsById([a, b, { name: 'no id' }, null])
+    expect([...byId.keys()]).toEqual(['1', '2'])
+    expect(byId.get('1')).toBe(a)
+    expect(byId.get('2')).toBe(b)
+  })
+})
+
+describe('groupCardsByStackId', () => {
+  it('groups stacked cards in grid order and skips unstacked ones', () => {
+    const a = { id: 1, stack_id: 7 }
+    const loose = { id: 2 }
+    const b = { id: 3, stack_id: 7 }
+    const c = { id: 4, stackId: 9 }
+    const byStack = groupCardsByStackId([a, loose, b, c, { stack_id: 7 }])
+    expect([...byStack.keys()]).toEqual(['7', '9'])
+    expect(byStack.get('7')).toEqual([a, b])
+    expect(byStack.get('9')).toEqual([c])
   })
 })
