@@ -1175,9 +1175,14 @@
 .lightbox-canvas--map-under .compare-exit {
   right: var(--space-1);
   bottom: calc(
-    var(--space-6) + 146px + 2 * var(--control-h-sm) + var(--control-h) + 4 *
-      var(--space-2) + var(--space-3)
+    146px + 2 * var(--control-h-sm) + var(--control-h) + 4 * var(--space-2) +
+      var(--space-3)
   );
+}
+
+/* The undo receipt is centred in the room beside the map, not over its foot. */
+.lightbox-canvas--map-beside ~ .lightbox-receipt-slot {
+  left: 242px;
 }
 
 .compare-exit > button {

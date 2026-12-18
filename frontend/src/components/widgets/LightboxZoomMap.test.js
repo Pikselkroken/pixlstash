@@ -159,6 +159,34 @@ describe("LightboxZoomMap", () => {
     expect(w.find(".zoom-map--wide").exists()).toBe(false);
   });
 
+  it("collapsed, only its button is left, and it keeps the keyboard", async () => {
+    const w = mountMap({ faces: [face("Face 1", 0)] });
+    const toggle = arrow(w, "Collapse the map");
+    toggle.element.focus();
+    await toggle.trigger("click");
+    expect(w.emitted("toggle")).toHaveLength(1);
+    await w.setProps({ collapsed: true });
+    expect(w.findAll("button")).toHaveLength(1);
+    const expand = arrow(w, "Show the map");
+    expect(expand.attributes("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(expand.element);
+    expect(w.emitted("focus-lost")).toBeUndefined();
+    expand.element.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+    expect(w.emitted("focus-lost")).toHaveLength(1);
+  });
+
+  it("collapsed, the button still says who is pinned", () => {
+    const w = mountMap({ collapsed: true, pinned: "Pinned to Maya" });
+    expect(arrow(w, "Pinned to Maya. Show the map").exists()).toBe(true);
+    expect(w.find(".zoom-map-pin-mark").exists()).toBe(true);
+  });
+
+  it("collapsed, landing on another picture does not flash", async () => {
+    const w = mountMap({ collapsed: true });
+    await w.setProps({ picture: { ...PICTURE, id: "8" } });
+    expect(w.find(".zoom-map--flash").exists()).toBe(false);
+  });
+
   it("has no map on a video, just the way out", () => {
     const w = mountMap({ picture: { ...PICTURE, src: "", video: true } });
     expect(w.find(".zoom-map-picture").exists()).toBe(false);

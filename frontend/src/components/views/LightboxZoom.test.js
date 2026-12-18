@@ -953,6 +953,30 @@ describe("Lightbox zoom map", () => {
     expect(map(wrapper).exists()).toBe(true);
   });
 
+  it("stays collapsed on the next picture, and is remembered", async () => {
+    const key = "pixlstash:zoomMapCollapsed";
+    const wrapper = await openZoomed();
+    try {
+      // The stage is 800 wide: open, the map moves the comparison's pill.
+      const beside = () =>
+        wrapper.find(".lightbox-canvas--map-beside").exists();
+      expect(beside()).toBe(true);
+      await click(wrapper, ".zoom-map-toggle");
+      expect(beside()).toBe(false);
+      expect(window.localStorage.getItem(key)).toBe("true");
+      press("ArrowRight");
+      await flush();
+      await measure(wrapper);
+      expect(map(wrapper).exists()).toBe(true);
+      expect(wrapper.find(".zoom-map-out").exists()).toBe(false);
+      await click(wrapper, ".zoom-map-toggle");
+      expect(wrapper.find(".zoom-map-out").exists()).toBe(true);
+      expect(window.localStorage.getItem(key)).toBe("false");
+    } finally {
+      window.localStorage.removeItem(key);
+    }
+  });
+
   it("hides with the controls, and Esc still closes the lightbox", async () => {
     const wrapper = await openZoomed();
     press(" ");

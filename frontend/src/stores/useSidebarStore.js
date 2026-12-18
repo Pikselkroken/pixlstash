@@ -44,6 +44,9 @@ const MODELS_RAIL_KEY = "pixlstash:modelsRailOpen";
 // details beside it, so it defaults OPEN and is then however they left it.
 const LIGHTBOX_RAIL_KEY = "pixlstash:lightboxRailOpen";
 
+// The lightbox's map of a zoomed picture, folded to a small button.
+const ZOOM_MAP_COLLAPSED_KEY = "pixlstash:zoomMapCollapsed";
+
 // The Tags view's Reviews inspector (Open | Archived | Stickers). It is about
 // the screen rather than a selection, so it defaults OPEN and is then however
 // the reader left it.
@@ -65,6 +68,7 @@ export const useSidebarStore = defineStore("sidebar", () => {
   const workflowInspectorOpen = ref(loadFlag(WORKFLOW_INSPECTOR_KEY, true));
   const modelsRailOpen = ref(loadFlag(MODELS_RAIL_KEY, false));
   const lightboxRailOpen = ref(loadFlag(LIGHTBOX_RAIL_KEY, true));
+  const zoomMapCollapsed = ref(loadFlag(ZOOM_MAP_COLLAPSED_KEY, false));
   const reviewsRailOpen = ref(loadFlag(REVIEWS_RAIL_KEY, true));
   // Bumped by whichever screen owns a selection-describing inspector when its
   // selection changes to something NEW. The closed-inspector edge tab and the
@@ -142,6 +146,11 @@ export const useSidebarStore = defineStore("sidebar", () => {
     saveFlag(LIGHTBOX_RAIL_KEY, lightboxRailOpen.value);
   }
 
+  function toggleZoomMap() {
+    zoomMapCollapsed.value = !zoomMapCollapsed.value;
+    saveFlag(ZOOM_MAP_COLLAPSED_KEY, zoomMapCollapsed.value);
+  }
+
   function toggleReviewsRail() {
     reviewsRailOpen.value = !reviewsRailOpen.value;
     saveFlag(REVIEWS_RAIL_KEY, reviewsRailOpen.value);
@@ -207,6 +216,7 @@ export const useSidebarStore = defineStore("sidebar", () => {
     workflowInspectorOpen,
     modelsRailOpen,
     lightboxRailOpen,
+    zoomMapCollapsed,
     reviewsRailOpen,
     inspectorNudge,
     tasksPillRequest,
@@ -224,6 +234,7 @@ export const useSidebarStore = defineStore("sidebar", () => {
     setModelsRailOpen,
     toggleModelsRail,
     toggleLightboxRail,
+    toggleZoomMap,
     toggleReviewsRail,
     showTasksTab,
     showCardInInspector,

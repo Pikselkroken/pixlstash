@@ -4,11 +4,17 @@
        When a face is out of view, a button on top goes to it. The face being
        looked at can be pinned: every picture then opens on it. The panel keeps
        its own clicks: through to the canvas they would hide the chrome, or
-       close the lightbox from the dark area beside the picture. -->
+       close the lightbox from the dark area beside the picture. Collapsed, only
+       its toggle is left, see-through until pointed at. -->
   <div
     v-if="shown && picture"
     class="zoom-map"
-    :class="{ 'zoom-map--wide': wide, 'zoom-map--flash': flashing }"
+    :class="{
+      'zoom-map--collapsed': collapsed,
+      'zoom-map--wide': wide && !collapsed,
+      'zoom-map--flash': flashing && !collapsed,
+      'zoom-map--row': !zoomed,
+    }"
     role="group"
     aria-label="Where you are in the picture"
     @click.stop
@@ -17,85 +23,103 @@
     @touchmove.stop
     @touchend.stop
   >
-    <!-- On, the whole row is the way off: it says who is pinned. -->
+    <template v-if="!collapsed">
+      <!-- On, the whole row is the way off: it says who is pinned. -->
+      <AppButton
+        v-if="pinned"
+        class="zoom-map-pinned"
+        variant="ghost"
+        size="sm"
+        on-dark
+        icon-left="pin"
+        tooltip="Unpin: the next pictures keep the zoom, not the face"
+        aria-pressed="true"
+        @click="act('unpin')"
+      >
+        <span class="zoom-map-pinned-text">{{ pinned }}</span>
+        <v-icon size="16">mdi-close</v-icon>
+      </AppButton>
+      <AppButton
+        v-else-if="facing"
+        class="zoom-map-pin"
+        variant="outline"
+        size="sm"
+        on-dark
+        icon-left="pin-outline"
+        tooltip="Show this face like this on every picture you open"
+        @click="act('pin', facing.index)"
+        >Pin {{ facing.label }}</AppButton
+      >
+      <div v-if="target" class="zoom-map-faces">
+        <AppButton
+          v-if="away.length > 1"
+          variant="ghost"
+          size="sm"
+          on-dark
+          icon-only
+          icon-left="chevron-left"
+          tooltip="Previous face"
+          @click="step(-1)"
+        />
+        <AppButton
+          class="zoom-map-face"
+          variant="secondary"
+          size="sm"
+          on-dark
+          @click="goToFace"
+          >Zoom to {{ target.label }}</AppButton
+        >
+        <AppButton
+          v-if="away.length > 1"
+          variant="ghost"
+          size="sm"
+          on-dark
+          icon-only
+          icon-left="chevron-right"
+          tooltip="Next face"
+          @click="step(1)"
+        />
+      </div>
+      <button
+        v-if="zoomed"
+        type="button"
+        class="zoom-map-out"
+        aria-label="Zoom out to the whole picture"
+        aria-keyshortcuts="Z"
+        @click="emit('zoom-out')"
+      >
+        <span v-if="!picture.video" class="zoom-map-picture" :style="mapSize">
+          <img :src="picture.src" alt="" draggable="false" />
+          <span class="zoom-map-frame" :style="boxStyle(frame)"></span>
+          <span
+            v-if="target"
+            class="zoom-map-target"
+            :style="boxStyle(target.box)"
+          ></span>
+        </span>
+        <span class="zoom-map-caption">
+          <v-icon size="18">mdi-magnify-minus-outline</v-icon>
+          Zoom out
+          <kbd aria-hidden="true">Z</kbd>
+        </span>
+      </button>
+    </template>
+    <v-icon v-if="collapsed && pinned" class="zoom-map-pin-mark" size="16"
+      >mdi-pin</v-icon
+    >
+    <!-- One button in both states, so the keyboard stays on it. -->
     <AppButton
-      v-if="pinned"
-      class="zoom-map-pinned"
+      class="zoom-map-toggle"
       variant="ghost"
       size="sm"
       on-dark
-      icon-left="pin"
-      tooltip="Unpin: the next pictures keep the zoom, not the face"
-      aria-pressed="true"
-      @click="act('unpin')"
-    >
-      <span class="zoom-map-pinned-text">{{ pinned }}</span>
-      <v-icon size="16">mdi-close</v-icon>
-    </AppButton>
-    <AppButton
-      v-else-if="facing"
-      class="zoom-map-pin"
-      variant="outline"
-      size="sm"
-      on-dark
-      icon-left="pin-outline"
-      tooltip="Show this face like this on every picture you open"
-      @click="act('pin', facing.index)"
-      >Pin {{ facing.label }}</AppButton
-    >
-    <div v-if="target" class="zoom-map-faces">
-      <AppButton
-        v-if="away.length > 1"
-        variant="ghost"
-        size="sm"
-        on-dark
-        icon-only
-        icon-left="chevron-left"
-        tooltip="Previous face"
-        @click="step(-1)"
-      />
-      <AppButton
-        class="zoom-map-face"
-        variant="secondary"
-        size="sm"
-        on-dark
-        @click="goToFace"
-        >Zoom to {{ target.label }}</AppButton
-      >
-      <AppButton
-        v-if="away.length > 1"
-        variant="ghost"
-        size="sm"
-        on-dark
-        icon-only
-        icon-left="chevron-right"
-        tooltip="Next face"
-        @click="step(1)"
-      />
-    </div>
-    <button
-      v-if="zoomed"
-      type="button"
-      class="zoom-map-out"
-      aria-label="Zoom out to the whole picture"
-      aria-keyshortcuts="Z"
-      @click="emit('zoom-out')"
-    >
-      <span v-if="!picture.video" class="zoom-map-picture" :style="mapSize">
-        <img :src="picture.src" alt="" draggable="false" />
-        <span class="zoom-map-frame" :style="boxStyle(frame)"></span>
-        <span
-          v-if="target"
-          class="zoom-map-target"
-          :style="boxStyle(target.box)"
-        ></span>
-      </span>
-      <span class="zoom-map-caption">
-        <v-icon size="18">mdi-magnify-minus-outline</v-icon>
-        Zoom out
-        <kbd aria-hidden="true">Z</kbd>
-      </span>
-    </button>
+      icon-only
+      :icon-left="collapsed ? 'arrow-expand' : 'arrow-collapse'"
+      :tooltip="toggleTip"
+      tooltip-location="right"
+      :aria-expanded="!collapsed"
+      @click="toggle"
+    />
   </div>
 </template>
 
@@ -124,6 +148,8 @@ const props = defineProps({
   faces: { type: Array, default: null },
   /** The stage's height in px: the panel stays below the ‹ arrow. */
   stageHeight: { type: Number, default: 0 },
+  /** Folded to the small button that opens it again. */
+  collapsed: { type: Boolean, default: false },
 });
 
 const emit = defineEmits([
@@ -131,8 +157,21 @@ const emit = defineEmits([
   "zoom-to-face",
   "pin",
   "unpin",
+  "toggle",
   "focus-lost",
 ]);
+
+/** Collapsed, its tip is where the pinned person is named. */
+const toggleTip = computed(() => {
+  if (!props.collapsed) return "Collapse the map";
+  return props.pinned ? `${props.pinned}. Show the map` : "Show the map";
+});
+
+function toggle(event) {
+  emit("toggle");
+  // After the mouse the keys are the lightbox's again: Space hides the chrome.
+  if (event.detail) emit("focus-lost");
+}
 
 // ── The faces out of view ───────────────────────────────────────────────────
 /** A face with less than this share of its box on screen gets a button. */
@@ -208,9 +247,9 @@ watch(
   { immediate: true },
 );
 
-/** Half the ‹ arrow, the gap under the panel and above it, and the panel's
- * own two face rows, caption and padding. */
-const PANEL_ROOM_PX = 148;
+/** Half the ‹ arrow, the gap above the panel, and the panel's own two face
+ * rows, caption and padding. */
+const PANEL_ROOM_PX = 124;
 const MIN_MAP_PX = 48;
 
 const mapSize = computed(() => {
@@ -274,12 +313,13 @@ onBeforeUnmount(() => clearTimeout(flashTimer));
 </script>
 
 <style scoped>
-/* Lightbox chrome over a photo, dark in both themes. Its foot is at the top of
-   the --space-6 gutter, which is the undo receipt's lane. */
+/* Lightbox chrome over a photo, dark in both themes. Docked in the stage's
+   bottom left corner, open or collapsed: the two share the left and bottom
+   edges. On a narrow stage the undo receipt moves aside (Lightbox.css). */
 .zoom-map {
   position: absolute;
-  left: var(--space-4);
-  bottom: var(--space-6);
+  left: 0;
+  bottom: 0;
   z-index: var(--z-raised);
   display: flex;
   flex-direction: column;
@@ -287,12 +327,54 @@ onBeforeUnmount(() => clearTimeout(flashTimer));
   box-sizing: border-box;
   padding: var(--space-2);
   border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.2);
-  border-radius: var(--radius-md);
+  border-width: 1px 1px 0 0;
+  border-radius: 0 var(--radius-md) 0 0;
   background: rgba(var(--v-theme-dark-surface), 0.94);
   color: rgb(var(--v-theme-on-dark-surface));
   box-shadow: var(--elevation-4);
   font-size: var(--text-sm);
   cursor: default;
+}
+
+/* See-through as a whole, so the picture under it stays readable. */
+.zoom-map--collapsed {
+  flex-direction: row;
+  align-items: center;
+  padding: var(--space-1);
+  background: var(--scrim-photo-strong);
+  box-shadow: none;
+  opacity: 0.6;
+  transition: opacity var(--dur-1) var(--ease-standard);
+}
+
+.zoom-map--collapsed:hover,
+.zoom-map--collapsed:focus-within {
+  opacity: 1;
+}
+
+.zoom-map-pin-mark {
+  margin-left: var(--space-2);
+}
+
+/* At the end of the caption's row, beside Zoom out rather than in it. */
+.zoom-map-toggle {
+  position: absolute;
+  right: var(--space-2);
+  bottom: calc(var(--space-2) + var(--space-1));
+}
+
+.zoom-map--collapsed .zoom-map-toggle,
+.zoom-map--row .zoom-map-toggle {
+  position: static;
+}
+
+/* At fit there is only the pinned row, and the toggle goes after it. */
+.zoom-map--row {
+  flex-direction: row;
+}
+
+.zoom-map--row .zoom-map-pinned {
+  flex: 1;
 }
 
 /* The widest map, 232px, with the padding and the border. */
@@ -397,7 +479,7 @@ onBeforeUnmount(() => clearTimeout(flashTimer));
   align-items: center;
   gap: var(--space-2);
   height: var(--control-h);
-  padding: 0 var(--space-2);
+  padding: 0 calc(var(--control-h-sm) + var(--space-3)) 0 var(--space-2);
   font-weight: var(--weight-medium);
   white-space: nowrap;
 }

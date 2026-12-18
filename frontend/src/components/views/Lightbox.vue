@@ -338,8 +338,8 @@
           :class="{
             'lightbox-canvas--idle': fullscreenIdle,
             'lightbox-canvas--edge-tab': edgeTabShown,
-            'lightbox-canvas--map-beside': zoomMapShown && stageSize.width < 960,
-            'lightbox-canvas--map-under': zoomMapShown && stageSize.width < 660,
+            'lightbox-canvas--map-beside': zoomMapOpen && stageSize.width < 960,
+            'lightbox-canvas--map-under': zoomMapOpen && stageSize.width < 660,
           }"
           tabindex="0"
           aria-label="Image - right-click or press the menu key for actions"
@@ -848,6 +848,8 @@
             :frame="zoomMapFrame"
             :faces="zoomMapFaces"
             :stage-height="stageSize.height"
+            :collapsed="sidebarStore.zoomMapCollapsed"
+            @toggle="sidebarStore.toggleZoomMap()"
             @zoom-out="zoomOutFromMap"
             @zoom-to-face="zoomToFace"
             @pin="pinFace"
@@ -6787,6 +6789,11 @@ const zoomMapShown = computed(
     (isZoomed.value || !!facePin.value) &&
     !!mapPicture.value &&
     !chromeHidden.value,
+);
+
+/** Up, and not folded to its button. */
+const zoomMapOpen = computed(
+  () => zoomMapShown.value && !sidebarStore.zoomMapCollapsed,
 );
 
 const zoomMapFrame = computed(() =>
