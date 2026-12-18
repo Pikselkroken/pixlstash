@@ -59,6 +59,7 @@ import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useOperationStore } from "../../stores/useOperationStore";
+import { useLibrariesStore } from "../../stores/useLibrariesStore";
 
 enableAutoUnmount(afterEach);
 
@@ -1106,6 +1107,53 @@ describe("the library's tag list", () => {
     await flush();
 
     expect(optionTexts(wrapper)).toEqual(["zebra1Tab"]);
+  });
+
+  it("offers the tags last added, newest first, when the field is focused empty (#3366)", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    const added = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"];
+    // "gone" is on no picture any more; "man" is on this one already.
+    vi.mocked(listTags).mockResolvedValue([
+      ...added.map((tag) => ({ tag, count: 2 })),
+      { tag: "man", count: 5 },
+    ]);
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["gone", "man", ...added]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    input.element.blur();
+    await flush();
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
+
+    input.element.focus();
+    await flush();
+
+    expect(input.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.find('[role="listbox"]').attributes("aria-label")).toBe(
+      "Recent tags",
+    );
+    // Six, newest first; no Tab to take one, so Tab still leaves the field.
+    expect(optionTexts(wrapper)).toEqual([
+      "golf2",
+      "foxtrot2",
+      "echo2",
+      "delta2",
+      "charlie2",
+      "bravo2",
+    ]);
+
+    // Another library keeps its own list.
+    input.element.blur();
+    libraries.libraries = [{ uuid: "lib-b", name: "B", is_active: true }];
+    input.element.focus();
+    await flush();
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
   });
 
   it("marks the new session's anomalies only", async () => {

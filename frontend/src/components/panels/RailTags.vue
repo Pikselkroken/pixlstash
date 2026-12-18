@@ -41,7 +41,7 @@
         :id="listId"
         class="rail-tags__sugg"
         role="listbox"
-        aria-label="Tag suggestions"
+        :aria-label="query ? 'Tag suggestions' : 'Recent tags'"
       >
         <!-- mousedown only keeps the field focused; the click picks. -->
         <span
@@ -61,7 +61,9 @@
           >
           <span class="rail-chip__n">{{ item.note }}</span>
           <!-- The completion Tab will take, marked on the chip itself. -->
-          <kbd v-if="i === tabTarget" class="fm-kbd" aria-hidden="true">Tab</kbd>
+          <kbd v-if="query && i === tabTarget" class="fm-kbd" aria-hidden="true"
+            >Tab</kbd
+          >
         </span>
       </div>
       <p v-if="tagError" class="rail-tags__note rail-tags__note--error" role="alert">
@@ -656,6 +658,7 @@ import {
   useTagClipboardStore,
 } from "../../stores/useTagClipboardStore";
 import { useFilterListsStore } from "../../stores/useFilterListsStore";
+import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
@@ -666,6 +669,7 @@ import { hasNativeCopyContext, isTypingTarget } from "../../utils/dom.js";
 import { formatSentinelTag } from "../../utils/tags.js";
 import { chipText, colourKey, NEUTRAL_KEYS } from "../../utils/tagColour.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
+import { withRecent } from "../../utils/recentValues";
 import { vSubmenuFit } from "../../utils/submenuFit";
 import KeyCap from "../widgets/KeyCap.vue";
 import Tooltip from "../widgets/Tooltip.vue";
@@ -699,6 +703,8 @@ const emit = defineEmits(["tags-applied", "leave", "hover-tag"]);
 // reads wait for it to settle rather than going out for every step of it.
 const SETTLE_MS = 250;
 const SUGGESTIONS = 6;
+// The tags last added from the field, newest first, one list per library.
+const RECENT_TAGS_KEY = "pixlstash:recentTags:";
 // Rejections fainter than this are folded behind a link; anomalies never are.
 const FAINT_PCT = 25;
 
@@ -1440,23 +1446,78 @@ const listId = `rail-tag-suggestions-${(listSerial.n += 1)}`;
 
 const query = computed(() => draft.value.trim().toLowerCase());
 
+// Per library: a switch reloads the page, and the next library has its own
+// key. With no library known (a share or read-only session) nothing is kept.
+const librariesStore = useLibrariesStore();
+const recentKey = computed(() => {
+  const uuid = librariesStore.activeLibrary?.uuid;
+  return uuid ? `${RECENT_TAGS_KEY}${uuid}` : "";
+});
+const recentTags = ref([]);
+
+function readRecentTags() {
+  if (!recentKey.value) return [];
+  try {
+    const list = JSON.parse(localStorage.getItem(recentKey.value) || "[]");
+    return Array.isArray(list) ? list.filter((v) => typeof v === "string" && v) : [];
+  } catch (e) {
+    console.warn(`Couldn't read the recent tags under ${recentKey.value}`, e);
+    return [];
+  }
+}
+
+/** Put *tags* first among the recent tags, the first of them newest. */
+function rememberTags(tags) {
+  if (!recentKey.value) return;
+  let list = readRecentTags();
+  for (const tag of [...tags].reverse()) list = withRecent(list, tag);
+  recentTags.value = list;
+  try {
+    localStorage.setItem(recentKey.value, JSON.stringify(list));
+  } catch (e) {
+    console.warn(`Couldn't remember the recent tags under ${recentKey.value}`, e);
+  }
+}
+
 /**
  * Library tags that start with what is typed, none the whole selection
- * already has. Each says how much of the selection has it, or else how many
- * pictures in the library do.
+ * already has. With nothing typed, the tags last added from the field,
+ * newest first, among those the library still has. Each says how much of the
+ * selection has it, or else how many pictures in the library do.
  */
 const suggestions = computed(() => {
-  if (!query.value) return [];
   const coverage = new Map(
     applied.value.map((t) => [t.name.toLowerCase(), t.count]),
   );
   const total = totalWithTagData.value;
-  return library.value
-    .filter((item) => {
-      const tag = String(item?.tag || "").toLowerCase();
-      return tag.startsWith(query.value) && coverage.get(tag) !== total;
-    })
-    .sort((a, b) => (b.count || 0) - (a.count || 0))
+  const wanted = (item) =>
+    coverage.get(String(item?.tag || "").toLowerCase()) !== total;
+  let items;
+  if (query.value) {
+    items = library.value
+      .filter(
+        (item) =>
+          String(item?.tag || "").toLowerCase().startsWith(query.value) &&
+          wanted(item),
+      )
+      .sort((a, b) => (b.count || 0) - (a.count || 0));
+  } else {
+    // A tag no picture has any more is gone from the library list. The
+    // spelling added is looked up first, then any case of it.
+    const byTag = new Map(library.value.map((item) => [item?.tag, item]));
+    const byFold = new Map(
+      [...library.value].reverse().map((item) => [fold(item?.tag), item]),
+    );
+    const seen = new Set();
+    items = recentTags.value
+      .map((tag) => byTag.get(tag) ?? byFold.get(fold(tag)))
+      .filter((item) => {
+        if (!item || seen.has(item.tag) || !wanted(item)) return false;
+        seen.add(item.tag);
+        return true;
+      });
+  }
+  return items
     .slice(0, SUGGESTIONS)
     .map((item) => {
       const on = coverage.get(item.tag.toLowerCase());
@@ -1490,6 +1551,10 @@ watch(draft, () => {
 
 function onFocus() {
   focused.value = true;
+  // An Esc on the recent tags lasts until the field is left.
+  if (!draft.value) dismissedFor.value = null;
+  // Read again each time: another rail or window may have added tags since.
+  recentTags.value = readRecentTags();
   fetchLibrary();
 }
 
@@ -1521,8 +1586,10 @@ async function commit() {
   dismissedFor.value = null;
   retagNote.value = "";
   keepInSight(tags);
-  if (await addTagsToAll(tags)) void fetchLibrary({ force: true });
-  else if (!draft.value) draft.value = sent;
+  if (await addTagsToAll(tags)) {
+    rememberTags(tags);
+    void fetchLibrary({ force: true });
+  } else if (!draft.value) draft.value = sent;
 }
 
 function onKey(event) {
@@ -1544,9 +1611,9 @@ function onKey(event) {
     event.preventDefault();
     suggestionIndex.value = Math.max(suggestionIndex.value - 1, -1);
   } else if (event.key === "Tab" && !isImeKey(event)) {
-    // Tab completes, never writes. With nothing to complete it falls through
-    // and focus moves on (WCAG 2.1.2).
-    if (!suggestionsOpen.value) return;
+    // Tab completes, never writes. With nothing to complete, or nothing typed
+    // (the recent tags), it falls through and focus moves on (WCAG 2.1.2).
+    if (!suggestionsOpen.value || !query.value) return;
     event.preventDefault();
     fill(list[tabTarget.value]);
   } else if (event.key === "Escape") {
