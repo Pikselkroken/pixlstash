@@ -682,7 +682,10 @@ describe("Lightbox exits - dark area and middle click", () => {
     return wrapper;
   }
 
-  async function clickAt(wrapper, { down, up = down, pointerType = "mouse" }) {
+  async function clickAt(
+    wrapper,
+    { down, via, up = down, pointerType = "mouse" },
+  ) {
     const target = wrapper.find(".lightbox-media-inner").element;
     const pd = new MouseEvent("pointerdown", {
       bubbles: true,
@@ -694,6 +697,15 @@ describe("Lightbox exits - dark area and middle click", () => {
     target.dispatchEvent(
       new MouseEvent("mousedown", { bubbles: true, detail: 1 }),
     );
+    if (via) {
+      target.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          clientX: via.x,
+          clientY: via.y,
+        }),
+      );
+    }
     target.dispatchEvent(
       new MouseEvent("click", { bubbles: true, clientX: up.x, clientY: up.y }),
     );
@@ -714,6 +726,63 @@ describe("Lightbox exits - dark area and middle click", () => {
     vi.mocked(Date.now).mockRestore();
     expect(wrapper.emitted("close")).toBeUndefined();
     expect(wrapper.find(".lightbox-shell").classes()).toContain("chrome-hidden");
+  });
+
+  it.each([
+    ["mouse drag", { up: { x: 450, y: 300 } }, false],
+    ["drag that ends where it began", { via: { x: 450, y: 300 } }, false],
+    ["shaky mouse click", { up: { x: 403, y: 300 } }, true],
+    ["touch drag", { up: { x: 450, y: 300 }, pointerType: "touch" }, false],
+    ["shaky tap", { up: { x: 408, y: 300 }, pointerType: "touch" }, true],
+  ])("%s: only a still press hides the chrome", async (_name, how, hidden) => {
+    const wrapper = await openLetterboxed();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    await clickAt(wrapper, { down: { x: 400, y: 300 }, ...how });
+    vi.mocked(Date.now).mockRestore();
+    expect(
+      wrapper.find(".lightbox-shell").classes().includes("chrome-hidden"),
+    ).toBe(hidden);
+  });
+
+  it.each([
+    ["a tap", {}, true],
+    ["a drag that ends where it began", { via: { x: 450, y: 300 } }, false],
+    ["a second finger landing", { second: true }, false],
+  ])("phone, %s: only a still tap hides the chrome", async (_n, how, hidden) => {
+    const { via, second } = how;
+    const width = window.innerWidth;
+    window.innerWidth = 800;
+    try {
+      const wrapper = await openLetterboxed();
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+      document.elementFromPoint = () => null; // jsdom has none
+      const canvas = wrapper.find(".lightbox-canvas").element;
+      const fire = (type, { x, y }, isPrimary = true) => {
+        const touch = { clientX: x, clientY: y };
+        const ev = new MouseEvent(type, { bubbles: true, ...touch });
+        Object.defineProperty(ev, "pointerType", { value: "touch" });
+        Object.defineProperty(ev, "isPrimary", { value: isPrimary });
+        ev.touches = ev.changedTouches = [touch];
+        canvas.dispatchEvent(ev);
+      };
+      const start = { x: 400, y: 300 };
+      fire("pointerdown", start);
+      fire("touchstart", start);
+      for (const at of via ? [via, start] : []) {
+        fire("pointermove", at);
+        fire("touchmove", at);
+      }
+      if (second) fire("pointerdown", { x: 600, y: 300 }, false);
+      fire("touchend", start);
+      await wrapper.vm.$nextTick();
+      expect(
+        wrapper.find(".lightbox-shell").classes().includes("chrome-hidden"),
+      ).toBe(hidden);
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+      delete document.elementFromPoint;
+      window.innerWidth = width;
+    }
   });
 
   it("closes from the letterbox with the chrome hidden too", async () => {

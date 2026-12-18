@@ -8,6 +8,7 @@
     v-if="open"
     class="lightbox"
     @pointerdown.capture="noteRootPointerDown"
+    @pointermove.capture="noteRootPointerMove"
     @mousedown.capture="notePressOrigin"
     @mousedown="preventMiddleAutoscroll"
     @auxclick="handleMiddleClick"
@@ -4220,10 +4221,12 @@ function showSwipeHint() {
   }, 3000);
 }
 
-// Where the last press started, so a click that ended a pan or a drag-out is
-// never read as a click on the dark area.
+// Where the last press started and whether it has moved since, so a click that
+// ended a pan or a drag-out is never read as a click on the dark area or the
+// picture.
 let pressStart = null;
 const PRESS_MOVE_TOLERANCE_PX = 5;
+const TAP_MOVE_TOLERANCE_PX = 10; // a finger is less steady than a mouse
 
 function noteRootPointerDown(event) {
   pressCarriedIn = false;
@@ -4231,14 +4234,22 @@ function noteRootPointerDown(event) {
     x: event.clientX,
     y: event.clientY,
     touch: event.pointerType === "touch",
+    // A second finger makes it a gesture, never a still tap.
+    moved: event.isPrimary === false,
   };
+}
+
+// Remembered during the press: a pan can end back where it started.
+function noteRootPointerMove(event) {
+  if (pressStart && pressMoved(event)) pressStart.moved = true;
 }
 
 function pressMoved(event) {
   if (!pressStart) return false;
   return (
+    pressStart.moved ||
     Math.hypot(event.clientX - pressStart.x, event.clientY - pressStart.y) >
-    PRESS_MOVE_TOLERANCE_PX
+      (pressStart.touch ? TAP_MOVE_TOLERANCE_PX : PRESS_MOVE_TOLERANCE_PX)
   );
 }
 
@@ -4443,6 +4454,8 @@ function handleLightboxClick(event) {
     handleUserActivity();
     return;
   }
+  // A pan or a drag ends in a click too; only a still one hides the chrome.
+  if (pressMoved(event)) return;
   // In full screen there is no chrome left to hide: a tap does what pointing
   // at the top does, for touch.
   if (fullscreen.value) {
@@ -6733,7 +6746,6 @@ function onTouchEnd(event) {
   const swipeThreshold = 50;
   const maxVertical = 80;
   const maxTime = 600;
-  const tapThreshold = 10;
 
   if (absX >= swipeThreshold && absY <= maxVertical && elapsed <= maxTime) {
     if (dx > 0) {
@@ -6745,7 +6757,11 @@ function onTouchEnd(event) {
   }
 
   // Tap: toggle chrome visibility
-  if (absX < tapThreshold && absY < tapThreshold) {
+  if (
+    !pressStart?.moved &&
+    absX < TAP_MOVE_TOLERANCE_PX &&
+    absY < TAP_MOVE_TOLERANCE_PX
+  ) {
     lastTouchEndTime = Date.now();
     touchTapConsumed = true;
     const target = event?.changedTouches?.[0]
