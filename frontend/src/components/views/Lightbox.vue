@@ -6672,10 +6672,17 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
     pendingServerRating?.id === String(imageId) ? pendingServerRating : null;
   // A rating or heart given while the read is in flight is newer than the
   // read, so the server value replaces only one that has not moved since.
-  const ratingBefore = carried?.before ?? {
+  // A field this read is asked for starts from the rating shown now: a newer
+  // undo of it replaces whatever an older read found.
+  const ratingBefore = {
     score: image.value?.score,
     favourite: image.value?.favourite,
   };
+  for (const field of carried?.fields ?? []) {
+    if (!serverRating.includes(field)) {
+      ratingBefore[field] = carried.before[field];
+    }
+  }
   const ratingFields = new Set([...(carried?.fields ?? []), ...serverRating]);
   pendingServerRating = ratingFields.size
     ? { id: String(imageId), fields: ratingFields, before: ratingBefore }

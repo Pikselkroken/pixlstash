@@ -7602,6 +7602,25 @@ async function refreshGridImage(imageId, options = {}) {
       idx: current.idx ?? idx,
     };
     allGridImages.value = nextImages;
+    // The fetched row too, as a rating or heart given here does: expanding or
+    // collapsing stacks rebuilds the cards from it, and would put the value
+    // from before an undo back on the card.
+    const rows = lastFetchedGridImages.value;
+    const rowIdx = Array.isArray(rows)
+      ? rows.findIndex((img) => getPictureId(img?.id) === dId)
+      : -1;
+    if (rowIdx !== -1) {
+      const row = rows[rowIdx];
+      const nextRow = { ...row };
+      for (const key of ["score", "favourite"]) {
+        if (key in latestInfo) nextRow[key] = merged[key];
+      }
+      if (nextRow.score !== row.score || nextRow.favourite !== row.favourite) {
+        const nextRows = rows.slice();
+        nextRows[rowIdx] = nextRow;
+        lastFetchedGridImages.value = nextRows;
+      }
+    }
   }
   if (sortStore.selectedSort === LIKENESS_GROUPS_SORT_KEY) {
     const stackIndex = getStackIndexFromItem(allGridImages.value[idx]);

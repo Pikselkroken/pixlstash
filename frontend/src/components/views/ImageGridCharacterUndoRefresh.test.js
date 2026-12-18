@@ -533,4 +533,31 @@ describe("card refresh ordering", () => {
     expect(wrapper.vm.allGridImages[0].score).toBe(5);
     wrapper.unmount();
   });
+
+  it("puts the read rating on the fetched row too, so a stack rebuild keeps it", async () => {
+    const read = deferred();
+    serveMetadata([{ wait: read.wait, data: { score: 2, favourite: false } }]);
+    const wrapper = await mountWithCard(5);
+    wrapper.vm.$.setupState.lastFetchedGridImages = [
+      {
+        id: 101,
+        name: "rated.jpg",
+        width: 100,
+        height: 100,
+        score: 5,
+        favourite: true,
+      },
+    ];
+    const { refreshGridImage } = wrapper.vm.$.setupState;
+
+    const pending = refreshGridImage(101, { force: true });
+    read.release();
+    await pending;
+    await flushPromises();
+
+    const row = wrapper.vm.$.setupState.lastFetchedGridImages[0];
+    expect(row.score).toBe(2);
+    expect(row.favourite).toBe(false);
+    wrapper.unmount();
+  });
 });
