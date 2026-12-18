@@ -1092,7 +1092,10 @@ describe("useOperationStore - history card refresh", () => {
     await store.undo();
 
     // 1 repaints through its own `pixels` event; 2 also had its rating undone.
-    expect(store.lastHistoryChange).toEqual({ ids: [2, 3] });
+    expect(store.lastHistoryChange).toEqual({
+      ids: [2, 3],
+      ratingFields: { 2: ["score"], 3: ["score"] },
+    });
   });
 
   it("publishes nothing for the undo of a turn alone", async () => {

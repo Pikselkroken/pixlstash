@@ -316,12 +316,88 @@ describe("Lightbox - after an undo made here", () => {
       expect(wrapper.vm.$.setupState.image.score).toBe(3);
 
       server = { score: null, favourite: false };
-      store.lastHistoryChange = { ids: [7] };
+      store.lastHistoryChange = {
+        ids: [7],
+        ratingFields: { 7: ["score", "favourite"] },
+      };
       await flush();
       await flush();
 
       expect(wrapper.vm.$.setupState.image.score).toBeNull();
       expect(wrapper.vm.$.setupState.image.favourite).toBe(false);
+    } finally {
+      getMock.mockImplementation(original);
+    }
+  });
+
+  it("still shows the undone rating when a newer read overtakes the undo's read", async () => {
+    // A tag signal for the same picture starts a newer read while the undo's
+    // read is in flight. The older read then drops its reply, so the newer
+    // one has to carry the rating the undo set.
+    const original = getMock.getMockImplementation();
+    let server = { score: 3, favourite: true };
+    const replies = [];
+    let deferMetadata = false;
+    getMock.mockImplementation(async (url) => {
+      if (String(url).includes("/pictures/7/metadata")) {
+        const data = { id: 7, tags: [], ...server };
+        if (!deferMetadata) return { data };
+        return new Promise((resolve) => replies.push(() => resolve({ data })));
+      }
+      return original(url);
+    });
+    try {
+      const store = useOperationStore();
+      const wrapper = await openLightbox([
+        { id: 7, format: "jpg", tags: [], score: 3, favourite: true },
+      ]);
+
+      server = { score: null, favourite: false };
+      deferMetadata = true;
+      store.lastHistoryChange = {
+        ids: [7],
+        ratingFields: { 7: ["score", "favourite"] },
+      };
+      await flush();
+      await wrapper.setProps({ tagUpdate: { key: 1, pictureIds: [7] } });
+      await flush();
+      expect(replies).toHaveLength(2);
+
+      replies[1]();
+      await flush();
+      replies[0]();
+      await flush();
+
+      expect(wrapper.vm.$.setupState.image.score).toBeNull();
+      expect(wrapper.vm.$.setupState.image.favourite).toBe(false);
+    } finally {
+      getMock.mockImplementation(original);
+    }
+  });
+
+  it("keeps a rating not saved yet when the undo set no rating", async () => {
+    // The local 5 is a star given here whose save has not reached the server.
+    // Undoing a tag change re-reads the picture, but only the rating fields
+    // the undo itself set may come from the server.
+    const original = getMock.getMockImplementation();
+    getMock.mockImplementation(async (url) => {
+      if (String(url).includes("/pictures/7/metadata")) {
+        return { data: { id: 7, tags: [], score: 3, favourite: false } };
+      }
+      return original(url);
+    });
+    try {
+      const store = useOperationStore();
+      const wrapper = await openLightbox([
+        { id: 7, format: "jpg", tags: [], score: 5, favourite: false },
+      ]);
+      expect(wrapper.vm.$.setupState.image.score).toBe(5);
+
+      store.lastHistoryChange = { ids: [7], ratingFields: {} };
+      await flush();
+      await flush();
+
+      expect(wrapper.vm.$.setupState.image.score).toBe(5);
     } finally {
       getMock.mockImplementation(original);
     }

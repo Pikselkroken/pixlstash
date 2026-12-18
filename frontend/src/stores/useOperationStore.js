@@ -98,6 +98,16 @@ const MAX_QUEUED_STEPS = 5;
 const SELF_RECONCILED_OP_TYPES = new Set(["pictures.rotate"]);
 
 /**
+ * History operations that set a rating or a heart, and the card field each one
+ * sets. An open lightbox takes only these fields from the server after an undo:
+ * any other rating or heart it shows may be an edit still being saved.
+ */
+const RATING_FIELD_BY_OP_TYPE = {
+  "pictures.score": "score",
+  "pictures.favourite": "favourite",
+};
+
+/**
  * `op_type` → mdi glyph. Exact matches first; anything unknown falls through
  * `OP_ICON_RULES` and finally to `FALLBACK_ICON`.
  *
@@ -925,16 +935,22 @@ export const useOperationStore = defineStore("operation", () => {
     // and, under an open lightbox, no whole-grid refetch on close.
     const reconciled = new Set();
     const other = new Set();
+    const ratingFields = {};
     for (const op of ops) {
       if (op?.target_type !== "picture") continue;
       const into = SELF_RECONCILED_OP_TYPES.has(op?.op_type) ? reconciled : other;
-      for (const id of op?.target_ids ?? []) into.add(id);
+      const field = RATING_FIELD_BY_OP_TYPE[op?.op_type];
+      for (const id of op?.target_ids ?? []) {
+        into.add(id);
+        if (field) (ratingFields[String(id)] ??= []).push(field);
+      }
     }
     const changed = (result?.picture_ids ?? []).filter(
       (id) => !moved.has(id) && (!reconciled.has(id) || other.has(id)),
     );
     // A new object per call, so a watcher sees the same ids twice.
-    if (changed.length) lastHistoryChange.value = { ids: changed };
+    // `ratingFields` maps a picture id to the rating fields the step set on it.
+    if (changed.length) lastHistoryChange.value = { ids: changed, ratingFields };
     if (ops.some((op) => op?.target_type === TARGET_TAG_GROUP)) {
       const tagGroups = useTagGroupsStore();
       void tagGroups.fetch({ force: true }).then(() => tagGroups.refilterGroupTerms());
