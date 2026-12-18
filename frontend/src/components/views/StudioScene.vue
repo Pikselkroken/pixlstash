@@ -1693,7 +1693,9 @@ function onPickerKey(event) {
 
 // ── the prompt and the shoot ──────────────────────────────────────────────
 const cards = ref([]);
-const stillWorkflow = ref(readChoice("still"));
+// Set from the kept choice once the cards are read: only a card says whether
+// a workflow is the 3D-figure route, which Shoot must not run as a workflow.
+const stillWorkflow = ref(null);
 const clipWorkflow = ref(readChoice("clip"));
 
 function readChoice(kind) {
@@ -1836,7 +1838,8 @@ async function loadCards() {
     cards.value = list;
     // A choice kept from before that is no longer offered gives way.
     const stills = new Set(stillCards.value.map((c) => c.id));
-    if (!stills.has(stillWorkflow.value)) stillWorkflow.value = stillCards.value[0]?.id ?? null;
+    const kept = readChoice("still");
+    stillWorkflow.value = stills.has(kept) ? kept : stillCards.value[0]?.id ?? null;
     if (!SCENE_CLIPS) return;
     await weighClipWorkflows(list);
     if (!alive) return;
