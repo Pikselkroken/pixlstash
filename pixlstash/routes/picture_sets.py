@@ -324,6 +324,25 @@ def _in_scope_stack_mates(
     return members
 
 
+def _membership_summary(verb: str, preposition: str, set_name: list[str]):
+    """The undo line of a set change: ``Added 1 picture to Calendar 2027``.
+
+    *set_name* is filled by the change itself, the one place that reads the set
+    row. A person's own reference set is named for nobody, so it stays "a set".
+    """
+
+    def summary(_before: dict, after: dict) -> Optional[str]:
+        n = len(after)
+        if not n:
+            return None
+        name = set_name[0] if set_name else None
+        if not name or name == "reference_pictures":
+            name = "a set"
+        return f"{verb} {n} picture{'' if n == 1 else 's'} {preposition} {name}"
+
+    return summary
+
+
 def create_router(server) -> APIRouter:
     router = APIRouter()
 
@@ -1016,7 +1035,7 @@ def create_router(server) -> APIRouter:
         ),
         response_model=PictureSetCreateResponse,
     )
-    def create_picture_set(payload: dict = Body(...)):
+    def create_picture_set(request: Request, payload: dict = Body(...)):
         name = payload.get("name")
         description = payload.get("description", "")
         project_ids, _provided = _resolve_target_project_ids(payload, None)
@@ -1072,7 +1091,11 @@ def create_router(server) -> APIRouter:
             priority=DBPriority.IMMEDIATE,
         )
         if smart is not None:
-            refresh_smart_sets(server, [set_dict["id"]])
+            refresh_smart_sets(
+                server,
+                [set_dict["id"]],
+                getattr(request.state, "origin_client_id", None),
+            )
         return {"status": "success", "picture_set": set_dict}
 
     @router.post(
@@ -1893,7 +1916,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="Picture set not found")
         # A smart set's members follow its rule, edits, lock and projects; an
         # ordinary set is not selected, so this is one cheap read for it.
-        refresh_smart_sets(server, [id])
+        refresh_smart_sets(server, [id], origin_client_id)
         if project_changed:
             server.vault.notify(
                 EventType.CHANGED_PICTURES,
@@ -2030,10 +2053,13 @@ def create_router(server) -> APIRouter:
         origin_client_id = getattr(request.state, "origin_client_id", None)
         reference_character_id = _find_reference_character_id_for_set(id)
 
+        set_name: list[str] = []
+
         def add_member(session, id, picture_id, reference_character_id=None):
             picture_set = session.get(PictureSet, id)
             if not picture_set:
                 return False
+            set_name.append(picture_set.name)
             # Membership of a locked set is frozen - no additions until unlocked.
             enforce_set_not_locked(session, picture_set, "add pictures to a locked set")
             # Sets are atomic for stacks: adding any stacked picture adds every
@@ -2087,7 +2113,7 @@ def create_router(server) -> APIRouter:
             op_type="picture_sets.members.add",
             picture_ids=[picture_id],
             expand_stacks=True,
-            summary="Added a picture to a set",
+            summary=_membership_summary("Added", "to", set_name),
             **operation_log_service.request_context(request),
         )
         if success:
@@ -2127,10 +2153,13 @@ def create_router(server) -> APIRouter:
         origin_client_id = getattr(request.state, "origin_client_id", None)
         reference_character_id = _find_reference_character_id_for_set(id)
 
+        set_name: list[str] = []
+
         def remove_member(session, id, picture_id, reference_character_id=None):
             # Membership of a locked set is frozen - no removals until unlocked.
             picture_set = session.get(PictureSet, id)
             if picture_set is not None:
+                set_name.append(picture_set.name)
                 enforce_set_not_locked(
                     session, picture_set, "remove pictures from a locked set"
                 )
@@ -2167,7 +2196,7 @@ def create_router(server) -> APIRouter:
             op_type="picture_sets.members.remove",
             picture_ids=[picture_id],
             expand_stacks=True,
-            summary="Removed a picture from a set",
+            summary=_membership_summary("Removed", "from", set_name),
             **operation_log_service.request_context(request),
         )
         if success:
@@ -2205,10 +2234,13 @@ def create_router(server) -> APIRouter:
         if not picture_ids:
             return {"status": "success", "added": 0}
 
+        set_name: list[str] = []
+
         def bulk_add(session, set_id, picture_ids):
             picture_set = session.get(PictureSet, set_id)
             if not picture_set:
                 return None
+            set_name.append(picture_set.name)
             # Membership of a locked set is frozen - no additions until unlocked.
             enforce_set_not_locked(session, picture_set, "add pictures to a locked set")
             # Sets are atomic for stacks: pull in every member of any stack.
@@ -2256,7 +2288,7 @@ def create_router(server) -> APIRouter:
             op_type="picture_sets.members.add",
             picture_ids=picture_ids,
             expand_stacks=True,
-            summary=f"Added {len(picture_ids)} picture(s) to a set",
+            summary=_membership_summary("Added", "to", set_name),
             **operation_log_service.request_context(request),
         )
         if added is None:

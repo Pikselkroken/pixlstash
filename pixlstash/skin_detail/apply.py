@@ -44,6 +44,7 @@ from .layers import (
     hairline_row,
     keep_on_skin,
     fade_in_nostrils,
+    fade_on_brow_hair,
     NOT_SKIN_CLASSES,
     draw_moles,
     freckle_dials,
@@ -362,6 +363,11 @@ def _content_key(img, face):
     return h.hexdigest()
 
 
+def face_blur(img, face, rule):
+    """The face's blur (edge_sigma) in its region of img, as a freckle layer is drawn with it."""
+    return _measurer(img, face)(False, rule)
+
+
 def _measurer(img, face):
     """The face's blur (edge_sigma) in its region of img, for a rounded or truncated region and a rule; each
     measured once."""
@@ -465,7 +471,8 @@ def draw_face(
             cache.put(key, (out, cover, rec))
         drawn.append((kind, out, cover))
         records.append(dict(kind=kind, **rec))
-    return fade_in_nostrils(img, compose(img, drawn), face), records
+    out = fade_on_brow_hair(img, compose(img, drawn), face)
+    return fade_in_nostrils(img, out, face), records
 
 
 def _crop_box(face, shape):
@@ -614,6 +621,7 @@ __all__ = [
     "ArrayCache",
     "FaceLandmarks",
     "StackEntry",
+    "face_blur",
     "apply",
     "check_layer",
     "check_strength",
