@@ -95,6 +95,22 @@ def tokens(env):
 @pytest.fixture
 def fake_gpus(monkeypatch):
     monkeypatch.setattr(gpu_select, "inventory", lambda nvml=None: list(FAKE_GPUS))
+    fake_torch(monkeypatch, cuda=True)
+
+
+def fake_torch(monkeypatch, cuda):
+    """Answer the GPU list's torch question as a CUDA or a CPU-only build would."""
+    from pixlstash.routes import resources as resources_routes
+
+    torch = SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: cuda),
+        version=SimpleNamespace(hip=None),
+    )
+    monkeypatch.setattr(
+        resources_routes,
+        "loaded_module",
+        lambda name: torch if name == "torch" else None,
+    )
 
 
 def test_the_snapshot_is_the_owners_alone(env, tokens):
@@ -253,6 +269,14 @@ def test_the_gpu_list_is_for_a_local_owner(env, tokens, fake_gpus):
     for name, headers in tokens.headers.items():
         r = tokens.anon.get(path, headers=headers)
         assert r.status_code == 403, (name, r.text)
+
+
+def test_auto_says_a_cpu_runtime_uses_none_of_the_gpus(env, fake_gpus, monkeypatch):
+    """A CPU-only torch runs on no GPU, so Auto must not name one it would pick."""
+    fake_torch(monkeypatch, cuda=False)
+    body = env.owner.get(f"{API}/compute/gpus").json()
+    assert "RTX" not in body["auto_reason"]
+    assert "uses none of these" in body["auto_reason"]
 
 
 def test_choosing_a_gpu_is_stored_for_the_next_start(env, tokens, fake_gpus):

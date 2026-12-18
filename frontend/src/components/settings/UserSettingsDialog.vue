@@ -612,6 +612,14 @@ watch(
   background: var(--active-bar);
 }
 
+/* High Contrast replaces every background with Canvas, so the bar vanished
+   and the open pane's item looked like the rest. A system colour is kept. */
+@media (forced-colors: active) {
+  .settings-nav-item__bar {
+    background: Highlight;
+  }
+}
+
 /* A full-width row flush in the nav column: an outset ring would be clipped. */
 .settings-nav-item:focus-visible {
   outline: none;

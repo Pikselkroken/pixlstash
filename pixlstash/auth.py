@@ -140,6 +140,9 @@ COMFYUI_SCOPE_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         # The pickers, through the pack's proxy.
         ("GET", "/api/v1/projects"),
+        # The Studio loaders' item and angle pickers, and their run-time
+        # check that the chosen angle is still on its card.
+        ("GET", "/api/v1/studio/overview"),
         ("GET", "/api/v1/picture_sets"),
         ("GET", "/api/v1/characters"),
         ("GET", "/api/v1/sort_mechanisms"),
@@ -208,6 +211,9 @@ def comfyui_scope_admits(method: str, path: str) -> bool:
 READ_SAFE_POST_PATHS: frozenset[str] = frozenset(
     {
         "/api/v1/pictures/thumbnails",
+        # The GET export with its ids in the body; the export scope-filters
+        # them.
+        "/api/v1/pictures/export",
         # Bulk tag lookup - POST only because it carries an id list; the handler
         # is a pure SELECT and scope-filters its ids (see tags.bulk_fetch_tags).
         "/api/v1/pictures/tags/bulk_fetch",
@@ -261,6 +267,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/server-config/watch-folders",
         "/api/v1/server-config/filesystem-roots",
         "/api/v1/filesystem/browse",
+        # The host's drives and home folders, for the same picker.
+        "/api/v1/filesystem/places",
         # Walks the server filesystem from a client-supplied path to detect
         # sidecar naming. A folder/filesystem endpoint, so READ tokens (handed
         # out to view a shared gallery) must not reach it.
@@ -280,6 +288,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         # The Studio's scenes, cast and items (#2819); its templated reads sit
         # under the /api/v1/studio/ prefix below.
         "/api/v1/studio/overview",
+        # Whether the 3D-figure route's packages are installed (OWNER_ONLY).
+        "/api/v1/studio/figures",
         # The plugin list carries the caller's own tagger_settings, which is
         # user settings exactly like /users/me/config above - a plugin may
         # declare a free-text parameter and the owner may have typed a path
@@ -355,6 +365,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/libraries",
         # The Folders tree (#2458): the owner's folder names and counts.
         "/api/v1/library/folders",
+        # The pictures one Folders-tree folder holds (#3831).
+        "/api/v1/library/folders/pictures",
         # Playable video copies of the open library (#2807): count and size.
         "/api/v1/library/video-copies",
         "/api/v1/model-folders",
@@ -4195,6 +4207,10 @@ class AuthService:
                         status_code=403, content={"detail": COMFYUI_SCOPE_REFUSAL}
                     )
             elif token_scope is not None:
+                # The path the router matches on, as for the ComfyUI key above.
+                # Starlette's route patterns end in ``$``, which also matches
+                # before one trailing newline, so ``/x\n`` runs the route ``/x``.
+                routed_path = request.scope["path"].removesuffix("\n")
                 if token_scope.scope != "READ":
                     # ``READ`` is the only scope ``create_token`` will mint that
                     # reaches here, so anything else is a misconfigured row or a
@@ -4214,7 +4230,7 @@ class AuthService:
                 if token_scope.scope not in WRITE_ENABLED_SCOPES:
                     if (
                         request.method not in ("GET", "HEAD", "OPTIONS")
-                        and request.url.path not in READ_SAFE_POST_PATHS
+                        and routed_path not in READ_SAFE_POST_PATHS
                     ):
                         return JSONResponse(
                             status_code=403,
@@ -4224,8 +4240,8 @@ class AuthService:
                 # token, write-enabled or not: the restriction is about what a
                 # narrow credential may *see*, not about what it may change.
                 if request.method == "GET" and (
-                    request.url.path in READ_BLOCKED_GET_PATHS
-                    or request.url.path.startswith(READ_BLOCKED_GET_PREFIXES)
+                    routed_path in READ_BLOCKED_GET_PATHS
+                    or routed_path.startswith(READ_BLOCKED_GET_PREFIXES)
                 ):
                     return JSONResponse(
                         status_code=403,

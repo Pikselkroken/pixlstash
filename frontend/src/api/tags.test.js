@@ -15,6 +15,7 @@ import {
   addPictureTag,
   removePictureTag,
   bulkFetchTags,
+  bulkAddTag,
   bulkRemoveTag,
   fetchTagSummary,
   removeTagEverywhere,
@@ -93,6 +94,16 @@ describe("api/tags", () => {
     expect(apiClient.post).toHaveBeenCalledWith("/pictures/tags/summary", {
       picture_ids: ids,
     });
+  });
+
+  it("bulkAddTag sends the ids, the tag and the gesture batch", async () => {
+    apiClient.post.mockResolvedValue({ data: { count: 2 } });
+    await bulkAddTag([1, 2], "output", { batchId: "cli-x" });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/pictures/tags/bulk_add",
+      { picture_ids: [1, 2], tag: "output" },
+      { headers: { "X-Operation-Batch-Id": "cli-x" } },
+    );
   });
 
   it("bulkRemoveTag sends the ids, the tag and the gesture batch", async () => {

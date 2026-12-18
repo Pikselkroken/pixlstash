@@ -138,6 +138,8 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         by_file.setdefault(rel, []).append((number, window))
     assert set(by_file) == {
         "inference/anime_face_detector.py",
+        "studio_figures/figures.py",
+        "studio_figures/swap.py",
         "tagger_plugins/wd14.py",
         "tasks/face_extraction_task.py",
         "utils/insightface_landmarks.py",
@@ -166,6 +168,9 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     assert kinds["inference/anime_face_detector.py"] == ["ladder"], kinds
     assert kinds["tasks/face_extraction_task.py"] == ["cpu", "cuda-budgeted"], kinds
     assert kinds["utils/insightface_landmarks.py"] == ["cpu"], kinds
+    # The Studio's 3D-figure route reads faces on the CPU, as the research did.
+    assert kinds["studio_figures/figures.py"] == ["cpu"], kinds
+    assert kinds["studio_figures/swap.py"] == ["cpu"], kinds
     # And the CUDA FaceAnalysis site's options really come from the budget.
     face_source = (PACKAGE / "tasks" / "face_extraction_task.py").read_text()
     assert "engine.vram_budget.ort_cuda_provider_options(" in face_source

@@ -20,6 +20,7 @@ import { useDedupStore } from "../stores/useDedupStore";
 import { useMovesStore } from "../stores/useMovesStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useReviewSessionsStore } from "../stores/useReviewSessionsStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
@@ -163,6 +164,8 @@ export function vramOomNotice({
  * @param {Function} deps.refreshSidebar
  * @param {Function} deps.refreshSidebarDebounced
  * @param {Function} deps.refreshSidebarPicturesDebounced
+ * @param {() => void} [deps.onCharactersChanged] - a person's pictures or
+ *   faces changed: the Studio re-reads its cast cards.
  * @param {(modelId: number) => void} [deps.openModel] - opens the shelf on that
  *   model, the "Show" of the notice a Downloads arrival raises.
  */
@@ -171,6 +174,7 @@ export function useUpdatesSocket({
   refreshSidebar,
   refreshSidebarDebounced,
   refreshSidebarPicturesDebounced,
+  onCharactersChanged,
   openModel,
 }) {
   const wsStore = useWsStore();
@@ -186,6 +190,7 @@ export function useUpdatesSocket({
   const movesStore = useMovesStore();
   const importFoldersStore = useImportFoldersStore();
   const inboxStore = useInboxStore();
+  const reviewSessionsStore = useReviewSessionsStore();
   const noticeStore = useNoticeStore();
   const workflowsStore = useWorkflowsStore();
   const modelShelfStore = useModelShelfStore();
@@ -301,6 +306,7 @@ export function useUpdatesSocket({
       gridContainer.value?.insertGridImagesById?.(ids, options),
     refreshGridImage: (id) => gridContainer.value?.refreshGridImage?.(id),
     refreshStackFacets: (ids) => gridContainer.value?.refreshStackFacets?.(ids),
+    refreshSetIds: (ids) => gridContainer.value?.refreshSetIds?.(ids),
     applyRotatedCards: (ids) => gridContainer.value?.applyRotatedCards?.(ids),
     hasPendingGridImages: () =>
       gridContainer.value?.hasPendingGridImages?.() === true,
@@ -446,6 +452,11 @@ export function useUpdatesSocket({
       ) {
         inboxStore.refreshSoon();
       }
+      // An arrival outdates every open review's scan: its "Vault changed
+      // since scan" hint follows.
+      if (payload?.type === "picture_imported" && !isReadOnly.value) {
+        reviewSessionsStore.refreshSoon();
+      }
       if (isPictureChange) {
         // An arrival from an import folder: the Settings table's counts and
         // the Filter menu's "Imported from" follow.
@@ -511,6 +522,26 @@ export function useUpdatesSocket({
             const nextKey = (wsStore.wsOrientationUpdate?.key || 0) + 1;
             wsStore.wsOrientationUpdate = { key: nextKey, pictureIds };
           }
+          // New bytes or a moved file: the open lightbox re-reads the picture and its `?v=` moves.
+          if (changedFields.includes("pixels") || changedFields.includes("file_path")) {
+            const nextKey = (wsStore.wsPixelsUpdate?.key || 0) + 1;
+            wsStore.wsPixelsUpdate = { key: nextKey, pictureIds };
+          }
+          // Stacked, merged or unstacked in another tab or window: an open
+          // lightbox folds its filmstrip, which the grid's deferred re-read
+          // never reaches while it is up. Not for this tab's own change, which
+          // was folded where it was made, and not for background work, which
+          // the grid too keeps from moving cards under the reader.
+          if (
+            changedFields.includes("stack_id") &&
+            payload.source === "ui" &&
+            payload.origin_client_id !== wsStore.clientId
+          ) {
+            wsStore.wsStackUpdate = {
+              key: (wsStore.wsStackUpdate?.key || 0) + 1,
+              pictureIds,
+            };
+          }
         }
         if (
           pictureIds.length > 0 &&
@@ -538,6 +569,9 @@ export function useUpdatesSocket({
       } else if (payload?.type === "characters_changed") {
         // A face auto-assignment arrives as two of these back to back.
         refreshSidebarDebounced();
+        // A sheet's panels join their person only once face extraction has
+        // read them, after the Studio's own re-read: its cast card follows.
+        onCharactersChanged?.();
         // The open Skin detail section re-reads its person (useSkinDetail).
         window.dispatchEvent(new Event(SKIN_DETAIL_CHANGED_EVENT));
       } else if (payload?.type === "tags_changed") {
@@ -834,6 +868,7 @@ export function useUpdatesSocket({
     dedupStore.resync();
     inboxStore.refreshSoon();
     importFoldersStore.refreshSoon();
+    reviewSessionsStore.refreshSoon();
     tasksStore.nudge();
     movesStore.fetchPending();
     workflowsStore.onWorkflowsChanged({ reason: "recipes" });

@@ -521,6 +521,18 @@ describe('extractSupportedImportFilesFromDataTransfer: a dropped folder tree', (
     expect(examples).toEqual(gone.slice(0, 5).map((entry) => entry.fullPath))
   })
 
+  it('keeps the drop files when one item gives no file, though the drop lists it', async () => {
+    const drop = {
+      types: ['Files'],
+      files: [fileOf('kept.png')],
+      items: [{ kind: 'file', webkitGetAsEntry: () => null, getAsFile: () => null }],
+    }
+
+    const files = await extractSupportedImportFilesFromDataTransfer(drop)
+
+    expect(files.map((file) => file.name)).toEqual(['kept.png'])
+  })
+
   it('says nothing when every item could be read', async () => {
     const onUnreadable = vi.fn()
 
