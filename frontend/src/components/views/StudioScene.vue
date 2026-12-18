@@ -98,7 +98,7 @@
         <template v-if="viewOptions.length">
           <span v-if="showShot" class="scene-camera__div" aria-hidden="true"></span>
           <Segmented
-            :model-value="draft.camera.view"
+            :model-value="cameraView"
             variant="media"
             :options="viewOptions"
             aria-label="Seen from"
@@ -137,7 +137,7 @@
                     type="button"
                     role="menuitemradio"
                     class="ctx-item"
-                    :aria-checked="view.id === draft.camera.view ? 'true' : 'false'"
+                    :aria-checked="view.id === cameraView ? 'true' : 'false'"
                     @click="setView(view.id)"
                   >
                     <img class="scene-camera__view" :src="view.src" alt="" draggable="false" />
@@ -1006,9 +1006,15 @@ const location = computed(() =>
     ? store.byKey.get(`location:${draft.value.location_set_id}`) || null
     : null,
 );
+// The view the camera takes: the scene's, when the location has a picture for
+// it, else the first. The shot takes the same one.
+const cameraView = computed(() => {
+  const view = Math.max(0, draft.value?.camera.view ?? 0);
+  return view < (location.value?.picture_ids?.length ?? 0) ? view : 0;
+});
 const stageUrl = computed(() => {
   const ids = location.value?.picture_ids || [];
-  const id = ids[draft.value?.camera.view ?? 0] ?? ids[0];
+  const id = ids[cameraView.value];
   return id ? pictureThumbnailUrl(id) : "";
 });
 // The stage's shape is its picture's, "w / h", once the picture has loaded:
@@ -1082,7 +1088,7 @@ const allViews = computed(() =>
 const viewOptions = computed(() => {
   const views = allViews.value;
   if (views.length <= VIEWS_SHOWN) return views;
-  const fifth = Math.max(VIEWS_SHOWN - 2, draft.value?.camera.view ?? 0);
+  const fifth = Math.max(VIEWS_SHOWN - 2, cameraView.value);
   return [...views.slice(0, VIEWS_SHOWN - 2), views[fifth] ?? views[VIEWS_SHOWN - 2]];
 });
 const moreViews = computed(() => {
