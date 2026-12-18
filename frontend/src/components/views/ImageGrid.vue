@@ -7563,14 +7563,17 @@ function invalidateThumbnailIndex(index) {
 async function refreshGridImage(imageId, options = {}) {
   if (!imageId) return;
   const dId = getPictureId(imageId);
-  const idx = allGridImages.value.findIndex(
-    (img) => getPictureId(img?.id) === dId,
-  );
-  if (idx === -1) return;
+  const findCard = () =>
+    allGridImages.value.findIndex((img) => getPictureId(img?.id) === dId);
+  if (findCard() === -1) return;
   const latestInfo = await fetchImageInfo(imageId, {
     smartScore: options?.smartScore === true || isSmartScoreSortActive(),
     force: options?.force === true,
   });
+  // Find the card again: a refetch that landed during the read rebuilt the
+  // grid, so the old index may hold another picture, or this one may be gone.
+  const idx = findCard();
+  if (idx === -1) return;
   if (latestInfo && !Array.isArray(latestInfo)) {
     const current = allGridImages.value[idx] || {};
     const nextImages = allGridImages.value.slice();

@@ -411,3 +411,51 @@ describe("rating undo card refresh", () => {
     wrapper.unmount();
   });
 });
+
+describe("card refresh racing the character refetch", () => {
+  // An undone assignment names its picture for the card refresh and makes the
+  // character view refetch. When the refetch lands first, the card's late read
+  // must not write into the rebuilt grid at the index the card used to have.
+  it("keeps the refetched card when the late read lands", async () => {
+    let releaseRead;
+    const read = new Promise((resolve) => {
+      releaseRead = resolve;
+    });
+    const base = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      const value = String(url ?? "");
+      if (value.includes("/pictures/101/metadata")) {
+        await read;
+        return { data: { id: 101, name: "assigned.jpg", score: 5, tags: [] } };
+      }
+      if (value.includes("/pictures/stream") && !characterHasPicture) {
+        return {
+          data: {
+            pictures: [{ id: 102, name: "other.jpg", width: 100, height: 100 }],
+          },
+        };
+      }
+      if (value.includes("/pictures/count") && !characterHasPicture) {
+        return { data: { count: 1 } };
+      }
+      return base(url);
+    });
+    const store = primeUndo();
+    const wrapper = mountGrid(42);
+    await flushPromises();
+    wrapper.vm.$.setupState.allGridImages = [
+      { id: 101, name: "assigned.jpg", width: 100, height: 100 },
+    ];
+
+    await store.undo();
+    await flushPromises();
+    expect(wrapper.vm.allGridImages.map((img) => img.id)).toEqual([102]);
+
+    releaseRead();
+    await flushPromises();
+
+    expect(wrapper.vm.allGridImages.map((img) => img.id)).toEqual([102]);
+    expect(wrapper.vm.allGridImages[0].name).toBe("other.jpg");
+    wrapper.unmount();
+  });
+});
