@@ -1006,15 +1006,20 @@ const location = computed(() =>
     ? store.byKey.get(`location:${draft.value.location_set_id}`) || null
     : null,
 );
+// The location's stills, the views a shot can be taken from: a shot never
+// starts from one of its videos.
+const locationStills = computed(() => {
+  const videos = new Set(location.value?.video_ids);
+  return (location.value?.picture_ids || []).filter((id) => !videos.has(id));
+});
 // The view the camera takes: the scene's, when the location has a picture for
 // it, else the first. The shot takes the same one.
 const cameraView = computed(() => {
   const view = Math.max(0, draft.value?.camera.view ?? 0);
-  return view < (location.value?.picture_ids?.length ?? 0) ? view : 0;
+  return view < locationStills.value.length ? view : 0;
 });
 const stageUrl = computed(() => {
-  const ids = location.value?.picture_ids || [];
-  const id = ids[cameraView.value];
+  const id = locationStills.value[cameraView.value];
   return id ? pictureThumbnailUrl(id) : "";
 });
 // The stage's shape is its picture's, "w / h", once the picture has loaded:
@@ -1073,12 +1078,12 @@ const framePixels = computed(() => {
   const width = Math.round(Math.sqrt(area * ratio) / 32) * 32;
   return { width, height: Math.round(area / width / 32) * 32 };
 });
-// Every picture the location has is a view to shoot from. Past six the track
+// Every still the location has is a view to shoot from. Past six the track
 // shows five, the fifth being the chosen one when it is further on, and "+n"
 // lists the rest.
 const VIEWS_SHOWN = 6;
 const allViews = computed(() =>
-  (location.value?.picture_ids || []).map((pid, i) => ({
+  locationStills.value.map((pid, i) => ({
     id: i,
     label: LOCATION_VIEWS[i] ?? `Picture ${i + 1}`,
     tip: "Click to shoot from this picture.",

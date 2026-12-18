@@ -32,7 +32,12 @@ let mounted = null;
 beforeEach(() => {
   setActivePinia(createPinia());
   for (const fn of Object.values(api)) fn.mockReset();
-  api.writeShot.mockResolvedValue({ prompt: "A medium shot.", negative: "", references: [31], loras: [] });
+  api.writeShot.mockResolvedValue({
+    prompt: "A medium shot.",
+    negative: "",
+    references: [31],
+    loras: [],
+  });
   api.listWorkflowCards.mockResolvedValue({ cards: [] });
   api.followSceneRuns.mockResolvedValue(null);
   localStorage.clear();
@@ -43,33 +48,61 @@ afterEach(() => {
   mounted = null;
 });
 
+/** Open a scene on *view* at a location with these pictures, its stills first. */
+async function openScene(location, view) {
+  useStudioStore().overview = {
+    scenes: [],
+    cast: [],
+    outfits: [],
+    locations: [location],
+    props: [],
+  };
+  api.getScene.mockResolvedValue({
+    id: 1,
+    name: "Rain at the taxi rank",
+    location_set_id: location.id,
+    camera: { shot: "medium", view },
+    setting: { weather: "", time: "", happening: "", light: "" },
+    cast: [],
+    props: [],
+    runs: [],
+    takes: [],
+    ended: [],
+  });
+  mounted = mount(StudioScene, { props: { sceneId: 1 } });
+  await flushPromises();
+  return mounted.findAll('[data-testid="scene-view"] [role="radio"]');
+}
+
 describe("a scene's camera band", () => {
   it("marks the front when the location has no picture for the scene's view", async () => {
-    useStudioStore().overview = {
-      scenes: [],
-      cast: [],
-      outfits: [],
-      // One picture: the Reverse view kept from another location is not here.
-      locations: [{ id: 30, name: "Neon rain street", picture_ids: [31] }],
-      props: [],
-    };
-    api.getScene.mockResolvedValue({
-      id: 1,
-      name: "Rain at the taxi rank",
-      location_set_id: 30,
-      camera: { shot: "medium", view: 1 },
-      setting: { weather: "", time: "", happening: "", light: "" },
-      cast: [],
-      props: [],
-      runs: [],
-      takes: [],
-      ended: [],
-    });
-    mounted = mount(StudioScene, { props: { sceneId: 1 } });
-    await flushPromises();
+    // One picture: the Reverse view kept from another location is not here.
+    const views = await openScene(
+      { id: 30, name: "Neon rain street", picture_ids: [31] },
+      1,
+    );
 
-    const views = mounted.findAll('[data-testid="scene-view"] [role="radio"]');
-    expect(views.map((r) => r.attributes("aria-label"))).toEqual(["Seen from: Front"]);
+    expect(views.map((r) => r.attributes("aria-label"))).toEqual([
+      "Seen from: Front",
+    ]);
+    expect(views[0].attributes("aria-checked")).toBe("true");
+  });
+
+  it("offers no video as a view, as the shot cannot be taken from one", async () => {
+    // A still and the video the Angles dialog filmed it in, which the location keeps.
+    const views = await openScene(
+      {
+        id: 30,
+        name: "Neon rain street",
+        picture_ids: [31, 32],
+        video_ids: [32],
+      },
+      1,
+    );
+
+    expect(views.map((r) => r.attributes("aria-label"))).toEqual([
+      "Seen from: Front",
+    ]);
     expect(views[0].attributes("aria-checked")).toBe("true");
   });
 });

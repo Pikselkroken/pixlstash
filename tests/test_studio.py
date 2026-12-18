@@ -929,6 +929,7 @@ def test_only_stills_are_references_and_views_count_them_first(env, monkeypatch)
     listed = env.client.get(f"{API_PREFIX}/studio/overview").json()
     [location] = [loc for loc in listed["locations"] if loc["id"] == set_id]
     assert location["picture_ids"] == [*stills, ids["video"]]
+    assert location["video_ids"] == [ids["video"]]
     filtered = env.client.get(
         f"{API_PREFIX}/studio/overview", params={"stills_only": True}
     ).json()
