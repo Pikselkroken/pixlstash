@@ -756,7 +756,7 @@ def test_a_guide_with_every_step_done_is_a_workflow_pixlstash_lists(operation, n
         ("face_detailer", "Z-Image Face Detailer (PixlStash).json"),
         ("character_sheet", "Qwen-Image 2.1 Sheet.json"),
         ("character_sheet", "Qwen-Image 2.1 Sheet from Reference.json"),
-        ("object_sheet", "MiniMax H3 Image Sheet (PixlStash).json"),
+        ("object_sheet", "MiniMax H3 Image T2I (PixlStash).json"),
     ],
 )
 def test_pixlstashs_own_workflow_has_every_step_done(operation, name):
