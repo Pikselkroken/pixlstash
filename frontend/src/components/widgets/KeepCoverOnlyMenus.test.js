@@ -110,11 +110,14 @@ function editStackWrap(wrapper) {
     .find((w) => w.find("button.ctx-item").text().startsWith("Edit stack"));
 }
 
-/** Open the Edit stack submenu and answer its rows. */
+/**
+ * Open the Edit stack submenu and answer its rows. The row is looked up again
+ * after the hover: the picture menu re-renders to open it, and under the
+ * stubbed Teleport that re-render replaces the row's element.
+ */
 async function submenuItems(wrapper) {
-  const wrap = editStackWrap(wrapper);
-  await wrap.trigger("mouseenter");
-  return wrap.findAll(".ctx-submenu button.ctx-item");
+  await editStackWrap(wrapper).trigger("mouseenter");
+  return editStackWrap(wrapper).findAll(".ctx-submenu button.ctx-item");
 }
 
 async function submenuItem(wrapper, label) {
@@ -363,13 +366,15 @@ describe("the lightbox menu", () => {
 describe("the Edit stack submenu and the keyboard", () => {
   it("shuts when focus leaves it, not when focus moves inside it", async () => {
     const wrapper = mountContextMenu({ stackEdit: SECOND_OF_FOUR });
+    // Focus alone no longer opens it in this menu; the pointer or the keys do.
+    // Looked up again after the hover, as `submenuItems` explains.
+    await editStackWrap(wrapper).trigger("mouseenter");
     const wrap = editStackWrap(wrapper);
-    await wrap.trigger("focusin");
     const inside = wrap.find(".ctx-submenu button.ctx-item").element;
     await wrap.trigger("focusout", { relatedTarget: inside });
     expect(wrap.find(".ctx-submenu").exists()).toBe(true);
     await wrap.trigger("focusout", { relatedTarget: document.body });
-    expect(wrap.find(".ctx-submenu").exists()).toBe(false);
+    expect(editStackWrap(wrapper).find(".ctx-submenu").exists()).toBe(false);
   });
 });
 

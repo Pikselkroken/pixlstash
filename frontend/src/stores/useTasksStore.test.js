@@ -11,7 +11,7 @@ import { getWorkerProgress } from "../api/workers";
 import { stopRun } from "../api/workflows";
 import { cancelModelDownload } from "../api/modelDownloads";
 import { cancelLease, freeComfyui, runLeaseAnyway } from "../api/resources";
-import { useNoticeStore } from "./useNoticeStore";
+import { useNoticeStore, ACTION_TIMEOUT_MS } from "./useNoticeStore";
 import { notifySessionReset } from "../utils/apiClient";
 
 vi.mock("../api/workers", () => ({ getWorkerProgress: vi.fn() }));
@@ -254,8 +254,8 @@ describe("model downloads", () => {
       ]);
       const card = notices.notices.at(-1);
       expect(card.action.label).toBe("Open page");
-      // Sticky: the owner has a page to go to, not a sentence to skim.
-      expect(card.timeout).toBe(0);
+      // The action window: time to reach the page, but never sticky (#3668).
+      expect(card.timeout).toBeGreaterThanOrEqual(ACTION_TIMEOUT_MS);
       notices.invokeAction(card.id);
       expect(open).toHaveBeenCalledWith(page, "_blank", "noopener,noreferrer");
     } finally {
@@ -402,6 +402,30 @@ describe("the GPU queue", () => {
       expect(store.activeEntries.map((e) => e.key)).toEqual([
         "run:run-a",
         "lease:lease-run-b",
+      ]);
+    } finally {
+      store.stopPolling();
+    }
+  });
+
+  it("shows ComfyUI's memory on the running run only, not on one queued behind it", async () => {
+    // Each granted ComfyUI lease reports all of what ComfyUI holds.
+    const store = await pollWith({
+      runs: [
+        { run_id: "run-a", prompt_id: "p-a", label: "Location shots", status: "running", percent: 40 },
+        { run_id: "run-b", prompt_id: "p-b", label: "Scene", status: "queued", percent: 0 },
+      ],
+      resources: resourcesAnswer({
+        leases: [
+          lease({ id: "lease-a", tenant: "comfyui", kind: "heavy", run_id: "run-a", held_mb: 27955 }),
+          lease({ id: "lease-b", tenant: "comfyui", kind: "heavy", run_id: "run-b", held_mb: 27955 }),
+        ],
+      }),
+    });
+    try {
+      expect(store.runningEntries.filter((e) => e.kind === "comfyui")).toEqual([
+        expect.objectContaining({ key: "run:run-a", figureMb: 27955 }),
+        expect.objectContaining({ key: "run:run-b", figureMb: null }),
       ]);
     } finally {
       store.stopPolling();

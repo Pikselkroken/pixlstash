@@ -21,7 +21,7 @@ from pixlstash.routes import config as config_routes
 from pixlstash.resources.arbiter import LeaseKind, Tenant, arbiter
 from pixlstash.server import Server
 from tests.authz_guard import assert_real_route
-from tests.utils import ensure_share_target
+from tests.utils import ReadRecorder, ensure_share_target
 
 API = "/api/v1"
 REMOTE = {"X-Forwarded-For": "8.8.8.8"}
@@ -95,6 +95,22 @@ def tokens(env):
 @pytest.fixture
 def fake_gpus(monkeypatch):
     monkeypatch.setattr(gpu_select, "inventory", lambda nvml=None: list(FAKE_GPUS))
+    fake_torch(monkeypatch, cuda=True)
+
+
+def fake_torch(monkeypatch, cuda):
+    """Answer the GPU list's torch question as a CUDA or a CPU-only build would."""
+    from pixlstash.routes import resources as resources_routes
+
+    torch = SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: cuda),
+        version=SimpleNamespace(hip=None),
+    )
+    monkeypatch.setattr(
+        resources_routes,
+        "loaded_module",
+        lambda name: torch if name == "torch" else None,
+    )
 
 
 def test_the_snapshot_is_the_owners_alone(env, tokens):
@@ -190,6 +206,27 @@ def test_run_anyway_and_cancel_act_on_a_waiting_lease_only(env):
         blocker.release()
 
 
+def test_run_anyway_answers_without_reading_comfyui(env):
+    """A ComfyUI read waits out its timeout when ComfyUI hangs."""
+    blocker = arbiter().request(
+        Tenant.AITOOLKIT, "Training", kind=LeaseKind.EXCLUSIVE, device="GPU-x"
+    )
+    waiting = arbiter().request(Tenant.COMFYUI, "Second", device="GPU-x")
+    comfy = ReadRecorder()
+    registered = arbiter().probe(Tenant.COMFYUI)
+    arbiter().register_probe(Tenant.COMFYUI, comfy)
+    try:
+        r = env.owner.post(f"{API}/resources/leases/{waiting.id}/run-anyway")
+        assert r.status_code == 200, r.text
+        assert comfy.readers == [], "run anyway waited on a ComfyUI read"
+        rows = env.owner.get(f"{API}/workers/progress").json()["resources"]["leases"]
+        assert r.json()["lease"] == next(row for row in rows if row["id"] == waiting.id)
+    finally:
+        arbiter().register_probe(Tenant.COMFYUI, registered)
+        waiting.release()
+        blocker.release()
+
+
 def test_cancelling_a_held_run_succeeds_when_its_thread_drops_the_lease_first(
     env, monkeypatch
 ):
@@ -232,6 +269,14 @@ def test_the_gpu_list_is_for_a_local_owner(env, tokens, fake_gpus):
     for name, headers in tokens.headers.items():
         r = tokens.anon.get(path, headers=headers)
         assert r.status_code == 403, (name, r.text)
+
+
+def test_auto_says_a_cpu_runtime_uses_none_of_the_gpus(env, fake_gpus, monkeypatch):
+    """A CPU-only torch runs on no GPU, so Auto must not name one it would pick."""
+    fake_torch(monkeypatch, cuda=False)
+    body = env.owner.get(f"{API}/compute/gpus").json()
+    assert "RTX" not in body["auto_reason"]
+    assert "uses none of these" in body["auto_reason"]
 
 
 def test_choosing_a_gpu_is_stored_for_the_next_start(env, tokens, fake_gpus):

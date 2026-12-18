@@ -49,9 +49,9 @@ from tests.authz_guard import assert_real_route
 from tests.multi_project_authz.shared_env import (
     API,
     _bearer,
-    _enforcing,
     _make_face,
 )
+from tests.utils import authz_enforcing
 
 # The environment is shared with the #125 suite next door rather than duplicated:
 # it already builds the three projects, the shared set and the shared character
@@ -294,7 +294,7 @@ def test_picture_relationships_are_refused(env):
             "detail": f"Field '{field}' is not readable on this endpoint"
         }, r.text
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         hdr = _bearer(mint("picture", pic_a))
         for field in denied:
             r = anon.get(f"{API}/pictures/{pic_a}/{field}", headers=hdr)
@@ -333,7 +333,7 @@ def test_character_relationships_are_refused(env):
             "detail": f"Field '{field}' is not readable on this endpoint"
         }, r.text
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         hdr = _bearer(mint("character", char_id))
         for field in denied:
             r = anon.get(f"{API}/characters/{char_id}/{field}", headers=hdr)
@@ -399,7 +399,7 @@ def test_refusal_is_not_an_object_existence_oracle(env):
 
     # And an out-of-scope object is still the gate's 403, not this 400, so the
     # allowlist has not shadowed the authorization answer.
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         hdr = _bearer(mint("picture", pic_a))
         r = anon.get(f"{API}/pictures/{env['pic_b']}/width", headers=hdr)
         assert r.status_code in {403, 404}, (
@@ -464,7 +464,7 @@ def test_servable_picture_fields_still_work(env):
     r = owner.get(f"{API}/pictures/{pic_a}/project_id")
     assert r.status_code == 200 and r.json()["project_id"] == projects["P1"], r.text
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         hdr = _bearer(mint("picture", pic_a))
         r = anon.get(f"{API}/pictures/{pic_a}/width", headers=hdr)
         assert r.status_code == 200, (
@@ -522,7 +522,7 @@ def test_servable_character_fields_still_work(env):
     r = owner.get(f"{API}/characters/{char_id}/project_id")
     assert r.status_code == 200 and r.json()["project_id"] == projects["P1"], r.text
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         hdr = _bearer(mint("character", char_id))
         r = anon.get(f"{API}/characters/{char_id}/name", headers=hdr)
         assert r.status_code == 200 and r.json()["name"] == "SharedChar", (
@@ -772,7 +772,7 @@ def test_dedicated_picture_faces_route_projects_the_row(env):
         f"untested here: {faces}"
     )
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         hdr = _bearer(mint("picture", pic_a))
         r = anon.get(f"{API}/pictures/{pic_a}/faces", headers=hdr)
         assert r.status_code == 200, (
@@ -797,7 +797,7 @@ def test_dedicated_character_faces_route_projects_the_row(env):
     faces = _assert_face_payload(r.json(), where="owner character faces")
     assert all(f["character_id"] == char_id for f in faces), faces
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         hdr = _bearer(mint("character", char_id))
         r = anon.get(f"{API}/characters/{char_id}/faces", headers=hdr)
         assert r.status_code == 200, (
@@ -818,7 +818,7 @@ def test_dedicated_faces_routes_enforce_object_scope(env):
     pic_a, pic_b = env["pic_a"], env["pic_b"]
     char_id, other_char = env["char_id"], env["p1_only_char_id"]
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         hdr = _bearer(mint("picture", pic_a))
         r = anon.get(f"{API}/pictures/{pic_b}/faces", headers=hdr)
         assert r.status_code in {403, 404}, (

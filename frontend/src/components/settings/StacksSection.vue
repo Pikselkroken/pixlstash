@@ -1,11 +1,11 @@
 <template>
   <!-- Settings › Stacks (#3318): the default order a new stack is sorted in,
        so its first picture is the cover. After that the cover only moves when
-       someone presses Make cover or hearts a member. -->
+       someone presses Make cover, hearts a member or edits a picture. -->
   <SettingsSection
     first
     title="Stack covers"
-    desc="The order a new stack is sorted in, so its first picture becomes the cover. After that the cover only changes when you press Make cover or heart a picture in the stack."
+    desc="The order a new stack is sorted in, so its first picture becomes the cover. After that the cover only changes when you press Make cover, heart a picture in the stack, or edit one: the edit becomes the cover."
   >
     <template #action>
       <AppButton
