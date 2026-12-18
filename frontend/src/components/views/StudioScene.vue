@@ -983,8 +983,6 @@ async function save(fields) {
     const answer = await patchScene(props.sceneId, body);
     if (!alive) return;
     scene.value = { ...scene.value, ...answer };
-    // A cast change can put a prop down: take the props back.
-    if (body.cast && !body.props) draft.value.props = answer.props.map((p) => ({ ...p }));
     emit("changed");
     refreshShot();
   } catch (e) {
