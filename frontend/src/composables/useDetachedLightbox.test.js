@@ -3,7 +3,11 @@ import { createPinia, setActivePinia } from "pinia";
 import { defineComponent, nextTick, ref } from "vue";
 import { mount } from "@vue/test-utils";
 import { useDetachedLightbox } from "./useDetachedLightbox";
+import { useFilterStore } from "../stores/useFilterStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
+import { useSearchStore } from "../stores/useSearchStore";
+import { useSelectionStore } from "../stores/useSelectionStore";
+import { useSortStore } from "../stores/useSortStore";
 
 // The main window's grid side: the shared cursor between the grid and the
 // Lightbox window on display 2.
@@ -26,7 +30,11 @@ function mountMain({ answered = true, picture = null } = {}) {
   const openOnDisplay = vi.fn();
   const deps = {
     route: { path: "/", query: {} },
-    router: { resolve: () => ({ href: "/?window=lightbox" }), push: vi.fn() },
+    router: {
+      resolve: vi.fn(() => ({ href: "/?window=lightbox" })),
+      push: vi.fn(),
+      beforeEach: vi.fn(() => () => {}),
+    },
     lightboxOpen: ref(Boolean(picture)),
     lightboxRef: ref(
       picture
@@ -60,14 +68,29 @@ function mountMain({ answered = true, picture = null } = {}) {
     }),
   );
   const store = useLightboxWindowStore();
-  vi.spyOn(store, "show").mockImplementation((location) => {
+  const show = vi.spyOn(store, "show").mockImplementation((location) => {
     openOnDisplay(location.query.overlay);
     return true;
   });
   const fromDisplay2 = (message) =>
     store.receive({ ...message, pair: store.pairId });
   if (answered) fromDisplay2({ type: "here", id: 10 });
-  return { wrapper, api, store, selectedImageIds, openOnDisplay, fromDisplay2 };
+  return {
+    wrapper,
+    api,
+    store,
+    deps,
+    show,
+    selectedImageIds,
+    openOnDisplay,
+    fromDisplay2,
+  };
+}
+
+/** The `?listing=` a display-2 location carries, read back. */
+function carriedListing(show) {
+  const [location] = show.mock.lastCall;
+  return location.query.listing ? JSON.parse(location.query.listing) : {};
 }
 
 beforeEach(() => {
@@ -141,5 +164,74 @@ describe("the shared cursor, main window", () => {
     await nextTick();
     expect(store.shownId).toBe(MEMBER);
     expect(openOnDisplay).not.toHaveBeenCalled();
+  });
+});
+
+describe("the filmstrip lists what the main grid lists (#3886)", () => {
+  it("opening display 2 carries the grid's filters, search and sort", async () => {
+    const { deps, show, selectedImageIds } = mountMain();
+    useFilterStore().unscoredOnlyFilter = true;
+    useSearchStore().searchQuery = "harbour";
+    useSortStore().selectedSort = "DATE";
+    useSortStore().selectedDescending = false;
+    selectedImageIds.value = [20];
+    await nextTick();
+    expect(carriedListing(show)).toEqual({
+      searchQuery: "harbour",
+      selectedSort: "DATE",
+      selectedDescending: false,
+      unscoredOnlyFilter: true,
+    });
+    // The detached window's URL carries it too: that window starts from it.
+    const resolved = deps.router.resolve.mock.lastCall[0];
+    expect(JSON.parse(resolved.query.listing).unscoredOnlyFilter).toBe(true);
+  });
+
+  it("carries nothing extra while every filter is off", async () => {
+    const { show, selectedImageIds } = mountMain();
+    selectedImageIds.value = [20];
+    await nextTick();
+    expect(show.mock.lastCall[0].query).toEqual({ overlay: "20" });
+  });
+
+  it("sends display 2's picture again when a filter changes", async () => {
+    const { show } = mountMain();
+    useFilterStore().tagFilter = ["boat"];
+    await nextTick();
+    expect(show.mock.lastCall[0].query.overlay).toBe("10");
+    expect(carriedListing(show)).toEqual({ tagFilter: ["boat"] });
+  });
+
+  it("sends nothing when no Lightbox window is up", async () => {
+    const { store, show } = mountMain({ answered: false });
+    useFilterStore().tagFilter = ["boat"];
+    await nextTick();
+    expect(store.live).toBe(false);
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it("the detached window starts on the listing its URL carries", async () => {
+    const listing = {
+      searchQuery: "harbour",
+      textMatchesOnly: true,
+      selectedSort: "DATE",
+      unscoredOnlyFilter: true,
+      faceClusterFilter: { cluster: 2, threshold: 0.5, label: "Cluster 2" },
+    };
+    window.history.replaceState(
+      null,
+      "",
+      `/character/7?overlay=10&window=lightbox&pair=p&listing=${encodeURIComponent(JSON.stringify(listing))}`,
+    );
+    // App.vue's route sync has set the person before the grid sets up.
+    useSelectionStore().selectedCharacter = "7";
+    mountMain({ answered: false });
+    await nextTick();
+    const filters = useFilterStore();
+    expect(filters.unscoredOnlyFilter).toBe(true);
+    expect(filters.faceClusterFilter).toEqual(listing.faceClusterFilter);
+    expect(useSearchStore().searchQuery).toBe("harbour");
+    expect(useSearchStore().textMatchesOnly).toBe(true);
+    expect(useSortStore().selectedSort).toBe("DATE");
   });
 });

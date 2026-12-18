@@ -1,8 +1,102 @@
 import { nextTick, onMounted, onUnmounted, watch } from "vue";
+import { useFilterStore } from "../stores/useFilterStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
+import { useSearchStore } from "../stores/useSearchStore";
+import { useSortStore } from "../stores/useSortStore";
+import { COLOUR_AMOUNT_DEFAULT } from "../utils/colourSwatches";
 
 // Query keys about the lightbox rather than the view under it.
 const LIGHTBOX_ONLY_QUERY = ["overlay", "from", "window", "pair"];
+
+// The grid's listing state that no route holds: the filter menu, the text
+// search and the sort, as `[store, key, default]`. The detached window starts
+// with none of it, so it travels on that window's URL as `?listing=` (#3886),
+// each key still at its default left out. Applied in this order: a new
+// query resets `textMatchesOnly`, and a new person clears
+// `faceClusterFilter`, so both come after what resets them.
+const LISTING_STATE = [
+  ["search", "searchQuery", ""],
+  ["search", "textMatchesOnly", false],
+  ["sort", "selectedSort", ""],
+  ["sort", "selectedDescending", true],
+  ["sort", "selectedSimilarityCharacter", null],
+  ["sort", "stackThreshold", null],
+  ["filter", "mediaTypeFilter", "all"],
+  ["filter", "minScoreFilter", null],
+  ["filter", "maxScoreFilter", null],
+  ["filter", "unscoredOnlyFilter", false],
+  ["filter", "favouriteOnlyFilter", false],
+  ["filter", "smartScoreBucketFilter", null],
+  ["filter", "resolutionBucketFilter", null],
+  ["filter", "tagFilter", []],
+  ["filter", "tagRejectedFilter", []],
+  ["filter", "tagConfidenceAboveFilter", []],
+  ["filter", "tagConfidenceBelowFilter", []],
+  ["filter", "colourFilter", []],
+  ["filter", "colourAmountFilter", COLOUR_AMOUNT_DEFAULT],
+  ["filter", "dateFromFilter", ""],
+  ["filter", "dateToFilter", ""],
+  ["filter", "faceBboxFilter", null],
+  ["filter", "sharedOnlyFilter", false],
+  ["filter", "importedFromFilter", null],
+  ["filter", "noCharacterFilter", false],
+  ["filter", "noSetFilter", false],
+  ["filter", "comfyuiModelFilter", []],
+  ["filter", "comfyuiLoraFilter", []],
+  ["filter", "impossibleSources", []],
+  ["filter", "stackStateFilter", "all"],
+  ["filter", "workflowFilter", []],
+  ["filter", "faceClusterFilter", null],
+];
+
+function listingStores() {
+  return {
+    filter: useFilterStore(),
+    search: useSearchStore(),
+    sort: useSortStore(),
+  };
+}
+
+/**
+ * The grid's listing state as a `?listing=` value, or null when every key is
+ * at its default.
+ */
+export function listingQuery(stores = listingStores()) {
+  const state = {};
+  for (const [name, key, fallback] of LISTING_STATE) {
+    const value = stores[name][key];
+    if (JSON.stringify(value) !== JSON.stringify(fallback)) state[key] = value;
+  }
+  return Object.keys(state).length ? JSON.stringify(state) : null;
+}
+
+/** Write a `?listing=` value into the stores: the keys it leaves out reset. */
+export function applyListingQuery(raw, stores = listingStores()) {
+  let state = {};
+  if (raw) {
+    try {
+      state = JSON.parse(raw);
+    } catch (err) {
+      console.warn(
+        "[lightbox-window] could not read ?listing=; the filmstrip shows the view unfiltered",
+        raw,
+        err,
+      );
+    }
+    if (state === null || typeof state !== "object") {
+      console.warn(
+        "[lightbox-window] ?listing= is not an object; the filmstrip shows the view unfiltered",
+        raw,
+      );
+      state = {};
+    }
+  }
+  for (const [name, key, fallback] of LISTING_STATE) {
+    stores[name][key] = Object.hasOwn(state, key)
+      ? state[key]
+      : structuredClone(fallback);
+  }
+}
 
 /** A route query without its lightbox keys: the view the grid shows. */
 export function viewQuery(query) {
@@ -54,10 +148,10 @@ export function useDetachedLightbox({
 
   /** Where a picture opens on display 2, and that window's URL for it. */
   function display2Location(id) {
-    const location = {
-      path: route.path,
-      query: { ...viewQuery(route.query), overlay: String(id) },
-    };
+    const query = { ...viewQuery(route.query), overlay: String(id) };
+    const listing = listingQuery();
+    if (listing) query.listing = listing;
+    const location = { path: route.path, query };
     const href = router.resolve({
       ...location,
       query: { ...location.query, window: "lightbox", pair: store.pairId },
@@ -192,6 +286,13 @@ export function useDetachedLightbox({
   });
 
   if (store.isLightboxWindow) {
+    // The main grid's filters, search and sort, before this grid's first
+    // load: the Lightbox freezes its filmstrip on that load and never closes,
+    // so a later change could not reach it (#3886). After App.vue's route
+    // sync, so the person a face cluster belongs to is already set.
+    applyListingQuery(
+      new URLSearchParams(window.location.search).get("listing"),
+    );
     // The shared cursor: every picture shown here, filmstrip steps included.
     watch(
       () => lightboxRef.value?.currentPicture?.()?.id,
@@ -216,6 +317,16 @@ export function useDetachedLightbox({
       if (fromCursor || String(id) === String(store.shownId)) return;
       openOnDisplay2(id);
     });
+    // A filter, search or sort change here changes display 2's filmstrip too:
+    // the picture on display 2 is sent again with it, and that window loads
+    // on the new listing. A search changes on Enter, not per keystroke.
+    watch(
+      () => listingQuery(),
+      () => {
+        if (!store.detached || !store.live || store.shownId == null) return;
+        openOnDisplay2(store.shownId);
+      },
+    );
   }
 
   return { store, openOnDisplay2, detach, attachToMain };
