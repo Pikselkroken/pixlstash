@@ -197,6 +197,16 @@ describe("api/pictures", () => {
     ]);
   });
 
+  it("listPictureFaces asks for likeness only with a face to compare", async () => {
+    apiClient.get.mockResolvedValue({ data: {} });
+    await listPictureFaces(42, { sourceFaceId: undefined });
+    await listPictureFaces(42, { sourceFaceId: 9 });
+    expect(apiClient.get.mock.calls).toEqual([
+      ["/pictures/42/faces"],
+      ["/pictures/42/faces?source_face_id=9"],
+    ]);
+  });
+
   it("getThumbnails POSTs the id batch", async () => {
     apiClient.post.mockResolvedValue({ data: {} });
     await getThumbnails(["1", "2"]);

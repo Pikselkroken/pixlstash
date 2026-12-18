@@ -1262,6 +1262,87 @@ def test_character_likeness_answers_a_person_id_that_is_no_number(set_env, perso
         assert r.status_code == 422, (r.request.url, r.text)
 
 
+def test_picture_faces_score_likeness_to_a_source_face(set_env):
+    """``source_face_id`` answers "which face here is most like that one".
+
+    Not comparable means null, never a score: a hand-drawn box has no
+    embedding, and another model pack's embedding is in another space. A share
+    token may only name a face it can reach.
+    """
+    client, server, ids, sets = set_env
+    near_x = [0.8, 0.6, 0, 0]
+
+    def _write(session):
+        def add(key, index, vec, pack="buffalo_l"):
+            face = Face(
+                picture_id=ids[key],
+                # Clear of the rows face extraction writes.
+                face_index=40 + index,
+                bbox=[index, 0, index + 10, 10],
+                features=_unit(vec) if vec else None,
+                model_pack=pack,
+            )
+            session.add(face)
+            session.flush()
+            return face.id
+
+        made = {
+            "source": add("m1", 0, [1, 0, 0, 0]),
+            "outside": add("far", 0, [1, 0, 0, 0]),
+            "alike": add("near", 0, near_x),
+            "unlike": add("near", 1, [0, 1, 0, 0]),
+            "drawn": add("near", 2, None),
+            "other_pack": add("near", 3, near_x, "auraface"),
+        }
+        session.commit()
+        return made
+
+    made = server.vault.db.run_task(_write)
+    url = f"{API_PREFIX}/pictures/{ids['near']}/faces"
+
+    def scores(who, source, headers=None):
+        resp = who.get(url, params={"source_face_id": source}, headers=headers)
+        assert resp.status_code == 200, resp.text
+        assert all("features" not in row for row in resp.json()["faces"])
+        return {row["id"]: row["likeness"] for row in resp.json()["faces"]}
+
+    try:
+        got = scores(client, made["source"])
+        assert got[made["alike"]] == pytest.approx(0.8, abs=1e-4)
+        assert got[made["unlike"]] == pytest.approx(0.0, abs=1e-4)
+        assert got[made["drawn"]] is None
+        assert got[made["other_pack"]] is None
+
+        # A source that is gone, or has no embedding, compares with nothing.
+        assert set(scores(client, 987654).values()) == {None}
+        assert set(scores(client, made["drawn"]).values()) == {None}
+
+        plain = client.get(url).json()["faces"]
+        assert all("likeness" not in row for row in plain)
+
+        # "Shared" holds m1 and near, not far.
+        token = _set_share_token(client, sets["shared"])
+        headers = {"Authorization": f"Bearer {token}"}
+        anon = TestClient(server.api)
+        in_scope = scores(anon, made["source"], headers)
+        assert in_scope[made["alike"]] == pytest.approx(0.8, abs=1e-4)
+        refusals = [
+            anon.get(url, params={"source_face_id": source}, headers=headers)
+            for source in (made["outside"], 987654, 2**70)
+        ]
+        assert [r.status_code for r in refusals] == [403, 403, 403]
+        # Word for word the same, or the refusal says which faces exist.
+        assert len({r.text for r in refusals}) == 1, [r.text for r in refusals]
+    finally:
+
+        def _remove(session):
+            for face_id in made.values():
+                session.delete(session.get(Face, face_id))
+            session.commit()
+
+        server.vault.db.run_task(_remove)
+
+
 def test_batch_character_likeness_reads_a_zero_padded_person_id(set_env):
     """Leading zeros name the same person, however many, even past the 4,300
     digits int() accepts."""

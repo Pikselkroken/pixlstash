@@ -353,7 +353,7 @@ Every facet is checked the same way: the strip's "N of M" is the API's `/picture
 ## Lightbox keys — `lightbox-keys.spec.js`
 | Test | Covers | Status |
 | --- | --- | --- |
-| Z | 100% and back to fit, on the fixture's tallest picture, which is larger than the stage (fit is the zoom floor) | ✅ |
+| Z | 100% and back to fit, on the fixture's tallest picture, which is larger than the stage (fit is the zoom floor); a double-click on the zoom map also ends at fit | ✅ |
 | Space, S, T | Chrome hidden and back; sidebar closed and back; caret in the tag field | ✅ |
 | 1–5 | Stars and the API's score | ✅ |
 | A | Adds the next picture to the set last added to, in a set the spec makes and deletes | ✅ |

@@ -241,7 +241,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | GET | `/api/v1/pictures/{id}/detections` | picture_scoped | id=id |  |
 | POST | `/api/v1/pictures/{id}/face` | picture_scoped | id=id |  |
 | DELETE | `/api/v1/pictures/{id}/face/{index}` | picture_scoped | id=id |  |
-| GET | `/api/v1/pictures/{id}/faces` | picture_scoped | id=id | Projected face list (`id`, `picture_id`, `character_id`, `frame_index`, `face_index`, `bbox`); replaced serving the `faces` relationship through `/{id}/{field}` (#721) |
+| GET | `/api/v1/pictures/{id}/faces` | picture_scoped | id=id | Projected face list (`id`, `picture_id`, `character_id`, `frame_index`, `face_index`, `bbox`); replaced serving the `faces` relationship through `/{id}/{field}` (#721). `source_face_id` adds each face's `likeness` to that face; the gate checks the source as a similarity source |
 | POST | `/api/v1/pictures/{id}/faces/detail-boxes` | picture_scoped | id=id | Each stored face's box without the 64 px round-up, from a fresh detection; nothing written, but it queues GPU work, hence POST (no READ token) |
 | GET | `/api/v1/pictures/{id}/metadata` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}/text` | picture_scoped | id=id | Words read out of the picture with their boxes (#1197) |
