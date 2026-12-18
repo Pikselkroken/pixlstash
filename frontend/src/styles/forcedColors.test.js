@@ -67,10 +67,17 @@ describe("forced colors", () => {
     // ring inside the selection ring.
     const focusRing = forcedRule(
       "../components/views/ImageGrid.css",
-      ".image-grid:not(.image-grid--justified) .image-card:focus-visible .selection-overlay::after",
+      ".image-grid:not(.image-grid--justified) .image-card:focus-visible .selection-overlay::before",
     );
     expect(focusRing).toContain("inset: var(--rail-w)");
     expect(focusRing).toContain("border: var(--focus-width) solid CanvasText");
+    // Touch-select mode owns the overlay's ::after for its ✓ badge.
+    expect(
+      forcedRule(
+        "../components/views/ImageGrid.css",
+        ".image-grid:not(.image-grid--justified) .image-card:focus-visible .selection-overlay::after",
+      ),
+    ).toBe("");
   });
 
   it("fills the chosen segment and the current workspace", () => {

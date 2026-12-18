@@ -540,10 +540,11 @@
   }
   /* The raised overlay covers the card's own Highlight focus outline, so a
      focused selected tile looked like any selected tile. A CanvasText ring
-     just inside the selection ring marks keyboard position. */
+     just inside the selection ring marks keyboard position. `::before`,
+     because touch-select mode draws its ✓ badge on the overlay's `::after`. */
   .image-grid:not(.image-grid--justified)
     .image-card:focus-visible
-    .selection-overlay::after {
+    .selection-overlay::before {
     content: "";
     position: absolute;
     inset: var(--rail-w);
