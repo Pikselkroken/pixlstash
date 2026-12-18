@@ -83,6 +83,7 @@ from pixlstash.services import builtin_caches, builtin_models, comfyui_service
 from pixlstash.services import civitai_lookup
 from pixlstash.services import model_downloads, model_mover
 from pixlstash.services import model_shelf_service, model_workflow_sets
+from pixlstash.services import model_folder_scanner
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -4775,6 +4776,30 @@ def test_a_crashed_scan_reports_failed_rather_than_looking_slow(
     assert row["last_checked"] is None, row
 
 
+def test_a_scan_counts_the_links_it_skipped(shelf_env, tmp_path, monkeypatch):
+    """``system`` stands in for ``/etc``. A link skipped on a folder's first
+    scan gets no row, so the folder's answer is the one place to count it."""
+    system = tmp_path / "system"
+    system.mkdir()
+    write_adapter(system / "inside.safetensors")
+    monkeypatch.setattr(
+        model_folder_scanner, "_LINK_BLOCKLIST", (os.path.realpath(system),)
+    )
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    try:
+        (folder / "inside.safetensors").symlink_to(system / "inside.safetensors")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    r = shelf_env.owner.post(f"{API}/model-folders", json={"path": str(folder)})
+    assert r.status_code == 200, r.text
+
+    row = _await_scan(shelf_env, r.json()["id"])
+    assert row["scan_status"] == "completed", row
+    assert row["skipped_links"] == 1, row
+
+
 def test_forgetting_a_folder_forgets_the_scan_recorded_against_it(shelf_env, tmp_path):
     """SQLite reuses rowids, so a remembered scan outliving its folder would let
     a folder registered later inherit a previous one's outcome."""
@@ -4783,7 +4808,7 @@ def test_forgetting_a_folder_forgets_the_scan_recorded_against_it(shelf_env, tmp
 
     r = shelf_env.owner.delete(f"{API}/model-folders/{folder_id}")
     assert r.status_code == 200, r.text
-    assert model_folder_scan_task.scan_state(folder_id) == (None, None)
+    assert model_folder_scan_task.scan_state(folder_id) == (None, None, None)
 
 
 # ===========================================================================
