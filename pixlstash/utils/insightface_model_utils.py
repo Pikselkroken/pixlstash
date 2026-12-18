@@ -383,22 +383,25 @@ def _provision_pack(model_pack: str) -> None:
             # Not a whole pack (checked above), but a link or a folder holding
             # files: ones an older version stopped copying part-way, a pack
             # placed by hand in part, or the user's own files. Only the pack's
-            # own files are replaced, one by one. A stop between two leaves
-            # the pack incomplete, so it is downloaded again.
+            # own files are replaced.
             logger.warning(
                 "InsightFace pack folder %s held %s; moving the downloaded files "
                 "into it.",
                 pack_dir,
                 sorted(os.listdir(pack_dir)),
             )
+            # A move to another drive copies, so every file lands under a
+            # temporary name before any is renamed into place. A copy cut short
+            # then changes none of the pack's own files, where an older short
+            # file beside a new one would count as a whole pack. Each rename
+            # also replaces a link at its name rather than writing through it.
+            moved = []
             for name in sorted(os.listdir(staging_dir)):
                 target = os.path.join(pack_dir, name)
-                # A move to another drive copies, so it lands under a
-                # temporary name first: a copy cut short then leaves no short
-                # file under the pack's own name, and the rename replaces a
-                # link at that name rather than writing through it.
                 partial = target + PARTIAL_SUFFIX
                 shutil.move(os.path.join(staging_dir, name), partial)
+                moved.append((partial, target))
+            for partial, target in moved:
                 os.replace(partial, target)
             os.rmdir(staging_dir)
         else:

@@ -620,13 +620,14 @@ def test_a_linked_pack_file_on_another_drive_is_replaced_not_written_through(
 def test_a_copy_to_another_drive_cut_short_leaves_the_pack_missing(
     tmp_path, monkeypatch
 ):
-    # The pack folder holds the detector and is on another drive, so the
-    # recogniser is copied in, and the disk fills part-way. A short file under
-    # the recogniser's own name would count as installed and never be repaired.
+    # An older copy left a short detector in the pack folder, which is on
+    # another drive, so the repair copies both files in. The disk fills
+    # part-way through the detector. Both names holding a file, the short one
+    # among them, would count as installed and never be repaired.
     monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
     dest = tmp_path / "models" / "auraface"
     dest.mkdir(parents=True)
-    (dest / "scrfd_10g_bnkps.onnx").write_bytes(b"onnx")
+    (dest / "scrfd_10g_bnkps.onnx").write_bytes(b"on")
     snapshot_dir = tmp_path / "hf_snapshot"
     snapshot_dir.mkdir()
     pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
@@ -642,7 +643,7 @@ def test_a_copy_to_another_drive_cut_short_leaves_the_pack_missing(
         real_rename(src, dst)
 
     def _disk_full_part_way(src, dst, **kwargs):
-        if not str(src).startswith(staging + os.sep):
+        if str(src) != os.path.join(staging, "scrfd_10g_bnkps.onnx"):
             return real_copyfile(src, dst, **kwargs)
         with open(dst, "wb") as out:
             out.write(b"on")
@@ -661,7 +662,7 @@ def test_a_copy_to_another_drive_cut_short_leaves_the_pack_missing(
 
         model_utils.ensure_model_pack_available("auraface")
     assert sorted(os.listdir(dest)) == pack
-    assert (dest / "glintr100.onnx").read_bytes() == b"onnx"
+    assert (dest / "scrfd_10g_bnkps.onnx").read_bytes() == b"onnx"
 
 
 def test_two_callers_at_once_get_the_pack_from_one_download(tmp_path, monkeypatch):
