@@ -1,6 +1,7 @@
 """Filesystem browsing API - server-side directory picker for native installs."""
 
 import ctypes
+import errno
 import os
 import re
 from typing import Optional
@@ -82,6 +83,21 @@ _SEM_FAILCRITICALERRORS = 1
 # /run/media/<user>, by hand under /mnt, and macOS under /Volumes.
 _MOUNT_BASES = ("/media", "/run/media", "/mnt", "/Volumes")
 _REMOVABLE_MOUNT_BASES = ("/media", "/run/media")
+
+# Windows errors that mean the folder name itself is the problem: a character
+# it refuses (123), a bad path (161), a name too long (206) or an invalid
+# directory name (267). Python gives most Windows errors it has no errno for
+# EINVAL, so on Windows the winerror decides, not the errno.
+_WINDOWS_BAD_NAME_ERRORS = frozenset({123, 161, 206, 267})
+_POSIX_BAD_NAME_ERRNOS = frozenset({errno.EINVAL, errno.ENAMETOOLONG})
+
+
+def _is_bad_folder_name_error(exc: OSError) -> bool:
+    """Whether *exc*, raised by ``mkdir``, says the name cannot be a folder."""
+    winerror = getattr(exc, "winerror", None)
+    if winerror is not None:
+        return winerror in _WINDOWS_BAD_NAME_ERRORS
+    return exc.errno in _POSIX_BAD_NAME_ERRNOS
 
 
 def _windows_drives() -> list[FilesystemPlace]:
@@ -419,10 +435,18 @@ def create_router(server) -> APIRouter:
         except PermissionError:
             raise HTTPException(status_code=403, detail="Permission denied.")
         except OSError as exc:
+            # The OS text carries the full path and a "[WinError 123]" prefix:
+            # it goes to the log, and the picker shows a plain sentence.
+            logger.error("Could not create folder %s: %s", target, exc)
+            if _is_bad_folder_name_error(exc):
+                raise HTTPException(
+                    status_code=400,
+                    detail="This name cannot be used for a folder. Choose another name.",
+                ) from exc
             raise HTTPException(
                 status_code=500,
-                detail=f"Could not create folder: {exc}",
-            )
+                detail=f"Could not create the folder: {exc.strerror or 'unknown error'}.",
+            ) from exc
         return FilesystemCreateFolderResponse(status="success", path=target)
 
     return router

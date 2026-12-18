@@ -9931,7 +9931,9 @@ async function exportCurrentViewToZip(options = {}) {
         break;
       }
       if (status === "failed") {
-        throw new Error("Export failed on server.");
+        // The notice already starts "Export failed."; this is its second
+        // sentence. The status carries no reason, the server log does.
+        throw new Error("The server could not finish it. The server log says why.");
       }
       await sleep(1000);
     }
@@ -10071,7 +10073,9 @@ async function exportCurrentViewToFolder(options = {}) {
         break;
       }
       if (status === "failed") {
-        throw new Error("Export failed on server.");
+        // The notice already starts "Export failed."; this is its second
+        // sentence. The status carries no reason, the server log does.
+        throw new Error("The server could not finish it. The server log says why.");
       }
       await sleep(1000);
     }

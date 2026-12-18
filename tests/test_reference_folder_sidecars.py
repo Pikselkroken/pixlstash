@@ -2657,6 +2657,63 @@ def test_reference_folder_file_operations_reject_read_tokens(server, tmp_path):
     assert mkdir_resp.status_code == 403
 
 
+def _windows_bad_name_error(path):
+    # What Windows raises for a name with a character it refuses. Python maps
+    # winerror 123 to EINVAL there; the attribute is set by hand off Windows.
+    exc = OSError(errno.EINVAL, "The filename syntax is incorrect", path)
+    exc.winerror = 123
+    return exc
+
+
+@pytest.mark.parametrize(
+    "make_error",
+    [
+        _windows_bad_name_error,
+        lambda path: OSError(errno.ENAMETOOLONG, "File name too long", path),
+    ],
+    ids=["windows-bad-name", "posix-name-too-long"],
+)
+def test_new_folder_with_a_name_the_os_refuses_is_a_plain_400(
+    server, tmp_path, monkeypatch, caplog, make_error
+):
+    client = _login_client(server)
+    target = str(tmp_path / "a-name-the-os-refuses")
+    real_mkdir = os.mkdir
+
+    def refusing_mkdir(path, *args, **kwargs):
+        if path == target:
+            raise make_error(path)
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", refusing_mkdir)
+    with caplog.at_level(logging.ERROR, logger="pixlstash.routes.filesystem"):
+        resp = client.post("/filesystem/folders", json={"path": target})
+
+    assert resp.status_code == 400, resp.text
+    detail = resp.json()["detail"]
+    assert detail == "This name cannot be used for a folder. Choose another name."
+    assert any(target in message for message in caplog.messages), caplog.messages
+
+
+def test_new_folder_os_error_is_not_echoed_raw(server, tmp_path, monkeypatch):
+    client = _login_client(server)
+    target = str(tmp_path / "full-disk")
+    real_mkdir = os.mkdir
+
+    def failing_mkdir(path, *args, **kwargs):
+        if path == target:
+            raise OSError(errno.ENOSPC, "No space left on device", path)
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", failing_mkdir)
+    resp = client.post("/filesystem/folders", json={"path": target})
+
+    assert resp.status_code == 500, resp.text
+    detail = resp.json()["detail"]
+    assert detail == "Could not create the folder: No space left on device."
+    assert target not in detail
+
+
 def test_relocate_reference_folder_preserves_relative_paths_and_hash(server, tmp_path):
     client = _login_client(server)
     old_root = tmp_path / "old"

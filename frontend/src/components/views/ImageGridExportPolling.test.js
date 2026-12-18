@@ -268,6 +268,18 @@ describe.each(kinds)("$name", (kind) => {
     expect(posted.filter((n) => n.level === "error")).toEqual([]);
   });
 
+  it("says the export failed once when the server reports it failed", async () => {
+    await mountGrid();
+    exportStatus.mockResolvedValue({ status: "failed", processed: 0, total: 3 });
+
+    await kind.start(wrapper.vm);
+
+    expect(card().status).toBe("failed");
+    expect(posted.map((n) => [n.level, n.text])).toEqual([
+      ["error", "Export failed. The server could not finish it. The server log says why."],
+    ]);
+  });
+
   it("stops asking a server that does not answer once the grid has closed", async () => {
     await mountGrid();
     exportStatus.mockRejectedValue(

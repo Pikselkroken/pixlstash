@@ -105,6 +105,13 @@ const props = defineProps({
 const emit = defineEmits(["abort"]);
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
+// The word the live region adds for each terminal status, and how a title that
+// already says it is recognised.
+const TERMINAL_WORDS = {
+  failed: { word: "failed", pattern: /\bfail(?:ed|ure)?\b/iu },
+  cancelled: { word: "cancelled", pattern: /\bcancell?ed\b/iu },
+  completed: { word: "complete", pattern: /\bcomplete(?:d)?\b/iu },
+};
 const isTerminal = computed(() => TERMINAL_STATUSES.has(props.status));
 const isFailed = computed(() => props.status === "failed");
 
@@ -143,9 +150,15 @@ const announcement = computed(() => {
   // a whole receipt as its title, and "Moving model files…" has an ellipsis for
   // the same reason; both read as one sentence once the tail comes off.
   const label = (props.message || "").replace(/[.…\s]+$/u, "") || "Progress";
-  if (props.status === "failed") return `${label}: failed.`;
-  if (props.status === "cancelled") return `${label}: cancelled.`;
-  if (props.status === "completed") return `${label}: complete.`;
+  const outcome = TERMINAL_WORDS[props.status];
+  if (outcome) {
+    // A title that already says how the run ended ("Export failed", "Export
+    // cancelled.", a plugin's "upscale: failed") is read once, not as
+    // "Export failed: failed."
+    return outcome.pattern.test(label)
+      ? `${label}.`
+      : `${label}: ${outcome.word}.`;
+  }
   if (!props.visible) return "";
   if (props.indeterminate) return `${label}: working.`;
   return `${label}: ${Math.floor(clampedPercent.value / 10) * 10}% complete.`;
