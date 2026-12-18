@@ -2601,7 +2601,7 @@ Per-type payload specifics (all carry the envelope fields above):
 
 ### 8.1 Client id & origin attribution
 
-Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). It is:
+Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). A tab made with the browser's "Duplicate tab" also starts with that copy, so at load each page posts its id on the `pixlstash:clientId` `BroadcastChannel`; when an open page answers that it holds the id, the new page generates another one. A reload finds no other holder and keeps its id. It is:
 
 - stored in `useWsStore` and mirrored into `apiClient.js` module scope (to dodge Pinia-init timing);
 - sent on **every mutating HTTP request** as the `X-Client-Id` header (≤200 chars — an oversized value is **dropped, not truncated**, so a crafted long value can never collide with a legitimate short one);

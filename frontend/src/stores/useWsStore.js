@@ -9,17 +9,14 @@ const MAIN_CLIENT_ID_STORAGE_KEY = "pixlstash:clientId";
 // Sharing the id made each window read the other's changes as its own echo
 // and skip them (#3773), so that window keeps its id under a key of its own.
 const LIGHTBOX_WINDOW_CLIENT_ID_STORAGE_KEY = "pixlstash:clientId:lightbox";
+const CLIENT_ID_CHANNEL_NAME = "pixlstash:clientId";
 
 // Generate (or restore) a stable per-tab client id. Persisted in sessionStorage
 // so it survives a reload but stays unique per tab. Private-browsing modes can
 // throw on sessionStorage access, so every access is wrapped and falls back to
 // an in-memory id (logged, never silently swallowed).
 function resolveClientId() {
-  const storageKey = isLightboxWindowQuery(
-    Object.fromEntries(new URLSearchParams(window.location.search)),
-  )
-    ? LIGHTBOX_WINDOW_CLIENT_ID_STORAGE_KEY
-    : MAIN_CLIENT_ID_STORAGE_KEY;
+  const storageKey = clientIdStorageKey();
   let stored = null;
   try {
     stored = window.sessionStorage.getItem(storageKey);
@@ -30,7 +27,18 @@ function resolveClientId() {
     );
   }
   if (stored) return stored;
+  return generateClientId(storageKey);
+}
 
+function clientIdStorageKey() {
+  return isLightboxWindowQuery(
+    Object.fromEntries(new URLSearchParams(window.location.search)),
+  )
+    ? LIGHTBOX_WINDOW_CLIENT_ID_STORAGE_KEY
+    : MAIN_CLIENT_ID_STORAGE_KEY;
+}
+
+function generateClientId(storageKey) {
   const generated =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
@@ -44,6 +52,32 @@ function resolveClientId() {
     );
   }
   return generated;
+}
+
+// A tab made with the browser's "Duplicate tab" also starts with a copy of
+// sessionStorage, so it would load with the client id of a tab that is still
+// open. This page asks the other pages whether one of them holds its id; the
+// page that loaded last takes a new one when the answer is yes. A reload finds
+// nobody holding it, so the id still survives a reload.
+function watchForDuplicateClientId(clientId, onTaken) {
+  if (typeof BroadcastChannel === "undefined") {
+    console.warn(
+      "pixlstash: this browser has no BroadcastChannel; a duplicated tab keeps the client id it copied",
+    );
+    return () => {};
+  }
+  const channel = new BroadcastChannel(CLIENT_ID_CHANNEL_NAME);
+  const claim = Math.random().toString(36).slice(2);
+  channel.onmessage = ({ data }) => {
+    if (data?.id !== clientId.value) return;
+    if (data.type === "claim") {
+      channel.postMessage({ type: "taken", id: data.id, claim: data.claim });
+    } else if (data.type === "taken" && data.claim === claim) {
+      onTaken();
+    }
+  };
+  channel.postMessage({ type: "claim", id: clientId.value, claim });
+  return () => channel.close();
 }
 
 export const useWsStore = defineStore("ws", () => {
@@ -98,6 +132,12 @@ export const useWsStore = defineStore("ws", () => {
   // request interceptor can attach it as X-Client-Id without a Pinia lookup.
   const clientId = ref(resolveClientId());
   setRequestClientId(clientId.value);
+  onScopeDispose(
+    watchForDuplicateClientId(clientId, () => {
+      clientId.value = generateClientId(clientIdStorageKey());
+      setRequestClientId(clientId.value);
+    }),
+  );
 
   // Pills are driven by ids (deduplicated), not raw counts, so a click can
   // splice exactly the affected pictures into the grid.
