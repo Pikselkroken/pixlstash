@@ -110,6 +110,7 @@ function seed(store, rows, state = {}) {
     next_redo: rows.find((r) => r.status === "undone") ?? null,
   };
   store.operations = rows;
+  store.appliedOperations = rows;
   store.canUndo = undoState.can_undo;
   store.canRedo = undoState.can_redo;
   store.nextUndo = undoState.next_undo;
@@ -360,6 +361,7 @@ describe("UndoControl - the hover preview", () => {
     // Another tab records a step while the popover is open. A positional index
     // would now describe a different range than the user is looking at.
     store.operations = [op({ id: 14 }), ...store.operations];
+    store.appliedOperations = store.operations;
     await wrapper.vm.$nextTick();
     expect(wrapper.find(".tbm-footer").text()).toContain("Undo 3 steps");
     expect(wrapper.findAll(".uc-row--willundo")).toHaveLength(3);
@@ -454,10 +456,52 @@ describe("UndoControl - keyboard reachability", () => {
     expect(undoTo).toHaveBeenCalledWith(13);
   });
 
+  it("moves between undoable rows with the arrow keys, Home and End", async () => {
+    const store = useOperationStore();
+    seed(store, [
+      op({ id: 14, status: "undone" }),
+      op({ id: 13 }),
+      op({ id: 12 }),
+      op({ id: 11 }),
+    ]);
+    const wrapper = mount(UndoControl, {
+      ...globalOpts,
+      attachTo: document.body,
+    });
+    await wrapper.find(".uc-btn--chevron").trigger("click");
+    await wrapper.vm.$nextTick();
+    await wrapper.vm.$nextTick();
+    const past = wrapper.findAll(".uc-row--past").map((w) => w.element);
+    const press = async (key) => {
+      const ev = new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement.dispatchEvent(ev);
+      await wrapper.vm.$nextTick();
+      return ev;
+    };
+    // Opening focuses the newest undoable row.
+    expect(document.activeElement).toBe(past[0]);
+    const down = await press("ArrowDown");
+    expect(document.activeElement).toBe(past[1]);
+    // The page must not scroll under the popover.
+    expect(down.defaultPrevented).toBe(true);
+    await press("End");
+    expect(document.activeElement).toBe(past[2]);
+    await press("Home");
+    expect(document.activeElement).toBe(past[0]);
+    // The undone row is inert, so ArrowUp wraps past it to the oldest step.
+    await press("ArrowUp");
+    expect(document.activeElement).toBe(past[2]);
+    wrapper.unmount();
+  });
+
   it("labels the popover as a dialog, not as a menu it does not implement", async () => {
     const { wrapper } = await mountOpen([op({ id: 13 })]);
-    // No roving arrow-key navigation is implemented, so claiming role=menu
-    // would promise a keyboard contract that is not owed and not honoured.
+    // The rows are ordinary tab-order buttons that the arrow keys also move
+    // between, not menuitems, so role=menu would mislabel them.
     const panel = wrapper.find(".uc-panel");
     expect(panel.attributes("role")).toBe("dialog");
     expect(panel.attributes("aria-label")).toBe("History");

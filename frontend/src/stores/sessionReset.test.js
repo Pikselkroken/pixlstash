@@ -501,9 +501,13 @@ const STORES = [
     use: useOperationStore,
     seed: (s) => {
       s.operations = [{ id: 1, status: "applied", op_type: "pictures.score" }];
+      s.appliedOperations = s.operations;
       s.canUndo = true;
     },
-    isEmpty: (s) => s.operations.length === 0 && s.canUndo === false,
+    isEmpty: (s) =>
+      s.operations.length === 0 &&
+      s.appliedOperations.length === 0 &&
+      s.canUndo === false,
   },
   {
     name: "useLibrariesStore",

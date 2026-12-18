@@ -3800,6 +3800,12 @@ function handleKeydown(e) {
     if (e.key === "Escape") closeFilmstripMenu();
     return;
   }
+  // A key pressed inside an open menu or popover (History) is the menu's: an
+  // arrow there moves between its rows, and Delete or a digit on a row must
+  // not act on the picture behind it. A menu has no scrim, so the dialog
+  // check above misses it. The grid and the global shortcuts already stand
+  // down here; Escape was let through to Vuetify before the stop above.
+  if (e.target?.closest?.(".v-overlay__content")) return;
   if (facePick.state.active && !isEditableElement(e.target)) {
     if (e.key === "Escape") {
       e.preventDefault();

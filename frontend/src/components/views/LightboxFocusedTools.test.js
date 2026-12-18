@@ -428,6 +428,46 @@ describe("boxes are drawn while asked about or switched on", () => {
   });
 });
 
+describe("keys inside a menu over the lightbox", () => {
+  // The History popover teleports to the body, outside the lightbox, as every
+  // Vuetify menu does. A stand-in with the same overlay content class.
+  function openPopover() {
+    const content = document.createElement("div");
+    content.className = "v-overlay__content";
+    const row = document.createElement("button");
+    content.appendChild(row);
+    document.body.appendChild(content);
+    row.focus();
+    return { row, remove: () => content.remove() };
+  }
+
+  it("are the menu's, not the picture's", async () => {
+    const wrapper = await openMeasured();
+    const src = wrapper.find(".lightbox-img").attributes("src");
+    const { row, remove } = openPopover();
+    try {
+      const arrow = press("ArrowRight", { target: row });
+      press("Delete", { target: row });
+      press(" ", { target: row });
+      await flush();
+      await flush();
+      expect(arrow.defaultPrevented).toBe(false);
+      expect(wrapper.find(".lightbox-img").attributes("src")).toBe(src);
+      expect(wrapper.emitted("delete-picture")).toBeUndefined();
+      expect(wrapper.find(".lightbox-shell").classes()).not.toContain(
+        "chrome-hidden",
+      );
+    } finally {
+      remove();
+    }
+    // Outside the menu the arrow still steps the picture.
+    press("ArrowRight");
+    await flush();
+    await flush();
+    expect(wrapper.find(".lightbox-img").attributes("src")).not.toBe(src);
+  });
+});
+
 describe("full screen", () => {
   it("F enters the real full screen, which hides the frame and says how out", async () => {
     const wrapper = await openMeasured();

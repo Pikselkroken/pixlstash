@@ -237,6 +237,12 @@ export const useOperationStore = defineStore("operation", () => {
   // ── Server state ─────────────────────────────────────────────────────────
   /** The newest rows of the log, newest FIRST (the order the API returns). */
   const operations = ref([]);
+  /**
+   * The newest `applied` rows, read on their own: in `operations` the undone
+   * and superseded rows take places in the window, so the undo stack would
+   * shrink with every undo ever made rather than hold the newest 50 steps.
+   */
+  const appliedOperations = ref([]);
   const canUndo = ref(false);
   const canRedo = ref(false);
   const nextUndo = ref(null);
@@ -339,7 +345,7 @@ export const useOperationStore = defineStore("operation", () => {
    * cleared by a later action and can never come back.
    */
   const past = computed(() =>
-    operations.value
+    appliedOperations.value
       .filter((op) => op?.status === "applied")
       .slice(0, HISTORY_LIMIT),
   );
@@ -800,12 +806,18 @@ export const useOperationStore = defineStore("operation", () => {
     inFlight = true;
     const request = beginRequest();
     try {
-      const [rows, state] = await Promise.all([
+      const [rows, appliedRows, state] = await Promise.all([
         listOperations({ limit: HISTORY_LIMIT, signal: request.controller.signal }),
+        listOperations({
+          status: "applied",
+          limit: HISTORY_LIMIT,
+          signal: request.controller.signal,
+        }),
         getUndoState({ signal: request.controller.signal }),
       ]);
       if (!requestIsCurrent(request)) return;
       operations.value = Array.isArray(rows) ? rows : [];
+      appliedOperations.value = Array.isArray(appliedRows) ? appliedRows : [];
       canUndo.value = Boolean(state?.can_undo);
       canRedo.value = Boolean(state?.can_redo);
       nextUndo.value = state?.next_undo ?? null;
@@ -1197,6 +1209,7 @@ export const useOperationStore = defineStore("operation", () => {
       console.warn("useOperationStore: could not retire stale undo progress", e);
     }
     operations.value = [];
+    appliedOperations.value = [];
     canUndo.value = false;
     canRedo.value = false;
     nextUndo.value = null;
@@ -1213,6 +1226,7 @@ export const useOperationStore = defineStore("operation", () => {
   return {
     // state
     operations,
+    appliedOperations,
     canUndo,
     canRedo,
     nextUndo,

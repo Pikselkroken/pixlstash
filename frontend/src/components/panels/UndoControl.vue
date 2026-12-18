@@ -21,13 +21,15 @@
  *   • Steps that have been undone stay visible, struck through, until a new
  *     action supersedes them.
  *
- * Keyboard: the list is a real listbox-style menu of buttons in tab order, and
- * the preview follows focus as well as hover, so a keyboard user sees the same
+ * Keyboard: the list is buttons in tab order, and ArrowDown/ArrowUp, Home and
+ * End also move between them, so a long history is not one Tab per row. The
+ * preview follows focus as well as hover, so a keyboard user sees the same
  * range a mouse user does.
  */
 import { computed, nextTick, ref, watch } from "vue";
 
 import { isReadOnly } from "../../utils/apiClient";
+import { onMenuKeydown } from "../../utils/menuKeyboard";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import {
   formatOperationTime,
@@ -285,7 +287,11 @@ defineExpose({
               }}</span
             >
           </div>
-          <div ref="listEl" class="uc-list">
+          <div
+            ref="listEl"
+            class="uc-list"
+            @keydown="onMenuKeydown($event, '.uc-row')"
+          >
             <p v-if="isReadOnly" class="uc-empty">
               History is only available in your own library. There, every change
               is listed here newest first, and you can step back to any of them.

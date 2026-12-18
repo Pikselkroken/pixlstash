@@ -245,6 +245,27 @@ describe("useOperationStore - refresh and the history split", () => {
     expect(store.hasHistory).toBe(true);
   });
 
+  it("keeps the newest 50 undoable steps when superseded rows fill the log window", async () => {
+    const store = useOperationStore();
+    // The newest 50 rows of the log: 20 a later action superseded, then 30
+    // applied. 30 older applied steps lie past that window.
+    const window = [
+      ...Array.from({ length: 20 }, (_, i) =>
+        op({ id: 100 - i, status: "superseded" }),
+      ),
+      ...Array.from({ length: 30 }, (_, i) => op({ id: 80 - i })),
+    ];
+    const applied = Array.from({ length: 50 }, (_, i) => op({ id: 80 - i }));
+    listOperations.mockImplementation(async ({ status } = {}) =>
+      status === "applied" ? applied : window,
+    );
+    getUndoState.mockResolvedValue({ can_undo: true, can_redo: false });
+    await store.refresh();
+
+    expect(store.historyCount).toBe(50);
+    expect(store.past[49].id).toBe(31);
+  });
+
   it("skips the server entirely in a read-only session", async () => {
     readOnly.value = true;
     const store = useOperationStore();
@@ -656,7 +677,8 @@ describe("useOperationStore - WebSocket reconciliation", () => {
       await vi.advanceTimersByTimeAsync(50);
     }
     await vi.advanceTimersByTimeAsync(WS_REFRESH_DEBOUNCE_MS);
-    expect(listOperations).toHaveBeenCalledTimes(1);
+    // One re-read: the log window and its applied rows, once each.
+    expect(listOperations).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the window narratable when a background event lands last", async () => {
