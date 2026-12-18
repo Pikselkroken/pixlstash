@@ -5042,13 +5042,18 @@ watch(open, (value) => {
 // `?v=` moves when a thumbnail is rebuilt, which a plain URL the browser keeps
 // for an hour would not show. An entry here wins over the item's own URL.
 const filmstripThumbs = ref(new Map());
+// Picture id -> the latest read asked for it. Two rotates in a row send two
+// reads, and the older answer may land last.
+const filmstripThumbReads = new Map();
 
 // Batch-read the thumbnail URLs of `ids` (strings) into the map. An id that
 // already has an entry keeps showing it until the answer lands.
 function readFilmstripThumbs(ids) {
   const thumbs = filmstripThumbs.value;
+  const read = {};
   for (const id of ids) {
     if (!thumbs.has(id)) thumbs.set(id, null);
+    filmstripThumbReads.set(id, read);
   }
   getThumbnails(ids)
     .catch((e) => {
@@ -5056,8 +5061,11 @@ function readFilmstripThumbs(ids) {
       return {};
     })
     .then((answer) => {
-      // An id the read has no URL for keeps the plain one.
+      // An id the read has no URL for keeps the plain one. An id read again
+      // since then waits for that newer answer.
       for (const id of ids) {
+        if (filmstripThumbReads.get(id) !== read) continue;
+        filmstripThumbReads.delete(id);
         thumbs.set(
           id,
           answer[id]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`,
