@@ -281,6 +281,7 @@
 <script setup>
 import { computed, ref, useId, watch } from "vue";
 import { isReadOnly } from "../../utils/apiClient";
+import { nearestNamedAspect } from "../../utils/aspects";
 import {
   openPictureLocation,
   pictureThumbnailUrl,
@@ -626,7 +627,10 @@ function modelNames(raw) {
   }
 }
 
+/** A shape people know by name ("16:9" for 854 x 480), else the exact ratio. */
 function aspectRatio(width, height) {
+  const { name, exact } = nearestNamedAspect(width / height);
+  if (exact) return name;
   const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
   const d = gcd(width, height);
   return `${Math.round(width / d)}:${Math.round(height / d)}`;

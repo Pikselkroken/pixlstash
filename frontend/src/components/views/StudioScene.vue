@@ -836,6 +836,7 @@ import {
   optionValue,
 } from "../../utils/studioKinds";
 import { isImeKey } from "../../utils/keyboard";
+import { NAMED_ASPECTS, aspectRatioOf, nearestNamedAspect } from "../../utils/aspects";
 
 const props = defineProps({
   sceneId: { type: Number, required: true },
@@ -1027,16 +1028,11 @@ function onStageLoad(event) {
 // A chosen shape crops the location's picture from its centre, on the stage
 // as in the shot (the run crops picture 1 the same way), so a box stays a
 // share of the frame the shot is drawn in.
-const ASPECTS = ["1:1", "4:3", "3:2", "16:9", "21:9", "3:4", "2:3", "9:16"];
 const MEGAPIXELS = [1, 2, 4, 8, 16];
-const ratioOf = (aspect) => {
-  const [w, h] = String(aspect).split(/[:/]/).map((v) => Number(v.trim()));
-  return w > 0 && h > 0 ? w / h : null;
-};
 const stageShape = computed(() =>
   draft.value?.camera.aspect ? draft.value.camera.aspect.replace(":", " / ") : stageAspect.value,
 );
-const locationRatio = computed(() => ratioOf(stageAspect.value));
+const locationRatio = computed(() => aspectRatioOf(stageAspect.value));
 const aspectOptions = computed(() => [
   {
     label: locationRatio.value
@@ -1044,12 +1040,12 @@ const aspectOptions = computed(() => [
       : "The location's",
     value: "",
   },
-  ...ASPECTS.map((a) => ({ label: a, value: a })),
+  ...NAMED_ASPECTS.map((a) => ({ label: a, value: a })),
 ]);
 /** The closest named shape to *ratio*, said as "≈ 16:9" when not exact. */
 function nearestAspect(ratio) {
-  const best = ASPECTS.reduce((a, b) => (Math.abs(ratioOf(b) - ratio) < Math.abs(ratioOf(a) - ratio) ? b : a));
-  return Math.abs(ratioOf(best) - ratio) < 0.01 ? best : `≈ ${best}`;
+  const { name, exact } = nearestNamedAspect(ratio);
+  return exact ? name : `≈ ${name}`;
 }
 const sizeOptions = computed(() => [
   {
@@ -1060,7 +1056,7 @@ const sizeOptions = computed(() => [
 ]);
 /** About how many pixels the frame is, when its shape and size are known. */
 const framePixels = computed(() => {
-  const ratio = draft.value?.camera.aspect ? ratioOf(draft.value.camera.aspect) : locationRatio.value;
+  const ratio = draft.value?.camera.aspect ? aspectRatioOf(draft.value.camera.aspect) : locationRatio.value;
   const mp = draft.value?.camera.megapixels ?? ownMegapixels.value;
   if (!ratio || !mp) return null;
   const area = mp * 1024 * 1024;
