@@ -736,6 +736,11 @@ export async function listPicturePlugins() {
 
 /**
  * Run a picture plugin over a set of pictures.
+ *
+ * No timeout: the run is one request, and a model plugin's first download or
+ * a large selection takes minutes. The server would finish and import the
+ * outputs after the client had already reported a failure.
+ *
  * @param {string} name - the plugin's name (URL-encoded here).
  * @param {Object} body - `picture_ids`, `parameters`, optional `captions`,
  *   and whether to `stack` the outputs with their sources.
@@ -745,6 +750,7 @@ export async function runPicturePlugin(name, body) {
   return unwrap(apiClient.post(
     `/pictures/plugins/${encodeURIComponent(name)}`,
     body,
+    { timeout: 0 },
   ));
 }
 

@@ -33,6 +33,7 @@ import {
   getExportStatus,
   downloadExport,
   downloadPicture,
+  runPicturePlugin,
 } from "./pictures";
 
 beforeEach(() => {
@@ -284,6 +285,17 @@ describe("api/pictures", () => {
     await restoreScrapheap([3]);
     expect(apiClient.post).toHaveBeenCalledWith(
       "/pictures/scrapheap/restore",
+      { picture_ids: [3] },
+      { timeout: 0 },
+    );
+  });
+
+  // A model plugin's first run downloads its weights inside this request.
+  it("runPicturePlugin waits for a long plugin run", async () => {
+    apiClient.post.mockResolvedValue({ data: { created_picture_ids: [9] } });
+    await runPicturePlugin("remove background", { picture_ids: [3] });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/pictures/plugins/remove%20background",
       { picture_ids: [3] },
       { timeout: 0 },
     );
