@@ -2658,6 +2658,7 @@ This rule is enforced by **`tests/test_architecture_guardrails.py::test_services
 | Module | Role |
 |--------|------|
 | [utils/watermark.py](../pixlstash/utils/watermark.py) | Seeded watermark rendering + cache |
+| [utils/atomic_write.py](../pixlstash/utils/atomic_write.py) | `write_json_atomic`, and `replace_file`: the `os.replace` every writer uses to rename a file it has just written into place. On Windows it retries a `PermissionError` four times, 0.75 s in all, each retry logged at WARNING, because a virus scanner or the search indexer briefly opens a new file and Windows will not rename a file that another program holds open. The last error is raised as it is |
 | [utils/caption_file_utils.py](../pixlstash/utils/caption_file_utils.py) | Sidecar `.txt` caption I/O |
 | [utils/face_tags.py](../pixlstash/utils/face_tags.py) | Face-derived tag helpers |
 | [utils/library_layout.py](../pixlstash/utils/library_layout.py) | The library layout model — `render` / `is_true` (§24.3) |

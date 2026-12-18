@@ -30,6 +30,7 @@ import torch.nn.functional as F
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.builtin_models import builtin_model_dir
+from pixlstash.utils.atomic_write import replace_file
 
 logger = get_logger(__name__)
 
@@ -220,7 +221,7 @@ def _download(path: str) -> None:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(body)
-        os.replace(partial, path)
+        replace_file(partial, path)
     except OSError:
         if os.path.exists(partial):
             os.remove(partial)

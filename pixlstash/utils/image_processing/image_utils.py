@@ -29,6 +29,7 @@ except Exception:  # pragma: no cover - optional import
 from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
 from pixlstash.services import model_mover
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
@@ -706,7 +707,7 @@ class ImageUtils:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp_path, path)
+            replace_file(tmp_path, path)
             return path
         except Exception as exc:
             logger.warning("Failed to write %s: %s", path, exc)
@@ -1505,7 +1506,7 @@ class ImageUtils:
                 if not move:
                     f.write(image_bytes)
             if move:
-                os.replace(move_from, full_path)
+                replace_file(move_from, full_path)
         except BaseException:
             # An empty or half-written claim would stay in the library as a
             # picture with no row.
