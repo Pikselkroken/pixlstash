@@ -45,6 +45,7 @@
             :class="[
               'filmstrip-thumb',
               {
+                'filmstrip-thumb--selected': isSelected(item),
                 'filmstrip-thumb--active': item.isActive,
                 'filmstrip-thumb--picked': isPicked(item),
               },
@@ -184,6 +185,11 @@ function onThumbPoint(item, event) {
 
 function isPicked(item) {
   return item.id != null && props.pickedIds.includes(String(item.id));
+}
+
+// With nothing picked, the picture on screen is the one selected.
+function isSelected(item) {
+  return props.pickedIds.length ? isPicked(item) : !!item.isActive;
 }
 
 // 1, 2, 3…: the order the picks were made in.
@@ -534,24 +540,43 @@ function reveal(index, { centre = false } = {}) {
 .filmstrip-thumb:hover .filmstrip-thumb-image,
 .filmstrip-thumb:hover .filmstrip-thumb-placeholder,
 .filmstrip-thumb--active .filmstrip-thumb-image,
-.filmstrip-thumb--active .filmstrip-thumb-placeholder {
+.filmstrip-thumb--active .filmstrip-thumb-placeholder,
+.filmstrip-thumb--selected .filmstrip-thumb-image,
+.filmstrip-thumb--selected .filmstrip-thumb-placeholder {
   opacity: 1;
 }
 
-/* The picture on screen: the selection's olive, as a ring. */
-.filmstrip-thumb--active .filmstrip-thumb-image,
-.filmstrip-thumb--active .filmstrip-thumb-placeholder {
-  outline: var(--focus-width) solid rgb(var(--v-theme-dark-surface-primary));
+/* The grid's two marks: olive for what is selected, and the focus ring's ink
+   for the picture on screen once others are selected too, inside the olive
+   when it is one of them. A layer over the picture, because an `<img>` paints
+   over its own inset shadow; laid back over it by its margin, so it sits
+   wherever the tile puts the picture. */
+.filmstrip-thumb--active .filmstrip-thumb-tile::after,
+.filmstrip-thumb--selected .filmstrip-thumb-tile::after {
+  content: "";
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: var(--filmstrip-thumb-h);
+  margin-left: -100%;
+  /* An outline, so the ring stays in forced colours. */
+  outline: var(--focus-width) solid var(--ring-outer);
   outline-offset: calc(-1 * var(--focus-width));
+  box-shadow: inset 0 0 0 calc(2 * var(--focus-width))
+    var(--ring-inner, transparent);
+  pointer-events: none;
 }
 
-/* Picked for Compare: the comparison's teal, so it never reads as the olive
-   of the picture on screen. */
-.filmstrip-thumb--picked .filmstrip-thumb-image,
-.filmstrip-thumb--picked .filmstrip-thumb-placeholder {
-  opacity: 1;
-  box-shadow: inset 0 0 0 var(--focus-width)
-    rgb(var(--v-theme-dark-surface-tertiary));
+.filmstrip-thumb--active {
+  --ring-outer: rgb(var(--v-theme-on-dark-surface));
+}
+
+.filmstrip-thumb--selected {
+  --ring-outer: rgb(var(--v-theme-dark-surface-primary));
+}
+
+.filmstrip-thumb--active.filmstrip-thumb--picked {
+  --ring-inner: rgb(var(--v-theme-on-dark-surface));
 }
 
 .filmstrip-badge {
@@ -581,8 +606,8 @@ function reveal(index, { centre = false } = {}) {
   right: var(--space-1);
   min-width: 16px;
   padding: 0 var(--space-2);
-  background: rgb(var(--v-theme-tertiary));
-  color: rgb(var(--v-theme-on-tertiary));
+  background: rgb(var(--v-theme-primary));
+  color: rgb(var(--v-theme-on-primary));
   font-size: var(--text-2xs);
   font-weight: var(--weight-medium);
 }

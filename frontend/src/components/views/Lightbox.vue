@@ -4110,11 +4110,11 @@ function handleKeydown(e) {
     !e.metaKey &&
     !e.altKey
   ) {
-    // The context menu's Delete, as in the grid. The grid decides what a
-    // held key may do (one delete at a time, never a repeat in the Scrapheap).
+    // As in the grid, which decides what a held key may do (one delete at a
+    // time, never a repeat in the Scrapheap).
     if (!isReadOnly.value && image.value?.id != null) {
       e.preventDefault();
-      emit("delete-picture", image.value, { repeat: e.repeat });
+      deleteSelectedHere(e.repeat);
     }
   } else if ((e.key === "z" || e.key === "Z") && !e.ctrlKey && !e.metaKey) {
     // Modifier-blind `z` would make Ctrl+Z and Ctrl+Shift+Z (which reports
@@ -6099,19 +6099,33 @@ watch(
 );
 
 // ── Filmstrip picks: Ctrl/Cmd-click, Shift-click ─────────────────────────
-// Ids, in the order picked, as many as the reader picks. The picture on
-// screen is never picked for them: Compare with one pick lays the picture on
-// screen under it, so a Delete of the picks never takes it unasked. Only a
-// Shift-click run that starts on it takes it, as the reader asked.
+// Ids, in the order picked, as many as the reader picks: the grid's selection
+// model. The picture on screen counts as the one selected until then, so the
+// first Ctrl-click adds to it. Ctrl-click it to leave it out.
 const filmstripPicks = ref([]);
+
+// Going to another picture selects that one alone, as a plain click or an
+// arrow does in the grid. Otherwise Delete would take picks made earlier, and
+// not the picture being looked at.
+watch(
+  () => String(image.value?.id ?? ""),
+  () => {
+    if (filmstripPicks.value.length) filmstripPicks.value = [];
+  },
+);
 
 function onFilmstripPick(item) {
   const id = item?.id == null ? "" : String(item.id);
   if (!id) return;
   const picks = filmstripPicks.value;
-  filmstripPicks.value = picks.includes(id)
-    ? picks.filter((pick) => pick !== id)
-    : [...picks, id];
+  const current = String(image.value?.id ?? "");
+  if (picks.includes(id)) {
+    filmstripPicks.value = picks.filter((pick) => pick !== id);
+  } else if (!picks.length && current && current !== id) {
+    filmstripPicks.value = [current, id];
+  } else {
+    filmstripPicks.value = [...picks, id];
+  }
 }
 
 // Shift-click adds the run of thumbs from the last pick, or from the picture
@@ -6509,6 +6523,15 @@ async function placeStackChangeFromElsewhere(pictureIds) {
   if (read !== stackChangeRead) return;
   stackChangesWaiting.clear();
   if (open.value && placeById.size) placeLightboxStackMembers(placeById);
+}
+
+/** The Delete key: every pick, else the picture on screen. */
+function deleteSelectedHere(repeat) {
+  const ids = filmstripPicks.value.filter(
+    (id) => !pendingDeletes.value.has(id),
+  );
+  if (ids.length) emit("delete-picture", null, { ids, repeat });
+  else emit("delete-picture", image.value, { repeat });
 }
 
 // The picks leave the picks as the grid removes them (`removePictures`): a
