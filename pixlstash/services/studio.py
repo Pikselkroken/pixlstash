@@ -413,9 +413,9 @@ def compose_shot(
     With *composition*, a laid-out still (see ``_compose_shot``) also gets its
     collage: the run draws it over the place's picture, which it then stands in
     for as picture 1, the prompt gains the collage sentence, and
-    ``composition`` lists the boxed items' pictures, left to right. When no item
-    is boxed and cited, the shot is what it would be without *composition*, and
-    ``composition`` is empty.
+    ``composition`` lists the boxed items left to right: a person's grey figure
+    or a prop's picture. When no person is boxed and no boxed prop is cited, the
+    shot is what it would be without *composition*, and ``composition`` is empty.
     """
     arguments = dict(
         location=location,
@@ -858,10 +858,9 @@ def _compose_shot(
 
     *collage* (a laid-out still only) has picture 1 be the place with the
     collage drawn over it, adds the collage's sentence after the opening
-    paragraph, and returns in ``composition`` each boxed item's picture and box,
-    in the order the prompt lists them. Left out: held props, and items whose
-    picture is not cited (a person's own cited reference, else their outfit's
-    cited angle; a prop's cited angle).
+    paragraph, and returns in ``composition`` each boxed item with its box, in
+    the order the prompt lists them: a person as a grey figure, a prop as its
+    cited angle. Left out: held props, and props whose angle is not cited.
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}

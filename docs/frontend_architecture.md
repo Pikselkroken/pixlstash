@@ -9191,8 +9191,9 @@ inside its lightboxes, so the rail is empty on `/studio`.
   picture input that reads MiniMax's `<Picture N>` tags (`writeShot`
   `composition: true`); Krea 2 and MOSS-Image pasted a collage in as content
   on the same scene, so they get none; the shot's `composition`
-  (each boxed item's picture and box) goes on that input, and the run builds
-  a rough cut-and-paste of them over picture 1, which then stands in for it
+  (each boxed person as a grey figure, each boxed prop as its picture, with
+  its box) goes on that input, and the run draws them over picture 1, which
+  then stands in for it
   (no slot of its own, so `max_references` counts every slot). MiniMax
   follows it for placement where words alone left things a tenth of the
   frame off, and for size: a box's size is the person's.

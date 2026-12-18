@@ -1780,9 +1780,10 @@ class RunInput(ParameterAddress):
     (`services/workflow_fan_out.py`). They need a ``picture_id`` to fan out
     from: a selection has no single picture to clone.
 
-    ``composition`` is a collage built from the input's picture 1 and these
-    boxed pictures, wired in as one more picture after the fanned ones
-    (`services/workflow_composition.py`). It counts against the input's
+    ``composition`` is a collage of these boxed items (pictures, and people's
+    grey figures) drawn over the input's picture 1, which it then stands in for
+    as picture 1
+    (`services/workflow_composition.py`). It takes no slot of the input's
     capacity and is never saved to the library. It needs a ``picture_id`` too.
     """
 
