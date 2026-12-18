@@ -5037,16 +5037,48 @@ watch(open, (value) => {
 });
 
 // Picture id -> the batch read's thumbnail URL, for filmstrip items that came
-// without one (stack members read here, rows the grid has not drawn); null
-// while the read is out. The read's `?v=` moves when a thumbnail is rebuilt,
-// which a plain URL the browser keeps for an hour would not show.
+// without one (stack members read here, rows the grid has not drawn) or whose
+// thumbnail was rebuilt since the open; null while the read is out. The read's
+// `?v=` moves when a thumbnail is rebuilt, which a plain URL the browser keeps
+// for an hour would not show. An entry here wins over the item's own URL.
 const filmstripThumbs = ref(new Map());
 
-// A picture whose thumbnail was rebuilt while this Lightbox stays open (the
-// detached window never closes it): its cached URL goes, so the next draw
-// reads the new `?v=`.
+// Batch-read the thumbnail URLs of `ids` (strings) into the map. An id that
+// already has an entry keeps showing it until the answer lands.
+function readFilmstripThumbs(ids) {
+  const thumbs = filmstripThumbs.value;
+  for (const id of ids) {
+    if (!thumbs.has(id)) thumbs.set(id, null);
+  }
+  getThumbnails(ids)
+    .catch((e) => {
+      console.warn("Couldn't read the filmstrip thumbnails", ids, e);
+      return {};
+    })
+    .then((answer) => {
+      // An id the read has no URL for keeps the plain one.
+      for (const id of ids) {
+        thumbs.set(
+          id,
+          answer[id]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`,
+        );
+      }
+    });
+}
+
+// A picture whose thumbnail was rebuilt (a rotate) while this Lightbox stays
+// open. The item's own URL comes from the snapshot taken on open and still
+// names the old `?v=`, so the strip reads the new one now. The old picture
+// stays on screen until it lands. Ids not in the strip just lose their entry.
 function forgetFilmstripThumbs(ids) {
-  for (const id of ids ?? []) filmstripThumbs.value.delete(String(id));
+  const keys = [...new Set((ids ?? []).map((id) => String(id)))];
+  const shown = open.value
+    ? keys.filter((id) => filmstripIndexById.value.has(id))
+    : [];
+  for (const id of keys) {
+    if (!shown.includes(id)) filmstripThumbs.value.delete(id);
+  }
+  if (shown.length) readFilmstripThumbs(shown);
 }
 
 const filmstripCanvasData = computed(() => {
@@ -5083,7 +5115,7 @@ const filmstripCanvasData = computed(() => {
     // Pre-compute all display fields for LightboxFilmstrip
     const thumbSrc = (() => {
       const thumbnail = String(
-        item.thumbnail || filmstripThumbs.value.get(String(item.id)) || "",
+        filmstripThumbs.value.get(String(item.id)) || item.thumbnail || "",
       );
       if (!thumbnail) return "";
       if (thumbnail.startsWith("http")) return appendShareToken(thumbnail);
@@ -5162,22 +5194,7 @@ watch(
           .map((item) => String(item.id)),
       ),
     ].filter((id) => !thumbs.has(id));
-    if (!ids.length) return;
-    for (const id of ids) thumbs.set(id, null);
-    getThumbnails(ids)
-      .catch((e) => {
-        console.warn("Couldn't read the filmstrip thumbnails", ids, e);
-        return {};
-      })
-      .then((answer) => {
-        // An id the read has no URL for keeps the plain one.
-        for (const id of ids) {
-          thumbs.set(
-            id,
-            answer[id]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`,
-          );
-        }
-      });
+    if (ids.length) readFilmstripThumbs(ids);
   },
 );
 
