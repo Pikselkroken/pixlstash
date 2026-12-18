@@ -758,13 +758,11 @@ function lookAgainFromError() {
 
 // When tags change on any picture, the backend cache is already cleared via the
 // CHANGED_TAGS event. Refetch stats so the sidebar reflects the updated counts.
-// So too when pictures are added, deleted, restored or moved: the left
-// sidebar's counts move then, and the stats' picture count must agree with them.
-// Debounce rapid bursts (e.g. a tagging run) so we don't hit /pictures/stats on
-// every task completion while the sidebar is closed.
+// Debounce rapid tag-change bursts (e.g. a tagging run) so we don't hit
+// /pictures/stats on every task completion while the sidebar is closed.
 let _wsTagUpdateTimer = null;
 watch(
-  () => [wsStore.wsTagUpdate, wsStore.countsChanged],
+  () => wsStore.wsTagUpdate,
   () => {
     if (!sidebarStore.statsOpen) return;
     clearTimeout(_wsTagUpdateTimer);
