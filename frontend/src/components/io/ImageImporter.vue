@@ -698,7 +698,10 @@ async function startImport(files, options = {}) {
           console.warn("Failed to cancel staging after commit error", e),
         );
         if (cancelImport.value) finalizeCancelled();
-        else finalizeError(errorMessage(commitError, "Import commit failed."));
+        else
+          finalizeError(
+            st.error || errorMessage(commitError, "Import commit failed."),
+          );
         return;
       }
       // Past "committing" the commit has started. A refused commit goes back
