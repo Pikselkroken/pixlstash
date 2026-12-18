@@ -13,8 +13,8 @@ export const useSortStore = defineStore("sort", () => {
   const selectedSimilarityCharacter = ref(null);
   const similarityCharacterOptions = ref([]);
   // Seed for the Random sort (#3822). The same seed keeps the same order
-  // across pages and reloads of the grid. Picking Random again draws a new
-  // one, so turning Random off and on shuffles the order.
+  // across pages, reloads and restarts (`useAppConfig` saves it). Picking
+  // Random or pressing Shuffle draws a new one.
   const randomSeed = ref(newRandomSeed());
 
   // Sync, so the new seed is in place before any fetch reacts to the sort.
@@ -26,8 +26,9 @@ export const useSortStore = defineStore("sort", () => {
     { flush: "sync" },
   );
 
-  // A new Random order. The sort menu calls it when Random is picked while it
-  // is already the sort, which changes no sort and so wakes no watcher.
+  // A new Random order. The sort bar's Shuffle button calls it, and the sort
+  // menu when Random is picked while it is already the sort, which changes no
+  // sort and so wakes no watcher.
   function reshuffleRandom() {
     randomSeed.value = newRandomSeed();
   }

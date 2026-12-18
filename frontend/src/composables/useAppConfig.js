@@ -116,7 +116,13 @@ export function useAppConfig({
     try {
       const cfg = await getUserConfig();
       const sortValue = cfg.sort_order ?? cfg.sort;
-      if (typeof sortValue === "string" && sortValue) {
+      // A stored seed means the sort is Random; `sort` then holds the last
+      // other one (#3822). The seed goes in after the sort, because switching
+      // to Random draws a new one.
+      if (Number.isInteger(cfg.random_sort_seed)) {
+        sortStore.selectedSort = "RANDOM";
+        sortStore.randomSeed = cfg.random_sort_seed;
+      } else if (typeof sortValue === "string" && sortValue) {
         sortStore.selectedSort = sortValue;
       }
       if (typeof cfg.show_keyboard_hint === "boolean")
@@ -264,7 +270,8 @@ export function useAppConfig({
       config.selectedSimilarityCharacter =
         sortStore.selectedSimilarityCharacter;
       configSnapshot.value = {
-        sort: sortStore.selectedSort || "",
+        sort: sortValue || "",
+        random_sort_seed: cfg.random_sort_seed ?? null,
         descending: sortStore.selectedDescending,
         columns:
           typeof gridStore.columns === "number" ? gridStore.columns : null,
@@ -330,10 +337,11 @@ export function useAppConfig({
     if (!configLoaded.value || configLoading.value || configApplying.value)
       return;
     const patch = {};
-    // Random is kept for this session only (#3822). A saved "RANDOM" would
-    // make an older build, or an older backend, reject the stored sort.
-    if (sortStore.selectedSort && sortStore.selectedSort !== "RANDOM")
-      patch.sort = sortStore.selectedSort;
+    // Random is saved as its seed, never as the sort (#3822): an older build
+    // would reject a stored "RANDOM".
+    const isRandom = sortStore.selectedSort === "RANDOM";
+    if (sortStore.selectedSort && !isRandom) patch.sort = sortStore.selectedSort;
+    patch.random_sort_seed = isRandom ? sortStore.randomSeed : null;
     patch.descending = sortStore.selectedDescending;
     patch.thumbnail_size_level = gridStore.sizeLevel;
     // Keep the legacy `columns` field in sync with the derived count so older
@@ -408,11 +416,18 @@ export function useAppConfig({
       return;
     }
 
+    // Before the reply, so a setting changed back meanwhile still differs from
+    // the snapshot and is sent: arrowing past Random in the sort menu (#3822)
+    // must not leave its seed stored.
+    configSnapshot.value = { ...snapshot, ...changed };
     try {
       await patchUserConfig(changed);
-      configSnapshot.value = { ...snapshot, ...changed };
     } catch (e) {
       console.error("Error patching user config:", e);
+      // Not saved: forget these keys, so the next patch sends them again.
+      const kept = { ...configSnapshot.value };
+      for (const key of Object.keys(changed)) delete kept[key];
+      configSnapshot.value = kept;
     }
   }
 
@@ -432,7 +447,11 @@ export function useAppConfig({
     },
   );
   watch(
-    [() => sortStore.selectedSort, () => sortStore.selectedDescending],
+    [
+      () => sortStore.selectedSort,
+      () => sortStore.selectedDescending,
+      () => sortStore.randomSeed,
+    ],
     () => {
       patchConfigUIOptions();
       // No refreshGridVersion() here: the grid's own selection watch already

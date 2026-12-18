@@ -106,6 +106,9 @@ def create_router(server) -> APIRouter:
         payload["font_size"] = display_preferences.read(
             server.hub, getattr(user, "id", None)
         )
+        payload["random_sort_seed"] = display_preferences.read_random_sort_seed(
+            server.hub, getattr(user, "id", None)
+        )
         return payload
 
     def _host_local(request: Request) -> bool:
@@ -149,6 +152,13 @@ def create_router(server) -> APIRouter:
         sort: Optional[str] = None
         sort_order: Optional[str] = None
         descending: Optional[bool] = None
+        random_sort_seed: Optional[int] = Field(
+            default=None,
+            description=(
+                "The Random sort's seed. Set while the grid is sorted by Random, "
+                "null otherwise; `sort` then holds the last other sort."
+            ),
+        )
         columns: Optional[int] = None
         thumbnail_size_level: Optional[int] = Field(
             default=None,
@@ -671,6 +681,18 @@ def create_router(server) -> APIRouter:
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # The Random sort's seed, kept the same way. Null is a value here: it
+        # says the sort is no longer Random.
+        patches_random_seed = display_preferences.RANDOM_SORT_KEY in patch_data
+        random_seed = None
+        if patches_random_seed:
+            require_hub(server, "No hub is attached to keep the Random sort in.")
+            try:
+                random_seed = display_preferences.validate_random_sort_seed(
+                    patch_data.pop(display_preferences.RANDOM_SORT_KEY)
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         def _refuse_orphaning_a_link(user, value) -> None:
             """A linked current connection keeps its address (#2194).
@@ -831,6 +853,11 @@ def create_router(server) -> APIRouter:
         )
         if font_size_changed:
             display_preferences.write(server.hub, user_id, font_size)
+        random_seed_changed = patches_random_seed and random_seed != (
+            display_preferences.read_random_sort_seed(server.hub, user_id)
+        )
+        if random_seed_changed:
+            display_preferences.write_random_sort_seed(server.hub, user_id, random_seed)
         # Keep the process-local owner cache coherent with its new hub home.
         # Background work (notably smart scoring) has no request from which to
         # reload these settings.
@@ -923,7 +950,7 @@ def create_router(server) -> APIRouter:
                     server.hub, user_id, auto_exclusive
                 )
                 updated = True
-        updated = updated or font_size_changed
+        updated = updated or font_size_changed or random_seed_changed
         elapsed = time.time() - start_time
         logger.debug(
             f"[TIMING] PATCH /users/me/config completed in {elapsed:.3f} seconds"

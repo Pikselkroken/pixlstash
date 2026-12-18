@@ -35,8 +35,12 @@
               <AppBarButton
                 class="bar-split-toggle"
                 :icon="gbSortButtonIcon"
-                :tooltip="gbDescendingModel ? 'Descending' : 'Ascending'"
-                :disabled="gbSortModel === LIKENESS_GROUPS_SORT_KEY_GB"
+                :tooltip="gbSortDirectionLabel"
+                :disabled="
+                  gbSortModel === LIKENESS_GROUPS_SORT_KEY_GB ||
+                  (gbIsRandomSort && gbSearchActive)
+                "
+                data-testid="sort-direction"
                 @click.stop="gbToggleSortDirection"
               />
               <AppBarButton
@@ -70,14 +74,8 @@
                 "
                 @click="gbToggleSortDirection"
               >
-                <v-icon size="16">{{
-                  gbDescendingModel
-                    ? "mdi-sort-descending"
-                    : "mdi-sort-ascending"
-                }}</v-icon>
-                <span>{{
-                  gbDescendingModel ? "Descending" : "Ascending"
-                }}</span>
+                <v-icon size="16">{{ gbSortButtonIcon }}</v-icon>
+                <span>{{ gbSortDirectionLabel }}</span>
               </button>
             </div>
 
@@ -744,7 +742,17 @@ function gbHandleStackThresholdOptionClick() {
   }
 }
 
+// A shuffled order has no direction to reverse, so under Random the direction
+// button shuffles instead (#3822).
+const gbIsRandomSort = computed(
+  () => gbCommittedSortKey.value === RANDOM_SORT_KEY,
+);
+
 function gbToggleSortDirection() {
+  if (gbIsRandomSort.value) {
+    sortStore.reshuffleRandom();
+    return;
+  }
   gbDescendingModel.value = !gbDescendingModel.value;
 }
 
@@ -792,9 +800,14 @@ const gbSortSecondaryLabel = computed(() => {
   return null;
 });
 
-const gbSortButtonIcon = computed(() =>
-  gbDescendingModel.value ? "mdi-sort-descending" : "mdi-sort-ascending",
-);
+const gbSortButtonIcon = computed(() => {
+  if (gbIsRandomSort.value) return "mdi-shuffle";
+  return gbDescendingModel.value ? "mdi-sort-descending" : "mdi-sort-ascending";
+});
+const gbSortDirectionLabel = computed(() => {
+  if (gbIsRandomSort.value) return "Shuffle";
+  return gbDescendingModel.value ? "Descending" : "Ascending";
+});
 
 const gbSortTypeIcon = computed(() => {
   if (searchStore.searchQuery && searchStore.searchQuery.trim())

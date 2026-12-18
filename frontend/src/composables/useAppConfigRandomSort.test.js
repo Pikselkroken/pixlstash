@@ -1,5 +1,6 @@
-// The Random sort is kept for the session only (#3822). Saving it would make
-// an older build, or an older backend, reject the stored sort.
+// The Random sort is saved as its seed, so the order is the same after a
+// restart (#3822). The stored `sort` never reads "RANDOM": an older build, or
+// an older backend, would reject it.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { nextTick } from "vue";
@@ -27,25 +28,69 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+async function start(cfg) {
+  getUserConfig.mockResolvedValue({ ...BASE, ...cfg });
+  await useAppConfig({}).fetchConfig();
+  await nextTick();
+  return useSortStore();
+}
+
+// What the server would hold after every patch sent so far.
+function saved() {
+  return Object.assign({}, ...patchUserConfig.mock.calls.map(([patch]) => patch));
+}
+
 describe("the Random sort and the saved config", () => {
-  it("never saves Random, and still saves the next real sort", async () => {
-    getUserConfig.mockResolvedValue({ ...BASE, sort: "DATE" });
-    await useAppConfig({}).fetchConfig();
-    const sortStore = useSortStore();
+  it("comes back in the same order after a restart", async () => {
+    const sortStore = await start({ sort: "DATE", random_sort_seed: 4242 });
+    expect(sortStore.selectedSort).toBe("RANDOM");
+    expect(sortStore.randomSeed).toBe(4242);
+    expect(saved()).not.toHaveProperty("random_sort_seed");
+  });
+
+  it("comes back with the last other sort when Random was off", async () => {
+    const sortStore = await start({ sort: "NAME", random_sort_seed: null });
+    expect(sortStore.selectedSort).toBe("NAME");
+  });
+
+  it("saves each new seed, and never Random as the sort", async () => {
+    const sortStore = await start({ sort: "DATE", random_sort_seed: null });
 
     sortStore.selectedSort = "RANDOM";
-    sortStore.selectedDescending = false;
     await nextTick();
-    await nextTick();
-    expect(patchUserConfig).toHaveBeenCalled();
-    for (const [patch] of patchUserConfig.mock.calls) {
-      expect(patch).not.toHaveProperty("sort");
-    }
+    expect(saved().random_sort_seed).toBe(sortStore.randomSeed);
 
-    patchUserConfig.mockClear();
+    vi.spyOn(Math, "random").mockReturnValueOnce(0.5);
+    sortStore.reshuffleRandom();
+    await nextTick();
+    expect(saved().random_sort_seed).toBe(2 ** 30);
+    expect(saved()).not.toHaveProperty("sort");
+
     sortStore.selectedSort = "NAME";
     await nextTick();
+    expect(saved()).toMatchObject({ sort: "NAME", random_sort_seed: null });
+  });
+
+  it("clears the seed when Random is left before its save is answered", async () => {
+    const sortStore = await start({ sort: "DATE", random_sort_seed: null });
+    patchUserConfig.mockReturnValueOnce(new Promise(() => {}));
+    sortStore.selectedSort = "RANDOM";
     await nextTick();
-    expect(patchUserConfig.mock.calls.at(-1)[0].sort).toBe("NAME");
+    sortStore.selectedSort = "DATE";
+    await nextTick();
+    expect(saved().random_sort_seed).toBeNull();
+  });
+
+  it("sends the seed again after a save that failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const sortStore = await start({ sort: "DATE", random_sort_seed: null });
+    patchUserConfig.mockRejectedValueOnce(new Error("offline"));
+    sortStore.selectedSort = "RANDOM";
+    await nextTick();
+    await nextTick();
+    patchUserConfig.mockClear();
+    sortStore.selectedDescending = !sortStore.selectedDescending;
+    await nextTick();
+    expect(saved().random_sort_seed).toBe(sortStore.randomSeed);
   });
 });

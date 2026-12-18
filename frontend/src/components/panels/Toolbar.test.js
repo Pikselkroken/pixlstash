@@ -523,6 +523,31 @@ describe("Toolbar - the Random sort (#3822)", () => {
     expect(sortStore.selectedSort).toBe("RANDOM");
     expect(sortStore.randomSeed).toBe(Math.floor(0.789 * 2 ** 31));
   });
+
+  it("turns the direction button into Shuffle, which keeps the direction", async () => {
+    const sortStore = useSortStore();
+    sortStore.setSortOptions(options);
+    sortStore.selectedSort = "RANDOM";
+    const wrapper = mountToolbar();
+    const button = wrapper.find('[data-testid="sort-direction"]');
+    expect(button.attributes("aria-label")).toBe("Shuffle");
+
+    const direction = sortStore.selectedDescending;
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.321);
+    await button.trigger("click");
+    spy.mockRestore();
+    expect(sortStore.randomSeed).toBe(Math.floor(0.321 * 2 ** 31));
+    expect(sortStore.selectedDescending).toBe(direction);
+
+    // Every other order still reverses, and keeps the seed.
+    sortStore.selectedSort = "DATE";
+    await flushPromises();
+    const seed = sortStore.randomSeed;
+    expect(button.attributes("aria-label")).toBe("Descending");
+    await button.trigger("click");
+    expect(sortStore.selectedDescending).toBe(!direction);
+    expect(sortStore.randomSeed).toBe(seed);
+  });
 });
 
 describe("Toolbar - browse only (#2160)", () => {
