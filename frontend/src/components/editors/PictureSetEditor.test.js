@@ -202,6 +202,27 @@ describe("PictureSetEditor - unlocked set", () => {
 // mounts it at all, and that it hands it this set rather than some other
 // entity. Both are invisible to the tray's own suite, and a tray pointed at the
 // wrong entity type renders another entity's adapters under this set's name.
+describe("PictureSetEditor - colour grid", () => {
+  // The grid scrolls top to bottom only. With overflow-x left visible it
+  // computes to auto, and at a 150% display scale the selected swatch's
+  // scale(1.1) overhang showed an empty horizontal scrollbar. jsdom does no
+  // layout, so this reads the rule from the stylesheet.
+  it("never scrolls sideways", async () => {
+    const { readFileSync } = await import("node:fs");
+    const path = `${process.cwd()}/src/components/editors/PictureSetEditor.vue`;
+    const css = readFileSync(path, "utf8")
+      .split("<style scoped>")[1]
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+    const body = css
+      .split("}")
+      .find((rule) => rule.split("{")[0].trim() === ".color-grid")
+      ?.split("{")[1];
+    expect(body).toBeTruthy();
+    expect(body).toMatch(/overflow-y:\s*auto;/);
+    expect(body).toMatch(/overflow-x:\s*hidden;/);
+  });
+});
+
 const AdapterTrayStub = {
   name: "AdapterTray",
   props: ["entityType", "entityId"],
