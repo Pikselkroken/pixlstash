@@ -169,3 +169,21 @@ def test_without_a_filter_every_id_comes_back(client, library):
     response = client.get("/api/v1/pictures", params={"id": wanted, "fields": "grid"})
     assert response.status_code == 200, response.text
     assert sorted(row["id"] for row in response.json()) == sorted(wanted)
+
+
+@pytest.mark.parametrize(
+    "view, holds, lacks",
+    [*VIEWS, pytest.param(lambda m: {}, "loose", "deleted", id="all")],
+)
+def test_an_id_with_an_odd_digit_names_no_picture(client, library, view, holds, lacks):
+    """``?id=³`` passes ``isdigit()`` but not ``int()``: it matches nothing.
+
+    Each view converted the id list with its own ``isdigit()`` and ``int()``,
+    so the odd digit answered 500 instead of being left out.
+    """
+    response = client.get(
+        "/api/v1/pictures",
+        params={**view(library), "id": ["³", library[holds]], "fields": "grid"},
+    )
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == [library[holds]]

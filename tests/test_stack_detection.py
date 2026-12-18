@@ -11,6 +11,7 @@ import hashlib
 
 import pytest
 
+from pixlstash.services.model_shelf_service import purge_deleted_models
 from pixlstash.services.stack_detector import (
     MAX_MEMBERS_PER_STACK,
     StackRefused,
@@ -1095,6 +1096,26 @@ def test_removing_the_second_to_last_member_dissolves_the_stack(hub, tmp_path):
     )
 
 
+def test_removing_the_only_member_deletes_the_stack(hub, tmp_path):
+    """An import that lands one file leaves a stack of one."""
+    folder = _folder(hub, str(tmp_path / "loras"))
+    with hub.transaction() as conn:
+        stack_id = int(
+            conn.execute(
+                "INSERT INTO adapter_stack (name, created_at, updated_at) "
+                "VALUES ('Foxglove', '2026-08-16T00:00:00Z', "
+                "'2026-08-16T00:00:00Z')"
+            ).lastrowid
+        )
+    only = _adapter(hub, folder, "Foxglove.safetensors", stack_id=stack_id)
+
+    assert remove_member(hub, stack_id, only) == (1, True)
+
+    assert (
+        hub.fetchone("SELECT id FROM adapter_stack WHERE id = ?", (stack_id,)) is None
+    )
+
+
 def test_removing_a_member_touches_no_file_row(hub, tmp_path):
     """The `model_file` rows are untouched, which is the recorded half.
 
@@ -1245,4 +1266,24 @@ def test_repairing_leaves_an_empty_stack_row_alone(hub, tmp_path):
     assert (
         hub.fetchone("SELECT id FROM adapter_stack WHERE id = ?", (stack_id,))
         is not None
+    )
+
+
+def test_deleting_every_member_of_a_stack_deletes_the_stack(hub, tmp_path):
+    """Deleting a whole run takes every member at once, through `_purge`."""
+    folder = _folder(hub, str(tmp_path / "loras"))
+    one = _adapter(hub, folder, "Foxglove.safetensors")
+    two = _adapter(hub, folder, "Foxglove_000001000.safetensors")
+    stack_id = apply_stack(hub, [one, two], "Foxglove")
+
+    assert purge_deleted_models(
+        hub,
+        {
+            one: [(folder, "Foxglove.safetensors")],
+            two: [(folder, "Foxglove_000001000.safetensors")],
+        },
+    ) == [one, two]
+
+    assert (
+        hub.fetchone("SELECT id FROM adapter_stack WHERE id = ?", (stack_id,)) is None
     )

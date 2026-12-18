@@ -60,12 +60,17 @@ RUN pip install --no-cache-dir \
     --index-url https://download.pytorch.org/whl/cu132
 
 # Everything else: pyproject.toml's dependencies, less torch, torchvision and
-# onnxruntime.
+# onnxruntime. Only torch and torchvision may come from the PyTorch index: its
+# copies of their dependencies lag PyPI (filelock and setuptools with known
+# advisories). So this re-resolves every dependency from PyPI (eager), with
+# torch and torchvision held to the exact builds installed above.
 COPY pyproject.toml /tmp/pyproject.toml
 RUN python -c "import tomllib; print('\\n'.join(tomllib.load(open('/tmp/pyproject.toml', 'rb'))['project']['dependencies']))" \
         | grep -v -E '^(torch|torchvision|onnxruntime)([~=<>! ]|$)' > /tmp/deps.txt \
-    && pip install --no-cache-dir -r /tmp/deps.txt \
-    && rm /tmp/pyproject.toml /tmp/deps.txt
+    && pip freeze | grep -E '^torch(vision)?==' > /tmp/torch-pins.txt \
+    && pip install --no-cache-dir --upgrade --upgrade-strategy eager -r /tmp/deps.txt \
+        -c /tmp/torch-pins.txt \
+    && rm /tmp/pyproject.toml /tmp/deps.txt /tmp/torch-pins.txt
 
 # onnxruntime-gpu for CUDA inference, a CUDA 13 build like the base image (the
 # desktop pins the same, ORT_GPU_PIN.cu132 in electron/src/config.ts). It goes

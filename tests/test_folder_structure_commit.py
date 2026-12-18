@@ -1743,10 +1743,14 @@ def test_a_switch_refused_by_a_running_commit_says_why(owner_env):
 
 
 def test_a_switch_refused_by_a_one_shot_import_says_why(owner_env):
-    """A one-shot import is marked ``in_progress`` until it ends."""
+    """A one-shot import is marked ``in_progress`` until it ends. It holds the
+    library only once it has its read lease, which records the library."""
     server = owner_env["server"]
-    server.import_tasks["pretend-import"] = {"status": "in_progress", "stage": "queued"}
+    task = {"status": "in_progress", "stage": "queued"}
+    server.import_tasks["pretend-import"] = task
     try:
+        assert server.library_switch._what_is_holding_the_library() is None
+        task["library_uuid"] = server.library_registry.active_library().uuid
         assert (
             server.library_switch._what_is_holding_the_library()
             == "an import is still running"
