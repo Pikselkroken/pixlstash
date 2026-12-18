@@ -1711,7 +1711,10 @@ function keepChoice(kind, id) {
     console.warn("Couldn't keep the Studio's workflow choice; it resets on reload", kind, e);
   }
 }
-watch(stillWorkflow, (id) => keepChoice("still", id));
+watch(stillWorkflow, (id) => {
+  keepChoice("still", id);
+  refreshShot();
+});
 const showOutlines = ref(readOutlines());
 function readOutlines() {
   try {
@@ -1853,8 +1856,10 @@ async function loadCards() {
 let shotEpoch = 0;
 async function refreshShot() {
   const asked = (shotEpoch += 1);
+  const workflowId = stillWorkflow.value;
   try {
-    const answer = await writeShot(props.sceneId, { kind: "still" });
+    const ask = workflowId ? shotAsk("still", await pictureInputs(workflowId)) : { kind: "still" };
+    const answer = await writeShot(props.sceneId, ask);
     if (alive && asked === shotEpoch) shot.value = answer;
   } catch (e) {
     console.warn("Couldn't write the scene's prompt", props.sceneId, e);
@@ -1870,6 +1875,30 @@ async function pictureInputs(workflowId) {
   return (check?.groups || [])
     .flatMap((g) => g.picture_inputs || [])
     .filter((input) => input.mode !== "fixed");
+}
+
+/** The shot to ask the scene for, to run through a workflow with *inputs*:
+ * as many references as they take, named in their tag. */
+function shotAsk(kind, inputs) {
+  // An input that fans out takes more pictures than its one slot. A still
+  // through one such input of a MiniMax workflow (its <Picture N> tags)
+  // also gets a rough collage of the boxes, built in the run's graph, which
+  // MiniMax follows for placement. Krea 2 and MOSS-Image paste a collage in
+  // as content instead (tried on the same scene), so they get none.
+  const fans =
+    kind === "still" &&
+    inputs.length === 1 &&
+    (inputs[0].more_pictures || 0) > 0 &&
+    inputs[0].picture_tag === "<Picture {n}>";
+  // A model trained on box lines (Krea 2 BBOX) is told each box as one.
+  const grounded = kind === "still" && inputs.some((input) => input.box_lines);
+  return {
+    kind,
+    max_references: inputs.reduce((n, input) => n + 1 + (input.more_pictures || 0), 0),
+    picture_tag: inputs[0]?.picture_tag || "picture {n}",
+    ...(fans ? { composition: true } : {}),
+    ...(grounded ? { grounded: true } : {}),
+  };
 }
 
 /** The run's picture inputs for *references*, in order: one each, then the
@@ -1903,28 +1932,13 @@ async function shoot(kind, fromPictureId = null) {
     if (fromPictureId != null && !inputs.length) {
       throw new Error("That video workflow takes no picture, so it can't start from a still. Pick an image-to-video workflow.");
     }
-    // An input that fans out takes more pictures than its one slot. A still
-    // through one such input of a MiniMax workflow (its <Picture N> tags)
-    // also gets a rough collage of the boxes, built in the run's graph, which
-    // MiniMax follows for placement. Krea 2 and MOSS-Image paste a collage in
-    // as content instead (tried on the same scene), so they get none.
-    const fans =
-      kind === "still" &&
-      inputs.length === 1 &&
-      (inputs[0].more_pictures || 0) > 0 &&
-      inputs[0].picture_tag === "<Picture {n}>";
-    // A model trained on box lines (Krea 2 BBOX) is told each box as one.
-    const grounded = kind === "still" && inputs.some((input) => input.box_lines);
+    const ask = shotAsk(kind, inputs);
     const written = await writeShot(props.sceneId, {
-      kind,
+      ...ask,
       ...(fromPictureId != null ? { from_picture_id: fromPictureId } : {}),
-      max_references: inputs.reduce((n, input) => n + 1 + (input.more_pictures || 0), 0),
-      picture_tag: inputs[0]?.picture_tag || "picture {n}",
-      ...(fans ? { composition: true } : {}),
-      ...(grounded ? { grounded: true } : {}),
     });
     const fills = fillInputs(inputs, written.references);
-    if (fans && fills[0] && written.composition?.length) fills[0].composition = written.composition;
+    if (ask.composition && fills[0] && written.composition?.length) fills[0].composition = written.composition;
     const camera = draft.value.camera;
     const canvas =
       kind === "still" && (camera.aspect || camera.megapixels)
