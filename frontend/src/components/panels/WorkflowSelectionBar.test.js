@@ -820,6 +820,41 @@ describe("Open in ComfyUI", () => {
     expect(wrapper.find(".ctx-submenu").exists()).toBe(false);
     wrapper.unmount();
   });
+
+  // The real `v-menu` closes on an Escape that reaches the window; a listener
+  // there stands in for it. Escape in the submenu used to get there, so it
+  // closed the whole menu, not only the submenu.
+  it("Escape closes only the submenu, and the next Escape is the menu's", async () => {
+    const reachedWindow = vi.fn();
+    const onWindowKeydown = (event) =>
+      event.key === "Escape" && reachedWindow();
+    window.addEventListener("keydown", onWindowKeydown);
+    const wrapper = await withComfyui(["a"], { attachTo: document.body });
+    try {
+      const row = trigger(wrapper);
+      row.element.focus();
+      await row.trigger("keydown", { key: "ArrowRight" });
+      await flushPromises();
+      const first = verbMenus(wrapper)[0].find(".ctx-submenu .ctx-item");
+      expect(document.activeElement).toBe(first.element);
+
+      first.element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await flushPromises();
+      expect(wrapper.find(".ctx-submenu").exists()).toBe(false);
+      expect(document.activeElement).toBe(row.element);
+      expect(reachedWindow).not.toHaveBeenCalled();
+
+      row.element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      expect(reachedWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", onWindowKeydown);
+      wrapper.unmount();
+    }
+  });
 });
 
 // #2000: a draft has no graph to run, and Open in ComfyUI is how it is

@@ -189,6 +189,38 @@ describe("the lightbox toolbar is navigation, filing and view", () => {
   });
 });
 
+describe("hidden chrome", () => {
+  const hidden = (wrapper) =>
+    wrapper.find(".lightbox-shell").classes().includes("chrome-hidden");
+
+  it("brings the chrome back for a hotkey, then does the hotkey (#3776)", async () => {
+    const wrapper = await openMeasured();
+    press(" ");
+    await flush();
+    expect(hidden(wrapper)).toBe(true);
+    // The arrows step without the chrome; a modified key is the browser's.
+    press("ArrowRight");
+    press("s", { altKey: true });
+    await flush();
+    expect(hidden(wrapper)).toBe(true);
+    expect(useSidebarStore().lightboxRailOpen).toBe(true);
+    press("s");
+    await flush();
+    expect(hidden(wrapper)).toBe(false);
+    expect(useSidebarStore().lightboxRailOpen).toBe(false);
+  });
+
+  it("puts the hint in the filmstrip's place, not on the stage", async () => {
+    const wrapper = await openMeasured();
+    press(" ");
+    await flush();
+    const hint = wrapper.find(".lightbox-chrome-hint");
+    expect(hint.exists()).toBe(true);
+    expect(hint.element.closest(".lightbox-main")).toBeNull();
+    expect(hint.element.parentElement.classList).toContain("lightbox-column");
+  });
+});
+
 describe("boxes are drawn while asked about or switched on", () => {
   it("draws none until asked", async () => {
     const wrapper = await openMeasured();

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { mkdir, readdir, rm, rmdir, readFile, writeFile, access } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
+import { SAFE_PATH } from './pythonFlags';
 import {
   Accel,
   ACCEL_LABELS,
@@ -117,7 +118,7 @@ export function buildOverlayPipArgs(
   availableTorch: readonly string[],
   userIndexUrl: string | undefined,
 ): { args: string[]; usedFallback: boolean } {
-  const args = ['-m', 'pip', 'install', '--no-cache-dir', '--target', dir, '-c', constraints];
+  const args = [SAFE_PATH, '-m', 'pip', 'install', '--no-cache-dir', '--target', dir, '-c', constraints];
   const index = TORCH_INDEX[accel];
   if (index) {
     args.push('--index-url', index, '--extra-index-url', userIndexUrl ?? 'https://pypi.org/simple');
@@ -636,7 +637,7 @@ export class BackendManager {
    * pins and the prune can never disagree about what the bundle holds.
    */
   private async bundledFreeze(): Promise<{ constraints: string; versions: Map<string, string> }> {
-    const frozen = await this.capture(bundledInterpreter(), ['-m', 'pip', 'freeze']);
+    const frozen = await this.capture(bundledInterpreter(), [SAFE_PATH, '-m', 'pip', 'freeze']);
     const versions = parseFreezeVersions(frozen);
     if (versions.size === 0) {
       // Every bundled env has dependencies; an empty freeze means we did not read
@@ -651,6 +652,7 @@ export class BackendManager {
   private async indexVersions(pkg: string, index: string): Promise<string[]> {
     try {
       const out = await this.capture(bundledInterpreter(), [
+        SAFE_PATH,
         '-m',
         'pip',
         'index',
@@ -712,11 +714,13 @@ export class BackendManager {
       // A full disk is likely during a multi-GB install, and an 'error' with no
       // listener throws in the main process. The stream destroys itself on its
       // first error, so this fires once and later writes are dropped.
-      log.on('error', (e) =>
+      let logError: Error | null = null;
+      log.on('error', (e) => {
+        logError = e;
         console.error(
           `[overlay] cannot write the install log ${installLogPath()}, dropping its output: ${e.message}`,
-        ),
-      );
+        );
+      });
       log.write(`\n=== ${new Date().toISOString()} pip ${args.join(' ')} ===\n`);
       // Keep the tail of pip's own output so a failure reports the real cause
       // (e.g. an unresolvable version) instead of a bare exit code.
@@ -785,9 +789,11 @@ export class BackendManager {
           return;
         }
         const detail = tail.trim() ? `\n\n${tail.trim()}` : '';
-        reject(
-          new Error(`pip install failed (exit ${code}).${detail}\n\nFull log: ${installLogPath()}`),
-        );
+        // A log that could not be written does not have this run to show.
+        const logLine = logError
+          ? `The install log ${installLogPath()} could not be written: ${logError.message}`
+          : `Full log: ${installLogPath()}`;
+        reject(new Error(`pip install failed (exit ${code}).${detail}\n\n${logLine}`));
       });
     });
   }

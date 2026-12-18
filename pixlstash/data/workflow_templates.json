@@ -1,6 +1,6 @@
 {
  "source": "comfyui-workflow-templates-json",
- "version": "0.1.156",
+ "version": "0.1.163",
  "templates": [
   {
    "name": "3d_hunyuan3d-v2.1",
@@ -19,7 +19,7 @@
    "min_comfyui_version": "0.36.0",
    "requires_custom_nodes": false,
    "size": 4939212390,
-   "usage": 140,
+   "usage": 161,
    "files": [
     {
      "name": "hunyuan_3d_v2.1.safetensors",
@@ -46,7 +46,7 @@
    "min_comfyui_version": "0.36.0",
    "requires_custom_nodes": false,
    "size": 4939212390,
-   "usage": 14,
+   "usage": 16,
    "files": [
     {
      "name": "hunyuan3d-dit-v2_fp16.safetensors",
@@ -73,7 +73,7 @@
    "min_comfyui_version": "0.3.28",
    "requires_custom_nodes": false,
    "size": 4928474972,
-   "usage": 79,
+   "usage": 75,
    "files": [
     {
      "name": "hunyuan3d-dit-v2-mv_fp16.safetensors",
@@ -100,7 +100,7 @@
    "min_comfyui_version": "0.3.28",
    "requires_custom_nodes": false,
    "size": 4928474972,
-   "usage": 19,
+   "usage": 29,
    "files": [
     {
      "name": "hunyuan3d-dit-v2-mv-turbo_fp16.safetensors",
@@ -127,7 +127,7 @@
    "min_comfyui_version": "0.23.0",
    "requires_custom_nodes": false,
    "size": 3758096384,
-   "usage": 171,
+   "usage": 124,
    "files": [
     {
      "name": "birefnet.safetensors",
@@ -203,7 +203,7 @@
    "min_comfyui_version": "0.22.0",
    "requires_custom_nodes": false,
    "size": 644245094,
-   "usage": 38,
+   "usage": 41,
    "files": [
     {
      "name": "moge_2_vitl_normal_fp16.safetensors",
@@ -230,7 +230,7 @@
    "min_comfyui_version": "0.42.0",
    "requires_custom_nodes": false,
    "size": 9341553869,
-   "usage": 211,
+   "usage": 222,
    "files": [
     {
      "name": "trellis_2_texture_vae_bf16.safetensors",
@@ -282,7 +282,7 @@
    "min_comfyui_version": "0.42.0",
    "requires_custom_nodes": false,
    "size": 15354508083,
-   "usage": 516,
+   "usage": 498,
    "files": [
     {
      "name": "trellis_2_texture_vae_bf16.safetensors",
@@ -344,7 +344,7 @@
    "min_comfyui_version": "0.23.0",
    "requires_custom_nodes": false,
    "size": 3972844749,
-   "usage": 162,
+   "usage": 196,
    "files": [
     {
      "name": "birefnet.safetensors",
@@ -395,7 +395,7 @@
    "min_comfyui_version": "0.46.0",
    "requires_custom_nodes": false,
    "size": 13207024435,
-   "usage": 237,
+   "usage": 134,
    "files": [
     {
      "name": "flux-2-klein-base-9b_int8_convrot.safetensors",
@@ -506,7 +506,7 @@
    "min_comfyui_version": "0.3.71",
    "requires_custom_nodes": false,
    "size": 36185099469,
-   "usage": 25,
+   "usage": 16,
    "files": [
     {
      "name": "capybara_v0.1.safetensors",
@@ -531,6 +531,58 @@
      "url": "https://huggingface.co/Comfy-Org/HunyuanVideo_1.5_repackaged/resolve/main/split_files/vae/hunyuanvideo15_vae_fp16.safetensors",
      "directory": "vae",
      "sha256": "e7c3091949c27e2d55ae6d5df917b99dadfebbf308e5a50d0ade0d16c90297ae"
+    }
+   ]
+  },
+  {
+   "name": "api_ltx_video_alpha_gen",
+   "title": "AlphaGen: LTX VFX",
+   "description": "Extract a frame-for-frame alpha matte from a clip with LTX VFX through the partner API. A rough mask drawn on a frame, or built by a segmentation model from a text prompt, tells the model which subject to keep when the shot holds more than one. Ideal for background replacement, compositing and cutouts.",
+   "kind": "video",
+   "tags": [
+    "API",
+    "Video"
+   ],
+   "models": [
+    "LTX-2.5"
+   ],
+   "open_source": false,
+   "min_comfyui_version": "0.49.2",
+   "requires_custom_nodes": false,
+   "size": 0,
+   "usage": 0,
+   "files": [
+    {
+     "name": "wevisone_vl_2b_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/WeVisOne-VL/resolve/main/text_encoders/wevisone_vl_2b_int8_convrot.safetensors",
+     "directory": "text_encoders",
+     "sha256": "88f3b1be21ff0828f20f0a711a14e00c55f401bceafad3c8943b7ce2c577a03e"
+    }
+   ]
+  },
+  {
+   "name": "audio_ace_music_flash",
+   "title": "ACE Music V1 Flash: Text to Music",
+   "description": "Generate a complete song with vocals from one description. The model writes a musical score and a plan first, then sings it — up to 10 minutes of 48 kHz stereo, in 30 languages, or instrumental when the lyrics box is left empty.",
+   "kind": "audio",
+   "tags": [
+    "Music",
+    "Text to Music"
+   ],
+   "models": [
+    "ACE Music"
+   ],
+   "open_source": true,
+   "min_comfyui_version": "0.49.0",
+   "requires_custom_nodes": false,
+   "size": 6871947674,
+   "usage": 7000,
+   "files": [
+    {
+     "name": "ace_music_v1_flash_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/ACE-Music-V1-Flash/resolve/main/checkpoints/ace_music_v1_flash_int8_convrot.safetensors",
+     "directory": "checkpoints",
+     "sha256": "488199ccb20e60b094a89b4f0a1e3a1d490a474e82eafe81ccb7c8baaa7fa71f"
     }
    ]
   },
@@ -592,7 +644,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 19864223744,
-   "usage": 130,
+   "usage": 129,
    "files": [
     {
      "name": "acestep_v1.5_xl_sft_bf16.safetensors",
@@ -636,7 +688,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 19864223744,
-   "usage": 223,
+   "usage": 235,
    "files": [
     {
      "name": "acestep_v1.5_xl_turbo_bf16.safetensors",
@@ -681,7 +733,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 10737418240,
-   "usage": 55,
+   "usage": 51,
    "files": [
     {
      "name": "ace_step_1.5_turbo_aio.safetensors",
@@ -708,7 +760,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 10737418240,
-   "usage": 26,
+   "usage": 27,
    "files": [
     {
      "name": "acestep_v1.5_turbo.safetensors",
@@ -753,7 +805,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 14710262989,
-   "usage": 43,
+   "usage": 31,
    "files": [
     {
      "name": "acestep_v1.5_turbo.safetensors",
@@ -842,7 +894,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 7698728878,
-   "usage": 22,
+   "usage": 36,
    "files": [
     {
      "name": "ace_step_v1_3.5b.safetensors",
@@ -920,7 +972,7 @@
    "min_comfyui_version": "0.33.1",
    "requires_custom_nodes": false,
    "size": 15354508083,
-   "usage": 398,
+   "usage": 400,
    "files": [
     {
      "name": "minimax_music3_dit_fp16.safetensors",
@@ -957,7 +1009,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 15676630630,
-   "usage": 101,
+   "usage": 241,
    "files": [
     {
      "name": "qwen3.5_2b_bf16.safetensors",
@@ -994,7 +1046,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 15891378995,
-   "usage": 61,
+   "usage": 25,
    "files": [
     {
      "name": "qwen3.5_2b_bf16.safetensors",
@@ -1033,7 +1085,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 5690831667,
-   "usage": 34,
+   "usage": 35,
    "files": [
     {
      "name": "stable-audio-open-1.0.safetensors",
@@ -1167,7 +1219,7 @@
    "min_comfyui_version": "0.3.57",
    "requires_custom_nodes": false,
    "size": 18575733555,
-   "usage": 103,
+   "usage": 37,
    "files": [
     {
      "name": "flux1-dev-fp8.safetensors",
@@ -1212,7 +1264,7 @@
    "min_comfyui_version": "0.3.42",
    "requires_custom_nodes": false,
    "size": 22226455757,
-   "usage": 129,
+   "usage": 109,
    "files": [
     {
      "name": "clip_l.safetensors",
@@ -1257,7 +1309,7 @@
    "min_comfyui_version": "0.0.4",
    "requires_custom_nodes": false,
    "size": 34177202258,
-   "usage": 71,
+   "usage": 42,
    "files": [
     {
      "name": "clip_l.safetensors",
@@ -1365,7 +1417,7 @@
    "min_comfyui_version": "0.3.42",
    "requires_custom_nodes": false,
    "size": 34144990003,
-   "usage": 63,
+   "usage": 57,
    "files": [
     {
      "name": "ae.safetensors",
@@ -1455,7 +1507,7 @@
    "min_comfyui_version": "0.3.42",
    "requires_custom_nodes": false,
    "size": 34144990003,
-   "usage": 301,
+   "usage": 255,
    "files": [
     {
      "name": "clip_l.safetensors",
@@ -1500,7 +1552,7 @@
    "min_comfyui_version": "0.0.4",
    "requires_custom_nodes": false,
    "size": 10372346020,
-   "usage": 48,
+   "usage": 65,
    "files": [
     {
      "name": "clip_l.safetensors",
@@ -1544,7 +1596,7 @@
    "min_comfyui_version": "0.3.42",
    "requires_custom_nodes": false,
    "size": 17609365914,
-   "usage": 310,
+   "usage": 244,
    "files": [
     {
      "name": "ae.safetensors",
@@ -1589,7 +1641,7 @@
    "min_comfyui_version": "0.0.4",
    "requires_custom_nodes": false,
    "size": 35154307318,
-   "usage": 20,
+   "usage": 38,
    "files": [
     {
      "name": "flux1-dev.safetensors",
@@ -1646,7 +1698,7 @@
    "min_comfyui_version": "0.0.4",
    "requires_custom_nodes": false,
    "size": 17233556275,
-   "usage": 14,
+   "usage": 15,
    "files": [
     {
      "name": "flux1-schnell-fp8.safetensors",
@@ -1673,7 +1725,7 @@
    "min_comfyui_version": "0.0.4",
    "requires_custom_nodes": false,
    "size": 34144990003,
-   "usage": 22,
+   "usage": 20,
    "files": [
     {
      "name": "ae.safetensors",
@@ -1998,7 +2050,7 @@
    "min_comfyui_version": "0.3.31",
    "requires_custom_nodes": false,
    "size": 35476429865,
-   "usage": 10,
+   "usage": 25,
    "files": [
     {
      "name": "clip_l.safetensors",
@@ -2042,7 +2094,7 @@
    "min_comfyui_version": "0.5.0",
    "requires_custom_nodes": false,
    "size": 50787988275,
-   "usage": 22,
+   "usage": 16,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -2086,7 +2138,7 @@
    "min_comfyui_version": "0.16.0",
    "requires_custom_nodes": false,
    "size": 5798205850,
-   "usage": 437,
+   "usage": 457,
    "files": [
     {
      "name": "qwen_3_06b_base.safetensors",
@@ -2235,7 +2287,7 @@
    "min_comfyui_version": "0.29.0",
    "requires_custom_nodes": false,
    "size": 5798205850,
-   "usage": 126,
+   "usage": 69,
    "files": [
     {
      "name": "qwen_3_06b_base.safetensors",
@@ -2285,7 +2337,7 @@
    "min_comfyui_version": "0.11.0",
    "requires_custom_nodes": false,
    "size": 5583457485,
-   "usage": 133,
+   "usage": 143,
    "files": [
     {
      "name": "qwen_3_06b_base.safetensors",
@@ -2436,7 +2488,7 @@
    "min_comfyui_version": "0.3.60",
    "requires_custom_nodes": false,
    "size": 24159191040,
-   "usage": 51,
+   "usage": 54,
    "files": [
     {
      "name": "t5xxl_fp8_e4m3fn_scaled.safetensors",
@@ -2469,7 +2521,7 @@
    "min_comfyui_version": "0.3.31",
    "requires_custom_nodes": false,
    "size": 23300197581,
-   "usage": 195,
+   "usage": 97,
    "files": [
     {
      "name": "ae.safetensors",
@@ -2508,7 +2560,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 41446434406,
-   "usage": 28,
+   "usage": 19,
    "files": [
     {
      "name": "wan_2.1_vae.safetensors",
@@ -2645,7 +2697,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 26971291510,
-   "usage": 299,
+   "usage": 440,
    "files": [
     {
      "name": "fibo2_dev_int8_convrot.safetensors",
@@ -2689,7 +2741,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 26950919782,
-   "usage": 243,
+   "usage": 617,
    "files": [
     {
      "name": "fibo2_edit_turbo_int8_convrot.safetensors",
@@ -2732,7 +2784,7 @@
    "min_comfyui_version": "0.8.0",
    "requires_custom_nodes": false,
    "size": 51324859187,
-   "usage": 134,
+   "usage": 52,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -2777,7 +2829,7 @@
    "min_comfyui_version": "0.3.42",
    "requires_custom_nodes": false,
    "size": 22333829939,
-   "usage": 27,
+   "usage": 17,
    "files": [
     {
      "name": "ae.safetensors",
@@ -2829,7 +2881,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 74088185856,
-   "usage": 480,
+   "usage": 397,
    "files": [
     {
      "name": "full_encoder_small_decoder.safetensors",
@@ -2875,7 +2927,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 56586194125,
-   "usage": 53,
+   "usage": 34,
    "files": [
     {
      "name": "flux2-vae.safetensors",
@@ -2958,7 +3010,7 @@
    "min_comfyui_version": "0.9.2",
    "requires_custom_nodes": false,
    "size": 17072495002,
-   "usage": 135,
+   "usage": 107,
    "files": [
     {
      "name": "flux-2-klein-base-4b-fp8.safetensors",
@@ -2997,7 +3049,7 @@
    "min_comfyui_version": "0.9.2",
    "requires_custom_nodes": false,
    "size": 12455405158,
-   "usage": 207,
+   "usage": 147,
    "files": [
     {
      "name": "flux-2-klein-4b-fp8.safetensors",
@@ -3036,7 +3088,7 @@
    "min_comfyui_version": "0.9.2",
    "requires_custom_nodes": false,
    "size": 19327352832,
-   "usage": 488,
+   "usage": 517,
    "files": [
     {
      "name": "flux-2-klein-base-9b-fp8.safetensors",
@@ -3112,7 +3164,7 @@
    "min_comfyui_version": "0.9.2",
    "requires_custom_nodes": false,
    "size": 17072495002,
-   "usage": 49,
+   "usage": 45,
    "files": [
     {
      "name": "flux-2-klein-base-4b.safetensors",
@@ -3157,7 +3209,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 71403831296,
-   "usage": 174,
+   "usage": 128,
    "files": [
     {
      "name": "full_encoder_small_decoder.safetensors",
@@ -3202,7 +3254,7 @@
    "min_comfyui_version": "0.9.2",
    "requires_custom_nodes": false,
    "size": 19219978650,
-   "usage": 234,
+   "usage": 129,
    "files": [
     {
      "name": "flux-2-klein-base-9b-fp8.safetensors",
@@ -3238,7 +3290,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 21474836480,
-   "usage": 152,
+   "usage": 137,
    "files": [
     {
      "name": "flux3-image-klein-int8-convrot.safetensors",
@@ -3277,7 +3329,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 22226455757,
-   "usage": 156,
+   "usage": 74,
    "files": [
     {
      "name": "qwen3.5_9b_flux3_prompt_upsampler_w4a8.safetensors",
@@ -3316,7 +3368,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 21474836480,
-   "usage": 371,
+   "usage": 328,
    "files": [
     {
      "name": "qwen3vl_4b_int8_convrot.safetensors",
@@ -3355,7 +3407,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 21474836480,
-   "usage": 817,
+   "usage": 581,
    "files": [
     {
      "name": "qwen3.5_9b_flux3_prompt_upsampler_w4a8.safetensors",
@@ -3395,7 +3447,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 25447681229,
-   "usage": 20,
+   "usage": 21,
    "files": [
     {
      "name": "hidream_o1_image_bf16.safetensors",
@@ -3458,7 +3510,7 @@
    "min_comfyui_version": "0.24.0",
    "requires_custom_nodes": false,
    "size": 26521423053,
-   "usage": 47,
+   "usage": 37,
    "files": [
     {
      "name": "flux2-vae.safetensors",
@@ -3532,7 +3584,7 @@
   },
   {
    "name": "image_ideogram_4_6_image_edit",
-   "title": "Ideogram 4.6: Image Edit",
+   "title": "Ideogram 4.6 Dev: Image Edit",
    "description": "Edit an existing image with Ideogram 4.6 open weights (int8) by describing the change in words. The graph re-encodes the source as a reference, runs the magic-prompt pass on your edit instruction, then a snapback step puts back every pixel the model was not asked to touch.",
    "kind": "edit",
    "tags": [
@@ -3546,7 +3598,7 @@
    "min_comfyui_version": "0.48.0",
    "requires_custom_nodes": false,
    "size": 20078972109,
-   "usage": 9000,
+   "usage": 1372,
    "files": [
     {
      "name": "ideogram_4.6_int8_convrot.safetensors",
@@ -3574,7 +3626,7 @@
   },
   {
    "name": "image_ideogram_4_6_text_to_image",
-   "title": "Ideogram 4.6: Text to Image",
+   "title": "Ideogram 4.6 Dev: Text to Image",
    "description": "Generate an image from a text prompt with Ideogram 4.6 open weights (int8). A magic-prompt pass rewrites your caption before sampling, and the model renders long, well-kerned typography, so posters, covers and layout-driven graphics come back with the copy spelled correctly.",
    "kind": "image",
    "tags": [
@@ -3588,7 +3640,7 @@
    "min_comfyui_version": "0.48.0",
    "requires_custom_nodes": false,
    "size": 20078972109,
-   "usage": 9500,
+   "usage": 852,
    "files": [
     {
      "name": "ideogram_4.6_int8_convrot.safetensors",
@@ -3669,7 +3721,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 21689584845,
-   "usage": 29,
+   "usage": 18,
    "files": [
     {
      "name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
@@ -3714,7 +3766,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 19434727014,
-   "usage": 224,
+   "usage": 414,
    "files": [
     {
      "name": "krea2_turbo_int8_convrot.safetensors",
@@ -3757,7 +3809,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 19112604467,
-   "usage": 7631,
+   "usage": 7889,
    "files": [
     {
      "name": "krea2_turbo_fp8_scaled.safetensors",
@@ -3801,7 +3853,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 19112604467,
-   "usage": 435,
+   "usage": 310,
    "files": [
     {
      "name": "krea2_turbo_int8_convrot.safetensors",
@@ -3996,7 +4048,7 @@
    "min_comfyui_version": "0.3.42",
    "requires_custom_nodes": false,
    "size": 2040109466,
-   "usage": 10,
+   "usage": 19,
    "files": [
     {
      "name": "lotus-depth-d-v1-1.safetensors",
@@ -4028,7 +4080,7 @@
    "min_comfyui_version": "0.29.0",
    "requires_custom_nodes": false,
    "size": 13421772800,
-   "usage": 20,
+   "usage": 15,
    "files": [
     {
      "name": "mage_flow_edit_int8_convrot.safetensors",
@@ -4066,7 +4118,7 @@
    "min_comfyui_version": "0.29.0",
    "requires_custom_nodes": false,
    "size": 13421772800,
-   "usage": 17,
+   "usage": 22,
    "files": [
     {
      "name": "mage_flow_edit_turbo_int8_convrot.safetensors",
@@ -4269,7 +4321,7 @@
    "min_comfyui_version": "0.36.0",
    "requires_custom_nodes": false,
    "size": 22441204122,
-   "usage": 13,
+   "usage": 60,
    "files": [
     {
      "name": "qwen_image_edit_2509_int8_convrot.safetensors",
@@ -4312,7 +4364,7 @@
    "min_comfyui_version": "0.38.0",
    "requires_custom_nodes": false,
    "size": 25984552141,
-   "usage": 61,
+   "usage": 80,
    "files": [
     {
      "name": "ming_image_0.2_design_int8_convrot.safetensors",
@@ -4350,7 +4402,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 43271795507,
-   "usage": 286,
+   "usage": 281,
    "files": [
     {
      "name": "qwen3.8_27b_w4a8.safetensors",
@@ -4395,7 +4447,7 @@
    "min_comfyui_version": "0.45.0",
    "requires_custom_nodes": false,
    "size": 66679367270,
-   "usage": 4088,
+   "usage": 2533,
    "files": [
     {
      "name": "minimax_h3_image_pruned_int8_convrot.safetensors",
@@ -4439,7 +4491,7 @@
    "min_comfyui_version": "0.45.0",
    "requires_custom_nodes": false,
    "size": 66571993088,
-   "usage": 5359,
+   "usage": 3711,
    "files": [
     {
      "name": "minimax_h3_image_pruned_int8_convrot.safetensors",
@@ -4482,7 +4534,7 @@
    "min_comfyui_version": "0.45.0",
    "requires_custom_nodes": false,
    "size": 66571993088,
-   "usage": 1958,
+   "usage": 1624,
    "files": [
     {
      "name": "minimax_h3_image_pruned_int8_convrot.safetensors",
@@ -4526,7 +4578,7 @@
    "min_comfyui_version": "0.32.0",
    "requires_custom_nodes": false,
    "size": 41865330663,
-   "usage": 573,
+   "usage": 476,
    "files": [
     {
      "name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
@@ -4569,7 +4621,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 22226455757,
-   "usage": 1278,
+   "usage": 1342,
    "files": [
     {
      "name": "moss_image_base_int8_convrot.safetensors",
@@ -4645,7 +4697,7 @@
    "min_comfyui_version": "0.43.0",
    "requires_custom_nodes": false,
    "size": 18253611008,
-   "usage": 235,
+   "usage": 101,
    "files": [
     {
      "name": "moss_image_sft_int8_convrot.safetensors",
@@ -4694,7 +4746,7 @@
    "min_comfyui_version": "0.43.0",
    "requires_custom_nodes": false,
    "size": 13314398618,
-   "usage": 696,
+   "usage": 683,
    "files": [
     {
      "name": "moss_image_sft_int8_convrot.safetensors",
@@ -4737,7 +4789,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 22222122562,
-   "usage": 4240,
+   "usage": 2551,
    "files": [
     {
      "name": "moss_image_sft_int8_convrot.safetensors",
@@ -4775,7 +4827,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 15461882266,
-   "usage": 43,
+   "usage": 35,
    "files": [
     {
      "name": "moss_image_sft_int8_convrot.safetensors",
@@ -4814,7 +4866,7 @@
    "min_comfyui_version": "0.3.42",
    "requires_custom_nodes": false,
    "size": 10630044058,
-   "usage": 57,
+   "usage": 52,
    "files": [
     {
      "name": "NetaYumev35_pretrained_all_in_one.safetensors",
@@ -4841,7 +4893,7 @@
    "min_comfyui_version": "0.6.0",
    "requires_custom_nodes": false,
    "size": 16213501542,
-   "usage": 32,
+   "usage": 51,
    "files": [
     {
      "name": "NewBie-Image-Exp0.1-bf16.safetensors",
@@ -5000,7 +5052,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 40355148082,
-   "usage": 575,
+   "usage": 247,
    "files": [
     {
      "name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
@@ -5051,7 +5103,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 37918538036,
-   "usage": 189,
+   "usage": 131,
    "files": [
     {
      "name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
@@ -5133,7 +5185,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 31782757990,
-   "usage": 130,
+   "usage": 144,
    "files": [
     {
      "name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
@@ -5177,7 +5229,7 @@
    "min_comfyui_version": "0.8.0",
    "requires_custom_nodes": false,
    "size": 35326106010,
-   "usage": 75,
+   "usage": 30,
    "files": [
     {
      "name": "Qwen-Image-2512-Fun-Controlnet-Union-2602.safetensors",
@@ -5227,7 +5279,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 31782757990,
-   "usage": 48,
+   "usage": 41,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -5272,7 +5324,7 @@
    "min_comfyui_version": "0.3.49",
    "requires_custom_nodes": false,
    "size": 32427003085,
-   "usage": 38,
+   "usage": 42,
    "files": [
     {
      "name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
@@ -5316,7 +5368,7 @@
    "min_comfyui_version": "0.37.0",
    "requires_custom_nodes": false,
    "size": 21367462298,
-   "usage": 138,
+   "usage": 116,
    "files": [
     {
      "name": "qwen_image_2.1_int8_convrot.safetensors",
@@ -5354,7 +5406,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 26736171418,
-   "usage": 10251,
+   "usage": 9901,
    "files": [
     {
      "name": "qwen_image_2.1_int8_convrot.safetensors",
@@ -5398,7 +5450,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 26736171418,
-   "usage": 1174,
+   "usage": 857,
    "files": [
     {
      "name": "qwen_image_2.1_int8_convrot.safetensors",
@@ -5441,7 +5493,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 41016937677,
-   "usage": 1713,
+   "usage": 1698,
    "files": [
     {
      "name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
@@ -5486,7 +5538,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 40984448745,
-   "usage": 397,
+   "usage": 260,
    "files": [
     {
      "name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
@@ -5580,7 +5632,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 31782757990,
-   "usage": 67,
+   "usage": 74,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -5624,7 +5676,7 @@
    "min_comfyui_version": "0.23.0",
    "requires_custom_nodes": false,
    "size": 31782757990,
-   "usage": 1227,
+   "usage": 1007,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -5668,7 +5720,7 @@
    "min_comfyui_version": "0.3.60",
    "requires_custom_nodes": false,
    "size": 31772020572,
-   "usage": 27,
+   "usage": 63,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -5717,7 +5769,7 @@
    "min_comfyui_version": "0.5.0",
    "requires_custom_nodes": false,
    "size": 51324859187,
-   "usage": 453,
+   "usage": 421,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -5761,7 +5813,7 @@
    "min_comfyui_version": "0.23.0",
    "requires_custom_nodes": false,
    "size": 31031138714,
-   "usage": 791,
+   "usage": 474,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -5805,7 +5857,7 @@
    "min_comfyui_version": "0.3.49",
    "requires_custom_nodes": false,
    "size": 35304631173,
-   "usage": 71,
+   "usage": 64,
    "files": [
     {
      "name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
@@ -5868,7 +5920,7 @@
    "min_comfyui_version": "0.3.57",
    "requires_custom_nodes": false,
    "size": 36013300777,
-   "usage": 156,
+   "usage": 44,
    "files": [
     {
      "name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
@@ -5917,7 +5969,7 @@
    "min_comfyui_version": "0.6.0",
    "requires_custom_nodes": false,
    "size": 50465865728,
-   "usage": 65,
+   "usage": 56,
    "files": [
     {
      "name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
@@ -5942,7 +5994,7 @@
   {
    "name": "image_qwen_image_layered_control",
    "title": "Layer Decomposition: Qwen-Image-Layered Control",
-   "description": "Describe the elements you want in the image and decompose it precisely from the image.",
+   "description": "Describe the elements you want in the image and decompose them precisely from the image.",
    "kind": "image",
    "tags": [
     "Layer Decompose"
@@ -5954,7 +6006,7 @@
    "min_comfyui_version": "0.6.0",
    "requires_custom_nodes": false,
    "size": 0,
-   "usage": 18,
+   "usage": 15,
    "files": [
     {
      "name": "qwen_image_layered_control_bf16.safetensors",
@@ -5993,7 +6045,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 32749125632,
-   "usage": 29,
+   "usage": 33,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -6043,7 +6095,7 @@
    "min_comfyui_version": "0.0.1",
    "requires_custom_nodes": false,
    "size": 6979321856,
-   "usage": 701,
+   "usage": 678,
    "files": [
     {
      "name": "sd_xl_base_1.0.safetensors",
@@ -6069,7 +6121,7 @@
    "min_comfyui_version": "0.46.0",
    "requires_custom_nodes": false,
    "size": 29420525978,
-   "usage": 999,
+   "usage": 473,
    "files": [
     {
      "name": "sensenova_u1.6_8b_mot_int8_convrot.safetensors",
@@ -6107,7 +6159,7 @@
    "min_comfyui_version": "0.46.0",
    "requires_custom_nodes": false,
    "size": 0,
-   "usage": 960,
+   "usage": 505,
    "files": [
     {
      "name": "sensenova_u1.6_8b_mot_int8_convrot.safetensors",
@@ -6130,6 +6182,215 @@
    ]
   },
   {
+   "name": "image_tatami_i2mat",
+   "title": "Comfy Tatami: Image to Material",
+   "description": "Takes a top-down view texture image as input and generates the corresponding PBR material maps: base color, normal, height, roughness and ambient occlusion.",
+   "kind": "3d",
+   "tags": [
+    "Image",
+    "Image Edit",
+    "3D Texturing"
+   ],
+   "models": [
+    "Comfy Tatami",
+    "Marigold v2",
+    "Qwen-Image-Edit"
+   ],
+   "open_source": true,
+   "min_comfyui_version": "0.49.0",
+   "requires_custom_nodes": false,
+   "size": 29786859674,
+   "usage": 0,
+   "files": [
+    {
+     "name": "comfy_tatami_basecolor.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/loras/comfy_tatami_basecolor.safetensors",
+     "directory": "loras",
+     "sha256": "fb97e312b490a2e073da00caaa06e5d188870d07ca9525c8b793ffd75b84696b"
+    },
+    {
+     "name": "marigold_v2_albedo_conditioning.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/embeddings/marigold_v2_albedo_conditioning.safetensors",
+     "directory": "embeddings",
+     "sha256": "f3d70cc7d4d37743e3f4da197b97a2d2847a8a172a50f86112642ecfa99834fd"
+    },
+    {
+     "name": "marigold_v2_albedo_vae.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/vae/marigold_v2_albedo_vae.safetensors",
+     "directory": "vae",
+     "sha256": "91524d3ecafcbb25ceea3d7a76b09581eb27664fb1ba09996db3da2b1f91563f"
+    },
+    {
+     "name": "qwen_image_edit_2509_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/diffusion_models/qwen_image_edit_2509_int8_convrot.safetensors",
+     "directory": "diffusion_models",
+     "sha256": "638402843782296122f42f2ff557a63a9535c4fbc3f6978308042c8d0f4012b4"
+    },
+    {
+     "name": "comfy_tatami_roughness.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/loras/comfy_tatami_roughness.safetensors",
+     "directory": "loras",
+     "sha256": "f77284ce4e47e8c75f8514667d76ff1974cde3435673188e3930834587c0beaa"
+    },
+    {
+     "name": "comfy_tatami_ao.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/loras/comfy_tatami_ao.safetensors",
+     "directory": "loras",
+     "sha256": "42da1fdc5b1a8532a60c9558a0e2276f78362e2576257588ea64e30f27b98b5c"
+    },
+    {
+     "name": "comfy_tatami_height.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/loras/comfy_tatami_height.safetensors",
+     "directory": "loras",
+     "sha256": "f609663cd0172cd1a3afdaa8298edde8880d8eaad81603a9cf468bc917a3005d"
+    },
+    {
+     "name": "marigold_v2_depth_conditioning.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/embeddings/marigold_v2_depth_conditioning.safetensors",
+     "directory": "embeddings",
+     "sha256": "9f5c00a2df993136c541cdbc37bcfb81ab1ba81adaec25bfb9cbfff81edd7c9c"
+    },
+    {
+     "name": "marigold_v2_depth_log_stage2_vae.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/vae/marigold_v2_depth_log_stage2_vae.safetensors",
+     "directory": "vae",
+     "sha256": "0c1a95f7410678a93b59ba42b3a069f50b54ff9f6e35525699eb8fcd63ce332c"
+    },
+    {
+     "name": "comfy_tatami_normal.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/loras/comfy_tatami_normal.safetensors",
+     "directory": "loras",
+     "sha256": "abf70eb210157341aa0fb68da64f84e589fa51c8a7b2e23bab519998f5e60a67"
+    },
+    {
+     "name": "marigold_v2_normals_conditioning.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/embeddings/marigold_v2_normals_conditioning.safetensors",
+     "directory": "embeddings",
+     "sha256": "a0f82526b471482dfb2c2403aa63582f7732241d706f1f5b0daeda88762eeb5f"
+    },
+    {
+     "name": "marigold_v2_normals_vae.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/vae/marigold_v2_normals_vae.safetensors",
+     "directory": "vae",
+     "sha256": "66db6213a47b53e8835df48c9977f06cd74c9a973c6f0ac4d65a725de03add71"
+    }
+   ]
+  },
+  {
+   "name": "image_tatami_t2mat",
+   "title": "Comfy Tatami: Text to Material",
+   "description": "Takes a text prompt as input and generates the corresponding PBR material maps: base color, normal, height, roughness and ambient occlusion.",
+   "kind": "3d",
+   "tags": [
+    "Image",
+    "Text to Image",
+    "3D Texturing"
+   ],
+   "models": [
+    "Comfy Tatami",
+    "Marigold v2",
+    "Qwen-Image-Edit",
+    "MiniMax H3 Image"
+   ],
+   "open_source": true,
+   "min_comfyui_version": "0.49.0",
+   "requires_custom_nodes": false,
+   "size": 79076021940,
+   "usage": 0,
+   "files": [
+    {
+     "name": "comfy_tatami_basecolor.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/loras/comfy_tatami_basecolor.safetensors",
+     "directory": "loras",
+     "sha256": "fb97e312b490a2e073da00caaa06e5d188870d07ca9525c8b793ffd75b84696b"
+    },
+    {
+     "name": "marigold_v2_albedo_conditioning.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/embeddings/marigold_v2_albedo_conditioning.safetensors",
+     "directory": "embeddings",
+     "sha256": "f3d70cc7d4d37743e3f4da197b97a2d2847a8a172a50f86112642ecfa99834fd"
+    },
+    {
+     "name": "marigold_v2_albedo_vae.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/vae/marigold_v2_albedo_vae.safetensors",
+     "directory": "vae",
+     "sha256": "91524d3ecafcbb25ceea3d7a76b09581eb27664fb1ba09996db3da2b1f91563f"
+    },
+    {
+     "name": "qwen_image_edit_2509_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/diffusion_models/qwen_image_edit_2509_int8_convrot.safetensors",
+     "directory": "diffusion_models",
+     "sha256": "638402843782296122f42f2ff557a63a9535c4fbc3f6978308042c8d0f4012b4"
+    },
+    {
+     "name": "comfy_tatami_roughness.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/loras/comfy_tatami_roughness.safetensors",
+     "directory": "loras",
+     "sha256": "f77284ce4e47e8c75f8514667d76ff1974cde3435673188e3930834587c0beaa"
+    },
+    {
+     "name": "comfy_tatami_ao.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/loras/comfy_tatami_ao.safetensors",
+     "directory": "loras",
+     "sha256": "42da1fdc5b1a8532a60c9558a0e2276f78362e2576257588ea64e30f27b98b5c"
+    },
+    {
+     "name": "comfy_tatami_height.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/loras/comfy_tatami_height.safetensors",
+     "directory": "loras",
+     "sha256": "f609663cd0172cd1a3afdaa8298edde8880d8eaad81603a9cf468bc917a3005d"
+    },
+    {
+     "name": "marigold_v2_depth_conditioning.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/embeddings/marigold_v2_depth_conditioning.safetensors",
+     "directory": "embeddings",
+     "sha256": "9f5c00a2df993136c541cdbc37bcfb81ab1ba81adaec25bfb9cbfff81edd7c9c"
+    },
+    {
+     "name": "marigold_v2_depth_log_stage2_vae.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/vae/marigold_v2_depth_log_stage2_vae.safetensors",
+     "directory": "vae",
+     "sha256": "0c1a95f7410678a93b59ba42b3a069f50b54ff9f6e35525699eb8fcd63ce332c"
+    },
+    {
+     "name": "comfy_tatami_normal.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/loras/comfy_tatami_normal.safetensors",
+     "directory": "loras",
+     "sha256": "abf70eb210157341aa0fb68da64f84e589fa51c8a7b2e23bab519998f5e60a67"
+    },
+    {
+     "name": "marigold_v2_normals_conditioning.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/embeddings/marigold_v2_normals_conditioning.safetensors",
+     "directory": "embeddings",
+     "sha256": "a0f82526b471482dfb2c2403aa63582f7732241d706f1f5b0daeda88762eeb5f"
+    },
+    {
+     "name": "marigold_v2_normals_vae.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Comfy-Tatami/resolve/main/vae/marigold_v2_normals_vae.safetensors",
+     "directory": "vae",
+     "sha256": "66db6213a47b53e8835df48c9977f06cd74c9a973c6f0ac4d65a725de03add71"
+    },
+    {
+     "name": "minimax_h3_image_pruned_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors",
+     "directory": "diffusion_models",
+     "sha256": "83eb140f1ff95c068f8a6886e6d3f3d0d4ab2e07bb2fe6d2ef992a51146ee622"
+    },
+    {
+     "name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+     "directory": "text_encoders",
+     "sha256": "bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923"
+    },
+    {
+     "name": "minimax_h3_image_vae_fp16.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/vae/minimax_h3_image_vae_fp16.safetensors",
+     "directory": "vae",
+     "sha256": "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af"
+    }
+   ]
+  },
+  {
    "name": "image_to_video_wan",
    "title": "Wan 2.1 Image to Video",
    "description": "Generate videos from images using Wan 2.1.",
@@ -6146,7 +6407,7 @@
    "min_comfyui_version": "0.3.31",
    "requires_custom_nodes": false,
    "size": 41049149932,
-   "usage": 62,
+   "usage": 84,
    "files": [
     {
      "name": "wan2.1_i2v_480p_14B_fp16.safetensors",
@@ -6190,7 +6451,7 @@
    "min_comfyui_version": "0.23.0",
    "requires_custom_nodes": false,
    "size": 20830591386,
-   "usage": 202,
+   "usage": 220,
    "files": [
     {
      "name": "ae.safetensors",
@@ -6228,7 +6489,7 @@
    "min_comfyui_version": "0.23.0",
    "requires_custom_nodes": false,
    "size": 14602888806,
-   "usage": 32,
+   "usage": 36,
    "files": [
     {
      "name": "ae.safetensors",
@@ -6266,7 +6527,7 @@
    "min_comfyui_version": "0.11.0",
    "requires_custom_nodes": false,
    "size": 20830591386,
-   "usage": 10107,
+   "usage": 10371,
    "files": [
     {
      "name": "qwen_3_4b.safetensors",
@@ -6304,7 +6565,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 23837068493,
-   "usage": 395,
+   "usage": 272,
    "files": [
     {
      "name": "qwen_3_4b.safetensors",
@@ -6348,7 +6609,7 @@
    "min_comfyui_version": "0.11.0",
    "requires_custom_nodes": false,
    "size": 12133282611,
-   "usage": 109,
+   "usage": 93,
    "files": [
     {
      "name": "qwen_3_4b_fp8_mixed.safetensors",
@@ -6386,7 +6647,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 8090965702,
-   "usage": 47,
+   "usage": 56,
    "files": [
     {
      "name": "gemma4_e4b_it_int8_convrot.safetensors",
@@ -6411,7 +6672,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 7343591088,
-   "usage": 170,
+   "usage": 123,
    "files": [
     {
      "name": "qwen3.5_9b_w4a8_gptq.safetensors",
@@ -6436,7 +6697,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 8053063680,
-   "usage": 25,
+   "usage": 23,
    "files": [
     {
      "name": "qwen_3_4b.safetensors",
@@ -6462,7 +6723,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 9350798360,
-   "usage": 158,
+   "usage": 156,
    "files": [
     {
      "name": "qwen3vl_8b_int8_convrot.safetensors",
@@ -6488,7 +6749,7 @@
    "min_comfyui_version": "0.3.31",
    "requires_custom_nodes": false,
    "size": 19155554140,
-   "usage": 16,
+   "usage": 33,
    "files": [
     {
      "name": "t5xxl_fp16.safetensors",
@@ -6664,7 +6925,7 @@
    "min_comfyui_version": "0.3.5",
    "requires_custom_nodes": false,
    "size": 14935748772,
-   "usage": 55,
+   "usage": 39,
    "files": [
     {
      "name": "sd3.5_large_fp8_scaled.safetensors",
@@ -6724,7 +6985,7 @@
    "min_comfyui_version": "0.0.1",
    "requires_custom_nodes": false,
    "size": 10630044058,
-   "usage": 28,
+   "usage": 18,
    "files": [
     {
      "name": "clip_vision_g.safetensors",
@@ -6757,7 +7018,7 @@
    "min_comfyui_version": "0.0.1",
    "requires_custom_nodes": false,
    "size": 13013750907,
-   "usage": 43,
+   "usage": 55,
    "files": [
     {
      "name": "sd_xl_base_1.0.safetensors",
@@ -6790,7 +7051,7 @@
    "min_comfyui_version": "0.0.1",
    "requires_custom_nodes": false,
    "size": 6936372183,
-   "usage": 39,
+   "usage": 46,
    "files": [
     {
      "name": "sd_xl_turbo_1.0_fp16.safetensors",
@@ -6872,7 +7133,7 @@
    "min_comfyui_version": "0.22.0",
    "requires_custom_nodes": false,
    "size": 39621073306,
-   "usage": 60,
+   "usage": 81,
    "files": [
     {
      "name": "ltx-2.3-22b-distilled-fp8.safetensors",
@@ -6955,7 +7216,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 32534377267,
-   "usage": 20,
+   "usage": 22,
    "files": [
     {
      "name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
@@ -7055,7 +7316,7 @@
    "min_comfyui_version": "0.3.49",
    "requires_custom_nodes": false,
    "size": 30816390349,
-   "usage": 77,
+   "usage": 95,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -7098,7 +7359,7 @@
    "min_comfyui_version": "0.40.0",
    "requires_custom_nodes": false,
    "size": 31245887078,
-   "usage": 884,
+   "usage": 778,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -7238,7 +7499,7 @@
    "min_comfyui_version": "0.5.0",
    "requires_custom_nodes": false,
    "size": 31245887078,
-   "usage": 193,
+   "usage": 209,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -7287,7 +7548,7 @@
    "min_comfyui_version": "0.3.60",
    "requires_custom_nodes": false,
    "size": 31198642438,
-   "usage": 171,
+   "usage": 78,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -7337,7 +7598,7 @@
    "min_comfyui_version": "0.8.0",
    "requires_custom_nodes": false,
    "size": 0,
-   "usage": 23,
+   "usage": 48,
    "files": [
     {
      "name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -7466,7 +7727,7 @@
    "min_comfyui_version": "0.3.60",
    "requires_custom_nodes": false,
    "size": 0,
-   "usage": 60,
+   "usage": 67,
    "files": [
     {
      "name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
@@ -7518,7 +7779,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 31138512896,
-   "usage": 15,
+   "usage": 23,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -7671,7 +7932,7 @@
    "min_comfyui_version": "0.4.0",
    "requires_custom_nodes": false,
    "size": 31138512896,
-   "usage": 39,
+   "usage": 41,
    "files": [
     {
      "name": "qwen_image_vae.safetensors",
@@ -7768,7 +8029,7 @@
    "min_comfyui_version": "0.3.31",
    "requires_custom_nodes": false,
    "size": 9824737690,
-   "usage": 43,
+   "usage": 45,
    "files": [
     {
      "name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -7864,7 +8125,7 @@
    "min_comfyui_version": "0.21.0",
    "requires_custom_nodes": false,
    "size": 429496730,
-   "usage": 63,
+   "usage": 42,
    "files": [
     {
      "name": "birefnet.safetensors",
@@ -7889,7 +8150,7 @@
    "min_comfyui_version": "0.48.0",
    "requires_custom_nodes": false,
    "size": 644245094,
-   "usage": 0,
+   "usage": 30,
    "files": [
     {
      "name": "birefnet_v2_dis5k_bf16.safetensors",
@@ -7914,7 +8175,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 1288490189,
-   "usage": 23,
+   "usage": 17,
    "files": [
     {
      "name": "depth_anything_3_mono_large.safetensors",
@@ -7939,7 +8200,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 1288490189,
-   "usage": 150,
+   "usage": 116,
    "files": [
     {
      "name": "depth_anything_3_mono_large.safetensors",
@@ -7964,7 +8225,7 @@
    "min_comfyui_version": "0.20.0",
    "requires_custom_nodes": false,
    "size": 1717986918,
-   "usage": 103,
+   "usage": 85,
    "files": [
     {
      "name": "sam3.1_multiplex_fp16.safetensors",
@@ -7990,7 +8251,7 @@
    "min_comfyui_version": "0.45.0",
    "requires_custom_nodes": false,
    "size": 2899102925,
-   "usage": 180,
+   "usage": 164,
    "files": [
     {
      "name": "wevisone_vl_2b_int8_convrot.safetensors",
@@ -8016,7 +8277,7 @@
    "min_comfyui_version": "0.37.0",
    "requires_custom_nodes": false,
    "size": 2469606195,
-   "usage": 72,
+   "usage": 69,
    "files": [
     {
      "name": "moge_3_vitg_fp16.safetensors",
@@ -8117,7 +8378,7 @@
    "min_comfyui_version": "0.45.0",
    "requires_custom_nodes": false,
    "size": 5153960755,
-   "usage": 124,
+   "usage": 130,
    "files": [
     {
      "name": "relayvsr_x2_lightx2v_int8_convrot.safetensors",
@@ -8150,7 +8411,7 @@
    "min_comfyui_version": "0.45.0",
    "requires_custom_nodes": false,
    "size": 5261334938,
-   "usage": 465,
+   "usage": 483,
    "files": [
     {
      "name": "relayvsr_x4_int8_convrot.safetensors",
@@ -8181,7 +8442,7 @@
    "min_comfyui_version": "0.46.0",
    "requires_custom_nodes": false,
    "size": 13636521165,
-   "usage": 285,
+   "usage": 196,
    "files": [
     {
      "name": "rmbg3_int8_convrot.safetensors",
@@ -8218,7 +8479,7 @@
    "min_comfyui_version": "0.34.0",
    "requires_custom_nodes": false,
    "size": 5476083302,
-   "usage": 119,
+   "usage": 109,
    "files": [
     {
      "name": "sam3.1_multiplex_fp16.safetensors",
@@ -8323,7 +8584,7 @@
    "min_comfyui_version": "0.16.0",
    "requires_custom_nodes": false,
    "size": 1932735283,
-   "usage": 19,
+   "usage": 29,
    "files": [
     {
      "name": "sdpose_wholebody_fp16.safetensors",
@@ -8374,7 +8635,7 @@
    "min_comfyui_version": "0.28.0",
    "requires_custom_nodes": false,
    "size": 3972844749,
-   "usage": 161,
+   "usage": 141,
    "files": [
     {
      "name": "seedvr2_ema_vae_fp16.safetensors",
@@ -8406,7 +8667,7 @@
    "min_comfyui_version": "0.28.0",
    "requires_custom_nodes": false,
    "size": 3972844749,
-   "usage": 417,
+   "usage": 425,
    "files": [
     {
      "name": "seedvr2_ema_vae_fp16.safetensors",
@@ -8438,7 +8699,7 @@
    "min_comfyui_version": "0.28.0",
    "requires_custom_nodes": false,
    "size": 8804682957,
-   "usage": 837,
+   "usage": 690,
    "files": [
     {
      "name": "seedvr2_ema_vae_fp16.safetensors",
@@ -8470,7 +8731,7 @@
    "min_comfyui_version": "0.20.0",
    "requires_custom_nodes": false,
    "size": 107374182,
-   "usage": 31,
+   "usage": 35,
    "files": [
     {
      "name": "film_net_fp16.safetensors",
@@ -8495,7 +8756,7 @@
    "min_comfyui_version": "0.20.0",
    "requires_custom_nodes": false,
    "size": 1717986918,
-   "usage": 153,
+   "usage": 161,
    "files": [
     {
      "name": "sam3.1_multiplex_fp16.safetensors",
@@ -8521,7 +8782,7 @@
    "min_comfyui_version": "0.21.0",
    "requires_custom_nodes": false,
    "size": 34252364186,
-   "usage": 95,
+   "usage": 102,
    "files": [
     {
      "name": "sam3.1_multiplex_fp16.safetensors",
@@ -8576,7 +8837,7 @@
    "min_comfyui_version": "0.9.0",
    "requires_custom_nodes": false,
    "size": 20723217203,
-   "usage": 165,
+   "usage": 134,
    "files": [
     {
      "name": "z_image_turbo_bf16.safetensors",
@@ -8619,7 +8880,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 38762079846,
-   "usage": 74,
+   "usage": 53,
    "files": [
     {
      "name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -8668,7 +8929,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 38762079846,
-   "usage": 187,
+   "usage": 211,
    "files": [
     {
      "name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -8718,7 +8979,7 @@
    "min_comfyui_version": "0.3.71",
    "requires_custom_nodes": false,
    "size": 37044092928,
-   "usage": 14,
+   "usage": 17,
    "files": [
     {
      "name": "capybara_v0.1.safetensors",
@@ -8767,7 +9028,7 @@
    "min_comfyui_version": "0.8.0",
    "requires_custom_nodes": false,
    "size": 37044092928,
-   "usage": 21,
+   "usage": 23,
    "files": [
     {
      "name": "capybara_v0.1.safetensors",
@@ -8816,7 +9077,7 @@
    "min_comfyui_version": "0.21.0",
    "requires_custom_nodes": false,
    "size": 12670153523,
-   "usage": 71,
+   "usage": 59,
    "files": [
     {
      "name": "causal_forcing-framewise.safetensors",
@@ -8854,7 +9115,7 @@
    "min_comfyui_version": "0.43.0",
    "requires_custom_nodes": false,
    "size": 42949672960,
-   "usage": 1062,
+   "usage": 1112,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -8899,7 +9160,7 @@
    "min_comfyui_version": "0.48.0",
    "requires_custom_nodes": false,
    "size": 57982058496,
-   "usage": 0,
+   "usage": 281,
    "files": [
     {
      "name": "fastpan2_int8_convrot.safetensors",
@@ -8943,7 +9204,7 @@
    "min_comfyui_version": "0.36.0",
    "requires_custom_nodes": false,
    "size": 45097156608,
-   "usage": 2475,
+   "usage": 2232,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -8987,7 +9248,7 @@
    "min_comfyui_version": "0.36.0",
    "requires_custom_nodes": false,
    "size": 42949672960,
-   "usage": 324,
+   "usage": 323,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -9081,7 +9342,7 @@
    "min_comfyui_version": "0.3.71",
    "requires_custom_nodes": false,
    "size": 45384919416,
-   "usage": 56,
+   "usage": 59,
    "files": [
     {
      "name": "sigclip_vision_patch14_384.safetensors",
@@ -9143,7 +9404,7 @@
    "min_comfyui_version": "0.3.71",
    "requires_custom_nodes": false,
    "size": 45419279155,
-   "usage": 17,
+   "usage": 20,
    "files": [
     {
      "name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
@@ -9287,7 +9548,7 @@
    "min_comfyui_version": "0.16.4",
    "requires_custom_nodes": false,
    "size": 38976828211,
-   "usage": 81,
+   "usage": 87,
    "files": [
     {
      "name": "ltx-2.3-22b-distilled-fp8.safetensors",
@@ -9320,7 +9581,7 @@
    "min_comfyui_version": "0.21.0",
    "requires_custom_nodes": false,
    "size": 47244640256,
-   "usage": 13867,
+   "usage": 13085,
    "files": [
     {
      "name": "ltx-2.3-22b-dev-fp8.safetensors",
@@ -9371,7 +9632,7 @@
    "min_comfyui_version": "0.21.0",
    "requires_custom_nodes": false,
    "size": 42949672960,
-   "usage": 833,
+   "usage": 765,
    "files": [
     {
      "name": "ltx-2.3-22b-dev-fp8.safetensors",
@@ -9421,7 +9682,7 @@
    "min_comfyui_version": "0.22.0",
    "requires_custom_nodes": false,
    "size": 40909563494,
-   "usage": 118,
+   "usage": 135,
    "files": [
     {
      "name": "ltx-2.3-22b-distilled-fp8.safetensors",
@@ -9472,7 +9733,7 @@
    "min_comfyui_version": "0.19.0",
    "requires_custom_nodes": false,
    "size": 43486543872,
-   "usage": 66,
+   "usage": 57,
    "files": [
     {
      "name": "ltx-2.3-22b-dev-fp8.safetensors",
@@ -9523,7 +9784,7 @@
    "min_comfyui_version": "0.21.0",
    "requires_custom_nodes": false,
    "size": 47244640256,
-   "usage": 236,
+   "usage": 213,
    "files": [
     {
      "name": "ltx-2.3-22b-dev-fp8.safetensors",
@@ -9574,7 +9835,7 @@
    "min_comfyui_version": "0.32.0",
    "requires_custom_nodes": false,
    "size": 56908316672,
-   "usage": 520,
+   "usage": 551,
    "files": [
     {
      "name": "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
@@ -9621,7 +9882,7 @@
    "min_comfyui_version": "0.32.0",
    "requires_custom_nodes": false,
    "size": 56908316672,
-   "usage": 3593,
+   "usage": 3314,
    "files": [
     {
      "name": "gemma4_e2b_it_int8_convrot.safetensors",
@@ -9673,7 +9934,7 @@
    "min_comfyui_version": "0.32.0",
    "requires_custom_nodes": false,
    "size": 53150220288,
-   "usage": 783,
+   "usage": 682,
    "files": [
     {
      "name": "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
@@ -9851,7 +10112,7 @@
    "min_comfyui_version": "0.8.0",
    "requires_custom_nodes": false,
    "size": 38010460570,
-   "usage": 61,
+   "usage": 62,
    "files": [
     {
      "name": "ltx-2-19b-dev-fp8.safetensors",
@@ -9902,7 +10163,7 @@
    "min_comfyui_version": "0.8.0",
    "requires_custom_nodes": false,
    "size": 38010460570,
-   "usage": 15,
+   "usage": 40,
    "files": [
     {
      "name": "ltx-2-19b-distilled.safetensors",
@@ -10091,7 +10352,7 @@
    "min_comfyui_version": "0.35.0",
    "requires_custom_nodes": false,
    "size": 48747878810,
-   "usage": 92,
+   "usage": 82,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -10160,7 +10421,7 @@
    "min_comfyui_version": "0.30.0",
    "requires_custom_nodes": false,
    "size": 44452911514,
-   "usage": 10806,
+   "usage": 9805,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -10211,7 +10472,7 @@
    "min_comfyui_version": "0.30.0",
    "requires_custom_nodes": false,
    "size": 44452911514,
-   "usage": 459,
+   "usage": 491,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -10261,7 +10522,7 @@
    "min_comfyui_version": "0.35.0",
    "requires_custom_nodes": false,
    "size": 44452911514,
-   "usage": 347,
+   "usage": 185,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -10312,7 +10573,7 @@
    "min_comfyui_version": "0.30.0",
    "requires_custom_nodes": false,
    "size": 44452911514,
-   "usage": 4419,
+   "usage": 3989,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -10363,7 +10624,7 @@
    "min_comfyui_version": "0.30.0",
    "requires_custom_nodes": false,
    "size": 56908316672,
-   "usage": 2712,
+   "usage": 2475,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -10414,7 +10675,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 44452911514,
-   "usage": 820,
+   "usage": 788,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -10465,7 +10726,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 44452911514,
-   "usage": 1700,
+   "usage": 1805,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -10515,7 +10776,7 @@
    "min_comfyui_version": "0.44.0",
    "requires_custom_nodes": false,
    "size": 44452911514,
-   "usage": 1443,
+   "usage": 1051,
    "files": [
     {
      "name": "minimax_h3_video_vae_int8_convrot.safetensors",
@@ -10711,7 +10972,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 44775034061,
-   "usage": 546,
+   "usage": 555,
    "files": [
     {
      "name": "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
@@ -10773,7 +11034,7 @@
    "min_comfyui_version": "0.25.0",
    "requires_custom_nodes": false,
    "size": 28668906701,
-   "usage": 358,
+   "usage": 325,
    "files": [
     {
      "name": "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
@@ -10836,7 +11097,7 @@
    "min_comfyui_version": "0.17.0",
    "requires_custom_nodes": false,
    "size": 29635274342,
-   "usage": 39,
+   "usage": 44,
    "files": [
     {
      "name": "Wan2_1-I2V-14B-480p_fp8_e4m3fn_scaled_KJ.safetensors",
@@ -10893,7 +11154,7 @@
    "min_comfyui_version": "0.3.46",
    "requires_custom_nodes": false,
    "size": 38031935406,
-   "usage": 266,
+   "usage": 300,
    "files": [
     {
      "name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -11008,7 +11269,7 @@
    "min_comfyui_version": "0.3.50",
    "requires_custom_nodes": false,
    "size": 38031935406,
-   "usage": 55,
+   "usage": 51,
    "files": [
     {
      "name": "wan2.2_fun_control_high_noise_14B_fp8_scaled.safetensors",
@@ -11122,7 +11383,7 @@
    "min_comfyui_version": "0.16.4",
    "requires_custom_nodes": false,
    "size": 38010460570,
-   "usage": 7782,
+   "usage": 8091,
    "files": [
     {
      "name": "wan_2.1_vae.safetensors",
@@ -11179,7 +11440,7 @@
    "min_comfyui_version": "0.3.55",
    "requires_custom_nodes": false,
    "size": 25254407700,
-   "usage": 123,
+   "usage": 127,
    "files": [
     {
      "name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -11230,7 +11491,7 @@
    "min_comfyui_version": "0.16.4",
    "requires_custom_nodes": false,
    "size": 38031935406,
-   "usage": 406,
+   "usage": 404,
    "files": [
     {
      "name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -11288,7 +11549,7 @@
    "min_comfyui_version": "0.3.50",
    "requires_custom_nodes": false,
    "size": 18146236826,
-   "usage": 35,
+   "usage": 36,
    "files": [
     {
      "name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -11366,7 +11627,7 @@
    "min_comfyui_version": "0.3.46",
    "requires_custom_nodes": false,
    "size": 18146236826,
-   "usage": 373,
+   "usage": 408,
    "files": [
     {
      "name": "wan2.2_ti2v_5B_fp16.safetensors",
@@ -11404,7 +11665,7 @@
    "min_comfyui_version": "0.36.0",
    "requires_custom_nodes": false,
    "size": 25662429594,
-   "usage": 1518,
+   "usage": 1473,
    "files": [
     {
      "name": "wan_animate_2_int8_convrot.safetensors",
@@ -11454,7 +11715,7 @@
    "min_comfyui_version": "0.31.0",
    "requires_custom_nodes": false,
    "size": 24910810317,
-   "usage": 102,
+   "usage": 88,
    "files": [
     {
      "name": "wan_animate_2_distill_int8_convrot.safetensors",
@@ -11599,7 +11860,7 @@
    "min_comfyui_version": "0.8.0",
    "requires_custom_nodes": false,
    "size": 57756572713,
-   "usage": 28,
+   "usage": 44,
    "files": [
     {
      "name": "wan2.1_vace_1.3B_fp16.safetensors",
@@ -11725,7 +11986,7 @@
    "min_comfyui_version": "0.3.31",
    "requires_custom_nodes": false,
    "size": 57756572713,
-   "usage": 163,
+   "usage": 191,
    "files": [
     {
      "name": "wan2.1_vace_14B_fp16.safetensors",
@@ -11833,7 +12094,7 @@
    "min_comfyui_version": "0.20.0",
    "requires_custom_nodes": false,
    "size": 57767310131,
-   "usage": 208,
+   "usage": 169,
    "files": [
     {
      "name": "sam3.1_multiplex_fp16.safetensors",
@@ -11884,7 +12145,7 @@
    "min_comfyui_version": "0.3.31",
    "requires_custom_nodes": false,
    "size": 57756572713,
-   "usage": 21,
+   "usage": 27,
    "files": [
     {
      "name": "wan2.1_vace_1.3B_fp16.safetensors",
@@ -12044,7 +12305,7 @@
    "min_comfyui_version": "0.3.31",
    "requires_custom_nodes": false,
    "size": 11381663334,
-   "usage": 22,
+   "usage": 21,
    "files": [
     {
      "name": "wan2.1_fun_control_1.3B_bf16.safetensors",

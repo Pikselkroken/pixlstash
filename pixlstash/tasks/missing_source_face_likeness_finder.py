@@ -2,7 +2,7 @@ from sqlalchemy import exists as sa_exists
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 from .base_task_finder import SimpleMissingFinder
 from .source_face_likeness_task import SourceFaceLikenessTask
 
@@ -22,26 +22,26 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
     def _batch_size(self) -> int:
         return SourceFaceLikenessTask.BATCH_SIZE
 
-    def _fetch_candidates(self, session: Session, limit: int) -> list:
-        stmt = (
-            select(Picture)
-            .where(Picture.source_picture_id.is_not(None))
-            .where(
-                sa_exists(
-                    select(Face.id).where(
-                        Face.picture_id == Picture.id,
-                        Face.features.is_not(None),
-                    )
+    @staticmethod
+    def candidate_filter() -> tuple:
+        """The eligible pictures, as WHERE terms; the Tasks row counts the
+        same ones."""
+        return (
+            Picture.source_picture_id.is_not(None),
+            sa_exists(
+                select(Face.id).where(
+                    Face.picture_id == Picture.id,
+                    Face.features.is_not(None),
                 )
-            )
+            ),
         )
+
+    def _fetch_candidates(self, session: Session, limit: int) -> list:
+        stmt = select(Picture).where(*self.candidate_filter())
         # A held picture (an unplugged drive) must not fill the window ahead
         # of ones that can be matched now.
         suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(stmt.limit(limit)).all()
 
     def _create_task(self, pictures: list):
