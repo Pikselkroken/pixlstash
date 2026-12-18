@@ -20,7 +20,6 @@ from pixlstash.db_models import (
 from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
-from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.watermark import request_requires_metadata_strip
 
@@ -909,6 +908,10 @@ def _character_scope_picture_ids(session: Session, character_id: str) -> set[int
             )
         )
     else:
+        # Imported here: predicate_filter imports pixlstash.utils.service,
+        # whose __init__ imports this module.
+        from pixlstash.utils.query.predicate_filter import numeric_id
+
         person_id = numeric_id(character_id)
         if person_id is None:
             return set()

@@ -25,7 +25,6 @@ from pixlstash.utils.image_processing.generation_data import strip_generation_da
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
@@ -763,6 +762,10 @@ class ExportUtils:
             bbox_mode_d = "none"
         if export_type_d != Picture.ExportType.FULL:
             bbox_mode_d = "none"
+
+        # Imported here: predicate_filter imports pixlstash.utils.service,
+        # whose __init__ imports this module.
+        from pixlstash.utils.query.predicate_filter import is_truthy_flag
 
         only_deleted = (
             is_truthy_flag(request.query_params.get("only_deleted"))
