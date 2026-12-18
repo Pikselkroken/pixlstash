@@ -2060,6 +2060,21 @@ def test_the_desktop_app_refuses_to_replace_a_package_it_ships(
     assert change.moves
 
 
+def test_the_desktop_app_checks_a_plugin_against_the_user_data_folder(
+    bundled_runtime, tmp_path, capsys
+):
+    """`plugins test` sees what the installer put there, as the server does."""
+    _write(bundled_runtime / "zz_plugin_dep" / "__init__.py", "")
+    plugin = _write(
+        tmp_path / "with_dep.py",
+        _template(
+            ("import TaggerPlugin\n", "import TaggerPlugin\nimport zz_plugin_dep\n")
+        ),
+    )
+
+    assert _check(plugin) == cli.EXIT_OK, capsys.readouterr().err
+
+
 def test_a_replaced_package_leaves_one_version_in_the_folder(
     bundled_runtime, monkeypatch
 ):

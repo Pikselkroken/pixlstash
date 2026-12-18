@@ -510,6 +510,10 @@ def check_plugin(
         os.path.abspath(target if target.is_dir() else target.parent)
     )
 
+    # The packages `plugins install` put in the user data folder on the desktop
+    # app or in Docker, which the server puts on sys.path at start-up.
+    plugin_install.activate_packages()
+
     # No user_dir and no first-party plugins: this loads the one thing it was
     # pointed at, and never the installed plugins beside it or a torch-heavy
     # built-in the user did not ask about. `reload()` on that empty manager
