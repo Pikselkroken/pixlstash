@@ -19,8 +19,9 @@ const userPrefs = useUserPrefsStore();
 // way - a macOS reader was being taught `Ctrl+A` for a chord their keyboard
 // spells `⌘A`, and the shelf's own keycap now reports the platform.
 const undoKeyHintKeys = undoKeyHint();
-// The stack reorder keys, spelled as the Edit stack menu spells them, and the
-// shelf's cut and paste (#2204), which take the same modifier.
+// The stack reorder keys, spelled as the Edit stack menu spells them, the
+// shelf's cut and paste (#2204) and the lightbox's stack steps, which take the
+// same modifier.
 const stackModKey = isApplePlatform() ? "⌘" : "Ctrl";
 const redoKeyHintKeys = redoKeyHint();
 const selectAllKeyHintKeys = selectAllKeyHint();
@@ -185,6 +186,20 @@ const open = computed(() => props.modelValue);
         <tr>
           <td><kbd>←</kbd> <kbd class="kbd-or">→</kbd></td>
           <td>Previous / next image</td>
+        </tr>
+        <tr>
+          <td>
+            <KeyCap :k="stackModKey" /><kbd>←</kbd>
+            {{ " " }}<KeyCap :k="stackModKey" class="kbd-or" /><kbd>→</kbd>
+          </td>
+          <td>Previous / next stack</td>
+        </tr>
+        <tr>
+          <td>
+            <KeyCap k="Shift" /><kbd>←</kbd>
+            {{ " " }}<KeyCap k="Shift" class="kbd-or" /><kbd>→</kbd>
+          </td>
+          <td>Previous / next picture in this stack</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>1</kbd> – <kbd class="kbd-or">5</kbd></td>

@@ -48,10 +48,10 @@ from tests.authz_guard import assert_real_route
 from tests.multi_project_authz.shared_env import (
     API,
     _bearer,
-    _enforcing,
     _make_face,
     _wait_faces_extracted,
 )
+from tests.utils import authz_enforcing
 
 # Every positive assertion here must reach a real route: the SPA catch-all answers
 # unmatched GETs with 200, which once made a whole-library BOLA vector's test
@@ -128,7 +128,7 @@ def test_character_by_id_secondary_project_token_reaches_it(env):
     anon, tokens = env["anon"], env["tokens"]
     path = f"{API}/characters/{env['char_id']}"
     assert_real_route(env["server"].api, "GET", path)
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         assert anon.get(path, headers=_bearer(tokens["P1"])).status_code == 200
         r = anon.get(path, headers=_bearer(tokens["P2"]))
         assert r.status_code == 200, (
@@ -149,7 +149,7 @@ def test_picture_set_by_id_secondary_project_token_reaches_it(env):
     anon, tokens = env["anon"], env["tokens"]
     path = f"{API}/picture_sets/{env['set_id']}"
     assert_real_route(env["server"].api, "GET", path)
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         assert anon.get(path, headers=_bearer(tokens["P1"])).status_code == 200
         r = anon.get(path, headers=_bearer(tokens["P2"]))
         assert r.status_code == 200, (
@@ -175,7 +175,7 @@ def test_picture_scope_follows_the_shared_set(env):
     assert_real_route(
         env["server"].api, "GET", f"{API}/pictures/{env['pic_a']}/metadata"
     )
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(
             f"{API}/pictures/{env['pic_a']}/metadata", headers=_bearer(tokens["P2"])
         )
@@ -207,7 +207,7 @@ def test_character_by_project_and_name_both_directions(env):
     r = owner.get(path)
     assert r.status_code == 200, f"secondary-project name lookup must resolve: {r.text}"
     assert r.json()["id"] == env["char_id"]
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         assert anon.get(path, headers=_bearer(tokens["P2"])).status_code == 200
         assert anon.get(path, headers=_bearer(tokens["P3"])).status_code == 403
 
@@ -220,7 +220,7 @@ def test_picture_set_by_project_and_name_both_directions(env):
     r = owner.get(path)
     assert r.status_code == 200, f"secondary-project name lookup must resolve: {r.text}"
     assert r.json()["id"] == env["set_id"]
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         assert anon.get(path, headers=_bearer(tokens["P2"])).status_code == 200
         assert anon.get(path, headers=_bearer(tokens["P3"])).status_code == 403
 
@@ -237,7 +237,7 @@ def test_character_list_is_narrowed_to_the_tokens_project(env):
     anon, tokens = env["anon"], env["tokens"]
     path = f"{API}/characters"
     assert_real_route(env["server"].api, "GET", path)
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for label in ("P1", "P2"):
             r = anon.get(path, headers=_bearer(tokens[label]))
             assert r.status_code == 200, r.text
@@ -260,7 +260,7 @@ def test_picture_set_list_is_narrowed_to_the_tokens_project(env):
     anon, tokens = env["anon"], env["tokens"]
     path = f"{API}/picture_sets"
     assert_real_route(env["server"].api, "GET", path)
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for label in ("P1", "P2"):
             r = anon.get(path, headers=_bearer(tokens[label]))
             assert r.status_code == 200, r.text
@@ -311,7 +311,7 @@ def test_project_picture_sets_listing_both_directions(env):
     r = owner.get(path)
     assert r.status_code == 200, r.text
     assert env["set_id"] in {s["id"] for s in r.json()}
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(path, headers=_bearer(tokens["P2"]))
         assert r.status_code == 200, r.text
         assert env["set_id"] in {s["id"] for s in r.json()}
@@ -326,7 +326,7 @@ def test_locked_members_listing_both_directions(env):
     assert r.status_code == 200, r.text
     path = f"{API}/picture_sets/locked-members"
     assert_real_route(env["server"].api, "GET", path)
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for label in ("P1", "P2"):
             r = anon.get(path, headers=_bearer(tokens[label]))
             assert r.status_code == 200, r.text
@@ -347,7 +347,7 @@ def test_scoped_list_pictures_not_over_blocked(env):
     )
     for path in paths:
         assert_real_route(env["server"].api, "GET", path.split("?")[0])
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for path in paths:
             r = anon.get(path, headers=_bearer(tok))
             assert r.status_code == 200, (
@@ -374,7 +374,7 @@ def test_deleting_a_project_leaves_the_other_membership_intact(env):
     body = owner.get(f"{API}/picture_sets/{env['set_id']}?info=true").json()
     assert body["project_ids"] == [projects["P1"]]
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         assert (
             anon.get(
                 f"{API}/characters/{env['char_id']}", headers=_bearer(tokens["P1"])
@@ -462,7 +462,7 @@ def test_project_ids_narrowed_to_the_tokens_own_project(env):
         == both
     )
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for label in ("P1", "P2"):
             headers = _bearer(tokens[label])
             mine = [projects[label]]
@@ -499,7 +499,7 @@ def test_project_ids_is_empty_for_entity_scoped_tokens(env):
     char_headers = _bearer(mint("character", env["char_id"]))
     set_headers = _bearer(mint("picture_set", env["set_id"]))
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for site, ids in _char_project_ids(anon, env, char_headers).items():
             assert ids == [], (
                 f"a character token has no project visibility; characters.{site} "
@@ -583,7 +583,7 @@ def test_scalar_project_id_is_derived_from_the_narrowed_list(env):
             f"{site}: the owner's scalar must stay the primary project"
         )
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         headers = _bearer(tokens["P2"])
         for site, payload in {
             **_char_payloads(anon, env, headers, project_label="P2"),
@@ -672,7 +672,7 @@ def test_membership_payload_project_keys_are_narrowed(env):
         assert payload["project_assignments"][str(projects[label])] == [env["pic_a"]]
     assert payload["unassigned_picture_ids"] == [env["pic_b"]]
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.post(
             f"{API}/projects/membership", json=body, headers=_bearer(tokens["P1"])
         )
@@ -718,7 +718,7 @@ def test_project_filter_param_is_refused_without_project_visibility(env):
         "99999999",
     ]
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for scope, resource_id in (
             ("picture_set", env["set_id"]),
             ("character", env["char_id"]),
@@ -771,7 +771,7 @@ def test_project_token_keeps_filtering_by_its_own_project(env):
                 f"-> {r.status_code} {r.text[:200]}"
             )
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         headers = _bearer(tokens["P1"])
         for path in _project_filter_routes(env):
             r = anon.get(f"{path}?project_id={projects['P1']}", headers=headers)
@@ -826,7 +826,7 @@ def test_project_set_listing_scalar_is_narrowed(env):
         "the owner's scalar must stay the primary project"
     )
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(
             f"{API}/projects/{projects['P2']}/picture_sets",
             headers=_bearer(tokens["P2"]),
@@ -860,7 +860,7 @@ def test_character_project_id_field_route_is_narrowed(env):
     assert r.status_code == 200, r.text
     assert r.json()["project_id"] == sorted([projects["P1"], projects["P2"]])[0]
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(path, headers=_bearer(tokens["P2"]))
         assert r.status_code == 200, r.text
         assert r.json()["project_id"] == projects["P2"], (
@@ -1016,7 +1016,7 @@ def test_picture_scalar_project_id_is_narrowed(env):
             f"scalar must actually be backfilled; got {value}"
         )
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for label in ("P1", "P2"):
             sites = _picture_scalar_sites(
                 anon, env, pic_a, _bearer(tokens[label]), stack_id
@@ -1134,7 +1134,7 @@ def test_picture_search_and_likeness_group_rows_are_narrowed(env):
     assert groups(owner) == projects["P1"]
     assert search(owner) == projects["P1"]
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for label in ("P1", "P2"):
             headers = _bearer(tokens[label])
             assert groups(anon, headers) == projects[label], (
@@ -1302,7 +1302,7 @@ def test_picture_set_sort_variants_narrow_their_rows(env):
             _set_sort_row_project_id(owner, env, pic_a, query, marker) == projects["P1"]
         ), f"{query}: the owner must keep the stored primary project"
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for query, marker in variants:
             for label in ("P1", "P2"):
                 value = _set_sort_row_project_id(
@@ -1389,7 +1389,7 @@ def test_project_path_routes_are_not_an_existence_oracle(env):
     ("Picture set not found" vs "Project not found")."""
     anon, mint = env["anon"], env["mint"]
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for scope, resource_id in (
             ("picture_set", env["set_id"]),
             ("character", env["char_id"]),
@@ -1423,7 +1423,7 @@ def test_project_token_is_not_told_which_other_projects_exist(env):
     including one that does not exist."""
     anon, tokens = env["anon"], env["tokens"]
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         headers = _bearer(tokens["P1"])
         for template in _PROJECT_PATH_ROUTES:
             answers = {}
@@ -1457,7 +1457,7 @@ def test_project_path_routes_still_serve_a_token_that_sees_the_project(env):
     name-derived routes under its own project's name."""
     anon, tokens, projects = env["anon"], env["tokens"], env["projects"]
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for label in ("P1", "P2"):
             headers = _bearer(tokens[label])
 
@@ -1500,7 +1500,7 @@ def test_owner_keeps_the_404s_on_the_project_path_routes(env):
     for everyone would be a usability regression, not a fix."""
     owner = env["owner"]
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = owner.get(f"{API}/projects/P1/picture_sets/SharedSet")
         assert r.status_code == 200, r.text
 
@@ -1558,7 +1558,7 @@ def _assert_picture_reaches_both_projects(env, picture_id, where):
         f"{where}: an unrelated project must not gain the picture"
     )
 
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for label in ("P1", "P2"):
             r = anon.get(
                 f"{API}/pictures/{picture_id}/metadata", headers=_bearer(tokens[label])

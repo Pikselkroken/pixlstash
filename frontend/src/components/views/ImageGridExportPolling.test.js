@@ -8,6 +8,8 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useOperationStore } from "../../stores/useOperationStore";
+import { useSearchStore } from "../../stores/useSearchStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
 
@@ -15,6 +17,8 @@ const apiGet = vi.fn();
 const apiPost = vi.fn();
 // What `GET /pictures/export/status` answers, per test.
 const exportStatus = vi.fn();
+// What `GET /pictures/search` answers, per test.
+const searchRows = vi.fn();
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref, computed } = await import("vue");
@@ -68,6 +72,10 @@ const kinds = [
       progress: 1,
       download_url: ZIP_URL,
     }),
+    requests: () =>
+      [...apiGet.mock.calls, ...apiPost.mock.calls]
+        .map(([url]) => String(url))
+        .filter((url) => url.startsWith("/pictures/export?")),
     expectFinished: () => {
       expect(apiGet).toHaveBeenCalledWith(ZIP_URL, {
         responseType: "blob",
@@ -86,6 +94,10 @@ const kinds = [
       progress: 1,
       opened: true,
     }),
+    requests: () =>
+      apiPost.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.startsWith("/pictures/export/folder")),
     expectFinished: (processed) => {
       expect(posted).toEqual([
         {
@@ -115,6 +127,7 @@ beforeEach(() => {
     }
   });
   exportStatus.mockReset();
+  searchRows.mockReset().mockResolvedValue([]);
   apiGet.mockReset().mockImplementation(async (url, config) => {
     const path = String(url);
     if (path === "/pictures/export/status") {
@@ -122,6 +135,9 @@ beforeEach(() => {
     }
     if (path === "/pictures/export" || path.startsWith("/pictures/export?")) {
       return { data: { task_id: TASK_ID } };
+    }
+    if (path.startsWith("/pictures/search?")) {
+      return { data: await searchRows() };
     }
     if (path === ZIP_URL) {
       return {
@@ -132,7 +148,7 @@ beforeEach(() => {
     return { data: path.includes("/count") ? { count: 0 } : [] };
   });
   apiPost.mockReset().mockImplementation(async (url) => ({
-    data: String(url).startsWith("/pictures/export/folder?")
+    data: String(url).startsWith("/pictures/export")
       ? { task_id: TASK_ID }
       : {},
   }));
@@ -178,6 +194,36 @@ async function advanceSeconds(seconds) {
 }
 
 describe.each(kinds)("$name", (kind) => {
+  // An export that names no picture is read by the server as the whole
+  // library.
+  it("starts nothing when a view narrowed to In text has no picture left", async () => {
+    searchRows.mockResolvedValue([
+      { id: 1, text_match: true },
+      { id: 2, text_match: false },
+    ]);
+    await mountGrid();
+    useSearchStore().searchQuery = "cat";
+    await vi.advanceTimersByTimeAsync(1000);
+    // A non-match selected before the switch stays selected.
+    wrapper.vm.selectedImageIds = [2];
+    wrapper.vm.$.setupState.handleTextMatchesOnly(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    // The only match is deleted and waits out its undo window as a ghost.
+    useOperationStore().ghostPictureIds = [1];
+    exportStatus.mockResolvedValue(kind.completed(0));
+
+    await kind.start(wrapper.vm);
+
+    expect(kind.requests()).toEqual([]);
+    expect(posted).toEqual([
+      {
+        level: "warning",
+        key: "export-empty",
+        text: "Nothing to export: no pictures in view.",
+      },
+    ]);
+  });
+
   it("follows an export that runs past ten minutes, then finishes it", async () => {
     await mountGrid();
     const answers = 620;
@@ -203,4 +249,92 @@ describe.each(kinds)("$name", (kind) => {
     kind.expectFinished(answers);
     expect(posted.filter((n) => n.level === "error")).toEqual([]);
   });
+
+  it("keeps following an export through a dropped connection", async () => {
+    await mountGrid();
+    const lost = Object.assign(new Error("Network Error"), {
+      code: "ERR_NETWORK",
+    });
+    exportStatus
+      .mockResolvedValueOnce(running(1))
+      .mockRejectedValueOnce(lost)
+      .mockResolvedValue(kind.completed(2));
+
+    const done = kind.start(wrapper.vm);
+    // The first poll answers at once, the second, a second later, does not.
+    await advanceSeconds(1);
+    expect(card().message).toBe("Reconnecting to the server…");
+
+    await advanceSeconds(2);
+    await done;
+    kind.expectFinished(2);
+    expect(posted.filter((n) => n.level === "error")).toEqual([]);
+  });
+
+  it("stops asking a server that does not answer once the grid has closed", async () => {
+    await mountGrid();
+    exportStatus.mockRejectedValue(
+      Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }),
+    );
+
+    const done = kind.start(wrapper.vm);
+    await advanceSeconds(2);
+    // Leaving for another view unmounts the grid, and Abort with it.
+    wrapper.unmount();
+    wrapper = null;
+    await advanceSeconds(2);
+    const calls = statusCalls();
+    await advanceSeconds(5);
+
+    expect(statusCalls()).toBe(calls);
+    await done;
+  });
+});
+
+// The result pill's "In text" switch narrows a text search in the grid only.
+// The ids go in the request body: one `id=` per picture in the URL can make
+// it longer than a proxy accepts (#3496).
+it("exports only the matches of a search narrowed to In text", async () => {
+  searchRows.mockResolvedValue([
+    { id: 1, text_match: true },
+    { id: 2, text_match: false },
+    { id: 3, text_match: true },
+  ]);
+  await mountGrid();
+  const searchStore = useSearchStore();
+  searchStore.searchQuery = "cat";
+  await vi.advanceTimersByTimeAsync(1000);
+  wrapper.vm.$.setupState.handleTextMatchesOnly(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  // Deleting a match takes it out of the grid, not out of the cached rows.
+  wrapper.vm.removeImagesById(["1"]);
+  exportStatus.mockResolvedValue(kinds[0].completed(1));
+
+  await wrapper.vm.exportCurrentViewToZip({});
+
+  const started = apiPost.mock.calls.filter(([url]) =>
+    String(url).startsWith("/pictures/export?"),
+  );
+  expect(started.map(([, body]) => body)).toEqual([{ picture_ids: ["3"] }]);
+  const params = new URLSearchParams(started[0][0].split("?")[1]);
+  expect(params.has("id")).toBe(false);
+  expect(params.get("query")).toBeNull();
+});
+
+it("exports a selection to a folder naming its ids in the body", async () => {
+  await mountGrid();
+  wrapper.vm.selectedImageIds = [2];
+  exportStatus.mockResolvedValue(kinds[1].completed(1));
+
+  await wrapper.vm.exportCurrentViewToFolder({ destination: DESTINATION });
+
+  const started = apiPost.mock.calls.filter(([url]) =>
+    String(url).startsWith("/pictures/export/folder"),
+  );
+  expect(started.map(([url, body]) => [url.split("?")[0], body])).toEqual([
+    ["/pictures/export/folder/selection", { picture_ids: ["2"] }],
+  ]);
+  const params = new URLSearchParams(started[0][0].split("?")[1]);
+  expect(params.get("destination")).toBe(DESTINATION);
+  expect(params.has("id")).toBe(false);
 });

@@ -51,6 +51,8 @@ export const useRunDialogStore = defineStore("runDialog", () => {
    *   faceDetail    - `{name, pictureUrl}`: opened by Detail face, on the
    *                   face of that person (the selection is the face's box,
    *                   drawn over `pictureUrl`, the whole picture).
+   *   skinDetail    - a people spec: Then, on a Detail face run. Sent as `skin_detail`, so each
+   *                   output gets that skin detail drawn on it.
    */
   const source = ref(null);
   /**

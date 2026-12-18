@@ -457,6 +457,16 @@ export function usePaintSelection({ pictureId, dims }) {
     commit({ tool: "invert" });
   }
 
+  /** Puts a saved selection document back as the mark (the body area's Edit area). */
+  function loadSelection(doc) {
+    steps.value = Array.isArray(doc?.steps) ? [...doc.steps] : [];
+    undone.value = [];
+    refineSet = true;
+    for (const key of ["grow", "feather", "fill_holes"]) {
+      refine[key] = Number(doc?.refine?.[key] ?? 0);
+    }
+  }
+
   function undo() {
     if (!steps.value.length) return;
     undone.value = [...undone.value, steps.value[steps.value.length - 1]];
@@ -620,6 +630,7 @@ export function usePaintSelection({ pictureId, dims }) {
     setExtension,
     setExtendFeather,
     clearExtension,
+    loadSelection,
     toggleMask,
     invert,
     undo,
