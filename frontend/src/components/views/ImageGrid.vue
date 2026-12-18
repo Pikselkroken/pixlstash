@@ -7418,6 +7418,7 @@ const {
   getGridSmartScoreValue,
   invalidateVisibleThumbnailRanges,
   insertGridImagesById,
+  noteImagesRemoved,
   refreshSmartScoreForImage,
   applyScore,
   applyScoresForSelection,
@@ -9685,6 +9686,7 @@ function removeImagesById(imageIds) {
   const dIds = new Set(
     imageIds.map((id) => getPictureId(id)).filter((id) => id !== null),
   );
+  noteImagesRemoved(dIds);
   const removeId = (img) => dIds.has(getPictureId(img?.id));
   allGridImages.value = allGridImages.value.filter((img) => !removeId(img));
   if (Array.isArray(lastFetchedGridImages.value)) {

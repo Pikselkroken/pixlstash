@@ -452,6 +452,20 @@ export function useGridScoring({
     debouncedFetchAllGridImages({ force: true });
   }
 
+  // Each insert's row read in flight, with the ids a removal took out of the
+  // grid while it ran. A removal that lands during the read (a delete, a
+  // restore seen from the Scrapheap view) is newer than the row, so the row
+  // must not put the card back. ImageGrid's removeImagesById reports here.
+  const insertReadsInFlight = new Set();
+
+  function noteImagesRemoved(ids) {
+    for (const read of insertReadsInFlight) {
+      for (const id of ids) {
+        if (read.ids.has(id)) read.removed.add(id);
+      }
+    }
+  }
+
   // Insert newly-added pictures into the grid at their sorted position without a
   // full reload. Always mutates lastFetchedGridImages then rebuilds, because the
   // v-for key embeds img.idx - splicing allGridImages directly would corrupt the
@@ -515,6 +529,8 @@ export function useGridScoring({
     // returned and so not inserted. The listing applies `id=` alongside
     // every filter it takes.
     const viewQuery = buildPictureIdsQueryParams();
+    const read = { ids: new Set(toFetch), removed: new Set() };
+    insertReadsInFlight.add(read);
     let fetched;
     try {
       const rows = await listPicturesByIds(toFetch, {
@@ -528,6 +544,8 @@ export function useGridScoring({
         error: e,
       });
       return;
+    } finally {
+      insertReadsInFlight.delete(read);
     }
     // A grid fetch started during the read (a search submitted, another view
     // picked, a reload) owns the rows now; these were read for the view before.
@@ -544,7 +562,9 @@ export function useGridScoring({
     const inserted = [];
     for (const pic of fetched) {
       const picId = getPictureId(pic?.id);
-      if (picId === null || seen.has(picId)) continue;
+      if (picId === null || seen.has(picId) || read.removed.has(picId)) {
+        continue;
+      }
       seen.add(picId);
       arrivals.push({ pic, key: gridImageSortKey(pic) });
       inserted.push(picId);
@@ -916,6 +936,7 @@ export function useGridScoring({
     invalidateVisibleThumbnailRanges,
     gridImageSortKey,
     insertGridImagesById,
+    noteImagesRemoved,
     refreshSmartScoreForImage,
     applyScoresByEntries,
     applyScore,
