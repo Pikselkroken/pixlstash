@@ -22,6 +22,7 @@
         :value="modelValue"
         :placeholder="placeholder"
         :rows="rows"
+        :maxlength="maxlength"
         :disabled="disabled"
         @input="emit('update:modelValue', $event.target.value)"
         @scroll="syncScroll"
@@ -43,6 +44,8 @@ const props = defineProps({
   hideLabel: { type: Boolean, default: false },
   placeholder: { type: String, default: "" },
   rows: { type: [Number, String], default: 3 },
+  /** The most characters it takes; no limit when left out. */
+  maxlength: { type: Number, default: undefined },
   disabled: { type: Boolean, default: false },
   /** Words to mark where the text names them (whole words, any case). */
   highlight: { type: Array, default: () => [] },

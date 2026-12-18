@@ -7561,7 +7561,25 @@ describe("Detail face", () => {
       expect(await enter(document.createElement("textarea"))).toBe(0);
       expect(await enter(document.createElement("button"))).toBe(0);
       expect(await enter(plain, { shiftKey: true })).toBe(0);
-      expect(await enter(plain)).toBe(1);
+      const input = (type) => Object.assign(document.createElement("input"), { type });
+      // A value being typed is committed by Enter, never run by it.
+      expect(await enter(input("number"))).toBe(0);
+      expect(await enter(input("text"))).toBe(0);
+      // A slider keeps the focus once dragged, and the button says Enter runs.
+      expect(await enter(input("range"))).toBe(1);
+      expect(await enter(plain)).toBe(2);
+    });
+
+    it("takes no more of an expression than the server does", async () => {
+      const wrapper = await mountFaces();
+      const limitOf = (label) =>
+        wrapper
+          .findAllComponents({ name: "AppTextarea" })
+          .find((box) => box.props("label") === label)
+          .props("maxlength");
+      expect(limitOf("Expression of face 1")).toBe(500);
+      // Every other box takes what it always did.
+      expect(limitOf("Prompt")).toBeUndefined();
     });
 
     it("never calls a later face by the first one's name", async () => {

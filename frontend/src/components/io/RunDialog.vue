@@ -354,6 +354,7 @@
                   "
                   hide-label
                   :rows="2"
+                  :maxlength="MAX_EXPRESSION"
                   :disabled="submitting"
                   @keydown.stop
                 />
@@ -6300,13 +6301,14 @@ function onEscape(event) {
 /**
  * Enter runs the faces, as their button says, also once something is set: the
  * popup is persistent then, which suppresses `AppDialog`'s own accept. Where
- * the key already means something, it keeps that.
+ * the key already means something, it keeps that: in a field being typed in it
+ * commits the value. A slider or a checkbox has no use for it, so it runs.
  */
 function onEnter(event) {
   if (!severalFaces.value || !dirty.value || event.defaultPrevented) return;
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   const taken =
-    "textarea, select, button, a[href], summary, [role='textbox'], [role='combobox'], [role='listbox'], [role='menu']";
+    "input:not([type='range']):not([type='checkbox']), textarea, select, button, a[href], summary, [role='textbox'], [role='combobox'], [role='listbox'], [role='menu']";
   if (event.target instanceof Element && event.target.closest(taken)) return;
   event.preventDefault();
   void submit();
