@@ -25,6 +25,7 @@ import {
 } from "../../utils/lockedDelete.js";
 import AppButton from "./AppButton.vue";
 import AppDialog from "./AppDialog.vue";
+import LossBlock from "./LossBlock.vue";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -86,28 +87,31 @@ const destroyCounts = computed(() =>
 );
 
 // ── Copy ────────────────────────────────────────────────────────────────────
-const standardBody = computed(() => {
-  // No protected originals in this branch, so "delete all" and "delete
-  // unprotected only" are the same act on the same pictures.
-  const count = destroyCounts.value.deleteAll;
-  const many = count !== 1;
-  const noun = many ? "pictures" : "picture";
-  const file = many ? "their files" : "its file";
-  return `This permanently deletes ${count} ${noun}, including ${file} on disk. This cannot be undone.`;
-});
+// The block's count is what "Delete all" destroys (protected + unprotected),
+// NOT `totalCount`: locked pictures are counted in the total but survive. With
+// no protected originals both actions are the same act on the same pictures.
+const lossLabel = computed(() =>
+  destroyCounts.value.deleteAll === 1
+    ? "picture and its file"
+    : "pictures and their files",
+);
+const standardBody = computed(() =>
+  destroyCounts.value.deleteAll === 1
+    ? "The file is deleted from disk."
+    : "The files are deleted from disk.",
+);
 
 const protectedBody = computed(() => {
   const p = props.protectedCount;
-  // The headline count is what "Delete all" destroys (protected + unprotected),
-  // NOT `totalCount` - locked pictures are counted in the total but survive.
-  const count = destroyCounts.value.deleteAll;
   const isAre =
-    p === 1
-      ? "is a reference-folder original"
-      : "are reference-folder originals";
+    destroyCounts.value.deleteAll === 1
+      ? "This is a reference-folder original"
+      : p === 1
+        ? "1 of them is a reference-folder original"
+        : `${p} of them are reference-folder originals`;
   const itThem = p === 1 ? "it" : "them";
   const fileFiles = p === 1 ? "file" : "files";
-  return `This permanently deletes ${count} pictures. ${p} of ${itThem} ${isAre} - deleting ${itThem} also destroys the original ${fileFiles} on disk. This cannot be undone.`;
+  return `${isAre} - deleting ${itThem} also destroys the original ${fileFiles} on disk.`;
 });
 
 const refWarnTitle = computed(() =>
@@ -172,6 +176,8 @@ function confirmDeleteUnprotected() {
     size="sm"
     @close="requestCancel"
   >
+    <LossBlock :count="destroyCounts.deleteAll" :label="lossLabel" />
+
     <!-- Pictures a locked set freezes: destroyed by neither action below. -->
     <div v-if="hasLocked" class="lock-note">
       <v-icon size="18">mdi-lock-outline</v-icon>

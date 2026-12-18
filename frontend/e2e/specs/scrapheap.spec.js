@@ -357,7 +357,7 @@ test.describe('deleting pictures and the Scrapheap', () => {
     const dialog = deleteForeverDialog(page)
     await expect(dialog).toBeVisible()
     await expect(dialog).toContainText(
-      `This permanently deletes ${heap.length} pictures, including their files on disk.`,
+      new RegExp(`${heap.length.toLocaleString('en-US')}\\s*pictures and their files\\s*There is no undo\\.`),
     )
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toBeHidden()
@@ -386,7 +386,7 @@ test.describe('deleting pictures and the Scrapheap', () => {
     const dialog = deleteForeverDialog(page)
     await expect(dialog).toBeVisible()
     await expect(dialog).toContainText(
-      'This permanently deletes 1 picture, including its file on disk.',
+      /1\s*picture and its file\s*There is no undo\./,
     )
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toBeHidden()

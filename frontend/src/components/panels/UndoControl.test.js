@@ -390,6 +390,19 @@ describe("UndoControl - the History popover stays reachable without its chevron"
   });
 });
 
+describe("UndoControl - the undo notice's Open", () => {
+  it("opens the History list when the notice asks for it", async () => {
+    const store = useOperationStore();
+    seed(store, [op({ id: 9 })]);
+    const wrapper = mount(UndoControl, globalOpts);
+    store.requestHistory();
+    await wrapper.vm.$nextTick();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.findAll(".uc-row")).toHaveLength(1);
+    wrapper.unmount();
+  });
+});
+
 describe("UndoControl - undo to a step", () => {
   it("undoes back to the clicked step and closes the popover", async () => {
     const { store, wrapper } = await mountOpen([

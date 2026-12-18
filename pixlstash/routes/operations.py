@@ -59,6 +59,16 @@ class UndoStateResponse(BaseModel):
     next_redo: Optional[OperationResponse] = None
 
 
+class OperationPicturesResponse(BaseModel):
+    """How many pictures one undo step touched, and the ones to show for it."""
+
+    picture_count: int
+    favourite_count: int
+    high_score_count: int
+    # Favourites first, then the highest score. At most NOTICE_PREVIEW_LIMIT.
+    picture_ids: list[int]
+
+
 class UndoResultResponse(BaseModel):
     """Which operations were reverted (or replayed) and what they touched."""
 
@@ -155,6 +165,24 @@ def create_router(server) -> APIRouter:
         if operation is None:
             raise HTTPException(status_code=404, detail="Operation not found")
         return operation
+
+    @router.get(
+        "/operations/{operation_id}/pictures",
+        summary="Count and preview the pictures one undo step touched",
+        description=(
+            "Adds up the whole undo step: every operation sharing this one's "
+            "``batch_id``, each picture counted once. For a move to the "
+            "Scrapheap only the pictures that went there are counted. Returns "
+            "how many are favourites, how many are scored 4 or 5, and up to "
+            "seven picture ids, favourites first and then the highest score."
+        ),
+        response_model=OperationPicturesResponse,
+    )
+    def get_operation_pictures(request: Request, operation_id: int):
+        pictures = operation_log_service.operation_pictures(server.vault, operation_id)
+        if pictures is None:
+            raise HTTPException(status_code=404, detail="Operation not found")
+        return pictures
 
     @router.post(
         "/operations/undo",

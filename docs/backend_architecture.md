@@ -808,6 +808,7 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/operations/undo                                                       | operations      | Undo the newest reversible operation                          |
 | GET    | /api/v1/operations/undo-state                                                 | operations      | What undo and redo would do next                              |
 | GET    | /api/v1/operations/{operation_id}                                             | operations      | Get one operation including its before/after state            |
+| GET    | /api/v1/operations/{operation_id}/pictures                                    | operations      | Count and preview the pictures one undo step touched          |
 | POST   | /api/v1/operations/{operation_id}/undo                                        | operations      | Undo one specific operation (and its batch)                   |
 | GET    | /api/v1/picture_sets                                                          | picture_sets    | List picture sets                                             |
 | POST   | /api/v1/picture_sets                                                          | picture_sets    | Create picture set                                            |
@@ -7406,6 +7407,8 @@ Metadata mutation sites call `operation_log_service.run_recorded_metadata_task(v
 
 **The background layout move counts as another change.** `LayoutMoveTask` records an undoable row with no batch (`source="system"`). Under a project, set or person layout, a membership change stamps its pictures, and once `CHECK_DEBOUNCE_S` (5 s) has passed with no further change to them the task may move them. A long batched action (a tag fan-out, Auto-stack, a move to another library) started within about 5 s of such a change can have that move recorded between two of its requests, so its next request is refused with the same 409 although the person made no other change. System rows are not left out of the check, because the batch would then be split around the move's row and Undo would refuse both.
 
+**The undo notice counts a batch, not a row (#3858).** A delete of 1,284 pictures is sent in requests of 1,000, so its newest row says 284. `GET /operations/{operation_id}/pictures` adds up the rows sharing the `batch_id` (and the status), each picture once, and returns the count, how many are favourites, how many are scored 4 or 5, and the seven ids to show: favourites first, then the highest score. For the op types that send pictures to the Scrapheap (`SCRAPHEAPING_OP_TYPES`) it counts only the pictures whose recorded change is the move, because those rows also name stack siblings that stayed.
+
 ### Append-only, and what "status" means
 
 Recorded content (`op_type` / `target_ids` / `before_state` / `after_state` / `actor` / `source` / `created_at`) is written once and never rewritten. The only mutable columns are the lifecycle markers `status` (`applied` → `undone` → `superseded`) and `undone_at`, which *append* the fact that an operation was reverted rather than erasing it. Recording a new operation supersedes the redo stack (classic linear undo history) by advancing those markers — no row is deleted. `tests/test_operation_log.py::test_log_is_append_only_across_undo_and_redo` pins this.
@@ -7422,7 +7425,7 @@ A locked picture set is a hard freeze on its members' label data and on its memb
 
 ### Endpoints and authorization
 
-`GET /operations`, `GET /operations/undo-state`, `GET /operations/{operation_id}`, `POST /operations/undo`, `POST /operations/redo`, `POST /operations/{operation_id}/undo`, `POST /operations/batches/{batch_id}/undo` — all declared **`OWNER_ONLY`** in `ROUTE_POLICIES` (§16.1). The log enumerates every change to the whole library and undo writes metadata back onto arbitrary pictures across the vault, so no resource-scoped grant can bound either. The handlers carry **no** authorization code; the gate is the sole enforcement.
+`GET /operations`, `GET /operations/undo-state`, `GET /operations/{operation_id}`, `GET /operations/{operation_id}/pictures`, `POST /operations/undo`, `POST /operations/redo`, `POST /operations/{operation_id}/undo`, `POST /operations/batches/{batch_id}/undo` — all declared **`OWNER_ONLY`** in `ROUTE_POLICIES` (§16.1). The log enumerates every change to the whole library and undo writes metadata back onto arbitrary pictures across the vault, so no resource-scoped grant can bound either. The handlers carry **no** authorization code; the gate is the sole enforcement.
 
 ### 21.1 The Scrapheap is undoable; a permanent delete is not
 

@@ -1743,6 +1743,103 @@ def test_bulk_scrapheap_move_is_one_batch_and_one_undo(client, server):
     assert all(_lifecycle(server, pid)[0] is True for pid in ids)
 
 
+def test_operation_pictures_adds_up_every_request_of_one_delete(client, server):
+    """A delete sent in several requests counts in full, best pictures first."""
+    ids = [_upload(client) for _ in range(9)]
+    headers = {"X-Operation-Batch-Id": "cli-large-delete"}
+    favourite, best, good = ids[1], ids[2], ids[7]
+
+    def rate(session):
+        for picture in session.exec(select(Picture).where(Picture.id.in_(ids))).all():
+            picture.favourite = picture.id == favourite
+            picture.score = {best: 5, good: 4, favourite: 1}.get(picture.id)
+            session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(rate)
+    for chunk in (ids[:6], ids[6:]):
+        resp = client.request(
+            "DELETE", f"{API}/pictures", json={"picture_ids": chunk}, headers=headers
+        )
+        assert resp.status_code == 200, resp.text
+
+    rows = _operations(server, op_type="pictures.scrapheap.move")
+    assert [row["target_count"] for row in rows] == [3, 6]
+    expected = {"picture_count": 9, "favourite_count": 1, "high_score_count": 2}
+    for row in rows:
+        body = client.get(f"{API}/operations/{row['id']}/pictures").json()
+        assert {key: body[key] for key in expected} == expected
+        assert body["picture_ids"][:3] == [favourite, best, good]
+        assert len(body["picture_ids"]) == 7
+
+    # The step still reads the same once it has been undone.
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    body = client.get(f"{API}/operations/{rows[0]['id']}/pictures").json()
+    assert body["picture_count"] == 9
+    assert client.get(f"{API}/operations/999999/pictures").status_code == 404
+
+
+def test_operation_pictures_counts_only_what_went_to_the_scrapheap(client, server):
+    """A renumbered stack sibling is in the row but was not lost."""
+    ids = [_upload(client) for _ in range(3)]
+    assert client.post(f"{API}/stacks", json={"picture_ids": ids}).status_code == 200
+    stacked = _operations(server)[0]
+    body = client.get(f"{API}/operations/{stacked['id']}/pictures").json()
+    assert body["picture_count"] == 3
+
+    leader = server.vault.db.run_task(
+        lambda session: session.exec(
+            select(Picture.id)
+            .where(Picture.id.in_(ids))
+            .where(Picture.stack_position == 0)
+        ).one()
+    )
+    assert client.delete(f"{API}/pictures/{leader}").status_code == 200
+    moved = _operations(server, op_type="pictures.scrapheap.move")[0]
+    assert moved["target_count"] > 1, "the row should also name the siblings"
+    body = client.get(f"{API}/operations/{moved['id']}/pictures").json()
+    assert body["picture_count"] == 1
+    assert body["picture_ids"] == [leader]
+
+
+def test_operation_pictures_counts_a_picture_once_across_a_batch(client, server):
+    """Two tags added to the same pictures in one gesture are not twice as many."""
+    ids = [_upload(client) for _ in range(2)]
+    headers = {"X-Operation-Batch-Id": "cli-two-tags"}
+    for tag in ("pier", "dusk"):
+        resp = client.post(
+            f"{API}/pictures/tags/bulk_add",
+            json={"picture_ids": ids, "tag": tag},
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+    newest = _operations(server)[0]
+    body = client.get(f"{API}/operations/{newest['id']}/pictures").json()
+    assert body["picture_count"] == 2
+
+
+def test_a_read_token_cannot_read_an_operations_pictures(client, server):
+    """The step's ids can name any picture, so a share token gets none."""
+    picture_id = _upload(client)
+    resp = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "private"})
+    assert resp.status_code == 200, resp.text
+    operation = _operations(server)[0]
+    url = f"{API}/operations/{operation['id']}/pictures"
+    assert client.get(url).json()["picture_ids"] == [picture_id]
+    for token in (
+        mint_read_token(
+            client,
+            "operation pictures token",
+            resource_type="picture",
+            resource_id=picture_id,
+        ),
+        mint_read_token(client, "operation pictures global token"),
+    ):
+        share = bearer_client(server, token)
+        assert share.get(f"{API}/pictures").status_code == 200
+        assert share.get(url).status_code == 403
+
+
 def test_restore_from_the_scrapheap_is_recorded_symmetrically(client, server):
     """Undoing a restore puts the pictures back - the history stays coherent."""
     ids = [_upload(client) for _ in range(2)]
@@ -2856,6 +2953,7 @@ def test_every_operations_route_is_declared_owner_only():
         ("GET", "/api/v1/operations"),
         ("GET", "/api/v1/operations/undo-state"),
         ("GET", "/api/v1/operations/{operation_id}"),
+        ("GET", "/api/v1/operations/{operation_id}/pictures"),
         ("POST", "/api/v1/operations/undo"),
         ("POST", "/api/v1/operations/redo"),
         ("POST", "/api/v1/operations/{operation_id}/undo"),

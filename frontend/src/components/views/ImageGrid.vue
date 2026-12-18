@@ -7247,7 +7247,12 @@ const isCharacterScopedView = computed(() => {
 /** Operations a history action is about to touch, before its stack moves. */
 function characterMembershipHistoryTargets(name, args) {
   if (name === "undo") {
-    return operationStore.nextUndo ? [operationStore.nextUndo] : [];
+    const id = args?.[0]?.operationId;
+    const target =
+      id == null
+        ? operationStore.nextUndo
+        : operationStore.operations?.find((op) => op?.id === id);
+    return target ? [target] : [];
   }
   if (name === "undoTo") {
     const past = operationStore.past ?? [];

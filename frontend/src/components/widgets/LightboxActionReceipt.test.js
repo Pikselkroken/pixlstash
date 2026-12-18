@@ -30,7 +30,10 @@ vi.mock("../../utils/apiClient", async () => {
   };
 });
 
+vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+
 vi.mock("../../api/operations", () => ({
+  getOperationPictures: vi.fn().mockResolvedValue(null),
   listOperations: vi.fn().mockResolvedValue([]),
   getUndoState: vi.fn().mockResolvedValue({ can_undo: false, can_redo: false }),
   undoLastOperation: vi.fn().mockResolvedValue({ operations: [] }),
@@ -102,7 +105,7 @@ describe("LightboxActionReceipt - states", () => {
     await wrapper.vm.$nextTick();
 
     expect(wrapper.find(".r-limit").text()).toBe("Can't be undone");
-    expect(wrapper.find(".r-btn").exists()).toBe(false);
+    expect(wrapper.find(".r-btn:not(.r-btn--icon)").exists()).toBe(false);
   });
 
   it("names what the button will undo, not just the verb", async () => {
@@ -155,28 +158,37 @@ describe("LightboxActionReceipt - the receipt contract", () => {
     const { wrapper } = mountWith(op());
     await wrapper.vm.$nextTick();
     expect(wrapper.find(".lightbox-receipt").attributes("style")).toContain(
-      "--r-drain-dur: 5000ms",
+      "--r-drain-dur: 8000ms",
     );
   });
 
-  it("uses the longer window for a destructive action", async () => {
-    const { wrapper } = mountWith(op({ op_type: "pictures.scrapheap.move" }));
+  it("takes the grid notice's levels, and red waits for an answer", async () => {
+    const move = { op_type: "pictures.scrapheap.move" };
+    const { wrapper } = mountWith(op({ ...move, target_count: 100 }));
     await wrapper.vm.$nextTick();
+    expect(wrapper.find(".lightbox-receipt--amber").exists()).toBe(true);
     expect(wrapper.find(".lightbox-receipt").attributes("style")).toContain(
-      "--r-drain-dur: 8000ms",
+      "--r-drain-dur: 15000ms",
     );
+
+    const { store, wrapper: red } = mountWith(op({ ...move, target_count: 500 }));
+    await red.vm.$nextTick();
+    expect(red.find(".lightbox-receipt--red").exists()).toBe(true);
+    expect(red.find(".r-progress").exists()).toBe(false);
+    await red.find(".r-btn--icon").trigger("click");
+    expect(store.receipt).toBeNull();
   });
 
   it("freezes the countdown on hover and on focus (WCAG 2.2.1)", async () => {
     const { store, wrapper } = mountWith(op());
     await wrapper.vm.$nextTick();
 
-    await wrapper.find(".lightbox-receipt").trigger("mouseenter");
+    await wrapper.find(".lightbox-receipt").trigger("pointerenter");
     vi.advanceTimersByTime(60000);
     expect(store.receipt).not.toBeNull();
 
-    await wrapper.find(".lightbox-receipt").trigger("mouseleave");
-    vi.advanceTimersByTime(5000);
+    await wrapper.find(".lightbox-receipt").trigger("pointerleave");
+    vi.advanceTimersByTime(8000);
     expect(store.receipt).toBeNull();
   });
 

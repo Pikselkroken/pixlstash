@@ -30,6 +30,9 @@
  *     step was, derived from the count alone so it stays true no matter which
  *     picture is on screen. Nothing here ever says "this picture" - that would
  *     become a lie the instant the user presses the right arrow.
+ *   • One size. The same levels and colours as the grid's notice (#3858), on
+ *     the fill alone: the 24px lane has no room for the pictures. Red has no
+ *     countdown, so this pill carries a Dismiss of its own.
  *   • No History popover. Choosing a step is a browsing task whose preview has
  *     no visible referent on a surface showing one picture. Repeated Ctrl+Z
  *     still walks the stack, and the toolbar control is one Escape away.
@@ -50,11 +53,17 @@ const {
   actionGlyph,
   keyHint,
   text,
+  title,
+  note,
+  showKeys,
   actionKeyShortcut,
   drainStyle,
   pillKey,
-  pause,
-  resume,
+  held,
+  pointerOn,
+  pointerOff,
+  focusIn,
+  focusOut,
   takeAction,
 } = useActionReceipt({ announce: false });
 
@@ -117,26 +126,26 @@ defineExpose({
         v-if="receipt"
         :key="pillKey"
         class="lightbox-receipt"
-        :class="{
-          'lightbox-receipt--undone': undone,
-          'lightbox-receipt--blocked': blocked,
-        }"
+        :class="[
+          `lightbox-receipt--${receipt.level}`,
+          {
+            'lightbox-receipt--undone': undone,
+            'lightbox-receipt--blocked': blocked,
+          },
+        ]"
         :style="drainStyle"
         data-testid="lightbox-action-receipt"
         @click.stop
-        @mouseenter="pause"
-        @mouseleave="resume"
-        @focusin="pause"
-        @focusout="resume"
+        @pointerenter="pointerOn"
+        @pointerleave="pointerOff"
+        @focusin="focusIn"
+        @focusout="focusOut"
       >
         <v-icon class="r-ico" size="18">{{ glyph }}</v-icon>
         <span class="r-body">
-          <span class="r-text">{{ text }}</span>
+          <span class="r-text">{{ title }}{{ note ? `. ${note}` : "" }}</span>
           <span v-if="scopeNote" class="r-scope">{{ scopeNote }}</span>
         </span>
-        <span v-if="receipt.mergedCount > 0" class="r-more"
-          >+{{ receipt.mergedCount }}</span
-        >
         <span v-if="blocked" class="r-limit">Can't be undone</span>
         <template v-else>
           <button
@@ -144,17 +153,30 @@ defineExpose({
             class="r-btn"
             :aria-disabled="store.busy"
             :aria-label="actionAccessibleName"
-            :aria-keyshortcuts="actionKeyShortcut"
+            :aria-keyshortcuts="showKeys ? actionKeyShortcut : undefined"
             @click="onAction"
           >
             <v-icon size="16">{{ actionGlyph }}</v-icon>
             <span>{{ actionLabel }}</span>
           </button>
-          <span class="kbdhint" aria-hidden="true">
+          <span v-if="showKeys" class="kbdhint" aria-hidden="true">
             <KeyCap v-for="key in keyHint" :key="key" :k="key" />
           </span>
         </template>
-        <span class="r-progress run" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="r-btn r-btn--icon"
+          aria-label="Dismiss"
+          @click="store.dismissReceipt()"
+        >
+          <v-icon size="16">mdi-close</v-icon>
+        </button>
+        <span
+          v-if="receipt.durationMs"
+          class="r-progress"
+          :class="{ 'r-progress--held': held }"
+          aria-hidden="true"
+        ></span>
       </div>
     </transition>
   </div>
@@ -193,6 +215,7 @@ defineExpose({
    hidden - it would clip both the drain's tail inside the cap radius and the
    focus ring on the Undo button. */
 .lightbox-receipt {
+  --r-ink: var(--v-theme-on-dark-surface);
   position: relative;
   width: max-content;
   max-width: calc(100% - 2 * var(--space-6));
@@ -207,7 +230,7 @@ defineExpose({
   /* 0.2, not the grid pill's 0.14: `.lightbox-nav` already solves this exact
      problem (a bordered floating control over an arbitrary photo) at 0.2, and
      a 0.14 hairline over a bright photo is not an edge. */
-  border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.2);
+  border: 1px solid rgba(var(--r-ink), 0.2);
   /* -4, not the grid pill's -3. §7 assigns -4 to lightbox chrome, and the grid
      pill takes -3 precisely because -4 was reserved for here. */
   box-shadow: var(--elevation-4);
@@ -215,8 +238,24 @@ defineExpose({
   pointer-events: auto;
 }
 
+/* The grid notice's levels, as the pill's whole ground: it is one slim line, so
+   there is no block to carry the colour. */
+.lightbox-receipt--amber {
+  --r-ink: var(--v-theme-on-warning);
+  background: rgb(var(--v-theme-warning));
+}
+.lightbox-receipt--red {
+  --r-ink: var(--v-theme-on-error);
+  background: rgb(var(--v-theme-error));
+}
+/* 0.6 of the ink is enough on the dark ground and not on a status fill. */
+.lightbox-receipt--amber .r-scope,
+.lightbox-receipt--red .r-scope {
+  color: rgb(var(--r-ink));
+}
+
 .r-ico {
-  color: rgb(var(--v-theme-on-dark-surface));
+  color: rgb(var(--r-ink));
   flex-shrink: 0;
 }
 
@@ -230,7 +269,7 @@ defineExpose({
 .r-text {
   font-size: var(--text-sm);
   line-height: var(--leading-snug);
-  color: rgb(var(--v-theme-on-dark-surface));
+  color: rgb(var(--r-ink));
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -245,7 +284,7 @@ defineExpose({
   min-width: 0;
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--r-ink), 0.6);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -257,17 +296,9 @@ defineExpose({
   margin-inline-end: var(--space-2);
 }
 
-.r-more {
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-  color: rgba(var(--v-theme-on-dark-surface), 0.7);
-  flex-shrink: 0;
-}
-
 .r-limit {
   font-size: var(--text-xs);
-  color: rgba(var(--v-theme-on-dark-surface), 0.6);
+  color: rgba(var(--r-ink), 0.6);
   padding-inline: var(--space-3);
   white-space: nowrap;
   flex-shrink: 0;
@@ -281,7 +312,7 @@ defineExpose({
   flex-shrink: 0;
   padding: 0 var(--space-3);
   border-radius: var(--radius-sm);
-  color: rgb(var(--v-theme-on-dark-surface));
+  color: rgb(var(--r-ink));
   font-family: inherit;
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
@@ -297,10 +328,13 @@ defineExpose({
   inset-block: calc(-1 * var(--space-2));
   inset-inline: 0;
 }
+.r-btn--icon {
+  padding: 0 var(--space-2);
+}
 /* The pill is dark in both themes, so hover takes the on-dark ink rather than
    the theme's. */
 .r-btn:hover:not([aria-disabled="true"]) {
-  background: rgba(var(--v-theme-on-dark-surface), 0.16);
+  background: rgba(var(--r-ink), 0.16);
 }
 /* `aria-disabled`, never the attribute: disabling a control the keyboard is on
    moves focus to <body>, and this button flips to Redo when the trip lands. */
@@ -327,8 +361,8 @@ defineExpose({
   padding: var(--kbd-pad-field);
   font-size: var(--text-2xs);
   font-family: var(--font-mono);
-  background: rgba(var(--v-theme-on-dark-surface), 0.08);
-  border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.2);
+  background: rgba(var(--r-ink), 0.08);
+  border: 1px solid rgba(var(--r-ink), 0.2);
   border-radius: var(--radius-sm);
   line-height: var(--kbd-leading);
 }
@@ -341,7 +375,7 @@ defineExpose({
   bottom: 0;
   height: var(--countdown-h);
   border-radius: var(--radius-pill);
-  background: rgba(var(--v-theme-on-dark-surface), 0.12);
+  background: rgba(var(--r-ink), 0.12);
   overflow: hidden;
   pointer-events: none;
 }
@@ -352,14 +386,14 @@ defineExpose({
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: rgba(var(--v-theme-on-dark-surface), 0.45);
+  background: rgba(var(--r-ink), 0.45);
   transform: scaleX(1);
   transform-origin: left center;
   will-change: transform;
 }
 
-.r-progress.run::after {
-  animation: r-drain var(--r-drain-dur, 5000ms) linear forwards;
+.r-progress::after {
+  animation: r-drain var(--r-drain-dur, 8000ms) linear forwards;
 }
 
 @keyframes r-drain {
@@ -371,9 +405,8 @@ defineExpose({
   }
 }
 
-/* WCAG 2.2.1. The store's dismissal timer pauses on the same two conditions. */
-.lightbox-receipt:hover .r-progress.run::after,
-.lightbox-receipt:focus-within .r-progress.run::after {
+/* WCAG 2.2.1. The store's dismissal timer stops on the same conditions. */
+.r-progress--held::after {
   animation-play-state: paused;
 }
 
@@ -414,8 +447,8 @@ defineExpose({
      TbGlobalActions), and the Ctrl+Z binding this lightbox's own key handler
      keeps live, plus the hover/focus pause, survive as well. A 2px linear
      hairline is at the bottom of the vestibular-risk scale. */
-  .r-progress.run::after {
-    animation-duration: var(--r-drain-dur, 5000ms) !important;
+  .r-progress::after {
+    animation-duration: var(--r-drain-dur, 8000ms) !important;
   }
 }
 </style>

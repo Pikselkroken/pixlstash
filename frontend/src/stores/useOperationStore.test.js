@@ -22,6 +22,7 @@ vi.mock("../utils/apiClient", () => ({
 }));
 
 vi.mock("../api/operations", () => ({
+  getOperationPictures: vi.fn(),
   listOperations: vi.fn(),
   getUndoState: vi.fn(),
   undoLastOperation: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock("../api/tagGroups", () => ({
 
 import { isReadOnly as readOnly } from "../utils/apiClient";
 import {
+  getOperationPictures,
   getUndoState,
   listOperations,
   redoOperation,
@@ -44,13 +46,15 @@ import {
   undoOperation,
 } from "../api/operations";
 import {
-  DESTRUCTIVE_RECEIPT_MS,
+  AMBER_RECEIPT_MS,
   GHOST_ADOPT_TIMEOUT_MS,
   RECEIPT_MS,
   WS_REFRESH_DEBOUNCE_MS,
   formatOperationTime,
   iconForOpType,
-  isDestructiveOpType,
+  lossOfOpType,
+  receiptLevel,
+  receiptTitle,
   summarizeOperation,
   useOperationStore,
 } from "./useOperationStore";
@@ -117,6 +121,7 @@ beforeEach(() => {
   sessionResetHandlers.clear();
   readOnly.value = false;
   for (const fn of [
+    getOperationPictures,
     listOperations,
     getUndoState,
     undoLastOperation,
@@ -156,25 +161,75 @@ describe("iconForOpType", () => {
   });
 });
 
-describe("isDestructiveOpType", () => {
-  it("flags scrapheap and clearing operations", () => {
-    expect(isDestructiveOpType("pictures.scrapheap.move")).toBe(true);
-    expect(isDestructiveOpType("pictures.tags.clear")).toBe(true);
-    expect(isDestructiveOpType("stacks.dissolve")).toBe(true);
+describe("lossOfOpType", () => {
+  it.each([
+    ["pictures.scrapheap.move", "pictures"],
+    // Their op type says what the user asked for, not where the pictures went.
+    ["stack.keep_cover_only", "pictures"],
+    ["stack.keep_recipes_only", "pictures"],
+    ["pictures.tags.bulk_remove", "detail"],
+    ["pictures.tags.clear", "detail"],
+    ["stacks.dissolve", "detail"],
+    ["characters.unassign", "detail"],
+    ["picture_sets.members.remove", "detail"],
+    ["pictures.score", "detail"],
+    ["pictures.project", "detail"],
+    // Names the scrapheap, and takes nothing away.
+    ["pictures.scrapheap.restore", "nothing"],
+    ["pictures.tags.bulk_add", "nothing"],
+    ["pictures.tags.add", "nothing"],
+    ["picture_sets.members.add", "nothing"],
+    ["characters.assign", "nothing"],
+    ["dedup.stack", "nothing"],
+    ["", "nothing"],
+  ])("%s takes away %s", (opType, loss) => {
+    expect(lossOfOpType(opType)).toBe(loss);
+  });
+});
+
+describe("receiptLevel", () => {
+  it.each([
+    ["pictures", 99, "plain"],
+    ["pictures", 100, "amber"],
+    ["pictures", 499, "amber"],
+    ["pictures", 500, "red"],
+    ["detail", 499, "plain"],
+    ["detail", 500, "amber"],
+    ["detail", 50000, "amber"],
+    ["nothing", 50000, "plain"],
+  ])("losing %s of %i is %s", (loss, count, level) => {
+    expect(receiptLevel(loss, count)).toBe(level);
+  });
+});
+
+describe("receiptTitle", () => {
+  it.each([
+    ["Moved 1284 pictures to the Scrapheap", "Moved to the Scrapheap"],
+    ["Moved 1 picture to the Scrapheap", "Moved to the Scrapheap"],
+    ["Restored 5 pictures from the Scrapheap", "Restored from the Scrapheap"],
+    [
+      "Kept the cover of 3 stacks \u00b7 7 pictures to the Scrapheap",
+      "Kept the cover of 3 stacks",
+    ],
+    ["Removed tag 'portrait' from 640 pictures", "Removed tag 'portrait'"],
+    ["Added tag 'pier' to 2 pictures", "Added tag 'pier'"],
+    // A tag may be named like a count.
+    ["Removed tag '3 pictures' from 12 pictures", "Removed tag '3 pictures'"],
+    ["Rated 12 picture(s)", "Rated"],
+    ["Added 12 picture(s) to a set", "Added to a set"],
+    [
+      "Changed project membership (add) for 12 picture(s)",
+      "Changed project membership (add)",
+    ],
+    ["Rotated 3 pictures right", "Rotated right"],
+    ["Kept 4 pictures separate", "Kept separate"],
+    ["Cleared all tags on the picture", "Cleared all tags on the picture"],
+  ])("%s", (summary, title) => {
+    expect(receiptTitle({ summary })).toBe(title);
   });
 
-  // Keep cover only moves every copy but the cover to the scrapheap, but its op
-  // type says what the user asked for rather than where the pictures went, so
-  // none of the other patterns catch it. Without this it would take the ordinary
-  // 5s receipt: the shortest undo window on the most consequential action.
-  it("flags keeping only a stack's cover", () => {
-    expect(isDestructiveOpType("stack.keep_cover_only")).toBe(true);
-    expect(iconForOpType("stack.keep_cover_only")).toBe("mdi-layers-minus");
-  });
-
-  it("leaves ordinary edits alone", () => {
-    expect(isDestructiveOpType("pictures.tags.add")).toBe(false);
-    expect(isDestructiveOpType("pictures.score")).toBe(false);
+  it("names the op type when the server recorded no summary", () => {
+    expect(receiptTitle(op({ summary: null }))).toBe("Pictures tags add");
   });
 });
 
@@ -311,7 +366,8 @@ describe("useOperationStore - receipts narrate this client only", () => {
     expect(store.receipt).toMatchObject({
       mode: "did",
       operationId: 10,
-      summary: "Scored ★★★★ · 2",
+      summary: "Scored ★★★★",
+      targetCount: 2,
       icon: "mdi-tag-plus-outline",
     });
   });
@@ -355,16 +411,17 @@ describe("useOperationStore - receipts narrate this client only", () => {
     expect(store.receipt.mode).toBe("blocked");
   });
 
-  it("counts the batch siblings as the coalesced +N", async () => {
+  it("counts a batch's pictures once, and names its other tags", async () => {
     const store = await primed([op({ id: 9 })]);
     serve([
-      op({ id: 12, batch_id: "b1" }),
-      op({ id: 11, batch_id: "b1" }),
-      op({ id: 10, batch_id: "b1" }),
+      op({ id: 12, batch_id: "b1", target_ids: [1, 2] }),
+      op({ id: 11, batch_id: "b1", target_ids: [2, 3], summary: "Added tag 'pier'" }),
+      op({ id: 10, batch_id: "b1", target_ids: [3, 4], summary: "Added tag 'dusk'" }),
       op({ id: 9 }),
     ]);
     await store.refresh();
-    expect(store.receipt.mergedCount).toBe(2);
+    expect(store.receipt.targetCount).toBe(4);
+    expect(store.receipt.summary).toBe("Added tag 'portrait' and 2 more");
   });
 
   // The chip-delete gesture: `tags/remove_all` + the reject that makes it
@@ -393,15 +450,10 @@ describe("useOperationStore - receipts narrate this client only", () => {
       mode: "did",
       operationId: 11,
       batchId: "cli-gesture-1",
-      mergedCount: 1,
+      // Both rows say the same, so it is one thing on two pictures.
+      summary: "Removed tag 'sunset'",
+      targetCount: 2,
     });
-  });
-
-  it("reports no +N for a lone operation", async () => {
-    const store = await primed([op({ id: 9 })]);
-    serve([op({ id: 10 }), op({ id: 9 })]);
-    await store.refresh();
-    expect(store.receipt.mergedCount).toBe(0);
   });
 
   it("never stacks two receipts - the newest replaces the current one", async () => {
@@ -415,21 +467,176 @@ describe("useOperationStore - receipts narrate this client only", () => {
     expect(store.receipt.key).toBeGreaterThan(first);
     expect(store.receipt.operationId).toBe(11);
   });
+});
 
-  it("holds a destructive receipt for 8s and an ordinary one for 5s", async () => {
+describe("useOperationStore - levels, sizes and the batch count (#3858)", () => {
+  const PICTURES = {
+    picture_count: 1284,
+    favourite_count: 46,
+    high_score_count: 212,
+    picture_ids: [7, 6, 5, 4, 3, 2, 1],
+  };
+  const MOVE = {
+    id: 11,
+    op_type: "pictures.scrapheap.move",
+    batch_id: "cli-big",
+    summary: "Moved 284 pictures to the Scrapheap",
+    target_count: 284,
+  };
+
+  async function afterMove(count, overrides = {}) {
     const store = await primed([op({ id: 9 })]);
-    serve([op({ id: 10 }), op({ id: 9 })]);
+    getOperationPictures.mockResolvedValue({ ...PICTURES, picture_count: count });
+    serve([op({ ...MOVE, ...overrides }), op({ id: 9 })]);
     await store.refresh();
-    expect(store.receipt.durationMs).toBe(RECEIPT_MS);
+    return store;
+  }
 
-    serve([
-      op({ id: 11, op_type: "pictures.scrapheap.move" }),
-      op({ id: 10 }),
-      op({ id: 9 }),
-    ]);
+  it("takes the count from the whole batch, not from its newest row", async () => {
+    const store = await afterMove(1284);
+    expect(getOperationPictures).toHaveBeenCalledWith(11, expect.anything());
+    expect(store.receipt).toMatchObject({
+      targetCount: 1284,
+      level: "red",
+      summary: "Moved to the Scrapheap",
+    });
+  });
+
+  it("red opens by itself and waits; undo, dismiss or a new change end it", async () => {
+    const store = await afterMove(500);
+    expect(store.receiptOpen).toBe(true);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    expect(store.receipt).not.toBeNull();
+    // Made small it still waits.
+    store.setReceiptOpen(false);
+    store.resumeReceipt();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    expect(store.receipt).not.toBeNull();
+    store.dismissReceipt();
+    expect(store.receipt).toBeNull();
+    expect(store.receiptOpen).toBe(false);
+  });
+
+  it("amber starts small and stays 15 seconds", async () => {
+    const store = await afterMove(499);
+    expect(store.receipt.level).toBe("amber");
+    expect(store.receiptOpen).toBe(false);
+    vi.advanceTimersByTime(AMBER_RECEIPT_MS - 1);
+    expect(store.receipt).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(store.receipt).toBeNull();
+  });
+
+  it("stops the countdown while it is pinned large, and goes on when small", async () => {
+    const store = await afterMove(12);
+    vi.advanceTimersByTime(3000);
+    store.setReceiptOpen(true);
+    // The pointer leaving must not start a pinned notice's countdown again.
+    store.resumeReceipt();
+    vi.advanceTimersByTime(60000);
+    expect(store.receipt).not.toBeNull();
+    store.setReceiptOpen(false);
+    store.resumeReceipt();
+    vi.advanceTimersByTime(RECEIPT_MS - 3001);
+    expect(store.receipt).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(store.receipt).toBeNull();
+  });
+
+  it("is always grey once the step is undone, and counts the same", async () => {
+    const store = await afterMove(1284);
+    undoLastOperation.mockResolvedValue({ operations: [op(MOVE)] });
+    getOperationPictures.mockClear();
+    serve([op({ ...MOVE, status: "undone" }), op({ id: 9 })]);
+    await store.undo({ operationId: 11 });
+    expect(store.receipt).toMatchObject({
+      mode: "undone",
+      level: "plain",
+      targetCount: 1284,
+    });
+    expect(store.receiptOpen).toBe(false);
+    // The pictures are the same ones, so they are not asked for again.
+    expect(getOperationPictures).not.toHaveBeenCalled();
+  });
+
+  it("keeps what the reader did when the same delete narrates again", async () => {
+    const store = await primed([op({ id: 9 })]);
+    store.markGhosted([1, 2]);
+    getOperationPictures.mockResolvedValue({ ...PICTURES, picture_count: 1000 });
+    serve([op(MOVE), op({ id: 9 })]);
     await store.refresh();
-    expect(store.receipt.durationMs).toBe(DESTRUCTIVE_RECEIPT_MS);
-    expect(store.receipt.icon).toBe("mdi-trash-can-outline");
+    expect(store.receiptOpen).toBe(true);
+    store.setReceiptOpen(false);
+    getOperationPictures.mockResolvedValue(PICTURES);
+    serve([op({ ...MOVE, id: 12 }), op(MOVE), op({ id: 9 })]);
+    await store.refresh();
+    expect(store.receipt).toMatchObject({ targetCount: 1284, operationId: 12 });
+    expect(store.receiptOpen).toBe(false);
+    // The hatched tiles stay with it.
+    expect(store.ghostState).toBe("pending");
+  });
+
+  it("names its own step to undo, never just the newest", async () => {
+    const store = await afterMove(1284);
+    undoLastOperation.mockRejectedValue({ response: { status: 409, data: {} } });
+    await store.undo({ operationId: 11 });
+    expect(undoLastOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: 11 }),
+    );
+    expect(useNoticeStore().notices.at(-1).text).toContain("Open History");
+  });
+
+  it("goes when its step is undone somewhere else, and puts the tiles back", async () => {
+    const store = await primed([op({ id: 9 })]);
+    store.markGhosted([1, 2]);
+    getOperationPictures.mockResolvedValue(PICTURES);
+    serve([op(MOVE), op({ id: 9 })]);
+    await store.refresh();
+    expect(store.receipt.level).toBe("red");
+    serve([op({ ...MOVE, status: "undone" }), op({ id: 9 })]);
+    await store.refresh({ narrate: false });
+    expect(store.receipt).toBeNull();
+    expect(store.ghostPictureIds).toEqual([]);
+    expect(store.collapsingPictureIds).toEqual([]);
+  });
+
+  it("only a red one follows the reader to another view, without its tiles", async () => {
+    const amber = await afterMove(240);
+    amber.leaveView();
+    expect(amber.receipt).toBeNull();
+
+    setActivePinia(createPinia());
+    useWsStore().clientId = MY_CLIENT;
+    const store = await primed([op({ id: 9 })]);
+    store.markGhosted([1, 2]);
+    getOperationPictures.mockResolvedValue(PICTURES);
+    serve([op(MOVE), op({ id: 9 })]);
+    await store.refresh();
+    store.leaveView();
+    expect(store.receipt.level).toBe("red");
+    expect(store.collapsingPictureIds).toEqual([1, 2]);
+  });
+
+  it("still narrates, small, when the pictures cannot be read", async () => {
+    const store = await primed([op({ id: 9 })]);
+    getOperationPictures.mockRejectedValue(new Error("offline"));
+    serve([op({ ...MOVE, target_count: 600 }), op({ id: 9 })]);
+    await store.refresh();
+    expect(store.receipt).toMatchObject({ targetCount: 600, level: "red" });
+    expect(store.receiptOpen).toBe(false);
+  });
+
+  it("does not put a late answer over a newer receipt", async () => {
+    const store = await primed([op({ id: 9 })]);
+    const late = deferred();
+    getOperationPictures.mockReturnValue(late.promise);
+    serve([op(MOVE), op({ id: 9 })]);
+    const pending = store.refresh();
+    await vi.waitFor(() => expect(getOperationPictures).toHaveBeenCalled());
+    store.showReceipt(store.buildReceipt(op({ id: 20, summary: "Newer" }), "did"));
+    late.resolve(PICTURES);
+    await pending;
+    expect(store.receipt.summary).toBe("Newer");
   });
 });
 
@@ -457,7 +664,7 @@ describe("useOperationStore - the receipt countdown", () => {
     expect(store.receipt).not.toBeNull();
 
     store.resumeReceipt();
-    vi.advanceTimersByTime(2999);
+    vi.advanceTimersByTime(RECEIPT_MS - 2001);
     expect(store.receipt).not.toBeNull();
     vi.advanceTimersByTime(1);
     expect(store.receipt).toBeNull();
@@ -880,10 +1087,10 @@ describe("useOperationStore - ghost tiles", () => {
     expect(store.ghostState).toBe("pending");
 
     raiseMoveReceipt(store);
-    expect(store.receipt.durationMs).toBe(DESTRUCTIVE_RECEIPT_MS);
+    expect(store.receipt.durationMs).toBe(RECEIPT_MS);
 
     // Still ghosted one tick before the dwell ends…
-    vi.advanceTimersByTime(DESTRUCTIVE_RECEIPT_MS - 1);
+    vi.advanceTimersByTime(RECEIPT_MS - 1);
     expect(store.ghostState).toBe("pending");
     expect(store.collapsingPictureIds).toEqual([]);
 
@@ -902,12 +1109,12 @@ describe("useOperationStore - ghost tiles", () => {
     vi.advanceTimersByTime(3000);
     store.pauseReceipt();
     // The whole remaining dwell passes with the pointer on the pill.
-    vi.advanceTimersByTime(DESTRUCTIVE_RECEIPT_MS * 3);
+    vi.advanceTimersByTime(RECEIPT_MS * 3);
     expect(store.ghostState).toBe("pending");
     expect(store.collapsingPictureIds).toEqual([]);
 
     store.resumeReceipt();
-    vi.advanceTimersByTime(DESTRUCTIVE_RECEIPT_MS - 3000 - 1);
+    vi.advanceTimersByTime(RECEIPT_MS - 3000 - 1);
     expect(store.ghostState).toBe("pending");
     vi.advanceTimersByTime(1);
     expect(store.takeCollapsingGhosts()).toEqual([1]);
@@ -1046,7 +1253,7 @@ describe("the receipt's second sentence", () => {
     serve([op(KEEP_COVER), op()]);
     await store.refresh();
 
-    expect(store.receipt.summary).toContain("414 pictures to the Scrapheap");
+    expect(store.receipt.summary).toMatch(/^Kept the cover of \d+ stacks?$/);
     expect(store.receipt.note).toBe(
       "2 stacks skipped: held by a locked picture set.",
     );

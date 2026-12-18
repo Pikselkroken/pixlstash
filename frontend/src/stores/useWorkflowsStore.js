@@ -815,7 +815,6 @@ export const useWorkflowsStore = defineStore("workflows", () => {
             ? `Deleted “${names[0]}”`
             : `Deleted ${result.done} workflows`,
         icon: "mdi-trash-can-outline",
-        destructive: true,
         undo: async () => {
           back = await undoDelete(tokens);
           return back.length > 0;

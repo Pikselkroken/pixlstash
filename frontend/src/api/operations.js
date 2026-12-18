@@ -64,6 +64,19 @@ export async function getUndoState({ signal } = {}) {
 }
 
 /**
+ * Count and preview the pictures one undo step touched, over its whole batch.
+ *
+ * @param {number} operationId - any operation of the step.
+ * @returns {Promise<Object>} the response body: `{ picture_count,
+ *   favourite_count, high_score_count, picture_ids }`, where `picture_ids` is
+ *   at most seven, favourites first and then the highest score.
+ */
+export async function getOperationPictures(operationId, { signal } = {}) {
+  const config = signal ? { signal } : undefined;
+  return unwrap(apiClient.get(`/operations/${operationId}/pictures`, config));
+}
+
+/**
  * Undo the newest reversible operation, or a named one.
  *
  * Restores the recorded *before* state. If the operation belongs to a batch

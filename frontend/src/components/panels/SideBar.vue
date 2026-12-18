@@ -120,6 +120,7 @@ import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useConfirm } from "../../composables/useConfirm";
 import { useSetTreeExpansion } from "../../composables/useSetTreeExpansion";
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { useSidebarWidth } from "../../composables/useSidebarWidth";
@@ -161,6 +162,7 @@ const lockedSetsStore = useLockedSetsStore();
 // Failures and outcomes report through the notice surface rather than a
 // blocking native alert() (docs/design/notice-surface.md §1).
 const noticeStore = useNoticeStore();
+const { confirm } = useConfirm();
 
 /**
  * Human-readable reason from an axios/HTTP error, for a one-sentence notice.
@@ -1401,12 +1403,14 @@ async function projectDeleted(deletedId) {
 }
 
 async function deleteProjectById(project) {
-  if (
-    !window.confirm(
-      `Delete project "${project.name}"? Its people, sets and pictures stay in the library; its attachments are deleted.`,
-    )
-  )
-    return;
+  const ok = await confirm({
+    title: "Delete this project?",
+    message: `“${project.name}” goes, with its attachments. Its people, sets and pictures stay in the library.`,
+    loss: { count: 1, label: "project" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await deleteProject(project.id);
     await projectDeleted(project.id);
@@ -2043,10 +2047,16 @@ async function deleteCharactersByIds(ids) {
   const charName = single
     ? characters.value.find((c) => Number(c.id) === ids[0])?.name
     : null;
-  const msg = single
-    ? `Delete character "${charName}"?`
-    : `Delete ${ids.length} characters?`;
-  if (!window.confirm(msg)) return;
+  const ok = await confirm({
+    title: single ? "Delete this person?" : "Delete these people?",
+    message: single
+      ? `“${charName}” goes. Their pictures stay in the library, no longer theirs.`
+      : "Their pictures stay in the library, no longer theirs.",
+    loss: { count: ids.length, label: single ? "person" : "people" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
   const viewed = new Set(selectedCharacterIdSet.value);
   viewed.add(Number(selectionStore.selectedCharacter));
   const { deleted, failure } = await settleDeletes(ids, apiDeleteCharacter);
@@ -2127,10 +2137,17 @@ async function deleteSetsByIds(ids) {
   const stops = runs
     ? ` This stops ${runs} sheet ${runs === 1 ? "run" : "runs"}; the sheets drawn so far stay in the Scrapheap.`
     : "";
-  const msg = single
-    ? `Delete picture set "${setName}"? This will unassign all their images.${stops}`
-    : `Delete ${normalizedIds.length} picture sets? This will unassign all their images.${stops}`;
-  if (!window.confirm(msg)) return;
+  const ok = await confirm({
+    title: single ? "Delete this set?" : "Delete these sets?",
+    message:
+      (single
+        ? `“${setName}” goes. Its pictures stay in the library.`
+        : "Their pictures stay in the library.") + stops,
+    loss: { count: normalizedIds.length, label: single ? "set" : "sets" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
 
   const { deleted, failure } = await settleDeletes(
     normalizedIds,
