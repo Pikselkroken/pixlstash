@@ -26,6 +26,20 @@ describe("errorDetail", () => {
     expect(errorDetail(new Error("Network Error"))).toBe("");
     expect(errorDetail(undefined)).toBe("");
   });
+
+  // axios's shape for a request that never reached the server. "" here left
+  // every "Couldn't X. ${errorDetail(e)}" notice with no reason at all.
+  it("says the server could not be reached when the request never got there", () => {
+    const offline = Object.assign(new Error("Network Error"), {
+      code: "ERR_NETWORK",
+    });
+    expect(errorDetail(offline)).toBe(
+      "The PixlStash server could not be reached.",
+    );
+    expect(errorMessage(offline, "Could not save.")).toBe(
+      "The PixlStash server could not be reached.",
+    );
+  });
 });
 
 describe("errorMessage", () => {
