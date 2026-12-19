@@ -1129,7 +1129,10 @@
       <!-- In the hidden filmstrip's place: the band keeps its room, so the
            picture never moves when the chrome goes. -->
       <div v-if="chromeHidden && !hasReceipt" class="lightbox-chrome-hint">
-        <span>Click or <kbd>Space</kbd> to show controls</span>
+        <span
+          >{{ lastPressTouch ? "Tap" : "Click" }} or <kbd>Space</kbd> to show
+          controls</span
+        >
       </div>
       </div>
       <!-- The shared inspector (shell contract rule 8), in its lightbox
@@ -4452,9 +4455,12 @@ function showSwipeHint() {
 let pressStart = null;
 const PRESS_MOVE_TOLERANCE_PX = 5;
 const TAP_MOVE_TOLERANCE_PX = 10; // a finger is less steady than a mouse
+// The hidden-chrome hint says "Tap" after a finger, "Click" otherwise.
+const lastPressTouch = ref(false);
 
 function noteRootPointerDown(event) {
   pressCarriedIn = false;
+  lastPressTouch.value = event.pointerType === "touch";
   pressStart = {
     x: event.clientX,
     y: event.clientY,
@@ -7273,8 +7279,11 @@ watch(open, (isOpen) => {
   handleUserActivity();
 });
 
+// The swipe is for any finger, whatever the window's width: touch events come
+// only from a touch screen, and a touch-screen laptop is wider than a phone.
+// The tap stays the phone's, as a wider window takes the finger's tap as a
+// click (`handleLightboxClick`).
 function onTouchStart(event) {
-  if (!isMobile.value) return;
   const touch = event.touches?.[0];
   if (!touch) return;
   touchStart.value = {
@@ -7286,15 +7295,13 @@ function onTouchStart(event) {
 }
 
 function onTouchMove(event) {
-  if (!isMobile.value) return;
   const touch = event.touches?.[0];
   if (!touch) return;
   touchLatest.value = { x: touch.clientX, y: touch.clientY };
-  handleUserActivity();
+  if (isMobile.value) handleUserActivity();
 }
 
 function onTouchEnd(event) {
-  if (!isMobile.value) return;
   const dx = touchLatest.value.x - touchStart.value.x;
   const dy = touchLatest.value.y - touchStart.value.y;
   const absX = Math.abs(dx);
@@ -7303,8 +7310,15 @@ function onTouchEnd(event) {
   const swipeThreshold = 50;
   const maxVertical = 80;
   const maxTime = 600;
+  // Zoomed, drawing or painting, the drag was the pan, the box or the stroke.
+  const dragHasUse = isZoomed.value || drawMode.value || paintActive.value;
 
-  if (absX >= swipeThreshold && absY <= maxVertical && elapsed <= maxTime) {
+  if (
+    !dragHasUse &&
+    absX >= swipeThreshold &&
+    absY <= maxVertical &&
+    elapsed <= maxTime
+  ) {
     if (dx > 0) {
       showPrevImage();
     } else {
@@ -7312,6 +7326,7 @@ function onTouchEnd(event) {
     }
     return;
   }
+  if (!isMobile.value) return;
 
   // Tap: toggle chrome visibility
   if (
