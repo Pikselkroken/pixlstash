@@ -463,7 +463,14 @@ class VideoUtils:
             sorted_indices = sorted(list(set(frame_indices)))
             for idx in sorted_indices:
                 if 0 <= idx < frame_count:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                    if not cap.set(cv2.CAP_PROP_POS_FRAMES, idx):
+                        logger.warning(
+                            "%s: the decoder refused a seek to frame %d "
+                            "(CAP_PROP_POS_FRAMES); that frame is left out",
+                            file_path,
+                            idx,
+                        )
+                        continue
                     ret, frame = cap.read()
                     if ret and frame is not None:
                         frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -483,15 +490,19 @@ class VideoUtils:
         return frames
 
     @staticmethod
-    def frame_at(cap: cv2.VideoCapture, target_ms: float) -> Optional[tuple]:
+    def frame_at(
+        cap: cv2.VideoCapture, file_path: str, target_ms: float
+    ) -> Optional[tuple]:
         """The frame on screen at *target_ms* into the clip, and its own time.
 
         That is the last frame whose timestamp is at or before the target,
         the one a paused player shows: a browser's ``<video>`` and mpv both
         pick it. ``(BGR array, time in ms)``, or ``None`` when that frame, or
-        one decoded on the way to it, cannot be read. A target past the last frame gives
-        the last frame, and one before the first gives the first, as a
-        player clamps a seek to the clip.
+        one decoded on the way to it, cannot be read, or when the decoder
+        refuses a seek (logged with *file_path*): the capture then stays where
+        it was, and the frame there is not the one asked for. A target past
+        the last frame gives the last frame, and one before the first gives
+        the first, as a player clamps a seek to the clip.
 
         OpenCV's own seeks do not land there on a variable frame rate.
         ``CAP_PROP_POS_MSEC`` and ``CAP_PROP_POS_FRAMES`` both become a frame
@@ -508,7 +519,15 @@ class VideoUtils:
         margin = _FRAME_AT_MARGIN_MS
         while True:
             start = max(0.0, target_ms - margin)
-            cap.set(cv2.CAP_PROP_POS_MSEC, start)
+            if not cap.set(cv2.CAP_PROP_POS_MSEC, start):
+                logger.warning(
+                    "%s: the decoder refused a seek to %.0f ms "
+                    "(CAP_PROP_POS_MSEC), so the frame at %.0f ms is not read",
+                    file_path,
+                    start,
+                    target_ms,
+                )
+                return None
             if cap.grab():
                 landed = cap.get(cv2.CAP_PROP_POS_MSEC)
                 # From the very start, the first frame is the earliest there
@@ -624,7 +643,9 @@ class VideoUtils:
                 fps,
             )
             return frames
-        end = transformed(VideoUtils.frame_at(cap, first_ms + total * 1000.0 / fps))
+        end = transformed(
+            VideoUtils.frame_at(cap, file_path, first_ms + total * 1000.0 / fps)
+        )
         if end is None:
             logger.warning(
                 "Could not read the last frame of %s (near %.0f ms); only its "
@@ -640,7 +661,7 @@ class VideoUtils:
             found = (
                 end
                 if n >= total - 1
-                else transformed(VideoUtils.frame_at(cap, first_ms + offset))
+                else transformed(VideoUtils.frame_at(cap, file_path, first_ms + offset))
             )
             if found is None:
                 logger.warning(
@@ -782,7 +803,7 @@ class VideoUtils:
             by_time = {}
             tiles = []
             for moment in moments:
-                found = VideoUtils.frame_at(cap, first + moment)
+                found = VideoUtils.frame_at(cap, file_path, first + moment)
                 if found is None:
                     logger.warning(
                         "Storyboard: could not read the frame at %.0f ms of %s; "

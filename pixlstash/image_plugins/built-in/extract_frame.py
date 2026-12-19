@@ -90,7 +90,9 @@ class ExtractFramePlugin(ImagePlugin):
                         "This video's frames carry no times, so the frame at "
                         f"{seconds:.2f}s cannot be found."
                     )
-                found = VideoUtils.frame_at(cap, first_ms + seconds * 1000.0)
+                found = VideoUtils.frame_at(
+                    cap, source_path, first_ms + seconds * 1000.0
+                )
         finally:
             cap.release()
         if found is None:

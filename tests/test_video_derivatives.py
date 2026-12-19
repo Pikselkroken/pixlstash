@@ -191,7 +191,7 @@ def test_frame_at_is_the_frame_on_screen_at_its_time(
     try:
         for target in [0, 60, 499, 500, 760, 1000, 1210, 1340, 1400, 2900, 9000]:
             expected = max(n for n in range(30) if at_ms(n) <= target)
-            found = VideoUtils.frame_at(cap, float(target))
+            found = VideoUtils.frame_at(cap, clip, float(target))
             assert found is not None, target
             frame, landed = found
             assert landed == pytest.approx(at_ms(expected), abs=0.5), target
@@ -223,9 +223,67 @@ def test_frame_at_gives_nothing_when_a_frame_before_its_time_fails(tmp_path):
     clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
     cap = cv2.VideoCapture(clip)
     try:
-        assert VideoUtils.frame_at(_RetrieveFailsAt(cap, 200.0), 400.0) is None
+        assert VideoUtils.frame_at(_RetrieveFailsAt(cap, 200.0), clip, 400.0) is None
     finally:
         cap.release()
+
+
+class _SeekRefused:
+    """A capture whose decoder refuses every seek: ``set`` returns False and
+    the capture stays where it was."""
+
+    def __init__(self, cap):
+        self._cap = cap
+
+    def __getattr__(self, name):
+        return getattr(self._cap, name)
+
+    def set(self, prop, value):
+        return False
+
+
+def test_frame_at_gives_nothing_when_the_capture_refuses_the_seek(tmp_path):
+    """After ``first_frame_and_time`` has read two frames, a refused rewind
+    leaves the capture on the third, which is not the frame at 0 s."""
+    clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
+    cap = cv2.VideoCapture(clip)
+    try:
+        assert VideoUtils.first_frame_and_time(cap, clip) is not None
+        assert VideoUtils.frame_at(_SeekRefused(cap), clip, 0.0) is None
+    finally:
+        cap.release()
+
+
+def test_extract_video_frames_leaves_out_a_frame_whose_seek_is_refused(
+    tmp_path, monkeypatch
+):
+    """A refused seek would read frame 0 as frame 10, so no frame is given."""
+    clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
+    open_capture = VideoUtils.open_capture
+    monkeypatch.setattr(
+        VideoUtils,
+        "open_capture",
+        staticmethod(lambda path, *args: _SeekRefused(open_capture(path, *args))),
+    )
+    assert VideoUtils.extract_video_frames(clip, [10]) == []
+
+
+def test_a_refused_old_read_counts_as_another_frame(tmp_path, monkeypatch):
+    """When the old frame-number seek is refused, the frame the capture gives
+    instead says nothing about where faces were found, even when it looks
+    the same, so the frame counts as read elsewhere."""
+    clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
+    cap = cv2.VideoCapture(clip)
+    ok, first = cap.read()
+    cap.release()
+    assert ok
+    open_capture = VideoUtils.open_capture
+    monkeypatch.setattr(
+        VideoUtils,
+        "open_capture",
+        staticmethod(lambda path, *args: _SeekRefused(open_capture(path, *args))),
+    )
+    assert FaceModelRefreshTask._frames_read_elsewhere(clip, [(10, first)]) == {10}
 
 
 def test_tiles_follow_frame_times_put_back_in_order():

@@ -299,7 +299,7 @@ class FaceModelRefreshTask(BaseTask):
         today's time-based read, so a face stored then may have been found on
         another frame. Each later frame is read that way again and compared on
         a coarse grid (``_SAME_FRAME_MAX_DIFF``). A frame the old read cannot
-        give counts as another frame.
+        give, or whose seek the decoder refuses, counts as another frame.
         """
         moved: set[int] = set()
         later = [(n, frame) for n, frame in frames if n > 0]
@@ -308,7 +308,17 @@ class FaceModelRefreshTask(BaseTask):
         cap = VideoUtils.open_capture(file_path)
         try:
             for frame_index, frame in later:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+                if not cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index):
+                    logger.warning(
+                        "FaceModelRefreshTask: the decoder refused a seek to "
+                        "frame %s (CAP_PROP_POS_FRAMES) of %s; the frame counts "
+                        "as read elsewhere, so its named faces are not matched "
+                        "by position.",
+                        frame_index,
+                        file_path,
+                    )
+                    moved.add(frame_index)
+                    continue
                 ok, old = cap.read()
                 if ok and old is not None and old.shape == frame.shape:
                     grid = (_SAME_FRAME_GRID, _SAME_FRAME_GRID)
