@@ -5,7 +5,9 @@ the model "found"; one optional test runs the real model when it is on disk.
 """
 
 import os
+import sys
 import tempfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -97,6 +99,48 @@ def test_input_size_shrinks_the_long_side_and_rounds_up_to_32():
     assert input_size(1280, 640) == (640, 320)
     assert input_size(100, 50) == (128, 64)  # never enlarged, only aligned
     assert input_size(1000, 333) == (640, 224)  # 213.1 rounds up
+
+
+# ── the session ──────────────────────────────────────────────────────────────
+
+
+def test_a_gpu_session_that_loaded_on_the_cpu_says_so(monkeypatch, caplog):
+    """ONNX Runtime drops a requested provider whose libraries are missing
+    without an error; only the built session's ``get_providers()`` shows it."""
+
+    class _CpuOnlySession:
+        def __init__(self, path, providers):
+            self.requested = providers
+
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        SimpleNamespace(
+            get_available_providers=lambda: [
+                "CUDAExecutionProvider",
+                "CPUExecutionProvider",
+            ],
+            InferenceSession=_CpuOnlySession,
+        ),
+    )
+    monkeypatch.setattr(
+        AnimeFaceDetector, "needs_download", classmethod(lambda cls: False)
+    )
+    monkeypatch.setattr(AnimeFaceDetector, "_session", None)
+    engine = SimpleNamespace(
+        device="cuda",
+        force_cpu=False,
+        vram_budget=SimpleNamespace(ort_cuda_provider_options=lambda share: {}),
+    )
+
+    with caplog.at_level("WARNING"):
+        session = AnimeFaceDetector.session(engine)
+
+    assert session.requested[0][0] == "CUDAExecutionProvider"
+    assert "drawn-face detection will run on the CPU" in caplog.text, caplog.text
 
 
 # ── the task, against a stubbed detector ─────────────────────────────────────

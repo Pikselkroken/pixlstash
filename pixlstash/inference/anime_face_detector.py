@@ -198,6 +198,19 @@ class AnimeFaceDetector:
             )
             logger.debug("Drawn-face detector providers: %s", providers)
             built = ort.InferenceSession(model_path(), providers=providers)
+            # Advertised is not loaded: ORT drops a provider whose libraries
+            # are missing without an error. Only the session knows.
+            if providers[0] != "CPUExecutionProvider":
+                active = built.get_providers()
+                if active and active[0] == "CPUExecutionProvider":
+                    logger.warning(
+                        "The drawn-face detector asked onnxruntime for device %s, "
+                        "but the session loaded with %s: drawn-face detection "
+                        "will run on the CPU. The provider's libraries are "
+                        "probably not installed.",
+                        device,
+                        active,
+                    )
             if cpu:
                 cls._cpu_session = built
             else:
