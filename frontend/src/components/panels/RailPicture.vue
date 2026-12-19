@@ -643,6 +643,60 @@ function formatRuntime(seconds) {
     : `${m}:${pad(total % 60)}`;
 }
 
+// A number as the camera wrote it, without trailing zeros: 2.8, 50, 0.5.
+const shortNumber = (n, digits = 1) => String(Number(n.toFixed(digits)));
+
+/**
+ * The Camera, Exposure and Location rows, from what the photo's EXIF records
+ * (#4125). The server leaves `camera_details` out for a share link that
+ * removes metadata, so those viewers get none of these rows.
+ */
+function cameraRows(details) {
+  if (!details || typeof details !== "object") return [];
+  const rows = [];
+  const { make, model, lens } = details;
+  // "Canon" and "Canon EOS R5" name the maker once.
+  const body =
+    make && model && !model.toLowerCase().startsWith(make.toLowerCase())
+      ? `${make} ${model}`
+      : model || make;
+  const camera = [body, lens].filter(Boolean).join(" · ");
+  if (camera) rows.push({ label: "Camera", value: camera });
+  const exposure = [];
+  const time = Number(details.exposure_time);
+  if (time > 0) {
+    exposure.push(
+      time < 1 ? `1/${Math.round(1 / time)} s` : `${shortNumber(time)} s`,
+    );
+  }
+  if (Number(details.f_number) > 0) {
+    exposure.push(`f/${shortNumber(Number(details.f_number))}`);
+  }
+  if (Number(details.iso) > 0) exposure.push(`ISO ${Number(details.iso)}`);
+  if (Number(details.focal_length) > 0) {
+    exposure.push(`${shortNumber(Number(details.focal_length))} mm`);
+  }
+  if (exposure.length) {
+    rows.push({ label: "Exposure", value: exposure.join(" · ") });
+  }
+  const lat = Number(details.latitude);
+  const lon = Number(details.longitude);
+  if (
+    details.latitude != null &&
+    details.longitude != null &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lon)
+  ) {
+    const ns = lat < 0 ? "S" : "N";
+    const ew = lon < 0 ? "W" : "E";
+    rows.push({
+      label: "Location",
+      value: `${Math.abs(lat).toFixed(5)}° ${ns}, ${Math.abs(lon).toFixed(5)}° ${ew}`,
+    });
+  }
+  return rows;
+}
+
 // The file name is a property here, never the title: files mostly have
 // random names (#2161).
 const properties = computed(() => {
@@ -700,6 +754,7 @@ const properties = computed(() => {
       value: formatUserDate(img.created_at, userPrefsStore.dateFormat),
     });
   }
+  rows.push(...cameraRows(img.camera_details));
   // The set(s) freezing this picture's tags and description.
   const lockedBy = (Array.isArray(img.locked_by_sets) ? img.locked_by_sets : [])
     .map((set) => set?.name)

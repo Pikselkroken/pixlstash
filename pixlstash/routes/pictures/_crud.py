@@ -169,6 +169,16 @@ class PictureFullMetadataResponse(BaseModel):
     tags: Optional[list] = None
     smartScore: Optional[float] = None
     metadata: Optional[dict] = None
+    camera_details: Optional[dict] = Field(
+        default=None,
+        description=(
+            "What the photo's EXIF records about the shot: `make`, `model`, "
+            "`lens`, `exposure_time` (seconds), `f_number`, `iso`, "
+            "`focal_length` (mm), `latitude` and `longitude` (signed degrees). "
+            "Only the values the file holds. Null when it holds none, and "
+            "for a share link that removes metadata."
+        ),
+    )
     frame_count: Optional[int] = Field(
         default=None,
         description=(
@@ -1189,7 +1199,7 @@ def register_routes(router, server):
         embedded_metadata = {}
         file_path = None
         # A share link that removes metadata (#3143) is not handed the file's
-        # EXIF and generation text here either.
+        # EXIF, camera details and generation text here either.
         strip = request_requires_metadata_strip(request)
         try:
             file_path = server.vault.library_picture_path(pic.file_path)
@@ -1203,6 +1213,9 @@ def register_routes(router, server):
                     file_path,
                 )
                 embedded_metadata = ImageUtils.extract_embedded_metadata(file_path)
+                camera = ImageUtils.camera_details(file_path)
+                if camera:
+                    pic_dict["camera_details"] = camera
         except Exception as exc:
             logger.warning(
                 "Failed to read embedded metadata for picture id=%s: %s",

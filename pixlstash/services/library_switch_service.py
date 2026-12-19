@@ -249,6 +249,7 @@ class LibrarySwitchService:
         self._server.staging_sessions.clear()
         self._server.auth.clear_guest_session_tracking()
         ImageUtils._extract_embedded_metadata_cached.cache_clear()
+        ImageUtils._camera_details_cached.cache_clear()
 
     def switch_to(self, library_uuid: str) -> Library:
         """Make the library with *library_uuid* the active one.

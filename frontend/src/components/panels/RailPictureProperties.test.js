@@ -90,4 +90,41 @@ describe("RailPicture's Properties", () => {
     expect(value(image, "Locked by")).toBe("Keepers, Final");
     expect(value(image, "Quality")).toBe("3.69");
   });
+
+  it("shows a photo's camera, exposure and location (#4125)", () => {
+    const image = {
+      id: 1,
+      camera_details: {
+        make: "PixlCam",
+        model: "PixlCam Z5",
+        lens: "Example 50mm F1.8",
+        exposure_time: 0.004,
+        f_number: 2.8,
+        iso: 200,
+        focal_length: 50,
+        latitude: 12.5,
+        longitude: -45.25,
+      },
+    };
+    expect(value(image, "Camera")).toBe("PixlCam Z5 · Example 50mm F1.8");
+    expect(value(image, "Exposure")).toBe("1/250 s · f/2.8 · ISO 200 · 50 mm");
+    expect(value(image, "Location")).toBe("12.50000° N, 45.25000° W");
+    const acme = { id: 1, camera_details: { make: "Acme", model: "One" } };
+    expect(value(acme, "Camera")).toBe("Acme One");
+    const long = { id: 1, camera_details: { exposure_time: 2 } };
+    expect(value(long, "Exposure")).toBe("2 s");
+  });
+
+  it("has no camera rows when the server sends no camera details", () => {
+    const labels = (image) => rows(image).map((r) => r.label);
+    for (const image of [
+      { id: 1 },
+      { id: 1, camera_details: null },
+      { id: 1, camera_details: { latitude: 12.5 } },
+    ]) {
+      expect(labels(image)).not.toContain("Camera");
+      expect(labels(image)).not.toContain("Exposure");
+      expect(labels(image)).not.toContain("Location");
+    }
+  });
 });

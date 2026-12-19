@@ -236,6 +236,9 @@ async function copyUrl() {
           Videos, GIFs and HEIC photos in it are shared as stored.
         </template>
       </p>
+      <p v-else class="share-dialog-hint">
+        Location and camera data go with the file.
+      </p>
 
       <p v-if="apiError" class="share-dialog-error">{{ apiError }}</p>
     </template>

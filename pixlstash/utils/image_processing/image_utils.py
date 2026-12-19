@@ -4,6 +4,7 @@ import cv2
 import functools
 import hashlib
 import logging
+import math
 import os
 import piexif
 import piexif.helper
@@ -169,6 +170,9 @@ class _PngStreamSkippingLargeText(PngImagePlugin.PngStream):
 # Every Pillow open of a PNG in this process reads its chunks through this.
 PngImagePlugin.PngStream = _PngStreamSkippingLargeText
 
+#: IFD0 tags whose value is where a sub-IFD starts in the file.
+_SUB_IFD_POINTERS = frozenset({ExifTags.IFD.Exif, ExifTags.IFD.GPSInfo})
+
 
 class ImageUtils:
     """Utility methods for image loading, thumbnails, metadata, and picture creation."""
@@ -256,6 +260,10 @@ class ImageUtils:
                     if exif_data:
                         exif_map = {}
                         for tag_id, value in exif_data.items():
+                            # The Exif and GPS sub-IFD pointers are byte offsets
+                            # into the file, not data (#4125).
+                            if tag_id in _SUB_IFD_POINTERS:
+                                continue
                             tag_name = ExifTags.TAGS.get(tag_id, str(tag_id))
                             exif_map[str(tag_name)] = ImageUtils._coerce_metadata_value(
                                 value
@@ -294,6 +302,110 @@ class ImageUtils:
             # A comment with no encoding tag, or one piexif does not know.
             logger.debug("Failed to decode the EXIF UserComment: %s", exc)
             return None
+
+    @staticmethod
+    def camera_details(file_path: str) -> dict:
+        """The camera, exposure and GPS position a photo's EXIF records.
+
+        Read from the file each time it changes, so a picture imported before
+        this existed shows them too. The keys are ``make``, ``model``, ``lens``,
+        ``exposure_time`` (seconds), ``f_number``, ``iso``, ``focal_length``
+        (mm), ``latitude`` and ``longitude`` (signed degrees); a value the file
+        does not hold, or holds in a form that does not make sense, is left
+        out. A video, a file with no EXIF or one whose EXIF cannot be read
+        answers ``{}``.
+        """
+        if not file_path or VideoUtils.is_video_file(file_path):
+            return {}
+        try:
+            mtime = os.stat(file_path).st_mtime
+        except OSError as exc:
+            logger.debug("No camera details for %s: %s", file_path, exc)
+            return {}
+        return ImageUtils._camera_details_cached(file_path, mtime)
+
+    @staticmethod
+    @functools.lru_cache(maxsize=512)
+    def _camera_details_cached(file_path: str, mtime: float) -> dict:
+        try:
+            require_regular_file(file_path)
+            with Image.open(file_path) as img:
+                exif = img.getexif()
+                base = dict(exif)
+                sub = dict(exif.get_ifd(ExifTags.IFD.Exif))
+                gps = dict(exif.get_ifd(ExifTags.IFD.GPSInfo))
+        except Exception as exc:
+            logger.warning("Failed to read the EXIF of %s: %s", file_path, exc)
+            return {}
+
+        details = {}
+        for key, raw in (
+            ("make", base.get(ExifTags.Base.Make)),
+            ("model", base.get(ExifTags.Base.Model)),
+            ("lens", sub.get(ExifTags.Base.LensModel)),
+        ):
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="replace")
+            text = raw.replace("\x00", "").strip() if isinstance(raw, str) else ""
+            if text:
+                details[key] = text
+        for key, tag in (
+            ("exposure_time", ExifTags.Base.ExposureTime),
+            ("f_number", ExifTags.Base.FNumber),
+            ("iso", ExifTags.Base.ISOSpeedRatings),
+            ("focal_length", ExifTags.Base.FocalLength),
+        ):
+            raw = sub.get(tag)
+            if isinstance(raw, (tuple, list)):  # ISO may come as a list
+                raw = raw[0] if raw else None
+            number = ImageUtils._exif_number(raw)
+            if number is not None and number > 0:
+                details[key] = int(number) if key == "iso" else number
+        position = ImageUtils._gps_position(gps)
+        if position is not None:
+            details["latitude"], details["longitude"] = position
+        return details
+
+    @staticmethod
+    def _exif_number(raw) -> Optional[float]:
+        """An EXIF number or rational as a finite float, else ``None``."""
+        try:
+            number = float(raw)
+        except (TypeError, ValueError, ZeroDivisionError):
+            return None
+        return number if math.isfinite(number) else None
+
+    @staticmethod
+    def _gps_position(gps: dict) -> Optional[tuple[float, float]]:
+        """The signed latitude and longitude of a GPS IFD, or ``None``.
+
+        Each is three rationals (degrees, minutes, seconds) plus a ``N``/``S``
+        or ``E``/``W`` reference. A missing part, a bad reference or a value
+        off the globe gives ``None``, so a broken tag never shows a place.
+        """
+        position = []
+        for value_tag, ref_tag, positive, negative, limit in (
+            (ExifTags.GPS.GPSLatitude, ExifTags.GPS.GPSLatitudeRef, "N", "S", 90),
+            (ExifTags.GPS.GPSLongitude, ExifTags.GPS.GPSLongitudeRef, "E", "W", 180),
+        ):
+            raw, ref = gps.get(value_tag), gps.get(ref_tag)
+            if isinstance(ref, bytes):
+                ref = ref.decode("ascii", errors="replace")
+            ref = (
+                ref.replace("\x00", "").strip().upper() if isinstance(ref, str) else ""
+            )
+            if ref not in (positive, negative):
+                return None
+            if not isinstance(raw, (tuple, list)) or len(raw) != 3:
+                return None
+            parts = [ImageUtils._exif_number(part) for part in raw]
+            if any(part is None or part < 0 for part in parts):
+                return None
+            degrees = parts[0] + parts[1] / 60 + parts[2] / 3600
+            if degrees > limit:
+                return None
+            position.append(-degrees if ref == negative else degrees)
+        return position[0], position[1]
 
     @staticmethod
     def frame_count(file_path: str) -> Optional[int]:
