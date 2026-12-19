@@ -89,4 +89,17 @@ describe("StarRatingOverlay favourite heart", () => {
     expect(wrapper.findAll(".star-slot")).toHaveLength(1);
     expect(wrapper.find(".star-overlay__heart").exists()).toBe(true);
   });
+
+  // High Contrast greys the stars off this class (forcedColors.test.js): the
+  // colour alone is lost there.
+  it("marks the stars past the rating as off", async () => {
+    const wrapper = mountStrip({ score: 2 });
+    const off = () =>
+      wrapper
+        .findAll(".star-overlay__full v-icon")
+        .map((icon) => icon.classes().includes("star-overlay__star--off"));
+    expect(off()).toEqual([false, false, true, true, true]);
+    await wrapper.setProps({ score: 0 });
+    expect(off()).toEqual([true, true, true, true, true]);
+  });
 });
