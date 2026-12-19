@@ -9,6 +9,7 @@ transaction (restoring missing parents first when the caller confirms).
 
 import os
 import shutil
+from collections.abc import Collection
 from datetime import datetime, timezone
 
 from sqlmodel import Session, select
@@ -33,6 +34,12 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.set_lock_service import (
+    enforce_pictures_not_locked,
+    enforce_set_not_locked,
+    locked_set_ids,
+    locked_sets_for_pictures,
+)
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
 
@@ -179,6 +186,48 @@ def _live_sets_and_people_to_unshare(
     return targets
 
 
+def _refuse_changes_to_locked_sets(
+    session: Session,
+    snap_rows: dict,
+    valid_picture_ids: list[int],
+    restored_set_ids: Collection[int],
+) -> None:
+    """Raise ``423`` if the upsert would change what a live locked set freezes:
+    the set's own row, a picture it holds, or its membership.
+
+    A set in *restored_set_ids* was brought back from this snapshot before the
+    upsert, so its lock is the snapshot's own and does not count.
+    """
+    restored = {int(sid) for sid in restored_set_ids}
+    root = snap_rows.get("picture_set")
+    if root is not None and int(root.id) not in restored:
+        enforce_set_not_locked(
+            session, session.get(PictureSet, root.id), "restore a locked set"
+        )
+    frozen = locked_sets_for_pictures(session, valid_picture_ids)
+    enforce_pictures_not_locked(
+        session,
+        [
+            pid
+            for pid, sets in frozen.items()
+            if any(s["id"] not in restored for s in sets)
+        ],
+        "restore a locked picture",
+    )
+    # The picture guard sees only the sets a picture is in now; the snapshot
+    # may put it back into a set that was locked since.
+    joined = {int(m.set_id) for m in snap_rows.get("picture_set_members", [])}
+    locked = {
+        int(sid)
+        for chunk in chunked(sorted(joined - restored))
+        for sid in locked_set_ids(session, chunk)
+    }
+    for set_id in sorted(locked):
+        enforce_set_not_locked(
+            session, session.get(PictureSet, set_id), "add pictures to a locked set"
+        )
+
+
 class ResourceRestoreMixin:
     """Per-resource and batch restore behaviour.
 
@@ -228,6 +277,8 @@ class ResourceRestoreMixin:
             RestoreInProgressError: If another restore is already running.
             MissingDependenciesError: If parents are missing in live and
                 ``confirm_restore_dependencies`` is False.
+            HTTPException: ``423`` when the restore would change what a live
+                locked set freezes. Nothing is written.
         """
         if not self._restore_lock.acquire(blocking=False):
             raise RestoreInProgressError(
@@ -395,6 +446,7 @@ class ResourceRestoreMixin:
                                 rtype,
                                 rid,
                                 vault_root,
+                                restored_set_ids=batch_missing.get("picture_sets", ()),
                             )
                             total.missing_files_count += sub.missing_files_count
                             total.upserted_count += sub.upserted_count
@@ -445,6 +497,7 @@ class ResourceRestoreMixin:
         resource_id: int,
         vault_root: str,
         confirm_restore_dependencies: bool = False,
+        restored_set_ids: Collection[int] = (),
     ) -> RestoreReport:
         """Upsert resource rows from the snapshot into the live database.
 
@@ -454,6 +507,8 @@ class ResourceRestoreMixin:
             resource_type: Resource type string.
             resource_id: Primary key.
             vault_root: Vault root directory for file existence checks.
+            restored_set_ids: Sets a batch restored from this snapshot before
+                this item; their locks do not refuse it.
 
         Returns:
             RestoreReport with counts.
@@ -586,6 +641,9 @@ class ResourceRestoreMixin:
                     reused,
                 )
                 raise ReusedIdError(reused)
+            _refuse_changes_to_locked_sets(
+                session, snap_rows, valid_picture_ids, restored_set_ids
+            )
             unshare = _live_sets_and_people_to_unshare(
                 session, snap_rows, valid_picture_ids
             )
