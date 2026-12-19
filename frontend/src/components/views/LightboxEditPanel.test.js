@@ -276,7 +276,8 @@ describe("the Edit tab", () => {
     await wrapper.findAll("[role=menuitemradio]")[5].trigger("click");
     await find.trigger("keydown", { key: "Enter" });
     expect(checkedRow(wrapper)).toBe("Edit 5, Image to Image");
-    await find.setValue("STORMY");
+    // Each word on its own, in any order.
+    await find.setValue("sky STORMY");
     const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
     expect(rows).toEqual(["Stormy sky, Image to Image"]);
     // Enter takes the one it found.

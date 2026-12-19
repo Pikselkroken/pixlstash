@@ -652,6 +652,7 @@ import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { errorMessage } from "../../utils/apiError";
+import { hasEveryWord } from "../../utils/utils";
 import {
   MISSING_MODELS,
   MISSING_NODES,
@@ -1041,7 +1042,7 @@ const foundCards = computed(() => {
   const query = pickerQuery.value.trim().toLowerCase();
   if (!findable.value || !query) return menuCards.value;
   return menuCards.value.filter((card) =>
-    (card.name || "Untitled workflow").toLowerCase().includes(query),
+    hasEveryWord(card.name || "Untitled workflow", query),
   );
 });
 

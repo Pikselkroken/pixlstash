@@ -2847,7 +2847,9 @@ filtered by.
   Recently changed / Recently created / Picture count / Name) in the shipped
   `.tbm` popover, *Filter* (below), a spacer, a **Search**
   field (260px, shrinking, an `F` keycap) bound to `store.filters.name` or the
-  templates store's name filter, and then the app-wide tail —
+  templates store's name filter (both find each typed word on its own, in any
+  order: `hasEveryWord` in `utils/utils.js`, which every workflow and model
+  name search uses), and then the app-wide tail —
   `[separator] [TbGlobalActions]` (undo/redo + History, then the rail
   toggle) in its own `--space-3` cluster, `rail-name="inspector"`. There is no title, no Mine | Templates switch and
   no *Add…*: the source is the left sidebar's (`WorkflowsSidebar.vue`, §13.2),
@@ -5642,8 +5644,8 @@ rest state is also why the header keeps **Reset** where the other two menus say
 Clear all: clearing every box here would empty the shelf.
 
 The **name field** (`NameFilterField.vue`) is on the bar and again at the top of Show, both
-bound to `filters.name`. It matches the name the row shows, or its filename, case-blind
-(`rowMatches` in `utils/workflowSets.js`), narrows `visibleRows` per file before stacks fold,
+bound to `filters.name`. It matches the name the row shows, or its filename, case-blind and
+each word on its own, in any order (`rowMatches` in `utils/workflowSets.js`), narrows `visibleRows` per file before stacks fold,
 and counts as one active filter. Like `duplicatesOnly` it is not restored on startup, nor
 written to storage. On the Sets place it narrows the set cards as every Show filter does. The
 app's `F` key focuses the bar's copy, or opens Show on its copy when the bar has folded it.

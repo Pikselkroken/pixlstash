@@ -19,6 +19,7 @@ import {
   getStackColor,
   spanGaps,
   stackEdgeStripe,
+  hasEveryWord,
 } from './utils.js'
 import { composite, contrastRatio } from './contrastAudit.js'
 
@@ -481,5 +482,20 @@ describe('stackEdgeStripe', () => {
     expect(stackEdgeStripe([100, 300], [[250, 280], [120, 140]])).toBe(
       'linear-gradient(to right, transparent 20px, var(--stack-mat) 20px 40px, transparent 40px, transparent 150px, var(--stack-mat) 150px 180px, transparent 180px)',
     )
+  })
+})
+
+describe('hasEveryWord', () => {
+  it('finds each word on its own, in any order, ignoring case', () => {
+    expect(hasEveryWord('Qwen 2 Image Edit', 'qwen image')).toBe(true)
+    expect(hasEveryWord('Qwen 2 Image Edit', '  IMAGE   qwen ')).toBe(true)
+    expect(hasEveryWord('flux1-fill-dev_inpaint', 'flux inpaint')).toBe(true)
+    expect(hasEveryWord('Qwen 2 Image Edit', 'qwen video')).toBe(false)
+  })
+
+  it('matches everything on a blank search, and nothing on a missing name', () => {
+    expect(hasEveryWord('Anything', '   ')).toBe(true)
+    expect(hasEveryWord(null, '')).toBe(true)
+    expect(hasEveryWord(null, 'flux')).toBe(false)
   })
 })

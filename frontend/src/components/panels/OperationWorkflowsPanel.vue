@@ -221,6 +221,7 @@ import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { errorMessage } from "../../utils/apiError";
+import { hasEveryWord } from "../../utils/utils";
 import {
   FIT_CACHE_KEY,
   TRIED_KEY,
@@ -282,12 +283,11 @@ const listed = computed(() => {
  * checks again before it runs. A built-in is switched on and off above. */
 const others = computed(() => {
   const shown = new Set(listed.value.map((card) => card.id));
-  const query = (store.filters.name || "").trim().toLowerCase();
   const rest = store.cards.filter(
     (card) =>
       (!card.built_in || op.value.whyNot(card) || unfit.value.has(card.id)) &&
       !shown.has(card.id) &&
-      (!query || (card.name || "").toLowerCase().includes(query)),
+      hasEveryWord(card.name, store.filters.name),
   );
   const fit = (card) => (op.value.whyNot(card) ? 1 : 0);
   return rest.sort((a, b) => fit(a) - fit(b) || byName(a, b));

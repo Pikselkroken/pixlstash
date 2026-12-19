@@ -2667,6 +2667,11 @@ describe("duplicate copies", () => {
     // The filename, for someone typing what is on disk.
     await store.setFilters({ name: "other_thing_V2" });
     expect(store.visibleRows.map((r) => r.id)).toEqual([2]);
+    // Each word on its own, in any order.
+    await store.setFilters({ name: "style cyanwood" });
+    expect(store.visibleRows.map((r) => r.id)).toEqual([1]);
+    await store.setFilters({ name: "cyanwood v2" });
+    expect(store.visibleRows).toEqual([]);
 
     // A search is not remembered across a reload, and typing one writes
     // nothing to storage.
@@ -3473,6 +3478,11 @@ describe("sets from pictures are hidden, never deleted", () => {
     // By the name a member's card shows when the shelf has no row for it (its
     // block not fetched): set 9's member is not among the rows.
     store.setFilters({ name: "LONELY ink" });
+    expect(drawn()).toEqual([9]);
+    // Each word on its own, in any order: by the set's name, and by a member's.
+    store.setFilters({ name: "up seven" });
+    expect(drawn()).toEqual([7]);
+    store.setFilters({ name: "ink lonely" });
     expect(drawn()).toEqual([9]);
     store.setFilters({ name: "" });
     expect(drawn()).toEqual([7, 8, 9]);

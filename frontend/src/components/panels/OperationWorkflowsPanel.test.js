@@ -74,3 +74,26 @@ describe("OperationWorkflowsPanel's PixlStash section", () => {
     expect(empty).toBe("None of PixlStash's own fits here yet.");
   });
 });
+
+describe("OperationWorkflowsPanel's other workflows", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it("finds each word of the Workflows search on its own, in any order", async () => {
+    setActivePinia(createPinia());
+    const store = useWorkflowsStore();
+    store.cards = [
+      { ...sheet("mine", "Portrait sheet, mine"), built_in: false },
+      { ...sheet("theirs", "Landscape sheet"), built_in: false },
+    ];
+    store.loaded = true;
+    store.setFilters({ name: "mine portrait" });
+    const wrapper = mount(OperationWorkflowsPanel, {
+      props: { operation: "character_sheet" },
+      global: { stubs: { Tooltip: true, "v-icon": true, "v-checkbox-btn": true } },
+    });
+    await flushPromises();
+    expect(wrapper.findAll(".owp-name").map((n) => n.text())).toEqual([
+      "Portrait sheet, mine",
+    ]);
+  });
+});

@@ -418,6 +418,12 @@ describe("the Name filter", () => {
     expect(store.filteredCards.length).toBe(2);
     store.setFilters({ name: " flux PORT" });
     expect(store.filteredCards.map((card) => card.id)).toEqual(["a"]);
+    // Each word on its own, in any order, as the Templates tab reads it.
+    store.setFilters({ name: "portrait  flux" });
+    expect(store.filteredCards.map((card) => card.id)).toEqual(["a"]);
+    store.setFilters({ name: "flux upscale" });
+    expect(store.filteredCards).toEqual([]);
+    store.setFilters({ name: " flux PORT" });
     const chip = store.filterChips.find((c) => c.key === "name");
     expect(chip).toMatchObject({ kind: "Name", value: "flux PORT" });
     chip.remove();
