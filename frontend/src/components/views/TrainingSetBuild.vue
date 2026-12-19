@@ -1702,6 +1702,25 @@ button.cts-stp__s:not([aria-disabled="true"]) {
   opacity: var(--opacity-disabled);
 }
 
+/* High Contrast paints the fill, the unreachable cap and the thumb Canvas, so
+   only the input's frame was left and nothing showed how far it was set. The
+   fill and the thumb are Highlight, as on a native slider, and the cap is
+   GrayText, the system's colour for what cannot be used. */
+@media (forced-colors: active) {
+  .cts-range__fill {
+    background: Highlight;
+  }
+  .cts-range__cap {
+    background: GrayText;
+  }
+  .cts-range--kept .cts-range__input::-webkit-slider-thumb {
+    background: Highlight;
+  }
+  .cts-range--kept .cts-range__input::-moz-range-thumb {
+    background: Highlight;
+  }
+}
+
 .cts-val {
   min-width: 2ch;
   text-align: right;

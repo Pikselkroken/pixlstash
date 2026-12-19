@@ -417,6 +417,15 @@ function clock(seconds) {
   background: rgb(var(--v-theme-on-dark-surface));
 }
 
+/* High Contrast paints the playhead Canvas, so nothing showed where the clip
+   was. It is the position mark, as a slider's thumb is, so Highlight. */
+@media (forced-colors: active) {
+  .storyboard-playhead,
+  .storyboard-playhead::before {
+    background: Highlight;
+  }
+}
+
 /* The whole frame, lifted above its tile and kept inside the strip. */
 .storyboard-preview {
   --preview-half: calc(var(--preview-w) / 2 + var(--space-2) + 1px);
