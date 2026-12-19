@@ -249,6 +249,21 @@ describe("the search pill when the search itself failed", () => {
       label: 'No matches for "lion"',
     });
   });
+
+  // The pill's tip repeats this sentence. A pasted 2,000-character prompt made
+  // the tip taller than the window; the sentence quotes the start of it.
+  it("quotes only the start of a very long query", async () => {
+    answerSearch(() => Promise.resolve({ data: [] }));
+    const query = "a lion on a rock at dusk ".repeat(80).trim();
+    useSearchStore().searchQuery = query;
+    const wrapper = await settle();
+
+    const { label } = wrapper.vm.searchStatus;
+    const quoted = label.match(/^No matches for "(.*)"$/)[1];
+    expect(Array.from(quoted).length).toBeLessThanOrEqual(80);
+    expect(quoted.endsWith("…")).toBe(true);
+    expect(query.startsWith(quoted.slice(0, -1))).toBe(true);
+  });
 });
 
 describe("once the fetch has answered with nothing", () => {

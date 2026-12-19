@@ -5420,6 +5420,19 @@ const searchResultsActive = computed(
     Boolean(setSuggestSet.value),
 );
 
+// The longest query the sentence quotes in full, in characters. The pill's tip
+// repeats the sentence, and a tip holds a short line (WAI-ARIA APG, Tooltip
+// pattern): a pasted prompt of a few thousand characters made it taller than
+// the window. The search field keeps the whole query.
+const STATUS_QUERY_MAX = 80;
+
+function statusQuery(query) {
+  const chars = Array.from(query);
+  if (chars.length <= STATUS_QUERY_MAX) return query;
+  const head = chars.slice(0, STATUS_QUERY_MAX - 1).join("");
+  return `${head.trimEnd()}…`;
+}
+
 /**
  * The status sentence, split into the numeral and the rest so the pill can give
  * the count its own weight without regex-splitting a string that may contain
@@ -5447,7 +5460,7 @@ const searchStatus = computed(() => {
     return { count: n, label: n === 1 ? "match" : "matches" };
   }
   const query = (searchStore.searchQuery || "").trim();
-  const forQuery = query ? ` for "${query}"` : "";
+  const forQuery = query ? ` for "${statusQuery(query)}"` : "";
   // A failed fetch left nothing to count, so "No matches" or "0 similar faces"
   // would describe results nobody has seen. The empty-state card gives the
   // reason and the retry; the pill only says the search did not run.
