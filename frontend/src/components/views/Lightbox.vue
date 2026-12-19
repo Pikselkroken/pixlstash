@@ -1649,6 +1649,7 @@ import {
   getPictureStackId,
   getStackPositionValue,
   moveStackMemberInOrder,
+  rawRows,
   sortStackMembers,
 } from "../../utils/stack.js";
 import { dedupeTagList, getTagList } from "../../utils/tags.js";
@@ -2172,8 +2173,12 @@ const pendingDeletes = ref(new Map());
 const deletePreview = ref(null);
 
 // Membership source for everything that builds the navigation sequence. While
-// open, read the frozen snapshot; otherwise read live `allImages`.
-const lightboxImages = computed(() => {
+// open, read the frozen snapshot; otherwise read live `allImages`. Plain rows:
+// every edit replaces a row or is held in `liveRatings`, and the sequence, its
+// index and its layout each walk the whole library on every delete (#4156).
+const lightboxImages = computed(() => rawRows(membershipImages()));
+
+function membershipImages() {
   if (
     open.value &&
     Array.isArray(frozenAllImages.value) &&
@@ -2182,7 +2187,7 @@ const lightboxImages = computed(() => {
     return frozenAllImages.value;
   }
   return liveImages();
-});
+}
 
 // Opened before the grid had a row (a reload, and always the detached window),
 // the snapshot stays empty and the live list is read instead. It is the grid's

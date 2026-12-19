@@ -896,9 +896,15 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Array<number|string>} ids
    */
   function unghostPictures(ids) {
-    if (!ghostPictureIds.value.length) return;
     const back = new Set((Array.isArray(ids) ? ids : []).map(String));
     if (!back.size) return;
+    // The grid may hold a collapse back for a moment (behind the lightbox).
+    if (collapsingPictureIds.value.some((id) => back.has(String(id)))) {
+      collapsingPictureIds.value = collapsingPictureIds.value.filter(
+        (id) => !back.has(String(id)),
+      );
+    }
+    if (!ghostPictureIds.value.length) return;
     const remaining = ghostPictureIds.value.filter(
       (id) => !back.has(String(id)),
     );

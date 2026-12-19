@@ -1560,6 +1560,7 @@ import {
   getStackPositionValue,
   groupCardsByStackId,
   indexCardsById,
+  rawRows,
   selectNewestStackMember,
   shouldShowStackBadge,
 } from "../../utils/stack.js";
@@ -4394,11 +4395,7 @@ async function deleteSelected(
   // holds only leaders, so we refetch to bring the promoted leader/members back.
   let deletedExpandedStackLeader = false;
   if (!isScrapheapSelection) {
-    const imageById = new Map(
-      (allGridImages.value || [])
-        .filter((img) => img && img.id != null)
-        .map((img) => [String(img.id), img]),
-    );
+    const imageById = indexCardsById(rawRows(allGridImages.value));
 
     const resolved = new Set();
     const collapsedStackIds = new Set();
@@ -4595,7 +4592,8 @@ async function deleteSelected(
       preserveScrollOnNextFetch.value = true;
       debouncedFetchAllGridImages();
     }
-    emit("refresh-sidebar");
+    // Lightbox deletes ask once per run of them (`handleLightboxDelete`).
+    if (!lightboxDelete) emit("refresh-sidebar");
     if (moveTo) {
       showLibraryMoveNotice(moveTo, {
         movedCount: movedIds.size,
@@ -6520,7 +6518,7 @@ const allGridImagesLength = computed(() => allGridImages.value?.length ?? 0);
 // pictures, unprobed videos) fall back to square so justified packing never
 // divides by zero.
 const gridAspectRatios = computed(() =>
-  (allGridImages.value || []).map(displayedAspectRatio),
+  rawRows(allGridImages.value).map(displayedAspectRatio),
 );
 
 const {
@@ -7839,6 +7837,8 @@ function closeLightbox(returnToOrigin = true) {
   // Read before the lightbox goes: the picture it ended on, not the one it
   // was opened on.
   const lastShown = lightboxRef.value?.currentPicture?.() ?? null;
+  // Before anything below counts on the grid's rows or their places.
+  collapseEndedGhosts();
   lightboxOpen.value = false;
   lightboxImageId.value = null;
   lightboxInitialExpandedStackIds.value = [];
@@ -7910,7 +7910,7 @@ function closeLightbox(returnToOrigin = true) {
  */
 function selectAndRevealPicture(picture) {
   if (picture?.id == null) return;
-  const list = allGridImages.value || [];
+  const list = rawRows(allGridImages.value);
   let idx = list.findIndex((img) => String(img?.id) === String(picture.id));
   const stackId = getPictureStackId(picture);
   if (idx < 0 && stackId) {
@@ -9310,6 +9310,7 @@ function openLightboxSegmentDialog() {
 // and never queue auto-repeats or a second delete of the last visible picture.
 const pendingLightboxDeletes = new Set();
 let lightboxDeleteTail = Promise.resolve();
+let sidebarOwedForLightboxDeletes = false;
 
 async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
   const requested = options?.ids ?? (img?.id == null ? [] : [img.id]);
@@ -9355,12 +9356,17 @@ async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
       gesture,
     );
     if (!gesture.cancelled && removed.length) {
+      sidebarOwedForLightboxDeletes = true;
       leaveDeletedLightboxPictures(removed);
     }
   } finally {
     clearPreview?.();
     unregister();
     for (const id of ids) pendingLightboxDeletes.delete(String(id));
+    if (sidebarOwedForLightboxDeletes && !pendingLightboxDeletes.size) {
+      sidebarOwedForLightboxDeletes = false;
+      emit("refresh-sidebar");
+    }
     release();
   }
 }
@@ -9738,7 +9744,7 @@ watch(ghostedIdSet, (set) => {
 watch(allGridImages, () => {
   if (operationStore.ghostState !== GHOST_PENDING) return;
   const present = new Set(
-    (allGridImages.value || []).map((img) => String(getPictureId(img?.id))),
+    rawRows(allGridImages.value).map((img) => String(getPictureId(img?.id))),
   );
   const anyGone = operationStore.ghostPictureIds.some(
     (id) => !present.has(String(getPictureId(id))),
@@ -9746,15 +9752,36 @@ watch(allGridImages, () => {
   if (anyGone) operationStore.dropGhosts();
 });
 
-// The store hands back the ids whose window has closed.
+// The store hands back the ids whose window has closed. Behind an open
+// lightbox nobody sees the gap close, and each delete there ends the one
+// before it: rebuilding a large grid per delete held up the next one (#4156).
+// They are dropped together once the deletes pause, or as the lightbox closes.
+const LIGHTBOX_COLLAPSE_DELAY_MS = 1000;
+let ghostCollapseTimer = null;
+
+function collapseEndedGhosts() {
+  clearTimeout(ghostCollapseTimer);
+  ghostCollapseTimer = null;
+  const doomed = operationStore.takeCollapsingGhosts();
+  if (doomed.length) void collapseGhostedImages(doomed);
+}
+
 watch(
   () => operationStore.collapsingPictureIds,
   (ids) => {
     if (!ids || !ids.length) return;
-    const doomed = operationStore.takeCollapsingGhosts();
-    if (doomed.length) void collapseGhostedImages(doomed);
+    if (!lightboxOpen.value) {
+      collapseEndedGhosts();
+      return;
+    }
+    clearTimeout(ghostCollapseTimer);
+    ghostCollapseTimer = setTimeout(
+      collapseEndedGhosts,
+      LIGHTBOX_COLLAPSE_DELAY_MS,
+    );
   },
 );
+onUnmounted(() => clearTimeout(ghostCollapseTimer));
 
 /** Pixel top of a grid item, in whichever layout mode is active. */
 function gridItemTopOffset(index) {
@@ -9823,7 +9850,7 @@ async function collapseGhostedImages(ids) {
     const doomed = new Set(
       ids.map((id) => String(getPictureId(id))).filter((id) => id !== "null"),
     );
-    const list = allGridImages.value || [];
+    const list = rawRows(allGridImages.value);
     for (let i = 0; i < list.length; i += 1) {
       const pictureId = getPictureId(list[i]?.id);
       if (pictureId === null || doomed.has(String(pictureId))) continue;
@@ -9841,7 +9868,7 @@ async function collapseGhostedImages(ids) {
 
   if (anchorId === null || !wrapper) return;
   await nextTick();
-  const newIndex = (allGridImages.value || []).findIndex(
+  const newIndex = rawRows(allGridImages.value).findIndex(
     (img) => getPictureId(img?.id) === anchorId,
   );
   if (newIndex < 0) return;
@@ -9863,9 +9890,11 @@ function removeImagesById(imageIds) {
     imageIds.map((id) => getPictureId(id)).filter((id) => id !== null),
   );
   const removeId = (img) => dIds.has(getPictureId(img?.id));
-  allGridImages.value = allGridImages.value.filter((img) => !removeId(img));
+  allGridImages.value = rawRows(allGridImages.value).filter(
+    (img) => !removeId(img),
+  );
   if (Array.isArray(lastFetchedGridImages.value)) {
-    lastFetchedGridImages.value = lastFetchedGridImages.value.filter(
+    lastFetchedGridImages.value = rawRows(lastFetchedGridImages.value).filter(
       (img) => !removeId(img),
     );
   }
