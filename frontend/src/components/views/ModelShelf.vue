@@ -1553,7 +1553,10 @@ async function confirmForget() {
     message: many
       ? "Their files are already gone. This also deletes the names, base models and trigger words recorded for them."
       : "Its file is already gone. This also deletes the name, base model and trigger words recorded for it.",
-    warning: "There is no undo for this.",
+    loss: {
+      count: forgettable.length,
+      label: many ? "models" : "model",
+    },
     confirmLabel: many ? "Forget them" : "Forget it",
     danger: true,
   });
@@ -1699,8 +1702,15 @@ async function askAndDelete(permanent) {
       (leftBehind ? ` ${leftBehind}` : "") +
       inSets,
     warning: permanent
-      ? "There is no undo for this."
+      ? ""
       : `A very large file may be too big for the ${trash} and be deleted outright.`,
+    // Not for the trash: that delete has an Undo.
+    loss: permanent
+      ? {
+          count: ids.length,
+          label: many ? "models and their files" : "model and its file",
+        }
+      : null,
     confirmLabel: permanent ? "Delete permanently" : `Move to ${trash}`,
     danger: true,
   });
