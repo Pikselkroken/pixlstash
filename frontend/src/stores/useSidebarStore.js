@@ -52,6 +52,9 @@ const FILMSTRIP_RATINGS_KEY = "pixlstash:filmstripRatings";
 // the reader left it.
 const REVIEWS_RAIL_KEY = "pixlstash:reviewsRailOpen";
 
+// The lightbox's map of a zoomed picture, folded to a small button.
+const ZOOM_MAP_COLLAPSED_KEY = "pixlstash:zoomMapCollapsed";
+
 // Width: full sidebar vs. narrow icon dock. Set in Settings → Appearance.
 const SIDEBAR_DOCKED_KEY = "pixlstash:sidebarDocked";
 
@@ -70,6 +73,7 @@ export const useSidebarStore = defineStore("sidebar", () => {
   const lightboxRailOpen = ref(loadFlag(LIGHTBOX_RAIL_KEY, true));
   const filmstripRatings = ref(loadFlag(FILMSTRIP_RATINGS_KEY, true));
   const reviewsRailOpen = ref(loadFlag(REVIEWS_RAIL_KEY, true));
+  const zoomMapCollapsed = ref(loadFlag(ZOOM_MAP_COLLAPSED_KEY, false));
   // Bumped by whichever screen owns a selection-describing inspector when its
   // selection changes to something NEW. The closed-inspector edge tab and the
   // rail toggle's glyph both play their one-shot nudge on it. A counter, like
@@ -156,6 +160,11 @@ export const useSidebarStore = defineStore("sidebar", () => {
     saveFlag(REVIEWS_RAIL_KEY, reviewsRailOpen.value);
   }
 
+  function toggleZoomMap() {
+    zoomMapCollapsed.value = !zoomMapCollapsed.value;
+    saveFlag(ZOOM_MAP_COLLAPSED_KEY, zoomMapCollapsed.value);
+  }
+
   // A deep link's "show me": opened, not persisted. Opening the rail to answer
   // one request is not the reader choosing to keep it open, and persisting it
   // would leave every later session with a rail they never asked for.
@@ -218,6 +227,7 @@ export const useSidebarStore = defineStore("sidebar", () => {
     lightboxRailOpen,
     filmstripRatings,
     reviewsRailOpen,
+    zoomMapCollapsed,
     inspectorNudge,
     tasksPillRequest,
     cardTabRequest,
@@ -236,6 +246,7 @@ export const useSidebarStore = defineStore("sidebar", () => {
     toggleLightboxRail,
     toggleFilmstripRatings,
     toggleReviewsRail,
+    toggleZoomMap,
     showTasksTab,
     showCardInInspector,
     requestTagField,

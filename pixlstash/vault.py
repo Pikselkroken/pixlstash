@@ -8,6 +8,7 @@ import time
 import threading
 import numpy as np
 
+from functools import partial
 from pathlib import Path
 from typing import Collection, Optional
 from concurrent.futures import Future
@@ -561,6 +562,10 @@ class Vault:
                 (self.image_root, *self.reference_folder_roots(validated=False)),
                 self.reference_folder_mount_points(),
             )
+        )
+        # A picture that moved is not missing; by the root the stages read from.
+        self.db.unprocessable_images.use_moves(
+            partial(self.db.picture_moved_from, self.image_root)
         )
         from pixlstash.tasks import (
             TaskType,
