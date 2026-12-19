@@ -553,6 +553,33 @@ describe("Lightbox zoom - pan", () => {
     });
     expect(mediaTransform(wrapper)).toEqual({ x: 0, y: 0, scale: 1 });
   });
+
+  // On a touch screen the browser takes a finger drag as its own pan unless
+  // the element says otherwise, and cancels the pointer stream after a few
+  // pixels, so a zoomed picture moved ~20px and stopped. jsdom does no
+  // layout or touch-action, so this reads the rules from the stylesheet.
+  it("leaves a finger drag to the pan while zoomed, and to the draw layer", async () => {
+    const wrapper = await openMeasured();
+    const media = wrapper.find(".lightbox-media");
+    expect(media.classes()).not.toContain("lightbox-media--zoomed");
+    press("z");
+    await wrapper.vm.$nextTick();
+    expect(media.classes()).toContain("lightbox-media--zoomed");
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(
+      `${process.cwd()}/src/components/views/Lightbox.css`,
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const ruleOf = (selector) =>
+      css
+        .split("}")
+        .find((rule) => rule.split("{")[0].trim() === selector)
+        ?.split("{")[1] ?? "";
+    expect(ruleOf(".lightbox-media.lightbox-media--zoomed")).toMatch(
+      /touch-action:\s*none/,
+    );
+    expect(ruleOf(".lightbox-draw-layer")).toMatch(/touch-action:\s*none/);
+  });
 });
 
 describe("Lightbox zoom - the readout and the announcer", () => {
@@ -795,6 +822,37 @@ describe("Lightbox exits - dark area and middle click", () => {
     } finally {
       vi.mocked(Date.now).mockRestore();
       delete document.elementFromPoint;
+      window.innerWidth = width;
+    }
+  });
+
+  it.each([
+    ["at fit, steps to the next picture", () => {}, true],
+    ["zoomed, is the pan and stays", () => press("z"), false],
+    ["drawing a box, stays", (w) => w.vm.beginDrawMode("face"), false],
+  ])("phone, a quick finger swipe %s", async (_n, setUp, steps) => {
+    const width = window.innerWidth;
+    window.innerWidth = 800;
+    try {
+      const wrapper = await openLetterboxed();
+      setUp(wrapper);
+      await wrapper.vm.$nextTick();
+      const before = wrapper.find(".lightbox-img").attributes("src");
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+      const canvas = wrapper.find(".lightbox-canvas").element;
+      const fire = (type, { x, y }) => {
+        const ev = new MouseEvent(type, { bubbles: true });
+        ev.touches = ev.changedTouches = [{ clientX: x, clientY: y }];
+        canvas.dispatchEvent(ev);
+      };
+      fire("touchstart", { x: 400, y: 300 });
+      fire("touchmove", { x: 300, y: 300 });
+      fire("touchend", { x: 300, y: 300 });
+      await flush();
+      const after = wrapper.find(".lightbox-img").attributes("src");
+      expect(after !== before).toBe(steps);
+    } finally {
+      vi.mocked(Date.now).mockRestore();
       window.innerWidth = width;
     }
   });

@@ -356,7 +356,10 @@
           <div
             class="lightbox-media"
             :style="mediaTransformStyle"
-            :class="{ panning: isPanning }"
+            :class="{
+              panning: isPanning,
+              'lightbox-media--zoomed': isZoomed,
+            }"
             @pointerdown="onPanStart"
             @pointermove="onPanMove"
             @pointerup="onPanEnd"
@@ -7303,8 +7306,15 @@ function onTouchEnd(event) {
   const swipeThreshold = 50;
   const maxVertical = 80;
   const maxTime = 600;
+  // Zoomed, drawing or painting, the drag was the pan, the box or the stroke.
+  const dragHasUse = isZoomed.value || drawMode.value || paintActive.value;
 
-  if (absX >= swipeThreshold && absY <= maxVertical && elapsed <= maxTime) {
+  if (
+    !dragHasUse &&
+    absX >= swipeThreshold &&
+    absY <= maxVertical &&
+    elapsed <= maxTime
+  ) {
     if (dx > 0) {
       showPrevImage();
     } else {

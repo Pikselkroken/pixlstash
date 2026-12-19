@@ -533,6 +533,13 @@
   cursor: grabbing;
 }
 
+/* Zoomed in, a drag is the pan. Without this a touch screen takes a finger
+   drag as its own scroll and cancels the pointer stream a few pixels in. At
+   fit the browser keeps the gesture. */
+.lightbox-media.lightbox-media--zoomed {
+  touch-action: none;
+}
+
 .lightbox-img,
 .lightbox-video {
   max-width: 100%;
@@ -1065,6 +1072,8 @@
      takes every pointerdown until a box is drawn or cancelled. */
   z-index: var(--z-dropdown);
   cursor: crosshair;
+  /* A finger drag draws the box, as on the Paint layer below. */
+  touch-action: none;
 }
 
 /* The Edit tab's Paint tools take the pointer over the picture. Positioned,
