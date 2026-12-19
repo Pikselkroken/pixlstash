@@ -286,9 +286,13 @@ let recipeRead = null;
 const runDialogStore = useRunDialogStore();
 
 // Read only while the rail shows the picture: a shut rail or the lightbox
-// over it (which reads its own) costs no read per selection change.
+// over it (which reads its own) costs no read per selection change. Nor in the
+// Scrapheap: the server reads no deleted picture's recipe, so the read could
+// only fail.
 const recipePictureId = computed(() =>
-  sidebarStore.statsOpen && !props.covered ? oneId.value : null,
+  sidebarStore.statsOpen && !props.covered && !isScrapheapView.value
+    ? oneId.value
+    : null,
 );
 watch(
   recipePictureId,

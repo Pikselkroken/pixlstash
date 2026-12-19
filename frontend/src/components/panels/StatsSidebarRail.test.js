@@ -1522,4 +1522,12 @@ describe("one picture's Recipe tab", () => {
     await flush();
     expect(getPictureRecipe).toHaveBeenCalledTimes(1);
   });
+
+  it("reads nothing in the Scrapheap, where the server keeps no recipe", async () => {
+    useSelectionStore().selectedCharacter = String(SCRAPHEAP_PICTURES_ID);
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    expect(getPictureRecipe).not.toHaveBeenCalled();
+    expect(tabNames(wrapper)).toEqual([]);
+  });
 });
