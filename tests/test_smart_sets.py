@@ -976,7 +976,7 @@ def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, cap
         client, "Refresh fails", "tag=smart-refresh-fails", project_ids=[project_id]
     )
 
-    def fail(server_, set_ids=None):
+    def fail(server_, set_ids=None, origin_client_id=None):
         raise RuntimeError("refresh broke")
 
     monkeypatch.setattr("pixlstash.routes.projects.refresh_smart_sets", fail)
@@ -988,3 +988,84 @@ def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, cap
     [record] = [r for r in caplog.records if "refresh broke" in r.getMessage()]
     assert f"[{set_id}]" in record.getMessage()
     assert f"project {project_id}" in record.getMessage()
+
+
+def _refresh_events(monkeypatch, server):
+    """The CHANGED_PICTURES events smart-set refreshes send from now on."""
+    events = []
+    real_notify = server.vault.notify
+
+    def capture(event_type, data=None):
+        if (
+            event_type == EventType.CHANGED_PICTURES
+            and isinstance(data, dict)
+            and data.get("source") == smart_set_refresher.SMART_SET_SOURCE
+        ):
+            events.append(data)
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", capture)
+    return events
+
+
+def test_a_refresh_a_route_runs_names_the_tab_that_asked(env, monkeypatch):
+    """Creating, resetting and the project delete each refresh smart sets, and
+    the tab that asked sees its own change: the events carry its client id, so
+    it does not take its own change for one from outside the app."""
+    server, client = env
+    tab = {"X-Client-Id": "test-tab-smart-origin"}
+    a, b = _pictures(server, "smart-origin", [5, 5])
+    project_id = client.post("/projects", json={"name": "Origin scope"}).json()["id"]
+    r = client.patch(
+        "/pictures/project", json={"picture_ids": [a], "project_id": project_id}
+    )
+    assert r.status_code == 200, r.text
+    events = _refresh_events(monkeypatch, server)
+
+    r = client.post(
+        "/picture_sets",
+        json={
+            "name": "Origin",
+            "smart_filter": "tag=smart-origin",
+            "project_ids": [project_id],
+        },
+        headers=tab,
+    )
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    assert _members(client, set_id) == {a}
+    created = list(events)
+
+    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
+    events.clear()
+    r = client.patch(f"/picture_sets/{set_id}", json={"smart_reset": True}, headers=tab)
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    reset = list(events)
+
+    events.clear()
+    r = client.delete(f"/projects/{project_id}", headers=tab)
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a, b}
+    deleted = list(events)
+
+    for route, sent in (("create", created), ("reset", reset), ("delete", deleted)):
+        assert sent, f"{route} sent no refresh event"
+        assert {e.get("origin_client_id") for e in sent} == {"test-tab-smart-origin"}, (
+            route,
+            sent,
+        )
+
+
+def test_a_background_refresh_names_no_tab(env, monkeypatch):
+    server, client = env
+    (a,) = _pictures(server, "smart-no-origin", [1])
+    set_id = _smart(client, "No origin", "tag=smart-no-origin&min_score=4")
+    events = _refresh_events(monkeypatch, server)
+    _set_score(server, a, 5)
+
+    refresh_smart_sets(server)
+
+    assert _members(client, set_id) == {a}
+    assert events
+    assert all(e.get("origin_client_id") is None for e in events)

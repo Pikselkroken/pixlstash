@@ -52,6 +52,7 @@ import {
 } from "../stores/useViewStore";
 
 const LIKENESS_GROUPS_SORT_KEY = "LIKENESS_GROUPS";
+const RANDOM_SORT_KEY = "RANDOM";
 const GRID_LOAD_NOTICE_KEY = "grid-load-failed";
 
 /**
@@ -229,6 +230,7 @@ export function useGridFetch(
       searchQuery: searchStore.searchQuery ?? "",
       selectedSort: sortStore.selectedSort ?? "",
       selectedDescending: sortStore.selectedDescending ?? null,
+      randomSeed: sortStore.randomSeed ?? null,
       stackThreshold: sortStore.stackThreshold ?? null,
       mediaTypeFilter: filterStore.mediaTypeFilter ?? "all",
       impossibleSources: filterStore.impossibleSources ?? [],
@@ -450,6 +452,9 @@ export function useGridFetch(
     } else {
       if (sortStore.selectedSort && sortStore.selectedSort.trim()) {
         params.append("sort", sortStore.selectedSort.trim());
+      }
+      if (getActiveSortKey() === RANDOM_SORT_KEY) {
+        params.append("sort_seed", String(sortStore.randomSeed));
       }
       if (typeof sortStore.selectedDescending === "boolean") {
         params.append(
@@ -679,7 +684,12 @@ export function useGridFetch(
     let sortedFetchStartedAt = 0;
     const selectionParams = new URLSearchParams();
     _appendSelectionParams(selectionParams);
-    const foldsStacks = !selectionParams.has("only_deleted");
+    // The Scrapheap and the Random sort list every stack member, so the grid
+    // must not fold them (#3822). A search ignores the sort and still folds.
+    const hasSearchQuery = !!searchStore.searchQuery?.trim();
+    const foldsStacks =
+      !selectionParams.has("only_deleted") &&
+      !(activeSortKey === RANDOM_SORT_KEY && !hasSearchQuery);
     const fetchPhaseTimings = {
       countMs: null,
       placeholderMs: null,
@@ -1055,8 +1065,13 @@ export function useGridFetch(
           sortStore.selectedSimilarityCharacter
             ? `&reference_character_id=${encodeURIComponent(sortStore.selectedSimilarityCharacter)}`
             : "";
+        // The Random sort keeps one order across pages only with its seed.
+        const _seedSuffix =
+          _sort?.toUpperCase() === RANDOM_SORT_KEY
+            ? `&sort_seed=${encodeURIComponent(sortStore.randomSeed)}`
+            : "";
         const _sortSuffix = _sort
-          ? `&sort=${encodeURIComponent(_sort)}&descending=${_desc}${_refCharSuffix}`
+          ? `&sort=${encodeURIComponent(_sort)}&descending=${_desc}${_refCharSuffix}${_seedSuffix}`
           : "";
         // Build character/set + project filter params for count and stream URLs.
         const _charP = new URLSearchParams();

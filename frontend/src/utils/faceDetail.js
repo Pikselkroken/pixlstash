@@ -109,6 +109,33 @@ export function defaultFace(faces, blocked) {
   );
 }
 
+// Blend: how far past the face's box the redraw reaches and fades out, as a
+// fraction of the face's shorter side. The box alone keeps the redraw at full
+// strength up to where it crosses hair and neck, and the crop node's own
+// fixed blend then fades it out over about 10 px on any face: a seam. Growing
+// the mask by the same amount it is feathered keeps the face itself at full
+// strength, and the larger mask also widens the crop's context.
+export const FACE_BLEND_DEFAULT = 0.1;
+export const FACE_BLEND_MAX = 0.25;
+// The server's cap on a selection's grow and feather (`MAX_GROW` and
+// `MAX_FEATHER` in pixlstash/services/edit_selection.py).
+export const FACE_BLEND_MAX_PX = 100;
+
+/**
+ * Blend's grow and feather in px, for the face at *box* (a rect step's
+ * fractions) on a picture of *width* x *height*; 0 when the size is unknown.
+ */
+export function faceBlendPx(box, width, height, blend) {
+  if (!Array.isArray(box) || !(width > 0) || !(height > 0)) return 0;
+  const side = Math.min(box[2] * width, box[3] * height);
+  return Math.min(Math.max(Math.round(side * blend), 0), FACE_BLEND_MAX_PX);
+}
+
+/** *selection* grown and feathered by *px*, as the run sends it. */
+export function blendedSelection(selection, px) {
+  return px > 0 ? { ...selection, refine: { grow: px, feather: px } } : selection;
+}
+
 /** The run's `selection`: the face's box as fractions of the picture. */
 export function faceSelection(face, width, height) {
   const [x1, y1, x2, y2] = face.bbox;

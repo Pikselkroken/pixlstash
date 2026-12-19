@@ -847,8 +847,7 @@ def _text_to_sheet(out: dict, nodes: dict, inputs: dict) -> dict:
     Raises:
         SheetConversionRefused: The sampler does not start from an empty
             latent, the prompt is not read from one ``CLIPTextEncode`` of its
-            own (the negative's too would be read as regions), or the graph
-            already encodes it as a layout.
+            own (the negative's too would be read as regions).
     """
     source = nodes.get(str(inputs["latent_image"][0])) or {}
     source_class = source.get("class_type", "")
@@ -867,8 +866,7 @@ def _text_to_sheet(out: dict, nodes: dict, inputs: dict) -> dict:
         positive, negative = (), ()
     if not positive:
         raise SheetConversionRefused(
-            "PixlStash does not find one prompt in this workflow. Only a "
-            "workflow with one prompt can be made into a sheet workflow."
+            "PixlStash does not find one prompt in it to write the sheet into."
         )
     # Every encoder of the one prompt takes the layout, so none of them draws
     # a sheet the others do not.
@@ -880,7 +878,7 @@ def _text_to_sheet(out: dict, nodes: dict, inputs: dict) -> dict:
             )
         encoder = out[node_id]
         if encoder["class_type"] == SHEET_LAYOUT_ENCODER:
-            raise SheetConversionRefused("This workflow already draws sheets.")
+            continue
         # ponytail: CLIPTextEncode only, the encoder of nearly every text-to-image
         # template. One with fields of its own (SDXL's text_g / text_l, Flux 1's
         # clip_l / t5xxl) needs a layout encoder that takes them.
@@ -893,7 +891,7 @@ def _text_to_sheet(out: dict, nodes: dict, inputs: dict) -> dict:
     for node_id in positive:
         encoder = out[node_id]
         encoder["class_type"] = SHEET_LAYOUT_ENCODER
-        encoder.setdefault("inputs", {})["region_strength"] = 1.0
+        encoder.setdefault("inputs", {}).setdefault("region_strength", 1.0)
     # As the edit path's copy: a sheet PixlStash cannot collect is lost.
     _save_with_save_image(nodes)
     return out
@@ -912,9 +910,9 @@ def convert_to_sheet(graph: dict) -> dict:
     saves with ``SaveImage``. *graph* is not modified.
 
     Raises:
-        SheetConversionRefused: There is not exactly one sampler, the canvas
-            already has a size of its own, the sampler starts from something
-            this cannot replace, or the picture does not reach a reference
+        SheetConversionRefused: There is not exactly one sampler, the sampler
+            starts from something this cannot replace, or the picture does not
+            reach a reference
             input. A graph that reads no picture is text to image, made over
             by :func:`_text_to_sheet` instead and refused as it refuses.
     """
@@ -933,15 +931,13 @@ def convert_to_sheet(graph: dict) -> dict:
     ]
     if len(samplers) != 1:
         raise SheetConversionRefused(
-            f"This workflow samples in {len(samplers)} passes. Only a "
-            "single-pass workflow can be made into a sheet workflow."
+            f"It samples in {len(samplers)} passes, and a sheet is drawn in one."
         )
     inputs = samplers[0]["inputs"]
     if not any(is_picture_loader(cls) for cls in classes):
         return _text_to_sheet(out, nodes, inputs)
     source = nodes.get(str(inputs["latent_image"][0])) or {}
     source_class = source.get("class_type", "")
-    switched = False
     if "Switch" in source_class:
         # A switch between the picture's own latent and an empty canvas
         # (Qwen-Image 2.1's template): the copy takes the canvas.
@@ -961,7 +957,6 @@ def convert_to_sheet(graph: dict) -> dict:
             inputs["latent_image"] = list(canvas)
             source = nodes[str(canvas[0])]
             source_class = source["class_type"]
-            switched = True
     width, height = SIZES["large"]
     if re.search(r"Empty.*Latent", source_class):
         size = source.setdefault("inputs", {})
@@ -970,11 +965,6 @@ def convert_to_sheet(graph: dict) -> dict:
             for name in ("width", "height")
             if is_link(size.get(name))
         }
-        if not linked and not switched:
-            raise SheetConversionRefused(
-                "This workflow already draws at a size of its own, so it can "
-                "draw a sheet as it is."
-            )
         size["width"], size["height"] = width, height
         # Whatever else was sized from the picture (FLUX.2's scheduler, which
         # shifts its sigmas by the canvas's area) follows the canvas.

@@ -3633,7 +3633,7 @@
     "tests/test_pipeline_stage_contracts.py::test_the_two_maintenance_finders_still_declare_depends_on": 0.0,
     "tests/test_pipeline_throughput_verification.py::test_a_tag_task_starts_before_the_face_stage_drains_when_the_gpu_has_a_gap": 57.58,
     "tests/test_pipeline_throughput_verification.py::test_tag_and_clip_work_is_found_while_the_face_stage_is_in_flight": 66.05,
-    "tests/test_pipeline_throughput_verification.py::test_the_idle_sweep_releases_the_models_only_when_progress_is_polled": 35.69,
+    "tests/test_pipeline_throughput_verification.py::test_the_idle_sweep_releases_the_models_not_the_drain": 35.69,
     "tests/test_pipeline_throughput_verification.py::test_video_faces_land_in_source_pixels_alongside_stills": 25.87,
     "tests/test_pixlstash_tagger_dinov3.py::test_a_missing_config_is_named_rather_than_crashing_in_transformers": 0.01,
     "tests/test_pixlstash_tagger_dinov3.py::test_gradcam_runs_on_a_non_square_token_grid": 0.06,
