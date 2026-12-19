@@ -324,6 +324,83 @@ def test_an_original_that_needs_a_re_encode(
             assert img.getexif().get(0x0110) is None
 
 
+def test_a_turned_tiff_sent_as_png_never_uses_the_turned_picture_cache(server):
+    """The turned-picture cache file keeps the original's ``.tif`` name, and a
+    cache hit is sent with the type that name maps to. A TIFF sent as a PNG,
+    to its owner or through a share link, is rendered from the stored file
+    every time: the cache is not filled with PNG bytes, and a TIFF already in
+    it (as a download leaves) is not read."""
+    rel = os.path.join("render-cache", "tiff", "scan.tif")
+    path = os.path.join(server.vault.image_root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # Left half red, right half blue: turned upright (orientation 6, a quarter
+    # turn clockwise) the red half is on top.
+    stored = Image.new("RGB", (16, 8), (200, 0, 0))
+    stored.paste((0, 0, 200), (8, 0, 16, 8))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    stored.save(path, format="TIFF", exif=exif)
+    upright = list(stored.transpose(Image.Transpose.ROTATE_270).getdata())
+    pic_id = _add_picture(server, rel)
+
+    def _turn(session):
+        pic = session.get(Picture, pic_id)
+        pic.orientation = 6
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn)
+    cache = os.path.splitext(path)[0] + ORIENTED_CACHE_SUFFIX + ".tif"
+
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        link = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=pic_id,
+            watermark=False,
+        )
+        visitor = TestClient(server.api)
+        try:
+
+            def _both():
+                return {
+                    "owner": owner.get(f"/pictures/{pic_id}.tif"),
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    "shared": visitor.get(f"http://testserver/share/{link}.tif"),
+                }
+
+            first = _both()
+            assert not os.path.exists(cache)
+            # A newer TIFF of other pixels in the cache, which a read of it
+            # would send.
+            decoy = BytesIO()
+            Image.new("RGB", (8, 16), (0, 200, 0)).save(decoy, format="TIFF")
+            with open(cache, "wb") as fh:
+                fh.write(decoy.getvalue())
+            future = time.time() + 60
+            os.utime(cache, (future, future))
+            second = _both()
+        finally:
+            visitor.close()
+    finally:
+        owner.close()
+
+    with open(cache, "rb") as fh:
+        assert fh.read() == decoy.getvalue()
+    for name, response in [*first.items(), *second.items()]:
+        assert response.status_code == 200, (name, response.text)
+        assert response.headers["content-type"] == "image/png", name
+        with Image.open(BytesIO(response.content)) as img:
+            assert img.format == "PNG", name
+            assert list(img.convert("RGB").getdata()) == upright, name
+
+
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
     """Header values are Latin-1, so the suggested name is sent percent-encoded
     as ``filename*`` instead of failing the response."""
