@@ -916,14 +916,17 @@ async function loadPaints(pictureId, seq) {
   }
 }
 
-/** Saves a body area for a picture and person, in its turn on the save queue. */
+/** Saves a body area for a picture and person, in its turn on the save queue. The change was noted when it was made:
+ * this may run because the person was switched, with another one in view. */
 function savePaint(pictureId, characterId, payload) {
-  return runSave(async () => {
-    const entry = await putSkinPaint(pictureId, characterId, payload);
-    if (work.value?.id === pictureId) {
-      paints.value = [...paints.value.filter((p) => p.character_id !== characterId), entry];
-    }
-  });
+  return queueSave(() =>
+    attemptSave(async () => {
+      const entry = await putSkinPaint(pictureId, characterId, payload);
+      if (work.value?.id === pictureId) {
+        paints.value = [...paints.value.filter((p) => p.character_id !== characterId), entry];
+      }
+    }),
+  );
 }
 
 /** Saves one area for the picture and person it was made for. The area lives on the original, so an area filled
@@ -1155,10 +1158,11 @@ function clearPreview() {
 }
 
 
-/** The user changed what the picture shows. A result is previewed only from then on, never for what loading it sets. */
-function noteUserChange() {
-  if (!isResult.value || changedPeople.value.includes(personId.value)) return;
-  changedPeople.value = [...changedPeople.value, personId.value];
+/** The user changed what the picture shows of a person. A result is previewed only from then on, never for what
+ * loading it sets. */
+function noteUserChange(who = personId.value) {
+  if (!isResult.value || changedPeople.value.includes(who)) return;
+  changedPeople.value = [...changedPeople.value, who];
 }
 
 async function refreshPreview() {
@@ -1367,18 +1371,23 @@ async function undoStrength(saved) {
   nextTick(() => root.value?.querySelector(`[data-testid="skin-detail-strength-${saved.layerId}"]`)?.focus());
 }
 
-/** Saves a change after any save still out, keeping the user's message on failure. */
+/** Saves a change to the person in view after any save still out. On a result it counts as a change to that person,
+ * whoever is in view once it lands, and not on another picture opened meanwhile. */
 function runSave(run) {
-  return queueSave(() => attemptSave(run));
+  const who = personId.value;
+  const pictureId = props.picture?.id;
+  return queueSave(async () => {
+    const ok = await attemptSave(run);
+    if (ok && props.picture?.id === pictureId) noteUserChange(who);
+    return ok;
+  });
 }
 
+/** Runs one save in its turn, keeping the user's message on failure. */
 async function attemptSave(run) {
-  const changed = props.picture?.id;
   saving.value = true;
   try {
     await run();
-    // Not the result the reader has stepped to since.
-    if (props.picture?.id === changed) noteUserChange();
     return true;
   } catch (e) {
     console.error("Couldn't save the skin detail change", e);

@@ -1217,6 +1217,67 @@ describe("SkinDetailSection: settings and body freckles", () => {
       expect(skinApi.previewSkinDetail.mock.calls.at(-1)[1]).toEqual(both);
     });
 
+    // Person 4 is not on the result: marked as changed, they would be drawn on it.
+    it("a layer saved after a switch counts for the person it was added to", async () => {
+      skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: 41, format: "png", people: { 3: DRAWN } });
+      let land;
+      skinApi.createSkinLayer.mockImplementation(() => new Promise((r) => (land = r)));
+      const wrapper = mountSection();
+      await settle();
+      await wrapper.get('[data-testid="skin-detail-add-layer"]').trigger("click");
+      await wrapper.findAll("button.ctx-item").find((b) => b.text().startsWith("Freckles")).trigger("click");
+      await settle();
+      wrapper.vm.onPersonPick(4);
+      await settle();
+      land({ ...LAYERS[2], id: 11 });
+      await pause();
+      expect(wrapper.get('[data-testid="skin-detail-apply"]').attributes("disabled")).toBeUndefined();
+      expect(Object.keys(skinApi.previewSkinDetail.mock.calls.at(-1)[1])).toEqual(["3"]);
+    });
+
+    it("a body area saved by the switch itself does not count for the person switched to", async () => {
+      const paint = fakePaint(DOC);
+      skinApi.getSkinDetailOriginal.mockResolvedValue({
+        original_id: 41,
+        format: "png",
+        people: { 3: { ...DRAWN, paint: { layer_id: 9, selection: DOC } } },
+      });
+      const wrapper = mountSection({ paint });
+      await settle();
+      await wrapper.get('[data-testid="skin-body-edit-area"]').trigger("click");
+      paint.selection.value = DOC2;
+      await settle();
+      wrapper.vm.onPersonPick(4);
+      await pause();
+      expect(skinApi.putSkinPaint).toHaveBeenCalledWith(41, 3, expect.objectContaining({ selection: DOC2 }));
+      expect(Object.keys(skinApi.previewSkinDetail.mock.calls.at(-1)[1])).toEqual(["3"]);
+    });
+
+    it("a save queued on an ordinary picture does not change the result opened next", async () => {
+      skinApi.getSkinDetailOriginal.mockImplementation(async (id) =>
+        id === 43 ? { original_id: 41, format: "png", people: { 3: DRAWN } } : { original_id: null, format: null },
+      );
+      const lands = [];
+      skinApi.patchSkinSet.mockImplementation(() => new Promise((r) => lands.push(r)));
+      const wrapper = mountSection();
+      await settle();
+      for (const [id, value] of [[7, "0.6"], [8, "0.4"]]) {
+        const slider = wrapper.get(`[data-testid="skin-detail-strength-${id}"]`);
+        await slider.setValue(value);
+        await slider.trigger("change");
+      }
+      // One save out, the other behind it: it runs with the result already on screen.
+      await vi.waitFor(() => expect(lands).toHaveLength(1));
+      await wrapper.setProps({ picture: { id: 43, format: "png" } });
+      await pause();
+      lands[0]();
+      await settle();
+      expect(lands).toHaveLength(2);
+      lands[1]();
+      await pause();
+      expect(wrapper.get('[data-testid="skin-detail-apply"]').attributes("disabled")).toBeDefined();
+    });
+
     it("a change on an ordinary picture previews nothing over the result opened next", async () => {
       skinApi.getSkinDetailOriginal.mockImplementation(async (id) =>
         id === 43 ? { original_id: 41, format: "png", people: { 3: { ...DRAWN, hidden: ["8"] } } } : { original_id: null, format: null },
