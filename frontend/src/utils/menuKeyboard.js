@@ -24,10 +24,12 @@ const NAV_KEYS = ["ArrowDown", "ArrowUp", "Home", "End"];
 
 /**
  * @param {KeyboardEvent} event keydown on the `.ctx-menu` surface.
+ * @param {string} [rowSelector] the rows to move between, for a list that is
+ *   not a `.ctx-menu` (the History popover's `.uc-row`s).
  * @returns {boolean} whether the key moved focus, so a caller with keys of its
  *   own (Escape, ArrowRight into a submenu) knows to stop.
  */
-export function onMenuKeydown(event) {
+export function onMenuKeydown(event, rowSelector = ".ctx-item") {
   if (!NAV_KEYS.includes(event.key)) return false;
   // A menu's find field (the Studio scene's picker) sends its keys here too;
   // while an input method composes in it, they are the composition's.
@@ -41,10 +43,11 @@ export function onMenuKeydown(event) {
   )
     return false;
   const menu = event.currentTarget;
-  const rows = [...menu.querySelectorAll(".ctx-item")].filter(
+  const rows = [...menu.querySelectorAll(rowSelector)].filter(
     (el) =>
       // A submenu owns its own rows; only this surface's are navigable here.
-      el.closest(".ctx-menu, .ctx-submenu") === menu &&
+      // A list outside any `.ctx-menu` has no submenus to skip.
+      (el.closest(".ctx-menu, .ctx-submenu") ?? menu) === menu &&
       !el.disabled &&
       !el.classList.contains("ctx-item--disabled"),
   );
