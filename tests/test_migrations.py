@@ -2562,6 +2562,7 @@ def _schema_and_rows(conn, known=None):
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
+_COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
