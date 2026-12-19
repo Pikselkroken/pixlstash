@@ -267,7 +267,7 @@
                   >failed here</span
                 >
                 <span v-else-if="i === coverIndex" class="trl-badge-cover">
-                  <v-icon size="12">mdi-star</v-icon>Cover
+                  <v-icon size="12" :icon="COVER" />Cover
                 </span>
                 <span v-else-if="i === drawingIndex && live.previews">
                   previews {{ live.previews.drawing }} of {{ live.previews.total }}
@@ -691,10 +691,12 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { errorDetail } from "../../utils/apiError";
+import { COVER } from "../../utils/iconPaths";
 import { formatUserClock } from "../../utils/utils";
 import { copyText } from "../../utils/clipboard";
 import { isTypingTarget } from "../../utils/dom.js";
 import { gbTenths, pronounOf, roleText } from "../../utils/trainingPlan.js";
+import { reducedMotion } from "../../utils/reducedMotion.js";
 import {
   baseMarkOf,
   failureText,
@@ -1641,7 +1643,10 @@ function followNewest() {
 function scrollToStart() {
   following = false;
   placedAt = null;
-  scrollRef.value?.scrollTo({ left: 0, behavior: "smooth" });
+  scrollRef.value?.scrollTo({
+    left: 0,
+    behavior: reducedMotion.value ? "auto" : "smooth",
+  });
 }
 
 watch([drawingIndex, pitch, () => columns.value.length], () => nextTick(followNewest));

@@ -148,7 +148,10 @@ const STUBS = {
       "applyToIds",
       "comfyuiConfigured",
     ],
-    methods: { submit: (...args) => editSubmit(...args) },
+    methods: {
+      submit: (...args) => editSubmit(...args),
+      isDrafting: () => editDrafting(),
+    },
     template: "<div class='edit-stub'></div>",
   },
 };
@@ -166,6 +169,7 @@ const activeTab = (wrapper) => labelOf(wrapper.find(".inspector-tab--active"));
 
 // The Edit tab's Run, as the lightbox's Ctrl+Enter reaches it.
 const editSubmit = vi.fn();
+const editDrafting = vi.fn(() => false);
 
 async function openOn(
   id,
@@ -681,6 +685,31 @@ describe("the lightbox Edit tab", () => {
     expect(wrapper.vm.compare.beforeSrc).toContain("/7");
   });
 
+  it("opens a run's comparison on Info, unless the next instruction is being typed", async () => {
+    gridRows = [{ id: 8, stack_id: "s1", tags: [], format: "png" }];
+    const showResult = async () => {
+      const wrapper = await openOn(
+        7,
+        [{ id: 7, stack_id: "s1", tags: [], format: "png" }],
+        configured,
+      );
+      await wrapper.findAll(".inspector-tab")[2].trigger("click");
+      expect(activeTab(wrapper)).toBe("Edit");
+      wrapper.vm.showRunResult(8, 7, "s1");
+      await flush();
+      await flush();
+      expect(wrapper.vm.compare).toMatchObject({ resultId: "8" });
+      return activeTab(wrapper);
+    };
+    expect(await showResult()).toBe("Info");
+    editDrafting.mockReturnValue(true);
+    try {
+      expect(await showResult()).toBe("Edit");
+    } finally {
+      editDrafting.mockReturnValue(false);
+    }
+  });
+
   it("drags the compare cut anywhere on the picture, whatever tool is in hand", async () => {
     gridRows = [{ id: 8, stack_id: "s1", tags: [], format: "png" }];
     const wrapper = await openOn(
@@ -769,9 +798,13 @@ describe("the lightbox Edit tab", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     press("b");
     expect(wrapper.vm.paint.tool.value).toBeNull();
+    // There it shows the boxes (#3811); on the Edit tab it is only the Brush.
+    expect(wrapper.vm.boxesHeld).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "b" }));
     await wrapper.findAll(".inspector-tab")[2].trigger("click");
     press("b");
     expect(wrapper.vm.paint.tool.value).toBe("brush");
+    expect(wrapper.vm.boxesHeld).toBe(false);
     press("e");
     expect(wrapper.vm.paint.tool.value).toBe("eraser");
   });
@@ -1034,8 +1067,8 @@ describe("the lightbox Edit tab", () => {
       Object.defineProperty(img.element, property, { configurable: true, value });
     }
     await img.trigger("load");
-    // Shift held asks for every box; with none found, the note says so.
-    wrapper.vm.shiftHeld = true;
+    // B held asks for every box; with none found, the note says so.
+    wrapper.vm.boxesHeld = true;
     await flush();
     expect(wrapper.find(".face-bbox-empty").exists()).toBe(true);
     await wrapper.findAll(".inspector-tab")[2].trigger("click");
@@ -1085,13 +1118,13 @@ describe("the lightbox Edit tab", () => {
     expect(compareButton().attributes("aria-label")).toContain("Ctrl-click");
     await compareButton().trigger("click");
     expect(wrapper.vm.compare).toBeNull();
-    // One Ctrl-click on another thumb picks it alone; Compare lays the
-    // picture on screen under it.
+    // One Ctrl-click on another thumb adds it to the picture on screen, which
+    // Compare lays under it.
     wrapper
       .findComponent({ name: "LightboxFilmstrip" })
       .vm.$emit("pick", { id: 5, index: 1 });
     await flush();
-    expect(wrapper.vm.filmstripPicks).toEqual(["5"]);
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "5"]);
     expect(compareButton().attributes("aria-disabled")).toBeUndefined();
     await compareButton().trigger("click");
     await flush();
@@ -1204,7 +1237,7 @@ describe("the lightbox Edit tab", () => {
     await flush();
     expect(wrapper.vm.compare).toBeNull();
     // Still picked, so the video can be swapped out rather than re-picked.
-    expect(wrapper.vm.filmstripPicks).toEqual(["99"]);
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "99"]);
   });
 
   // The filmstrip's right-click menu, opened on `item` at a fake thumb.
@@ -1273,23 +1306,23 @@ describe("the lightbox Edit tab", () => {
     await flush();
     await rightClickStrip(wrapper, { id: 3, index: 2 }, thumb);
     expect(stripMenu().querySelector(".ctx-label").textContent).toContain(
-      "3 pictures picked",
+      "4 pictures picked",
     );
-    // Three is not a pair.
+    // Four is not a pair.
     expect(stripVerb("compare").disabled).toBe(true);
     expect(stripVerb("compare").textContent).toContain("Pick two");
-    expect(stripVerb("save").textContent).toContain("Save 3 pictures");
-    expect(stripVerb("delete").textContent).toContain("Delete 3 pictures");
+    expect(stripVerb("save").textContent).toContain("Save 4 pictures");
+    expect(stripVerb("delete").textContent).toContain("Delete 4 pictures");
     stripVerb("delete").click();
     await flush();
     expect(wrapper.emitted("delete-picture")).toEqual([
-      [null, { ids: ["5", "3", "9"] }],
+      [null, { ids: ["7", "5", "3", "9"] }],
     ]);
     expect(stripMenu()).toBeNull();
     // The grid takes them out; only the ones it removed leave the picks.
     wrapper.vm.removePictures(["5", "9"]);
     await flush();
-    expect(wrapper.vm.filmstripPicks).toEqual(["3"]);
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "3"]);
     thumb.remove();
   });
 
@@ -1314,11 +1347,11 @@ describe("the lightbox Edit tab", () => {
     stripVerb("delete").click();
     await flush();
     expect(wrapper.emitted("delete-picture")).toEqual([[null, { ids: ["3"] }]]);
-    expect(wrapper.vm.filmstripPicks).toEqual(["5"]);
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "5"]);
     // Clear picks, from a pick's own menu.
     await rightClickStrip(wrapper, { id: 5, index: 1 }, thumb);
     expect(stripMenu().querySelector(".ctx-label").textContent).toContain(
-      "1 picture picked",
+      "2 pictures picked",
     );
     stripVerb("clear-picks").click();
     await flush();
@@ -1349,8 +1382,9 @@ describe("the lightbox Edit tab", () => {
     ]);
     const thumb = document.body.appendChild(document.createElement("button"));
     const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
-    // 99 is picked but not loaded: no row to save from.
-    for (const id of [5, 6, 99, 3]) filmstrip.vm.$emit("pick", { id });
+    // 99 is picked but not loaded: no row to save from. The picture on screen
+    // is picked off again.
+    for (const id of [5, 6, 99, 3, 7]) filmstrip.vm.$emit("pick", { id });
     await flush();
     const created = URL.createObjectURL;
     const revoked = URL.revokeObjectURL;
@@ -1435,7 +1469,7 @@ describe("the lightbox Edit tab", () => {
     expect(stripVerb("stack").disabled).toBe(true);
     expect(stripVerb("stack").textContent).toContain("Pick two or more");
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    for (const id of [9, 5]) filmstrip.vm.$emit("pick", { id });
+    for (const id of [9, 5, 7]) filmstrip.vm.$emit("pick", { id });
     await flush();
     // The server picks 9 as the cover.
     postMock.mockResolvedValue({
@@ -1640,7 +1674,7 @@ describe("the lightbox Edit tab", () => {
     };
     postMock.mockRejectedValue(refusal);
     const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
-    for (const id of [5, 3]) filmstrip.vm.$emit("pick", { id });
+    for (const id of [5, 3, 7]) filmstrip.vm.$emit("pick", { id });
     await flush();
     await rightClickStrip(wrapper, { id: 3, index: 2 }, thumb);
     stripVerb("stack").click();
@@ -1681,9 +1715,60 @@ describe("the lightbox Edit tab", () => {
     filmstrip.vm.$emit("pick", { id: 3, index: 2 });
     filmstrip.vm.$emit("pick", { id: 9, index: 3 });
     await flush();
-    expect(wrapper.vm.filmstripPicks).toEqual(["5", "3", "9"]);
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "5", "3", "9"]);
     // Compare greys with more than two, rather than dropping one.
     expect(wrapper.vm.filmstripCompareReason).toContain("two pictures");
+  });
+
+  const pressDelete = () =>
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Delete", bubbles: true }),
+    );
+  const rows = (...ids) => ids.map((id) => ({ id, tags: [], format: "png" }));
+
+  it("deletes every filmstrip pick with the Delete key", async () => {
+    const wrapper = await openOn(7, rows(7, 5, 3, 9));
+    const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+    for (const id of [5, 3]) filmstrip.vm.$emit("pick", { id });
+    await flush();
+    pressDelete();
+    expect(wrapper.emitted("delete-picture")).toEqual([
+      [null, { ids: ["7", "5", "3"], repeat: false }],
+    ]);
+    // Ctrl-clicked off, the picture on screen stays.
+    filmstrip.vm.$emit("pick", { id: 7 });
+    await flush();
+    pressDelete();
+    expect(wrapper.emitted("delete-picture")[1]).toEqual([
+      null,
+      { ids: ["5", "3"], repeat: false },
+    ]);
+  });
+
+  it("goes on to the picture on screen while a delete of the picks is under way", async () => {
+    const wrapper = await openOn(7, rows(7, 5, 3, 9));
+    const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+    filmstrip.vm.$emit("pick", { id: 5 });
+    await flush();
+    wrapper.vm.previewDelete(["7", "5"]);
+    // Before Vue has run the watcher that drops the picks.
+    pressDelete();
+    const [picture, options] = wrapper.emitted("delete-picture")[0];
+    expect(picture.id).toBe(3);
+    expect(options).toEqual({ repeat: false });
+  });
+
+  it("selects the new picture alone once the reader goes to another", async () => {
+    const wrapper = await openOn(7, rows(7, 5, 3, 9));
+    const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+    filmstrip.vm.$emit("pick", { id: 5 });
+    await flush();
+    // By place in the strip: picture 9.
+    filmstrip.vm.$emit("select", 3);
+    await flush();
+    expect(wrapper.vm.filmstripPicks).toEqual([]);
+    pressDelete();
+    expect(wrapper.emitted("delete-picture")[0][0].id).toBe(9);
   });
 
   it("lays the grid's first picked picture over the second", async () => {
@@ -1695,6 +1780,26 @@ describe("the lightbox Edit tab", () => {
     await flush();
     expect(wrapper.vm.compare).toMatchObject({ resultId: "5", beforeLabel: "A" });
     expect(wrapper.vm.compare.beforeSrc).toContain("/7");
+  });
+
+  it.each([
+    [1, "Recipe"],
+    [2, "Edit"],
+  ])("opens the grid's comparison on Info after tab %i, %s", async (index, label) => {
+    const wrapper = await openOn(
+      7,
+      [
+        { id: 7, tags: [], format: "png" },
+        { id: 5, tags: [], format: "png" },
+      ],
+      configured,
+    );
+    await wrapper.findAll(".inspector-tab")[index].trigger("click");
+    expect(activeTab(wrapper)).toBe(label);
+    await wrapper.setProps({ compareRequest: { beforeId: 5, afterId: 7 } });
+    await flush();
+    expect(wrapper.vm.compare).toMatchObject({ resultId: "7" });
+    expect(activeTab(wrapper)).toBe("Info");
   });
 
   it("keeps the chrome up when a control's own click re-renders the part clicked", async () => {
