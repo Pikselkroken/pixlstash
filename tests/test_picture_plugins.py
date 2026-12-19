@@ -1113,6 +1113,34 @@ def test_exif_date_before_1970_keeps_its_date_where_the_system_cannot_convert_it
     assert leap_day == datetime(1964, 2, 29, 18, 0, tzinfo=timezone.utc)
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset (POSIX)")
+def test_exif_date_before_1970_logs_the_substitute_offset_at_info(monkeypatch, caplog):
+    # The year-2000 offset is a substitute, so it is logged where a person
+    # reading the default log sees it: the date, the error and the offset.
+    monkeypatch.setattr(image_utils_module, "datetime", _WindowsDatetime)
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        with caplog.at_level(logging.INFO, logger=image_utils_module.__name__):
+            ImageUtils.extract_created_at_from_metadata(
+                _jpeg_with_exif_date("1965:07:01 12:00:00")
+            )
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.INFO and record.name == image_utils_module.__name__
+    ]
+    assert any(
+        "1965:07:01 12:00:00" in message
+        and "Invalid argument" in message
+        and "-1 day, 19:00:00" in message
+        for message in messages
+    ), f"expected an INFO record naming the date, error and offset: {messages}"
+
+
 # ---------------------------------------------------------------------------
 # Registry loading rules (issue #968). No Server, and no dependency on the
 # shipped built-ins: both directories are temporary, so these cost a few

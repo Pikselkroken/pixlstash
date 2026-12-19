@@ -918,9 +918,10 @@ class ImageUtils:
                                 # Windows cannot convert a local time before
                                 # 1970. Take the offset the system zone gives
                                 # the same date and time in 2000 (a leap year,
-                                # so 29 February works too).
+                                # so 29 February works too). Logged at INFO:
+                                # the stored date is a substitute.
                                 offset = dt.replace(year=2000).astimezone().utcoffset()
-                                logger.debug(
+                                logger.info(
                                     "EXIF date %s is outside the range the system "
                                     "can convert (%s); using the offset for the "
                                     "same date in 2000 (%s).",
