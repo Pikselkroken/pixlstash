@@ -120,6 +120,20 @@ describe("Lightbox filmstrip scrolls independently", () => {
     expect(wrapper.find(".lightbox-position").text()).toBe("60 of 60");
   });
 
+  it("draws the stage arrows only when the toolbar's arrows can step", async () => {
+    const toolbarNext = (w) =>
+      w.find('.lightbox-topbar button[aria-label="Next (→)"]');
+    const one = await openLightboxOn(1, PICTURES.slice(0, 1));
+    expect(one.find(".lightbox-position").text()).toBe("1 of 1");
+    expect(toolbarNext(one).attributes("disabled")).toBeDefined();
+    expect(one.find(".lightbox-nav").exists()).toBe(false);
+    one.unmount();
+
+    const two = await openLightboxOn(1, PICTURES.slice(0, 2));
+    expect(toolbarNext(two).attributes("disabled")).toBeUndefined();
+    expect(two.findAll(".lightbox-nav")).toHaveLength(2);
+  });
+
   it("sizes each thumb to its picture's shape, 2px apart", async () => {
     const wrapper = await openLightboxOn(1, [
       { id: 1, tags: [], width: 1600, height: 900 },
