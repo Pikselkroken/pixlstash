@@ -58,3 +58,21 @@ export function bareDigit(e) {
   if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return null;
   return digitFromEvent(e);
 }
+
+/**
+ * Whether Ctrl, Alt or Meta is held as a chord. AltGr is no chord: it types a
+ * character, such as `[` (AltGr+8 on a German layout). Windows sends AltGr as
+ * Ctrl+Alt, so Chromium sets both flags with it, and marks the press with the
+ * AltGraph modifier state.
+ *
+ * For a shortcut read by character (`e.key`). A real Ctrl+[ or Ctrl+Alt+[
+ * carries no AltGraph state and still counts as a chord.
+ *
+ * @param {KeyboardEvent} e
+ * @returns {boolean}
+ */
+export function chordHeld(e) {
+  if (e.metaKey) return true;
+  if (e.getModifierState?.("AltGraph")) return false;
+  return Boolean(e.ctrlKey || e.altKey);
+}
