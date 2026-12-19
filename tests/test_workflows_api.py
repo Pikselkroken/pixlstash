@@ -221,7 +221,6 @@ from pixlstash.services.comfyui_service import (
 from pixlstash.services.inpaint_conversion import convert_to_inpaint
 from pixlstash.services.outpaint_conversion import (
     FILL_MODEL,
-    convert_to_outpaint,
     fill_outpaint_graph,
 )
 from pixlstash.services.model_shelf_service import people_who_fit, shelf_uuid
@@ -2671,6 +2670,10 @@ _COMFYUI_SCOPE_REQUESTS = {
         f"{API}/comfyui/workflows/convert",
         {},
     ),
+    ("POST", f"{API}/workflow-operations/{{operation}}/steps"): (
+        f"{API}/workflow-operations/inpaint/steps",
+        {"graph": {}},
+    ),
     ("GET", f"{API}/pictures/search"): (f"{API}/pictures/search", None),
     ("GET", f"{API}/pictures/{{id}}/metadata"): (
         f"{API}/pictures/{_NO_ROW}/metadata",
@@ -2716,6 +2719,13 @@ _COMFYUI_SCOPE_REFUSED = (
     ("DELETE", f"{API}/pictures/{{id}}", f"{API}/pictures/{_NO_ROW}", None),
     ("DELETE", f"{API}/picture_sets/{{id}}", f"{API}/picture_sets/{_NO_ROW}", None),
     ("DELETE", f"{API}/characters/{{id}}", f"{API}/characters/{_NO_ROW}", None),
+    # Beside the steps it may ask for: what each operation's menu lists.
+    (
+        "PUT",
+        f"{API}/workflow-operations/{{operation}}",
+        f"{API}/workflow-operations/inpaint",
+        {},
+    ),
     # Settings.
     ("GET", f"{API}/users/me/config", f"{API}/users/me/config", None),
     ("PATCH", f"{API}/users/me/config", f"{API}/users/me/config", {}),
@@ -19241,15 +19251,74 @@ def test_converting_to_inpainting_stores_a_new_workflow_beside_the_original(i2i)
     )
 
 
-def test_converting_an_inpaint_workflow_is_refused_with_its_reason(i2i):
-    """422 with the transform's reason, and nothing is stored."""
-    graph = convert_to_inpaint(_full_i2i_graph())
+def test_a_conversion_that_fails_says_why_and_stores_nothing(i2i):
+    """422 with the transform's reason, and no half-made copy."""
+    graph = _full_i2i_graph()
+    graph["20"] = json.loads(json.dumps(graph["3"]))
+    graph["20"]["inputs"]["latent_image"] = ["3", 0]
+    graph["7"]["inputs"]["samples"] = ["20", 0]
     i2i.graph = graph
     stored = _manual_ids(i2i)
-    r = i2i.owner.post(f"{API}/workflows/{RUN_WF}/inpaint-copy")
+    r = i2i.owner.post(
+        f"{API}/workflows/{RUN_WF}/inpaint-copy", json={"name": "Two passes"}
+    )
     assert r.status_code == 422, r.text
-    assert r.json()["detail"] == "This workflow already inpaints."
+    assert "2 passes" in r.json()["detail"]
     assert _manual_ids(i2i) == stored
+
+
+@pytest.mark.parametrize(
+    "route", ["duplicate", "inpaint-copy", "outpaint-copy", "sheet-copy"]
+)
+def test_a_copy_takes_the_name_it_is_given(i2i, route):
+    """The name typed is the copy's, a blank one is as none, and a name past
+    the cap or a key nobody reads is refused before anything is stored."""
+    graph = _full_i2i_graph()
+    if route == "sheet-copy":
+        graph["8"] = {
+            "class_type": "TextEncodeQwenImageEditPlus",
+            "inputs": {"clip": ["1", 1], "image1": ["5", 0], "prompt": "x"},
+        }
+    i2i.graph = graph
+    url = f"{API}/workflows/{RUN_WF}/{route}"
+    r = i2i.owner.post(url, json={"name": "Garden repaint (mine)"})
+    assert r.status_code == 201, r.text
+    assert r.json()["name"] == "Garden repaint (mine)"
+    card = _by_key(_cards(i2i.owner, "?include_one_offs=true"))[r.json()["workflow_id"]]
+    assert card["name"] == "Garden repaint (mine)"
+    unnamed = i2i.owner.post(url).json()["name"]
+    assert i2i.owner.post(url, json={"name": "  "}).json()["name"] == unnamed
+    stored = _manual_ids(i2i)
+    for body in ({"name": "x" * 201}, {"nmae": "typo"}):
+        assert i2i.owner.post(url, json=body).status_code == 422
+    assert _manual_ids(i2i) == stored
+
+
+def test_a_copy_for_a_face_detailer_is_one_once_it_inpaints(i2i):
+    """Only a file says it is a face detailer, and no graph ComfyUI saves can.
+    Wrong if the copy counts as one before it inpaints, if a save from ComfyUI
+    loses what it is, or if a copy for another operation says it."""
+    owner = i2i.owner
+    i2i.graph = _full_i2i_graph()
+    i2i.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda *a, **k: (I2I_OBJECT_INFO, None)
+    )
+    url = f"{API}/workflows/{RUN_WF}/duplicate"
+    made = owner.post(url, json={"operation": "face_detailer"}).json()["workflow_id"]
+    other = owner.post(url, json={"operation": "inpaint"}).json()["workflow_id"]
+
+    def kind(workflow_id):
+        return _by_key(_cards(owner, "?include_one_offs=true"))[workflow_id]["type"]
+
+    assert (kind(made), kind(other)) == ("img2img", "img2img")
+    inpaints = convert_to_inpaint(_full_i2i_graph())
+    for workflow_id in (made, other):
+        r = owner.put(
+            f"{API}/workflows/{workflow_id}/graph",
+            json={"workflow": inpaints, "source": "comfyui"},
+        )
+        assert r.status_code == 200, r.text
+    assert (kind(made), kind(other)) == ("detailer", "inpaint")
 
 
 def test_a_sheet_copy_draws_on_its_own_canvas_and_says_it_takes_a_reference(i2i):
@@ -19411,13 +19480,13 @@ def test_an_extension_on_the_fill_copy_reaches_its_pad(i2i):
     assert (sides, pad["inputs"]["feathering"]) == ([16, 0, 0, 8], 12)
 
 
-def test_converting_an_outpaint_workflow_to_outpainting_is_refused(i2i):
-    i2i.graph = convert_to_outpaint(_full_i2i_graph())
-    stored = _manual_ids(i2i)
+def test_an_inpaint_workflow_converts_to_outpainting(i2i):
+    """No workflow is refused for what it already is."""
+    i2i.graph = convert_to_inpaint(_full_i2i_graph())
     r = i2i.owner.post(f"{API}/workflows/{RUN_WF}/outpaint-copy")
-    assert r.status_code == 422, r.text
-    assert r.json()["detail"] == "This workflow already outpaints."
-    assert _manual_ids(i2i) == stored
+    assert r.status_code == 201, r.text
+    card = _by_key(_cards(i2i.owner, "?include_one_offs=true"))[r.json()["workflow_id"]]
+    assert card["type"] == "outpaint"
 
 
 # ---------------------------------------------------------------------------
