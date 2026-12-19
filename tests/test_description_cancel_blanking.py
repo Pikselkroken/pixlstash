@@ -630,6 +630,8 @@ def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
         return ids
 
     class _NothingOpens:
+        tagger_settings = {"active_description_plugin": "florence2"}
+
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
             return {pic.id: None for pic in pictures}
 
