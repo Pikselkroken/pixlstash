@@ -123,6 +123,20 @@ describe("api/pictureImport: where each file sat in the drop", () => {
     expect(form.getAll("file")).toHaveLength(3);
   });
 
+  it("hands back why the server refused each file", async () => {
+    const refused = [{ name: "e.png", key: "k1", reason: "empty" }];
+    apiClient.post.mockResolvedValue({
+      data: { staged: 0, received: [], skipped: ["e.png"], refused },
+    });
+    const batch = await stageFiles({
+      backendUrl: "/be",
+      stagingId: "s1",
+      files: [new File([], "e.png")],
+      keys: ["k1"],
+    });
+    expect(batch.refused).toEqual(refused);
+  });
+
   it("sends an empty relpath for each file the caller has no path for", async () => {
     apiClient.post.mockResolvedValue({ data: { staged: 2 } });
     await stageFiles({

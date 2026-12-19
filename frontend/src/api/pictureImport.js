@@ -141,6 +141,9 @@ export async function openStagingSession({
  * @property {number} staged     Total files staged in this session so far.
  * @property {string[]} received Original filenames accepted in this request.
  * @property {string[]} skipped  Filenames rejected (unsupported/empty) in this request.
+ * @property {{name: string, key: string|null, reason: string}[]} refused
+ *   The same files, each with the key it was sent with and why the server
+ *   refused it: `unsupported`, `empty`, `unreadable` or `cancelled`.
  * @property {Object} raw
  */
 
@@ -195,6 +198,7 @@ export async function stageFiles({
     staged: d.staged ?? 0,
     received: Array.isArray(d.received) ? d.received : [],
     skipped: Array.isArray(d.skipped) ? d.skipped : [],
+    refused: Array.isArray(d.refused) ? d.refused : [],
     raw: d,
   };
 }

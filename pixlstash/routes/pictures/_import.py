@@ -288,6 +288,19 @@ class StagingOpenResponse(BaseModel):
     (background) window; ``0`` when the client did not declare a total."""
 
 
+class StagingRefusal(BaseModel):
+    """Why staging refused one file."""
+
+    name: str
+    key: Optional[str]
+    """The ``key`` form field sent with the file, or ``None``."""
+    reason: Literal["unsupported", "empty", "unreadable", "cancelled"]
+    """``unsupported``: not a picture, video, caption or zip, or a zip with no
+    picture or video in it. ``empty``: the file has no bytes. ``unreadable``:
+    the server could not read or store it, such as a damaged zip.
+    ``cancelled``: the session stopped while a zip was being unpacked."""
+
+
 class StagingFilesResponse(BaseModel):
     """Response after streaming one batch of files into a staging session."""
 
@@ -304,6 +317,10 @@ class StagingFilesResponse(BaseModel):
     skipped: list[str]
     """Filenames rejected in this request (unsupported extension / empty /
     unreadable)."""
+
+    refused: list[StagingRefusal] = []
+    """The same files as ``skipped``, in order, each with its ``key`` and why it
+    was refused."""
 
     sidecars: int
     """Total ``.txt`` caption sidecars stored in this session so far."""
@@ -1453,7 +1470,8 @@ def register_routes(router, server):
         description=(
             "Streams one batch of media files into an open staging session. "
             "May be called repeatedly during the unsafe (tab-open) window. "
-            "Unsupported or empty files are skipped and reported.\n\n"
+            "Unsupported or empty files are skipped and named in `skipped`; "
+            "`refused` gives each one's `key` and why it was refused.\n\n"
             "Folders: send one optional `relpath` field per `file`, in the "
             "same order, with the path the file had in the drop "
             "(`/holiday/x.png`). It only pairs a `.txt` caption with the media "
@@ -1488,6 +1506,7 @@ def register_routes(router, server):
         sidecar_text_by_key: dict[tuple[str, str], str] = session["sidecar_text_by_key"]
         received: list[str] = []
         skipped: list[str] = []
+        refused: list[dict] = []
         # The client's own handle for each file, sent as one ``key`` field per
         # ``file`` in the same order. Carried onto the staged entry so the
         # import can say which file each outcome belongs to (#2512). Optional:
@@ -1500,6 +1519,11 @@ def register_routes(router, server):
         folders = [_relpath_folder(value) for value in relpath or []]
         folders += [""] * (len(file) - len(folders))
         current_folder = ""
+
+        def _refuse(name: str, reason: str) -> None:
+            """Name a refused file in ``skipped``, and why in ``refused``."""
+            skipped.append(name)
+            refused.append({"name": name, "key": current_key, "reason": reason})
 
         def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
             """Write already-read media bytes into the staging dir (zip entries)."""
@@ -1660,7 +1684,7 @@ def register_routes(router, server):
                         upload.filename,
                         exc,
                     )
-                    skipped.append(upload.filename)
+                    _refuse(upload.filename, "unreadable")
                 continue
 
             # --- Zip archive: extract server-side into the staging area,
@@ -1674,7 +1698,7 @@ def register_routes(router, server):
                     upload_size = upload_file.tell()
                     upload_file.seek(0)
                     if upload_size == 0:
-                        skipped.append(upload.filename)
+                        _refuse(upload.filename, "empty")
                         continue
                     if upload_size > _STAGING_MAX_FILE_BYTES:
                         raise HTTPException(
@@ -1692,7 +1716,14 @@ def register_routes(router, server):
                     ):
                         received.append(upload.filename)
                     else:
-                        skipped.append(upload.filename)
+                        # No picture or video in it, unless the session
+                        # stopped while it was being unpacked.
+                        _refuse(
+                            upload.filename,
+                            "unsupported"
+                            if session["stage"] == "staging"
+                            else "cancelled",
+                        )
                 except HTTPException:
                     raise
                 except zipfile.BadZipFile:
@@ -1701,7 +1732,7 @@ def register_routes(router, server):
                         staging_id,
                         upload.filename,
                     )
-                    skipped.append(upload.filename)
+                    _refuse(upload.filename, "unreadable")
                 continue
 
             # --- Plain media: stream to disk to avoid buffering a large file. ---
@@ -1711,7 +1742,7 @@ def register_routes(router, server):
                     staging_id,
                     upload.filename,
                 )
-                skipped.append(upload.filename)
+                _refuse(upload.filename, "unsupported")
                 continue
             if len(staged_files) >= _STAGING_MAX_FILES:
                 raise HTTPException(
@@ -1761,7 +1792,7 @@ def register_routes(router, server):
                     dest_path,
                     exc,
                 )
-                skipped.append(upload.filename)
+                _refuse(upload.filename, "unreadable")
                 if os.path.isfile(dest_path):
                     try:
                         os.remove(dest_path)
@@ -1774,7 +1805,7 @@ def register_routes(router, server):
                         )
                 continue
             if written == 0:
-                skipped.append(upload.filename)
+                _refuse(upload.filename, "empty")
                 if os.path.isfile(dest_path):
                     try:
                         os.remove(dest_path)
@@ -1810,6 +1841,7 @@ def register_routes(router, server):
             "staged": len(staged_files),
             "received": received,
             "skipped": skipped,
+            "refused": refused,
             "sidecars": len(sidecar_text_by_key),
         }
 

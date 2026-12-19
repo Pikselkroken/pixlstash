@@ -363,19 +363,43 @@ def test_staging_import_dedupes_identical_files(owner_server):
 
 
 def test_staging_files_rejects_unsupported_extension(owner_server):
-    """A non-media file is skipped and reported, not staged."""
+    """A file staging cannot take is skipped and reported with why, not staged.
+
+    The reason is the server's own, so an empty file is not shown to the person
+    as a format PixlStash does not support.
+    """
     _srv, client = owner_server
     r = client.post(f"{API}/pictures/import/staging", json={})
     staging_id = r.json()["staging_id"]
 
     r = client.post(
         f"{API}/pictures/import/staging/{staging_id}/files",
-        files=[("file", ("notes.exe", b"nope", "application/octet-stream"))],
+        files=[
+            ("file", ("notes.exe", b"nope", "application/octet-stream")),
+            ("file", ("empty.png", b"", "image/png")),
+            ("file", ("empty.zip", b"")),
+            ("file", ("broken.zip", b"not a zip")),
+            ("file", ("docs.zip", _zip_bytes({"readme.md": b"hello"}))),
+        ],
+        data={"key": ["k-exe", "k-png", "k-empty-zip", "k-broken", "k-docs"]},
     )
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["staged"] == 0
-    assert body["skipped"] == ["notes.exe"]
+    assert body["skipped"] == [
+        "notes.exe",
+        "empty.png",
+        "empty.zip",
+        "broken.zip",
+        "docs.zip",
+    ]
+    assert body["refused"] == [
+        {"name": "notes.exe", "key": "k-exe", "reason": "unsupported"},
+        {"name": "empty.png", "key": "k-png", "reason": "empty"},
+        {"name": "empty.zip", "key": "k-empty-zip", "reason": "empty"},
+        {"name": "broken.zip", "key": "k-broken", "reason": "unreadable"},
+        {"name": "docs.zip", "key": "k-docs", "reason": "unsupported"},
+    ]
 
     # Committing an empty session is a 400.
     r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
@@ -932,6 +956,7 @@ def test_staging_zip_stops_unpacking_when_cancelled(owner_server, monkeypatch):
     assert r.json()["staged"] == 0, r.json()
     # The upload after the zip is not tried against the removed dir either.
     assert r.json()["skipped"] == ["bundle.zip"], r.json()
+    assert [entry["reason"] for entry in r.json()["refused"]] == ["cancelled"]
     assert r.json()["received"] == [], r.json()
     assert not os.path.isdir(srv.staging_sessions[staging_id]["staging_dir"])
 
