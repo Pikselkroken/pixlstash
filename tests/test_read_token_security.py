@@ -4365,6 +4365,53 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             env.server.vault.db.run_task(_remove_third, pic_c)
 
+    def test_grid_rows_carry_the_imported_name_for_the_owner_only(self, env):
+        """A grid row carries the name the picture was imported with, which
+        Info shows and a tile's screen-reader name reads. Each listing that
+        serves grid rows sends it to the owner; a token scoped to set A gets
+        the rows it always got, without the field. Set A holds both pictures
+        here, so the token can read the stack too."""
+
+        def _both_in_set_a(session: Session):
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=env.pic_b))
+            session.commit()
+
+        env.server.vault.db.run_task(_both_in_set_a)
+        self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+        stack_id = env.server.vault.db.run_task(
+            lambda session: session.get(Picture, env.pic_a).stack_id
+        )
+        client = TestClient(env.server.api)
+        client.headers["Authorization"] = f"Bearer {env.token_a}"
+        reads = (
+            ("/pictures", {"fields": "grid"}),
+            ("/pictures/stream", {"fields": "grid"}),
+            ("/pictures", {"fields": "id,original_file_name"}),
+            (f"/stacks/{stack_id}/pictures", {"fields": "grid"}),
+        )
+
+        def rows(http, path, params):
+            r = http.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, f"{path} {params}: {r.text}"
+            body = r.json()
+            return body["pictures"] if isinstance(body, dict) else body
+
+        imported = {env.pic_a: "picA.png", env.pic_b: "picB.png"}
+        for path, params in reads:
+            names = {
+                row["id"]: row.get("original_file_name")
+                for row in rows(env.owner_client, path, params)
+            }
+            # A grid listing shows a stack by its leader, so pic_b may be absent.
+            assert env.pic_a in names, f"{path} {params}"
+            assert names == {i: imported[i] for i in names}, f"{path} {params}"
+            scoped = rows(client, path, params)
+            # In scope, the token still reads the same rows the owner does.
+            assert {row["id"] for row in scoped} == set(names), f"{path} {params}"
+            assert all(row.get("original_file_name") is None for row in scoped), (
+                f"{path} {params}"
+            )
+
     def test_a_share_link_reads_a_stack_without_its_name_or_times(self, env):
         """Both stack reads give a share link no ``name``, ``created_at`` or
         ``updated_at``; the owner gets them as stored. The link sees every

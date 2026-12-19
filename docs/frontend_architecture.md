@@ -1618,10 +1618,13 @@ that was never imported cannot be locked.
 /pictures/search` ignores `top_n` and defaults its `limit` to `sys.maxsize` —
 and this grid is not virtualised, so the cap is applied client-side and the
 panel says it cut the list. The browse path also asks for an explicit
-`fields=id,file_path` rather than `fields=grid`, because the route reads `grid`
-as "this is the picture grid" and silently forces `stack_leaders_only`: a picker
-that could not offer a stacked variant, and whose browse and search results
-would then disagree about the same picture.
+`fields=id,file_path,original_file_name` rather than `fields=grid`, because
+the route reads `grid` as "this is the picture grid" and silently forces
+`stack_leaders_only`: a picker that could not offer a stacked variant, and
+whose browse and search results would then disagree about the same picture.
+A tile is named as Info's File row names the picture (`pictureFileName` in
+`utils/gridAccessibility.js`): the name it was imported with, else the stored
+file's own name. The grid's tile labels use the same helper.
 
 **A tile can say it is not available.** A thumbnail is generated *from* the
 file, so a picture on an unplugged drive 404s — a state the shelf beside it

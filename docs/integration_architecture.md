@@ -435,6 +435,13 @@ number as its stack badge.
   routes, a set's deletion, a smart set's refresh, an applied move, and the
   undo and redo of any of them) also sends an `updated` event of its own with
   `fields: ["set_ids"]`, naming the pictures whose sets changed; see §8.2.
+- **`original_file_name` rides the grid rows too.** `GET /pictures`,
+  `/pictures/stream` and `/stacks/{stack_id}/pictures?fields=grid` carry the
+  name the picture was imported with, the name Info's File row shows. A tile's
+  screen-reader name (`pictureGridLabel`) and the picture picker's tile name
+  read it, and fall back to the stored file's own name when it is `null`, as
+  Info does. A resource-scoped token gets the rows it got before: the field is
+  `null`, or absent on the stack route (`withhold_original_file_names`).
 - **The undo and the redo announce it back**, from
   `operation_log_service._emit`. The surviving members carry no facet diff and
   are therefore not even in the operation's picture list, so they are resolved

@@ -1,7 +1,17 @@
+/**
+ * The name a picture goes by, the one Info's File row shows (RailPicture.vue):
+ * the name it was imported with, or else the stored file's own name.
+ */
+export function pictureFileName(image) {
+  const imported = String(image?.original_file_name ?? "").trim();
+  if (imported) return imported;
+  const path = String(image?.file_path ?? "").trim();
+  return path ? path.split(/[\\/]/).filter(Boolean).pop() || "" : "";
+}
+
 /** A stable, concise name for a picture tile when no authored caption exists. */
 export function pictureGridLabel(image, { video = false } = {}) {
-  const path = String(image?.file_path ?? "").trim();
-  const filename = path ? path.split(/[\\/]/).filter(Boolean).pop() : "";
+  const filename = pictureFileName(image);
   const ordinal = Number.isFinite(Number(image?.idx))
     ? Number(image.idx) + 1
     : null;

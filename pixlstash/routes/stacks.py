@@ -51,6 +51,7 @@ from pixlstash.utils.service.filter_helpers import (
     attach_picture_set_ids,
     fetch_scope_allowed_picture_ids,
     narrow_picture_project_ids,
+    withhold_original_file_names,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.pixl_logging import get_logger
@@ -991,6 +992,7 @@ def create_router(server) -> APIRouter:
         _narrow_stack_fields(server, request, rows)
         if fields == "grid":
             attach_picture_set_ids(server, request, rows)
+            withhold_original_file_names(request, rows)
         return rows
 
     @router.get(

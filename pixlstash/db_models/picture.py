@@ -1520,6 +1520,11 @@ class Picture(LibraryScoped, table=True):
             "text_score",
             "reference_folder_id",
             "file_path",
+            # The name the picture was imported with, which Info shows: a tile's
+            # screen-reader name reads it instead of the stored UUID file name.
+            # A resource-scoped token is not sent it
+            # (`withhold_original_file_names`).
+            "original_file_name",
             # The full-size media URL's `?v=` token (`mediaVersion` in
             # frontend/src/utils/media.js). An in-place rotate rewrites only the
             # EXIF orientation tag, so nothing else in this projection moves when
