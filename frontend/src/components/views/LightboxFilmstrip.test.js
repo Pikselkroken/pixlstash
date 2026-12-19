@@ -85,6 +85,28 @@ describe("LightboxFilmstrip picks", () => {
   });
 });
 
+describe("LightboxFilmstrip selection ring", () => {
+  const selected = (pickedIds) =>
+    mount(LightboxFilmstrip, {
+      props: {
+        items: ITEMS.map((item) => ({ ...item, isActive: item.id === 7 })),
+        pickedIds,
+      },
+      global: { stubs: { "v-icon": true, "transition-group": false } },
+    })
+      .findAll(".filmstrip-thumb")
+      .map((thumb) => thumb.classes("filmstrip-thumb--selected"));
+
+  it("is on the picture on screen until others are picked", () => {
+    expect(selected([])).toEqual([true, false, false]);
+  });
+
+  it("is on every pick, and on the picture on screen only as one of them", () => {
+    expect(selected(["7", "5"])).toEqual([true, true, false]);
+    expect(selected(["5", "3"])).toEqual([false, true, true]);
+  });
+});
+
 // Scrolled natively over a spacer: 30 thumbs of 100px in a 700px viewport,
 // side by side.
 describe("LightboxFilmstrip scrolling", () => {
