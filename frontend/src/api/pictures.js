@@ -1001,6 +1001,9 @@ export async function getExportStatus(taskId) {
  * every download to the fallback. The header is parsed here so the envelope
  * still does not escape this layer.
  *
+ * No timeout: a request timeout counts the whole body, and a large archive
+ * takes longer than the client's default to arrive.
+ *
  * @param {string} downloadUrl - the path from {@link getExportStatus}.
  * @returns {Promise<{blob: Blob, filename: string}>} the archive and the name
  *   the server gave it (falling back to `pixlstash_export.zip`).
@@ -1008,6 +1011,7 @@ export async function getExportStatus(taskId) {
 export async function downloadExport(downloadUrl) {
   const res = await apiClient.get(`${downloadUrl}`, {
     responseType: "blob",
+    timeout: 0,
   });
   let filename = "pixlstash_export.zip";
   const disposition = res.headers["content-disposition"];
@@ -1024,6 +1028,9 @@ export async function downloadExport(downloadUrl) {
 
 /**
  * Download one picture's original media bytes.
+ *
+ * No timeout, as for {@link downloadExport}: a long video takes longer than
+ * the client's default to arrive.
  *
  * @param {number|string} id
  * @param {string} format - file extension without a leading dot.
@@ -1044,7 +1051,7 @@ export async function downloadPicture(
       : `?v=${encodeURIComponent(version)}`;
   return unwrap(apiClient.get(
     `/pictures/${id}.${encodeURIComponent(ext)}${query}`,
-    { responseType: "blob" },
+    { responseType: "blob", timeout: 0 },
   ));
 }
 
