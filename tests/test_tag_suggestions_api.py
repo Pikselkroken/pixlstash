@@ -7,6 +7,8 @@ import os
 import sqlite3
 import tempfile
 import time
+import tracemalloc
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -18,10 +20,12 @@ from sqlalchemy import insert as sa_insert
 from sqlalchemy import update as sa_update
 from sqlmodel import select
 
+from pixlstash.database import VaultDatabase
 from pixlstash.db_models import Picture, Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.server import Server
+from pixlstash.utils.near_neighbor import EMBEDDING_BYTES, EMBEDDING_DIM
 from tests.utils import upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
@@ -1117,6 +1121,100 @@ def test_scan_tag_base_rate_default_thresholds_majority_tag_regression():
         server.close()
         temp_dir.cleanup()
         gc.collect()
+
+
+def _seed_embedded_pictures(db, n, tagged):
+    """Insert ``n`` pictures with random embeddings, the first ``tagged`` of
+    them carrying ``scantag``."""
+    rng = np.random.default_rng(0)
+
+    def seed(session):
+        session.execute(
+            sa_insert(Picture),
+            [
+                {
+                    "id": i,
+                    "deleted": False,
+                    "file_path": f"/x/{i}.png",
+                    "image_embedding": rng.random(
+                        EMBEDDING_DIM, dtype=np.float32
+                    ).tobytes(),
+                }
+                for i in range(1, n + 1)
+            ],
+        )
+        if tagged:
+            session.execute(
+                sa_insert(Tag),
+                [{"picture_id": i, "tag": "scantag"} for i in range(1, tagged + 1)],
+            )
+        session.commit()
+
+    db.run_task(seed)
+
+
+def _traced_scan(db):
+    """Scan ``scantag`` under tracemalloc, after an untraced warm-up scan, and
+    return the scan's result and its traced peak.
+
+    The warm-up fills SQLAlchemy's statement caches, which would otherwise add
+    about half a matrix of one-time allocations to the trace.
+    """
+    from pixlstash.services import tag_scan_service
+
+    vault = SimpleNamespace(db=db)
+    tag_scan_service.scan_tag(vault, "scantag", project=None)
+    tracemalloc.start()
+    try:
+        res = tag_scan_service.scan_tag(vault, "scantag", project=None)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return res, peak
+
+
+def test_scan_tag_holds_one_embedding_matrix_through_the_vote(tmp_path, monkeypatch):
+    """By the time the kNN vote runs, the scan holds one copy of the embedding
+    matrix: the loaded rows' blobs and the matrix before normalisation are gone,
+    and building it never holds more than two copies at once."""
+    from pixlstash.services import tag_scan_service
+
+    n = 4000
+    matrix_bytes = n * EMBEDDING_BYTES
+    real_vote = tag_scan_service.knn_disagreement_with_neighbors
+    traced = {}
+
+    def probe(emb, has_concept, k):
+        traced["held"], traced["peak"] = tracemalloc.get_traced_memory()
+        return real_vote(emb, has_concept, k)
+
+    monkeypatch.setattr(tag_scan_service, "knn_disagreement_with_neighbors", probe)
+    db = VaultDatabase(str(tmp_path / "vault.db"))
+    try:
+        _seed_embedded_pictures(db, n, tagged=1)
+        res, _ = _traced_scan(db)
+    finally:
+        db.close()
+
+    assert res["scanned"] == n
+    assert traced["held"] < 1.5 * matrix_bytes
+    assert traced["peak"] < 2.5 * matrix_bytes
+
+
+def test_scan_tag_fallback_builds_no_embedding_matrix(tmp_path):
+    """A tag nobody has applied takes the confidence fallback, which reads none
+    of the vote's arrays: the scan never builds the embedding matrix, so its
+    peak stays near the loaded rows alone."""
+    n = 4000
+    db = VaultDatabase(str(tmp_path / "vault.db"))
+    try:
+        _seed_embedded_pictures(db, n, tagged=0)
+        res, peak = _traced_scan(db)
+    finally:
+        db.close()
+
+    assert res["scanned"] == n
+    assert peak < 1.5 * n * EMBEDDING_BYTES
 
 
 def test_accept_missing_suggestion_returns_404():

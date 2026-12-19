@@ -469,18 +469,6 @@ def scan_tag(
     if len(ids) < 2:
         return empty
 
-    # uint64 so the full 64-bit dhash range round-trips for the XOR/popcount Hamming.
-    phash_ints = np.array(phash_values, dtype=np.uint64)
-    valid_mask = np.array(phash_valid, dtype=bool)
-
-    emb = np.frombuffer(b"".join(blobs), dtype=np.float32).reshape(
-        len(ids), EMBEDDING_DIM
-    )
-    norms = np.linalg.norm(emb, axis=1, keepdims=True)
-    norms[norms == 0] = 1.0
-    emb = (emb / norms).astype(np.float32)
-
-    has_literal = np.array([pid in literal for pid in ids], dtype=bool)
     has_concept = np.array([pid in concept for pid in ids], dtype=bool)
     n_ground_truth = int(has_concept.sum())
 
@@ -555,6 +543,25 @@ def scan_tag(
                 max(_BASE_RATE_CLAMP_LOW, p_clamped - BASE_RATE_THRESHOLD_MARGIN),
             )
         )
+
+        # Only the vote reads these arrays, so the confidence fallback above
+        # never builds them.
+        # uint64 so the full 64-bit dhash range round-trips for the XOR/popcount
+        # Hamming.
+        phash_ints = np.array(phash_values, dtype=np.uint64)
+        valid_mask = np.array(phash_valid, dtype=bool)
+
+        emb = np.frombuffer(b"".join(blobs), dtype=np.float32).reshape(
+            len(ids), EMBEDDING_DIM
+        )
+        # Let the rows' blobs go once joined: kept, they would hold a second
+        # copy of every embedding until the scan returns.
+        del emb_rows, blobs
+        norms = np.linalg.norm(emb, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        emb = emb / norms
+
+        has_literal = np.array([pid in literal for pid in ids], dtype=bool)
 
         pos_frac, twin_idx, twin_sim, neighbor_idx = knn_disagreement_with_neighbors(
             emb, has_concept, k
