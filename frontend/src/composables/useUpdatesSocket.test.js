@@ -381,6 +381,25 @@ describe("useUpdatesSocket: a tag change makes the tag suggestions stale", () =>
 
     expect(filterLists.lists.tags).toEqual([{ tag: "sunset", count: 1 }]);
   });
+
+  it("and a field already open on that read still gets the new list", async () => {
+    const filterLists = useFilterListsStore();
+    let answerOld;
+    listTags
+      .mockReset()
+      .mockReturnValueOnce(new Promise((resolve) => (answerOld = resolve)))
+      .mockResolvedValueOnce([{ tag: "sunset", count: 1 }]);
+    connect();
+
+    const open = filterLists.load("tags");
+    receive({ type: "tags_changed", picture_ids: [7] });
+    answerOld([]);
+    await open;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(listTags).toHaveBeenCalledTimes(2);
+    expect(filterLists.lists.tags).toEqual([{ tag: "sunset", count: 1 }]);
+  });
 });
 
 describe("useUpdatesSocket: an open review's staleness follows imports", () => {

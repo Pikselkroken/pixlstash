@@ -97,13 +97,20 @@ export const useFilterListsStore = defineStore("filterLists", () => {
    * Make the next `load(kind)` read from the server.
    *
    * A read already in flight may have been answered before the change, so it
-   * no longer owns the slot and does not write.
+   * no longer owns the slot and does not write. A field open on that read
+   * would then wait for nothing, so a new read takes its place.
    *
    * @param {"tags"|"models"|"loras"|"workflows"|"anomalies"} kind
    */
   function markStale(kind) {
     delete fetchedAt[kind];
-    inFlight.delete(kind);
+    if (!inFlight.delete(kind)) return;
+    load(kind).catch((error) =>
+      console.warn(
+        `Could not read the ${kind} list again after it changed:`,
+        error,
+      ),
+    );
   }
 
   function reset() {
