@@ -1029,7 +1029,9 @@ def test_a_refresh_that_cannot_read_the_file_keeps_its_faces(tmp_path, monkeypat
     unreadable = tmp_path / "reachable" / "q.jpg"
     unreadable.mkdir(parents=True)
     paths = [unplugged, str(unreadable)]
-    with Vault(image_root=str(tmp_path)) as vault:
+    # Both folders are outside the image root: a folder missing below it is a
+    # deletion, not an unplugged drive.
+    with Vault(image_root=str(tmp_path / "library")) as vault:
 
         def seed(session):
             char = Character(name="Alice")
@@ -1469,6 +1471,85 @@ def test_run_task_blocks_until_writes_commit(tmp_path, monkeypatch):
         assert result["picture_ids"] == [pic_id]
     finally:
         db.shutdown()
+
+
+def test_a_stop_between_detection_chunks_keeps_the_faces_it_did_not_reach(
+    tmp_path, monkeypatch
+):
+    """A refresh asked to stop between chunks (the GPU taken for another job, a
+    restore) writes the pictures it detected and leaves the others as they
+    were, still stale for the finder: a picture it never ran detection on is
+    not a picture with no faces."""
+    engine = _make_sqlite(tmp_path)
+    img_root = tmp_path / "imgs"
+    img_root.mkdir()
+    pic_ids = [_seed_stale_picture(engine, f"p{i}.jpg") for i in range(3)]
+    db = _AsyncFakeDB(engine, str(img_root), commit_delay_s=0.0)
+    with Session(engine) as session:
+        pics = list(session.exec(select(Picture).order_by(Picture.id)).all())
+    task = FaceModelRefreshTask(
+        database=db, engine=_make_engine("auraface"), pictures=pics
+    )
+    _patch_detection(monkeypatch, task)
+    monkeypatch.setattr(task, "_DETECT_BATCH_IMAGES", 1)
+    detect = FaceExtractionTask.detect_faces_in_images
+
+    def _detect_then_stop(app, images, det_thresh=None):
+        task.on_cancel()
+        return detect(app, images, det_thresh=det_thresh)
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "detect_faces_in_images", staticmethod(_detect_then_stop)
+    )
+
+    try:
+        result = task.run()
+    finally:
+        db.shutdown()
+
+    detected = _faces(engine, pic_ids[0])
+    assert [(f.face_index, f.model_pack) for f in detected] == [(0, "auraface")]
+    for pic_id in pic_ids[1:]:
+        kept = _faces(engine, pic_id)
+        assert [(f.face_index, f.model_pack) for f in kept] == [(0, "buffalo_l")]
+    assert result["picture_ids"] == [pic_ids[0]]
+
+
+def test_a_stop_while_frames_load_keeps_the_faces_of_loaded_pictures(
+    tmp_path, monkeypatch
+):
+    """A stop that lands while frames are loading ends the refresh before any
+    detection, so no picture's faces change."""
+    engine = _make_sqlite(tmp_path)
+    img_root = tmp_path / "imgs"
+    img_root.mkdir()
+    pic_id = _seed_stale_picture(engine)
+    db = _AsyncFakeDB(engine, str(img_root), commit_delay_s=0.0)
+    with Session(engine) as session:
+        pics = list(session.exec(select(Picture)).all())
+    task = FaceModelRefreshTask(
+        database=db, engine=_make_engine("auraface"), pictures=pics
+    )
+    _patch_detection(monkeypatch, task)
+    fake_img = np.zeros((64, 64, 3), dtype="uint8")
+
+    def _load_then_stop(path, max_side):
+        task.on_cancel()
+        return fake_img, 1.0
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.face_model_refresh_task.ImageUtils.load_image_bgr_reduced",
+        _load_then_stop,
+    )
+
+    try:
+        result = task.run()
+    finally:
+        db.shutdown()
+
+    kept = _faces(engine, pic_id)
+    assert [(f.face_index, f.model_pack) for f in kept] == [(0, "buffalo_l")]
+    assert result["picture_ids"] == []
 
 
 def test_commit_failure_surfaces_and_excludes_picture(tmp_path, monkeypatch):
