@@ -1368,6 +1368,83 @@ def test_a_pack_refresh_keeps_a_named_face_on_a_later_video_frame(tmp_path, foun
         )
 
 
+@pytest.mark.parametrize("redetect", [False, True], ids=["pack refresh", "redetect"])
+@pytest.mark.parametrize("moved", [True, False], ids=["read elsewhere", "same frame"])
+def test_a_named_face_moves_by_position_only_on_the_same_frame(
+    tmp_path, redetect, moved
+):
+    """On a phone clip, frame 10 read by time can be another moment than the
+    frame-number seek the face was found on, and another person can sit where
+    the named one sat. There the overlapping face must not take the person;
+    the named face stays apart. On the same frame it is the same face."""
+    engine = _make_sqlite(tmp_path)
+    pack = "buffalo_l" if redetect else "auraface"
+    with Session(engine) as session:
+        char = Character(name="Alice")
+        pic = Picture(file_path="clip.mp4")
+        session.add(char)
+        session.add(pic)
+        session.commit()
+        face = Face(
+            picture_id=pic.id,
+            frame_index=10,
+            face_index=0,
+            bbox=[10, 10, 30, 30],
+            features=_unit(0),
+            model_pack="buffalo_l",
+            character_id=char.id,
+        )
+        session.add(face)
+        session.commit()
+        pic_id, char_id = pic.id, char.id
+    stranger = Face(
+        picture_id=pic_id,
+        frame_index=10,
+        face_index=0,
+        bbox=[12, 12, 32, 32],
+        features=_unit(1),
+        model_pack=pack,
+    )
+
+    with Session(engine) as session:
+        FaceModelRefreshTask._refresh_picture_faces(
+            session, pic_id, [stranger], pack, redetect, {10} if moved else set()
+        )
+
+    faces = {tuple(f.bbox): f.character_id for f in _faces(engine, pic_id)}
+    if moved:
+        assert faces == {(10, 10, 30, 30): char_id, (12, 12, 32, 32): None}
+    else:
+        assert faces == {(12, 12, 32, 32): char_id}
+
+
+def test_a_redetect_still_finds_the_named_person_on_a_frame_read_elsewhere(
+    tmp_path,
+):
+    """Where the frame changed, the same person embeds alike, so a redetect
+    moves the named face onto them wherever they are now."""
+    engine = _make_sqlite(tmp_path)
+    pic_id, char_id, face_id = _picture_with_person_face(
+        engine, [10, 10, 30, 30], _unit(0)
+    )
+    with Session(engine) as session:
+        face = session.get(Face, face_id)
+        face.frame_index = 10
+        session.add(face)
+        session.commit()
+    found = _detected(pic_id, [300, 300, 320, 320], _unit(0))
+    found.frame_index = 10
+
+    with Session(engine) as session:
+        FaceModelRefreshTask._refresh_picture_faces(
+            session, pic_id, [found], "buffalo_l", True, {10}
+        )
+
+    assert [(f.id, f.character_id, f.bbox) for f in _faces(engine, pic_id)] == [
+        (face_id, char_id, [300, 300, 320, 320])
+    ]
+
+
 @pytest.mark.parametrize("redetect", [False, True])
 def test_only_a_redetect_announces_its_faces(redetect):
     """The owner's redetect tells the grid its face boxes changed; the

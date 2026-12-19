@@ -504,6 +504,28 @@ def test_a_variable_rate_clip_is_searched_for_faces_at_its_frames_times(tmp_path
             assert abs(float(frame.mean()) - _shade(shown)) < 4, (n, shown)
 
 
+@pytest.mark.parametrize("kind", ["even", *sorted(_VARIABLE_RATES)])
+def test_a_refresh_knows_which_frames_were_read_as_another_frame(tmp_path, kind):
+    """Faces stored before frames were read by time were found on the frame
+    an OpenCV frame-number seek gave. On a clip with a fixed rate that is the
+    same frame; on a phone clip frame 10 is another moment."""
+    if kind == "even":
+        clip = _write_clip(str(tmp_path / "even.mp4"), 30)
+    else:
+        clip = _write_variable_rate_clip(tmp_path, kind)
+    refresh = FaceModelRefreshTask(
+        database=SimpleNamespace(image_root=str(tmp_path)), engine=None, pictures=[]
+    )
+    picture = SimpleNamespace(id=1, file_path=os.path.basename(clip))
+
+    assert [n for n, _, _ in refresh._load_detection_units(picture)] == [0, 10, 20]
+    moved = refresh._moved_frames[1]
+    if kind == "even":
+        assert moved == set()
+    else:
+        assert 10 in moved and 0 not in moved
+
+
 class _Tracked(np.ndarray):
     """A frame as read from the clip, which a weak reference can follow."""
 
@@ -600,6 +622,50 @@ def test_frames_without_times_give_only_the_first_frame(caplog):
     frames = VideoUtils.frames_by_number(_Untimed(), "untimed.mp4", [0, 1, 2])
     assert [n for n, _ in frames] == [0]
     assert int(frames[0][1].mean()) == 1
+    assert "untimed.mp4: its frames carry no usable times" in caplog.text
+
+
+class _UntimedLong:
+    """A capture of 1000 frames at 10 fps that seeks by time but whose
+    frames all read back as 0 ms, as a long stream without timestamps does."""
+
+    def __init__(self):
+        self._next = 0
+        self._current = -1
+
+    def isOpened(self):
+        return True
+
+    def release(self):
+        return None
+
+    def grab(self):
+        if self._next >= 1000:
+            return False
+        self._current, self._next = self._next, self._next + 1
+        return True
+
+    def retrieve(self):
+        return True, np.full((4, 4, 3), self._current % 256, dtype=np.uint8)
+
+    def get(self, prop):
+        return {cv2.CAP_PROP_FPS: 10.0, cv2.CAP_PROP_FRAME_COUNT: 1000.0}.get(prop, 0.0)
+
+    def set(self, prop, value):
+        self._next = min(1000, int(value / 100))
+        return True
+
+
+def test_a_long_clip_without_frame_times_gets_no_storyboard(monkeypatch, caplog):
+    """A clip too long to read through is sought tile by tile, which needs
+    the frames' times. Without them every seek reads to the end, so the strip
+    would be eleven copies of the last frame. It is refused instead, as a
+    short clip's is."""
+    assert video_utils.STORYBOARD_READ_THROUGH_MAX_FRAMES < 1000, "the case under test"
+    monkeypatch.setattr(
+        VideoUtils, "open_capture", staticmethod(lambda *_args: _UntimedLong())
+    )
+    assert VideoUtils.extract_storyboard_frames("untimed.mp4", STORYBOARD_FRAMES) == []
     assert "untimed.mp4: its frames carry no usable times" in caplog.text
 
 

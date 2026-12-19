@@ -740,7 +740,9 @@ class VideoUtils:
         tile at the wrong time, so if any tile cannot be read the whole strip
         is refused, with a warning naming the file and the moment.
         A clip of up to ``STORYBOARD_READ_THROUGH_MAX_FRAMES`` is read straight
-        through (see there); a longer one is sought tile by tile.
+        through (see there); a longer one is sought tile by tile. Either way a
+        clip whose frames carry no usable times gets no strip, since no tile
+        could be placed on its timeline.
         """
         cap = VideoUtils.open_capture(file_path)
         try:
@@ -762,14 +764,21 @@ class VideoUtils:
             moments = VideoUtils.storyboard_moments(total * 1000.0 / fps, count)
             if total <= STORYBOARD_READ_THROUGH_MAX_FRAMES:
                 return VideoUtils._read_through_storyboard_frames(file_path, moments)
-            if not cap.grab():
+            start = VideoUtils.first_frame_and_time(cap, file_path)
+            if start is None:
                 logger.warning(
                     "Storyboard: could not read the first frame of %s; no "
                     "storyboard is made",
                     file_path,
                 )
                 return []
-            first = cap.get(cv2.CAP_PROP_POS_MSEC)
+            first = start[1]
+            if first is None:
+                logger.warning(
+                    "Storyboard: %s has no usable frame times; no storyboard is made",
+                    file_path,
+                )
+                return []
             by_time = {}
             tiles = []
             for moment in moments:
