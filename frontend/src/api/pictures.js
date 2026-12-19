@@ -400,12 +400,15 @@ export async function getPictureMetadata(
  * @param {number|string} id
  * @param {Object} [options]
  * @param {AbortSignal} [options.signal] - cancels the read when aborted.
+ * @param {number} [options.sourceFaceId] - also gives each face its `likeness`
+ *   to this one, null where the two cannot be compared.
  * @returns {Promise<Array<Object>|Object>} the response body: either a bare
  *   array of faces or an object nesting them under `faces`, depending on
  *   server version.
  */
-export async function listPictureFaces(id, { signal } = {}) {
-  const url = `/pictures/${id}/faces`;
+export async function listPictureFaces(id, { signal, sourceFaceId } = {}) {
+  const query = sourceFaceId ? `?source_face_id=${sourceFaceId}` : "";
+  const url = `/pictures/${id}/faces${query}`;
   return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 

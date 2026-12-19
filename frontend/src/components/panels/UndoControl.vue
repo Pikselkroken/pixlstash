@@ -215,6 +215,15 @@ watch(menuOpen, async (isOpen) => {
   listEl.value?.querySelector?.("button.uc-row--past")?.focus?.();
 });
 
+// The notice's Open asks for the list. The lightbox mounts a second control
+// over the grid's, but its own notice has no Open.
+watch(
+  () => store.historyRequests,
+  () => {
+    menuOpen.value = true;
+  },
+);
+
 defineExpose({
   /** Open the History popover (for a future menu/command-palette entry). */
   openHistory() {

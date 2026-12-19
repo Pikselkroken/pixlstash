@@ -187,7 +187,6 @@ BUILTIN_RENAMES: dict[str, str] = {
     "Sheet-MiniMax-H3-Image-Reference.json": (
         "MiniMax H3 Image Sheet from Reference (PixlStash).json"
     ),
-    "Upscale-2x-RealESRGAN.json": "RealESRGAN Upscale 2x.json",
 }
 # Built-ins a release took out. A live copy the owner did not edit is hidden;
 # one they edited is left on the Workflows page.
@@ -204,6 +203,11 @@ BUILTIN_RETIRED: frozenset[str] = frozenset(
         # 30 steps on the MiniMax H3 video model: the MiniMax H3 Image
         # reference sheet draws the same sheet at 6.
         "Sheet-MiniMax-H3-Reference.json",
+        # Upscale... on a picture, and the upscale a Run popup adds, do the
+        # same at the factor and with the model chosen. Under both names it
+        # shipped with.
+        "Upscale-2x-RealESRGAN.json",
+        "RealESRGAN Upscale 2x.json",
     }
 )
 # Prefix on a retired built-in's origin row once it has been handled, so the
