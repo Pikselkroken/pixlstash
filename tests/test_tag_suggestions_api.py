@@ -1748,6 +1748,89 @@ def test_scan_tag_survives_large_picture_ids_scope():
         gc.collect()
 
 
+def test_scan_tag_reads_only_the_suspects_own_suggestion_rows(tmp_path):
+    """Writing a scan's suspects reads the existing suggestion rows of those
+    pictures only. The tag's queue keeps every row from every earlier scan and
+    review, so reading all of it costs memory in proportion to the history."""
+    from types import SimpleNamespace
+
+    from pixlstash.database import VaultDatabase
+    from pixlstash.services import tag_scan_service
+
+    queued = range(1, 301)
+    refreshed, added = 301, 302
+    now = datetime.now(timezone.utc)
+
+    def seed(session):
+        session.execute(
+            sa_insert(Picture),
+            [
+                {
+                    "id": i,
+                    "deleted": False,
+                    "file_path": f"/x/{i}.png",
+                    "image_embedding": np.ones(512, dtype=np.float32).tobytes(),
+                }
+                for i in [*queued, refreshed, added]
+            ],
+        )
+        # No Tag rows, so the scan takes the confidence fallback, which
+        # suspects exactly the two confidently predicted pictures.
+        session.execute(
+            sa_insert(TagPrediction),
+            [
+                {
+                    "picture_id": i,
+                    "tag": "scantag",
+                    "confidence": 0.95,
+                    "model_version": "v1",
+                    "status": "PENDING",
+                    "predicted_at": now,
+                }
+                for i in (refreshed, added)
+            ],
+        )
+        session.execute(
+            sa_insert(TagSuggestion),
+            [
+                {
+                    "picture_id": i,
+                    "tag": "scantag",
+                    "direction": "add",
+                    "source": tag_scan_service.SOURCE,
+                    "score": 0.5,
+                    "status": "PENDING" if i == refreshed else "DISMISSED",
+                    "created_at": now,
+                }
+                for i in [*queued, refreshed]
+            ],
+        )
+        session.commit()
+
+    loaded = []
+
+    def on_load(row, _context):
+        loaded.append(row.picture_id)
+
+    db = VaultDatabase(str(tmp_path / "vault.db"))
+    try:
+        db.run_task(seed)
+        sa_event.listen(TagSuggestion, "load", on_load)
+        try:
+            res = tag_scan_service.scan_tag(
+                SimpleNamespace(db=db), "scantag", project=None
+            )
+        finally:
+            sa_event.remove(TagSuggestion, "load", on_load)
+    finally:
+        db.close()
+
+    assert res["count"] == 2
+    # The suspect with a PENDING row was found and refreshed, not re-inserted.
+    assert res["new"] == 1
+    assert loaded == [refreshed]
+
+
 # ---------------------------------------------------------------------------
 # F2: legacy-scan refresh-in-place (no purge) + accept guards (stale evidence).
 # ---------------------------------------------------------------------------
