@@ -315,6 +315,25 @@ def test_stack_state_counts_match_the_stream():
         gc.collect()
 
 
+def test_a_grid_page_counts_its_stacks_by_stack_id(key_list_plan):
+    """A page's stack counts search ``ix_picture_stack_id``. Grouped by stack,
+    one stack id is enough for ``deleted IS 0`` to win without statistics."""
+    tmp, client, server = _setup_server()
+    try:
+        ids = _seed(server)
+        with key_list_plan(
+            server.vault.db._engine, "picture.stack_id IN", "ix_picture_stack_id"
+        ):
+            resp = client.get("/pictures/stream?offset=0&batch_limit=500&fields=grid")
+        assert resp.status_code == 200, resp.text
+        counts = {p["id"]: p["stack_count"] for p in resp.json()["pictures"]}
+        assert counts[ids["leader"]] == 2
+    finally:
+        server.close()
+        tmp.cleanup()
+        gc.collect()
+
+
 def test_unrecognised_stack_state_does_not_empty_the_grid():
     """A junk value must fall back to "no filter", not to "no pictures".
 

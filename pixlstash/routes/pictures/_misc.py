@@ -853,9 +853,9 @@ def register_routes(router, server):
                     Picture.stack_id.in_(stack_ids),
                 )
                 if deleted_only:
-                    query = query.where(Picture.deleted.is_(True))
+                    query = query.where(Picture.deleted.is_not(False))
                 else:
-                    query = query.where(Picture.deleted.is_(False))
+                    query = query.where(Picture.deleted.is_not(True))
                 return list(session.exec(query).all())
 
             stack_member_rows = server.vault.db.run_immediate_read_task(

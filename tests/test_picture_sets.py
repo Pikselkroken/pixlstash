@@ -873,6 +873,53 @@ def test_members_endpoint_expands_stack_siblings():
         gc.collect()
 
 
+def test_set_routes_read_stack_mates_by_stack_id(key_list_plan):
+    """Widening a set's pictures to whole stacks searches ``ix_picture_stack_id``
+    rather than walking every kept picture."""
+    temp_dir, client, server = setup_server_with_temp_db()
+    try:
+        from pixlstash.db_models import Picture, PictureStack
+
+        def seed(session):
+            ids = []
+            for _ in range(2):
+                stack = PictureStack()
+                session.add(stack)
+                session.flush()
+                for position in range(2):
+                    picture = Picture(
+                        file_path=f"stack{stack.id}_{position}.jpg",
+                        stack_id=stack.id,
+                        stack_position=position,
+                    )
+                    session.add(picture)
+                    session.flush()
+                    ids.append(picture.id)
+            session.commit()
+            return ids
+
+        ids = server.vault.db.run_task(seed)
+        set_id = client.post("/picture_sets", json={"name": "Stacks"}).json()[
+            "picture_set"
+        ]["id"]
+
+        with key_list_plan(
+            server.vault.db._engine, "picture.stack_id IN", "ix_picture_stack_id"
+        ):
+            added = client.post(
+                f"/picture_sets/{set_id}/members",
+                json={"picture_ids": [ids[0], ids[2]]},
+            )
+            listed = client.get(f"/picture_sets/{set_id}/members?expand_stacks=true")
+
+        assert added.status_code == 200, added.text
+        assert sorted(listed.json()["picture_ids"]) == sorted(ids)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_member_routes_refuse_bad_ids_and_empty_replace():
     """Issue #1580: a non-numeric member path is a 422, not a 500, and PUT
     refuses to empty a set unless ``allow_empty`` is passed."""

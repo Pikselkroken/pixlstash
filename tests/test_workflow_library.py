@@ -104,9 +104,14 @@ from pixlstash.services.model_shelf_service import (
     fetch_workflow_sets,
 )
 from pixlstash.services.model_workflow_sets import create_set, delete_set, set_declines
+from pixlstash.services.saved_recipe_service import credit_groups_in_session
 from pixlstash.services.workflow_library_service import (
+    best_picture_ids,
+    instance_hashes_for_variants,
+    oldest_kept_by_pixel_sha,
     picture_shapes,
     read_card_picture_ids,
+    recipe_activity,
     recipe_picture_counts,
 )
 from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
@@ -4374,6 +4379,27 @@ def test_the_ghost_reads_survive_the_bound_parameter_ceiling(store):
 
     assert candidates == []
     assert surviving == set()
+
+
+def test_reads_narrowed_to_a_few_keys_search_that_keys_index(store, key_list_plan):
+    """Each read by a short list of variants, contents or instances searches
+    that column's index rather than walking every kept picture."""
+    reads = {
+        "workflow_structural_hash": lambda session, keys: (
+            recipe_activity(session, keys),
+            instance_hashes_for_variants(session, keys, None, 10),
+            best_picture_ids(session, keys, 10),
+            credit_groups_in_session(session, keys),
+        ),
+        "pixel_sha": oldest_kept_by_pixel_sha,
+        "workflow_instance_hash": surviving_instance_hashes_in_session,
+    }
+    for column, read in reads.items():
+        keys = [f"{column}-{n}" for n in range(3)]
+        with key_list_plan(
+            store.vault._engine, f"picture.{column} IN", f"ix_picture_{column}"
+        ):
+            store.vault.run_immediate_read_task(read, keys)
 
 
 def test_a_workflow_with_no_prompt_still_leaves_a_ghost(store):

@@ -1264,7 +1264,7 @@ def load_stack_facts(
                 Picture.thumbnail_height,
                 Picture.orientation,
                 Picture.file_path,
-            ).where(Picture.stack_id.in_(chunk), Picture.deleted.is_(False))
+            ).where(Picture.stack_id.in_(chunk), Picture.deleted.is_not(True))
         ).all()
         for (
             picture_id,

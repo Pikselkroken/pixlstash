@@ -956,6 +956,25 @@ def test_missing_library_file_with_a_stored_hash_is_not_a_match(owner_server):
     assert status["duplicate_count"] == 0, status
 
 
+def test_live_match_candidates_are_read_by_pixel_sha(owner_server, key_list_plan):
+    """The live-only candidate lookup searches ``ix_picture_pixel_sha`` rather
+    than walking every kept picture."""
+    srv, client = owner_server
+    files = [("a.png", _png_bytes((1, 2, 3))), ("b.png", _png_bytes((4, 5, 6)))]
+    assert _one_shot_import(client, files)["imported_count"] == 2
+    keys = srv.vault.db.run_task(
+        lambda s: s.exec(select(Picture.pixel_sha, Picture.size_bytes)).all()
+    )
+
+    with key_list_plan(
+        srv.vault.db._engine, "picture.pixel_sha IN", "ix_picture_pixel_sha"
+    ):
+        found = srv.vault.db.run_immediate_read_task(
+            import_dedup_service.load_match_candidates_in_session, keys, False
+        )
+    assert len(found) == 2
+
+
 def test_coarse_timestamps_never_trust_a_stored_hash():
     """FAT/exFAT-style whole-millisecond clocks fall back to reading the file."""
     fine = 1_700_000_000_123_456_789

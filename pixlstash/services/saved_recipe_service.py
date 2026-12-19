@@ -347,7 +347,7 @@ def credit_groups_in_session(
             )
             .where(workflow_keys_predicate(chunk_keys))
             .where(Picture.comfyui_loras.is_not(None))
-            .where(Picture.deleted.is_(False))
+            .where(Picture.deleted.is_not(True))
             .group_by(Picture.comfyui_positive_prompt, Picture.comfyui_loras)
         ).all()
         for prompt, loras, count, newest in rows:

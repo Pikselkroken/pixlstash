@@ -111,7 +111,7 @@ def expand_picture_ids_to_stacks(
         )
         member_query = select(Picture.id).where(Picture.stack_id.in_(stack_scope))
         if not include_deleted:
-            member_query = member_query.where(Picture.deleted.is_(False))
+            member_query = member_query.where(Picture.deleted.is_not(True))
         member_ids = session.exec(member_query).all()
         ids.update(int(mid) for mid in member_ids if mid is not None)
 

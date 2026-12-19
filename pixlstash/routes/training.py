@@ -3231,7 +3231,7 @@ def create_router(server) -> APIRouter:
                     Picture.stack_id,
                     Picture.stack_position,
                     Picture.created_at,
-                ).where(Picture.stack_id.in_(stacked), Picture.deleted.is_(False))
+                ).where(Picture.stack_id.in_(stacked), Picture.deleted.is_not(True))
             ).all()
             covers = {row.id for row in ExportUtils._deduplicate_stacks(members)}
             pictures = {

@@ -2430,7 +2430,7 @@ def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:
         for picture_id in session.exec(
             select(Picture.id).where(
                 Picture.stack_id.in_(stack_ids),
-                Picture.deleted.is_(False),
+                Picture.deleted.is_not(True),
             )
         ).all()
     }

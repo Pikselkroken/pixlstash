@@ -751,7 +751,7 @@ def _dry_run_summary_in_session(
         for picture_id, stack_id in session.exec(
             select(Picture.id, Picture.stack_id).where(
                 Picture.stack_id.in_(stack_scope),
-                Picture.deleted.is_(False),
+                Picture.deleted.is_not(True),
             )
         ).all():
             members_by_stack[int(stack_id)].append(int(picture_id))

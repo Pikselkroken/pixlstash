@@ -170,7 +170,7 @@ def load_match_candidates_in_session(
             Picture.full_sha_stat,
         ).where(Picture.pixel_sha.in_(chunk))
         if not include_deleted:
-            query = query.where(Picture.deleted.is_(False))
+            query = query.where(Picture.deleted.is_not(True))
         rows = session.exec(query.order_by(Picture.id)).all()
         for (
             row_id,
