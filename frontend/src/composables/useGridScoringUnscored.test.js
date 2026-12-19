@@ -30,6 +30,7 @@ function makeHarness() {
     );
   });
   const skipNextWsRefresh = ref(false);
+  const debouncedFetchAllGridImages = vi.fn();
   const scoring = useGridScoring({
     backendUrl: "",
     allGridImages,
@@ -50,14 +51,20 @@ function makeHarness() {
     guestConsentBannerVisible: ref(false),
     pendingGuestScoreIntent: ref(null),
     emit: vi.fn(),
-    debouncedFetchAllGridImages: vi.fn(),
+    debouncedFetchAllGridImages,
     fetchImageInfo: vi.fn(),
     rebuildGridImagesFromLastFetch: vi.fn(),
     triggerNewImageHighlight: vi.fn(),
     updateVisibleThumbnails: vi.fn(),
     removeImagesById,
   });
-  return { scoring, allGridImages, removeImagesById, skipNextWsRefresh };
+  return {
+    scoring,
+    allGridImages,
+    removeImagesById,
+    skipNextWsRefresh,
+    debouncedFetchAllGridImages,
+  };
 }
 
 beforeEach(() => {
@@ -107,6 +114,61 @@ describe("scoring while the unscored filter is on", () => {
     await h.scoring.applyScoresByEntries([["2", 4]]);
     expect(h.removeImagesById).not.toHaveBeenCalled();
     expect(h.allGridImages.value.map((i) => i.score)).toEqual([0, 4, null]);
+  });
+});
+
+// A star range alone ("At least 3 stars") is also a view a score can move a
+// picture out of. Scoring below the range takes the picture off the grid, as
+// the unscored filter does, instead of leaving a card the view does not match.
+describe("scoring while a score range filter is on", () => {
+  it("drops a picture scored below the range", async () => {
+    const h = makeHarness();
+    useFilterStore().minScoreFilter = 3;
+    await h.scoring.applyScoresByEntries([
+      ["1", 1],
+      ["2", 4],
+    ]);
+    expect(h.removeImagesById).toHaveBeenCalledWith(["1"]);
+    expect(h.allGridImages.value.map((i) => i.id)).toEqual([2, 3]);
+  });
+
+  it("drops a picture scored above the range", async () => {
+    const h = makeHarness();
+    const store = useFilterStore();
+    store.minScoreFilter = 2;
+    store.maxScoreFilter = 3;
+    await h.scoring.applyScoresByEntries([["2", 5]]);
+    expect(h.removeImagesById).toHaveBeenCalledWith(["2"]);
+  });
+
+  it("drops a picture whose score is cleared to 0", async () => {
+    const h = makeHarness();
+    useFilterStore().minScoreFilter = 3;
+    await h.scoring.applyScoresByEntries([["2", 0]]);
+    expect(h.removeImagesById).toHaveBeenCalledWith(["2"]);
+  });
+
+  it("refetches instead of dropping a stack whose cover leaves the range", async () => {
+    const h = makeHarness();
+    h.allGridImages.value = [
+      { id: 1, score: 4, idx: 0, stack_id: 9, stack_count: 3 },
+      { id: 2, score: 4, idx: 1 },
+    ];
+    useFilterStore().minScoreFilter = 3;
+    await h.scoring.applyScoresByEntries([
+      ["1", 1],
+      ["2", 1],
+    ]);
+    expect(h.removeImagesById).toHaveBeenCalledWith(["2"]);
+    expect(h.allGridImages.value.map((i) => i.id)).toEqual([1]);
+    expect(h.debouncedFetchAllGridImages).toHaveBeenCalled();
+  });
+
+  it("keeps a picture scored inside the range", async () => {
+    const h = makeHarness();
+    useFilterStore().minScoreFilter = 3;
+    await h.scoring.applyScoresByEntries([["2", 3]]);
+    expect(h.removeImagesById).not.toHaveBeenCalled();
   });
 });
 
