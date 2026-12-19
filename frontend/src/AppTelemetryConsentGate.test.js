@@ -92,6 +92,8 @@ import CharacterSheetsDialog from "./components/io/CharacterSheetsDialog.vue";
 import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
 import { useLocationDrawStore } from "./stores/useLocationDrawStore";
 import { useNoticeStore } from "./stores/useNoticeStore";
+import { useSelectionStore } from "./stores/useSelectionStore";
+import { useEntityNamesStore } from "./stores/useEntityNamesStore";
 import {
   keepFullRestoreFailure,
   takeFullRestoreFailure,
@@ -281,5 +283,58 @@ describe("a full restore that failed before the reload", () => {
     );
     // Shown once: the next reload finds nothing.
     expect(takeFullRestoreFailure()).toBeNull();
+  });
+});
+
+// The grid header and the right rail are named after the set or person on
+// screen. The label written when the view opened went stale on a rename: the
+// sidebar re-reads the names, and the title must follow them.
+describe("the view name", () => {
+  const viewName = (wrapper) =>
+    wrapper.findComponent(ImageGrid).props("activeCategoryLabel");
+
+  it("follows a rename of the set on screen", async () => {
+    const wrapper = await mountApp();
+    const selection = useSelectionStore();
+    const names = useEntityNamesStore();
+    names.mergeSetNames([{ id: 4, name: "Beach" }]);
+    selection.selectedSet = 4;
+    selection.lastSelectedSetLabel = "Beach";
+    await flushPromises();
+    expect(viewName(wrapper)).toBe("Beach");
+
+    names.mergeSetNames([{ id: 4, name: "Shore" }]);
+    await flushPromises();
+
+    expect(viewName(wrapper)).toBe("Shore");
+    wrapper.unmount();
+  });
+
+  it("follows a rename of the person on screen", async () => {
+    const wrapper = await mountApp();
+    const selection = useSelectionStore();
+    const names = useEntityNamesStore();
+    names.mergeCharacterNames([{ id: 7, name: "Ada" }]);
+    selection.selectedCharacter = 7;
+    selection.lastSelectedCharacterLabel = "Ada";
+    await flushPromises();
+    expect(viewName(wrapper)).toBe("Ada");
+
+    names.mergeCharacterNames([{ id: 7, name: "Ada Byron" }]);
+    await flushPromises();
+
+    expect(viewName(wrapper)).toBe("Ada Byron");
+    wrapper.unmount();
+  });
+
+  it("keeps the label it opened with until the names arrive", async () => {
+    const wrapper = await mountApp();
+    const selection = useSelectionStore();
+    selection.selectedSet = 9;
+    selection.lastSelectedSetLabel = "Holiday";
+    await flushPromises();
+
+    expect(viewName(wrapper)).toBe("Holiday");
+    wrapper.unmount();
   });
 });

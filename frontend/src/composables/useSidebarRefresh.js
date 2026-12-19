@@ -3,6 +3,7 @@ import { isReadOnly } from "../utils/apiClient";
 import { useDedupStore } from "../stores/useDedupStore";
 import { useEntityListsStore } from "../stores/useEntityListsStore";
 import { useLockedSetsStore } from "../stores/useLockedSetsStore";
+import { useSidebarStore } from "../stores/useSidebarStore";
 
 const SIDEBAR_REFRESH_DEBOUNCE_MS = 150;
 const SIDEBAR_REFRESH_PICTURES_DEBOUNCE_MS = 800;
@@ -22,6 +23,7 @@ export function useSidebarRefresh({ sidebarRef }) {
   const dedupStore = useDedupStore();
   const entityListsStore = useEntityListsStore();
   const lockedSetsStore = useLockedSetsStore();
+  const sidebarStore = useSidebarStore();
 
   let sidebarRefreshDebounceTimeout = null;
   let sidebarRefreshPicturesDebounceTimeout = null;
@@ -72,6 +74,10 @@ export function useSidebarRefresh({ sidebarRef }) {
       dedupStore.invalidateScopeCounts();
       dedupStore.refreshCounts();
     }
+    // The grid's rail counts the view's pictures, which the same triggers
+    // move (a delete, a restore, a set or person change). It reads again on
+    // this while open.
+    sidebarStore.noteCountsChanged();
   }
 
   function refreshSidebarDebounced() {

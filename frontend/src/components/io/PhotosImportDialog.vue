@@ -192,7 +192,10 @@ watch(dialogOpen, (isOpen) => {
   >
     <div class="import-project-row">
       <span class="import-title-text">Import to</span>
+      <!-- Named for the text beside it: unnamed, the field read as Vuetify's
+           "Open" menu-icon text. -->
       <v-select
+        aria-label="Import to"
         :model-value="selectedProjectId"
         :items="projectSelectItems"
         item-title="title"
