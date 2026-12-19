@@ -250,7 +250,8 @@ def _copy_name(pic: dict, source: str, ext: str, file_names: str, claimed: dict)
     else:
         stem = os.path.splitext(os.path.basename(source))[0]
     # The extension is the copy's real format, never the stored name's.
-    return f"{_unique_export_stem(safe_archive_stem(stem, fallback), claimed)}{ext}"
+    stem = _unique_export_stem(safe_archive_stem(stem, fallback), claimed, ext=ext)
+    return f"{stem}{ext}"
 
 
 def _copy_one(

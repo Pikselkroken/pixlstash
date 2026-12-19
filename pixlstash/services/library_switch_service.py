@@ -31,6 +31,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
+from pixlstash.hub import training_runs
 from pixlstash.hub.registry import (
     SCRATCH_LIBRARY_NAME as _SCRATCH_LIBRARY_NAME,
     VAULT_FILENAME,
@@ -297,8 +298,10 @@ class LibrarySwitchService:
                     raise _busy_error(busy) from exc
                 raise LibrarySwitchError(str(exc)) from exc
             try:
-                # Asked again: an upload's first files may have been staged by
-                # a request the drain waited for, and the swap deletes them.
+                # Asked again now that admission is closed: a request the drain
+                # waited for may have queued a LoRA run or staged an upload's
+                # first files, and the swap would close the library under the
+                # run or delete those files.
                 busy = self._what_is_holding_the_library()
                 if busy:
                     raise _busy_error(busy)
@@ -378,6 +381,22 @@ class LibrarySwitchService:
             commit = self._server.folder_structure_commit
             if commit and commit.get("status") in ("queued", "running"):
                 return "a folder mapping is still being organised"
+        # A LoRA run holds no read lease, and closing the library only stops
+        # watching it: its trainer trains on, its GPU lease is given up to the
+        # other library's work, and its LoRA is not imported until this
+        # library opens again. A queued run counts too: the worker claims it
+        # while it is still "queued" and launches it after the close. One read
+        # takes every status, so a run the worker starts meanwhile is seen as
+        # either queued or running.
+        vault = self._server.vault
+        if vault is not None:
+            runs = [
+                run
+                for run in training_runs.busy_runs(vault.hub)
+                if run["library_uuid"] == vault.library_uuid
+            ]
+            if runs:
+                return f'LoRA training "{runs[0]["name"]}" has not finished'
         for task in list(getattr(self._server, "import_tasks", {}).values()):
             # `library_uuid` is set once the import holds its read lease. A
             # task marked in progress before that holds nothing yet, and the
