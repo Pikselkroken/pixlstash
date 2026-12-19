@@ -773,6 +773,69 @@ def test_metadata_import_drops_a_tag_task_that_read_the_old_tags(server, tmp_pat
     assert _picture_tags(server, pic_id) == ["sidecar tag"]
 
 
+def _announced_tags(server, monkeypatch):
+    """The picture ids of each tags_changed event a route sends from now on.
+
+    The tag panel beside the grid, the tag counts and an open lightbox re-read
+    a picture's tags on that event, not on pictures_changed.
+    """
+    announced: list = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if event_type == EventType.CHANGED_TAGS and isinstance(data, dict):
+            announced.append(data.get("picture_ids"))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    return announced
+
+
+def test_a_metadata_import_announces_the_pictures_it_retagged(
+    server, tmp_path, monkeypatch
+):
+    """Only the pictures whose tags file was read in are announced."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    cat = _make_image(folder_dir, "cat.png")
+    cat_id = _index_picture(server, folder_id, cat, tags=["old"])
+    dog_id = _index_picture(
+        server, folder_id, _make_image(folder_dir, "dog.png"), tags=["dog"]
+    )
+    _write(os.path.splitext(cat)[0] + "_tags.txt", "sidecar tag")
+    announced = _announced_tags(server, monkeypatch)
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/metadata/import",
+        json={"scope_path": folder_dir, "types": ["tags"]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture_tags(server, cat_id) == ["sidecar tag"]
+    assert _picture_tags(server, dog_id) == ["dog"]
+    assert announced == [[cat_id]]
+
+
+def test_replacing_a_picture_s_tags_through_patch_announces_them(
+    server, tmp_path, monkeypatch
+):
+    """PATCH /pictures/{id} with a tags list sends tags_changed for the picture."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    pic_id = _index_picture(
+        server, folder_id, _make_image(folder_dir, "cat.png"), tags=["old"]
+    )
+    announced = _announced_tags(server, monkeypatch)
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"tags": ["new", "tags"]})
+
+    assert resp.status_code == 200, resp.text
+    assert _picture_tags(server, pic_id) == ["new", "tags"]
+    assert announced == [[pic_id]]
+
+
 def test_scan_reads_separate_tags_and_description_sidecars(server, tmp_path):
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
