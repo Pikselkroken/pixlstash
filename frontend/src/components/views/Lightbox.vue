@@ -4359,17 +4359,28 @@ function handleKeydown(e) {
       e.preventDefault();
       deleteSelectedHere(e.repeat);
     }
-  } else if ((e.key === "z" || e.key === "Z") && !e.ctrlKey && !e.metaKey) {
+  } else if (
+    (e.key === "z" || e.key === "Z") &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey
+  ) {
     // Modifier-blind `z` would make Ctrl+Z and Ctrl+Shift+Z (which reports
     // `e.key === "Z"`) zoom instead of undo: the worst kind of collision,
-    // because it does something visible and wrong.
+    // because it does something visible and wrong. Alt+Z is no zoom either.
     toggleZoomSnap();
   } else if (e.key === " " || e.key === "Spacebar") {
     e.preventDefault();
     if (!chromeHidden.value) {
       chromeHidden.value = true;
     }
-  } else if (e.key === "s" || e.key === "S") {
+  } else if (
+    (e.key === "s" || e.key === "S") &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey
+  ) {
+    // Ctrl+S is Save, above. Ctrl+Shift+S and Alt+S are not the inspector.
     toggleSidebar();
   } else if (
     (e.key === "i" || e.key === "I") &&
@@ -4402,7 +4413,13 @@ function handleKeydown(e) {
       e.preventDefault();
       void rotateCurrentImage(e.key === "[" ? ROTATE_CCW : ROTATE_CW);
     }
-  } else if (e.key === "t" || e.key === "T") {
+  } else if (
+    (e.key === "t" || e.key === "T") &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey
+  ) {
+    // Ctrl+T and Ctrl+Shift+T are the browser's tabs, not the tag field.
     if (!isReadOnly.value) {
       e.preventDefault();
       beginTagEntry();
