@@ -558,6 +558,12 @@ Example:
 > untrusted address allows that host to spoof any client IP, bypassing the local
 > network restriction entirely.
 
+Emptying or restoring the Scrapheap and restoring a snapshot answer only when
+the work is done, which can take minutes. Set the proxy's read timeout to allow
+for that (nginx's `proxy_read_timeout` defaults to 60 seconds). If the proxy
+gives up first, the browser shows an error but the server still finishes the
+work; refresh the page to see the result.
+
 ### SSL / HTTPS
 
 | Key               | Default                     | Description                                                                   |

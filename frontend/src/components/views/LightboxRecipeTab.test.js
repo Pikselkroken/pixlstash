@@ -808,9 +808,13 @@ describe("the lightbox Edit tab", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     press("b");
     expect(wrapper.vm.paint.tool.value).toBeNull();
+    // There it shows the boxes (#3811); on the Edit tab it is only the Brush.
+    expect(wrapper.vm.boxesHeld).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "b" }));
     await wrapper.findAll(".inspector-tab")[2].trigger("click");
     press("b");
     expect(wrapper.vm.paint.tool.value).toBe("brush");
+    expect(wrapper.vm.boxesHeld).toBe(false);
     press("e");
     expect(wrapper.vm.paint.tool.value).toBe("eraser");
   });
@@ -1073,8 +1077,8 @@ describe("the lightbox Edit tab", () => {
       Object.defineProperty(img.element, property, { configurable: true, value });
     }
     await img.trigger("load");
-    // Shift held asks for every box; with none found, the note says so.
-    wrapper.vm.shiftHeld = true;
+    // B held asks for every box; with none found, the note says so.
+    wrapper.vm.boxesHeld = true;
     await flush();
     expect(wrapper.find(".face-bbox-empty").exists()).toBe(true);
     await wrapper.findAll(".inspector-tab")[2].trigger("click");
