@@ -1734,3 +1734,56 @@ def test_an_owner_symlink_with_a_dotdot_row_is_not_served_outside_the_library(
         assert outside_file.read_bytes() not in refused.content
     finally:
         _cleanup(link)
+
+
+def test_rotate_reads_the_orientation_of_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    """Rotate reads a file's orientation only from inside the library: neither
+    the orientation it fills in for a new row nor the one it turns from.
+    Positive control: a reference picture's orientation is read, and the picture
+    is then declined as every reference picture is."""
+    from pixlstash.routes.pictures import _crud
+
+    folder = tmp_path / "refs"
+    ok = folder / "ok.jpg"
+    outside_new = tmp_path / "outside" / "new.jpg"
+    outside_known = tmp_path / "outside" / "known.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    for path in (ok, outside_new, outside_known):
+        path.parent.mkdir(exist_ok=True)
+        Image.new("RGB", (8, 8)).save(path, "JPEG", exif=exif.tobytes())
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    new_id = _add_picture(server, str(outside_new))
+    known_id = _add_picture(server, str(outside_known))
+
+    def _known_orientation(session):
+        session.get(Picture, known_id).orientation = 6
+        session.commit()
+
+    server.vault.db.run_task(_known_orientation)
+    read = []
+
+    def _read_orientation(path):
+        read.append(path)
+        return read_orientation(path)
+
+    monkeypatch.setattr(_crud, "read_orientation", _read_orientation)
+
+    resp = _log_in(server).post(
+        "/pictures/rotate",
+        json={"picture_ids": [ok_id, new_id, known_id], "direction": "cw"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["unsupported_picture_ids"] == [ok_id]
+    assert resp.json()["skipped_picture_ids"] == [new_id, known_id]
+    orientations = server.vault.db.run_immediate_read_task(
+        lambda session: {
+            pid: session.get(Picture, pid).orientation
+            for pid in (ok_id, new_id, known_id)
+        }
+    )
+    assert orientations == {ok_id: 6, new_id: None, known_id: 6}
+    assert read == [str(ok)]

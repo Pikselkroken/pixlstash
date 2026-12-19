@@ -93,6 +93,7 @@ describe("ShortcutsDialog: the lightbox's left-hand keys (#3898)", () => {
       "Previous / next stack",
     ]);
     expect(rows).toContainEqual(["G", "Add to the set last added to"]);
+    expect(rows).toContainEqual(["Hold B", "Show all face and object boxes"]);
     expect(rows).toContainEqual([
       "Delete / X",
       "Delete the picture (on the Edit tab, with ComfyUI, X is Extend)",
@@ -130,5 +131,24 @@ describe("ShortcutsDialog: the shelf's cut and paste (#2204)", () => {
       ["F2"],
       ["Ctrl", "Shift", "N"],
     ]);
+  });
+});
+
+// The lightbox shows and hides its info panel on S everywhere; I does it only
+// in full screen.
+describe("ShortcutsDialog: the lightbox info panel", () => {
+  it("names S, and I only for full screen", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+    const wrapper = mount(ShortcutsDialog, {
+      props: { modelValue: true },
+      global: { plugins: [createPinia()], stubs: { AppDialog: AppDialogStub } },
+    });
+    const row = wrapper
+      .findAll("tr")
+      .find((r) => r.text().includes("info panel"));
+    expect(keyNames(row)).toEqual(["S"]);
+    expect(row.findAll("td")[1].text()).toBe(
+      "Toggle info panel (in full screen, also I)",
+    );
   });
 });
