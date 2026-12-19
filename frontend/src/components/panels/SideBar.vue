@@ -5575,7 +5575,7 @@ defineExpose({
                 <span class="sidebar-list-icon"
                   ><v-icon size="16">mdi-tag-check-outline</v-icon></span
                 >
-                <span class="sidebar-list-label">Tags</span>
+                <span class="sidebar-list-label" data-guide="review-clean-up.tags">Tags</span>
               </button>
               <template v-if="!isReadOnly && isTagReviewView">
                 <button

@@ -171,7 +171,7 @@ export const CONCEPTS = [
         needs: [],
         unstable: false,
         steps: [
-          { go: "settings:libraries", target: '[data-guide="import-pictures.watched-folder"]', say: "Under Import folders, click Add import folder…." },
+          { go: "settings:libraries", target: '[data-guide="import-pictures.watched-folder"]', say: "Under Import folders, click Add import folder…" },
           { say: "Choose the folder and save it. Files that arrive there are imported." },
         ],
       },
@@ -256,7 +256,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-testid="titlebar-library"]', say: "Open the library picker in the title bar." },
-          { target: '[data-guide="libraries.manage-libraries"]', say: "Choose Manage libraries…." },
+          { target: '[data-guide="libraries.manage-libraries"]', say: "Choose Manage libraries…" },
         ],
       },
       {
@@ -681,7 +681,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Right-click a person in the sidebar." },
-          { target: '[data-guide="similar-faces.face-clusters"]', say: "Choose Faces and reference cluster…." },
+          { target: '[data-guide="similar-faces.face-clusters"]', say: "Choose Faces and reference cluster…" },
         ],
       },
       {
@@ -1107,11 +1107,12 @@ export const CONCEPTS = [
         id: "tag-reviews",
         name: "Tag reviews",
         sentence: "Start a review that asks you about the tags the tagger is unsure of.",
-        entry: "sidebar Review › New review…",
+        entry: "sidebar Review › Tags › New review…",
         needs: ["picture"],
         unstable: false,
         steps: [
-          { go: "/", target: '[data-guide="review-clean-up.tag-reviews"]', say: "In the sidebar's Review section, click New review…." },
+          { go: "/", target: '[data-guide="review-clean-up.tags"]', say: "In the sidebar's Review section, click Tags." },
+          { target: '[data-guide="review-clean-up.tag-reviews"]', say: "Under Tags, click New review…" },
         ],
       },
       {
@@ -1176,7 +1177,7 @@ export const CONCEPTS = [
       "blank", "from scratch", "queue", "open in ComfyUI", "send to ComfyUI", "Lightning",
       "speed LoRA", "fast", "few steps", "missing model", "model not found", "replacement model",
     ],
-    illustration: "the Generate menu over three selected pictures, with Make more like these….",
+    illustration: "the Generate menu over three selected pictures, with Make more like these…",
     tasks: [
       {
         id: "connect-comfyui",
@@ -1209,7 +1210,7 @@ export const CONCEPTS = [
         needs: [],
         unstable: false,
         steps: [
-          { go: "/workflows", say: "Click a workflow card, then click Run…." },
+          { go: "/workflows", say: "Click a workflow card, then click Run…" },
           { say: "Set the count and seed, then start the run." },
           { say: "If a model is not on this computer, the popup offers your own models of the same family in its place. Some workflows have a Lightning switch. It is on at the start and makes the run take fewer steps. Untick it for a slower, full run." },
         ],
@@ -1235,7 +1236,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Select pictures, then right-click one." },
           { target: '[data-group="generate"] > button', say: "Open Generate." },
-          { target: '[data-guide="generate-comfyui.make-more"]', say: "Choose Make more like these…." },
+          { target: '[data-guide="generate-comfyui.make-more"]', say: "Choose Make more like these…" },
         ],
       },
       {
@@ -1259,7 +1260,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/workflows", say: "Select a workflow and click Open in ComfyUI in its inspector." },
-          { say: "For a Draft card, click Finish in ComfyUI…." },
+          { say: "For a Draft card, click Finish in ComfyUI…" },
         ],
       },
     ],
@@ -1396,7 +1397,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture made in ComfyUI." },
           { target: '.lightbox-sidebar [data-tab="recipe"]', say: "Open the Recipe tab." },
-          { target: '.lightbox-sidebar .recipe-run', say: "Click Run…." },
+          { target: '.lightbox-sidebar .recipe-run', say: "Click Run…" },
         ],
       },
       {
@@ -1421,7 +1422,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/workflows", say: "Open a workflow and its Recipes tab." },
-          { say: "Click ⋯ beside a recipe, then Export…." },
+          { say: "Click ⋯ beside a recipe, then Export…" },
         ],
       },
     ],
@@ -1766,7 +1767,7 @@ export const CONCEPTS = [
         unstable: true,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Right-click a person in the sidebar." },
-          { target: '[data-guide="studio.outfit-sheets"]', say: "Choose Draw outfit sheets…." },
+          { target: '[data-guide="studio.outfit-sheets"]', say: "Choose Draw outfit sheets…" },
         ],
       },
       {
@@ -1791,7 +1792,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/studio", target: '[data-testid="studio-row-locations"]', say: "Click Locations in the Studio sidebar." },
           { target: '[data-testid^="studio-card-location-"]', say: "Double-click a location." },
-          { target: '[data-testid="studio-more-angles"]', say: "Click More angles…." },
+          { target: '[data-testid="studio-more-angles"]', say: "Click More angles…" },
         ],
       },
       {
@@ -2035,7 +2036,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Right-click a person in the sidebar." },
-          { target: '[data-guide="consistent-characters.character-sheets"]', say: "Choose Generate character sheets…." },
+          { target: '[data-guide="consistent-characters.character-sheets"]', say: "Choose Generate character sheets…" },
           { say: "Pick a Style: Photo, 3D render, Anime, Cartoon, Claymation, or Custom to describe one in a few words. Only a Photo sheet asks the model for photographs." },
         ],
       },
@@ -2048,7 +2049,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Right-click a person in the sidebar." },
-          { target: '[data-guide="consistent-characters.training-set"]', say: "Choose Create a training set…." },
+          { target: '[data-guide="consistent-characters.training-set"]', say: "Choose Create a training set…" },
         ],
       },
       {
@@ -2060,7 +2061,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Right-click a person in the sidebar." },
-          { target: '[data-guide="consistent-characters.train-lora"]', say: "Choose Train LoRA…." },
+          { target: '[data-guide="consistent-characters.train-lora"]', say: "Choose Train LoRA…" },
         ],
       },
       {
@@ -2096,7 +2097,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Right-click a person with a LoRA." },
-          { target: '[data-guide="consistent-characters.create-with-lora"]', say: "Choose Create with LoRA…." },
+          { target: '[data-guide="consistent-characters.create-with-lora"]', say: "Choose Create with LoRA…" },
         ],
       },
     ],
@@ -2167,7 +2168,7 @@ export const CONCEPTS = [
         needs: ["recipe"],
         unstable: false,
         steps: [
-          { go: "/workflows", say: "Open a workflow's Recipes tab, then ⋯ › Export…." },
+          { go: "/workflows", say: "Open a workflow's Recipes tab, then ⋯ › Export…" },
         ],
       },
     ],
