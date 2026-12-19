@@ -124,6 +124,29 @@ def _changed_since_read(session: Session, update: dict) -> bool:
     )
 
 
+def _merged_with_own_tags(
+    session: Session, picture_id: int, file_tags: list[str]
+) -> list[str]:
+    """*file_tags* added to the picture's own tags, which all stay.
+
+    For a caption file the picture never tracked. With the library's tags
+    switch off, the root indexes a picture without recording the file beside
+    it, and the tagger and the owner tag it. Switching tags on later must not
+    swap those tags for the file's. The pending-tag sentinel is not one of the
+    picture's own tags: a file with tags still stands in for the tagger, as on
+    first indexing.
+    """
+    own = [
+        tag
+        for tag in session.exec(select(Tag.tag).where(Tag.picture_id == picture_id))
+        if tag and not is_tag_sentinel(tag)
+    ]
+    if not own:
+        return file_tags
+    seen = set(own)
+    return own + [tag for tag in file_tags if tag not in seen]
+
+
 class ReferenceFolderScanTask(BaseTask):
     """Task that scans a single reference folder and indexes new image files in place.
 
@@ -1144,11 +1167,13 @@ class ReferenceFolderScanTask(BaseTask):
                             pic_db.description = u["new_description"]
                         session.add(pic_db)
                         if "new_tags" in u:
+                            tags = u["new_tags"]
+                            if u.get("merge_tags"):
+                                tags = _merged_with_own_tags(session, u["pic_id"], tags)
                             # Replace tags - an empty list means all tags were removed.
                             session.exec(
                                 delete(Tag).where(Tag.picture_id == u["pic_id"])
                             )
-                            tags = u["new_tags"]
                             if tags:
                                 session.add_all(
                                     [Tag(picture_id=u["pic_id"], tag=t) for t in tags]
@@ -1297,6 +1322,13 @@ class ReferenceFolderScanTask(BaseTask):
                 update[mtime_key] = current_mtime
                 if is_tags:
                     update["new_tags"] = parse_caption_tags(raw)
+                    if self._is_root and stored_path is None:
+                        # A root picture indexed while tags were off never
+                        # tracked the file already beside it: switching tags
+                        # on adds its tags to the picture's own rather than
+                        # replacing them. A reference folder reads on first
+                        # indexing, so a new file there is a reset (#1361).
+                        update["merge_tags"] = True
                 else:
                     update["new_description"] = content or None
             return

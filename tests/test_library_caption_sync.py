@@ -182,15 +182,45 @@ def test_the_root_scan_reads_and_exports_sidecars_once_sync_is_on(env):
     _set_sync(server, sync_tags=True, tags_suffix=".txt")
     _run_root_scan(server)
     _, _, edited_file, edited_tags = _picture(server, "sync/edited.png")
-    assert "sleeping" in edited_tags and "cat" in edited_tags, (
-        "the on-disk file is read in"
-    )
+    assert edited_tags == ["calm", "cat", "sleeping"], "the on-disk file is read in"
     assert edited_file == os.path.join(root, "sync", "edited.txt")
     with open(os.path.join(root, "sync", "exported.txt"), encoding="utf-8") as fh:
         assert fh.read().strip() == "beach, dog"
     assert not os.path.exists(os.path.join(root, "sync", "exported_tags.txt"))
     assert _picture(server, "sync/blank.png")[3] == ["kept"], (
         "an empty stray file imports nothing"
+    )
+
+
+def test_switching_tags_on_adds_a_files_tags_to_the_pictures_own(env):
+    """A picture indexed while tags were off kept its tagger and manual tags.
+    The ``.txt`` already beside it was never tracked, so when tags are
+    switched on its tags join the picture's own rather than replace them.
+    Once tracked, an edit to the file is read in as before."""
+    server = env["server"]
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "merge", "own.png"), (70, 80, 90))
+    _write(os.path.join(root, "merge", "own.txt"), "cat, calm")
+    _set_sync(server, sync_tags=False, sync_descriptions=False, tags_suffix=None)
+    _run_root_scan(server)
+    own_id, _, own_file, _ = _picture(server, "merge/own.png")
+    assert own_file is None
+    _give(server, own_id, "dog", "beach")
+
+    _set_sync(server, sync_tags=True, tags_suffix=".txt")
+    _run_root_scan(server)
+    _, _, own_file, own_tags = _picture(server, "merge/own.png")
+    assert own_tags == ["beach", "calm", "cat", "dog"], (
+        "the picture's own tags survive and the file's are added"
+    )
+    assert own_file == os.path.join(root, "merge", "own.txt")
+
+    _write(
+        os.path.join(root, "merge", "own.txt"), "cat, sleeping", when=time.time() + 5
+    )
+    _run_root_scan(server)
+    assert _picture(server, "merge/own.png")[3] == ["cat", "sleeping"], (
+        "a tracked file's edit replaces the tags, as before"
     )
 
 

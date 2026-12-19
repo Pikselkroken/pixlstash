@@ -65,8 +65,8 @@ from pixlstash.utils.service.smart_score_invalidation import (
 
 from ._helpers import (
     _create_picture_imports,
+    _match_sidecar_tags,
     _normalise_sidecar_stem,
-    _parse_sidecar_tags,
 )
 
 
@@ -649,15 +649,13 @@ def register_routes(router, server):
                 len(sidecar_text_by_key),
             )
         elif sidecar_text_by_key:
-            media_key_set = set(uploaded_file_keys)
-            for sidecar_key, raw_text in sidecar_text_by_key.items():
-                # Only consume caption sidecars that have a media file with the
-                # same stem in the same folder.
-                if sidecar_key not in media_key_set:
-                    continue
-                parsed_tags = _parse_sidecar_tags(raw_text)
-                if parsed_tags:
-                    sidecar_tags_by_key[sidecar_key] = parsed_tags
+            # Only caption files named for a media file in the same folder are
+            # read, by the library's tag suffix as on every other path.
+            sidecar_tags_by_key, _ = _match_sidecar_tags(
+                set(uploaded_file_keys),
+                sidecar_text_by_key,
+                caption_plan.tags_suffixes,
+            )
 
         total_import_bytes = sum(len(data) for data, *_ in uploaded_files)
         free_bytes = shutil.disk_usage(dest_folder).free
@@ -1915,19 +1913,17 @@ def register_routes(router, server):
                 )
                 for entry in staged_files
             }
-            for sidecar_key, raw_text in sidecar_text_by_key.items():
-                if sidecar_key not in media_keys:
-                    logger.info(
-                        "Staging %s: caption sidecar %r in folder %r has no "
-                        "matching image; skipping",
-                        staging_id,
-                        sidecar_key[1],
-                        sidecar_key[0],
-                    )
-                    continue
-                parsed = _parse_sidecar_tags(raw_text)
-                if parsed:
-                    sidecar_tags_by_key[sidecar_key] = parsed
+            sidecar_tags_by_key, read_keys = _match_sidecar_tags(
+                media_keys, sidecar_text_by_key, caption_plan.tags_suffixes
+            )
+            for sidecar_key in sidecar_text_by_key.keys() - read_keys:
+                logger.info(
+                    "Staging %s: caption sidecar %r in folder %r has no "
+                    "matching image under the library's tag suffix; skipping",
+                    staging_id,
+                    sidecar_key[1],
+                    sidecar_key[0],
+                )
 
         # Guard against committing more than the vault can hold. The background
         # import moves each staged file into the library, so the files need no

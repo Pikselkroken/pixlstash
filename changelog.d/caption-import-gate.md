@@ -6,3 +6,6 @@
   already in the library folder.
 - Caption files has a new switch, "Also run the tagger on pictures that have a
   tags file". With it on, the tagger adds its tags beside the file's tags.
+- Uploads, zip files and watch folders now read tags from the file named by
+  the tags suffix in Caption files. With `_tags.txt` set, a prompt in
+  `img.txt` is no longer read as tags.

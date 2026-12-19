@@ -7047,7 +7047,11 @@ and updates `file_path` on the existing row instead.
   `description_suffix`, migration 0116): with a kind on, the root gets the
   reference folder's reconcile pass for that kind only (a sidecar edited on
   disk is read in, a picture with content and no file gets one exported under
-  the stored or default suffix), an unset suffix is detected over the walked
+  the stored or default suffix; a tags file the picture never recorded, such
+  as one already on disk when tags were switched on, adds its tags to the
+  picture's own rather than replacing them, and once recorded an edit to it
+  replaces them; in a reference folder, which reads on first indexing, a new
+  file still replaces them, #1361), an unset suffix is detected over the walked
   tree and persisted, and `caption_utils.sync_picture_sidecar` writes a
   managed picture's edits back by the same settings. A picture's recorded
   file wins while it exists (`recorded_sidecar`); a file on disk the picture
@@ -7069,7 +7073,9 @@ and updates `file_path` on the existing row instead.
   and staged), watch folders, the local import when the commit carries no
   caption answer, and the root scan indexing a new file. A kind that is off
   reads `[]`; on, it reads the stored suffix, or probes the known conventions
-  while none is stored. A `.txt` beside a picture is not a caption until the
+  while none is stored. An upload matches a `.txt` to its picture by stem plus
+  suffix (`_helpers._match_sidecar_tags`), so with `_tags.txt` stored
+  `img_tags.txt` is read and a prompt `img.txt` is not. A `.txt` beside a picture is not a caption until the
   owner says so: ComfyUI save nodes write the prompt there, and read as tags
   it put weights, LoRA names and the negative prompt on the picture and kept
   the tagger off it. `tagger_adds_to_captions` (migration 0171, default off)

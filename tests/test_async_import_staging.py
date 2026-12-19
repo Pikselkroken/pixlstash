@@ -1088,6 +1088,66 @@ def test_a_caption_on_a_reimported_duplicate_keeps_the_tagger_queued(owner_serve
     assert TAG_PENDING_SENTINEL in tags, "the replaced caption skipped the tagger"
 
 
+def _staged_suffix_import(client, stem, sidecars):
+    return _open_stage_commit(
+        client,
+        lambda c, sid: c.post(
+            f"{API}/pictures/import/staging/{sid}/files",
+            files=[
+                ("file", (f"{stem}.png", _png_bytes(), "image/png")),
+                *(
+                    ("file", (f"{stem}{suffix}", text, "text/plain"))
+                    for suffix, text in sidecars
+                ),
+            ],
+        ),
+    )
+
+
+def _one_shot_suffix_import(client, stem, sidecars):
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[
+            ("file", (f"{stem}.png", _png_bytes((3, 4, 5)), "image/png")),
+            *(
+                ("file", (f"{stem}{suffix}", text, "text/plain"))
+                for suffix, text in sidecars
+            ),
+        ],
+    )
+    assert r.status_code == 200, r.text
+    assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "importer",
+    [_staged_suffix_import, _one_shot_suffix_import],
+    ids=["staged", "one-shot"],
+)
+@pytest.mark.parametrize(
+    ("sidecars", "expected"),
+    [
+        ([(".txt", _PROMPT_FILE)], {TAG_PENDING_SENTINEL}),
+        ([(".txt", _PROMPT_FILE), ("_tags.txt", b"dog, beach")], {"dog", "beach"}),
+    ],
+    ids=["prompt-only", "prompt-and-tags"],
+)
+def test_an_upload_reads_tags_by_the_librarys_stored_suffix(
+    owner_server, importer, sidecars, expected
+):
+    """With ``_tags.txt`` stored, tags come from ``img_tags.txt`` only.
+    Wrong if the ComfyUI prompt in ``img.txt`` becomes the tags, as it did
+    when an upload probed every convention whatever was stored."""
+    srv, client = owner_server
+    _read_captions(srv)
+    set_caption_sync(srv.vault.db, tags_suffix="_tags.txt")
+
+    importer(client, "suffixed", sidecars)
+
+    tags = _tags_for(srv, _only_picture_id(srv))
+    assert tags == expected, tags
+
+
 def _give_tags(srv, picture_id, *tags):
     def write(session):
         for tag in session.exec(select(Tag).where(Tag.picture_id == picture_id)):

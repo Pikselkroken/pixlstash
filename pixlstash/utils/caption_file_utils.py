@@ -275,12 +275,18 @@ def sniff_caption(
     return kind, excerpt
 
 
+def known_sidecar_suffixes(sidecar_type: str) -> tuple[str, ...]:
+    """The known suffixes of a *sidecar_type* sidecar, in the order
+    `resolve_typed_sidecar` probes them."""
+    return _KNOWN_SUFFIXES.get(sidecar_type, ())  # type: ignore[arg-type]
+
+
 def known_sidecar_paths(image_path: str, sidecar_type: str) -> list[str]:
     """The paths the known conventions give a *sidecar_type* sidecar of
     *image_path*, in the order `resolve_typed_sidecar` probes them."""
     return [
         sidecar_path(image_path, suffix)
-        for suffix in _KNOWN_SUFFIXES.get(sidecar_type, ())  # type: ignore[arg-type]
+        for suffix in known_sidecar_suffixes(sidecar_type)
     ]
 
 

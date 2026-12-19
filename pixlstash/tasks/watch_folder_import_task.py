@@ -441,15 +441,16 @@ class WatchFolderImportTask(BaseTask):
                     # Detect tags + description sidecars next to the source image,
                     # the kinds the library reads; any tags are stashed on the row
                     # for the inserter below. A watch folder has no suffix config
-                    # of its own, so a kind that is on probes the known
-                    # conventions rather than the library root's suffix.
+                    # of its own, so it reads by the library's: with a suffix
+                    # stored (``_tags.txt``) a ComfyUI prompt ``img.txt`` is not
+                    # read as tags; with none, the known conventions are probed.
                     plan = caption_plan()
                     attach_sidecars(
                         pic,
                         file_path,
                         folder,
-                        None if plan.reads_tags else [],
-                        None if plan.reads_descriptions else [],
+                        plan.tags_suffixes,
+                        plan.description_suffixes,
                         resolved=True,
                     )
 

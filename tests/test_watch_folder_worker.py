@@ -1971,6 +1971,49 @@ def test_a_watch_folder_reads_no_prompt_file_while_the_caption_switch_is_off(
     assert "masterpiece" in tags and TAG_PENDING_SENTINEL not in tags, tags
 
 
+@pytest.mark.parametrize(
+    ("tags_file", "expected"),
+    [(None, {TAG_PENDING_SENTINEL}), ("dog, beach", {"dog", "beach"})],
+    ids=["prompt-only", "prompt-and-tags"],
+)
+def test_a_watch_folder_reads_tags_by_the_librarys_stored_suffix(
+    tmp_path, monkeypatch, tags_file, expected
+):
+    """With ``_tags.txt`` stored as the library's tag suffix, tags come from
+    ``comfy_tags.txt`` only. Wrong if the ComfyUI prompt in ``comfy.txt``
+    becomes the tags: a watch folder probed every convention, whatever was
+    stored."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 90)).save(watch / "comfy.png")
+    (watch / "comfy.txt").write_text("masterpiece, (score_9:1.2), <lora:test:0.8>")
+    if tags_file is not None:
+        (watch / "comfy_tags.txt").write_text(tags_file)
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        server.vault._planner_work_finders.pop(TaskType.TAGGER, None)
+        server.vault._work_planner.detach_finders((TaskType.TAGGER,))
+        set_caption_sync(
+            server.vault.db,
+            sync_tags=True,
+            tags_suffix="_tags.txt",
+            sync_descriptions=False,
+        )
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+
+        def read(session):
+            [pic] = Picture.find(session)
+            tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic.id))
+            return set(tags.all())
+
+        assert server.vault.db.run_task(read) == expected
+
+
 def _run_watch_import(tmp_path, monkeypatch, watch, hook, delete_after_import=False):
     """Scan *watch*, call *hook* once the task is built, import, and return the
     pictures."""

@@ -199,8 +199,9 @@ class CaptionReadPlan:
     its switch is on. A ``.txt`` beside a picture is not a caption the owner
     asked for until then: ComfyUI save nodes write the prompt there, and read
     as tags it put the prompt's weights, LoRA names and negative prompt on the
-    picture and kept the tagger off it. Reference folders keep their own
-    settings and are not planned here.
+    picture and kept the tagger off it. Every path reads by the stored
+    suffix, so with ``_tags.txt`` stored a prompt ``img.txt`` is never read as
+    tags. Reference folders keep their own settings and are not planned here.
 
     Attributes:
         tags_suffixes: ``attach_sidecars``' argument: ``[]`` reads no tags
