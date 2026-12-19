@@ -49,6 +49,7 @@ from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import paint as P
 from pixlstash.skin_detail import skin_map as SM
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.skin_detail.layers import (
     BLEMISH_LIMITS,
@@ -389,7 +390,8 @@ def fit(lm: A.FaceLandmarks) -> G.Face:
     try:
         return G.fit_face(lm.lm68, lm.lm106, None)
     except FIT_ERRORS as exc:
-        raise ValueError(f"This face cannot be fitted: {exc}") from exc
+        logger.warning("Skin detail: face %s cannot be fitted: %s", lm.ref, exc)
+        raise ValueError("This face cannot be fitted.") from exc
 
 
 def person_face(session: Session, picture_id: int, character_id: int, face_id=None):
@@ -528,7 +530,7 @@ def _character_hairline(path, sources):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(temp, "x", encoding="utf-8") as saved:
                 saved.write(str(row))
-            os.replace(temp, path)
+            replace_file(temp, path)
         except OSError as exc:
             logger.warning("Skin detail: cannot save hairline %s: %s", path, exc)
             with suppress(OSError):
@@ -784,6 +786,12 @@ def _stack(person: dict, choice: Optional[dict]) -> list[tuple[int, A.StackEntry
             except FileNotFoundError as exc:
                 raise ValueError(
                     f"The freckle map of layer {key} is missing from the vault."
+                ) from exc
+            except ValueError as exc:
+                # The error names the map's path on the server, so only the log gets it.
+                logger.error("Skin detail: layer %s's map is refused: %s", key, exc)
+                raise ValueError(
+                    f"The freckle map of layer {key} is damaged or was changed on disk."
                 ) from exc
         layer = lay["layer"]
         if key in drafts:
@@ -1176,7 +1184,7 @@ def redraw_result(
     try:
         with open(tmp, "wb") as fh:
             fh.write(data)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except OSError:
         with suppress(OSError):
             os.remove(tmp)
