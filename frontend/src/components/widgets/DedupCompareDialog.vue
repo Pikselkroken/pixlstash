@@ -2750,9 +2750,11 @@ function onZoomContextMenu() {
 
 /* High Contrast drops the wash and draws every edge in the text colour,
    leaving only the weight to tell the picture on screen. The system's
-   selected pair, as Segmented does. */
+   selected pair, as Segmented does. The hover wash outranks the selected
+   rule and would show through, so hover is named too. */
 @media (forced-colors: active) {
-  .dc-zv .dc-zv-on {
+  .dc-zv .dc-zv-on,
+  .dc-zv .dc-zv-on:hover {
     forced-color-adjust: none;
     background-color: Highlight;
     border-color: Highlight;

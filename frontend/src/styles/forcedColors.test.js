@@ -173,7 +173,9 @@ describe("forced colors: tabs and colour swatches", () => {
 
   it("fills the picture shown in the duplicate zoom", () => {
     const path = "../components/widgets/DedupCompareDialog.vue";
-    const rule = forcedRule(path, ".dc-zv .dc-zv-on");
+    // The hover wash outranks the selected rule, so the hover state is named
+    // too, or a hovered selected number keeps the wash under HighlightText.
+    const rule = forcedRule(path, ".dc-zv .dc-zv-on, .dc-zv .dc-zv-on:hover");
     expect(rule).toContain("forced-color-adjust: none");
     expect(rule).toContain("background-color: Highlight");
     expect(rule).toContain("color: HighlightText");
