@@ -24,6 +24,7 @@ from collections.abc import Collection
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
 from pixlstash.utils.path_utils import (
@@ -652,7 +653,7 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(content)
-            os.replace(tmp_path, path)
+            replace_file(tmp_path, path)
         except Exception:
             try:
                 os.unlink(tmp_path)

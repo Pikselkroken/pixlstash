@@ -73,6 +73,7 @@ import piexif
 from PIL import Image, ImageOps, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
@@ -388,7 +389,7 @@ def write_orientation(file_path: str, orientation: int) -> None:
             # descriptor rather than the name. Nothing can be substituted for a
             # descriptor we already hold.
             _carry_file_identity(file_path, temp_path, handle.fileno())
-        os.replace(temp_path, file_path)
+        replace_file(temp_path, file_path)
     except Exception:
         # Leaving a stray temp beside a user's photo would show up in their
         # folder and in the next scan, so clean up before re-raising.

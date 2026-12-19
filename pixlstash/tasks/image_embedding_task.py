@@ -19,6 +19,7 @@ from pixlstash.db_models import Picture, PictureLikenessQueue
 from pixlstash.services.builtin_models import builtin_model_dir
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import require_regular_file
@@ -474,7 +475,7 @@ class ImageEmbeddingTask(BaseTask):
                 try:
                     with open(partial, "wb") as file_handle:
                         file_handle.write(body)
-                    os.replace(partial, model_path)
+                    replace_file(partial, model_path)
                 except OSError:
                     # A full disk would otherwise keep the cut-off file.
                     try:
