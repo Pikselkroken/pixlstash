@@ -863,7 +863,8 @@ export function useGridScoring({
       text: many
         ? `Favourited. It is now the cover of ${changes.length} stacks.`
         : "Favourited. It is now the cover of this stack.",
-      key: "favourite-cover",
+      // No key: each heart's card keeps the covers it moved, so a second
+      // heart never turns the first card's Keep into an undo of the second.
       action: {
         label: many ? "Keep the old covers" : "Keep the old cover",
         handler: () => restoreCovers(changes),

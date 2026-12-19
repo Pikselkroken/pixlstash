@@ -1076,6 +1076,35 @@ describe("the selection's tag reads", () => {
     expect(tags.predictionReadFailed.value).toBe(false);
   });
 
+  it("count a rejected tag only on the pictures that lack it", async () => {
+    // As the rail saw it: blocky on 2 of 3, and a stale REJECTED row on all 3.
+    bulkFetchTags.mockResolvedValue([
+      { id: 1, tags: [{ id: 41, tag: "blocky" }] },
+      { id: 2, tags: [{ id: 42, tag: "Blocky" }] },
+      { id: 3, tags: [] },
+    ]);
+    listTagPredictions.mockImplementation(async () => ({
+      tag_predictions: [
+        { tag: "blocky", status: "REJECTED", confidence: 0.5, model_version: "v1" },
+      ],
+      meta: {},
+    }));
+    const tags = useSelectionTags(() => [1, 2, 3]);
+    await tags.fetchSelectedImageTags();
+    await tags.fetchSelectedImagePredictions();
+    expect(
+      tags.aggregatedPredictions.value.map((p) => [p.tag, p.count, p.ids]),
+    ).toEqual([["blocky", 1, [3]]]);
+    confirmTagPrediction.mockReset().mockResolvedValue({});
+    await tags.confirmPredictionOnAll(tags.aggregatedPredictions.value[0]);
+    expect(confirmTagPrediction.mock.calls.map(([id]) => id)).toEqual([3]);
+    listTagPredictions.mockImplementation(async () => ({
+      tag_predictions: [],
+      meta: {},
+    }));
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+  });
+
   it("say a failed read failed, rather than show no tags", async () => {
     bulkFetchTags.mockRejectedValueOnce(new Error("offline"));
     const tags = useSelectionTags(() => [1, 2]);
