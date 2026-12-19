@@ -1445,7 +1445,9 @@ async function onGroupDrop(block, event) {
 const inputRef = ref(null);
 const draft = ref("");
 const focused = ref(false);
-const suggestionIndex = ref(-1);
+// The arrowed completion, by name: an earlier add that lands reshapes the
+// list under it, and a row number would then point at another tag.
+const highlighted = ref(null);
 // The text the completions were dismissed for (Esc or a pick); typing on
 // brings them back.
 const dismissedFor = ref(null);
@@ -1541,8 +1543,14 @@ const suggestionsOpen = computed(
     suggestions.value.length > 0 &&
     dismissedFor.value !== draft.value,
 );
-// Tab takes the arrowed completion, or else the first. Clamped: a refetched
-// library can shorten the list under a held index.
+// The arrowed completion's row, or -1 when nothing is arrowed or the list no
+// longer has it.
+const suggestionIndex = computed(() =>
+  highlighted.value === null
+    ? -1
+    : suggestions.value.findIndex((item) => item.tag === highlighted.value),
+);
+// Tab takes the arrowed completion, or else the first.
 const tabTarget = computed(() =>
   Math.min(Math.max(0, suggestionIndex.value), suggestions.value.length - 1),
 );
@@ -1553,7 +1561,7 @@ const activeId = computed(() =>
 );
 
 watch(draft, () => {
-  suggestionIndex.value = -1;
+  highlighted.value = null;
 });
 
 function onFocus() {
@@ -1592,7 +1600,7 @@ async function commit() {
   draft.value = "";
   // Reset here: an arrowed recent tag takes the draft from empty back to
   // empty in one tick, which the draft watcher never sees.
-  suggestionIndex.value = -1;
+  highlighted.value = null;
   dismissedFor.value = null;
   retagNote.value = "";
   keepInSight(tags);
@@ -1612,14 +1620,15 @@ function onKey(event) {
     event.preventDefault();
     if (!suggestionsOpen.value) {
       dismissedFor.value = null;
-      suggestionIndex.value = 0;
+      highlighted.value = list[0].tag;
       return;
     }
-    suggestionIndex.value = Math.min(suggestionIndex.value + 1, list.length - 1);
+    highlighted.value =
+      list[Math.min(suggestionIndex.value + 1, list.length - 1)].tag;
   } else if (event.key === "ArrowUp" && !isImeKey(event)) {
     if (!suggestionsOpen.value) return;
     event.preventDefault();
-    suggestionIndex.value = Math.max(suggestionIndex.value - 1, -1);
+    highlighted.value = list[suggestionIndex.value - 1]?.tag ?? null;
   } else if (event.key === "Tab" && !isImeKey(event)) {
     // Tab completes, never writes. With nothing to complete, or nothing typed
     // (the recent tags), it falls through and focus moves on (WCAG 2.1.2).
@@ -1634,7 +1643,7 @@ function onKey(event) {
     if (isImeKey(event)) return;
     if (suggestionsOpen.value) {
       dismissedFor.value = draft.value;
-      suggestionIndex.value = -1;
+      highlighted.value = null;
       return;
     }
     inputRef.value?.blur();

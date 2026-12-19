@@ -1205,6 +1205,47 @@ describe("the library's tag list", () => {
     expect(input.attributes("aria-activedescendant")).toBeUndefined();
   });
 
+  it("keeps the arrowed recent tag when an earlier add lands under it", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    vi.mocked(listTags).mockResolvedValue(
+      ["alpha", "bravo", "charlie", "delta"].map((tag) => ({ tag, count: 2 })),
+    );
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["alpha", "bravo", "charlie"]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    // "delta" is still being saved while bravo is arrowed to.
+    let saved;
+    bulkAddTag.mockImplementationOnce(
+      () => new Promise((resolve) => (saved = resolve)),
+    );
+    await input.setValue("delta");
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(optionTexts(wrapper)).toEqual(["charlie2", "bravo2", "alpha2"]);
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.find(".rail-chip--on").text()).toBe("bravo2");
+
+    // The save lands: delta leads the list, and the highlight stays on bravo.
+    saved({});
+    await flush();
+    expect(optionTexts(wrapper)[0]).toBe("delta2");
+    expect(wrapper.find(".rail-chip--on").text()).toBe("bravo2");
+    bulkAddTag.mockClear();
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    expect(bulkAddTag.mock.calls[0][1]).toBe("bravo");
+  });
+
   it("marks the new session's anomalies only", async () => {
     bulkFetchTags.mockImplementation(async (ids) =>
       ids.map((id) => ({ id, tags: [{ id: id * 10, tag: "watermark" }] })),
