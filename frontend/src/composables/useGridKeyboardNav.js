@@ -58,6 +58,9 @@ export function useGridKeyboardNav(
     isSetOverlapView,
     hoveredImageIdx,
     toolbarSelectionMenuOpen,
+    // The grid's own right-click menu: it keeps focus off itself and has no
+    // scrim, so neither the focus nor the dialog check sees it.
+    contextMenuOpen,
     isJustifiedMode,
     justifiedLayout,
     isGhosted = () => false,
@@ -167,14 +170,19 @@ export function useGridKeyboardNav(
   // index predicate over `allGridImages` and touches no geometry.
 
   /**
-   * First non-ghosted index at or after `index`, travelling in `step`.
+   * First non-ghosted index at or after `index`, travelling in `step`, within
+   * `first`..`last` (the whole grid by default).
    * @returns {number|null} null when there is none (leave the cursor put).
    */
-  function skipGhosts(index, step) {
-    const total = allGridImages.value.length;
-    if (index == null || index < 0 || index >= total) return null;
+  function skipGhosts(
+    index,
+    step,
+    first = 0,
+    last = allGridImages.value.length - 1,
+  ) {
+    if (index == null || index < first || index > last) return null;
     const direction = step < 0 ? -1 : 1;
-    for (let i = index; i >= 0 && i < total; i += direction) {
+    for (let i = index; i >= first && i <= last; i += direction) {
       if (!isGhosted(i)) return i;
     }
     return null;
@@ -294,9 +302,10 @@ export function useGridKeyboardNav(
    * the cursor's column (nearest center when justified). Paging from the old
    * cursor would scroll the view straight back to it.
    *
-   * Ghosts are skipped the way the page moved, so Page Up does not land below
-   * the page and scroll back down. With only ghosts that way, the scan turns
-   * the other way, so the cursor still reaches the page.
+   * Ghosts are skipped inside the page shown: the way the page moved first,
+   * then back. Leaving the page would scroll the view away from it again.
+   * Only a page of ghosts sends the scan outside it, the way the page moved
+   * and then back.
    *
    * @param {number} direction - 1 for Page Down, -1 for Page Up.
    * @returns {number|null} null with no cursor or no viewport.
@@ -309,6 +318,9 @@ export function useGridKeyboardNav(
     const viewBottom = viewTop + wrapper.clientHeight;
     const packedLayout = activeJustifiedLayout();
     let newIdx;
+    // The indexes on the rows shown, from the chosen top row down.
+    let first;
+    let last;
     if (packedLayout) {
       const offsets = packedLayout.rowOffsets;
       const lastRow = packedLayout.rowHeights.length - 1;
@@ -327,6 +339,9 @@ export function useGridKeyboardNav(
         cursorIdx.value,
         row - rowOfIndex(packedLayout.rowStarts, cursorIdx.value),
       );
+      const lastShown = Math.max(row, rowAtOffset(offsets, viewBottom - 1));
+      first = packedLayout.rowStarts[row];
+      last = packedLayout.rowStarts[lastShown + 1] - 1;
     } else {
       const cols = Math.max(1, gridStore.columns || 1);
       const height = rowHeight.value;
@@ -340,8 +355,19 @@ export function useGridKeyboardNav(
         row += 1;
       }
       newIdx = Math.min(total - 1, row * cols + (cursorIdx.value % cols));
+      const lastShown =
+        height > 0
+          ? Math.max(row, Math.min(lastRow, Math.ceil(viewBottom / height) - 1))
+          : row;
+      first = row * cols;
+      last = Math.min(total - 1, (lastShown + 1) * cols - 1);
     }
-    return skipGhosts(newIdx, direction) ?? skipGhosts(newIdx, -direction);
+    return (
+      skipGhosts(newIdx, direction, first, last) ??
+      skipGhosts(newIdx, -direction, first, last) ??
+      skipGhosts(newIdx, direction) ??
+      skipGhosts(newIdx, -direction)
+    );
   }
 
   /**
@@ -352,6 +378,7 @@ export function useGridKeyboardNav(
   function gridOwnsJumpKey(event) {
     if (lightboxOpen.value || reviewOverlayOpen?.value) return false;
     if (toolbarSelectionMenuOpen?.value || modalDialogOpen()) return false;
+    if (contextMenuOpen?.value) return false;
     const target = event?.target;
     if (!(target instanceof Node)) return false;
     if (target === document.body || target === document.documentElement) {

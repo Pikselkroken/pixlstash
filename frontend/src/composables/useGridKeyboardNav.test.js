@@ -44,6 +44,7 @@ function makeNav({
   moveStackMember = undefined,
   getOpenStackPlace = () => ({ position: 1, count: 3 }),
   scrapheap = false,
+  contextMenuOpen = false,
 } = {}) {
   const selectedImageIds = ref(["a", "b"]);
   const deleteSelected = vi.fn();
@@ -67,6 +68,7 @@ function makeNav({
     isSetOverlapView: ref(false),
     hoveredImageIdx: ref(null),
     toolbarSelectionMenuOpen: ref(false),
+    contextMenuOpen: ref(contextMenuOpen),
     isJustifiedMode: ref(justified !== null),
     justifiedLayout: ref(justified),
     isGhosted: (index) => ghostedIndexes.includes(index),
@@ -503,6 +505,45 @@ describe("useGridKeyboardNav - justified vertical navigation", () => {
     );
   });
 
+  // Codex's case: the page shown starts with a ghosted row, but the row under
+  // it is live. Scanning above the page would scroll the view up past it.
+  it("PageUp from an off-screen cursor stays on the page shown when its top row is ghosted", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    const wrapper = { clientHeight: 256, scrollTop: 1024, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 1,
+      scrollWrapper: wrapper,
+      ghostedIndexes: [24, 25, 26, 27],
+    });
+    onGlobalKeyPress(
+      "PageUp",
+      keyEvent({ key: "PageUp", target: document.body }),
+    );
+    expect(wrapper.scrollTop).toBe(768);
+    // Rows 6 and 7 are shown; row 6 is all ghosts, so the first live picture
+    // of row 7, not p23 above the page.
+    expect(deps.cursorIdx.value).toBe(28);
+  });
+
+  it("PageUp from an off-screen cursor leaves a page of ghosts the way it moved", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    const wrapper = { clientHeight: 256, scrollTop: 768, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 39,
+      scrollWrapper: wrapper,
+      // Rows 4 and 5, the page PageUp shows, are all ghosts.
+      ghostedIndexes: [16, 17, 18, 19, 20, 21, 22, 23],
+    });
+    onGlobalKeyPress(
+      "PageUp",
+      keyEvent({ key: "PageUp", target: document.body }),
+    );
+    expect(wrapper.scrollTop).toBe(512);
+    expect(deps.cursorIdx.value).toBe(15);
+  });
+
   it("PageUp from an off-screen cursor skips ghosts forward when none lie above", () => {
     const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
     const wrapper = { clientHeight: 256, scrollTop: 768, scrollHeight: 1280 };
@@ -597,6 +638,27 @@ describe("useGridKeyboardNav - justified vertical navigation", () => {
     expect(wrapper.scrollTop).toBe(248);
     // Row 1's nearest-center item from center 50 is idx 3 (center 200).
     expect(deps.cursorIdx.value).toBe(3);
+  });
+
+  // The grid's context menu leaves focus on the page or the tile and has no
+  // scrim, so the dialog check does not see it.
+  it("Shift+PageDown only scrolls while the grid's context menu is open", () => {
+    const wrapper = { clientHeight: 256, scrollTop: 0, scrollHeight: 384 };
+    const { onGlobalKeyPress, deps, focusCursor } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 0,
+      scrollWrapper: wrapper,
+      lastSelectedImageId: "a",
+      contextMenuOpen: true,
+    });
+    onGlobalKeyPress(
+      "PageDown",
+      keyEvent({ key: "PageDown", shiftKey: true, target: document.body }),
+    );
+    expect(wrapper.scrollTop).toBe(128);
+    expect(deps.cursorIdx.value).toBe(0);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+    expect(focusCursor).not.toHaveBeenCalled();
   });
 
   it("plain PageDown only scrolls with focus on a control outside the grid", () => {

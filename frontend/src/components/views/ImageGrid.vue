@@ -7628,6 +7628,7 @@ const gridKeyboard = useGridKeyboardNav(
     isSetOverlapView,
     hoveredImageIdx,
     toolbarSelectionMenuOpen,
+    contextMenuOpen: contextMenuVisible,
     isJustifiedMode,
     justifiedLayout,
     isGhosted: isGridIndexGhosted,
