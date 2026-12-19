@@ -115,6 +115,19 @@ describe("RailPicture's Properties", () => {
     expect(value(long, "Exposure")).toBe("2 s");
   });
 
+  it("shows a long shutter time in seconds, and a short one as a fraction", () => {
+    const exposure = (time) =>
+      value({ id: 1, camera_details: { exposure_time: time } }, "Exposure");
+    expect(exposure(0.8)).toBe("0.8 s");
+    expect(exposure(0.4)).toBe("0.4 s");
+    expect(exposure(0.5)).toBe("0.5 s");
+    expect(exposure(1.3)).toBe("1.3 s");
+    expect(exposure(2)).toBe("2 s");
+    expect(exposure(0.25)).toBe("1/4 s");
+    expect(exposure(1 / 60)).toBe("1/60 s");
+    expect(exposure(0.004)).toBe("1/250 s");
+  });
+
   it("has no camera rows when the server sends no camera details", () => {
     const labels = (image) => rows(image).map((r) => r.label);
     for (const image of [

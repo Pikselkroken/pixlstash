@@ -665,8 +665,12 @@ function cameraRows(details) {
   const exposure = [];
   const time = Number(details.exposure_time);
   if (time > 0) {
+    // exiftool's rule: a fraction below 0.25 s (1/4 and shorter, which is
+    // how cameras record them), else seconds with one decimal: 0.8 s, 2 s.
     exposure.push(
-      time < 1 ? `1/${Math.round(1 / time)} s` : `${shortNumber(time)} s`,
+      time < 0.25001
+        ? `1/${Math.round(1 / time)} s`
+        : `${shortNumber(time)} s`,
     );
   }
   if (Number(details.f_number) > 0) {

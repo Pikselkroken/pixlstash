@@ -20,7 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
-from PIL.TiffImagePlugin import IFDRational
+from PIL.TiffImagePlugin import IFDRational, ImageFileDirectory_v2
 
 from pixlstash.db_models import Picture
 from pixlstash.server import Server
@@ -688,6 +688,40 @@ def test_a_photo_with_no_usable_camera_exif_has_no_camera_details(env, key):
     assert r.status_code == 200, r.text
     details = r.json().get("camera_details") or {}
     assert not set(details) - {"model"}, details
+
+
+def test_a_tiff_with_its_shot_tags_in_ifd0_has_camera_details(tmp_path):
+    """A TIFF may keep the exposure and lens in its first IFD rather than an
+    Exif sub-IFD. Those are read as well; the sub-IFD wins where both hold one."""
+    tags = ImageFileDirectory_v2()
+    tags[0x010F] = "PixlCam"  # Make
+    tags[MODEL] = "PixlCam T1"
+    tags[0x829A] = IFDRational(1, 60)  # ExposureTime
+    tags[0x829D] = IFDRational(56, 10)  # FNumber
+    tags[0x8827] = 400  # ISOSpeedRatings
+    tags[0x920A] = IFDRational(35, 1)  # FocalLength
+    tags[0xA434] = "Example 35mm"  # LensModel
+    tiff = tmp_path / "shot.tif"
+    Image.new("RGB", (8, 8)).save(tiff, format="TIFF", tiffinfo=tags)
+
+    assert ImageUtils.camera_details(str(tiff)) == pytest.approx(
+        {
+            "make": "PixlCam",
+            "model": "PixlCam T1",
+            "lens": "Example 35mm",
+            "exposure_time": 1 / 60,
+            "f_number": 5.6,
+            "iso": 400,
+            "focal_length": 35.0,
+        }
+    )
+    # Where IFD0 and the sub-IFD disagree, the sub-IFD's value is the one read.
+    exif = Image.Exif()
+    exif[0x829A] = IFDRational(1, 30)
+    exif.get_ifd(EXIF_IFD)[0x829A] = IFDRational(1, 250)
+    both = tmp_path / "both.jpg"
+    Image.new("RGB", (8, 8)).save(both, format="JPEG", exif=exif)
+    assert ImageUtils.camera_details(str(both)) == {"exposure_time": 0.004}
 
 
 def test_unreadable_exif_gives_no_camera_details(tmp_path):

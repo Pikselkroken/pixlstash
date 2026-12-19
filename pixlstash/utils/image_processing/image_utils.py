@@ -338,11 +338,16 @@ class ImageUtils:
             logger.warning("Failed to read the EXIF of %s: %s", file_path, exc)
             return {}
 
+        def shot(tag):
+            # The Exif sub-IFD holds these, but a TIFF may keep them in IFD0.
+            value = sub.get(tag)
+            return base.get(tag) if value is None else value
+
         details = {}
         for key, raw in (
             ("make", base.get(ExifTags.Base.Make)),
             ("model", base.get(ExifTags.Base.Model)),
-            ("lens", sub.get(ExifTags.Base.LensModel)),
+            ("lens", shot(ExifTags.Base.LensModel)),
         ):
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8", errors="replace")
@@ -355,7 +360,7 @@ class ImageUtils:
             ("iso", ExifTags.Base.ISOSpeedRatings),
             ("focal_length", ExifTags.Base.FocalLength),
         ):
-            raw = sub.get(tag)
+            raw = shot(tag)
             if isinstance(raw, (tuple, list)):  # ISO may come as a list
                 raw = raw[0] if raw else None
             number = ImageUtils._exif_number(raw)
