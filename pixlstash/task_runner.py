@@ -14,7 +14,13 @@ from .event_types import EventType
 from .pixl_logging import get_logger
 from .resources.arbiter import Lease, ResourceArbiter, arbiter
 from .resources.ledger import ledger
-from .tasks.base_task import BaseTask, QueueType, TaskPriority, TaskStatus
+from .tasks.base_task import (
+    BaseTask,
+    QueueType,
+    TaskCancelledError,
+    TaskPriority,
+    TaskStatus,
+)
 from .utils.vram_utils import empty_device_cache
 
 
@@ -22,11 +28,6 @@ logger = get_logger(__name__)
 
 # How long stop() waits for all of its workers together, not for each in turn.
 _STOP_TIMEOUT_S = 60
-
-
-class TaskCancelledError(RuntimeError):
-    """Raised by ``TaskRunner.submit_and_wait`` when a task is cancelled
-    before it had a chance to complete (e.g. the runner was stopped)."""
 
 
 class TaskRunner:
