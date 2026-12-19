@@ -696,7 +696,7 @@ describe("the rail's rating strip", () => {
     const after = { ...CARDS[7], favourite: true };
     await wrapper.setProps({ pictures: [after], scoreOf: () => 4 });
     expect(
-      wrapper.find(".star-overlay__heart").attributes("aria-pressed"),
+      wrapper.find(".star-overlay__heart-button").attributes("aria-pressed"),
     ).toBe("true");
     const lit = stars().filter((s) =>
       String(s.attributes("color")).includes("accent"),
