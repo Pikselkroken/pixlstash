@@ -43,7 +43,15 @@
          collapse the strip to its heart (a favourite at rest on a grid tile). -->
     <span v-else class="star-overlay__stars">
       <template v-if="stars">
-      <span class="star-overlay__full">
+      <!-- Each star is named for what a click does, and set stars differ
+           from unset ones only by colour, so the row says the rating. -->
+      <span
+        class="star-overlay__full"
+        role="group"
+        :aria-label="
+          dScore > 0 ? `Rating: ${dScore} of ${max}` : 'Rating: not rated'
+        "
+      >
         <span v-for="n in max" :key="n" class="star-slot">
           <Tooltip
             :text="`Set rating ${n} (${n})`"
