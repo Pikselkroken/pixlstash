@@ -522,7 +522,7 @@ export function getPictureId(id) {
  * token here and could not express the one edit that needs it.
  *
  * It has to be derivable from a *grid* record, because that is what the
- * lightbox opens on and what `prefetchFullImage` / `preloadAdjacentImages`
+ * lightbox opens on and what `prefetchFullImage` / `lightboxWindow`
  * build their warm-up URLs from. All three must agree on the URL or the
  * lightbox reads a stale prefetch out of the memory cache, which is exactly
  * the bug this replaced: `pixel_sha` is not in the grid projection and only
@@ -601,49 +601,6 @@ export function buildMediaUrl({ backendUrl, image, format } = {}) {
   const version = mediaVersion(image);
   const cacheBuster = version ? `?v=${version}` : "";
   return `${backendUrl}/pictures/${image.id}.${ext}${cacheBuster}`;
-}
-
-/**
- * Fetch and decode a bitmap off-screen, so the next paint that uses it is free.
- *
- * Never rejects and never blocks for long: a URL that 404s or hangs resolves
- * anyway after `waitMs`, because the caller is holding a visible change on this
- * promise. A broken URL is reported by the element that finally shows it.
- *
- * @param {string} url
- * @param {number} waitMs - the longest the caller will wait.
- * @returns {Promise<void>}
- */
-export function preloadBitmap(url, waitMs) {
-  if (!url) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(done, waitMs);
-    const probe = new Image();
-    probe.onload = () => {
-      // decode() as well as load(), so the change is not followed by a decode
-      // on the main thread - that is visible as a hitch on a large picture.
-      const decoded =
-        typeof probe.decode === "function"
-          ? probe.decode().catch((err) => {
-              console.warn(
-                "preloadBitmap: could not decode %s ahead; it decodes when shown",
-                url,
-                err,
-              );
-            })
-          : Promise.resolve();
-      decoded.then(done, done);
-    };
-    probe.onerror = done;
-    probe.src = url;
-  });
 }
 
 export function getLightboxFormat(lightboxImage) {

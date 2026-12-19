@@ -34,6 +34,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import text
 from sqlmodel import Session, select
 
@@ -142,6 +143,63 @@ class TestPictureIsVideoImport:
 
         assert pic.is_video is True, "Video should have is_video=True"
         assert pic.format == "MP4"
+
+    def test_a_video_named_only_by_its_source_keeps_its_container(
+        self, tmp_path, monkeypatch
+    ):
+        """The staged and watch-folder imports pass no ``picture_uuid``, so the
+        source's name is all that says what the bytes are. A WebM stored as
+        ``.mp4`` is exported as one."""
+        monkeypatch.setattr(
+            "pixlstash.utils.image_processing.image_utils.cv2.VideoCapture",
+            _FakeVideoCapture,
+        )
+
+        pic = ImageUtils.create_picture_from_bytes(
+            image_root_path=str(tmp_path),
+            image_bytes=b"not-a-decodable-image",
+            original_file_name="Clip.WebM",
+        )
+
+        assert (pic.format, os.path.splitext(pic.file_path)[1]) == ("WEBM", ".webm")
+
+    @pytest.mark.parametrize("itxt", [False, True], ids=["zTXt", "iTXt"])
+    def test_a_png_with_a_text_chunk_over_pillows_limit_is_imported_as_a_picture(
+        self, tmp_path, caplog, itxt
+    ):
+        """A generation tool can write a workflow that decompresses past
+        Pillow's 1 MiB text limit. Only that chunk is skipped."""
+        info = PngInfo()
+        if itxt:
+            info.add_itxt("workflow", "w" * (2 << 20), zip=True)
+        else:
+            info.add_text("workflow", "w" * (2 << 20), zip=True)
+        info.add_text("prompt", '{"1": {}}')
+        buffer = BytesIO()
+        Image.new("RGB", (48, 32)).save(buffer, "PNG", pnginfo=info)
+
+        with caplog.at_level(logging.WARNING):
+            pic = ImageUtils.create_picture_from_bytes(
+                image_root_path=str(tmp_path),
+                image_bytes=buffer.getvalue(),
+                original_file_name="large-workflow.png",
+            )
+
+        stored = str(tmp_path / pic.file_path)
+        assert (pic.is_video, pic.format, pic.width, pic.height) == (
+            False,
+            "PNG",
+            48,
+            32,
+        )
+        assert ImageUtils.extract_embedded_metadata(stored)["png"] == {
+            "prompt": '{"1": {}}'
+        }
+        assert any(
+            stored in r.getMessage() and "'workflow'" in r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING
+        ), "expected a warning naming the file and the skipped chunk"
 
     def test_a_picture_pillow_refuses_as_too_large_is_not_imported_as_a_video(
         self, tmp_path, png_pillow_refuses
