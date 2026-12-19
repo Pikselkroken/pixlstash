@@ -6,7 +6,7 @@ local owner is let through. The rest checks what the GUI promises: only a
 catalogue name installs, any package waits for agreement, and a second install
 is refused while one runs.
 
-pip is never run. ``subprocess.run`` inside :mod:`pixlstash.plugin_install` is
+pip is never run. ``_run_to_end`` in :mod:`pixlstash.plugin_install` is
 replaced by a fake that writes a canned ``--report``, and the plugins
 repository is a zip served through a patched ``requests.get``.
 """
@@ -169,7 +169,7 @@ def sandbox(monkeypatch, tmp_path):
             return pip["installed"][name]
         raise plugin_install.PackageNotFoundError(name)
 
-    monkeypatch.setattr(plugin_install.subprocess, "run", fake_run)
+    monkeypatch.setattr(plugin_install, "_run_to_end", fake_run)
     monkeypatch.setattr(plugin_install, "metadata_version", fake_version)
     with plugin_install_service._lock:
         plugin_install_service._state.clear()
@@ -370,7 +370,7 @@ def test_a_new_package_waits_for_agreement(env, tmp_path, sandbox):
 
 def test_a_failed_package_install_can_be_retried(env, tmp_path, sandbox, monkeypatch):
     sandbox["report"] = [("tinylib", "1.0")]
-    fake_run = plugin_install.subprocess.run
+    fake_run = plugin_install._run_to_end
 
     def failing_install(command, **kwargs):
         result = fake_run(command, **kwargs)
@@ -381,7 +381,7 @@ def test_a_failed_package_install_can_be_retried(env, tmp_path, sandbox, monkeyp
         return result
 
     with monkeypatch.context() as broken:
-        broken.setattr(plugin_install.subprocess, "run", failing_install)
+        broken.setattr(plugin_install, "_run_to_end", failing_install)
         status = _agree(env["owner"])
     assert status["status"] == "failed", status
     assert status["plugin_installed"] is False
@@ -395,7 +395,7 @@ def test_a_failed_package_install_can_be_retried(env, tmp_path, sandbox, monkeyp
 def test_a_pip_that_hangs_ends_the_install(env, sandbox, monkeypatch):
     """Only one install runs at a time, so this one would block the rest."""
     sandbox["report"] = [("tinylib", "1.0")]
-    fake_run = plugin_install.subprocess.run
+    fake_run = plugin_install._run_to_end
 
     def hanging(hangs):
         def run(command, **kwargs):
@@ -406,14 +406,14 @@ def test_a_pip_that_hangs_ends_the_install(env, sandbox, monkeypatch):
         return run
 
     with monkeypatch.context() as stuck:
-        stuck.setattr(plugin_install.subprocess, "run", hanging("--report"))
+        stuck.setattr(plugin_install, "_run_to_end", hanging("--report"))
         env["owner"].post(INSTALL, json={"name": "sepia"})
         status = _settled()
     assert status["status"] == "failed", status
     assert "did not finish" in status["message"]
 
     with monkeypatch.context() as stuck:
-        stuck.setattr(plugin_install.subprocess, "run", hanging("--no-deps"))
+        stuck.setattr(plugin_install, "_run_to_end", hanging("--no-deps"))
         status = _agree(env["owner"])
     assert status["status"] == "failed", status
     assert "did not finish" in status["message"]

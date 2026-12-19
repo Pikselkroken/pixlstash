@@ -31,7 +31,7 @@ import sys
 import sysconfig
 import time
 import zipfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, distribution
 from importlib.metadata import version as metadata_version
@@ -40,6 +40,7 @@ from tempfile import TemporaryDirectory
 from typing import Iterator
 from urllib.parse import urlparse
 
+import psutil
 import requests
 from platformdirs import user_data_dir
 
@@ -987,6 +988,31 @@ class DependencyChange:
         return self.installed is not None and self.installed != self.version
 
 
+def _run_to_end(
+    command: list[str], *, timeout: float, **options
+) -> subprocess.CompletedProcess:
+    """Run *command*, ending it and every process it started if it is cut short.
+
+    ``subprocess.run`` ends only *command* itself. The build pip started would
+    go on, and on Windows ``run`` would then wait for it, because it still
+    holds pip's error pipe.
+    """
+    with subprocess.Popen(command, text=True, **options) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            # Listed first: once pip is gone they no longer show as its own.
+            tree = []
+            with suppress(psutil.NoSuchProcess):
+                tree = psutil.Process(process.pid).children(recursive=True)
+            process.kill()
+            for child in tree:
+                with suppress(psutil.NoSuchProcess):
+                    child.kill()
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def _run_pip(arguments: list[str], **options) -> subprocess.CompletedProcess:
     """Run ``pip install`` with *arguments*, stopping it if it hangs."""
     command = [
@@ -999,9 +1025,7 @@ def _run_pip(arguments: list[str], **options) -> subprocess.CompletedProcess:
         *arguments,
     ]
     try:
-        return subprocess.run(
-            command, text=True, check=False, timeout=PIP_TIMEOUT_S, **options
-        )
+        return _run_to_end(command, timeout=PIP_TIMEOUT_S, **options)
     except subprocess.TimeoutExpired as exc:
         raise PluginError(
             f"pip did not finish within {PIP_TIMEOUT_S // 60} minutes and was "
@@ -1053,7 +1077,8 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
         report = Path(scratch) / "report.json"
         result = _run_pip(
             ["--dry-run", "--quiet", "--report", str(report), "-r", str(requirements)],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=env,
         )
         if result.returncode != 0:

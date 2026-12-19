@@ -19,10 +19,12 @@ import re
 import socket
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from pixlstash import cli, plugin_install, tagger_plugins
@@ -1911,7 +1913,7 @@ def pip_report(monkeypatch, tmp_path):
                 return present[name]
             raise plugin_install.PackageNotFoundError(name)
 
-        monkeypatch.setattr(plugin_install.subprocess, "run", fake_run)
+        monkeypatch.setattr(plugin_install, "_run_to_end", fake_run)
         monkeypatch.setattr(plugin_install, "metadata_version", fake_version)
         return calls
 
@@ -1969,8 +1971,8 @@ def test_resolving_asks_pip_not_to_install_anything(pip_report, tmp_path):
 
 def test_a_pip_that_cannot_resolve_is_a_refusal_not_a_crash(monkeypatch, tmp_path):
     monkeypatch.setattr(
-        plugin_install.subprocess,
-        "run",
+        plugin_install,
+        "_run_to_end",
         lambda command, **kwargs: subprocess.CompletedProcess(
             command, 1, stdout="", stderr="ERROR: no matching distribution\n"
         ),
@@ -1980,6 +1982,39 @@ def test_a_pip_that_cannot_resolve_is_a_refusal_not_a_crash(monkeypatch, tmp_pat
 
     with pytest.raises(PluginError, match="no matching distribution"):
         plugin_install.resolve_requirements(requirements)
+
+
+def test_a_pip_that_hangs_is_stopped_with_what_it_started(monkeypatch, tmp_path):
+    """A build runs in processes of its own, which outlive a killed pip."""
+    started = tmp_path / "started"
+    build = (
+        "import os, pathlib, sys, time;"
+        "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()));"
+        "time.sleep(60)"
+    )
+    # `python -m pip` runs this one: -m looks in the current folder first.
+    _write(
+        tmp_path / "pip.py",
+        "import subprocess, sys\n"
+        f"subprocess.run([sys.executable, '-c', {build!r}, {str(started)!r}])\n",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(plugin_install, "PIP_TIMEOUT_S", 5)
+
+    with pytest.raises(PluginError, match="did not finish"):
+        plugin_install._install_pins(["slow==1.0"], [])
+    pid = int(started.read_text())
+
+    def running() -> bool:
+        try:
+            return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return False
+
+    deadline = time.monotonic() + 5
+    while running() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not running()
 
 
 # ----------------------------------------------------------------------
@@ -2011,7 +2046,7 @@ def _pip_that_writes(module, monkeypatch, returncode=0) -> list[list[str]]:
         _write(Path(command[command.index("--target") + 1], module), "")
         return subprocess.CompletedProcess(command, returncode, stderr="")
 
-    monkeypatch.setattr(plugin_install.subprocess, "run", fake_run)
+    monkeypatch.setattr(plugin_install, "_run_to_end", fake_run)
     return commands
 
 
@@ -2066,14 +2101,14 @@ def test_the_desktop_app_resolves_against_the_user_data_folder(
 ):
     """What earlier plugins put there is installed, not new."""
     pip_report(("flask", "3.1.3"), installed={})
-    served = plugin_install.subprocess.run
+    served = plugin_install._run_to_end
     envs = []
 
     def recording_run(command, **kwargs):
         envs.append(kwargs["env"])
         return served(command, **kwargs)
 
-    monkeypatch.setattr(plugin_install.subprocess, "run", recording_run)
+    monkeypatch.setattr(plugin_install, "_run_to_end", recording_run)
     requirements = _write(tmp_path / "requirements.txt", "flask\n")
     for number in ("1", "2"):
         (bundled_runtime / number).mkdir(parents=True)
@@ -2161,7 +2196,7 @@ def _installed_command(change, monkeypatch) -> list[str]:
         commands.append(command)
         return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(plugin_install.subprocess, "run", fake_run)
+    monkeypatch.setattr(plugin_install, "_run_to_end", fake_run)
     plugin_install.install_requirements(
         change if isinstance(change, list) else [change]
     )
