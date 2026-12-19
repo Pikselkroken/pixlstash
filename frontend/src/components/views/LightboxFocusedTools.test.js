@@ -208,6 +208,41 @@ describe("the Skin pane's Apply", () => {
   });
 });
 
+describe("Enter while picking faces", () => {
+  // AppDialog's ENTER_EXEMPT rule: Enter on a focused button is the button's.
+  async function picking() {
+    const wrapper = await openMeasured();
+    press("e");
+    await flush();
+    wrapper.vm.toggleFacePick();
+    await flush();
+    const confirm = vi.spyOn(wrapper.vm.facePick, "confirm");
+    const cancel = wrapper
+      .findAll(".face-pick-bar button")
+      .find((b) => b.text().includes("Cancel"));
+    return { wrapper, confirm, cancel };
+  }
+
+  it("on the bar's focused Cancel is the button's, so it does not confirm", async () => {
+    const { wrapper, confirm, cancel } = await picking();
+    cancel.element.focus();
+    const event = press("Enter", { target: cancel.element });
+    expect(event.defaultPrevented).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+    // The browser's own activation of the focused button.
+    await cancel.trigger("click");
+    expect(wrapper.vm.facePick.state.active).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("anywhere else still confirms the picked faces", async () => {
+    const { confirm } = await picking();
+    const event = press("Enter");
+    expect(event.defaultPrevented).toBe(true);
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the lightbox toolbar is navigation, filing and view", () => {
   it("leaves the picture's tools to the inspector", async () => {
     const wrapper = await openMeasured();

@@ -276,6 +276,7 @@ import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { formatUserClock } from "../../utils/utils";
+import { focusedControlOwnsKey } from "../../utils/dom";
 import {
   LOCKED_UNDO_CHIP_LABEL,
   blockedDecisionMessage,
@@ -717,9 +718,19 @@ const pendingMessage = computed(() => {
 // pair; Enter/Escape resolve a pending consistency confirm; H toggles the
 // evidence region. `"undo"` is the same request as `U`, sent by the overlay
 // when the user presses Ctrl+Z: one undo vocabulary, two ways to say it.
-function handleKey(key) {
+// `event` is the keydown itself, when the overlay has one.
+function handleKey(key, event = null) {
   if (pendingDecision.value) {
     if (key === "enter") {
+      // The confirm bar keeps AppDialog's Enter rule (ENTER_EXEMPT): Enter on
+      // one of its own buttons is that button's, so Enter on Cancel cancels.
+      // Returning false leaves the key unclaimed for the native activation.
+      if (
+        event?.target?.closest?.(".rs-confirm") &&
+        focusedControlOwnsKey(event)
+      ) {
+        return false;
+      }
       confirmPending();
       return true;
     }

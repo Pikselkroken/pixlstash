@@ -663,7 +663,7 @@ function handleKeyDown(event) {
     // review open) now gets the same answer instead of doing nothing.
     handleUndoRequest();
   } else if (key === "enter" && sessionRef.value) {
-    handled = !!sessionRef.value.handleKey("enter");
+    handled = !!sessionRef.value.handleKey("enter", event);
   } else if (sessionRef.value) {
     handled = !!sessionRef.value.handleKey(key);
     if (handled) closeZoom();

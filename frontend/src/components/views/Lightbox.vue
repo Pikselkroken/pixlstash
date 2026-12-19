@@ -4133,7 +4133,15 @@ function handleKeydown(e) {
       facePick.stop();
       return;
     }
-    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.repeat) {
+    // The bar's own Cancel keeps AppDialog's Enter rule (ENTER_EXEMPT):
+    // Enter on it is the button's, so it cancels instead of confirming.
+    if (
+      e.key === "Enter" &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.repeat &&
+      !(e.target?.closest?.(".face-pick-bar") && focusedControlOwnsKey(e))
+    ) {
       e.preventDefault();
       facePick.confirm();
       return;
