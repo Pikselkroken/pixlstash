@@ -14,7 +14,7 @@ centralised authz gate authorizes before the handler body.
 from typing import Optional
 
 import numpy as np
-from fastapi import Body, HTTPException, Request
+from fastapi import Body, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func
 from sqlmodel import Session, select
@@ -23,8 +23,10 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.scoring.character_likeness import compute_character_likeness_for_faces
 from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.image_processing.orientation import read_orientation
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
 
@@ -94,6 +96,37 @@ class FaceListResponse(BaseModel):
     faces: list[FaceProjectionResponse]
 
 
+class PictureFaceProjectionResponse(FaceProjectionResponse):
+    """A picture's face, with its likeness to ``source_face_id`` when one is named."""
+
+    likeness: Optional[float] = None
+
+
+class PictureFaceListResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    faces: list[PictureFaceProjectionResponse]
+
+
+def likeness_to_face(source: Optional[Face], faces: list[Face]) -> dict[int, float]:
+    """Score each face's likeness to *source*, as ``face id -> cosine``.
+
+    Faces whose embedding came from another model pack, or that have none (a
+    box drawn by hand), are left out: there is nothing to compare.
+    """
+    if source is None or not source.features:
+        return {}
+    comparable = [
+        face
+        for face in faces
+        if face.features
+        and face.model_pack == source.model_pack
+        and len(face.features) == len(source.features)
+    ]
+    # One reference, so every combine mode is that one cosine.
+    return compute_character_likeness_for_faces([source], comparable, combine="max")
+
+
 class FaceDeleteResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -113,11 +146,28 @@ def register_routes(router, server):
             "are not served. Rows are returned in insertion order, and include "
             "the `face_index = -1` sentinel written when extraction found no "
             "face, so a caller can tell 'extraction ran and found nothing' from "
-            "'extraction has not run yet'."
+            "'extraction has not run yet'.\n\n"
+            "With `source_face_id` every row also carries `likeness`: the cosine "
+            "similarity of its embedding to that face's, or null where the two "
+            "cannot be compared. It answers 'which face here is most like that "
+            "one'."
         ),
-        response_model=FaceListResponse,
+        response_model=PictureFaceListResponse,
+        # `likeness` is on the wire only when it was asked for.
+        response_model_exclude_unset=True,
     )
-    def list_picture_faces(request: Request, id: str):
+    def list_picture_faces(
+        request: Request,
+        id: str,
+        # The name is load-bearing: the authz gate checks `source_face_id`
+        # against a scoped token's grant (SIMILARITY_SOURCE_QUERY_PARAMS).
+        source_face_id: Optional[int] = Query(
+            None,
+            ge=1,
+            le=_SQLITE_MAX_INT,
+            description="Also score each face's likeness to this face.",
+        ),
+    ):
         # Dedicated, projected replacement for `GET /pictures/{id}/{field}` with
         # field="faces", which served the ORM relationship and therefore the
         # embedding too (issue #721).
@@ -142,7 +192,12 @@ def register_routes(router, server):
             rows = session.exec(
                 select(Face).where(Face.picture_id == pic_id).order_by(Face.id)
             ).all()
-            return [face.to_public_dict() for face in rows]
+            found = [face.to_public_dict() for face in rows]
+            if source_face_id is not None:
+                likeness = likeness_to_face(session.get(Face, source_face_id), rows)
+                for row in found:
+                    row["likeness"] = likeness.get(row["id"])
+            return found
 
         faces = server.vault.db.run_immediate_read_task(fetch_faces)
         narrow_cross_object_ids(server, request, faces, FACE_CROSS_OBJECT_FIELDS)
