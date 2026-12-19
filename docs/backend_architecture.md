@@ -2281,6 +2281,9 @@ on the same `plugin_install` steps. There is no second installer.
   another. Then it copies the plugin (`install`) and installs exactly that
   resolution (`install_requirements`). `skip_packages` installs the plugin alone. The CLI refuses to
   replace an installed package without `--force-deps`; the pane asks.
+- **pip cannot hang an install for good.** Both pip runs stop after
+  `plugin_install.PIP_TIMEOUT_S`, so one that hangs does not block every later
+  install.
 - **Background, one at a time, polled.** A daemon thread does the work, so pip
   never blocks the event loop or the vault's writer. A second `POST` while one
   runs is `409`. `GET /plugins/install` returns `status` (`idle`, `running`,

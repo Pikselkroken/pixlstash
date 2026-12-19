@@ -94,6 +94,9 @@ DEFAULT_REF = "main"
 #: :attr:`DependencyChange.url`.
 _INDEX_HOSTS = frozenset({"files.pythonhosted.org", "pypi.org"})
 
+#: Seconds before a pip run is taken to hang. A torch replacement is over 2 GB.
+PIP_TIMEOUT_S = 3600
+
 
 class PluginError(Exception):
     """A refusal carrying a message written for the person at the terminal."""
@@ -958,6 +961,26 @@ class DependencyChange:
         return self.installed is not None and self.installed != self.version
 
 
+def _run_pip(arguments: list[str], **options) -> subprocess.CompletedProcess:
+    """Run ``pip install`` with *arguments*, stopping it if it hangs."""
+    command = [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        *arguments,
+    ]
+    try:
+        return subprocess.run(
+            command, text=True, check=False, timeout=PIP_TIMEOUT_S, **options
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PluginError(
+            f"pip did not finish within {PIP_TIMEOUT_S // 60} minutes and was "
+            "stopped. Check the network and try again."
+        ) from exc
+
+
 def resolve_requirements(requirements: Path) -> list[DependencyChange]:
     """Return every package installing *requirements* would add or replace.
 
@@ -994,22 +1017,9 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
         )
     with TemporaryDirectory(prefix="pixlstash-deps-") as scratch:
         report = Path(scratch) / "report.json"
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--dry-run",
-                "--quiet",
-                "--report",
-                str(report),
-                "-r",
-                str(requirements),
-            ],
+        result = _run_pip(
+            ["--dry-run", "--quiet", "--report", str(report), "-r", str(requirements)],
             capture_output=True,
-            text=True,
-            check=False,
             env=env,
         )
         if result.returncode != 0:
@@ -1243,19 +1253,7 @@ def install_requirements(changes: list[DependencyChange]) -> None:
     pins = [change.pin for change in changes]
     folder = packages_dir()
     target = [] if folder is None else ["--target", str(folder), "--upgrade"]
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--no-deps",
-            *target,
-            *pins,
-        ],
-        check=False,
-        env=child_process_env(),
-    )
+    result = _run_pip(["--no-deps", *target, *pins], env=child_process_env())
     if result.returncode != 0:
         raise PluginError(
             f"pip failed installing {', '.join(pins)} (exit "

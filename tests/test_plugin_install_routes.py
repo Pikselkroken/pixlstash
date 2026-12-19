@@ -386,6 +386,33 @@ def test_a_failed_package_install_keeps_the_plugin(env, tmp_path, sandbox, monke
     assert _installed(tmp_path, "image-plugins", "sepia")
 
 
+def test_a_pip_that_hangs_ends_the_install(env, sandbox, monkeypatch):
+    """Only one install runs at a time, so this one would block the rest."""
+    sandbox["report"] = [("tinylib", "1.0")]
+    fake_run = plugin_install.subprocess.run
+
+    def hanging(hangs):
+        def run(command, **kwargs):
+            if hangs in command:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return fake_run(command, **kwargs)
+
+        return run
+
+    with monkeypatch.context() as stuck:
+        stuck.setattr(plugin_install.subprocess, "run", hanging("--report"))
+        env["owner"].post(INSTALL, json={"name": "sepia"})
+        status = _settled()
+    assert status["status"] == "failed", status
+    assert "did not finish" in status["message"]
+
+    with monkeypatch.context() as stuck:
+        stuck.setattr(plugin_install.subprocess, "run", hanging("--no-deps"))
+        status = _agree(env["owner"])
+    assert status["status"] == "failed", status
+    assert "did not finish" in status["message"]
+
+
 # ---- one at a time ---------------------------------------------------------
 
 
