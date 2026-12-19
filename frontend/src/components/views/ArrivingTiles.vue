@@ -306,6 +306,11 @@ function markIcon(tile) {
   return "";
 }
 
+/** A failed tile's words: "Empty file" when the server found no bytes. */
+function failedText(tile) {
+  return tile.reason === "empty" ? "Empty file" : "Could not be read";
+}
+
 function tileLabel(tile) {
   const what = {
     uploading: "copying in",
@@ -315,7 +320,7 @@ function tileLabel(tile) {
     duplicate: "already in library",
     scrapheaped: "restored from the Scrapheap",
     unsupported: "not a supported format",
-    failed: "could not be read",
+    failed: failedText(tile).toLowerCase(),
   }[tile.state];
   return `${tile.name}: ${what}`;
 }
@@ -509,7 +514,9 @@ onBeforeUnmount(() => {
               }}</VIcon>
               <span class="arr-fn">{{ tile.name }}</span>
               <span v-if="tile.state === 'unsupported'">Not a supported format</span>
-              <span v-else-if="tile.state === 'failed'">Could not be read</span>
+              <span v-else-if="tile.state === 'failed'">{{
+                failedText(tile)
+              }}</span>
             </div>
             <span
               v-if="tile.state === 'checking' || tile.state === 'new'"
@@ -545,7 +552,7 @@ onBeforeUnmount(() => {
                 tile.state === "duplicate"
                   ? "In library"
                   : tile.state === "failed"
-                    ? "Could not be read"
+                    ? failedText(tile)
                     : "Restored"
               }}
               <button

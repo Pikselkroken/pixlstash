@@ -2922,8 +2922,9 @@ entries share the zip's key; a cancelled run's unreached files have no entry.
 with it. `reason` is `unsupported` (not a picture, video, caption or zip, or a zip with no picture or video in it),
 `empty` (no bytes), `unreadable` (a damaged zip, a zip none of whose pictures or videos could be staged, a caption
 or file the server could not read or store) or
-`cancelled` (the session stopped while a zip was unpacked). The arriving tiles show `empty` and `unreadable` as
-"Could not be read" and `unsupported` as "Not a supported format". `refused[]` is additive: `skipped[]` keeps its
+`cancelled` (the session stopped while a zip was unpacked). The arriving tiles show `empty` as "Empty file",
+`unreadable` as "Could not be read" (both in the failed state, counted as could not be read) and `unsupported` as
+"Not a supported format". `refused[]` is additive: `skipped[]` keeps its
 shape for older clients.
 
 **Captions pair within one folder.** A `.txt` caption tags only the picture with the same stem in the same folder,

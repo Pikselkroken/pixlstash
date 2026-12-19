@@ -273,3 +273,31 @@ describe("ArrivingTiles upload note", () => {
     }
   });
 });
+
+describe("ArrivingTiles refused tiles", () => {
+  it("says Empty file for an empty file and Could not be read for a damaged one", async () => {
+    const store = useImportArrivalsStore();
+    const keys = store.begin("r1", [
+      new File([], "empty.png"),
+      new File(["x"], "broken.zip"),
+    ]);
+    store.markSkipped("r1", [
+      { name: "empty.png", key: keys[0], reason: "empty" },
+      { name: "broken.zip", key: keys[1], reason: "unreadable" },
+    ]);
+    await mountTiles();
+
+    const tiles = wrapper.findAll(".arr-tile");
+    expect(tiles.map((t) => t.attributes("data-arriving-state"))).toEqual([
+      "failed",
+      "failed",
+    ]);
+    expect(tiles[0].text()).toContain("Empty file");
+    expect(tiles[0].text()).not.toContain("Could not be read");
+    expect(tiles[0].find(".arr-named").attributes("aria-label")).toBe(
+      "empty.png: empty file",
+    );
+    expect(tiles[1].text()).toContain("Could not be read");
+    expect(store.runs[0].counts.failed).toBe(2);
+  });
+});

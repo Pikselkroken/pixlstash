@@ -18,7 +18,8 @@
 //   unsupported refused by name before upload, or by the server's staging as
 //               not a picture or video
 //   failed      the browser or the server could not read it (an empty file
-//               included), or the server could not ingest it
+//               included, with `reason: "empty"`), or the server could not
+//               ingest it
 //
 // A run cancelled while it is being checked (`stopping`) keeps what the server
 // already brought in; the files it never reached leave the group at landing.
@@ -162,8 +163,9 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
   /**
    * The server refused these files at staging, each `{key, reason}`. The tile
    * says the server's reason: an empty or unreadable file could not be read,
-   * anything else is not supported. A zip the session stopped unpacking is
-   * left to the cancel.
+   * anything else is not supported. An empty file keeps `reason: "empty"` so
+   * its tile can say "Empty file"; it still counts as could not be read. A
+   * zip the session stopped unpacking is left to the cancel.
    */
   function markSkipped(runId, refused) {
     const run = runById(runId);
@@ -177,6 +179,7 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
       const state =
         reason === "empty" || reason === "unreadable" ? "failed" : "unsupported";
       tile.state = state;
+      if (reason === "empty") tile.reason = "empty";
       run.counts[state] += 1;
       run.total = Math.max(0, run.total - 1);
     }
