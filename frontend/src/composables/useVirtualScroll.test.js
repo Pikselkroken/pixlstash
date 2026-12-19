@@ -434,7 +434,11 @@ describe("useVirtualScroll square resize keeps the top picture", () => {
       gridContainer,
       reactive({}),
       computed(() => ITEMS),
-      { onVisibleRangeChange: vi.fn(), afterRowHeightUpdate: vi.fn() },
+      {
+        onVisibleRangeChange: vi.fn(),
+        afterRowHeightUpdate: vi.fn(),
+        getAspectRatios: () => new Array(ITEMS).fill(1),
+      },
     );
     return { vs, gridStore, geometry, scrollWrapper };
   }
@@ -519,6 +523,88 @@ describe("useVirtualScroll square resize keeps the top picture", () => {
       vi.advanceTimersByTime(50);
       expectRendered(vs, topPicture, `during the drag at ${maxColumns} columns`);
     }
+  });
+
+  /** The browser's clamp in a short view: scrollTop 0, nothing below. */
+  function clampToTop(scrollWrapper) {
+    scrollWrapper.value.scrollTop = 0;
+    scrollWrapper.value.scrollHeight = VIEWPORT_H;
+  }
+
+  // A restored window is laid out with the old column count first. In a short
+  // view that layout ends above the viewport's bottom, so the browser clamps
+  // scrollTop to 0 before the new count arrives, and its scroll anchoring has
+  // no card left to keep.
+  it("keeps the top picture through a maximise and a restore", async () => {
+    const { vs, gridStore, geometry, scrollWrapper } = resizableHarness();
+    // The window's width holds the grid to 6 columns.
+    gridStore.maxColumns = 6;
+    await settleAt(vs, scrollWrapper, 2);
+    expect(vs.visibleStart.value).toBe(12);
+
+    // Maximised: 8 columns, and the browser keeps the place.
+    gridStore.maxColumns = 19;
+    geometry.pitch = 150;
+    vs.updateRowHeightFromGrid();
+    vs.recalculateVisibleRange();
+    await nextTick();
+    expect(gridStore.columns).toBe(8);
+    scrollWrapper.value.scrollTop = 1.25 * 150;
+    vs.onGridScroll();
+    vi.advanceTimersByTime(200);
+    const topPicture = vs.visibleStart.value;
+    expect(topPicture).toBe(8);
+
+    // Restored: scrollTop is 0 before the grid hears of the new width, with
+    // the content no taller than the viewport.
+    clampToTop(scrollWrapper);
+    gridStore.maxColumns = 6;
+    geometry.pitch = 197.328125;
+    vs.updateRowHeightFromGrid();
+    vs.recalculateVisibleRange();
+    expectRendered(vs, topPicture, "right after the column change");
+    scrollWrapper.value.scrollHeight = 100 * VIEWPORT_H;
+    await nextTick();
+    expect(gridStore.columns).toBe(6);
+    expect(scrollWrapper.value.scrollTop).toBe(197.328125);
+    vs.onGridScroll();
+    vi.advanceTimersByTime(200);
+    expect(vs.visibleStart.value).toBe(6);
+  });
+
+  it("leaves a new view at the top when a resize follows its reset", async () => {
+    const { vs, gridStore, geometry, scrollWrapper } = resizableHarness();
+    gridStore.maxColumns = 6;
+    await settleAt(vs, scrollWrapper, 2);
+    expect(vs.visibleStart.value).toBe(12);
+
+    // The new view resets scrollTop above its content, and a resize comes
+    // before the scroll handler has read it.
+    scrollWrapper.value.scrollTop = 0;
+    scrollWrapper.value.scrollHeight = 100 * VIEWPORT_H;
+    geometry.pitch = 205.5;
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+    expect(scrollWrapper.value.scrollTop).toBe(0);
+    vs.onGridScroll();
+    vi.advanceTimersByTime(200);
+    expect(vs.visibleStart.value).toBe(0);
+  });
+
+  it("leaves a grid switched to justified during the hold where it is", async () => {
+    const { vs, gridStore, geometry, scrollWrapper } = resizableHarness();
+    gridStore.maxColumns = 8;
+    await settleAt(vs, scrollWrapper, 1);
+    expect(vs.visibleStart.value).toBe(8);
+
+    clampToTop(scrollWrapper);
+    gridStore.maxColumns = 6;
+    geometry.pitch = 197.328125;
+    vs.updateRowHeightFromGrid();
+    gridStore.thumbnailMode = "justified";
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+    expect(scrollWrapper.value.scrollTop).toBe(0);
   });
 
   // A jump the grid makes itself is where the reader is, hold or not.
