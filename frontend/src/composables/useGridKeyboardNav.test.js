@@ -726,6 +726,98 @@ describe("useGridKeyboardNav - reordering an open stack", () => {
   });
 });
 
+describe("useGridKeyboardNav - Home and End move the cursor", () => {
+  // Home and End arrive through onGlobalKeyPress (useGlobalKeydown), not the
+  // grid's own listener. They select the way the arrows do.
+  function gridNav(options = {}) {
+    const grid = document.createElement("div");
+    const tile = document.createElement("div");
+    grid.appendChild(tile);
+    document.body.appendChild(grid);
+    const nav = makeNav({
+      images: NINE_IMAGES,
+      scrollWrapper: grid,
+      ...options,
+    });
+    return { ...nav, grid, tile };
+  }
+
+  it("takes the cursor and the selection to the first and last picture", () => {
+    const { onGlobalKeyPress, deps, focusCursor, tile } = gridNav({
+      cursorIdx: 4,
+    });
+    onGlobalKeyPress("End", keyEvent({ key: "End", target: tile }));
+    expect(deps.cursorIdx.value).toBe(8);
+    expect(deps.selectedImageIds.value).toEqual(["i"]);
+    expect(focusCursor).toHaveBeenLastCalledWith(8);
+    onGlobalKeyPress("Home", keyEvent({ key: "Home", target: tile }));
+    expect(deps.cursorIdx.value).toBe(0);
+    expect(deps.selectedImageIds.value).toEqual(["a"]);
+    expect(focusCursor).toHaveBeenLastCalledWith(0);
+  });
+
+  it("works with nothing focused", () => {
+    const { onGlobalKeyPress, deps } = gridNav({ cursorIdx: 4 });
+    onGlobalKeyPress("End", keyEvent({ key: "End", target: document.body }));
+    expect(deps.cursorIdx.value).toBe(8);
+  });
+
+  it("extends the selection with Shift, like Shift+arrow", () => {
+    const { onGlobalKeyPress, deps, tile } = gridNav({
+      cursorIdx: 6,
+      lastSelectedImageId: "g",
+    });
+    onGlobalKeyPress(
+      "End",
+      keyEvent({ key: "End", shiftKey: true, target: tile }),
+    );
+    expect(deps.cursorIdx.value).toBe(8);
+    expect(deps.selectedImageIds.value).toEqual(["g", "h", "i"]);
+  });
+
+  it("moves the cursor alone with Ctrl, like Ctrl+arrow", () => {
+    const { onGlobalKeyPress, deps, tile } = gridNav({
+      cursorIdx: 4,
+      getOpenStackPlace: () => null,
+    });
+    onGlobalKeyPress(
+      "Home",
+      keyEvent({ key: "Home", ctrlKey: true, target: tile }),
+    );
+    expect(deps.cursorIdx.value).toBe(0);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+  });
+
+  it("skips ghosted tiles at either end", () => {
+    const { onGlobalKeyPress, deps, tile } = gridNav({
+      cursorIdx: 4,
+      ghostedIndexes: [0, 8],
+    });
+    onGlobalKeyPress("Home", keyEvent({ key: "Home", target: tile }));
+    expect(deps.cursorIdx.value).toBe(1);
+    onGlobalKeyPress("End", keyEvent({ key: "End", target: tile }));
+    expect(deps.cursorIdx.value).toBe(7);
+  });
+
+  // A focused list or table elsewhere (a select's options, the stats grid)
+  // uses Home and End itself; the grid must not pull focus onto a tile.
+  it("leaves the cursor alone when focus is on a control outside the grid", () => {
+    const { onGlobalKeyPress, deps } = gridNav({ cursorIdx: 4 });
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    onGlobalKeyPress("Home", keyEvent({ key: "Home", target: outside }));
+    expect(deps.cursorIdx.value).toBe(4);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+  });
+
+  it("leaves the cursor alone while the lightbox is open", () => {
+    const { onGlobalKeyPress, deps, tile } = gridNav({ cursorIdx: 4 });
+    deps.lightboxOpen.value = true;
+    onGlobalKeyPress("End", keyEvent({ key: "End", target: tile }));
+    expect(deps.cursorIdx.value).toBe(4);
+  });
+});
+
 describe("H favourites", () => {
   it("toggles the selection, but marks nothing in the Scrapheap", () => {
     const nav = makeNav();
