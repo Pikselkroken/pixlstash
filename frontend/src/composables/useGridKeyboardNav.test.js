@@ -429,7 +429,7 @@ describe("useGridKeyboardNav - justified vertical navigation", () => {
   });
 
   it("Shift+PageDown pages by VISUAL rows and extends the selection", () => {
-    const { handleKeyDown, deps } = makeNav({
+    const { onGlobalKeyPress, deps } = makeNav({
       images: NINE_IMAGES,
       cursorIdx: 0,
       justified: JUSTIFIED_FIXTURE,
@@ -437,11 +437,47 @@ describe("useGridKeyboardNav - justified vertical navigation", () => {
       scrollWrapper: { clientHeight: 490, scrollTop: 0 },
       lastSelectedImageId: "a",
     });
-    handleKeyDown(keyEvent({ key: "PageDown", shiftKey: true }));
+    onGlobalKeyPress(
+      "PageDown",
+      keyEvent({ key: "PageDown", shiftKey: true, target: document.body }),
+    );
     // Row 2's nearest-center item from center 50 is idx 5 (center 50).
     expect(deps.cursorIdx.value).toBe(5);
     expect(deps.selectedImageIds.value).toEqual(["a", "b", "c", "d", "e", "f"]);
   });
+
+  // The window hands a Page key to the grid's own listener and to the app's,
+  // which scrolls a page. Their order is not fixed, so both are tried.
+  it.each([
+    ["first", true],
+    ["second", false],
+  ])(
+    "Shift+PageDown after a wheel scroll extends the selection to the page shown (grid listener %s)",
+    (_order, gridFirst) => {
+      const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+      const wrapper = { clientHeight: 256, scrollTop: 640, scrollHeight: 1280 };
+      const { handleKeyDown, onGlobalKeyPress, deps } = makeNav({
+        images: forty,
+        cursorIdx: 1,
+        scrollWrapper: wrapper,
+        lastSelectedImageId: "p1",
+      });
+      const event = keyEvent({
+        key: "PageDown",
+        shiftKey: true,
+        target: document.body,
+      });
+      if (gridFirst) handleKeyDown(event);
+      onGlobalKeyPress(event.key, event);
+      if (!gridFirst) handleKeyDown(event);
+      expect(wrapper.scrollTop).toBe(896);
+      // Row 7 is the top of the page shown; column 1 is the cursor's.
+      expect(deps.cursorIdx.value).toBe(29);
+      expect(deps.selectedImageIds.value).toEqual(
+        forty.slice(1, 30).map((item) => item.id),
+      );
+    },
+  );
 
   // Plain paging used to scroll the grid and leave the cursor off screen, so
   // the next arrow key jumped the view back to it.

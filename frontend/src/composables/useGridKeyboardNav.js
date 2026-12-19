@@ -433,13 +433,13 @@ export function useGridKeyboardNav(
         scrollWrapper.value.scrollTop = newScrollTop;
       }
     }
-    // Plain PageUp/PageDown take the cursor along by the same page, so it
-    // stays on screen; the selection is left as it is. A cursor that was off
-    // screen lands on the page now shown instead. Shift+PageUp/PageDown move
-    // it in handleKeyDown, where they also extend the selection.
+    // PageUp/PageDown take the cursor along by the same page, so it stays on
+    // screen. A cursor that was off screen lands on the page now shown
+    // instead. The plain keys leave the selection as it is; with Shift they
+    // extend it from the anchor to the cursor. This runs after the scroll,
+    // so it does not matter which window listener gets the key first.
     if (
       paging &&
-      !event?.shiftKey &&
       !event?.ctrlKey &&
       !event?.metaKey &&
       !event?.altKey &&
@@ -450,6 +450,19 @@ export function useGridKeyboardNav(
         : viewTargetIndex();
       if (landed !== null) {
         cursorIdx.value = landed;
+        if (event?.shiftKey) {
+          const anchorIndex =
+            lastSelectedImageId != null
+              ? allGridImages.value.findIndex(
+                  (item) =>
+                    getPictureId(item?.id) ===
+                    getPictureId(lastSelectedImageId),
+                )
+              : landed;
+          const start = Math.min(anchorIndex, landed);
+          const end = Math.max(anchorIndex, landed);
+          selectedImageIds.value = selectableRange(start, end);
+        }
         scrollCursorIntoView(landed);
         focusCursor(landed);
       }
@@ -637,28 +650,6 @@ export function useGridKeyboardNav(
         }
         // Ctrl+Arrow: move cursor without changing selection
       }
-      scrollCursorIntoView(newIdx);
-      focusCursor(newIdx);
-    } else if (
-      (event.key === "PageDown" || event.key === "PageUp") &&
-      event.shiftKey &&
-      cursorIdx.value !== null
-    ) {
-      // Shift+PageDown/Up: extend selection by a viewport's worth of rows
-      event.preventDefault();
-      const newIdx = pageTargetIndex(event.key === "PageDown" ? 1 : -1);
-      if (newIdx === null) return;
-      cursorIdx.value = newIdx;
-      const anchorIndex =
-        lastSelectedImageId != null
-          ? allGridImages.value.findIndex(
-              (item) =>
-                getPictureId(item?.id) === getPictureId(lastSelectedImageId),
-            )
-          : newIdx;
-      const start = Math.min(anchorIndex, newIdx);
-      const end = Math.max(anchorIndex, newIdx);
-      selectedImageIds.value = selectableRange(start, end);
       scrollCursorIntoView(newIdx);
       focusCursor(newIdx);
     } else if (event.key === " ") {
