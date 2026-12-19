@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -39,6 +38,7 @@ import torch
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 
 logger = get_logger(__name__)
@@ -121,11 +121,11 @@ def _segformer(name: str):
                 AutoImageProcessor,
                 SegformerForSemanticSegmentation,
             )
-
-            proc = from_pretrained_local_first(AutoImageProcessor, name)
-            model = from_pretrained_local_first(
-                SegformerForSemanticSegmentation, name
-            ).eval()
+        # Outside the import lock, so a first download does not hold it.
+        proc = from_pretrained_local_first(AutoImageProcessor, name)
+        model = from_pretrained_local_first(
+            SegformerForSemanticSegmentation, name
+        ).eval()
         return proc, model
 
     return _cached(f"segformer:{name}", build)
@@ -159,13 +159,11 @@ def _depth_pro():
                 DepthProForDepthEstimation,
                 DepthProImageProcessorFast,
             )
-
-            proc = from_pretrained_local_first(
-                DepthProImageProcessorFast, DEPTH_PRO_MODEL
-            )
-            model = from_pretrained_local_first(
-                DepthProForDepthEstimation, DEPTH_PRO_MODEL
-            ).eval()
+        # Outside the import lock, so a first download does not hold it.
+        proc = from_pretrained_local_first(DepthProImageProcessorFast, DEPTH_PRO_MODEL)
+        model = from_pretrained_local_first(
+            DepthProForDepthEstimation, DEPTH_PRO_MODEL
+        ).eval()
         return proc, model
 
     return _cached(f"depth_pro:{DEPTH_PRO_MODEL}", build)
@@ -201,11 +199,12 @@ def depth_pipeline():
                 AutoModelForDepthEstimation,
                 pipeline,
             )
-
-            proc = from_pretrained_local_first(AutoImageProcessor, DEPTH_ANYTHING_MODEL)
-            model = from_pretrained_local_first(
-                AutoModelForDepthEstimation, DEPTH_ANYTHING_MODEL
-            ).eval()
+        # Outside the import lock, so a first download does not hold it.
+        proc = from_pretrained_local_first(AutoImageProcessor, DEPTH_ANYTHING_MODEL)
+        model = from_pretrained_local_first(
+            AutoModelForDepthEstimation, DEPTH_ANYTHING_MODEL
+        ).eval()
+        with locked_ml_import():
             return pipeline(
                 "depth-estimation", model=model, image_processor=proc, device="cpu"
             )
@@ -503,7 +502,7 @@ def save_room(room: Room, path: Path) -> None:
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "wb") as f:
         np.savez_compressed(f, **arrays)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def load_room(path: Path) -> Room | None:

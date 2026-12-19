@@ -134,6 +134,9 @@
               :target="stackEdit"
               :read-only="isReadOnly"
               order-only
+              data-group="edit-stack"
+              :open="openGroup === 'edit-stack'"
+              @update:open="openGroup = $event ? 'edit-stack' : null"
               @stack-move="onAction('stack-move', $event)"
             />
             <div class="ctx-sep" role="separator" />
@@ -172,17 +175,23 @@
             <div
               v-else
               class="ctx-submenu-wrap"
+              data-group="faces"
               @mouseenter="openFaceSubmenu"
-              @mouseleave="findFacesSubmenuOpen = false"
-              @focusin="openFaceSubmenu"
+              @mouseleave="openGroup = null"
             >
-              <button class="ctx-item" role="menuitem" aria-haspopup="menu">
+              <button
+                class="ctx-item"
+                role="menuitem"
+                aria-haspopup="menu"
+                :aria-expanded="openGroup === 'faces' ? 'true' : 'false'"
+                @click="openFaceSubmenu"
+              >
                 <v-icon class="ctx-icon">mdi-face-recognition</v-icon>
                 Find similar faces
                 <v-icon class="ctx-arrow">mdi-chevron-right</v-icon>
               </button>
               <div
-                v-if="findFacesSubmenuOpen"
+                v-if="openGroup === 'faces'"
                 v-submenu-fit
                 class="ctx-submenu ctx-face-submenu"
                 role="menu"
@@ -255,21 +264,28 @@
           <div
             v-if="!isReadOnly && selectedImageIds.length >= 1"
             class="ctx-submenu-wrap"
-            @mouseenter="restoreSubmenuOpen = true"
-            @mouseleave="restoreSubmenuOpen = false"
-            @focusin="restoreSubmenuOpen = true"
+            data-group="restore"
+            @mouseenter="openGroup = 'restore'"
+            @mouseleave="openGroup = null"
           >
             <button
               class="ctx-item"
               role="menuitem"
               aria-haspopup="menu"
+              :aria-expanded="openGroup === 'restore' ? 'true' : 'false'"
               :disabled="!selectedImageIds.length || isReadOnly"
+              @click="openGroup = 'restore'"
             >
               <v-icon class="ctx-icon">mdi-restore</v-icon>
               Restore from snapshot
               <v-icon class="ctx-arrow">mdi-chevron-right</v-icon>
             </button>
-            <div v-if="restoreSubmenuOpen" v-submenu-fit class="ctx-submenu" role="menu">
+            <div
+              v-if="openGroup === 'restore'"
+              v-submenu-fit
+              class="ctx-submenu"
+              role="menu"
+            >
               <button
                 v-for="cp in recentSnapshots"
                 :key="cp.id"
@@ -441,6 +457,9 @@
           :keep-cover-only-stack-count="keepCoverOnlyStackCount"
           :keep-cover-only-lock-reason="keepCoverOnlyLockReason"
           :selected-count="selectedCount"
+          data-group="edit-stack"
+          :open="openGroup === 'edit-stack'"
+          @update:open="openGroup = $event ? 'edit-stack' : null"
           @stack-move="onAction('stack-move', $event)"
           @open-stack="onAction('open-stack')"
           @remove-from-stack="onAction('remove-from-stack')"
@@ -1102,13 +1121,12 @@ const adjustedX = ref(props.x);
 const adjustedY = ref(props.y);
 const submenusFlip = ref(false);
 const tooltipSide = ref("top");
-// The grid's open submenu, by its wrap's `data-group` (analyse, generate,
-// adjust, find, move, open-with), or null. One at a time, so one ref. The
-// lightbox menu uses it for Open with too.
+// The open submenu, by its wrap's `data-group`, or null. One at a time, so one
+// ref, in both modes: analyse, generate, adjust, restore, find, move,
+// open-with and edit-stack in the grid; open-with, faces, restore and
+// edit-stack in the lightbox. Every submenu the menu draws itself goes through
+// it, so the keyboard handlers below treat them all alike.
 const openGroup = ref(null);
-// The lightbox's own two submenus.
-const findFacesSubmenuOpen = ref(false);
-const restoreSubmenuOpen = ref(false);
 const identicalSnapshotIds = ref(new Set());
 
 // Run token guards against rapid submenu toggles: when the watcher fires
@@ -1119,7 +1137,7 @@ let _hashCompareRunToken = 0;
 
 // The snapshot rows are in the lightbox's submenu or the grid's own one.
 watch(
-  () => restoreSubmenuOpen.value || openGroup.value === "restore",
+  () => openGroup.value === "restore",
   async (isOpen) => {
     if (!isOpen || !props.selectedImageIds.length) {
       return;
@@ -1242,7 +1260,7 @@ async function loadFaceCharacterNames() {
 }
 
 function openFaceSubmenu() {
-  findFacesSubmenuOpen.value = true;
+  openGroup.value = "faces";
   loadFaceCharacterNames();
 }
 
@@ -1356,6 +1374,24 @@ function focusFirstItem() {
   menuItems()[0]?.focus();
 }
 
+// Opens the submenu in `wrap` (a `[data-group]`) and focuses its first row.
+// Open with's rows arrive later; it moves focus on to them itself.
+async function openSubmenuAndFocus(wrap) {
+  const group = wrap.dataset.group;
+  if (group === "find") openFindGroup();
+  else if (group === "faces") openFaceSubmenu();
+  else openGroup.value = group;
+  await nextTick();
+  wrap.querySelector(".ctx-submenu .ctx-item:not([disabled])")?.focus();
+}
+
+// Closes the submenu in `wrap` and puts focus back on the row that opened it.
+async function closeSubmenu(wrap) {
+  openGroup.value = null;
+  await nextTick();
+  wrap.querySelector(":scope > .ctx-item")?.focus();
+}
+
 watch(
   () => props.visible,
   (val) => {
@@ -1371,8 +1407,6 @@ watch(
     } else {
       // Reset transient submenu state so a reopen starts clean.
       openGroup.value = null;
-      findFacesSubmenuOpen.value = false;
-      restoreSubmenuOpen.value = false;
       if (props.lightboxMode && previouslyFocused) {
         try {
           previouslyFocused.focus();
@@ -1416,28 +1450,31 @@ async function onMenuKeydown(event) {
     ateRoot?.querySelector(".ate-menu.open input")?.focus();
     return;
   }
-  // ArrowRight opens a grid group and focuses its first row; ArrowLeft inside
-  // one closes it and returns to its trigger. Mirrors SelectionMenu.vue.
+  // ArrowRight or Enter on a submenu's row opens it and focuses its first row;
+  // ArrowLeft inside one closes it and returns to that row. Escape does the
+  // same as ArrowLeft, in `onDocumentKeydown`. Enter is taken here rather than
+  // left to the row's click, which opens without moving focus (and toggles
+  // the rows whose click toggles).
   const groupWrap = event.target?.closest?.("[data-group]");
-  if (groupWrap && event.key === "ArrowRight") {
-    if (event.target.parentElement === groupWrap) {
-      event.preventDefault();
-      event.stopPropagation();
-      openGroup.value = groupWrap.dataset.group;
-      await nextTick();
-      groupWrap.querySelector(".ctx-submenu .ctx-item:not([disabled])")?.focus();
-      return;
-    }
+  if (
+    groupWrap &&
+    (event.key === "ArrowRight" || event.key === "Enter") &&
+    event.target.parentElement === groupWrap
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    await openSubmenuAndFocus(groupWrap);
+    return;
   }
-  if (groupWrap && event.key === "ArrowLeft") {
-    if (event.target.closest(".ctx-submenu")) {
-      event.preventDefault();
-      event.stopPropagation();
-      openGroup.value = null;
-      await nextTick();
-      groupWrap.querySelector(":scope > .ctx-item")?.focus();
-      return;
-    }
+  if (
+    groupWrap &&
+    event.key === "ArrowLeft" &&
+    event.target.closest(".ctx-submenu")
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    await closeSubmenu(groupWrap);
+    return;
   }
   if (
     props.lightboxMode &&
@@ -1642,10 +1679,19 @@ function onDocumentKeydown(event) {
   // while the user was typing in the flyout's search box (#759). The control
   // returns focus to its trigger, so a second Escape lands here and closes.
   if (event.target?.closest?.(".ate-menu")) return;
-  if (event.key === "Escape") {
-    event.stopImmediatePropagation();
-    emit("close");
+  if (event.key !== "Escape") return;
+  // Stopped here, in the capture phase, so the window's key handlers (the
+  // lightbox's, the grid's, the global ones) never see it.
+  event.stopImmediatePropagation();
+  // Escape inside a submenu closes only that submenu and returns focus to its
+  // row, as ArrowLeft does; the next Escape, from that row, closes the menu.
+  const submenu = event.target?.closest?.("[data-group] .ctx-submenu");
+  if (submenu && menuRef.value?.contains(submenu)) {
+    event.preventDefault();
+    closeSubmenu(submenu.closest("[data-group]"));
+    return;
   }
+  emit("close");
 }
 
 onMounted(() => {

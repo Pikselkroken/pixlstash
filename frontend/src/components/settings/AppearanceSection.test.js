@@ -7,7 +7,11 @@ import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 
 vi.mock("vuetify/components", () => ({
-  VSwitch: { name: "VSwitch", template: "<div />" },
+  VSwitch: {
+    name: "VSwitch",
+    props: ["modelValue", "label", "disabled"],
+    template: "<div />",
+  },
 }));
 vi.mock("../../utils/apiClient", () => ({
   isReadOnly: ref(false),
@@ -24,6 +28,7 @@ vi.mock("../../api/config", () => ({
 
 import { patchUserConfig } from "../../api/config";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import { systemReducedMotion } from "../../utils/reducedMotion";
 import AppearanceSection from "./AppearanceSection.vue";
 
 describe("AppearanceSection: Font size", () => {
@@ -72,5 +77,27 @@ describe("AppearanceSection: Font size", () => {
 
     expect(store.fontSize).toBe("large");
     expect(patchUserConfig).toHaveBeenCalledWith({ font_size: "large" });
+  });
+
+  it("the Reduced motion switch saves, and follows the system when it asks", async () => {
+    const wrapper = mountSection();
+    const motion = () =>
+      wrapper
+        .findAllComponents({ name: "VSwitch" })
+        .find((s) => s.props("label").startsWith("Reduced motion"));
+    expect(motion().props("modelValue")).toBe(false);
+
+    motion().vm.$emit("update:modelValue", true);
+    await flushPromises();
+    expect(patchUserConfig).toHaveBeenCalledWith({ reduced_motion: true });
+    expect(motion().props("modelValue")).toBe(true);
+    await useUserPrefsStore().setReducedMotion(false);
+
+    systemReducedMotion.value = true;
+    await flushPromises();
+    expect(motion().props("modelValue")).toBe(true);
+    expect(motion().props("disabled")).toBe(true);
+    expect(motion().props("label")).toContain("set by your system");
+    systemReducedMotion.value = false;
   });
 });

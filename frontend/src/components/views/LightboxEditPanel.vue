@@ -6,7 +6,21 @@
     <!-- No ComfyUI: nothing to run, but the picture can still be turned,
          cropped and filtered. -->
     <div v-if="!comfyuiConfigured" class="edit-scroll">
-      <slot name="quick-changes" />
+          <template v-if="paint">
+            <div class="section-label section-label--on-dark edit-sec">
+              <span>What</span>
+            </div>
+            <Segmented
+              :model-value="shownWhat"
+              full
+              aria-label="What"
+              data-testid="edit-what"
+              :options="whatOptions"
+              @update:model-value="(value) => emit('update:what', value)"
+            />
+          </template>
+      <slot v-if="shownWhat === 'change'" name="quick-changes" />
+      <slot v-if="shownWhat === 'skin'" name="skin" />
     </div>
     <div v-else-if="loading" class="edit-note">Reading your workflows…</div>
     <div v-else-if="loadError" class="edit-note">{{ loadError }}</div>
@@ -39,7 +53,23 @@
       >
         Open Workflows
       </AppButton>
-      <slot name="quick-changes" />
+      <div class="edit-scroll">
+          <template v-if="paint">
+            <div class="section-label section-label--on-dark edit-sec">
+              <span>What</span>
+            </div>
+            <Segmented
+              :model-value="shownWhat"
+              full
+              aria-label="What"
+              data-testid="edit-what"
+              :options="whatOptions"
+              @update:model-value="(value) => emit('update:what', value)"
+            />
+          </template>
+        <slot v-if="shownWhat === 'change'" name="quick-changes" />
+        <slot v-if="shownWhat === 'skin'" name="skin" />
+      </div>
     </div>
 
     <template v-else>
@@ -58,6 +88,11 @@
              changes. -->
         <template v-if="paint">
           <PaintToolbox :paint="paint" />
+          <!-- Where the What works: the selection, or the whole picture. -->
+          <p class="edit-note" data-testid="edit-scope">
+            <span class="edit-scope-label">Scope</span>
+            <span data-testid="edit-scope-value">{{ scopeText }}</span>
+          </p>
           <div
             v-if="hasSelection || hasExtension || extending"
             class="section-label section-label--on-dark edit-sec"
@@ -153,7 +188,8 @@
               />
               <output>{{ paint.extension.feather }} px</output>
             </label>
-            <p class="edit-note">
+            <!-- Also why Run waits, while nothing is extended yet. -->
+            <p id="edit-run-extend-why" class="edit-note">
               <template v-if="hasExtension"
                 >Becomes {{ paint.extendedSize.value.width }} ×
                 {{ paint.extendedSize.value.height }}.</template
@@ -190,6 +226,23 @@
           </template>
         </template>
 
+        <!-- What the scope gets: Change is the workflow and the prompt (Detail face among its quick changes);
+             Skin is the person's skin detail. -->
+          <template v-if="paint">
+            <div class="section-label section-label--on-dark edit-sec">
+              <span>What</span>
+            </div>
+            <Segmented
+              :model-value="shownWhat"
+              full
+              aria-label="What"
+              data-testid="edit-what"
+              :options="whatOptions"
+              @update:model-value="(value) => emit('update:what', value)"
+            />
+          </template>
+
+        <template v-if="shownWhat === 'change'">
         <template v-if="applyToIds.length > 1">
           <div class="section-label section-label--on-dark edit-sec">
             <span>Apply to</span>
@@ -347,7 +400,8 @@
                 >
               </button>
               <p class="edit-menu-note">
-                Upscalers are not listed here. Use More settings… for those.
+                Upscalers are not listed here. Use More settings, the gear beside
+                Run, for those.
               </p>
             </div>
           </div>
@@ -370,6 +424,14 @@
             Make one with Convert to Outpainting workflow in a workflow's menu
             on the Workflows page.
           </template>
+        </p>
+        <p
+          v-if="needsExtension && !extending"
+          id="edit-run-extend-why"
+          class="edit-note"
+        >
+          {{ chosenCard.type_label }} workflows need Extend. Choose it under
+          Mark where.
         </p>
 
         <div class="section-label section-label--on-dark edit-sec">
@@ -464,62 +526,34 @@
             </div>
           </div>
         </template>
-      </div>
+        </template>
 
-      <div class="edit-foot">
-        <p v-if="submitError" class="edit-note" role="alert">
-          {{ submitError }}
-        </p>
-        <!-- Crop finishes on its own button over the picture; a primary Run
-             here would read as the way to finish it. More settings… is off
-             with it. -->
-        <p v-if="cropping" class="edit-note">
-          Cropping. Set the frame on the picture and press Crop to a new
-          picture there, or press Crop again to stop.
-        </p>
-        <p v-else-if="facePicking" class="edit-note">
-          Picking a face. Click one on the picture and press Detail face…
-          there, or press Detail face here again to stop.
-        </p>
-        <p v-else-if="needsExtension" id="edit-run-extend-why" class="edit-note">
-          Drag an edge out to say where.
-        </p>
-        <AppButton
-          on-dark
-          variant="primary"
-          size="sm"
-          block
-          :loading="submitting"
-          :disabled="!!chosenMissing || cropping || facePicking"
-          :aria-disabled="needsExtension ? 'true' : undefined"
-          :aria-describedby="needsExtension ? 'edit-run-extend-why' : undefined"
-          key-hint="ctrl+enter"
-          @click="submit"
-        >
-          <v-icon v-if="!submitting" size="16">mdi-play</v-icon>
-          {{
-            runsOnAll ? `Run on ${applyToIds.length} pictures` : "Run edit"
-          }}
-        </AppButton>
-        <!-- Run's Ctrl+Enter is handled by the lightbox, so it works wherever
-             focus is while this tab is on screen. -->
-        <div class="edit-foot-row">
-          <label class="edit-check">
-            <input v-model="stack" type="checkbox" />
-            Stack with the original
-          </label>
-          <AppButton
-            on-dark
-            variant="ghost"
-            size="sm"
-            icon-left="cog-outline"
-            tooltip="Open the Run window with this filled in, for LoRAs, seed, size and more"
-            :disabled="cropping || facePicking"
-            @click="onMoreOptions()"
-          >
-            More settings…
-          </AppButton>
-        </div>
+        <slot v-if="shownWhat === 'skin'" name="skin" />
+      </div>
+    </template>
+
+    <!-- The footer, Run at the very bottom. Detail faces is a quick change, so
+         it also works with no edit workflow to run: its button shows then too. -->
+    <div v-if="formShown || facePicking" class="edit-foot">
+      <p v-if="submitError && shownWhat === 'change'" class="edit-note" role="alert">
+        {{ submitError }}
+      </p>
+      <!-- Crop finishes on its own button over the picture; a primary Run
+           here would read as the way to finish it. More settings is off
+           with it. -->
+      <p v-if="cropping" class="edit-note">
+        Cropping. Set the frame on the picture and press Crop to a new
+        picture there, or press Crop again to stop.
+      </p>
+      <p v-else-if="facePicking" class="edit-note">
+        Picking faces. Click one on the picture, or press Detail faces again
+        to stop.
+      </p>
+      <div v-if="shownWhat === 'change' || hasSelection" class="edit-foot-row">
+        <label v-if="shownWhat === 'change'" class="edit-check">
+          <input v-model="stack" type="checkbox" />
+          Stack with the original
+        </label>
         <!-- The selection's undo, which the floating toolbox used to hold. -->
         <button
           v-if="hasSelection"
@@ -535,7 +569,56 @@
           >
         </button>
       </div>
-    </template>
+      <!-- Run's Ctrl+Enter is handled by the lightbox, so it works wherever
+           focus is while this tab is on screen. -->
+      <div v-if="shownWhat === 'change'" class="edit-run-row">
+        <!-- While faces are being picked, Run's place holds the pick's own
+             action (Enter, or Run's Ctrl+Enter). -->
+        <AppButton
+          v-if="facePicking"
+          on-dark
+          variant="primary"
+          size="sm"
+          block
+          data-testid="face-pick-confirm"
+          key-hint="enter"
+          :tooltip="facePickReason"
+          :aria-disabled="facePickReason ? 'true' : undefined"
+          @click="emit('detail-faces')"
+        >
+          {{ facePickCount > 1 ? `Detail ${facePickCount} faces…` : "Detail face…" }}
+        </AppButton>
+        <AppButton
+          v-else
+          on-dark
+          variant="primary"
+          size="sm"
+          block
+          :loading="submitting"
+          :disabled="!!chosenMissing || cropping"
+          :aria-disabled="needsExtension ? 'true' : undefined"
+          :aria-describedby="needsExtension ? 'edit-run-extend-why' : undefined"
+          key-hint="ctrl+enter"
+          @click="submit"
+        >
+          <v-icon v-if="!submitting" size="16">mdi-play</v-icon>
+          {{
+            runsOnAll ? `Run on ${applyToIds.length} pictures` : "Run edit"
+          }}
+        </AppButton>
+        <AppButton
+          on-dark
+          variant="secondary"
+          size="sm"
+          icon-only
+          icon-left="cog-outline"
+          data-testid="edit-more-settings"
+          tooltip="More settings: LoRAs, seed, size and more"
+          :disabled="cropping || facePicking"
+          @click="onMoreOptions()"
+        />
+      </div>
+    </div>
   </div>
 </template>
 
@@ -545,7 +628,7 @@
  *
  * Built to the "Slim Form" design: three fields and a button. Everything past
  * the instruction (LoRAs, seed, size) stays in the Run popup, one click away
- * behind *More settings…*, which opens it with this picture, this workflow and
+ * behind *More settings* (the gear beside Run), which opens it with this picture, this workflow and
  * the typed instruction filled in.
  *
  * **Which cards count.** Image to Image, Inpaint and Outpaint only - the card
@@ -626,8 +709,14 @@ const props = defineProps({
   comfyuiProgressPercent: { type: Number, default: 0 },
   /** The lightbox's Paint selection (`usePaintSelection`), or null. */
   paint: { type: Object, default: null },
-  /** Detail face's pick mode is on: Run edit waits, as it does for Crop. */
+  /** Detail faces' pick mode is on: its button takes Run edit's place. */
   facePicking: { type: Boolean, default: false },
+  /** How many faces are picked, for that button's label. */
+  facePickCount: { type: Number, default: 0 },
+  /** Why that button is greyed, or "" when it runs. */
+  facePickReason: { type: String, default: "" },
+  /** What the scope gets: "change" (the workflow and prompt) or "skin". */
+  what: { type: String, default: "change" },
   /** Every picture the grid's *Edit…* named, when it named several. */
   applyToIds: { type: Array, default: () => [] },
   /**
@@ -637,7 +726,13 @@ const props = defineProps({
   comfyuiConfigured: { type: Boolean, default: true },
 });
 
-const emit = defineEmits(["show-picture", "more-options", "running"]);
+const emit = defineEmits([
+  "show-picture",
+  "more-options",
+  "running",
+  "update:what",
+  "detail-faces",
+]);
 const router = useRouter();
 const operations = useWorkflowOperationsStore();
 /**
@@ -762,6 +857,15 @@ const pickerTriggerRef = ref(null);
 // refocused once the close transition ends, as PluginSelect does.
 let refocusPicker = false;
 
+/** There is an edit workflow to run: the form and its Run are on screen. */
+const formShown = computed(
+  () =>
+    props.comfyuiConfigured &&
+    !loading.value &&
+    !loadError.value &&
+    cards.value.length > 0,
+);
+
 const chosenCard = computed(
   () => cards.value.find((card) => card.id === workflowId.value) || null,
 );
@@ -853,6 +957,25 @@ const miniPictureStyle = computed(() => {
 // *Apply to*: this picture, or every one the grid's *Edit…* named. A hand
 // selection belongs to its picture, so it holds the choice on this one.
 const applyTo = ref("all");
+const whatOptions = [
+  { id: "change", label: "Change" },
+  { id: "skin", label: "Skin" },
+];
+const shownWhat = computed(() => (props.what === "skin" ? "skin" : "change"));
+/** The Scope line: the selection's areas, or the whole picture. */
+const scopeText = computed(() => {
+  if (hasSelection.value) {
+    // A subtract or an intersect refines an area; it does not make one.
+    const areas = props.paint.steps.value.filter(
+      (step) =>
+        step.tool !== "invert" &&
+        step.mode !== "subtract" &&
+        step.mode !== "intersect",
+    ).length;
+    return `Selection · ${areas} ${areas === 1 ? "area" : "areas"}`;
+  }
+  return "Whole picture";
+});
 const applyToOptions = computed(() => [
   { id: "this", label: "This picture" },
   {
@@ -1427,7 +1550,7 @@ function openInWorkflows() {
 /**
  * The Run popup for this picture. *edit* is a card chosen because it needs
  * another picture: the popup opens as an edit of this one, reading none of its
- * recipe, as the tab's own Run would. *More settings…* keeps the recipe read.
+ * recipe, as the tab's own Run would. *More settings* keeps the recipe read.
  */
 function onMoreOptions(key = workflowId.value, edit = false) {
   // The Run popup is a run too: not while crop is in hand (the picker's
@@ -1528,7 +1651,7 @@ function follow(sourceId, workflowName, text, stacked, before, count = 1) {
   };
 }
 
-// A run the Run popup started for this tab (*More settings…*, or a card that
+// A run the Run popup started for this tab (*More settings*, or a card that
 // needs a reference picture), followed as one of its own. App.vue has already
 // handed it on without picture ids, so the lightbox stays put.
 watch(
@@ -1552,7 +1675,13 @@ watch(
 // The typed instruction travels with the Lightbox between windows (#3331).
 defineExpose({
   submit,
+  /** Stack with the original, for the Run popup Detail faces opens. */
+  stack: () => stack.value,
   instruction: () => instruction.value,
+  // The box has the keyboard and holds something other than what last ran.
+  isDrafting: () =>
+    document.activeElement?.id === instructionFieldId &&
+    instruction.value.trim() !== (run.value?.instruction ?? ""),
   setInstruction: (text) => {
     instruction.value = text;
   },
@@ -1565,6 +1694,20 @@ defineExpose({
   flex-direction: column;
   min-height: 0;
   flex: 1;
+}
+
+/* With no workflow to run, what is under the notice scrolls here too: a foot
+   below the pane stays on screen. */
+.edit-pane > .edit-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* On Skin the foot can have nothing in it: no rule over nothing. */
+.edit-foot:empty {
+  display: none;
 }
 
 .edit-scroll {
@@ -2056,7 +2199,27 @@ defineExpose({
   margin: 0;
 }
 
-/* Stack with the original sits beside More settings…, under Run. */
+/* Run takes the row, and the gear beside it keeps its square. */
+.edit-run-row {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.edit-run-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.edit-run-row > :last-child {
+  flex: none;
+}
+
+/* Fills the pane, so a footer under it sits at the bottom. */
+.edit-empty {
+  flex: 1 0 auto;
+}
+
+/* Stack with the original, and the selection's undo, above Run. */
 .edit-foot-row {
   display: flex;
   flex-wrap: wrap;
