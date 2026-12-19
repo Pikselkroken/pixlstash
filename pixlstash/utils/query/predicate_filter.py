@@ -334,12 +334,17 @@ def numeric_id(text: str) -> Optional[int]:
 def json_id(value: object) -> int:
     """The row id a JSON id-list entry names: an int, or a run of ASCII digits.
 
-    ``int()`` reads ``1.5`` and ``true`` as row 1.
+    ``int()`` reads ``1.5`` and ``true`` as row 1. Either form past 64 bits
+    names no row and overflows the SQLite bind.
 
     Raises:
         ValueError: For any other value, ``bool`` included.
     """
-    if isinstance(value, int) and not isinstance(value, bool):
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and abs(value) <= _SQLITE_MAX_INT
+    ):
         return value
     if isinstance(value, str):
         parsed = numeric_id(value)

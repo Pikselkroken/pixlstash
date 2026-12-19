@@ -517,10 +517,11 @@ _LABEL_SINK_EXEMPT = {
     ("pixlstash/vault.py", "import_default_data"): (
         "logo / default-data import (new pictures)"
     ),
-    # --- Whole-DB snapshot restore rebuilds every row (CSO-named exempt) ---
+    # --- Per-resource restore: the guard lives in its only caller ---
     ("pixlstash/services/restore/resource_restore.py", "_upsert_rows"): (
-        "whole-DB snapshot restore rebuilds all rows; a locked set is itself "
-        "restored from the snapshot, not mutated in place"
+        "reached only from _restore_resource_from_snapshot, whose writer task "
+        "calls _refuse_changes_to_locked_sets (enforce_pictures_not_locked, "
+        "enforce_set_not_locked) before it restores any parent or row"
     ),
     # NB: characters.py::alter_char now SKIPS the description clear for locked pics
     # (keeps character reassignment + text_embedding invalidation), so it is
@@ -1134,6 +1135,7 @@ _COMFYUI_PACK_INDIRECT_CALLS = {
     "/api/v1/characters/1/thumbnail": "GET",
     "/api/v1/picture_sets/1/thumbnail": "GET",
     "/api/v1/comfyui/workflows/convert": "POST",
+    "/api/v1/workflow-operations/1/steps": "POST",
     "/api/v1/pictures/likeness-search": "POST",
     "/api/v1/pictures/face-search": "POST",
     "/api/v1/workflows/1/graph": "PUT",

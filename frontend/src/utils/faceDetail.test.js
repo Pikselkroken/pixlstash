@@ -5,6 +5,7 @@ vi.mock("../api/modelShelf", () => ({ listAdapters: vi.fn() }));
 
 import {
   blendedSelection,
+  closeUp,
   defaultFace,
   detailerFamilies,
   detailerModels,
@@ -12,6 +13,7 @@ import {
   faceBlockedReason,
   faceSelection,
   hasDetailerLora,
+  withinFrame,
 } from "./faceDetail";
 
 /** A detailer card on *family*'s checkpoint, as `GET /workflows` lists it. */
@@ -50,6 +52,19 @@ describe("faceDetail", () => {
     const selection = faceSelection(small, 1000, 500);
     expect(blendedSelection(selection, 5).refine).toEqual({ grow: 5, feather: 5 });
     expect(blendedSelection(selection, 0)).toBe(selection);
+  });
+
+  it("frames a face up close, on the picture where it fits", () => {
+    const px = ([x, y, w, h]) => [x * 1000, y * 500, w * 1000, h * 500].map(Math.round);
+    // 100 x 100 px in the middle, 10 px around it: 160 x 120 at 4:3.
+    const box = [0.45, 0.4, 0.1, 0.2];
+    const frame = closeUp(box, 1000, 500, 4 / 3, 10);
+    expect(px(frame)).toEqual([420, 190, 160, 120]);
+    expect(withinFrame(box, frame).map((part) => Number(part.toFixed(3)))).toEqual([
+      0.188, 0.083, 0.625, 0.833,
+    ]);
+    // In the corner it stays on the picture rather than show past its edge.
+    expect(px(closeUp([0, 0, 0.1, 0.2], 1000, 500, 1, 10))).toEqual([0, 0, 120, 120]);
   });
 
   it("rings the largest face that can be detailed, not the largest face", () => {

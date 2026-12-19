@@ -2500,8 +2500,7 @@ def create_router(server) -> APIRouter:
                     "on this machine right now."
                 ),
             )
-        # `attachment`, and not because a browser is expected here. Nothing sets
-        # X-Content-Type-Options on this app, so a served file is sniffable; a
+        # `attachment`, and not because a browser is expected here. A
         # disposition of `attachment` is what stops any of these bytes being
         # rendered as a document on our own origin.
         disposition = content_disposition(
@@ -2513,6 +2512,7 @@ def create_router(server) -> APIRouter:
             headers={
                 "Content-Disposition": disposition,
                 "Content-Length": str(row["file_size"]),
+                "X-Content-Type-Options": "nosniff",
             },
         )
 
