@@ -36,7 +36,8 @@
         <ViewBackButton
           class="lightbox-back"
           :label="viewLabel"
-          tooltip="Back to the grid (Esc)"
+          :tooltip="dismissable ? 'Back to the grid (Esc)' : 'Back to the grid'"
+          :escape-key="dismissable"
           @click="emit('close')"
         />
         <span class="bar-separator" aria-hidden="true"></span>
