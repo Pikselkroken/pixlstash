@@ -821,6 +821,44 @@ describe("Lightbox exits - dark area and middle click", () => {
     expect(wrapper.emitted("close")).toBeUndefined();
   });
 
+  // A touch-screen laptop's window is wider than a phone's, and its finger
+  // swipes all the same. jsdom's window is 1024 px wide.
+  it.each([
+    ["at fit, steps to the next picture", () => {}, true],
+    ["zoomed, is the pan and stays", () => press("z"), false],
+  ])("wide window, a quick finger swipe %s", async (_n, setUp, steps) => {
+    const wrapper = await openLetterboxed();
+    setUp(wrapper);
+    await wrapper.vm.$nextTick();
+    const before = wrapper.find(".lightbox-img").attributes("src");
+    const canvas = wrapper.find(".lightbox-canvas").element;
+    const fire = (type, { x, y }) => {
+      const ev = new MouseEvent(type, { bubbles: true });
+      ev.touches = ev.changedTouches = [{ clientX: x, clientY: y }];
+      canvas.dispatchEvent(ev);
+    };
+    fire("touchstart", { x: 400, y: 300 });
+    fire("touchmove", { x: 300, y: 300 });
+    fire("touchend", { x: 300, y: 300 });
+    await flush();
+    const after = wrapper.find(".lightbox-img").attributes("src");
+    expect(after !== before).toBe(steps);
+  });
+
+  it.each([
+    ["mouse", "Click or Space to show controls"],
+    ["touch", "Tap or Space to show controls"],
+  ])(
+    "after a %s press the hidden chrome's hint says %s",
+    async (type, hint) => {
+      const wrapper = await openLetterboxed();
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+      await clickAt(wrapper, { down: { x: 400, y: 300 }, pointerType: type });
+      vi.mocked(Date.now).mockRestore();
+      expect(wrapper.find(".lightbox-chrome-hint").text()).toBe(hint);
+    },
+  );
+
   it("an unmeasured (zero-size) picture is never a dark area", async () => {
     const wrapper = await openLetterboxed({
       rect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
