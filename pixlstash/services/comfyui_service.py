@@ -129,6 +129,14 @@ MAX_FAILURE_REASON = 300
 # Bumped each time PixlStash itself has cleared ComfyUI's queue, so every poller
 # asks the queue about its prompt at once instead of at its next check.
 _queue_cleared = 0
+# The newest read of each ComfyUI address's queue, which every run waited on
+# there goes by (``_comfyui_prompt_queued``): its number, ``_queue_cleared``
+# when it was sent, and the prompt ids the queue held, or None when it could
+# not be read. One read of an address is out at a time, under that address's
+# lock. ``_queue_reads_sent`` numbers the reads, under ``_run_outcomes_lock``.
+_queue_reads: dict[str, tuple[int, int, frozenset[str] | None]] = {}
+_queue_read_locks: dict[str, threading.Lock] = {}
+_queue_reads_sent = 0
 
 # The ComfyUI client every run is submitted under. ComfyUI sends a prompt's
 # ``executing`` and ``progress`` messages to the client the prompt names, so
@@ -1446,14 +1454,9 @@ def _extract_comfyui_output_images(
     return images
 
 
-def _comfyui_prompt_queued(base_url: str, prompt_id: str) -> bool:
-    """Whether ComfyUI still holds *prompt_id*, running or waiting its turn.
-
-    True when the queue cannot be read: only an answer that does not list the
-    prompt says it is gone, and one slow answer from a busy ComfyUI must not
-    abandon a run that is still going. A ComfyUI that is down ends the wait
-    through the history read instead, which raises.
-    """
+def _read_comfyui_queue(base_url: str) -> frozenset[str] | None:
+    """The prompt ids ComfyUI at *base_url* holds, running or waiting their
+    turn; None, logged, when its queue cannot be read."""
     try:
         response = requests.get(
             f"{base_url}/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
@@ -1462,26 +1465,61 @@ def _comfyui_prompt_queued(base_url: str, prompt_id: str) -> bool:
         queue = response.json()
     except (requests.RequestException, ValueError) as exc:
         logger.warning(
-            "ComfyUI queue could not be read for prompt %s, so it is taken as "
+            "ComfyUI's queue at %s could not be read, so its runs are taken as "
             "still queued: %s",
-            prompt_id,
+            base_url,
             exc,
         )
-        return True
+        return None
     if not isinstance(queue, dict):
         logger.warning(
-            "ComfyUI /queue returned %s, not an object, so prompt %s is taken "
-            "as still queued",
+            "ComfyUI /queue at %s returned %s, not an object, so its runs are "
+            "taken as still queued",
+            base_url,
             type(queue).__name__,
-            prompt_id,
         )
-        return True
+        return None
     # Each entry is ``[number, prompt_id, prompt, ...]``.
-    return any(
-        isinstance(item, (list, tuple)) and len(item) > 1 and item[1] == prompt_id
+    return frozenset(
+        item[1]
         for key in ("queue_running", "queue_pending")
         for item in queue.get(key) or []
+        if isinstance(item, (list, tuple))
+        and len(item) > 1
+        and isinstance(item[1], str)
     )
+
+
+def _comfyui_prompt_queued(
+    base_url: str, prompt_id: str, after: int
+) -> tuple[bool, int]:
+    """Whether ComfyUI still holds *prompt_id*, running or waiting its turn,
+    and the number of the queue read that says so.
+
+    Every run waited on at *base_url* goes by one read of its queue: the
+    newest, when it is numbered above *after* and was sent since PixlStash
+    last cleared the queue. Otherwise this caller sends the next, and any
+    other caller asking meanwhile waits for its answer.
+
+    True when the queue cannot be read: only an answer that does not list the
+    prompt says it is gone, and one slow answer from a busy ComfyUI must not
+    abandon a run that is still going. A ComfyUI that is down ends the wait
+    through the history read instead, which raises.
+    """
+    global _queue_reads_sent
+    with _run_outcomes_lock:
+        lock = _queue_read_locks.setdefault(base_url, threading.Lock())
+    with lock:
+        read = _queue_reads.get(base_url)
+        if read is None or read[0] <= after or read[1] != _queue_cleared:
+            cleared = _queue_cleared
+            with _run_outcomes_lock:
+                _queue_reads_sent += 1
+                number = _queue_reads_sent
+            read = (number, cleared, _read_comfyui_queue(base_url))
+            _queue_reads[base_url] = read
+    number, _cleared, held = read
+    return held is None or prompt_id in held, number
 
 
 def _wait_for_comfyui_outputs(
@@ -1506,14 +1544,13 @@ def _wait_for_comfyui_outputs(
     ComfyUI holds neither in its queue nor in its history: taken off the queue
     before its turn, or lost to a restart. Any other failure is a
     ``RuntimeError`` carrying the sentence to show.
-
-    ponytail: one ``GET /queue`` per followed prompt per *timeout_s*, and the
-    answer carries every queued graph. Fine for tens of prompts; a 200-run
-    batch wants one shared queue read instead of one per poller.
     """
     deadline = time.time() + timeout_s
     unanswered_since = None
     cleared = _queue_cleared
+    with _run_outcomes_lock:
+        # A queue read numbered above this was sent after the prompt was queued.
+        after = _queue_reads_sent
     while True:
         # Asked BEFORE the history read, so a prompt that finishes in between
         # is still collected by this pass rather than given up on.
@@ -1524,7 +1561,8 @@ def _wait_for_comfyui_outputs(
             cleared = _queue_cleared
             deadline = 0.0
         if time.time() >= deadline:
-            if _comfyui_prompt_queued(base_url, prompt_id):
+            queued, after = _comfyui_prompt_queued(base_url, prompt_id, after)
+            if queued:
                 deadline = time.time() + timeout_s
             else:
                 gone = True

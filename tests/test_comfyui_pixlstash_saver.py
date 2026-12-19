@@ -13,6 +13,8 @@ import event. Both are covered here.
 """
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1097,9 +1099,9 @@ class TestWaitingOutARun:
         )
         asked = []
 
-        def fake_queued(base_url, prompt_id):
+        def fake_queued(base_url, prompt_id, after):
             asked.append(prompt_id)
-            return queued.pop(0)
+            return queued.pop(0), after + 1
 
         monkeypatch.setattr(comfyui_service, "_comfyui_prompt_queued", fake_queued)
         monkeypatch.setattr(
@@ -1135,7 +1137,7 @@ class TestWaitingOutARun:
         monkeypatch.setattr(
             comfyui_service,
             "_comfyui_prompt_queued",
-            lambda *a: asked.append(1) or False,
+            lambda *a: asked.append(1) or (False, 1),
         )
         monkeypatch.setattr(comfyui_service, "_fetch_comfyui_history", lambda *a: {})
         monkeypatch.setattr(
@@ -1270,18 +1272,134 @@ class TestWaitingOutARun:
         monkeypatch.setattr(
             comfyui_service.requests, "get", lambda *a, **k: _Response()
         )
-        assert (
-            comfyui_service._comfyui_prompt_queued("http://comfy", "prompt-1") is held
+        monkeypatch.setattr(comfyui_service, "_queue_reads", {})
+        queued, _number = comfyui_service._comfyui_prompt_queued(
+            "http://comfy", "prompt-1", 0
         )
+        assert queued is held
 
     def test_a_queue_that_cannot_be_read_does_not_abandon_the_run(self, monkeypatch):
         def refuse(*a, **k):
             raise comfyui_service.requests.ConnectionError("refused")
 
         monkeypatch.setattr(comfyui_service.requests, "get", refuse)
-        assert (
-            comfyui_service._comfyui_prompt_queued("http://comfy", "prompt-1") is True
+        monkeypatch.setattr(comfyui_service, "_queue_reads", {})
+        queued, _number = comfyui_service._comfyui_prompt_queued(
+            "http://comfy", "prompt-1", 0
         )
+        assert queued is True
+
+    @staticmethod
+    def _comfyui(monkeypatch, queue: dict) -> list[str]:
+        """ComfyUI answering every ``GET /queue`` with *queue*, read as it is
+        when asked; the URLs asked, in order."""
+        asked = []
+
+        def get(url, **_kwargs):
+            asked.append(url)
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: queue)
+
+        monkeypatch.setattr(comfyui_service.requests, "get", get)
+        return asked
+
+    @staticmethod
+    def _done(prompt_id: str) -> dict:
+        return {
+            prompt_id: {
+                "outputs": {"7": {"images": [{"filename": f"{prompt_id}.png"}]}}
+            }
+        }
+
+    def test_runs_waited_on_at_one_comfyui_share_its_queue_read(self, monkeypatch):
+        """ComfyUI's answer carries every queued graph: read once per run, a
+        batch of runs has it send them all once per run."""
+        prompts = ["prompt-1", "prompt-2", "prompt-3"]
+        asked = self._comfyui(
+            monkeypatch,
+            {
+                "queue_running": [],
+                "queue_pending": [[n, p, {}] for n, p in enumerate(prompts)],
+            },
+        )
+        now = [0.0]
+        monkeypatch.setattr(comfyui_service.time, "time", lambda: now[0])
+        # Each run's first history read waits until all three are waited on,
+        # and the clock then passes the time to ask the queue.
+        all_waited_on = threading.Barrier(
+            len(prompts), action=lambda: now.__setitem__(0, 60.0), timeout=10
+        )
+        reads = {prompt_id: 0 for prompt_id in prompts}
+
+        def history(_base_url, prompt_id):
+            reads[prompt_id] += 1
+            if reads[prompt_id] == 1:
+                all_waited_on.wait()
+                return {}
+            return self._done(prompt_id)
+
+        monkeypatch.setattr(comfyui_service, "_fetch_comfyui_history", history)
+        with ThreadPoolExecutor(len(prompts)) as pool:
+            waits = [
+                pool.submit(
+                    comfyui_service._wait_for_comfyui_outputs,
+                    "http://comfy",
+                    prompt_id,
+                    ["7"],
+                    poll_s=0,
+                )
+                for prompt_id in prompts
+            ]
+            collected = [wait.result(timeout=10)[0][0]["filename"] for wait in waits]
+        assert collected == [f"{prompt_id}.png" for prompt_id in prompts]
+        assert asked == ["http://comfy/queue"], "each run read the queue itself"
+
+    def test_a_run_goes_by_no_queue_read_sent_before_it_was_queued(self, monkeypatch):
+        """That read cannot list the prompt, and going by it would end a run
+        ComfyUI has yet to start as one it no longer has."""
+        queue = {"queue_running": [[0, "prompt-1", {}]], "queue_pending": []}
+        self._comfyui(monkeypatch, queue)
+        reads = []
+
+        def history(_base_url, prompt_id):
+            reads.append(prompt_id)
+            return {} if reads == ["prompt-1", "prompt-2"] else self._done(prompt_id)
+
+        monkeypatch.setattr(comfyui_service, "_fetch_comfyui_history", history)
+        comfyui_service._wait_for_comfyui_outputs(
+            "http://comfy", "prompt-1", ["7"], timeout_s=0, poll_s=0
+        )
+        queue["queue_pending"].append([1, "prompt-2", {}])
+        images, _ids = comfyui_service._wait_for_comfyui_outputs(
+            "http://comfy", "prompt-2", ["7"], timeout_s=0, poll_s=0
+        )
+        assert [image["filename"] for image in images] == ["prompt-2.png"]
+
+    def test_a_queue_read_from_before_the_apps_own_clear_answers_no_run(
+        self, monkeypatch
+    ):
+        """Every run's waiter asks the queue at once after an abort, and a
+        read another sent just before it still lists every prompt."""
+        queue = {
+            "queue_running": [[0, "prompt-1", {}]],
+            "queue_pending": [[1, "prompt-2", {}]],
+        }
+        self._comfyui(monkeypatch, queue)
+        monkeypatch.setattr(
+            comfyui_service.requests,
+            "post",
+            lambda *a, **k: SimpleNamespace(status_code=200, text=""),
+        )
+        after = comfyui_service._queue_reads_sent
+        queued, _number = comfyui_service._comfyui_prompt_queued(
+            "http://comfy", "prompt-1", after
+        )
+        assert queued
+        comfyui_service._comfyui_abort("http://comfy")
+        queue.update(queue_running=[], queue_pending=[])
+        queued, _number = comfyui_service._comfyui_prompt_queued(
+            "http://comfy", "prompt-2", after
+        )
+        assert not queued, "went by a read from before the queue was cleared"
 
 
 ERROR_EVENT = {

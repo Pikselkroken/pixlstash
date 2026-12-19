@@ -450,9 +450,7 @@ _REQUESTS_TO_COMFYUI = {
     "upload": lambda mp, tmp: _upload_a_picture(tmp),
     "prompt": lambda mp, tmp: comfyui_service._submit_comfyui_prompt(PLAIN, WORKFLOW),
     "history": lambda mp, tmp: comfyui_service._fetch_comfyui_history(PLAIN, "test-p"),
-    "queue read": lambda mp, tmp: comfyui_service._comfyui_prompt_queued(
-        PLAIN, "test-p"
-    ),
+    "queue read": lambda mp, tmp: comfyui_service._read_comfyui_queue(PLAIN),
     "picture": lambda mp, tmp: comfyui_service._download_comfyui_image(
         PLAIN, {"filename": "test-out.png"}
     ),
