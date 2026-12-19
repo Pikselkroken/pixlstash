@@ -82,6 +82,10 @@ jobs:
     # setup-backend and `playwright install --with-deps` cannot find
     # packages. Move to the next LTS deliberately, after a green run on it.
     runs-on: ubuntu-24.04
+    # Each test job is stopped at about twice its slowest green run, so a
+    # hung job is cancelled instead of holding its runner for GitHub's
+    # default of 360 minutes. Raise a limit when green runs grow towards it.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-backend
@@ -454,6 +458,7 @@ jobs:
   backend:
     name: backend shard ${{ matrix.shard }}
     runs-on: ubuntu-24.04 # pinned: see the note on `checks`
+    timeout-minutes: 130
     # The shards only read the model cache; `warm_models` is what fills it.
     # Waiting on it is the serialisation that stops eight runners cold-fetching
     # the same weights at once.
@@ -841,6 +846,7 @@ jobs:
     name: backend-full block ${{ matrix.shard }} (informational, release-prep only)
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (startsWith(github.head_ref || github.ref_name, 'rc-prep') || startsWith(github.head_ref || github.ref_name, 'release') || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04 # pinned: see the note on `checks`
+    timeout-minutes: 200
     # Same reason as the gate: read the model cache, never fill it, and never
     # let a failed warming job silently skip the sweep instead of running it.
     needs: warm_models
@@ -894,6 +900,7 @@ jobs:
     # disabled, no ML models needed). The fixture is committed release input:
     # its absence is a coverage failure, never permission to skip the lane.
     runs-on: ubuntu-24.04 # pinned: see the note on `checks`
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1077,6 +1084,7 @@ jobs:
     needs: warm_models_windows
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
