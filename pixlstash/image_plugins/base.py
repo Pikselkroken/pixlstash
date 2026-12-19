@@ -18,7 +18,11 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+
+logger = get_logger(__name__)
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[dict[str, Any]], None]
@@ -339,6 +343,10 @@ class ImagePlugin(ABC):
         can never disagree with the frames it is given, and a mismatch makes OpenCV
         drop every write silently.
 
+        OpenCV writes frames only, so the source's first audio track is then
+        put back with ffmpeg (``ffmpeg_utils.add_source_audio``). With no ffmpeg
+        the output has no audio, and a warning says so.
+
         Args:
             source_path: Absolute path to the input video file.
             transform: Callable applied to each frame as an RGB PIL image; it
@@ -355,6 +363,7 @@ class ImagePlugin(ABC):
         Raises:
             ValueError: The source cannot be opened, reports invalid dimensions,
                 yields no frames, or no output writer could be opened.
+            RuntimeError: ffmpeg could not put the source's audio back.
         """
         cap = VideoUtils.open_capture(source_path)
         if not cap.isOpened():
@@ -371,6 +380,7 @@ class ImagePlugin(ABC):
             raise ValueError(f"Invalid video dimensions for {source_path}")
 
         temp_path = ""
+        audio_path = None
         writer = None
         output_ext = ".mp4"
         processed = 0
@@ -410,7 +420,16 @@ class ImagePlugin(ABC):
             writer = None
             cap.release()
 
-            with open(temp_path, "rb") as handle:
+            if ffmpeg_utils.ffmpeg_executable():
+                audio_path = ffmpeg_utils.add_source_audio(temp_path, source_path)
+            else:
+                logger.warning(
+                    "No ffmpeg, so the %s output of %s has no audio, even where "
+                    "the source has some",
+                    self.name,
+                    source_path,
+                )
+            with open(audio_path or temp_path, "rb") as handle:
                 return handle.read(), output_ext
         except Exception as exc:
             self.report_error(
@@ -424,9 +443,10 @@ class ImagePlugin(ABC):
             if writer is not None:
                 writer.release()
             cap.release()
-            if temp_path and os.path.exists(temp_path):
-                with contextlib.suppress(OSError):
-                    os.remove(temp_path)
+            for path in (temp_path, audio_path):
+                if path and os.path.exists(path):
+                    with contextlib.suppress(OSError):
+                        os.remove(path)
 
     @staticmethod
     def _open_video_writer(

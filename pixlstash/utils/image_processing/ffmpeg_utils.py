@@ -1,4 +1,5 @@
-"""ffmpeg, run as a separate program: playable copies and audio peaks (#2807).
+"""ffmpeg, run as a separate program: playable copies and audio peaks (#2807),
+and the source's audio on a video an image plugin filtered.
 
 **ffmpeg only ever runs as a subprocess.** Never ``import`` or link it: no
 PyAV, no ``ctypes`` into ``libav*``, in the core or in any plugin. PixlStash's
@@ -60,7 +61,19 @@ _PEAK_SAMPLE_RATE = 8000
 # samples); a longer clip's lane covers its start. Bucket in two streamed
 # passes if hour-long recordings matter.
 _PEAK_MAX_SECONDS = 30 * 60
-_AUDIO_STREAM = re.compile(r"Stream #\d+:\d+.*: Audio:")
+_AUDIO_STREAM = re.compile(r"Stream #\d+:\d+.*: Audio: (\w+)")
+# The audio codecs each container a filtered video is written in takes as
+# they are, and the encoder for any other track: AAC in an MP4, and ffmpeg's
+# own Opus encoder in a WebM (``-strict -2``: it is in every build, libopus
+# is not).
+_COPYABLE_AUDIO = {
+    ".mp4": {"aac", "mp3", "ac3", "eac3", "alac", "opus"},
+    ".webm": {"opus", "vorbis"},
+}
+_AUDIO_ENCODER = {
+    ".mp4": ["-c:a", "aac", "-b:a", "192k"],
+    ".webm": ["-c:a", "opus", "-strict", "-2", "-b:a", "128k"],
+}
 # The demuxers that read each video extension PixlStash accepts
 # (``VIDEO_EXTENSIONS``). ffmpeg may open only these, and only local files, so
 # a crafted file cannot make it fetch a URL or follow a playlist (HLS, concat)
@@ -265,6 +278,74 @@ def make_playable_copy(
         _running = None
         if os.path.exists(tmp):
             os.remove(tmp)
+
+
+def add_source_audio(video: str, source: str) -> Optional[str]:
+    """Write *video* with *source*'s first audio track to a new file beside it.
+
+    *video* is a re-encode of *source*'s frames, one for one at the same frame
+    rate, so the track lines up as it did in *source*. The frames are copied,
+    not encoded again; the track is copied too when *video*'s container takes
+    its codec, and encoded again otherwise (``_AUDIO_ENCODER``).
+
+    Returns:
+        The new file's path, which the caller removes, or ``None`` when
+        *source* has no audio track.
+
+    Raises:
+        RuntimeError: ffmpeg is missing, failed, or ran past the timeout. No
+            new file is left and the reason is logged.
+    """
+    if not ffmpeg_executable():
+        raise RuntimeError("no ffmpeg")
+    try:
+        probe = _run(_input(source), timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("ffmpeg could not read the streams of %s: %s", source, exc)
+        raise RuntimeError(f"ffmpeg could not run: {exc}") from exc
+    found = _AUDIO_STREAM.search(probe.stderr.decode("utf-8", "replace"))
+    if not found:
+        return None
+    ext = os.path.splitext(video)[1].lower()
+    if found.group(1) in _COPYABLE_AUDIO[ext]:
+        audio_codec = ["-c:a", "copy"]
+    else:
+        audio_codec = _AUDIO_ENCODER[ext]
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(video), suffix=ext)
+    os.close(fd)
+    args = [
+        "-y",
+        "-loglevel",
+        "error",
+        *_input(video),
+        *_input(source),
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "copy",
+        *audio_codec,
+        tmp,
+    ]
+    try:
+        done = _run(args, timeout=COPY_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError) as exc:
+        os.remove(tmp)
+        logger.warning("ffmpeg could not add the audio of %s: %s", source, exc)
+        raise RuntimeError(f"ffmpeg could not run: {exc}") from exc
+    if done.returncode != 0:
+        os.remove(tmp)
+        tail = done.stderr[-2048:].decode("utf-8", "replace")
+        logger.warning(
+            "ffmpeg could not add the audio of %s to %s (exit %s): %s",
+            source,
+            video,
+            done.returncode,
+            tail,
+        )
+        raise RuntimeError(f"ffmpeg exited with {done.returncode}")
+    return tmp
 
 
 def _run(args: list, timeout: float) -> subprocess.CompletedProcess:

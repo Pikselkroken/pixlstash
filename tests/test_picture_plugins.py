@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,6 +18,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.server import Server
 from pixlstash.services import plugin_service
@@ -341,6 +343,103 @@ def test_video_plugins_reencode_every_frame_and_size_output_from_the_transform()
             assert len(progress) == frames, (
                 f"{name} {params}: {len(progress)} progress events, want {frames}"
             )
+
+
+def _ffmpeg(*args: str) -> None:
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    subprocess.run([exe, "-y", "-loglevel", "error", *args], check=True)
+
+
+def _tone_clip(path: str, sound: bool = True) -> str:
+    """A 1 s 64x48 MPEG-4 clip at 12 fps, with a 440 Hz AAC tone or silent."""
+    args = ["-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=12"]
+    if sound:
+        args += ["-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "aac", "-shortest"]
+    _ffmpeg(*args, "-c:v", "mpeg4", path)
+    return path
+
+
+def _filtered(plugin_name: str, params: dict, source: str) -> str:
+    """Run a built-in video plugin over *source* and write its output beside it."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin(plugin_name)
+    data, ext = plugin.run_video(source, params)
+    out_path = source + ".out" + ext
+    with open(out_path, "wb") as handle:
+        handle.write(data)
+    return out_path
+
+
+@pytest.mark.parametrize(
+    ("plugin_name", "params"),
+    [
+        ("brightness_contrast", {"brightness": 1.2, "contrast": 1.1}),
+        ("rotate", {"direction": "90_right"}),
+    ],
+)
+def test_a_filtered_video_keeps_the_sound_of_its_source(plugin_name, params, tmp_path):
+    out = _filtered(plugin_name, params, _tone_clip(str(tmp_path / "tone.mp4")))
+    # The whole tone is there: one second, at full level from start to end.
+    found = ffmpeg_utils.audio_peaks(out)
+    assert found is not None, f"{plugin_name} dropped the audio track"
+    duration, peaks = found
+    assert abs(duration - 1.0) < 0.1
+    assert min(peaks[1:-1]) > 0.5
+
+
+def test_a_filtered_silent_video_stays_silent(tmp_path):
+    out = _filtered(
+        "colour_filter",
+        {"mode": "black_and_white"},
+        _tone_clip(str(tmp_path / "quiet.mp4"), sound=False),
+    )
+    assert ffmpeg_utils.audio_peaks(out) is None
+
+
+def test_with_no_ffmpeg_a_filtered_video_is_silent_and_says_so(
+    tmp_path, monkeypatch, caplog
+):
+    source = _tone_clip(str(tmp_path / "tone.mp4"))
+    monkeypatch.setattr(ffmpeg_utils, "ffmpeg_executable", lambda: None)
+    with caplog.at_level(logging.WARNING, logger="pixlstash.image_plugins.base"):
+        out = _filtered("rotate", {"direction": "180"}, source)
+    assert any(
+        "has no audio" in record.getMessage() and source in record.getMessage()
+        for record in caplog.records
+    ), "expected a warning that the output has no audio"
+    monkeypatch.undo()
+    assert ffmpeg_utils.audio_peaks(out) is None
+
+
+def test_a_track_the_webm_cannot_hold_is_encoded_as_opus(tmp_path):
+    """A WebM output gets an AAC source's tone as Opus, the WebM audio codec."""
+    import cv2
+
+    frames_only = str(tmp_path / "frames.webm")
+    writer = cv2.VideoWriter(
+        frames_only, cv2.VideoWriter_fourcc(*"VP80"), 12.0, (64, 48)
+    )
+    if not writer.isOpened():
+        pytest.skip("no OpenCV WebM encoder available in this environment")
+    for _ in range(12):
+        writer.write(np.zeros((48, 64, 3), dtype=np.uint8))
+    writer.release()
+
+    out = ffmpeg_utils.add_source_audio(
+        frames_only, _tone_clip(str(tmp_path / "t.mp4"))
+    )
+    try:
+        assert out.endswith(".webm")
+        streams = subprocess.run(
+            [ffmpeg_utils.ffmpeg_executable(), "-hide_banner", "-i", out],
+            capture_output=True,
+        ).stderr.decode()
+        assert ": Audio: opus" in streams
+        assert ffmpeg_utils.audio_peaks(out) is not None
+    finally:
+        os.remove(out)
 
 
 # ----------------------------------------------------------------------
