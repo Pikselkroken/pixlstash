@@ -165,6 +165,36 @@ describe("a picture the realtime path inserts", () => {
     );
     wrapper.unmount();
   });
+
+  it("is dropped when it is removed while its row is read", async () => {
+    // A picture comes back to the Scrapheap and is restored before the
+    // Scrapheap view's read of it answers: the restore's removal ran first,
+    // so the late row must not put the card back.
+    let answerRow;
+    apiGet.mockImplementation((url) =>
+      String(url).includes("id=300")
+        ? new Promise((resolve) => {
+            answerRow = resolve;
+          })
+        : Promise.resolve({ data: { pictures: [], count: 0, total: 0 } }),
+    );
+    const wrapper = mountGrid();
+    await settle(wrapper);
+
+    const inserting = wrapper.vm.insertGridImagesById([300], {
+      highlight: false,
+    });
+    await settle(wrapper);
+    wrapper.vm.removeImagesById([300]);
+    answerRow({ data: [{ id: 300, created_at: "2026-01-01T00:00:00Z" }] });
+    await inserting;
+    await settle(wrapper);
+
+    expect(wrapper.vm.allGridImages.map((img) => String(img?.id))).not.toContain(
+      "300",
+    );
+    wrapper.unmount();
+  });
 });
 
 describe("a picture the realtime path inserts into a filtered view", () => {

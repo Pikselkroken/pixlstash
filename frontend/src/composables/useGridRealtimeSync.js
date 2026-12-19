@@ -154,7 +154,7 @@ function createSyncScheduler() {
 /**
  * @param {Object} deps
  * @param {() => string|null} deps.getMyClientId   Active tab's client id.
- * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, refreshSetIds, applyRotatedCards, refetchInPlace, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh.
+ * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, refreshSetIds, applyRotatedCards, refetchInPlace, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh, isScrapheapView.
  * @param {Object} deps.wsStore                     useWsStore instance (pill ids + setters).
  * @param {(fields: string[]) => boolean} deps.pictureChangeAffectsView
  * @param {() => string} deps.getSelectedSort       Active sort key (e.g. "SMART_SCORE", "DATE_TAKEN").
@@ -186,6 +186,15 @@ export function useGridRealtimeSync(deps) {
   let restoredIds = new Set(); // scrapheap comebacks - inserted without the flash
   let updatedFields = new Map(); // id -> Set<field>
   let removedIds = new Set();
+  let arrivedIds = new Set(); // Scrapheap view only - re-read after the removal
+  // Ids whose removal or pill comes from reading a `restored` (or a pending
+  // arrival) from the Scrapheap view's side. They apply only if the grid still
+  // shows that view at flush: after a switch to the library, a restored
+  // picture belongs on screen. A plain removal stays right in any view. One
+  // set per effect, so a later library pill for the same id is not dropped
+  // with the obsolete Scrapheap removal.
+  let scrapheapRemovedIds = new Set();
+  let scrapheapPillIds = new Set();
   let sawRemove = false; // a removal event arrived this window (even empty-id)
   let addPillIds = new Set(); // → "New pictures" pill
   let sortPillIds = new Set(); // → "View changed externally" pill
@@ -196,6 +205,9 @@ export function useGridRealtimeSync(deps) {
     restoredIds = new Set();
     updatedFields = new Map();
     removedIds = new Set();
+    arrivedIds = new Set();
+    scrapheapRemovedIds = new Set();
+    scrapheapPillIds = new Set();
     sawRemove = false;
     addPillIds = new Set();
     sortPillIds = new Set();
@@ -244,13 +256,33 @@ export function useGridRealtimeSync(deps) {
     ensureFlushScheduled();
   }
 
-  function enqueueRemoved(ids) {
+  function enqueueRemoved(ids, { scrapheapView = false } = {}) {
+    sawRemove = true;
+    for (const id of ids) {
+      addedIds.delete(id);
+      restoredIds.delete(id);
+      updatedFields.delete(id);
+      arrivedIds.delete(id);
+      removedIds.add(id);
+      if (scrapheapView) scrapheapRemovedIds.add(id);
+      else scrapheapRemovedIds.delete(id);
+    }
+    ensureFlushScheduled();
+  }
+
+  // A picture that went INTO the Scrapheap, seen from the Scrapheap view - or
+  // one that left it for good, because `removed` announces a permanent delete
+  // too. Both start as a removal; the flush then asks the view's own listing
+  // for the ids, which returns a picture in the Scrapheap and not a purged one.
+  function enqueueScrapheapArrival(ids) {
     sawRemove = true;
     for (const id of ids) {
       addedIds.delete(id);
       restoredIds.delete(id);
       updatedFields.delete(id);
       removedIds.add(id);
+      scrapheapRemovedIds.delete(id);
+      arrivedIds.add(id);
     }
     ensureFlushScheduled();
   }
@@ -260,8 +292,12 @@ export function useGridRealtimeSync(deps) {
     ensureFlushScheduled();
   }
 
-  function enqueueSortPill(ids) {
-    for (const id of ids) sortPillIds.add(id);
+  function enqueueSortPill(ids, { scrapheapView = false } = {}) {
+    for (const id of ids) {
+      sortPillIds.add(id);
+      if (scrapheapView) scrapheapPillIds.add(id);
+      else scrapheapPillIds.delete(id);
+    }
     ensureFlushScheduled();
   }
 
@@ -271,13 +307,23 @@ export function useGridRealtimeSync(deps) {
   // buffers disjoint, this is just defensive ordering.
   function flushCoalesced() {
     flushScheduled = false;
-    const removed = [...removedIds];
+    // A Scrapheap-view decision queued before the user left that view no
+    // longer describes the grid on screen; the new view's own fetch already
+    // shows the right state. A re-read would insert a Scrapheap picture there.
+    const leftScrapheap =
+      (scrapheapRemovedIds.size > 0 ||
+        scrapheapPillIds.size > 0 ||
+        arrivedIds.size > 0) &&
+      grid.isScrapheapView?.() !== true;
+    const keepIn = (scoped) => (id) => !leftScrapheap || !scoped.has(id);
+    const removed = [...removedIds].filter(keepIn(scrapheapRemovedIds));
+    const arrived = leftScrapheap ? [] : [...arrivedIds];
     const hadRemove = sawRemove;
     const added = [...addedIds];
     const restored = [...restoredIds];
     const updated = [...updatedFields.entries()];
     const addPill = [...addPillIds];
-    const sortPill = [...sortPillIds];
+    const sortPill = [...sortPillIds].filter(keepIn(scrapheapPillIds));
     resetBuffers();
 
     // Apply removals whenever a removal event arrived, even with no ids: an
@@ -293,6 +339,11 @@ export function useGridRealtimeSync(deps) {
       // Idempotent: ids still mounted as ghosts are already in the grid's base
       // list, so this is a no-op for them and only the ghost flag clears.
       grid.insertGridImagesById?.(restored, { highlight: false });
+    }
+    if (arrived.length) {
+      // After the removal above, so a purged card is gone and a moved one is
+      // read back in.
+      grid.insertGridImagesById?.(arrived, { highlight: false });
     }
     // The MAX_TARGETED_UPDATE escalation applies to the COALESCED batch: a
     // window that accreted >50 distinct per-id refreshes is a fetch storm, so
@@ -492,6 +543,52 @@ export function useGridRealtimeSync(deps) {
     }
     enqueueRestored(pictureIds);
     return { action: TARGETED, reason: `${originLabel}-restored` };
+  }
+
+  // --- A lifecycle change seen from the Scrapheap view --------------------
+  // The Scrapheap view lists what the rest of the app has lost, so the two
+  // lifecycle kinds point the other way there: `restored` takes a card OUT of
+  // this view, and `removed` brings one IN (a move to the Scrapheap, its redo,
+  // the undo of a restore) or takes it out for good (a permanent delete). The
+  // per-origin handlers below read both kinds from the library's side, which
+  // left a restored picture on screen here and never showed a returning one.
+  // An external `removed` keeps the plain removal: the retention purge is its
+  // common case, and the external contract never inserts under the user.
+  function handleScrapheapView(changeKind, pictureIds, fromUi) {
+    if (changeKind === "restored") {
+      if (!pictureIds.length) {
+        // A restore-all names no ids.
+        return reloadOrDefer("scrapheap-view-restored-untargetable-empty-ids");
+      }
+      enqueueRemoved(pictureIds, { scrapheapView: true });
+      if (grid.isImagesLoading?.()) {
+        // A streaming fetch owns `allGridImages` and may still hand back the
+        // card the removal above took out, so raise the pill as well.
+        enqueueSortPill(pictureIds, { scrapheapView: true });
+        return { action: PILL, reason: "scrapheap-view-restored-during-load" };
+      }
+      return { action: TARGETED, reason: "scrapheap-view-restored" };
+    }
+    if (!fromUi || !pictureIds.length) {
+      enqueueRemoved(pictureIds);
+      return { action: TARGETED, reason: "scrapheap-view-removed" };
+    }
+    if (deferWhileLightboxOpen()) {
+      // A purged card still goes; closeLightbox() refetches the rest (§9.1).
+      enqueueRemoved(pictureIds);
+      return {
+        action: TARGETED,
+        reason: "scrapheap-view-arrived-lightbox-deferred",
+      };
+    }
+    if (grid.isImagesLoading?.()) {
+      // A streaming fetch owns `allGridImages`, as for a restore elsewhere.
+      enqueueRemoved(pictureIds);
+      enqueueSortPill(pictureIds, { scrapheapView: true });
+      return { action: PILL, reason: "scrapheap-view-arrived-during-load" };
+    }
+    enqueueScrapheapArrival(pictureIds);
+    return { action: TARGETED, reason: "scrapheap-view-arrived" };
   }
 
   // --- Echo of this tab's own optimistic op -------------------------------
@@ -811,7 +908,19 @@ export function useGridRealtimeSync(deps) {
       return { action: TARGETED, reason: "set-facet-refresh" };
     }
 
-    if (originClientId && myClientId && originClientId === myClientId) {
+    const ownOrigin =
+      Boolean(originClientId && myClientId) && originClientId === myClientId;
+    if (
+      (changeKind === "removed" || changeKind === "restored") &&
+      grid.isScrapheapView?.() === true
+    ) {
+      return handleScrapheapView(
+        changeKind,
+        pictureIds,
+        ownOrigin || source === "ui",
+      );
+    }
+    if (ownOrigin) {
       return handleOwnOrigin(payload, changeKind, fields, pictureIds);
     }
     if (source === "ui") {
