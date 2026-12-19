@@ -6,6 +6,7 @@ import { useOperationStore } from "../stores/useOperationStore";
 import { useSearchStore } from "../stores/useSearchStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
 import { isTypingTarget } from "../utils/dom.js";
+import { menuOwnsKey } from "../utils/menuKeyboard.js";
 
 /**
  * The app-wide keyboard shortcuts: undo/redo, search focus, sidebar and grid
@@ -188,7 +189,9 @@ export function useGlobalKeydown({
     // while one is open, except the keyboard-help sheet's own key.
     const dialogOpen = isModalOverlayOpen();
     const keys = ["Home", "End", "PageUp", "PageDown"];
-    if (keys.includes(e.key) && !isEditable && !dialogOpen) {
+    // Home and End inside a menu, or on the trigger of an open one, are the
+    // menu's: the grid behind it must not scroll.
+    if (keys.includes(e.key) && !isEditable && !dialogOpen && !menuOwnsKey(e)) {
       // These keys drive grid scrolling only. Prevent the browser's default
       // scroll so they don't also scroll the sidebar (or the page).
       e.preventDefault();
