@@ -2898,8 +2898,8 @@ vault already at head, or creating a new one, prints nothing.
 
 `Snapshot.relative_path` and `Picture.file_path` are database values, so a
 faulty import, a bug, or a restored archive can put a path in them that points
-outside the library. They are contained **before a destructive operation**,
-never on the read path:
+outside the library. They are contained **before a destructive operation**
+and on the reads named in the list below:
 
 - **Snapshot file paths** (`relative_path` / manifest / hashes) go through
   `resolve_path_within(vault_root, …)` at every read/delete site (retention
@@ -2939,7 +2939,7 @@ never on the read path:
   link trustworthy is that restore refuses every non-regular archive member
   (`_safe_member_target`), so PixlStash never creates a symlink from a backup.
   A sampled-hash delete of a reference original reads through the link and
-  unlinks only the link (`os.remove` does not follow it). Every other sink that reads or derives from an original goes
+  unlinks only the link (`os.remove` does not follow it). Other sinks that read or derive from an original go
   through `Vault.library_picture_path(stored)`, which is the same test and
   answers `None` (a missing source) for a refusal or an unreadable folder list:
   the thumbnail, storyboard, waveform and video-copy routes, the zip and
@@ -2991,18 +2991,24 @@ never on the read path:
   `tests/test_path_containment.py` in all three directions. Do not "fix"
   `path_is_within` to match: the read paths and the shelf's four sites want the
   lenient form its docstring promises. If the subfolder case must be allowed
-  again, relax it at this sink.
+  again, relax it at this sink. The route's own reads before the sink (the
+  orientation it fills in for a new row and the one it turns from) use the
+  path `Vault.library_picture_path` would give, against the library folders
+  read once before its database sessions: a picture outside them is skipped,
+  and a folder list that cannot be read answers 503.
 - **Sidecar write-backs** funnel through `caption_file_utils.writeback_path`,
   which only honours a recorded `tags_file`/`description_file` value that is
   exactly the image stem plus a safe suffix, so a fabricated column cannot
   redirect a write.
 
-**Reads are deliberately not contained.** `resolve_picture_path` does not
-police where a picture lives. Whoever can write the vault DB can read those
-files directly, so refusing to serve them buys little, while a false refusal
-(an orphaned reference-folder row, a moved mount, a path-mapper form) presents
-to a desktop user as their pictures failing to load. Over-blocking a delete
-strands a file and is recoverable; over-blocking a read breaks the library.
+**The remaining reads are not contained.** `resolve_picture_path` does not
+police where a picture lives. The background tasks, the import's duplicate
+check, the seed a kept workflow ghost copies, the caption workflow and a
+picture's LoRA list still read through it, as do the uses of a stored path that
+read no bytes (existence checks, keys, paths shown to the owner). A false
+refusal (an orphaned reference-folder row, a moved mount, a path-mapper form)
+leaves a picture without its tags or scores. A new read of an original uses
+`Vault.library_picture_path`.
 Caption files are the exception: `caption_file_utils` reads one only when it
 resolves inside the folder being read, because it is found by its name in that
 folder rather than taken from the database, and its text becomes the picture's

@@ -502,6 +502,40 @@ def test_a_scorer_download_that_cannot_be_saved_leaves_no_partial_file(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_scorer_download_whose_file_cannot_be_created_warns_of_no_cleanup(
+    monkeypatch, tmp_path, caplog
+):
+    """Wrong if a partial file that was never created is reported as one that
+    could not be removed."""
+    path = tmp_path / "scorer.pth"
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+
+    def refuse_partial(file, *args, **kwargs):
+        if str(file).endswith(".partial"):
+            raise PermissionError(13, "Permission denied")
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.image_embedding_task.open", refuse_partial, raising=False
+    )
+    caplog.set_level(logging.WARNING)
+    with serve_bytes(b"\0" * 64) as url:
+        monkeypatch.setattr(
+            ImageEmbeddingTask,
+            "_aesthetic_config",
+            classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
+        )
+        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+    assert ImageEmbeddingTask._aesthetic_model is None
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and ".partial" in r.getMessage()
+    ] == []
+
+
 def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
     monkeypatch, tmp_path
 ):

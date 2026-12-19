@@ -1072,7 +1072,8 @@ def create_router(server) -> APIRouter:
             headers={
                 "Content-Disposition": content_disposition(
                     "attachment", f"{safe_filename}.zip"
-                )
+                ),
+                "X-Content-Type-Options": "nosniff",
             },
             background=BackgroundTask(buf.close),
         )
@@ -1276,6 +1277,7 @@ def create_router(server) -> APIRouter:
             full_path,
             filename=attachment.original_filename,
             media_type=attachment.mime_type or "application/octet-stream",
+            headers={"X-Content-Type-Options": "nosniff"},
         )
 
     @router.delete(
