@@ -519,7 +519,7 @@ sits first in its own group behind a rule.
 | Faces only | `3 faces selected` |
 | Both | `12 selected · 3 faces` |
 | Clear selection | `Clear selection (Esc)` when Esc owns it, else `Clear selection` |
-| Delete | `Move 12 to Scrapheap (Del)`; in Scrapheap: `Delete 12 forever (Del)` |
+| Delete | `Move 47 to Scrapheap (Del)`, counting the pictures it takes (a collapsed stack counts whole); in Scrapheap: `Delete 12 forever (Del)` |
 | Assign, no explicit selection | `Assign 14 to Anna` |
 | Assign, explicit selection | `Assign 12 selected to Anna` |
 
