@@ -553,6 +553,33 @@ describe("Lightbox zoom - pan", () => {
     });
     expect(mediaTransform(wrapper)).toEqual({ x: 0, y: 0, scale: 1 });
   });
+
+  // On a touch screen the browser takes a finger drag as its own pan unless
+  // the element says otherwise, and cancels the pointer stream after a few
+  // pixels, so a zoomed picture moved ~20px and stopped. jsdom does no
+  // layout or touch-action, so this reads the rules from the stylesheet.
+  it("leaves a finger drag to the pan while zoomed, and to the draw layer", async () => {
+    const wrapper = await openMeasured();
+    const media = wrapper.find(".lightbox-media");
+    expect(media.classes()).not.toContain("lightbox-media--zoomed");
+    press("z");
+    await wrapper.vm.$nextTick();
+    expect(media.classes()).toContain("lightbox-media--zoomed");
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(
+      `${process.cwd()}/src/components/views/Lightbox.css`,
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const ruleOf = (selector) =>
+      css
+        .split("}")
+        .find((rule) => rule.split("{")[0].trim() === selector)
+        ?.split("{")[1] ?? "";
+    expect(ruleOf(".lightbox-media.lightbox-media--zoomed")).toMatch(
+      /touch-action:\s*none/,
+    );
+    expect(ruleOf(".lightbox-draw-layer")).toMatch(/touch-action:\s*none/);
+  });
 });
 
 describe("Lightbox zoom - the readout and the announcer", () => {

@@ -356,7 +356,10 @@
           <div
             class="lightbox-media"
             :style="mediaTransformStyle"
-            :class="{ panning: isPanning }"
+            :class="{
+              panning: isPanning,
+              'lightbox-media--zoomed': isZoomed,
+            }"
             @pointerdown="onPanStart"
             @pointermove="onPanMove"
             @pointerup="onPanEnd"
