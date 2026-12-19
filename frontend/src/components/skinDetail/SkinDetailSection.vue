@@ -296,62 +296,59 @@
              own values, read here and never edited here. The area is saved only while it is edited. -->
         <div class="skin-body" data-testid="skin-body">
           <div class="skin-body__head">
-            <span class="section-label">
-              <v-icon size="14" aria-hidden="true">mdi-image-outline</v-icon>
-              Body
-            </span>
+            <span class="section-label">Body</span>
             <span class="skin-detail__chip" data-testid="skin-body-scope">This picture only</span>
           </div>
           <template v-if="!bodyLayer">
             <p class="skin-detail__note">
               Body freckles copy the face freckles. {{ person.name }} has none yet.
             </p>
-            <button type="button" class="skin-detail__action" data-testid="skin-body-new-layer" @click="startFreckles">
+            <AppButton size="sm" on-dark block data-testid="skin-body-new-layer" @click="startFreckles">
               New freckle layer…
-            </button>
+            </AppButton>
           </template>
           <template v-else>
-            <p class="skin-detail__note" data-testid="skin-body-look-from">
-              Look from {{ person.name }}'s {{ bodyLayer.name.toLowerCase() }}.
-            </p>
             <p v-if="people.length > 1" class="skin-detail__note" data-testid="skin-body-several">
               Freckles land only on skin that matches {{ person.name }}'s face. Mark only their body: the other person's
               skin may match too.
             </p>
 
             <div v-if="body" class="skin-body__area" data-testid="skin-body-area">
-              <span data-testid="skin-body-area-text">{{ body.hidden ? "1 area · hidden" : "1 area" }}</span>
-              <button
-                v-if="!editingArea && body.selection"
-                type="button"
-                class="skin-detail__edit"
-                data-testid="skin-body-edit-area"
-                @click="editArea"
-              >
-                Edit area
-              </button>
-              <button
-                v-if="editingArea"
-                type="button"
-                class="skin-detail__edit"
-                data-testid="skin-body-done"
-                @click="endAreaEdit"
-              >
-                Done
-              </button>
-              <button
-                type="button"
-                class="skin-detail__edit"
-                data-testid="skin-body-eye"
-                :aria-pressed="body.hidden ? 'true' : 'false'"
-                :aria-label="body.hidden ? 'Show the body freckles' : 'Hide the body freckles'"
-                @click="toggleBodyHidden"
-              >
-                <v-icon size="16" aria-hidden="true">{{ body.hidden ? "mdi-eye-outline" : "mdi-eye-off-outline" }}</v-icon>
-              </button>
-              <button type="button" class="skin-detail__action" data-testid="skin-body-delete" @click="deleteBody">
-                Delete…
-              </button>
+              <div class="skin-body__line">
+                <button
+                  type="button"
+                  class="skin-detail__eye"
+                  data-testid="skin-body-eye"
+                  :aria-pressed="body.hidden ? 'true' : 'false'"
+                  aria-label="Hide the body freckles"
+                  @click="toggleBodyHidden"
+                >
+                  <v-icon size="16" aria-hidden="true">{{ body.hidden ? "mdi-eye-off-outline" : "mdi-eye-outline" }}</v-icon>
+                  <Tooltip
+                    :text="body.hidden ? 'Show the body freckles' : 'Hide the body freckles'"
+                    activator="parent"
+                    :describe="false"
+                  />
+                </button>
+                <span class="skin-detail__name" data-testid="skin-body-area-text">{{
+                  body.hidden ? "1 area · hidden" : "1 area"
+                }}</span>
+              </div>
+              <div class="skin-body__actions">
+                <AppButton
+                  v-if="!editingArea && body.selection"
+                  size="sm"
+                  on-dark
+                  data-testid="skin-body-edit-area"
+                  @click="editArea"
+                >
+                  Edit area
+                </AppButton>
+                <AppButton v-if="editingArea" size="sm" on-dark data-testid="skin-body-done" @click="endAreaEdit">
+                  Done
+                </AppButton>
+                <AppButton size="sm" on-dark data-testid="skin-body-delete" @click="deleteBody">Delete…</AppButton>
+              </div>
             </div>
             <p v-if="editingArea" class="skin-detail__note" data-testid="skin-body-editing">
               Editing the area: marks change it until Done. Clearing the marks keeps the saved area.
@@ -368,6 +365,7 @@
               <AppButton
                 variant="secondary"
                 size="sm"
+                on-dark
                 block
                 icon-left="brush"
                 :disabled="!markHas"
@@ -381,25 +379,23 @@
               </p>
             </template>
 
-            <dl class="skin-body__look" data-testid="skin-body-look">
-              <dt>Look from</dt>
-              <dd>
-                {{ bodyLayer.name }}
-                <button
-                  v-if="lookInSet"
-                  type="button"
-                  class="skin-detail__edit"
-                  data-testid="skin-body-change-look"
-                  @click="changeLook"
-                >
+            <div class="skin-body__look" data-testid="skin-body-look">
+              <div class="skin-body__line">
+                <span class="skin-detail__name">{{ bodyLayer.name }}</span>
+                <AppButton v-if="lookInSet" size="sm" on-dark data-testid="skin-body-change-look" @click="changeLook">
                   Change…
-                </button>
-              </dd>
-              <template v-for="[label, value] in bodyLook" :key="label">
-                <dt>{{ label }}</dt>
-                <dd>{{ value }}</dd>
-              </template>
-            </dl>
+                </AppButton>
+              </div>
+              <p class="skin-detail__note" data-testid="skin-body-look-from">
+                Copied from {{ person.name }}'s face freckles.
+              </p>
+              <dl class="skin-body__values">
+                <template v-for="[label, value] in bodyLook" :key="label">
+                  <dt>{{ label }}</dt>
+                  <dd>{{ value }}</dd>
+                </template>
+              </dl>
+            </div>
           </template>
         </div>
 
@@ -1818,11 +1814,20 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
 
 <style scoped>
 .skin-detail {
+  /* The lightbox panel is dark in both themes, so the section's ink and fields are too. */
+  --v-theme-on-surface: var(--v-theme-on-dark-surface);
+  --v-theme-input-background: var(--v-theme-dark-surface);
+  --hover-wash: rgba(var(--v-theme-on-dark-surface), 0.16);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   /* Section spacing from the Quick changes above it. */
   margin-top: var(--space-6);
+}
+
+/* An icon takes the theme's ink again, so the person field's chevron is inked here. */
+.skin-detail :deep(.app-select__chevron) {
+  color: rgba(var(--v-theme-on-dark-surface), 0.5);
 }
 
 .skin-detail__note,
@@ -2073,24 +2078,64 @@ defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
   white-space: nowrap;
 }
 
-/* The body block: its own rule under the layers, then its look as a small two-column list. */
+/* The body block: ruled off from the face layers above and from Apply, which is for both, below. */
 .skin-body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding-top: var(--space-3);
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding: var(--space-5) 0;
+  border-block: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
 }
 
+.skin-body__area,
 .skin-body__look {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* The look is a group of its own under the area. */
+.skin-body__look {
+  margin-top: var(--space-3);
+}
+
+.skin-body__line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h-sm);
+}
+
+.skin-body__line .app-btn {
+  margin-left: auto;
+}
+
+.skin-body__actions {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.skin-body__actions .app-btn {
+  flex: 1;
+}
+
+.skin-body__values {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: var(--space-1) var(--space-3);
-  margin: 0;
+  gap: var(--space-2) var(--space-5);
+  margin: var(--space-2) 0 0;
   font-size: var(--text-xs);
+  line-height: var(--leading-snug);
 }
 
-.skin-body__look dd {
+.skin-body__values dt {
+  opacity: var(--opacity-text-secondary);
+}
+
+.skin-body__values dd {
   margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .skin-detail__action:focus-visible,

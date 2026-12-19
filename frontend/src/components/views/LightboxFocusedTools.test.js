@@ -169,6 +169,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("X, Q and R under a comparison on the Edit tab (#3898)", () => {
+  it("do nothing: the tools are out of reach, so X must not delete", async () => {
+    const wrapper = await openMeasured();
+    press("e");
+    await flush();
+    wrapper.vm.compare = { resultId: "7", beforeSrc: "b.jpg", beforeId: "8" };
+    await flush();
+    expect(wrapper.vm.paintActive).toBe(true);
+    expect(wrapper.vm.compareShown).toBe(true);
+    for (const key of ["x", "q", "r"]) press(key);
+    expect(wrapper.emitted("delete-picture")).toBeUndefined();
+  });
+});
+
 describe("the lightbox toolbar is navigation, filing and view", () => {
   it("leaves the picture's tools to the inspector", async () => {
     const wrapper = await openMeasured();
@@ -620,6 +634,11 @@ describe("Extend's handles", () => {
     // The picture's right edge, which is where the frame starts, drawn at
     // Extend's fit (the stubbed rect does not move with it).
     const { scale } = wrapper.vm.extendFitted;
+    // Vue drops an event stamped no later than the listener was attached, and
+    // the lightbox's own capture listener stamps this one on its way down. So
+    // the layer, attached just now, needs the clock to have moved on.
+    const attachedBy = Date.now();
+    while (Date.now() <= attachedBy) await flush();
     layer.element.dispatchEvent(
       new MouseEvent("pointermove", {
         clientX: 800 * scale,

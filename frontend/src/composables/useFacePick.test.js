@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import { ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 
@@ -81,7 +81,7 @@ describe("useFacePick", () => {
     });
     await pick.start();
     // Not the largest face: its person has no Z-Image LoRA.
-    expect(pick.state.pickedId).toBe(2);
+    expect(pick.state.pickedIds).toEqual([2]);
     expect(pick.label(boxes.faces[0])).toBe("The Captain · no Z-Image LoRA");
     expect(pick.label(boxes.faces[2])).toBe("Nobody named");
     expect(pick.confirmReason.value).toBe("");
@@ -141,7 +141,7 @@ describe("useFacePick", () => {
     const pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
     await pick.start();
     // The largest face, now that its person's Krea 2 LoRA has a detailer.
-    expect(pick.state.pickedId).toBe(1);
+    expect(pick.state.pickedIds).toEqual([1]);
     expect(pick.label(boxes.faces[0])).toBe("The Captain");
     expect(pick.confirm()).toBe(true);
     expect(store.openRun.mock.calls[0][0].lora.entityId).toBe(5);
@@ -170,7 +170,7 @@ describe("useFacePick", () => {
     pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
     await pick.start();
     expect(pick.state.detailers.map((c) => c.id)).toEqual(["manual:7"]);
-    expect(pick.state.pickedId).toBe(1);
+    expect(pick.state.pickedIds).toEqual([1]);
   });
 
   it("keeps the mode when one person's LoRAs cannot be read", async () => {
@@ -187,7 +187,7 @@ describe("useFacePick", () => {
       shelf.listAdapters.mockImplementation(usual);
     }
     expect(pick.state.error).toBe("");
-    expect(pick.state.pickedId).toBe(2);
+    expect(pick.state.pickedIds).toEqual([2]);
     expect(pick.label(boxes.faces[0])).toBe("The Captain · LoRAs unread");
     pick.pick(boxes.faces[0]);
     expect(pick.confirmReason.value).toMatch(/Could not read The Captain/);
@@ -200,5 +200,88 @@ describe("useFacePick", () => {
     expect(pick.confirmReason.value).toMatch(/no Z-Image LoRA/);
     expect(pick.confirm()).toBe(false);
     expect(store.openRun).not.toHaveBeenCalled();
+  });
+
+  describe("several faces", () => {
+    // Left to right 4, 2, 3 (nobody), 5; the Captain (1) has no Z-Image LoRA.
+    const more = [
+      { face_id: 5, face_index: 3, character_id: 6, bbox: [920, 0, 980, 60] },
+      { face_id: 4, face_index: 4, character_id: 7, bbox: [420, 0, 480, 60] },
+    ];
+    const [, baker] = boxes.faces;
+    const [right, left] = more;
+
+    async function open() {
+      const pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
+      await pick.start();
+      return pick;
+    }
+    beforeEach(() => {
+      boxes.faces.push(...more);
+      loras[7] = [{ sha256: "z7", base_model_family: "zimage" }];
+    });
+    afterEach(() => {
+      boxes.faces.splice(3);
+      delete loras[7];
+    });
+
+    it("adds and removes with Ctrl, numbered left to right", async () => {
+      const pick = await open();
+      expect(pick.state.pickedIds).toEqual([2]);
+      // Not picked: the place it would take.
+      expect(pick.runNumber(left)).toBe(1);
+      pick.pick(right, { ctrlKey: true });
+      pick.pick(left, { metaKey: true });
+      expect(pick.picked.value.map((f) => f.face_id)).toEqual([4, 2, 5]);
+      expect([left, baker, right].map(pick.runNumber)).toEqual([1, 2, 3]);
+      pick.pick(baker, { ctrlKey: true });
+      expect(pick.picked.value.map((f) => f.face_id)).toEqual([4, 5]);
+      // A plain click is back to one.
+      pick.pick(baker);
+      expect(pick.state.pickedIds).toEqual([2]);
+    });
+
+    it("picks every face up to a Shift-click, from the last one clicked", async () => {
+      const pick = await open();
+      pick.pick(left);
+      pick.pick(right, { shiftKey: true });
+      // The unnamed face between them cannot be detailed and is passed over.
+      expect(pick.picked.value.map((f) => f.face_id)).toEqual([4, 2, 5]);
+      // The range starts where it did: Shift does not move it.
+      pick.pick(baker, { shiftKey: true });
+      expect(pick.picked.value.map((f) => f.face_id)).toEqual([4, 2]);
+    });
+
+    it("never adds a face that cannot be detailed", async () => {
+      const pick = await open();
+      const [captain, , nobody] = boxes.faces;
+      pick.pick(captain, { ctrlKey: true });
+      pick.pick(nobody, { shiftKey: true });
+      expect(pick.state.pickedIds).toEqual([2]);
+      expect(pick.runNumber(nobody)).toBe(0);
+      // Clicked alone, to read why; the next Ctrl-click does not keep it.
+      pick.pick(captain);
+      expect(pick.confirmReason.value).toMatch(/no Z-Image LoRA/);
+      pick.pick(left, { ctrlKey: true });
+      expect(pick.state.pickedIds).toEqual([4]);
+    });
+
+    it("opens the popup on all of them, and picks them again on the way back", async () => {
+      const pick = await open();
+      pick.pick(left, { ctrlKey: true });
+      expect(pick.confirm()).toBe(true);
+      const source = store.openRun.mock.calls[0][0];
+      expect(source.lora.entityId).toBe(7);
+      expect(source.faceDetail.faces.map((f) => [f.faceId, f.personId])).toEqual([
+        [4, 7],
+        [2, 6],
+      ]);
+      expect(source.faceDetail.faces[1].selection.steps[0].box).toEqual([0.6, 0.2, 0.1, 0.2]);
+      expect(source.selection).toEqual(source.faceDetail.faces[0].selection);
+      await pick.start({ keep: true });
+      expect(pick.picked.value.map((f) => f.face_id)).toEqual([4, 2]);
+      await pick.start();
+      expect(pick.picked.value).toHaveLength(1);
+    });
   });
 });
