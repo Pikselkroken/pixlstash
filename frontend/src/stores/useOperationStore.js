@@ -293,6 +293,32 @@ function humanizeOpType(opType) {
 }
 
 /**
+ * Say what an undo or redo could not put back, from the server's results.
+ *
+ * Each result lists one sentence per kind of part whose set, project or
+ * person was deleted since (`skipped`). The server applied the rest. When
+ * every result says that left nothing to change, the note says so first.
+ *
+ * @param {Array<Object|null>} results - the undo or redo responses of one step.
+ * @returns {string} the note, or "" when nothing was skipped.
+ */
+export function skippedNote(results) {
+  const list = results.filter(Boolean);
+  const sentences = [
+    ...new Set(
+      list.flatMap((result) =>
+        Array.isArray(result.skipped) ? result.skipped : [],
+      ),
+    ),
+  ];
+  if (!sentences.length) return "";
+  const text = sentences.join(". ");
+  return list.every((result) => result.nothing_applied)
+    ? `Nothing changed: ${text}`
+    : text;
+}
+
+/**
  * Local time-of-day label for a history row, matching the design's `14:02`.
  * @param {string} createdAt - ISO timestamp from the API (UTC, naive).
  * @param {string} format - the user's `dateFormat` preference; it picks the
@@ -518,9 +544,17 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Object|null} [pictures=null] - the step's whole-batch count and
    *   previews from {@link getOperationPictures}. Without it the count comes
    *   from the rows already loaded, and there is nothing to show large.
+   * @param {string} [skipped=""] - what an undo or redo could not put back,
+   *   from {@link skippedNote}.
    * @returns {Object} the receipt.
    */
-  function buildReceipt(operation, mode, steps = 1, pictures = null) {
+  function buildReceipt(
+    operation,
+    mode,
+    steps = 1,
+    pictures = null,
+    skipped = "",
+  ) {
     const opType = operation?.op_type ?? "";
     const loss = lossOfOpType(opType);
     const batchId = operation?.batch_id ?? null;
@@ -556,6 +590,9 @@ export const useOperationStore = defineStore("operation", () => {
       // What the action deliberately left alone, as a second sentence on the
       // same pill. Empty for everything that has nothing to add.
       note,
+      // What the undo or redo behind this pill could not put back. Unlike the
+      // note it stays once the pill reads "Undone": that is when it applies.
+      skipped,
       targetCount,
       pictures,
       steps,
@@ -580,9 +617,10 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Object} operation
    * @param {'did'|'undone'|'blocked'} mode
    * @param {number} [steps=1]
+   * @param {string} [skipped=""] - from {@link skippedNote}.
    * @returns {Promise<void>}
    */
-  async function raiseReceipt(operation, mode, steps = 1) {
+  async function raiseReceipt(operation, mode, steps = 1, skipped = "") {
     let pictures = null;
     if (steps === 1 && operation?.target_type !== TARGET_TAG_GROUP) {
       const live = receipt.value;
@@ -609,7 +647,7 @@ export const useOperationStore = defineStore("operation", () => {
         if (!requestIsCurrent(request) || receiptKey !== raisedBefore) return;
       }
     }
-    showReceipt(buildReceipt(operation, mode, steps, pictures));
+    showReceipt(buildReceipt(operation, mode, steps, pictures, skipped));
   }
 
   /**
@@ -731,6 +769,7 @@ export const useOperationStore = defineStore("operation", () => {
       icon,
       summary: String(summary ?? "").replace(/\.$/, ""),
       note: "",
+      skipped: "",
       targetCount: 0,
       pictures: null,
       steps: 1,
@@ -1277,7 +1316,9 @@ export const useOperationStore = defineStore("operation", () => {
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return null;
       const reverted = target ?? result?.operations?.[0] ?? null;
-      if (reverted) await raiseReceipt(reverted, "undone");
+      if (reverted) {
+        await raiseReceipt(reverted, "undone", 1, skippedNote([result]));
+      }
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;
@@ -1330,7 +1371,9 @@ export const useOperationStore = defineStore("operation", () => {
         markGhosted(rescrapheaped);
       }
       const replayed = target ?? result?.operations?.[0] ?? null;
-      if (replayed) await raiseReceipt(replayed, "did");
+      if (replayed) {
+        await raiseReceipt(replayed, "did", 1, skippedNote([result]));
+      }
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;
@@ -1373,6 +1416,7 @@ export const useOperationStore = defineStore("operation", () => {
     busy.value = true;
     const request = beginRequest();
     let reverted = 0;
+    const results = [];
     // One POST per step: a 20-step walk on a slow link would otherwise look
     // like the app froze, with the popover shut and both buttons greyed until
     // a receipt appeared from nowhere. Say what is happening while it happens.
@@ -1395,6 +1439,7 @@ export const useOperationStore = defineStore("operation", () => {
           signal: request.controller.signal,
         });
         if (!requestIsCurrent(request)) return reverted;
+        results.push(result);
         applyLifecycleToGhosts(result);
         reloadRestoredDomains(result);
         const done = new Set((result?.operations ?? []).map((op) => op?.id));
@@ -1406,7 +1451,9 @@ export const useOperationStore = defineStore("operation", () => {
       }
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return reverted;
-      if (oldest) await raiseReceipt(oldest, "undone", steps);
+      if (oldest) {
+        await raiseReceipt(oldest, "undone", steps, skippedNote(results));
+      }
       return reverted;
     } catch (e) {
       if (!requestIsCurrent(request)) return reverted;
@@ -1451,7 +1498,9 @@ export const useOperationStore = defineStore("operation", () => {
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return null;
       const reverted = target ?? result?.operations?.[0] ?? null;
-      if (reverted) await raiseReceipt(reverted, "undone");
+      if (reverted) {
+        await raiseReceipt(reverted, "undone", 1, skippedNote([result]));
+      }
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;

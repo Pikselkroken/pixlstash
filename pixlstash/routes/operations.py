@@ -82,6 +82,12 @@ class UndoResultResponse(BaseModel):
     # OUT of it. Both are empty for a pure metadata undo.
     scrapheaped_picture_ids: list[int] = []
     restored_picture_ids: list[int] = []
+    # One sentence per kind of part with nothing left to write to: a set,
+    # project or person deleted since, or a picture deleted for good. The
+    # restore applies the rest. ``nothing_applied`` is true when that left no
+    # picture changed.
+    skipped: list[str] = []
+    nothing_applied: bool = False
 
 
 class UndoRequest(BaseModel):

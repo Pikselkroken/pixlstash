@@ -949,6 +949,9 @@ def test_undo_and_redo_skip_a_set_deleted_since(client, server):
     undone = client.post(f"{API}/operations/undo")
     assert undone.status_code == 200, undone.text
     assert _picture_memberships(server, picture_id) == (None, [], [])
+    # The receipt says what was skipped, and that it left nothing to change.
+    assert undone.json()["skipped"] == ["1 picture was not put back in a deleted set"]
+    assert undone.json()["nothing_applied"] is True
     assert client.post(f"{API}/operations/undo").status_code == 200
     assert client.post(f"{API}/operations/redo").status_code == 200
     assert _picture_memberships(server, picture_id) == (None, [], [])
@@ -976,11 +979,15 @@ def test_undo_and_redo_skip_a_person_deleted_since(client, server):
     assert assigned.status_code == 200, assigned.text
     assert client.delete(f"{API}/characters/{character_id}").status_code == 200
 
-    assert client.post(f"{API}/operations/undo").status_code == 200
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["skipped"] == []
     redone = client.post(f"{API}/operations/redo")
     assert redone.status_code == 200, redone.text
     face = server.vault.db.run_task(lambda session: session.get(Face, face_id))
     assert face.character_id is None
+    assert redone.json()["skipped"] == ["1 face was not put back on a deleted person"]
+    assert redone.json()["nothing_applied"] is True
 
 
 def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server):
@@ -1005,9 +1012,19 @@ def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server
     undone = client.post(f"{API}/operations/undo")
     assert undone.status_code == 200, undone.text
     assert _picture_memberships(server, picture_id) == (None, [], [])
+    # Taking it out of P2 still applied, so the undo did change something.
+    assert undone.json()["skipped"] == [
+        "1 picture was not put back in a deleted project"
+    ]
+    assert undone.json()["nothing_applied"] is False
     redone = client.post(f"{API}/operations/redo")
     assert redone.status_code == 200, redone.text
     assert _picture_memberships(server, picture_id) == (second, [second], [])
+    # The redo names P1 too, and still puts the picture back in P2.
+    assert redone.json()["skipped"] == [
+        "1 picture was not put back in a deleted project"
+    ]
+    assert redone.json()["nothing_applied"] is False
 
 
 def test_undo_of_a_face_move_leaves_it_unassigned_when_the_old_person_is_gone(

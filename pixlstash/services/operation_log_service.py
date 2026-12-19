@@ -1325,7 +1325,64 @@ def _alive_ids(session: Session, model, ids: set[int]) -> set[int]:
     }
 
 
-def _apply_sets(session: Session, picture_id: int, set_ids) -> None:
+def _note_skip(
+    skipped: Optional[dict], kind: str, item_id: int, target_id=None
+) -> None:
+    """Count one part of a restore that had nothing left to write to.
+
+    ``skipped`` maps a kind (``picture``, ``face``, ``set``, ``project``,
+    ``person``, ``pending``) to the items skipped (pictures or faces) and the
+    deleted targets they named, for :func:`_skipped_sentences`.
+    """
+    if skipped is None:
+        return
+    entry = skipped.setdefault(kind, {"items": set(), "targets": set()})
+    entry["items"].add(int(item_id))
+    if target_id is not None:
+        entry["targets"].add(int(target_id))
+
+
+def _skipped_sentences(skipped: dict) -> list[str]:
+    """Say what a restore skipped and where it went, one sentence per kind."""
+
+    def was(count: int) -> str:
+        return "was" if count == 1 else "were"
+
+    def faces(count: int) -> str:
+        return f"{count} face" if count == 1 else f"{count} faces"
+
+    def deleted(kind: str) -> str:
+        targets = len(skipped[kind]["targets"])
+        if targets == 1:
+            return f"a deleted {'person' if kind == 'pending' else kind}"
+        plural = {"person": "people", "pending": "people"}.get(kind, f"{kind}s")
+        return f"{targets} deleted {plural}"
+
+    sentences = []
+    for kind in ("picture", "face", "set", "project", "person", "pending"):
+        if kind not in skipped:
+            continue
+        n = len(skipped[kind]["items"])
+        if kind == "picture":
+            sentences.append(
+                f"{_pictures(n)} {was(n)} deleted for good and {was(n)} skipped"
+            )
+        elif kind == "face":
+            sentences.append(f"{faces(n)} no longer {'exists' if n == 1 else 'exist'}")
+        elif kind == "person":
+            sentences.append(f"{faces(n)} {was(n)} not put back on {deleted(kind)}")
+        elif kind == "pending":
+            sentences.append(
+                f"{_pictures(n)} {was(n)} not left waiting for {deleted(kind)}"
+            )
+        else:
+            sentences.append(f"{_pictures(n)} {was(n)} not put back in {deleted(kind)}")
+    return sentences
+
+
+def _apply_sets(
+    session: Session, picture_id: int, set_ids, skipped: Optional[dict] = None
+) -> None:
     wanted = {int(sid) for sid in set_ids or []}
     existing = {
         int(row.set_id): row
@@ -1346,11 +1403,14 @@ def _apply_sets(session: Session, picture_id: int, set_ids) -> None:
                 set_id,
                 picture_id,
             )
+            _note_skip(skipped, "set", picture_id, set_id)
             continue
         session.add(PictureSetMember(set_id=set_id, picture_id=picture_id))
 
 
-def _apply_projects(session: Session, picture_id: int, project_ids) -> None:
+def _apply_projects(
+    session: Session, picture_id: int, project_ids, skipped: Optional[dict] = None
+) -> None:
     wanted = {int(pid) for pid in project_ids or []}
     existing = {
         int(row.project_id): row
@@ -1373,11 +1433,14 @@ def _apply_projects(session: Session, picture_id: int, project_ids) -> None:
                 project_id,
                 picture_id,
             )
+            _note_skip(skipped, "project", picture_id, project_id)
             continue
         session.add(PictureProjectMember(picture_id=picture_id, project_id=project_id))
 
 
-def _apply_characters(session: Session, picture_id: int, assignments) -> None:
+def _apply_characters(
+    session: Session, picture_id: int, assignments, skipped: Optional[dict] = None
+) -> None:
     if not isinstance(assignments, dict):
         return
     faces = {
@@ -1413,6 +1476,7 @@ def _apply_characters(session: Session, picture_id: int, assignments) -> None:
                 face_id,
                 picture_id,
             )
+            _note_skip(skipped, "face", face_id)
             continue
         if character_id is not None and int(character_id) not in alive:
             # Deleting the person left their faces on nobody, so that is what
@@ -1424,6 +1488,7 @@ def _apply_characters(session: Session, picture_id: int, assignments) -> None:
                 face_id,
                 picture_id,
             )
+            _note_skip(skipped, "person", face_id, character_id)
             character_id = None
         face.character_id = int(character_id) if character_id is not None else None
         session.add(face)
@@ -2032,6 +2097,7 @@ def apply_state_in_session(
     vacated_stack_ids: Optional[set[int]] = None,
     image_root: Optional[str] = None,
     applied: Optional[list] = None,
+    skipped: Optional[dict] = None,
 ) -> list[int]:
     """Write a recorded metadata state back onto its pictures.
 
@@ -2070,6 +2136,11 @@ def apply_state_in_session(
             thread, which holds no vault handle. A state carrying an orientation
             with no ``image_root`` and a relative path is logged and skipped, not
             guessed at.
+        applied: Optional collector of the file moves made, forwarded to
+            ``restore_location`` so a failed restore can move them back.
+        skipped: Optional collector of the parts with nothing left to write to:
+            a picture deleted for good, a face found again, or a set, project or
+            person deleted since (:func:`_note_skip`).
 
     Returns:
         The picture ids actually written.
@@ -2142,6 +2213,7 @@ def apply_state_in_session(
                     "of the recorded state",
                     picture_id,
                 )
+                _note_skip(skipped, "picture", picture_id)
                 continue
             # Set when the recorded main project was deleted since. The picture
             # then falls back as a project delete does, once this loop has
@@ -2167,6 +2239,7 @@ def apply_state_in_session(
                             value,
                             picture_id,
                         )
+                        _note_skip(skipped, "project", picture_id, value)
                         main_project_gone = True
                         continue
                     picture.project_id = int(value) if value is not None else None
@@ -2183,6 +2256,7 @@ def apply_state_in_session(
                             value,
                             picture_id,
                         )
+                        _note_skip(skipped, "pending", picture_id, value)
                         value = None
                     picture.pending_character_id = (
                         int(value) if value is not None else None
@@ -2196,13 +2270,13 @@ def apply_state_in_session(
                         _apply_tag_predictions(session, picture_id, value)
                 elif facet == FACET_SETS:
                     if value is not None:
-                        _apply_sets(session, picture_id, value)
+                        _apply_sets(session, picture_id, value, skipped)
                 elif facet == FACET_PROJECTS:
                     if value is not None:
-                        _apply_projects(session, picture_id, value)
+                        _apply_projects(session, picture_id, value, skipped)
                 elif facet == FACET_CHARACTERS:
                     if value is not None:
-                        _apply_characters(session, picture_id, value)
+                        _apply_characters(session, picture_id, value, skipped)
                 elif facet == FACET_STACK:
                     if isinstance(value, dict):
                         resequence_stack_ids.update(
@@ -2534,7 +2608,7 @@ def _restore(
     origin_client_id: Optional[str] = None,
     image_root: Optional[str] = None,
     applied: Optional[list] = None,
-) -> tuple[list[int], set[str], dict[str, list[int]]]:
+) -> tuple[list[int], set[str], dict[str, Any]]:
     """Apply the before- (undo) or after- (redo) state of *operations* in order.
 
     Once every state is written, the registered post-restore hooks run on this
@@ -2555,25 +2629,45 @@ def _restore(
         restoration moves into and out of the scrapheap, so the caller can
         announce them as ``removed`` / ``restored`` instead of ``updated`` -
         plus the ``stack_siblings`` and ``restacked`` ids :func:`_emit`
-        announces.
+        announces, plus ``skipped`` (one sentence per kind of part that had
+        nothing left to write to, from :func:`_skipped_sentences`) and
+        ``nothing_applied`` (something was skipped and no picture changed).
+
+    ``nothing_applied`` compares a snapshot of the restored pictures taken
+    before and after the write, so it is only worked out when every operation
+    is a picture operation with a recorded state and no post-restore hook: a
+    hook changes state the snapshot cannot see.
     """
     action = "undo an operation" if to_before else "redo an operation"
+    states = [
+        _loads(operation.before_state if to_before else operation.after_state, {})
+        if operation.target_type == TARGET_PICTURE
+        else {}
+        for operation in operations
+    ]
+    snapshot_ids = (
+        sorted({int(pid) for state in states for pid in state})
+        if all(states)
+        and not any(
+            operation.op_type in _POST_RESTORE_HOOKS for operation in operations
+        )
+        else []
+    )
+    snapshot = capture_state_in_session(session, snapshot_ids) if snapshot_ids else None
+    skipped: dict = {}
     touched: set[int] = set()
     facets: set[str] = set()
     scrapheaped: set[int] = set()
     restored: set[int] = set()
     vacated_stack_ids: set[int] = set()
     restacked: set[int] = set()
-    for operation in operations:
+    for operation, state in zip(operations, states):
         if operation.target_type != TARGET_PICTURE:
             # A non-picture operation (a tag-group move) carries its own payload,
             # which is not a ``{picture_id: facets}`` map: feeding it to
             # ``apply_state_in_session`` would read the payload's keys as picture
             # ids. Its registered post-restore hook restores it, below.
             continue
-        state = _loads(
-            operation.before_state if to_before else operation.after_state, {}
-        )
         if not state:
             # An operation recorded through the empty-diff path (its whole
             # reversible state lives outside the picture facets - the dedup
@@ -2592,6 +2686,7 @@ def _restore(
                 vacated_stack_ids=vacated_stack_ids,
                 image_root=image_root,
                 applied=applied,
+                skipped=skipped,
             )
         )
         for picture_id, picture_facets in state.items():
@@ -2615,6 +2710,13 @@ def _restore(
         # contributes no phantom survivors.
         "stack_siblings": _stack_siblings_in_session(session, scrapheaped | restored),
         "restacked": sorted(restacked) if FACET_STACK in facets else [],
+        "skipped": _skipped_sentences(skipped),
+        "nothing_applied": bool(
+            skipped
+            and snapshot is not None
+            and diff_states(snapshot, capture_state_in_session(session, snapshot_ids))
+            == ({}, {})
+        ),
     }
     return sorted(touched), facets, lifecycle
 
@@ -3110,6 +3212,10 @@ def _finish(
         # can drop or re-add cards without diffing the whole grid.
         "scrapheaped_picture_ids": list((lifecycle or {}).get("scrapheaped") or []),
         "restored_picture_ids": list((lifecycle or {}).get("restored") or []),
+        # What the restore could not put back because its target is gone, and
+        # whether that left nothing to change, for the undo receipt.
+        "skipped": list((lifecycle or {}).get("skipped") or []),
+        "nothing_applied": bool((lifecycle or {}).get("nothing_applied")),
     }
 
 

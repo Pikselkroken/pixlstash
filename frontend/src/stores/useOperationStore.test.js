@@ -747,6 +747,38 @@ describe("useOperationStore - undo and redo", () => {
     expect(store.receipt).toMatchObject({ mode: "did", operationId: 10 });
   });
 
+  it("says on the receipt what an undo or redo could not put back", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockResolvedValue({
+      operations: [op({ id: 10 })],
+      skipped: ["1 picture was not put back in a deleted set"],
+      nothing_applied: true,
+    });
+    serve([op({ id: 10, status: "undone" })]);
+    await store.undo();
+    expect(store.receipt).toMatchObject({
+      mode: "undone",
+      skipped: "Nothing changed: 1 picture was not put back in a deleted set",
+    });
+
+    redoOperation.mockResolvedValue({
+      operations: [op({ id: 10 })],
+      skipped: [
+        "1 picture was not put back in a deleted project",
+        "1 face was not put back on a deleted person",
+      ],
+      nothing_applied: false,
+    });
+    serve([op({ id: 10 })]);
+    await store.redo();
+    expect(store.receipt).toMatchObject({
+      mode: "did",
+      skipped:
+        "1 picture was not put back in a deleted project. " +
+        "1 face was not put back on a deleted person",
+    });
+  });
+
   it("undoes one whole bulk action by batch id", async () => {
     const store = await primed([
       op({ id: 11, batch_id: "b1" }),
@@ -810,6 +842,27 @@ describe("useOperationStore - undoTo walks the stack", () => {
       13,
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
+  });
+
+  it("says nothing changed only when no step of the walk changed anything", async () => {
+    const store = await primed([op({ id: 13 }), op({ id: 12 })]);
+    undoOperation.mockImplementation(async (id) =>
+      id === 13
+        ? {
+            operations: [op({ id })],
+            skipped: ["1 picture was not put back in a deleted set"],
+            nothing_applied: true,
+          }
+        : { operations: [op({ id })], skipped: [], nothing_applied: false },
+    );
+    serve([op({ id: 13, status: "undone" }), op({ id: 12, status: "undone" })]);
+
+    await store.undoTo(12);
+
+    expect(store.receipt).toMatchObject({
+      steps: 2,
+      skipped: "1 picture was not put back in a deleted set",
+    });
   });
 
   it("ignores a step that is not on the stack", async () => {
