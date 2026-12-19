@@ -2616,7 +2616,11 @@ def _schema_and_rows(conn, known=None):
             t: repr(
                 conn.execute(
                     "SELECT rowid, "
-                    + ", ".join(f'"{col[1]}"' for col in columns[t])
+                    + ", ".join(
+                        f'"{col[1]}"'
+                        for col in columns[t]
+                        if (t, col[1]) not in _VALUES_RESET_AFTER_0156
+                    )
                     + f' FROM "{t}" ORDER BY rowid'
                 ).fetchall()
             )
@@ -2633,6 +2637,12 @@ _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
 _DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
+
+# Columns whose values a data-only migration after 0156 clears, so that a
+# finder computes them again. The 0156 test leaves their values out of its row
+# comparison; their schema is still compared. Each migration adds its columns
+# on a line of its own, beside its own test.
+_VALUES_RESET_AFTER_0156: set[tuple[str, str]] = set()
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
@@ -2985,6 +2995,13 @@ def test_0165_clears_every_stored_metadata_hash():
         assert stored == [(None,)]
 
 
+# 0171 hands back the fixture's pictures, none of which was ever scanned.
+_VALUES_RESET_AFTER_0156 |= {
+    ("picture", "comfyui_models"),
+    ("picture", "workflow_hash_version"),
+}
+
+
 def test_0171_hands_back_a_filed_picture_whose_generation_columns_are_empty():
     """An A1111 picture was filed on its recipe with no prompt, model or LoRA
     stored. It is re-offered. One with any of the three stored, and one filed
@@ -3042,5 +3059,63 @@ def test_0171_hands_back_a_filed_picture_whose_generation_columns_are_empty():
             "a1111.png": (None, None),
             "prompted.png": ("v2", "[]"),
             "lora-only.png": ("v2", "[]"),
+            "photo.jpg": ("v2", "[]"),
+        }
+
+
+def test_0171_hands_back_a_never_scanned_picture_whose_columns_are_empty():
+    """A picture checked once without a hub has empty generation columns and
+    no scan marker. With a hub, the scan skips columns that are not NULL, so
+    its models and prompt were never read; 0171 clears them. A picture scanned
+    on no recipe, such as a photo, keeps both markers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        empty = dict(comfyui_models="[]", comfyui_loras="[]")
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="a1111.png",
+                workflow_hash_version=None,
+                **empty,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="prompted.png",
+                workflow_hash_version=None,
+                comfyui_positive_prompt="a castle",
+                **empty,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="photo.jpg",
+                workflow_hash_version="v2",
+                **empty,
+            )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0170_add_skin_detail_paint'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, workflow_hash_version, comfyui_models "
+                    "FROM picture"
+                )
+            }
+        assert rows == {
+            "a1111.png": (None, None),
+            "prompted.png": (None, "[]"),
             "photo.jpg": ("v2", "[]"),
         }

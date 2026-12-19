@@ -5113,12 +5113,15 @@ once, as a ComfyUI graph lists each loader's), the LoRA names and the prompt
 with its `<lora:…>` tags taken out (`a1111_recipe.readable_prompt`). Before
 this, both read ComfyUI only, so an A1111 picture had no Model row in Info, was
 in no model or LoRA filter, and its prompt never reached the text embedding
-search reads. Migration `0171` hands back the pictures filed on a recipe with all
-three columns empty, clearing `workflow_hash_version` and `comfyui_models` as
-`0129` and `0130` did, so the finder re-reads them with or without a hub. With a
-hub every A1111 picture is filed (`0119` handed back the ones scanned before the
-reduction, and a reduction is well formed by construction, so the hash layer
-does not refuse one), so photos, which carry no keys, are left alone. The
+search reads. Migration `0171` hands back the pictures with all three columns
+empty that are filed on a recipe or were never scanned
+(`workflow_hash_version IS NULL`: checked once with no hub, and the scan with a
+hub fills only NULL columns, so it kept the empty values), clearing
+`workflow_hash_version` and `comfyui_models` as `0129` and `0130` did, so the
+finder re-reads them with or without a hub. With a hub every A1111 picture is
+filed (`0119` handed back the ones scanned before the reduction, and a reduction
+is well formed by construction, so the hash layer does not refuse one), so a
+scanned photo, which carries no keys, is left alone. The
 condition also takes a ComfyUI picture whose graph has no prompt, model or LoRA;
 its re-read writes the same empty values, keeps its workflow keys and leaves the
 text embedding alone, so it costs one file read.

@@ -10,11 +10,15 @@ place: the finder selects on ``workflow_hash_version IS NULL``, or on
 ``comfyui_models IS NULL`` where there is no hub. So both markers are cleared,
 the pattern 0129 and 0130 used.
 
-Only pictures filed on a recipe whose three columns are empty. The vault does
-not record whether a recipe came from A1111, so a ComfyUI picture whose graph
-names no prompt, model or LoRA is handed back too. Its revisit reads the same
-graph and writes the same empty values, and keeps its workflow keys when its
-file cannot be read (``tasks/comfyui_extraction_task.py``).
+Only pictures whose three columns are empty, and of those only two kinds. One
+is filed on a recipe. The other was never scanned (``workflow_hash_version IS
+NULL``): it was checked once with no hub, and with a hub the scan fills only
+columns that are NULL, so it would keep the empty values. A picture scanned on
+no recipe, such as a photo, is left alone. The vault does not record whether a
+recipe came from A1111, so a ComfyUI picture whose graph names no prompt, model
+or LoRA is handed back too. Its revisit reads the same graph and writes the
+same empty values, and keeps its workflow keys when its file cannot be read
+(``tasks/comfyui_extraction_task.py``).
 
 Data only: no schema change, so ``SCHEMA_FLOOR`` stays where it is.
 
@@ -54,7 +58,8 @@ def upgrade() -> None:
         return
     op.execute(
         "UPDATE picture SET workflow_hash_version = NULL, comfyui_models = NULL "
-        "WHERE workflow_instance_hash IS NOT NULL "
+        "WHERE (workflow_instance_hash IS NOT NULL "
+        "OR workflow_hash_version IS NULL) "
         "AND comfyui_positive_prompt IS NULL "
         "AND comfyui_models = '[]' "
         "AND comfyui_loras = '[]'"
