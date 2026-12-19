@@ -800,6 +800,12 @@ one weight, one grid. Mixing icon sets is an instant tell of an unloved UI.
 - Brand/source marks (e.g. the Google Photos glyph on the import source) are *content*,
   not chrome icons — they live in their own context and are exempt from the
   one-family rule. Do not pull a third icon set into toolbars, menus, or buttons.
+- **The cover of a stack has its own mark** (`COVER` / `COVER_OUTLINE` in
+  `frontend/src/utils/iconPaths.js`, #3826): a closed stack as the grid draws it,
+  one picture in front and the edges of two more behind. It is on MDI's 24px grid
+  but not in MDI, where every close match already means something else here. The
+  outline is the action "make this the cover"; the filled form is the fact "this is
+  the cover". Never a star: stars are ratings.
 - A live reading drawn in place of a glyph is data, not an icon, and is exempt the
   same way. The title bar's Tasks pill draws its task load over the last minute as
   a small filled sparkline in `currentColor`, at the glyph's place beside the label.
@@ -832,9 +838,10 @@ Motion is feedback. Durations and easings live in `design-tokens.css`:
 - `--dur-4` (420ms): the one exception — an expressive **one-shot** for a delight
   moment (a chip flying into the sidebar, a badge landing, a sticker drop). Never
   for a routine interaction; a bulk action that animates this slow feels sluggish.
-- `--dur-attention` (500ms): the closed-inspector nudge only (§12, "Closed
-  inspector") — a one-shot that has to be *noticed* at the edge of the screen,
-  which is why it is longer than the routine ceiling.
+- `--dur-attention` (500ms): two one-shots that have to be *noticed* at the edge
+  of the screen, which is why it is longer than the routine ceiling: the
+  closed-inspector nudge (§12, "Closed inspector"), and the flash of the
+  lightbox's zoom map when you land zoomed in on another picture.
 - `--ease-standard` for most; `--ease-decelerate` for elements entering the screen;
   `--ease-accelerate` for elements leaving it; `--ease-spring` for a physical
   **landing with a slight overshoot** — the punctuation at the end of a flight, not
@@ -842,7 +849,10 @@ Motion is feedback. Durations and easings live in `design-tokens.css`:
 
 Nothing on a routine bulk action animates slower than `--dur-3`. **Respect
 `prefers-reduced-motion`** — the token file already enforces it globally; do not
-override it. And every expressive one-shot needs a reduced-motion fallback (a plain
+override it. The app has its own switch for it too (Settings › Appearance, Reduced
+motion): CSS needs nothing extra, because the build copies every rule under that media
+query, written on its own, behind `html[data-reduced-motion]` (`frontend/reducedMotionCss.js`), and JS motion
+asks `reducedMotion` in `utils/reducedMotion.js`. And every expressive one-shot needs a reduced-motion fallback (a plain
 fade, no travel) — the sticker land already models this (`rs-sticker-land` →
 `rs-sticker-fade`).
 
@@ -865,6 +875,15 @@ pattern, don't re-roll the numbers.
   Reference: `rs-sticker-fly` / `rs-sticker-land`. Travel on `--ease-standard`
   (or `--ease-decelerate` into rest) over `--dur-4`; land on `--ease-spring` for
   the overshoot. This is the model for the async-import chip-into-sidebar flight.
+- **Re-sort round the selection** — a new sort order in the grid, with a picture
+  selected. Reference: `useSortMotion.js`. The last-clicked picture keeps its height and
+  the others go where the order sends them: leaving over `--dur-3` on
+  `--ease-accelerate`, arriving over `--dur-4` on `--ease-decelerate`, crossing over
+  `--dur-4` on `--ease-standard`, nearest first, about 0.7 s in all. Over the routine
+  ceiling on purpose: shorter, the eye cannot follow the direction. It ends on two
+  **olive** beats of `--dur-attention` on the selection marker. Olive means selected;
+  the amber landing pulse means new. Reduced motion: a cross-fade, and the ring holds
+  still for one second.
 
 ---
 
@@ -999,7 +1018,9 @@ These get skipped and that is exactly why a UI looks cheap.
   fading until hover, and the track stays transparent so it does not draw a second
   line next to an existing border. Reference: the four scroll regions of the image
   overlay sidebar (`.tag-list`, `.tag-drop-zone--predictions`, the Faces panel's
-  `.faces-panel__body`, and the description `textarea`).
+  `.faces-panel__body`, and the description `textarea`). The face list in the Run
+  popup (`.rund-faces`) takes the same grey bar in `on-surface`: a short list
+  beside the dialog's amber Run button.
 
 ---
 

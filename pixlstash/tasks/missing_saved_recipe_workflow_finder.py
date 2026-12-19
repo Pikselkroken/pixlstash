@@ -14,7 +14,7 @@ from pixlstash.hub.workflow_card_reads import (
     moved_card_workflows,
     workflow_id_successors,
 )
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.base_task_finder import BaseDeferringFinder
 from pixlstash.tasks.saved_recipe_convert_task import (
     PENDING_RECIPE_WHERE,
