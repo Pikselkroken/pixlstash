@@ -504,18 +504,16 @@ describe("every submenu answers the keyboard the same way", () => {
   });
 });
 
-// The grid opens this menu from a tile by the Menu key or Shift+F10 as well as
-// by right-click. Opened from the keyboard it must take focus, or the arrows
-// meant for its rows reach the grid and move the cursor behind it. A
-// right-click stays focus-neutral.
-describe("grid context menu opened from the keyboard", () => {
-  async function openFrom(invoker, focusOnOpen) {
+// The grid opens this menu from a tile by right-click, the Menu key or
+// Shift+F10. However it opens, it must take focus, or the arrows meant for its
+// rows reach the grid and move the cursor behind it.
+describe("grid context menu takes focus when it opens", () => {
+  async function openFrom(invoker) {
     invoker.focus();
     const wrapper = mount(ImageGridContextMenu, {
       props: {
         ...REQUIRED,
         visible: false,
-        focusOnOpen,
         selectedImageIds: ["10"],
         selectedCharacter: "ALL",
       },
@@ -536,18 +534,12 @@ describe("grid context menu opened from the keyboard", () => {
   afterEach(() => tile.remove());
 
   it("focuses its first item, and gives focus back to the tile on close", async () => {
-    const wrapper = await openFrom(tile, true);
+    const wrapper = await openFrom(tile);
     const first = menuEl().querySelector(".ctx-item:not([disabled])");
     expect(document.activeElement).toBe(first);
 
     await wrapper.setProps({ visible: false });
     await flushPromises();
-    expect(document.activeElement).toBe(tile);
-    wrapper.unmount();
-  });
-
-  it("leaves focus on the tile when opened by right-click", async () => {
-    const wrapper = await openFrom(tile, false);
     expect(document.activeElement).toBe(tile);
     wrapper.unmount();
   });

@@ -44,6 +44,7 @@ function makeNav({
   moveStackMember = undefined,
   getOpenStackPlace = () => ({ position: 1, count: 3 }),
   scrapheap = false,
+  contextMenuOpen = false,
 } = {}) {
   const selectedImageIds = ref(["a", "b"]);
   const deleteSelected = vi.fn();
@@ -67,6 +68,7 @@ function makeNav({
     isSetOverlapView: ref(false),
     hoveredImageIdx: ref(null),
     toolbarSelectionMenuOpen: ref(false),
+    contextMenuOpen: ref(contextMenuOpen),
     isJustifiedMode: ref(justified !== null),
     justifiedLayout: ref(justified),
     isGhosted: (index) => ghostedIndexes.includes(index),
@@ -189,6 +191,31 @@ describe("useGridKeyboardNav - keys pressed in a dialog or menu", () => {
 
     expect(deps.cursorIdx.value).toBe(0);
     expect(deleteSelected).not.toHaveBeenCalled();
+  });
+
+  // The grid's own picture menu holds focus while open, but a key can still
+  // come from the page (focus tabbed out of it). The menu owns the keys either
+  // way: an arrow or Space on the grid behind it moved the cursor and the
+  // selection, or toggled the right-clicked picture's selection.
+  it("takes no keys while the grid's picture menu is open", () => {
+    const { handleKeyDown, deps, focusCursor, deleteSelected } = makeNav({
+      cursorIdx: 1,
+      contextMenuOpen: true,
+    });
+    for (const key of ["ArrowDown", "ArrowRight", " ", "Escape", "Delete"]) {
+      const e = keyEvent({ key, target: document.body });
+      handleKeyDown(e);
+      expect(e.preventDefault, key).not.toHaveBeenCalled();
+    }
+
+    expect(deps.cursorIdx.value).toBe(1);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+    expect(focusCursor).not.toHaveBeenCalled();
+    expect(deleteSelected).not.toHaveBeenCalled();
+
+    deps.contextMenuOpen.value = false;
+    handleKeyDown(keyEvent({ key: "ArrowRight", target: document.body }));
+    expect(deps.cursorIdx.value).toBe(2);
   });
 
   it("Delete in an open menu does not delete the grid selection", () => {

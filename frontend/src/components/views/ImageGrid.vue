@@ -143,7 +143,6 @@
       :is-shared="
         contextMenuImage ? sharedPictureIds.has(contextMenuImage.id) : false
       "
-      :focus-on-open="contextMenuFromKeyboard"
       @close="contextMenuVisible = false"
       @added-to-set="handleLightboxAddedToSet"
       @add-to-character="handleAddToCharacter"
@@ -1760,8 +1759,6 @@ const contextMenuX = ref(0);
 const contextMenuY = ref(0);
 const contextMenuImage = ref(null);
 const contextMenuClickedFace = ref(null);
-// The grid menu was opened by the Menu key or Shift+F10, so it takes focus.
-const contextMenuFromKeyboard = ref(false);
 // ── Lightbox context menu - state kept separate from the grid menu.
 // The image object arrives in the request payload from Lightbox (it owns
 // the currently-displayed picture + its loaded faces), so this never depends on
@@ -7658,6 +7655,7 @@ const gridKeyboard = useGridKeyboardNav(
     isSetOverlapView,
     hoveredImageIdx,
     toolbarSelectionMenuOpen,
+    contextMenuOpen: contextMenuVisible,
     isJustifiedMode,
     justifiedLayout,
     isGhosted: isGridIndexGhosted,
@@ -9359,7 +9357,7 @@ function handleGridBackgroundClick(e) {
 
 // ── Context menu ─────────────────────────────────────────────────────────────
 
-function handleImageContextMenu(img, event, { fromKeyboard = false } = {}) {
+function handleImageContextMenu(img, event) {
   if (!img?.id) return;
   // No menu on a ghost - before the select-on-right-click side effect below,
   // which would otherwise put it in the selection. Every entry acts on the
@@ -9373,24 +9371,22 @@ function handleImageContextMenu(img, event, { fromKeyboard = false } = {}) {
   }
   contextMenuImage.value = img;
   contextMenuClickedFace.value = null;
-  contextMenuFromKeyboard.value = fromKeyboard;
   contextMenuX.value = event.clientX;
   contextMenuY.value = event.clientY;
   contextMenuVisible.value = true;
 }
 
 // The Menu key and Shift+F10 on a focused tile: its menu, anchored over the
-// tile, with the first item focused, as the lightbox and the sidebar's review
-// rows do. Taken on keydown so the native contextmenu never fires; that one
-// opened the menu with focus left on the tile, where the arrows moved the grid.
+// tile rather than at the pointer. Taken on keydown so the native contextmenu
+// never fires. The menu takes focus itself, as it does for a right-click.
 async function handleImageCardKeydown(img, event) {
   if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) {
     return;
   }
   event.preventDefault();
   const rect = event.currentTarget.getBoundingClientRect();
-  // A menu a right-click left open has not taken focus: close it first, so
-  // the reopen below focuses its first item.
+  // A menu still open (focus was moved out of it) takes focus only when it
+  // opens: close it first, so the reopen below focuses its first item.
   if (contextMenuVisible.value) {
     contextMenuVisible.value = false;
     await nextTick();
@@ -9401,7 +9397,6 @@ async function handleImageCardKeydown(img, event) {
       clientX: Math.round(rect.left + rect.width / 2),
       clientY: Math.round(rect.top + rect.height / 2),
     },
-    { fromKeyboard: true },
   );
 }
 
@@ -9413,7 +9408,6 @@ function handleFaceBboxContextMenu(img, overlay, event) {
   }
   contextMenuImage.value = img;
   contextMenuClickedFace.value = overlay.face;
-  contextMenuFromKeyboard.value = false;
   contextMenuX.value = event.clientX;
   contextMenuY.value = event.clientY;
   contextMenuVisible.value = true;

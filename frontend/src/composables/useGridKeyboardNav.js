@@ -58,6 +58,9 @@ export function useGridKeyboardNav(
     isSetOverlapView,
     hoveredImageIdx,
     toolbarSelectionMenuOpen,
+    // The grid's own picture menu. It holds focus while open, but a key can
+    // still come from outside it (focus tabbed out), and it has no scrim.
+    contextMenuOpen,
     isJustifiedMode,
     justifiedLayout,
     isGhosted = () => false,
@@ -349,6 +352,9 @@ export function useGridKeyboardNav(
     // Ctrl+A, arrows, Enter, T) must not fire on the grid behind it.
     if (reviewOverlayOpen?.value) return;
     if (toolbarSelectionMenuOpen?.value) return; // Ignore when selection menu is open
+    // While the picture menu is open the keys are the menu's, however it was
+    // opened: an arrow or Space must not move or change the selection behind it.
+    if (contextMenuOpen?.value) return;
     if (menuOwnsArrow(event)) return;
     // A key pressed while a dialog is open, or inside an open menu, is that
     // overlay's: the grid listens on the window, and a menu has no scrim.

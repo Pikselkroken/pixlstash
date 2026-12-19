@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
@@ -70,7 +70,9 @@ vi.mock("vue-router", () => ({
 import ImageGrid from "./ImageGrid.vue";
 import ImageGridContextMenu from "../widgets/ImageGridContextMenu.vue";
 
-function mountGrid() {
+// `stubs` un-stubs a child the shallow mount would replace; `attachTo` puts
+// the grid in the document, so focus can move.
+function mountGrid({ attachTo, stubs } = {}) {
   const selectionStore = useSelectionStore();
   const projectStore = useProjectStore();
   const sortStore = useSortStore();
@@ -84,7 +86,9 @@ function mountGrid() {
 
   return mount(ImageGrid, {
     shallow: true,
+    attachTo,
     global: {
+      stubs,
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
         // `isCustomElement` above is a COMPILER option, and this component's
@@ -214,7 +218,7 @@ describe("grid tile menu from the keyboard", () => {
   it.each([
     ["Shift+F10", { key: "F10", shiftKey: true }],
     ["the Menu key", { key: "ContextMenu", shiftKey: false }],
-  ])("%s opens it over the tile, set to take focus", async (_label, init) => {
+  ])("%s opens it over the tile", async (_label, init) => {
     const wrapper = mountGrid();
     const event = tileKey(init);
     await wrapper.vm.handleImageCardKeydown(IMG, event);
@@ -224,7 +228,6 @@ describe("grid tile menu from the keyboard", () => {
     expect(wrapper.vm.selectedImageIds).toEqual([41]);
     const menu = gridMenu(wrapper);
     expect(menu.props("visible")).toBe(true);
-    expect(menu.props("focusOnOpen")).toBe(true);
     expect([menu.props("x"), menu.props("y")]).toEqual([200, 120]);
   });
 
@@ -235,15 +238,80 @@ describe("grid tile menu from the keyboard", () => {
     expect(event.preventDefault).not.toHaveBeenCalled();
     expect(wrapper.vm.contextMenuVisible).toBe(false);
   });
+});
 
-  it("a right-click after a keyboard open stays focus-neutral", async () => {
-    const wrapper = mountGrid();
-    await wrapper.vm.handleImageCardKeydown(
-      IMG,
-      tileKey({ key: "ContextMenu" }),
-    );
+// A tile's menu from a right-click owns the keys the way the keyboard-opened
+// one does. It left focus on the tile, so the first ArrowDown closed it and
+// moved the grid cursor and the selection to the next tile, and Space toggled
+// the right-clicked picture's selection. Mounts the real menu so a key goes
+// through its handlers and on to the grid's window listener, as in the app.
+describe("grid tile menu from a right-click", () => {
+  const PICTURES = [{ id: 40 }, IMG, { id: 42 }, { id: 43 }];
+  let wrapper;
+  let tile;
+
+  async function rightClick() {
+    wrapper = mountGrid({
+      attachTo: document.body,
+      // The menu teleports to the body; a shallow mount stubs Teleport too.
+      stubs: { ImageGridContextMenu: false, teleport: false },
+    });
+    wrapper.vm.allGridImages = PICTURES;
+    wrapper.vm.cursorIdx = 1;
+    tile = document.createElement("div");
+    tile.tabIndex = 0;
+    document.body.appendChild(tile);
+    tile.focus();
     wrapper.vm.handleImageContextMenu(IMG, { clientX: 5, clientY: 6 });
-    await wrapper.vm.$nextTick();
-    expect(gridMenu(wrapper).props("focusOnOpen")).toBe(false);
+    await nextTick();
+    await nextTick();
+    return document.querySelector(".image-ctx-menu");
+  }
+  const press = (key) =>
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+    );
+  const items = (menu) =>
+    Array.from(menu.querySelectorAll(".ctx-item:not([disabled])")).filter(
+      (el) => !el.closest("[data-group] .ctx-submenu"),
+    );
+
+  afterEach(() => {
+    wrapper?.unmount();
+    tile?.remove();
+  });
+
+  it("moves focus into the menu", async () => {
+    const menu = await rightClick();
+    expect(menu).not.toBeNull();
+    expect(document.activeElement).toBe(items(menu)[0]);
+  });
+
+  it("ArrowDown walks the menu, not the grid cursor or the selection", async () => {
+    const menu = await rightClick();
+    press("ArrowDown");
+    await nextTick();
+    expect(document.activeElement).toBe(items(menu)[1]);
+    expect(wrapper.vm.cursorIdx).toBe(1);
+    expect(wrapper.vm.selectedImageIds).toEqual([41]);
+    expect(wrapper.vm.contextMenuVisible).toBe(true);
+  });
+
+  it("Space does not toggle the grid selection", async () => {
+    await rightClick();
+    press(" ");
+    await nextTick();
+    expect(wrapper.vm.selectedImageIds).toEqual([41]);
+  });
+
+  it("Escape closes the menu and gives focus back to the tile", async () => {
+    const menu = await rightClick();
+    expect(menu.contains(document.activeElement)).toBe(true);
+    press("Escape");
+    await nextTick();
+    await nextTick();
+    expect(wrapper.vm.contextMenuVisible).toBe(false);
+    expect(document.activeElement).toBe(tile);
+    expect(wrapper.vm.selectedImageIds).toEqual([41]);
   });
 });
