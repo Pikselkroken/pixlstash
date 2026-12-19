@@ -5627,9 +5627,13 @@ clock before the date in vi-VN and behind an Arabic comma in ar-EG, so cutting
 at the first space printed a clock to some readers and a bare `2024.` to others.
 Both `locale` branches go through one cached `Intl.DateTimeFormat` per option
 set — constructing one per call costs ~83 ms per 3,600 cells against ~3 ms
-reusing it, and this list is documented at 1,800 rows. A row that cannot answer
-gets an empty cell, not a dash, exactly as the size column does — a placeholder
-in a figure column is noise the eye steps over on every scan.
+reusing it, and this list is documented at 1,800 rows. A formatter fixes its
+time zone when it is built, so the cache is emptied when the zone's January or
+July UTC offset changes (a laptop travelling with the desktop app open); asking
+`Intl` for the zone name would cost as much as building the formatter. A row
+that cannot answer gets an empty cell, not a dash, exactly as the size column
+does — a placeholder in a figure column is noise the eye steps over on every
+scan.
 
 **Rows are not focus stops while they carry no verb.**
 1,800 empty tab stops would be a trap, so the shelf root takes `tabindex="-1"`
