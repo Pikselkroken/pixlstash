@@ -3900,15 +3900,26 @@ function previewDelete(ids) {
 }
 
 /**
- * Pictures deleted from here have left the view: drop them from the sequence
- * and step to the next one in the lightbox's order, or the previous one at the
- * end. A member of a stack opened here steps within its stack first.
+ * Pictures deleted from here, or removed elsewhere, have left the view: drop
+ * them from the sequence and step to the next one in the lightbox's order, or
+ * the previous one at the end. A member of a stack opened here steps within its
+ * stack first.
  *
- * @param {Array<number|string>} ids - every picture the delete removed.
+ * @param {Array<number|string>} ids - every picture the delete removed. A
+ *   removal made elsewhere can name pictures this sequence never held; those
+ *   are ignored, so an undo of them cannot send the lightbox to one.
  * @returns {boolean} false when nothing is left to show; the caller closes.
  */
 function removePictures(ids) {
-  const gone = new Set((ids ?? []).map(String));
+  const held = new Set(lightboxImages.value.map((item) => String(item?.id)));
+  held.add(String(image.value?.id ?? ""));
+  for (const entry of lightboxExpandedStackMembers.value.values()) {
+    for (const id of entry?.ids ?? []) held.add(String(id));
+    for (const member of entry?.images ?? []) held.add(String(member?.id));
+  }
+  const gone = new Set(
+    (ids ?? []).map(String).filter((id) => held.has(id)),
+  );
   if (!gone.size) return true;
   filmstripPicks.value = filmstripPicks.value.filter((id) => !gone.has(id));
   const currentId = String(image.value?.id ?? "");
