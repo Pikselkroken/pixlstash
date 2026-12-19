@@ -251,6 +251,72 @@ describe("the search pill when the search itself failed", () => {
   });
 });
 
+describe("the search pill's label follows its count", () => {
+  // "1 matches" read wrong on every kind of search. One result takes the
+  // singular, any other count the plural.
+  function answerSearch(rows) {
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/summary")) {
+        return Promise.resolve({ data: { image_count: 5 } });
+      }
+      if (u.includes("/pictures/search")) {
+        return Promise.resolve({ data: rows });
+      }
+      return Promise.resolve({ data: [] });
+    });
+  }
+  const row = (id) => ({
+    id,
+    width: 100,
+    height: 100,
+    created_at: "2026-01-01",
+  });
+
+  it("says match for one result of a text search", async () => {
+    answerSearch([row(1)]);
+    useSearchStore().searchQuery = "lion";
+    const wrapper = await settle();
+
+    expect(wrapper.vm.searchStatus).toEqual({
+      count: 1,
+      label: 'match for "lion"',
+    });
+    useSearchStore().textMatchesOnly = true;
+    expect(wrapper.vm.searchStatus.label).toBe('match in text for "lion"');
+  });
+
+  it("says matches for two results of a text search", async () => {
+    answerSearch([row(1), row(2)]);
+    useSearchStore().searchQuery = "lion";
+    const wrapper = await settle();
+
+    expect(wrapper.vm.searchStatus).toEqual({
+      count: 2,
+      label: 'matches for "lion"',
+    });
+  });
+
+  it("takes the singular on a face and a picture search too", async () => {
+    answerSearch([]);
+    const wrapper = await settle();
+    // Read synchronously: the watchers that would refetch run on the next tick.
+    wrapper.vm.allGridImages = [row(1)];
+    wrapper.vm.faceLikenessSearchFaceId = 7;
+    expect(wrapper.vm.searchStatus).toEqual({
+      count: 1,
+      label: "similar face",
+    });
+    wrapper.vm.faceLikenessSearchFaceId = null;
+    wrapper.vm.reverseImageSearchPictureIds = [3];
+    expect(wrapper.vm.searchStatus.label).toBe("match for this picture");
+    wrapper.vm.reverseImageSearchPictureIds = [3, 4];
+    expect(wrapper.vm.searchStatus.label).toBe("match for 2 pictures");
+    wrapper.vm.allGridImages = [row(1), row(2)];
+    expect(wrapper.vm.searchStatus.label).toBe("matches for 2 pictures");
+  });
+});
+
 describe("once the fetch has answered with nothing", () => {
   it("says no pictures match and offers Show all pictures", async () => {
     answer({ count: COUNT_ZERO, stream: never });
