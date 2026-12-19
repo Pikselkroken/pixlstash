@@ -455,14 +455,14 @@ describe("DedupCompareDialog: the wheel", () => {
   });
 
   /** A pointer event as the zoom reads it; jsdom has no PointerEvent. */
-  function pointer(el, type, x, y, pointerType) {
+  function pointer(el, type, x, y, pointerType, pointerId = 7) {
     const event = new window.MouseEvent(type, {
       clientX: x,
       clientY: y,
       button: 0,
       bubbles: true,
     });
-    Object.defineProperty(event, "pointerId", { value: 7 });
+    Object.defineProperty(event, "pointerId", { value: pointerId });
     Object.defineProperty(event, "pointerType", { value: pointerType });
     el.dispatchEvent(event);
   }
@@ -498,6 +498,35 @@ describe("DedupCompareDialog: the wheel", () => {
       wrapper.unmount();
     },
   );
+
+  // The pan follows the finger that started it: a second finger landing,
+  // moving or lifting leaves it alone.
+  it("a second finger neither moves nor ends the first finger's pan", async () => {
+    const wrapper = mountDialog();
+    wrapper.vm.openZoom(0);
+    await wrapper.vm.$nextTick();
+    const surface = await primeZoom(wrapper);
+    wheel(surface, -600);
+    await wrapper.vm.$nextTick();
+    surface.setPointerCapture = vi.fn();
+
+    surface.scrollLeft = 100;
+    surface.scrollTop = 80;
+    pointer(surface, "pointerdown", 100, 100, "touch", 1);
+    pointer(surface, "pointermove", 80, 100, "touch", 1);
+    expect(surface.scrollLeft).toBe(120);
+
+    pointer(surface, "pointerdown", 200, 100, "touch", 2);
+    pointer(surface, "pointermove", 150, 100, "touch", 2);
+    expect(surface.scrollLeft).toBe(120);
+    pointer(surface, "pointermove", 79, 100, "touch", 1);
+    expect(surface.scrollLeft).toBe(121);
+
+    pointer(surface, "pointerup", 150, 100, "touch", 2);
+    pointer(surface, "pointermove", 70, 100, "touch", 1);
+    expect(surface.scrollLeft).toBe(130);
+    wrapper.unmount();
+  });
 
   // jsdom applies no touch-action, so the rule is read from the component.
   it("keeps a finger drag on the pannable view for the pan", async () => {
