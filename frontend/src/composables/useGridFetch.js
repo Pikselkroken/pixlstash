@@ -562,8 +562,8 @@ export function useGridFetch(
   /**
    * The grid's view with none of the filter menu's filters: what the filter
    * strip's "of N" counts, and what each menu row adds one filter to for its
-   * own count. Stack leaders only, like the grid stream, so the numbers agree
-   * with the tiles. "No character" is a filter here, so it is left out.
+   * own count. Stack leaders only where the grid folds stacks, so the numbers
+   * agree with the tiles. "No character" is a filter here, so it is left out.
    * `null` during a search: `/pictures/count` cannot count a search's hits, and
    * no number is better than the view's number beside 40 search results.
    */
@@ -571,7 +571,11 @@ export function useGridFetch(
     if (searchStore.searchQuery && searchStore.searchQuery.trim()) return null;
     const params = new URLSearchParams();
     _appendSelectionParams(params, { unassignedOnly: false, faceCluster: false });
-    params.append("stack_leaders_only", "true");
+    // Random lists every stack member as its own tile (#3822), so its count
+    // does too. The server already counts every row in the Scrapheap.
+    if (getActiveSortKey() !== RANDOM_SORT_KEY) {
+      params.append("stack_leaders_only", "true");
+    }
     // Character likeness changes the row set, so the count needs the sort.
     if (
       sortStore.selectedSort === "CHARACTER_LIKENESS" &&

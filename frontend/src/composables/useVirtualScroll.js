@@ -489,7 +489,9 @@ export function useVirtualScroll(
   // ── Cursor scroll-into-view ───────────────────────────────────────────────
   // Minimal by default, which is what arrow keys want. `center` is for a jump
   // (back from the lightbox, #3321): flush against an edge reads as "lost".
-  // Either way a row already fully on screen is left where it is.
+  // Either way a row already fully on screen is left where it is. A strip the
+  // host marks as scroll padding (the grid's floating action pill) is covered,
+  // so a row under it does not count as on screen.
   function scrollCursorIntoView(idx, { center = false } = {}) {
     if (!scrollWrapper.value) return;
     releaseSquareAnchor();
@@ -514,7 +516,10 @@ export function useVirtualScroll(
       itemBottom = itemTop + rowHeight.value;
     }
     const scrollTop = scrollWrapper.value.scrollTop;
-    const clientHeight = scrollWrapper.value.clientHeight;
+    const clientHeight = Math.max(
+      0,
+      scrollWrapper.value.clientHeight - coveredBottom(scrollWrapper.value),
+    );
     const offScreen =
       itemTop < scrollTop || itemBottom > scrollTop + clientHeight;
     if (center && offScreen) {
@@ -528,6 +533,13 @@ export function useVirtualScroll(
     } else if (itemBottom > scrollTop + clientHeight) {
       scrollWrapper.value.scrollTop = itemBottom - clientHeight;
     }
+  }
+
+  /** Pixels of the viewport's bottom edge declared covered by scroll padding. */
+  function coveredBottom(el) {
+    if (typeof Element === "undefined" || !(el instanceof Element)) return 0;
+    const px = parseFloat(getComputedStyle(el).scrollPaddingBottom);
+    return Number.isFinite(px) && px > 0 ? px : 0;
   }
 
   return {

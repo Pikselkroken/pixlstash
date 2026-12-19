@@ -3540,8 +3540,14 @@ function getImageSortLabel(img) {
     typeof img.anomaly_tag_uncertainty === "number"
   )
     return `${(img.anomaly_tag_uncertainty * 100).toFixed(0)}%`;
-  if (sort === "SCORE" && typeof img.score === "number")
-    return `★ ${img.score}`;
+  // 0 stars and no score are both unrated, as the filter menu says. A tile
+  // still loading (no id yet) has no score to read.
+  if (sort === "SCORE" && img.id != null)
+    return img.score ? `★ ${img.score}` : "Unrated";
+  // The size sort orders by pixel count; name it the way the tile's own
+  // resolution badge does.
+  if (sort === "IMAGE_SIZE" && img.width && img.height)
+    return `${img.width}×${img.height}`;
   return null;
 }
 
@@ -3611,6 +3617,16 @@ const actionReceiptLift = computed(() =>
   selectionBarHeight.value > 0
     ? selectionBarHeight.value + FLOATING_BOTTOM_GAP_PX
     : 0,
+);
+// The same pill floats over the scroll area's bottom edge, so while it is up
+// the grid needs room to scroll its last row clear: the pill's measured height,
+// its `--space-5` inset and the `--space-3` gap above it. The padding makes
+// that room; the scroll padding tells cursor and focus scrolling that the strip
+// under the pill is not visible.
+const floatingPillRoom = computed(() =>
+  selectionBarHeight.value > 0
+    ? `calc(${selectionBarHeight.value}px + var(--space-5) + var(--space-3))`
+    : null,
 );
 
 watch(
@@ -5797,6 +5813,10 @@ const scrollWrapperStyle = computed(() => ({
   left: "0",
   right: "0",
   bottom: "0",
+  ...(floatingPillRoom.value && {
+    paddingBottom: floatingPillRoom.value,
+    scrollPaddingBottom: floatingPillRoom.value,
+  }),
 }));
 const arrivingWrapperStyle = computed(() => ({
   position: "absolute",
@@ -8457,16 +8477,38 @@ const emptyStateLoading = computed(
   () => gridFetchPending.value || !!imagesError.value,
 );
 
+// The fetched set counted the way the load folds it: a stack opened in place
+// spreads its members over several tiles but is still one match, as it is in
+// the strip's "of M" (stack leaders). A load that keeps every row (Random, the
+// Scrapheap) counts every row. With no stack open the length is the count, so
+// a thumbnail landing does not walk the whole library.
+const matchedCardCount = computed(() => {
+  const images = allGridImages.value;
+  const open = expandedStackIds.value;
+  if (!loadFoldsStacks.value || !open.size) return images.length;
+  const counted = new Set();
+  let count = 0;
+  for (const img of images) {
+    const stackId = getPictureStackId(img);
+    if (stackId && open.has(stackId)) {
+      if (counted.has(stackId)) continue;
+      counted.add(stackId);
+    }
+    count += 1;
+  }
+  return count;
+});
+
 // Publish the total number of pictures matching the active filter/sort for the
 // "N of M" in the filter strip and the Filter menu header. allGridImages holds
-// the full fetched set, so its length is the match total once a read has
+// the full fetched set, so its folded count is the match total once a read has
 // answered. While the grid is empty and the card says "Loading…" or "Couldn't
 // load pictures", the count is null (unknown), not 0.
 watch(
   () =>
     allGridImages.value.length === 0 && emptyStateLoading.value
       ? null
-      : allGridImages.value.length,
+      : matchedCardCount.value,
   (count) => {
     emit("update:match-count", count);
   },
