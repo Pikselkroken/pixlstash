@@ -349,7 +349,7 @@ def _after_flush_hash_updater(session, flush_context) -> None:
         for pid in new_hashes:
             # Expire the in-memory attribute so it reflects the new value
             # on next access (the Core UPDATE bypasses ORM tracking).
-            cached = session.identity_map.get((Picture, (pid,)))
+            cached = session.identity_map.get(identity_key(Picture, pid))
             if cached is not None:
                 session.expire(cached, ["metadata_hash"])
 
@@ -474,7 +474,7 @@ def _after_flush_layout_marker(session, flush_context) -> None:
                 .values(layout_check_due_at=due_at)
             )
         for pid in dirty_pids:
-            cached = session.identity_map.get((Picture, (pid,)))
+            cached = session.identity_map.get(identity_key(Picture, pid))
             if cached is not None:
                 session.expire(cached, ["layout_check_due_at"])
 

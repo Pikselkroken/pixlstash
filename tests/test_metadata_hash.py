@@ -190,6 +190,26 @@ def test_tag_addition_changes_hash(server):
     )
 
 
+def test_loaded_picture_reads_the_hash_its_flush_wrote(server):
+    """The hook writes the hash with a Core UPDATE, which the ORM does not see,
+    so it must expire the attribute on a picture already in the session."""
+    pic_id = _add_picture(server).id
+
+    def _tag_and_read(session):
+        pic = session.get(Picture, pic_id)
+        before = pic.metadata_hash
+        session.add(Tag(picture_id=pic_id, tag="test-tag"))
+        session.flush()
+        stored = session.exec(
+            select(Picture.metadata_hash).where(Picture.id == pic_id)
+        ).one()
+        return before, stored, pic.metadata_hash
+
+    before, stored, in_memory = server.vault.db.run_task(_tag_and_read)
+    assert stored != before, "the tag flush did not rehash the picture"
+    assert in_memory == stored, "the loaded picture still reads the old hash"
+
+
 # ---------------------------------------------------------------------------
 # Set / project membership: SHOULD change the hash - a full restore reverts
 # membership, so the preview / identical-state detection must see it.
