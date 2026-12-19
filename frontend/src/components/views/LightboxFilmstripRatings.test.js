@@ -201,6 +201,7 @@ describe("the lane under a thumb", () => {
     const strip = mountStrip(
       [{ id: 7 }, { id: 5, rating: 5 }],
       { offsets: [0, 560], widths: [558, 40] },
+      {},
       {
         StarRatingOverlay: {
           name: "StarRatingOverlay",
