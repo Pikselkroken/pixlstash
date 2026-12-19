@@ -1680,22 +1680,29 @@ watch(
 // ── Drag-to-pan, at every overflowing zoom level ───────────────────────────
 // The wheel never pans (it zooms); the drag is the pan gesture wherever the
 // scaled image overflows. At fit there is nothing to pan and the drag no-ops.
+// Pointer events, captured, so a finger pans as the mouse does: the view is
+// overflow: hidden, so a touch screen has no scroll of its own to fall back
+// on, and touch-action: none on the pannable view keeps the finger's stream.
+// The pan follows the pointer that started it; a second finger is ignored.
 
 function onZoomPointerDown(event) {
-  if (!zoomOpen.value || event.button !== 0) return;
+  if (!zoomOpen.value || event.button !== 0 || panState?.down) return;
   const el = zoomScrollEl.value;
   if (!el) return;
   panState = {
+    pointerId: event.pointerId,
     x: event.clientX,
     y: event.clientY,
     left: el.scrollLeft,
     top: el.scrollTop,
+    down: true,
     moved: false,
   };
+  event.currentTarget.setPointerCapture?.(event.pointerId);
 }
 
 function onZoomPointerMove(event) {
-  if (!panState) return;
+  if (!panState?.down || event.pointerId !== panState.pointerId) return;
   const el = zoomScrollEl.value;
   if (!el) return;
   const dx = event.clientX - panState.x;
@@ -1705,12 +1712,11 @@ function onZoomPointerMove(event) {
   el.scrollTop = panState.top - dy;
 }
 
-function onZoomPointerUp() {
-  // Cleared on the next tick so the click handler can still tell a drag from
-  // a pick.
-  setTimeout(() => {
-    panState = null;
-  }, 0);
+function onZoomPointerUp(event) {
+  // Kept until the next press, so the click that ends the press can still
+  // tell a drag from a pick. A finger's click can come a task after the
+  // pointerup, later than a timer set here.
+  if (panState?.pointerId === event.pointerId) panState.down = false;
 }
 
 /**
@@ -2299,10 +2305,10 @@ function onZoomContextMenu() {
         class="dc-zv-img"
         :class="{ 'dc-zv-img--pannable': zoomOverflowing }"
         @wheel="onZoomWheel"
-        @mousedown="onZoomPointerDown"
-        @mousemove="onZoomPointerMove"
-        @mouseup="onZoomPointerUp"
-        @mouseleave="onZoomPointerUp"
+        @pointerdown="onZoomPointerDown"
+        @pointermove="onZoomPointerMove"
+        @pointerup="onZoomPointerUp"
+        @pointercancel="onZoomPointerUp"
         @click="onZoomClick"
         @contextmenu.prevent="onZoomContextMenu"
       >
@@ -2820,6 +2826,8 @@ function onZoomContextMenu() {
 
 .dc-zv-img--pannable {
   cursor: grab;
+  /* A finger drag is the pan, not the browser's own gesture. */
+  touch-action: none;
 }
 
 /* Until the image has measured (its `load` fixes the fit floor), the classic

@@ -4476,6 +4476,17 @@ hysteresis, for layered surfaces like Compare's blink-zoom), and the **pan
 transport** (transform offsets via the composable, or a scroll container via
 `anchorZoomScroll`).
 
+**The drag pan takes a finger as well as the mouse.** Lightbox, `ZoomPopout`
+and Compare's blink-zoom pan from pointer events with the pointer captured.
+`ZoomPopout`'s stage and Compare's pannable view carry `touch-action: none`,
+so a touch screen does not take the drag as its own scroll and cancel the
+stream.
+Compare's view is `overflow: hidden`, so a finger has no scroll of its own to
+fall back on there; its click after a drag stays a drag until the next press,
+because a finger's click can arrive a task after the `pointerup`. Review
+Sessions' `.rs-zoom` still pans by mouse drag only. It is `overflow: auto`, so
+a finger scrolls it natively.
+
 **Surface wheel dispatch (Lightbox, #2138).** The core only zooms; what a
 wheel event *means* is the surface's decision, made before it calls
 `wheelZoom`. `Lightbox.onCanvasWheel`: Ctrl/Meta+wheel always zooms (a
