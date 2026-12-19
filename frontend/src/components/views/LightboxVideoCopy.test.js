@@ -86,13 +86,13 @@ const settle = async () => {
   await flushPromises();
 };
 
-async function openOn(id, { attachTo } = {}) {
+async function openOn(id, { attachTo, pictures = PICTURES } = {}) {
   const wrapper = mount(Lightbox, {
     attachTo,
     props: {
       open: false,
       initialImageId: id,
-      allImages: PICTURES,
+      allImages: pictures,
       backendUrl: "http://test",
       tagUpdate: { key: 0, pictureIds: [] },
       descriptionUpdate: { key: 0, pictureIds: [] },
@@ -128,6 +128,111 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("a clip's sound and place", () => {
+  const CLIPS = [
+    { id: 9, tags: [], format: "mov" },
+    { id: 7, tags: [], format: "png" },
+    { id: 11, tags: [], format: "mp4" },
+  ];
+  const step = async (key) => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    await settle();
+    vi.runOnlyPendingTimers();
+    await settle();
+  };
+  const next = () => step("ArrowRight");
+  /** A <video> whose metadata has not loaded yet, recording the seek and play. */
+  function loading(el) {
+    let ready = 0;
+    const seen = { time: null, play: vi.fn(() => Promise.resolve()) };
+    Object.defineProperty(el, "readyState", { get: () => ready });
+    Object.defineProperty(el, "currentTime", {
+      get: () => seen.time ?? 0,
+      set: (t) => {
+        seen.time = t;
+      },
+    });
+    el.play = seen.play;
+    seen.loaded = async () => {
+      ready = 1;
+      el.dispatchEvent(new Event("loadedmetadata"));
+      await settle();
+    };
+    return seen;
+  }
+
+  it("keeps the sound chosen on one clip for the next, past a still picture", async () => {
+    const w = await openOn(9, { pictures: CLIPS });
+    const first = w.find("video").element;
+    first.muted = true;
+    first.volume = 0.4;
+    first.dispatchEvent(new Event("volumechange"));
+    await next();
+    expect(w.find("video").exists()).toBe(false);
+    await next();
+    const third = w.find("video").element;
+    expect(third).not.toBe(first);
+    expect(third.muted).toBe(true);
+    expect(third.volume).toBeCloseTo(0.4);
+  });
+
+  it("hands a playing clip's place and sound to the other window", async () => {
+    const from = await openOn(9);
+    const el = from.find("video").element;
+    Object.defineProperty(el, "paused", { get: () => false });
+    Object.defineProperty(el, "currentTime", { get: () => 12.5 });
+    el.muted = true;
+    el.dispatchEvent(new Event("volumechange"));
+    const state = from.vm.handoffState();
+    expect(state.video).toEqual({ id: 9, time: 12.5, playing: true });
+    expect(state.sound).toEqual({ muted: true, volume: 1 });
+    from.unmount();
+
+    const to = await openOn(9);
+    const video = to.find("video").element;
+    const seen = loading(video);
+    to.vm.restoreHandoff(state);
+    expect(video.muted).toBe(true);
+    expect(seen.play).not.toHaveBeenCalled();
+    await seen.loaded();
+    expect(seen.time).toBe(12.5);
+    expect(seen.play).toHaveBeenCalledTimes(1);
+  });
+
+  it("seeks a paused clip without playing it, and leaves a refused play there", async () => {
+    const to = await openOn(9);
+    const seen = loading(to.find("video").element);
+    to.vm.restoreHandoff({ video: { id: 9, time: 3, playing: false } });
+    await seen.loaded();
+    expect(seen.time).toBe(3);
+    expect(seen.play).not.toHaveBeenCalled();
+
+    const again = await openOn(9);
+    const blocked = loading(again.find("video").element);
+    blocked.play.mockRejectedValue(new DOMException("no gesture", "NotAllowedError"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    again.vm.restoreHandoff({ video: { id: 9, time: 3, playing: true } });
+    await blocked.loaded();
+    expect(blocked.time).toBe(3);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Could not resume picture 9"),
+      expect.any(DOMException),
+    );
+    warn.mockRestore();
+  });
+
+  it("drops a handed clip when another picture is shown before it loads", async () => {
+    const to = await openOn(9, { pictures: CLIPS });
+    to.vm.restoreHandoff({ video: { id: 9, time: 3, playing: true } });
+    await next();
+    await step("ArrowLeft");
+    const seen = loading(to.find("video").element);
+    await seen.loaded();
+    expect(seen.time).toBe(null);
+    expect(seen.play).not.toHaveBeenCalled();
+  });
 });
 
 describe("a playable copy of a clip the browser refuses", () => {
