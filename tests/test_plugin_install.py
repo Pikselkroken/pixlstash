@@ -2122,6 +2122,21 @@ def test_the_desktop_app_checks_a_plugin_against_the_user_data_folder(
     assert _check(plugin) == cli.EXIT_OK, capsys.readouterr().err
 
 
+def test_a_running_server_finds_packages_the_cli_installed(bundled_runtime, tmp_path):
+    """The CLI is another process, so the server has to look for new folders."""
+    from pixlstash.image_plugins.registry import ImagePluginManager
+
+    filters = tmp_path / "filters"
+    manager = ImagePluginManager(str(tmp_path / "built_in"), str(filters))
+    manager.reload()
+
+    _write(bundled_runtime / "1" / "zz_filter_dep.py", "")
+    _write(filters / "sepia.py", "import zz_filter_dep\n" + IMAGE_PLUGIN)
+    manager.reload()
+    assert manager.list_errors() == []
+    assert [plugin["name"] for plugin in manager.list_plugins()] == ["my_filter"]
+
+
 # ----------------------------------------------------------------------
 # Direct-URL requirements (item 14: substitution / dependency confusion)
 # ----------------------------------------------------------------------

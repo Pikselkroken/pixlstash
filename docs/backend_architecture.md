@@ -2323,8 +2323,10 @@ on the same `plugin_install` steps. There is no second installer.
   `plugin_install.activate_packages()` puts the numbered folders on `sys.path`
   last, newest first, so the app's own packages always win and a newer version
   wins over an older one.
-  `app.main` calls it before the server loads any plugin, and
-  `install_requirements` calls it after an install. Two consequences:
+  `app.main` calls it before the server loads any plugin,
+  `install_requirements` calls it after an install, and
+  `ImagePluginManager.reload()` calls it because the CLI installs from another
+  process. Two consequences:
   `resolve_requirements` puts the folders on the dry run's `PYTHONPATH` and on
   `sys.path`, so pip and the `installed` versions see what earlier plugins
   added there; and it refuses a plan that moves a package the app ships (one
