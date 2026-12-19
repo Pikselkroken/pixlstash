@@ -50,12 +50,17 @@ export const ZOOM_SETTLE_MS = 500;
  *   accumulates ZOOM_EXIT_RESISTANCE of outward delta (three notches of
  *   deliberate resistance; a pause restarts the count) then calls onExit.
  * @param {Function} [options.onExit] required for floorPolicy "exit".
+ * @param {number} [options.fitCeiling=Infinity] the highest scale "fit" can
+ *   be. A surface whose layout never draws an image above its own size (CSS
+ *   max-width/max-height, no upscaling) passes 1, so a small image's fit is
+ *   its actual size rather than the stage-filling scale it is never drawn at.
  */
 export function useWheelZoom(options = {}) {
   const {
     maxScale = ZOOM_MAX_SCALE,
     floorPolicy = "rest",
     onExit = null,
+    fitCeiling = Infinity,
   } = options;
 
   /** Current scale, 1 = actual pixels; null until measured. */
@@ -153,6 +158,7 @@ export function useWheelZoom(options = {}) {
     container.value = { width: containerWidth, height: containerHeight };
     natural.value = { width: naturalWidth, height: naturalHeight };
     fitScale.value = Math.min(
+      fitCeiling,
       containerWidth / naturalWidth,
       containerHeight / naturalHeight,
     );
