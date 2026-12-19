@@ -1,28 +1,12 @@
 <template>
   <!-- A band under the stage (#2163): the neighbouring pictures at their own
        aspect ratios, the one on screen ringed in olive and the rest dimmed. -->
-  <div
-    class="lightbox-rail"
-    :class="{ hidden: hidden, 'lightbox-rail--ratings': ratings }"
-  >
+  <div class="lightbox-rail" :class="{ hidden: hidden }">
     <!-- On a video, the switch between the set's pictures and the clip
          (#2147); the clip's frames then stand in for the thumbs, which stay
          mounted so the strip keeps its place. -->
-    <div v-if="$slots.lead || !$slots.clip" class="filmstrip-lead">
+    <div v-if="$slots.lead" class="filmstrip-lead">
       <slot name="lead" />
-      <!-- The switch for the stars and hearts under the pictures (#3826).
-           Gone with the pictures while a clip's frames stand in for them. -->
-      <AppBarButton
-        v-if="!$slots.clip"
-        class="filmstrip-ratings-btn"
-        icon="star-outline"
-        on-dark
-        tooltip="Ratings under the pictures"
-        tooltip-location="top"
-        :active="ratings"
-        :aria-pressed="ratings ? 'true' : 'false'"
-        @click.stop="emit('toggle-ratings')"
-      />
       <span class="filmstrip-lead-sep" aria-hidden="true"></span>
     </div>
     <div v-if="$slots.clip" class="filmstrip-clip">
@@ -61,6 +45,7 @@
             :class="[
               'filmstrip-thumb',
               {
+                'filmstrip-thumb--selected': isSelected(item),
                 'filmstrip-thumb--active': item.isActive,
                 'filmstrip-thumb--picked': isPicked(item),
                 'filmstrip-thumb--rating': ratingItem?.id === item.id,
@@ -133,7 +118,7 @@
                  and not `v-icon`, as it is drawn under every thumb. Spans for
                  the reason the stack bar below gives; a press with a modifier
                  is the thumb's own pick. -->
-            <div v-if="ratings" class="filmstrip-lane">
+            <div class="filmstrip-lane">
               <span
                 class="filmstrip-lane-marks"
                 :class="{ 'filmstrip-lane-marks--chip': item.onStackMat }"
@@ -246,7 +231,6 @@ import {
   ref,
   watch,
 } from "vue";
-import AppBarButton from "../widgets/AppBarButton.vue";
 import StarRatingOverlay from "../widgets/StarRatingOverlay.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import {
@@ -262,6 +246,8 @@ const STAR_PATH = iconPath(STAR);
 const HEART_PATH = iconPath(HEART);
 const HEART_OUTLINE_PATH = iconPath(HEART_OUTLINE);
 
+import { reducedMotion } from "../../utils/reducedMotion.js";
+
 const props = defineProps({
   // The thumbs to draw: a window of the strip, each carrying its `index`.
   items: { type: Array, default: () => [] },
@@ -274,11 +260,9 @@ const props = defineProps({
   // Ids Ctrl/Cmd- or Shift-clicked, in the order picked: what the right-click
   // menu acts on when it is opened on one of them.
   pickedIds: { type: Array, default: () => [] },
-  // The rating lane under the pictures: each thumb's stars and heart, from its
-  // item's `rating`, `ratingLock` (why it cannot be rated, or "") and
-  // `favourite`. Off, the pictures sit centred in the band.
-  ratings: { type: Boolean, default: false },
-  // Whether the lane has hearts: a guest and the Scrapheap have none.
+  // Whether the rating lane under the pictures has hearts: a guest and the
+  // Scrapheap have none. Its marks are each item's `rating`, `ratingLock` (why
+  // it cannot be rated, or "") and `favourite`.
   favouritable: { type: Boolean, default: false },
 });
 
@@ -288,7 +272,6 @@ const emit = defineEmits([
   "prefetch",
   "visible-range",
   "stack-move",
-  "toggle-ratings",
   "set-score",
   "toggle-favourite",
   "pick",
@@ -305,6 +288,11 @@ function onThumbPoint(item, event) {
 
 function isPicked(item) {
   return item.id != null && props.pickedIds.includes(String(item.id));
+}
+
+// With nothing picked, the picture on screen is the one selected.
+function isSelected(item) {
+  return props.pickedIds.length ? isPicked(item) : !!item.isActive;
 }
 
 // 1, 2, 3…: the order the picks were made in.
@@ -334,7 +322,7 @@ const ratingId = ref(null);
 const rateRowRef = ref(null);
 const rateRowLeft = ref(0);
 const ratingItem = computed(() =>
-  ratingId.value === null || !props.ratings
+  ratingId.value === null
     ? null
     : props.items.find((item) => item.id === ratingId.value) || null,
 );
@@ -386,7 +374,7 @@ watch(
   () => ratingItem.value !== null,
   (open) => {
     listenWhileRating(open);
-    // Its thumb left the strip, or the lane was switched off.
+    // Its thumb left the strip.
     if (!open) closeRateRow();
   },
 );
@@ -562,7 +550,7 @@ function scrollViewportTo(left, smooth) {
   const el = viewportRef.value;
   const max = Math.max(0, totalWidth.value - el.clientWidth);
   const target = Math.min(Math.max(0, left), max);
-  if (smooth && typeof el.scrollTo === "function") {
+  if (smooth && !reducedMotion.value && typeof el.scrollTo === "function") {
     el.scrollTo({ left: target, behavior: "smooth" });
   } else {
     el.scrollLeft = target;
@@ -595,8 +583,8 @@ function reveal(index, { centre = false } = {}) {
 
 <style scoped>
 /* The band's height and its thumbs' are the design's layout fixtures
-   (#2163): 96px pictures, as tall as a clip's frames may be, with 8px of band
-   either side. */
+   (#2163): 96px pictures, as tall as a clip's frames may be, with the rating
+   lane below them. */
 .lightbox-rail {
   --filmstrip-thumb-h: 96px;
   --filmstrip-lane-h: 15px;
@@ -692,23 +680,9 @@ function reveal(index, { centre = false } = {}) {
   border-radius: 0;
 }
 
-/* The rating lane (#3826). The pictures move up to the band's top edge, and
-   the 15px that leaves below them holds the marks and, in an open stack, the
-   stack's colour. The band keeps its height, so the stage never moves. */
-.lightbox-rail--ratings .filmstrip-thumb-tile {
-  align-items: flex-start;
-}
-
-.lightbox-rail--ratings .filmstrip-badge--top-left,
-.lightbox-rail--ratings .filmstrip-badge--top-right {
-  top: var(--space-1);
-}
-
-.lightbox-rail--ratings .filmstrip-badge--pick,
-.lightbox-rail--ratings .filmstrip-stack-bar {
-  bottom: calc(var(--filmstrip-lane-h) + var(--space-1));
-}
-
+/* The rating lane (#3826): the 15px below the pictures, which sit at the
+   band's top edge. It holds the marks and, in an open stack, the stack's
+   colour. */
 .filmstrip-lane {
   position: absolute;
   left: 0;
@@ -851,7 +825,7 @@ function reveal(index, { centre = false } = {}) {
 .filmstrip-thumb-tile {
   height: 100%;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   background: var(--filmstrip-stack-bg, transparent);
 }
 
@@ -879,24 +853,43 @@ function reveal(index, { centre = false } = {}) {
 .filmstrip-thumb:hover .filmstrip-thumb-image,
 .filmstrip-thumb:hover .filmstrip-thumb-placeholder,
 .filmstrip-thumb--active .filmstrip-thumb-image,
-.filmstrip-thumb--active .filmstrip-thumb-placeholder {
+.filmstrip-thumb--active .filmstrip-thumb-placeholder,
+.filmstrip-thumb--selected .filmstrip-thumb-image,
+.filmstrip-thumb--selected .filmstrip-thumb-placeholder {
   opacity: 1;
 }
 
-/* The picture on screen: the selection's olive, as a ring. */
-.filmstrip-thumb--active .filmstrip-thumb-image,
-.filmstrip-thumb--active .filmstrip-thumb-placeholder {
-  outline: var(--focus-width) solid rgb(var(--v-theme-dark-surface-primary));
+/* The grid's two marks: olive for what is selected, and the focus ring's ink
+   for the picture on screen once others are selected too, inside the olive
+   when it is one of them. A layer over the picture, because an `<img>` paints
+   over its own inset shadow; laid back over it by its margin, so it sits
+   wherever the tile puts the picture. */
+.filmstrip-thumb--active .filmstrip-thumb-tile::after,
+.filmstrip-thumb--selected .filmstrip-thumb-tile::after {
+  content: "";
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: var(--filmstrip-thumb-h);
+  margin-left: -100%;
+  /* An outline, so the ring stays in forced colours. */
+  outline: var(--focus-width) solid var(--ring-outer);
   outline-offset: calc(-1 * var(--focus-width));
+  box-shadow: inset 0 0 0 calc(2 * var(--focus-width))
+    var(--ring-inner, transparent);
+  pointer-events: none;
 }
 
-/* Picked for Compare: the comparison's teal, so it never reads as the olive
-   of the picture on screen. */
-.filmstrip-thumb--picked .filmstrip-thumb-image,
-.filmstrip-thumb--picked .filmstrip-thumb-placeholder {
-  opacity: 1;
-  box-shadow: inset 0 0 0 var(--focus-width)
-    rgb(var(--v-theme-dark-surface-tertiary));
+.filmstrip-thumb--active {
+  --ring-outer: rgb(var(--v-theme-on-dark-surface));
+}
+
+.filmstrip-thumb--selected {
+  --ring-outer: rgb(var(--v-theme-dark-surface-primary));
+}
+
+.filmstrip-thumb--active.filmstrip-thumb--picked {
+  --ring-inner: rgb(var(--v-theme-on-dark-surface));
 }
 
 .filmstrip-badge {
@@ -912,22 +905,22 @@ function reveal(index, { centre = false } = {}) {
 }
 
 .filmstrip-badge--top-left {
-  top: calc(var(--space-3) + var(--space-1));
+  top: var(--space-1);
   left: var(--space-1);
 }
 
 .filmstrip-badge--top-right {
-  top: calc(var(--space-3) + var(--space-1));
+  top: var(--space-1);
   right: var(--space-1);
 }
 
 .filmstrip-badge--pick {
-  bottom: calc(var(--space-3) + var(--space-1));
+  bottom: calc(var(--filmstrip-lane-h) + var(--space-1));
   right: var(--space-1);
   min-width: 16px;
   padding: 0 var(--space-2);
-  background: rgb(var(--v-theme-tertiary));
-  color: rgb(var(--v-theme-on-tertiary));
+  background: rgb(var(--v-theme-primary));
+  color: rgb(var(--v-theme-on-primary));
   font-size: var(--text-2xs);
   font-weight: var(--weight-medium);
 }
@@ -935,7 +928,7 @@ function reveal(index, { centre = false } = {}) {
 /* Wider than a narrow thumb, so it lies over its neighbours while shown. */
 .filmstrip-stack-bar {
   position: absolute;
-  bottom: var(--space-1);
+  bottom: calc(var(--filmstrip-lane-h) + var(--space-1));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
