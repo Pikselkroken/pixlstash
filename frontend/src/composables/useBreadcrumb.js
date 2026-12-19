@@ -1,6 +1,7 @@
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useEntityNamesStore } from "../stores/useEntityNamesStore";
+import { UNASSIGNED_PICTURES_ID } from "../stores/useViewStore";
 
 // Builds the current-view breadcrumb trail from the route plus the sidebar's
 // published id→name maps (useEntityNamesStore is the authoritative name source).
@@ -21,6 +22,12 @@ export function useBreadcrumb() {
       ? String(query.ids).split(",").filter(Boolean).length
       : 1;
     const isMulti = multiCount > 1;
+    // UNASSIGNED is a route word, not a person id, so it has no name to look
+    // up. The crumb calls the view what the rail and the view title call it.
+    const personLabel = (id) =>
+      !isMulti && id === UNASSIGNED_PICTURES_ID
+        ? "Unassigned Pictures"
+        : charName(id);
     const charName = (id) =>
       isMulti
         ? "Multiple People"
@@ -70,7 +77,7 @@ export function useBreadcrumb() {
       case "scrapheap":
         return [globalRoot, { label: "Scrapheap" }];
       case "character":
-        return [globalRoot, { label: charName(params.id) }];
+        return [globalRoot, { label: personLabel(params.id) }];
       case "set":
         return [globalRoot, { label: setName(params.id) }];
       case "project": {
@@ -87,7 +94,7 @@ export function useBreadcrumb() {
           : trail(
               projectsRoot,
               projectCrumb(params.projectId),
-              { label: charName(params.id) },
+              { label: personLabel(params.id) },
             );
       case "project-set":
         return isMulti
