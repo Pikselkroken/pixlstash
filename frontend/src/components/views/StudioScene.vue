@@ -826,7 +826,7 @@ import {
 } from "../../utils/studioWorkflows";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { errorMessage } from "../../utils/apiError";
+import { errorMessage, noServerAnswer } from "../../utils/apiError";
 import { runKey } from "../../utils/gpuMemory";
 import {
   LOCATION_VIEWS,
@@ -896,6 +896,10 @@ let alive = true;
 let pollTimer = null;
 let saveTimer = null;
 let pendingFields = new Set();
+// Each field's last save sent: a failed save is sent again only if no later one carries its field.
+const lastSent = new Map();
+// Settles once every save sent so far has answered; the next save waits for it.
+let saved = Promise.resolve();
 // The drag in progress lets go of the window when the lightbox closes under it.
 let stopDrag = null;
 
@@ -958,13 +962,14 @@ function schedulePoll() {
   }
 }
 
-/** Write the fields changed; the answer is the scene, the draft stays. */
+/** Write the fields changed; the answer is the scene, the draft stays.
+ * Returns `saved`, so a shot asked for after it reads the scene as saved. */
 async function save(fields) {
   for (const f of fields) pendingFields.add(f);
   clearTimeout(saveTimer);
   const sending = [...pendingFields];
   pendingFields = new Set();
-  if (!draft.value || !sending.length) return;
+  if (!draft.value || !sending.length) return saved;
   const body = {};
   for (const f of sending) {
     if (f === "name") {
@@ -978,9 +983,24 @@ async function save(fields) {
       body[f] = draft.value[f];
     }
   }
-  if (!Object.keys(body).length) return;
+  if (!Object.keys(body).length) return saved;
+  for (const f of Object.keys(body)) lastSent.set(f, body);
   try {
-    const answer = await patchScene(props.sceneId, body);
+    // One save at a time: two out together can reach the server out of
+    // order, and the older one would then be the one stored.
+    const sent = saved.then(() => patchScene(props.sceneId, body));
+    // Settled to nothing: the barrier must not keep each answer (a whole
+    // scene) reachable from the next one. A field whose save got no answer
+    // waits for the next save, which sends what the draft holds by then; one
+    // the server refused would only be refused again.
+    saved = sent.then(
+      () => {},
+      (e) => {
+        if (!noServerAnswer(e)) return;
+        for (const f of Object.keys(body)) if (lastSent.get(f) === body) pendingFields.add(f);
+      },
+    );
+    const answer = await sent;
     if (!alive) return;
     scene.value = { ...scene.value, ...answer };
     // A cast change can put a prop down: take the props back.
@@ -992,12 +1012,20 @@ async function save(fields) {
       key: "studio-scene-save",
     });
   }
+  return saved;
 }
 
 function saveSoon(fields) {
   for (const f of fields) pendingFields.add(f);
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => save([]), 600);
+}
+
+/** Send what is waiting and wait for every save; a change still not saved
+ * stops the shot, which would be written without it. */
+async function saveForShot() {
+  await save([]);
+  if (pendingFields.size) throw new Error("The scene's last change isn't saved.");
 }
 
 // ── who and what ──────────────────────────────────────────────────────────
@@ -1929,7 +1957,7 @@ async function shoot(kind, fromPictureId = null) {
   shootError.value = "";
   try {
     // Whatever is being typed goes in first.
-    await save([]);
+    await saveForShot();
     const inputs = await pictureInputs(workflowId);
     if (fromPictureId != null && !inputs.length) {
       throw new Error("That video workflow takes no picture, so it can't start from a still. Pick an image-to-video workflow.");
@@ -2043,7 +2071,7 @@ async function figureShoot() {
   shooting.value = true;
   shootError.value = "";
   try {
-    await save([]);
+    await saveForShot();
     const { job_id: jobId } = await startFigureShoot(props.sceneId);
     figureJob.value = { job_id: jobId, state: "running", step: "Starting", notes: [] };
     figureReadFailures = 0;
@@ -2425,10 +2453,9 @@ onBeforeUnmount(() => {
   clearTimeout(installTimer);
   stopDrag?.();
   clearTimeout(pollTimer);
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    save([]);
-  }
+  // Typing not sent yet, or a change whose save failed.
+  clearTimeout(saveTimer);
+  save([]);
   window.removeEventListener("keydown", onEscape, true);
   window.removeEventListener("keydown", onKey);
   document.removeEventListener("mousedown", onOutside);
