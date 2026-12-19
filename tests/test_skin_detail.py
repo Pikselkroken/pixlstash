@@ -1099,6 +1099,7 @@ def test_the_measured_sizes_are_log_normal_from_one_draw_each():
 def test_equal_size_ends_draw_instead_of_dividing_by_zero():
     """Both ends of the Size slider on one value, with the size dial grown: every freckle takes that size."""
     r = default_rule("freckles")
+    del r["nose_fit"]  # it draws the nose's larger
     r["scatter"]["d250"] = [1.0, 1.0]
     dials = dict(
         amount=1.96, nose=0.3, size=0.4, uneven=0.0, colour=0.6, paler=0.0, edges=0.5
@@ -1134,7 +1135,7 @@ def test_large_ones_paler_and_the_edges_dial():
 
 
 def test_a_layer_saved_before_the_measured_entry_keeps_drawing_and_takes_it_when_changed():
-    new = ("measured", "haze", "bunch", "underside", "tone")
+    new = ("measured", "haze", "bunch", "underside", "nose_fit", "tone")
     layer = _without(_layers("0" * 64)[0], *new)
     check_layer(layer)
     L.pin_freckle_rule(layer)
@@ -1145,16 +1146,17 @@ def test_a_layer_saved_before_the_measured_entry_keeps_drawing_and_takes_it_when
 
 def test_a_layer_saved_before_the_tone_entry_draws_as_it_did_and_keeps_its_density():
     """It draws the same tint on every skin until it is changed. Then it takes the tone, but keeps its own density
-    and the underside that was measured with it."""
-    layer = _without(_layers("0" * 64)[0], "underside", "tone")
+    and draws the nose as it did with it."""
+    layer = _without(_layers("0" * 64)[0], "underside", "nose_fit", "tone")
     layer["draw"]["measured"]["density"]["coef"][0] = -1.1294  # the first study's
     check_layer(layer)
     assert L.tone_colour(layer["draw"], 30.0) == 1.0
-    assert L._underside(layer["draw"]) == L.NOSE_DENSITY["underside"]
+    key = json.loads(L._density_key(layer["draw"]))
+    assert (key["underside"], key["parts"]) == (L.NOSE_DENSITY["underside"], {})
     L.pin_freckle_rule(layer)
     check_layer(layer)
     assert layer["draw"]["tone"] == default_rule("freckles")["tone"]
-    assert "underside" not in layer["draw"]
+    assert not {"underside", "nose_fit"} & set(layer["draw"])
     assert layer["draw"]["measured"]["density"]["coef"][0] == -1.1294
 
 
@@ -1270,6 +1272,35 @@ def test_the_freckles_places_are_made_once_for_every_amount_and_colour(monkeypat
     assert np.array_equal(again[: len(made[1])], made[1])
     face_marks(25.0, 96, 98, rule, dict(dials, uneven=0.5))
     assert len(calls) == 4
+
+
+def test_nose_freckles_are_larger_than_the_rest_of_the_faces():
+    """Real ones are, by about a fifth. Nothing else about them changes, and a layer without the entry keeps its own."""
+    rule = default_rule("freckles")
+    flat = copy.deepcopy(rule)
+    flat["nose_fit"]["size"] = dict.fromkeys(flat["nose_fit"]["size"], 1.0)
+    a, b = (face_marks(40.0, 96, 98, x) for x in (rule, flat))
+    np.testing.assert_array_equal(np.delete(a, 2, 1), np.delete(b, 2, 1))
+    at = np.clip(np.round(a[:, :2]).astype(int), 0, G.MAP - 1)
+    bridge, cheek = (
+        SM.part_masks()[k][at[:, 1], at[:, 0]] for k in ("bridge", "outer cheek")
+    )
+    grown = a[:, 2] / b[:, 2]
+    assert 1.1 < np.median(grown[bridge]) < 1.25 and np.median(grown[cheek]) == 1.0
+
+
+def test_the_map_darkens_in_proportion_to_the_skin_so_it_shows_on_a_bright_nose(scene):
+    face, shape = scene["face"], scene["img"].shape
+    _, landed = G.wrap_fixed("ones", np.ones((G.MAP, G.MAP), np.float32), face, shape)
+    img = np.full(shape, 120, np.uint8)
+    img[:, shape[1] // 2 :] = 190
+    by = L.by_skin_light(img, landed, face, 1.0)[..., 0]
+    light = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[..., 0] / 2.55 + 16.0
+    row, left, right = shape[0] // 2, 5, shape[1] - 5
+    ratio = light[row, right] / light[row, left]
+    assert ratio > 1.3
+    np.testing.assert_allclose(by[row, right] / by[row, left], ratio, rtol=0.01)
+    assert np.all(L.by_skin_light(img, landed, face, 0.0) == 1.0)
 
 
 def test_freckles_bunch_without_moving_the_measured_density():
@@ -1756,9 +1787,7 @@ def test_below_full_on_sparse_parts_get_what_the_measured_density_asks():
     # 0.13 of the face's mean against the 0.41 measured, and the lower nose looked bare.
     r = default_rule("freckles")
     P, area, ground = G.PAD, SM.area(), L.face_ground()
-    field = L._density_field(
-        json.dumps(r["measured"]["density"], sort_keys=True), L._underside(r)
-    )[P : P + G.MAP, P : P + G.MAP]
+    field = L._density_field(L._density_key(r))[P : P + G.MAP, P : P + G.MAP]
     parts = {**SM.part_masks(), **SM.nose_part_masks()}
     dials = dict(L.FRECKLE_PRESETS["medium"], size=0.0, colour=0.6)
     on, total = {"wing": 0, "underside": 0}, 0

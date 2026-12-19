@@ -207,32 +207,36 @@ def test_the_map_has_freckles_on_a_zero_mean_skin(scene):
     assert not scene["ext"][:8].any() and not scene["ext"][:, :8].any()
 
 
-def test_the_placement_grid_puts_the_freckles_where_it_says(scene):
-    # Per grid cell with skin, the share of skin in a dark spot, over 12 seeds, follows the stored grid (the
-    # density measured on real faces). A transposed or upside-down grid would follow its own copy instead (0.52
-    # against the grid, at most 0.16 against those; over four seeds it is mostly noise). The grid is its own mirror image: the measured density was
-    # folded left onto right.
-    grid = np.asarray(B.program()["grid"]["dots"])
-    n = grid.shape[0]
-    c = G.MAP // n
-    skin = SM.skin_mask() > 0.5
-    rate = np.zeros((n, n))
-    for seed in range(5, 17):
-        lab = scene["lab"] if seed == 5 else B.freckle_maps(seed)[0]
-        dark = cv2.GaussianBlur(lab[..., 0], (0, 0), 1.5) < -2.5
-        for i in range(n):
-            for j in range(n):
-                sl = (slice(i * c, (i + 1) * c), slice(j * c, (j + 1) * c))
-                rate[i, j] += (
-                    dark[sl][skin[sl]].mean() if skin[sl].mean() > 0.5 else np.nan
-                )
-    ok = ~np.isnan(rate)
-
-    def corr(g):
-        return float(np.corrcoef(g[ok], rate[ok])[0, 1])
-
-    others = [corr(grid.T), corr(grid[::-1])]
-    assert corr(grid) > 0.45 and corr(grid) > max(others) + 0.2, (corr(grid), others)
+def test_the_maps_dots_sit_where_the_measured_density_says_per_cm2_of_skin():
+    """A map pixel on the nose tip holds twice a cheek's skin: placed per pixel, the tip got half its freckles and the
+    inner cheek a quarter too many. Upside down or per pixel, the densities below would not match."""
+    w = SM.map_weight()
+    pts, real = [], B._stamp
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(B, "_stamp", lambda out, x, y, *a: pts.append((x, y)) or real)
+        for seed in range(1, 13):
+            B._dots(np.random.default_rng(seed), B.program(), w)
+    at = np.clip(np.round(np.array(pts) - G.PAD).astype(int), 0, G.MAP - 1)
+    P, area, skin = G.PAD, SM.area(), SM.skin_mask() > 0.5
+    field = L._density_field(L._density_key(L.FRECKLE_RULE))[
+        P : P + G.MAP, P : P + G.MAP
+    ]
+    mean = float((field * area)[skin].sum() / area[skin].sum())
+    drawn = skin[at[:, 1], at[:, 0]].sum() / area[skin].sum()
+    for name in (
+        "inner cheek",
+        "outer cheek",
+        "bridge",
+        "upper side",
+        "tip",
+        "wing",
+        "forehead",
+        "chin",
+    ):
+        m = SM.part_masks()[name] & skin
+        got = m[at[:, 1], at[:, 0]].sum() / area[m].sum() / drawn
+        asked = float((field * area)[m].sum() / area[m].sum()) / mean
+        assert abs(got / asked - 1.0) < 0.15, (name, got, asked)
 
 
 def _applied(scene, tmp_path, amount=None, nose=None, texture_l=None):

@@ -166,7 +166,7 @@ def check_layer(layer):
     if kind == "freckles" and isinstance(rule, dict):
         # Saved before the size, uneven and colour dials (they draw at FRECKLE_LEGACY with today's numbers), or
         # before the centre rule or the hairline fade (drawn as it was then).
-        late = {"dials", "centre", "hairline", "measured", "haze", "bunch", "underside", "tone"} - set(rule)  # fmt: skip
+        late = {"dials", "centre", "hairline", "measured", "haze", "bunch", "underside", "nose_fit", "tone"} - set(rule)  # fmt: skip
         shape = {k: v for k, v in shape.items() if k not in late}
     if kind == "blemishes" and isinstance(rule, dict) and "light" not in rule:
         # Saved before the light rule: drawn as it was then.

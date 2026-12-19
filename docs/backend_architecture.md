@@ -1983,7 +1983,7 @@ combined, 0 pixels different.
   mm, where the photos had no skin), and it replaces the centre rule's Gaussian as the program freckles' weight
   (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
   log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
-  shares are the measured ones, the freckle map's placement grid is the same density (program v7), and new layers
+  shares are the measured ones, the freckle map's dots are placed by the same density (`build.placement`, program v7), and new layers
   take Subtle's Size 0.31-1.15 mm, Darkness 0.0115-0.127 and Colour 0.47-1.8 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
   The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
@@ -2062,6 +2062,15 @@ combined, 0 pixels different.
   dL*. Real freckles (34 photos, against the skin next to them) gain chroma at about 0.56 per unit of darkening
   while faint and 0.35 at their darkest; without the knee the darkest of ours were the most saturated, and read
   red. The colour swatches use the same knee.
+- **The nose shows as many freckles as a real one** (the freckle rule's `nose_fit` entry). The study's detector misses
+  many freckles on a nose, which catches the light and turns its sides away, on real photos and on ours alike. So the
+  density there was set by what it finds: drawn on 12 plain faces at the three presets, the bridge, sides and tip show
+  0.8 to 1.15 of the face's mean, against 0.9 to 1.15 on real faces; before, the map's dots showed 0.45 there. `density`
+  multiplies the measured density per part, and `size` makes nose freckles about a fifth larger than the face's others,
+  as measured (`layers.sized_by_place`). `by_skin` lets the map darken in proportion to the skin under it, as the program
+  freckles do (`layers.by_skin_light`): its fixed L* step faded on a bright nose. The map's dots are placed per cm2 of
+  skin, not per map pixel, which holds twice a cheek's skin on the nose tip. A layer saved without the entry draws as
+  before it, and takes it only with today's density.
 - **Freckles gain less colour on darker skin** (the freckle rule's `tone` entry). On the study's faces and six more
   with darker skin, freckles gained the same colour per unit of darkening from about L* 55 up, and less and less
   below it, down to none at 40; their size and darkness did not change with the skin. The entry holds the share of the
