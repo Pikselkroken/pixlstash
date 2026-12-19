@@ -9,7 +9,7 @@ open_clip_torch==3.3.0
 fastapi==0.138.0
 # >=1.6.0 is a floor: RequestBodyLimitMiddleware first ships in 1.6.0.
 # Pinned above it: 1.6.0 cuts request.url.path at a decoded "?" or "#",
-# and the read-token check compares that path.
+# and the auth middleware's other path checks still read it.
 starlette==1.10.0
 uvicorn==0.53.0
 uvicorn[standard]==0.53.0

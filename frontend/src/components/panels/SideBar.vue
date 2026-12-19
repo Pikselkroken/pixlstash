@@ -120,6 +120,7 @@ import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useConfirm } from "../../composables/useConfirm";
 import { useSetTreeExpansion } from "../../composables/useSetTreeExpansion";
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { useSidebarWidth } from "../../composables/useSidebarWidth";
@@ -167,6 +168,7 @@ const lockedSetsStore = useLockedSetsStore();
 // Failures and outcomes report through the notice surface rather than a
 // blocking native alert() (docs/design/notice-surface.md §1).
 const noticeStore = useNoticeStore();
+const { confirm } = useConfirm();
 
 /**
  * Human-readable reason from an axios/HTTP error, for a one-sentence notice.
@@ -414,6 +416,11 @@ let sidebarCtxHeaderEl = null;
 // Right-click on empty/uncovered sidebar space: offers the view toggles
 // (auto-hide, dock mode).
 const sidebarCtxEmpty = ref(false);
+// Where the menu hands focus back when it closes, best first: the row it was
+// opened on, a header's toggle, then whatever had focus before. Its items leave
+// the page with it, and a dialog one of them opens (Share, New project) reads
+// the focused element as its opener, to return to when it closes.
+let sidebarCtxReturnTo = [];
 
 // The rendered menu's height. It depends on the target (a set's menu is
 // several rows taller than a folder's), so a fixed estimate flipped the taller
@@ -1391,6 +1398,10 @@ async function projectSaved(newProjectId) {
 
 async function projectDeleted(deletedId) {
   closeProjectEditor();
+  // The server refreshed the smart sets the project scoped. The set list can
+  // already have been read again without the project by the time the delete
+  // returns, so it cannot say which sets those were: read the grid always.
+  reloadGridForSmartMembers();
   if (Number(selectedProjectId.value) === Number(deletedId)) chooseScope("any");
   await fetchProjects();
   await fetchCharacters();
@@ -1398,12 +1409,14 @@ async function projectDeleted(deletedId) {
 }
 
 async function deleteProjectById(project) {
-  if (
-    !window.confirm(
-      `Delete project "${project.name}"? Its people, sets and pictures stay in the library; its attachments are deleted.`,
-    )
-  )
-    return;
+  const ok = await confirm({
+    title: "Delete this project?",
+    message: `“${project.name}” goes, with its attachments. Its people, sets and pictures stay in the library.`,
+    loss: { count: 1, label: "project" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await deleteProject(project.id);
     await projectDeleted(project.id);
@@ -2040,10 +2053,16 @@ async function deleteCharactersByIds(ids) {
   const charName = single
     ? characters.value.find((c) => Number(c.id) === ids[0])?.name
     : null;
-  const msg = single
-    ? `Delete character "${charName}"?`
-    : `Delete ${ids.length} characters?`;
-  if (!window.confirm(msg)) return;
+  const ok = await confirm({
+    title: single ? "Delete this person?" : "Delete these people?",
+    message: single
+      ? `“${charName}” goes. Their pictures stay in the library, no longer theirs.`
+      : "Their pictures stay in the library, no longer theirs.",
+    loss: { count: ids.length, label: single ? "person" : "people" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
   const viewed = new Set(selectedCharacterIdSet.value);
   viewed.add(Number(selectionStore.selectedCharacter));
   const { deleted, failure } = await settleDeletes(ids, apiDeleteCharacter);
@@ -2124,10 +2143,17 @@ async function deleteSetsByIds(ids) {
   const stops = runs
     ? ` This stops ${runs} sheet ${runs === 1 ? "run" : "runs"}; the sheets drawn so far stay in the Scrapheap.`
     : "";
-  const msg = single
-    ? `Delete picture set "${setName}"? This will unassign all their images.${stops}`
-    : `Delete ${normalizedIds.length} picture sets? This will unassign all their images.${stops}`;
-  if (!window.confirm(msg)) return;
+  const ok = await confirm({
+    title: single ? "Delete this set?" : "Delete these sets?",
+    message:
+      (single
+        ? `“${setName}” goes. Its pictures stay in the library.`
+        : "Their pictures stay in the library.") + stops,
+    loss: { count: normalizedIds.length, label: single ? "set" : "sets" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
 
   const { deleted, failure } = await settleDeletes(
     normalizedIds,
@@ -2299,6 +2325,12 @@ function findDuplicatesIn(type, item) {
 }
 
 function openSidebarCtxMenu(type, item, event) {
+  const target = event?.currentTarget;
+  sidebarCtxReturnTo = [
+    target,
+    target?.querySelector?.(":scope > button"),
+    document.activeElement,
+  ].filter((el) => el instanceof HTMLElement && el !== document.body);
   // Warm the duplicate count for the object under the cursor, so the menu's
   // "Find duplicates in..." row can carry a number rather than open a queue
   // that turns out to be empty. A scoped count reuses cached hashes and is
@@ -2399,9 +2431,24 @@ function openSidebarCtxMenu(type, item, event) {
 }
 
 function closeSidebarCtxMenu() {
+  const returnTo = sidebarCtxReturnTo;
+  sidebarCtxReturnTo = [];
+  const active = document.activeElement;
+  // Focus an item moved elsewhere on purpose (an inline rename) stays there.
+  const focusInMenu =
+    !active ||
+    active === document.body ||
+    !!sidebarCtxMenuEl.value?.contains(active) ||
+    !!active.closest(".sidebar-ctx-appearance-panel");
   sidebarCtxVisible.value = false;
   setCtxIconMenuOpen.value = false;
   setCtxColorMenuOpen.value = false;
+  if (!focusInMenu) return;
+  for (const el of returnTo) {
+    if (!el.isConnected) continue;
+    el.focus({ preventScroll: true });
+    if (document.activeElement === el) return;
+  }
 }
 
 // The Menu key and Shift+F10 on a focused review row: its menu, anchored to
@@ -2571,11 +2618,21 @@ async function toggleSetLock(set) {
   if (!set?.id) return;
   try {
     await patchPictureSet(set.id, { locked: !set.locked });
+    // An unlocked smart set follows its filter again.
+    if (set.smart && set.locked) reloadGridForSmartMembers();
     refreshSidebar();
     lockedSetsStore.fetch();
   } catch (e) {
     console.error("Failed to toggle set lock", e);
   }
+}
+
+// A smart set's members change on the server when this tab resets it, unlocks
+// it or changes its projects (#2148). The change events name this tab, so the
+// grid takes them for the echo of an edit it already made and keeps its cards.
+// It made none, so it reads the view again.
+function reloadGridForSmartMembers() {
+  gridStore.refreshGridVersion();
 }
 
 // Reset to automatic (#2148): a smart set drops the owner's own additions and
@@ -2585,6 +2642,7 @@ async function resetSmartSet(set) {
   if (!set?.id) return;
   try {
     await patchPictureSet(set.id, { smart_reset: true });
+    reloadGridForSmartMembers();
     refreshSidebar();
   } catch (e) {
     console.error("Failed to reset smart set", set.id, e);
@@ -4888,6 +4946,8 @@ async function toggleSetProjectMembership(setId) {
   const membershipPatch = toggleEntityProjectPatch(set, menuProjectId.value);
   try {
     await patchPictureSet(setId, membershipPatch);
+    // A set's projects scope a smart set's filter.
+    if (set.smart) reloadGridForSmartMembers();
     const idx = pictureSets.value.findIndex((s) => s.id === setId);
     if (idx !== -1) {
       pictureSets.value[idx] = withEntityProjectIds(
@@ -5928,7 +5988,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(char.name.charAt(0).toUpperCase() + char.name.slice(1))]" :key="0"
+                              ><template v-for="(part, i) in [findParts(char.name.charAt(0).toUpperCase() + char.name.slice(1))]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6102,7 +6162,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(row.set.name)]" :key="0"
+                              ><template v-for="(part, i) in [findParts(row.set.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6391,7 +6451,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(row.set.name)]" :key="0"
+                              ><template v-for="(part, i) in [findParts(row.set.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6600,7 +6660,7 @@ defineExpose({
               </span>
               <span class="sidebar-list-label">
                 <span class="sidebar-list-label-text"
-                  ><template v-for="part in [findParts(row.name)]" :key="0"
+                  ><template v-for="(part, i) in [findParts(row.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
