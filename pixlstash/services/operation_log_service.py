@@ -58,8 +58,8 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Union
 
 from fastapi import HTTPException
+from sqlalchemy import case, func, or_
 from sqlalchemy import event as sa_event
-from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -92,6 +92,7 @@ from pixlstash.services.set_lock_service import (
     locked_set_ids,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ROTATE_CW,
@@ -133,6 +134,11 @@ FACET_PROJECT_ID = "project_id"
 FACET_CHARACTERS = "characters"
 FACET_PENDING_CHARACTER_ID = "pending_character_id"
 FACET_STACK = "stack"
+# Key of a stored stack value: the stacks whose renumbered members the row left
+# out, which the restore rebuilds (:func:`_resequence_stacks`). A stack value
+# without it is written back as stored, as every older row is; older builds
+# read only ``id``, ``name`` and ``position`` and ignore it.
+STACK_RESEQUENCE = "resequence"
 FACET_DELETED = "deleted"
 # The EXIF orientation tag, 1-8 (§21.5). The only facet whose applier writes a
 # FILE, and it is reversible for the reason the rest are: the recorded value is
@@ -197,6 +203,19 @@ PURGED_STATUS_CODE = 410
 
 # How many operations the API will ever return in one page.
 MAX_LIST_LIMIT = 500
+
+# The op types that send pictures to the Scrapheap. Their rows can also name
+# pictures that stayed (a renumbered stack sibling, a kept cover), so the
+# pictures lost are read from the recorded change, not from ``target_ids``.
+SCRAPHEAPING_OP_TYPES = (
+    OP_SCRAPHEAP_MOVE,
+    OP_STACK_KEEP_COVER_ONLY,
+    OP_STACK_KEEP_RECIPES_ONLY,
+)
+
+# How many pictures the undo notice can show, and the score that counts as high.
+NOTICE_PREVIEW_LIMIT = 7
+HIGH_SCORE = 4
 
 # Facet -> the event this facet's restoration should announce. CHANGED_PICTURES
 # is the catch-all the grid listens to; the tag/character events additionally
@@ -737,6 +756,11 @@ def record_operation_in_session(
         target_ids = sorted(
             {int(pid) for pid in after_delta} | {int(pid) for pid in before_delta}
         )
+        # After the summary and target ids, which keep naming every picture
+        # whose position moved: only the stored state drops the renumbers.
+        before_delta, after_delta = _slim_stack_renumbers(
+            before, after, before_delta, after_delta
+        )
 
     return _append_operation_row(
         session,
@@ -753,6 +777,174 @@ def record_operation_in_session(
         undoable=undoable,
         commit=commit,
     )
+
+
+def _members_by_stack(state: dict[str, dict]) -> dict[int, list[str]]:
+    """Group the picture ids of *state* by the stack their stack facet names."""
+    members: dict[int, list[str]] = {}
+    for picture_id, facets in state.items():
+        stack = (facets or {}).get(FACET_STACK)
+        if isinstance(stack, dict) and stack.get("id") is not None:
+            members.setdefault(int(stack["id"]), []).append(picture_id)
+    return members
+
+
+def _stack_position_key(state: dict[str, dict], picture_id: str) -> tuple:
+    """Sort key of a member in the stack order (unset positions last, then id)."""
+    position = state[picture_id][FACET_STACK].get("position")
+    return (position is None, position or 0, int(picture_id))
+
+
+def _restore_rebuilds_stack(
+    dropped: set[str],
+    from_state: dict[str, dict],
+    to_state: dict[str, dict],
+    stack_entries: set[str],
+    from_members: list[str],
+    to_members: list[str],
+) -> bool:
+    """Whether restoring without *dropped* puts the stack back exactly.
+
+    Runs the order :func:`_resequence_stacks` builds on a restore over the
+    snapshots: pinned members at their recorded positions, the others in their
+    order on the *from* side, then the live-before-deleted rule of
+    ``normalize_stack_positions``. The result must equal every member's
+    position on the *to* side. The stack also needs a kept entry that joins or
+    leaves it, because that entry carries the :data:`STACK_RESEQUENCE` marker
+    the restore acts on. *stack_entries* holds the ids whose stored value on
+    the *to* side is a stack value; only this stack's members are looked up in
+    it, so a call costs the stack's size, not the operation's.
+    """
+    written = {
+        picture_id
+        for picture_id in (*from_members, *to_members)
+        if picture_id in stack_entries and picture_id not in dropped
+    }
+    if written.isdisjoint(from_members) and written.isdisjoint(to_members):
+        return False
+    pinned = [
+        (to_state[picture_id][FACET_STACK].get("position"), int(picture_id))
+        for picture_id in to_members
+        if picture_id in written
+    ]
+    free = sorted(
+        (picture_id for picture_id in from_members if picture_id not in written),
+        key=lambda picture_id: _stack_position_key(from_state, picture_id),
+    )
+    order = [str(pid) for pid in _stack_order([int(pid) for pid in free], pinned)]
+    if any(FACET_DELETED not in to_state.get(pid, {}) for pid in order):
+        return False
+    order.sort(key=lambda pid: bool(to_state[pid][FACET_DELETED].get("deleted")))
+    rebuilt = {pid: index for index, pid in enumerate(order)}
+    expected = {pid: to_state[pid][FACET_STACK].get("position") for pid in to_members}
+    return rebuilt == expected
+
+
+def _slim_stack_renumbers(
+    before: dict[str, dict],
+    after: dict[str, dict],
+    before_delta: dict[str, dict],
+    after_delta: dict[str, dict],
+) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Drop the entries of stack members an operation only renumbered.
+
+    ``normalize_stack_positions`` shifts every member of a stack a write
+    touched, so one picture moved out of a large stack used to store an entry
+    for each sibling. :func:`_resequence_stacks` rebuilds those shifts on a
+    restore. An entry is dropped only when its sole change is the position
+    within the same stack and replaying the slimmed state, in both directions,
+    reproduces every captured member's position exactly. Each kept stack value
+    that joins or leaves a slimmed stack names it under
+    :data:`STACK_RESEQUENCE`, so the restore rebuilds that stack and writes
+    every other stack back as stored. A stack whose order the restore would
+    rebuild differently keeps its full entries and gets no marker.
+
+    Args:
+        before: The before snapshot as passed to the recorder.
+        after: The matching after snapshot.
+        before_delta: The diffed before state.
+        after_delta: The diffed after state.
+
+    Returns:
+        ``(before_delta, after_delta)`` without the rebuilt entries, with the
+        marker on the kept stack values.
+    """
+    renumbered: dict[int, set[str]] = {}
+    for picture_id, old in before_delta.items():
+        new = after_delta.get(picture_id) or {}
+        if set(old) != {FACET_STACK} or set(new) != {FACET_STACK}:
+            continue
+        old_stack, new_stack = old[FACET_STACK], new[FACET_STACK]
+        if not isinstance(old_stack, dict) or not isinstance(new_stack, dict):
+            continue
+        stack_id = old_stack.get("id")
+        if (
+            stack_id is None
+            or stack_id != new_stack.get("id")
+            or old_stack.get("name") != new_stack.get("name")
+        ):
+            continue
+        renumbered.setdefault(int(stack_id), set()).add(picture_id)
+    if not renumbered:
+        return before_delta, after_delta
+
+    before_members = _members_by_stack(before)
+    after_members = _members_by_stack(after)
+    before_entries, after_entries = (
+        {
+            picture_id
+            for picture_id, facets in delta.items()
+            if isinstance(facets.get(FACET_STACK), dict)
+        }
+        for delta in (before_delta, after_delta)
+    )
+    dropped: set[str] = set()
+    slimmed: set[int] = set()
+    for stack_id, picture_ids in renumbered.items():
+        members_after = after_members.get(stack_id, [])
+        members_before = before_members.get(stack_id, [])
+        if _restore_rebuilds_stack(
+            picture_ids, after, before, before_entries, members_after, members_before
+        ) and _restore_rebuilds_stack(
+            picture_ids, before, after, after_entries, members_before, members_after
+        ):
+            dropped |= picture_ids
+            slimmed.add(stack_id)
+    if not dropped:
+        return before_delta, after_delta
+    return (
+        _mark_resequenced(before_delta, after_delta, dropped, slimmed),
+        _mark_resequenced(after_delta, before_delta, dropped, slimmed),
+    )
+
+
+def _mark_resequenced(
+    to_delta: dict[str, dict],
+    from_delta: dict[str, dict],
+    dropped: set[str],
+    slimmed: set[int],
+) -> dict[str, dict]:
+    """*to_delta* without *dropped*, each stack value naming the slimmed stacks it touches.
+
+    A picture touches a stack it is written into (*to_delta*) or moved off
+    (*from_delta*, the side the restore starts from). The values are copied, so
+    the snapshots the caller still holds are not changed.
+    """
+    kept: dict[str, dict] = {}
+    for picture_id, facets in to_delta.items():
+        if picture_id in dropped:
+            continue
+        stack = facets.get(FACET_STACK)
+        if isinstance(stack, dict):
+            origin = (from_delta.get(picture_id) or {}).get(FACET_STACK)
+            touched = {stack.get("id")}
+            if isinstance(origin, dict):
+                touched.add(origin.get("id"))
+            marked = sorted(slimmed.intersection(touched))
+            if marked:
+                facets = {**facets, FACET_STACK: {**stack, STACK_RESEQUENCE: marked}}
+        kept[picture_id] = facets
+    return kept
 
 
 def _latest_undoable(session: Session) -> Optional[Operation]:
@@ -966,8 +1158,8 @@ def run_recorded_metadata_task(
             mutations that are stack-atomic (project/set membership).
         expand_stacks_include_deleted: With *expand_stacks*, also pull in
             soft-deleted stack members. The scrapheap operations need it because
-            ``normalize_stack_positions`` renumbers deleted members too, and an
-            unsnapshotted renumber is a change undo could not reverse.
+            ``normalize_stack_positions`` renumbers deleted members too, and the
+            recorder can only leave out a renumber it saw the restore rebuild.
         resolve_picture_ids: Optional ``(session) -> ids`` run **before** the
             mutation, on the mutation's own session, for handlers whose targets
             are not knowable from the request alone - a request addressed by face
@@ -1251,6 +1443,127 @@ def _apply_stack(
     session.add(picture)
 
 
+def _stack_order(free: list[int], pinned: list[tuple[Optional[int], int]]) -> list[int]:
+    """Merge the members a state wrote into the order of a stack's other members.
+
+    Args:
+        free: Members the state did not write, in their current order.
+        pinned: ``(position, picture_id)`` of the members the state wrote.
+
+    Returns:
+        Member ids in their new order. Pinned members are inserted in ascending
+        ``(position, id)`` order, each at its recorded index clamped to the list
+        (an unset position goes last). Ascending insertion is what makes a
+        state that holds the whole recorded order come back exactly.
+    """
+    order = list(free)
+    for position, picture_id in sorted(
+        pinned, key=lambda item: (item[0] is None, item[0] or 0, item[1])
+    ):
+        if position is None:
+            index = len(order)
+        else:
+            index = min(max(int(position), 0), len(order))
+        order.insert(index, picture_id)
+    return order
+
+
+def _resequence_stacks(
+    session: Session,
+    stack_ids: set[int],
+    pinned: dict[int, list[tuple[Optional[int], int]]],
+) -> list[int]:
+    """Rebuild the positions of the stacks whose renumbers a state left out.
+
+    The recorder leaves out siblings an operation only renumbered and names
+    their stack under :data:`STACK_RESEQUENCE` (:func:`_slim_stack_renumbers`).
+    The members the state wrote go back to their recorded positions, every
+    other member keeps its relative order around them, and
+    ``normalize_stack_positions`` then applies the live-cover rule, as the
+    forward write did. A stack no stored value names is never passed here: it
+    is written back exactly as stored, gaps and unset positions included.
+
+    Args:
+        session: Pre-opened DB session; the caller commits.
+        stack_ids: The stacks the state's stack values name for a rebuild.
+        pinned: Per stack, ``(position, picture_id)`` of the members written.
+
+    Returns:
+        The ids of members the state did not write whose position changed.
+    """
+    if not stack_ids:
+        return []
+    session.flush()
+    renumbered: list[int] = []
+    for stack_id in sorted(stack_ids):
+        members = {
+            int(picture.id): picture
+            for picture in session.exec(
+                select(Picture)
+                .where(Picture.stack_id == stack_id)
+                .order_by(
+                    case((Picture.stack_position.is_(None), 1), else_=0),
+                    Picture.stack_position,
+                    Picture.id,
+                )
+            ).all()
+        }
+        written = {
+            picture_id: position
+            for position, picture_id in pinned.get(stack_id, [])
+            if picture_id in members
+        }
+        free = [picture_id for picture_id in members if picture_id not in written]
+        previous = {pid: picture.stack_position for pid, picture in members.items()}
+        order = _stack_order(free, [(pos, pid) for pid, pos in written.items()])
+        for index, picture_id in enumerate(order):
+            picture = members[picture_id]
+            if picture.stack_position != index:
+                picture.stack_position = index
+                session.add(picture)
+        session.flush()
+        normalize_stack_positions(session, stack_id)
+        renumbered.extend(
+            picture_id
+            for picture_id in free
+            if members[picture_id].stack_position != previous[picture_id]
+        )
+    return renumbered
+
+
+def _repair_stack_order(session: Session, stack_ids: set[int]) -> list[int]:
+    """Renumber the stacks a restore left without a cover or a clear order.
+
+    A recorded position is only right for the members the stack had then.
+    Pictures that joined or moved since can leave no live member at position 0,
+    which hides the whole stack from the grid, or two members on one position
+    (#4015). A stack with neither fault keeps its positions exactly as recorded,
+    gaps included.
+
+    Returns:
+        The live members of *stack_ids*.
+    """
+    scope = scope_id_subquery(session, stack_ids, name="_pixlstash_repair_stack_ids")
+    live: list[int] = []
+    positions: dict[int, list[int]] = {}
+    covered: dict[int, bool] = {}
+    for picture_id, stack_id, position, deleted in session.exec(
+        select(
+            Picture.id, Picture.stack_id, Picture.stack_position, Picture.deleted
+        ).where(Picture.stack_id.in_(scope))
+    ).all():
+        if position is not None:
+            positions.setdefault(stack_id, []).append(position)
+        if not deleted:
+            live.append(int(picture_id))
+            covered[stack_id] = covered.get(stack_id, False) or position == 0
+    for stack_id, has_cover in sorted(covered.items()):
+        taken = positions.get(stack_id, [])
+        if not has_cover or len(taken) != len(set(taken)):
+            normalize_stack_positions(session, stack_id)
+    return live
+
+
 def delete_emptied_stacks(session: Session, stack_ids: set[int]) -> None:
     """Delete ``PictureStack`` rows a restore has just left with no members.
 
@@ -1265,7 +1578,8 @@ def delete_emptied_stacks(session: Session, stack_ids: set[int]) -> None:
     Only stacks with **zero** remaining members are deleted. A picture outside
     the restored operations that still points at the stack keeps it alive:
     over-deletion would break a pointer the restore never touched, which is a
-    worse bug than the row leak this cleanup exists to fix.
+    worse bug than the row leak this cleanup exists to fix. Such a stack gets a
+    new cover instead when the picture that left was its cover (#4015).
 
     Args:
         session: The restore's session; the caller commits.
@@ -1275,6 +1589,7 @@ def delete_emptied_stacks(session: Session, stack_ids: set[int]) -> None:
         return
     # Make the in-session stack_id writes visible to the membership query below.
     session.flush()
+    surviving: set[int] = set()
     for stack_id in sorted(stack_ids):
         stack = session.get(PictureStack, stack_id)
         if stack is None:
@@ -1297,6 +1612,7 @@ def delete_emptied_stacks(session: Session, stack_ids: set[int]) -> None:
                 stack_id,
                 survivor,
             )
+            surviving.add(stack_id)
             continue
         logger.info(
             "operation_log: deleting stack %d (name=%r) - the restore moved its "
@@ -1306,6 +1622,8 @@ def delete_emptied_stacks(session: Session, stack_ids: set[int]) -> None:
             stack.name,
         )
         session.delete(stack)
+    if surviving:
+        _repair_stack_order(session, surviving)
 
 
 # The built-in rotate plugin owns the corner-rotation maths (all four corners
@@ -1734,10 +2052,26 @@ def apply_state_in_session(
             the state would add a picture to, or take one out of, a locked set;
             ``410`` when a scrapheap target has since been permanently purged.
     """
-    enforce_pictures_not_locked(session, [int(pid) for pid in (state or {})], action)
+    # A slimmed state leaves out the siblings its restore renumbers
+    # (:func:`_resequence_stacks`), so the guard also covers every current
+    # member of the stacks its values name for a rebuild.
+    rebuilt_stack_ids = {
+        int(stack_id)
+        for facets in (state or {}).values()
+        if isinstance((facets or {}).get(FACET_STACK), dict)
+        for stack_id in facets[FACET_STACK].get(STACK_RESEQUENCE) or ()
+    }
+    guarded_ids = [int(pid) for pid in (state or {})]
+    if rebuilt_stack_ids:
+        guarded_ids += session.exec(
+            select(Picture.id).where(Picture.stack_id.in_(rebuilt_stack_ids))
+        ).all()
+    enforce_pictures_not_locked(session, guarded_ids, action)
     _enforce_scrapheap_targets_exist(session, state, action)
     label_ids = _label_bearing_ids(state)
     touched: list[int] = []
+    resequence_stack_ids: set[int] = set()
+    pinned_stack_members: dict[int, list[tuple[Optional[int], int]]] = {}
     # The picture guard sees only the sets a target is in now: a picture taken
     # out of a set before the set was locked is in none of them.
     changed_set_ids: set[int] = set()
@@ -1816,13 +2150,21 @@ def apply_state_in_session(
                     if value is not None:
                         _apply_characters(session, picture_id, value)
                 elif facet == FACET_STACK:
-                    if value is not None:
+                    if isinstance(value, dict):
+                        resequence_stack_ids.update(
+                            int(stack_id)
+                            for stack_id in value.get(STACK_RESEQUENCE) or ()
+                        )
                         _apply_stack(
                             session,
                             picture,
                             value,
                             vacated_stack_ids=vacated_stack_ids,
                         )
+                        if picture.stack_id is not None:
+                            pinned_stack_members.setdefault(
+                                int(picture.stack_id), []
+                            ).append((picture.stack_position, picture_id))
                 elif facet == FACET_ORIENTATION:
                     # Deliberately NOT guarded on `value is not None` like its
                     # siblings. A recorded `None` means the row predates the
@@ -1910,6 +2252,16 @@ def apply_state_in_session(
             session.flush()
             for picture_id in label_ids:
                 recompute_anomaly_tag_uncertainty(session, picture_id)
+    # Once per state, so each operation of a batch is rebuilt from the order the
+    # one before it left behind.
+    written = set(touched)
+    touched.extend(
+        picture_id
+        for picture_id in _resequence_stacks(
+            session, resequence_stack_ids, pinned_stack_members
+        )
+        if picture_id not in written
+    )
     return touched
 
 
@@ -2042,6 +2394,33 @@ def _batch_members_in_session(
     )
 
 
+def _settle_restored_stacks(
+    session: Session, restacked: set[int], stack_ids: set[int]
+) -> list[int]:
+    """Give every stack a restore changed a visible cover and a clear order.
+
+    Args:
+        session: The restore's own session, after every state is written.
+        restacked: Pictures whose stack or scrapheap state was restored.
+        stack_ids: Stacks the restore moved pictures off of.
+
+    Returns:
+        *restacked* plus every live member of the stacks involved: the pictures
+        whose stack, place or member count may now differ.
+    """
+    session.flush()
+    scope = scope_id_subquery(session, restacked, name="_pixlstash_restacked_ids")
+    stack_ids = stack_ids | {
+        int(stack_id)
+        for stack_id in session.exec(
+            select(Picture.stack_id).where(
+                Picture.id.in_(scope), Picture.stack_id.is_not(None)
+            )
+        ).all()
+    }
+    return sorted(restacked | set(_repair_stack_order(session, stack_ids)))
+
+
 def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:
     """Live members of the stacks *moved* touched, excluding *moved* itself.
 
@@ -2109,13 +2488,16 @@ def _restore(
     the mirror of :func:`_apply_stack` recreating a dissolved stack's row. The
     decision is deliberately made HERE, after every operation's state (and every
     hook) has been applied: emptiness is a property of the whole restore, not of
-    any single picture's pointer write.
+    any single picture's pointer write. Every stack that is left is then
+    checked for a cover (:func:`_settle_restored_stacks`).
 
     Returns:
         ``(touched_ids, facets, lifecycle)`` where *lifecycle* is
         ``{"scrapheaped": [...], "restored": [...]}`` - the pictures this
         restoration moves into and out of the scrapheap, so the caller can
-        announce them as ``removed`` / ``restored`` instead of ``updated``.
+        announce them as ``removed`` / ``restored`` instead of ``updated`` -
+        plus the ``stack_siblings`` and ``restacked`` ids :func:`_emit`
+        announces.
     """
     action = "undo an operation" if to_before else "redo an operation"
     touched: set[int] = set()
@@ -2123,6 +2505,7 @@ def _restore(
     scrapheaped: set[int] = set()
     restored: set[int] = set()
     vacated_stack_ids: set[int] = set()
+    restacked: set[int] = set()
     for operation in operations:
         if operation.target_type != TARGET_PICTURE:
             # A non-picture operation (a tag-group move) carries its own payload,
@@ -2153,8 +2536,10 @@ def _restore(
                 applied=applied,
             )
         )
-        for picture_facets in state.values():
+        for picture_id, picture_facets in state.items():
             facets.update(picture_facets or {})
+            if {FACET_STACK, FACET_DELETED} & set(picture_facets or {}):
+                restacked.add(int(picture_id))
         moved_out, moved_in = lifecycle_split(state)
         scrapheaped.update(moved_out)
         restored.update(moved_in)
@@ -2162,6 +2547,8 @@ def _restore(
         session, operations, RESTORE_UNDO if to_before else RESTORE_REDO
     )
     delete_emptied_stacks(session, vacated_stack_ids)
+    if restacked:
+        restacked.update(_settle_restored_stacks(session, restacked, vacated_stack_ids))
     lifecycle = {
         "scrapheaped": sorted(scrapheaped),
         "restored": sorted(restored),
@@ -2169,6 +2556,7 @@ def _restore(
         # run after `delete_emptied_stacks` so a stack the restore dissolved
         # contributes no phantom survivors.
         "stack_siblings": _stack_siblings_in_session(session, scrapheaped | restored),
+        "restacked": sorted(restacked) if FACET_STACK in facets else [],
     }
     return sorted(touched), facets, lifecycle
 
@@ -2206,12 +2594,20 @@ def _emit(
     session), and they get an announcement of their own with
     ``fields=["stack_count"]``: the derived, listing-only value the SPA
     re-reads, since it is absent from ``GET /pictures/{id}/metadata``.
+
+    A restored stack moves cards, which no per-card refresh can show: members
+    fold away, come back, or hand the cover to another picture. Those pictures
+    (``lifecycle["restacked"]``) are announced with the same fields the stacks
+    routes use, but with **no** ``origin_client_id``: the tab that pressed Undo
+    has not applied the change to its own grid, so for it too this is news and
+    not the echo of its own write (#4015).
     """
     if not picture_ids:
         return
     scrapheaped = list((lifecycle or {}).get("scrapheaped") or [])
     restored = list((lifecycle or {}).get("restored") or [])
     stack_siblings = list((lifecycle or {}).get("stack_siblings") or [])
+    restacked = list((lifecycle or {}).get("restacked") or [])
     moved = set(scrapheaped) | set(restored)
     updated = [picture_id for picture_id in picture_ids if picture_id not in moved]
 
@@ -2228,12 +2624,13 @@ def _emit(
         ids: list[int],
         change_kind: str,
         fields: Optional[list[str]] = None,
+        origin: Optional[str] = origin_client_id,
     ) -> None:
         if not ids:
             return
         data = {
             "picture_ids": ids,
-            "origin_client_id": origin_client_id,
+            "origin_client_id": origin,
             "change_kind": change_kind,
             "source": "ui",
         }
@@ -2277,6 +2674,13 @@ def _emit(
     _notify(EventType.CHANGED_PICTURES, scrapheaped, "removed")
     _notify(EventType.CHANGED_PICTURES, restored, "restored")
     _notify(EventType.CHANGED_PICTURES, stack_siblings, "updated", ["stack_count"])
+    _notify(
+        EventType.CHANGED_PICTURES,
+        restacked,
+        "updated",
+        ["stack_count", "stack_id"],
+        origin=None,
+    )
 
 
 def _select_undo_target(session: Session, operation_id: Optional[int]) -> Operation:
@@ -2637,7 +3041,80 @@ def get_operation(vault: "Vault", operation_id: int) -> Optional[dict]:
         operation = session.get(Operation, operation_id)
         return serialize(operation, include_state=True) if operation else None
 
-    return vault.db.run_task(_fetch)
+    return vault.db.run_immediate_read_task(_fetch)
+
+
+def operation_pictures_in_session(
+    session: Session, operation_id: int
+) -> Optional[dict]:
+    """Count and rank the pictures one undo step touched, over its whole batch.
+
+    One gesture can be several rows (a large delete is sent in requests of
+    1,000), so reading one row would understate it. The pictures come back with
+    the ones a person would miss most first: favourites, then the highest score.
+
+    Args:
+        session: Active read session.
+        operation_id: Any row of the step.
+
+    Returns:
+        ``picture_count``, ``favourite_count``, ``high_score_count`` and the
+        first :data:`NOTICE_PREVIEW_LIMIT` ``picture_ids``; ``None`` when there
+        is no such operation.
+    """
+    operation = session.get(Operation, operation_id)
+    if operation is None:
+        return None
+    rows = select(
+        Operation.target_ids,
+        # The state payload is only parsed where it decides the count.
+        case(
+            (Operation.op_type.in_(SCRAPHEAPING_OP_TYPES), Operation.after_state),
+            else_=None,
+        ),
+    ).where(Operation.target_type == TARGET_PICTURE)
+    if operation.batch_id:
+        rows = rows.where(Operation.batch_id == operation.batch_id).where(
+            Operation.status == operation.status
+        )
+    else:
+        rows = rows.where(Operation.id == operation.id)
+
+    ids: set[int] = set()
+    for target_ids, after_state in session.exec(rows).all():
+        if after_state is None:
+            ids.update(int(pid) for pid in _loads(target_ids, []))
+        else:
+            ids.update(lifecycle_split(_loads(after_state, {}))[0])
+
+    scope = Picture.id.in_(scope_id_subquery(session, ids))
+    favourites, high_scores = session.exec(
+        select(
+            func.count().filter(Picture.favourite.is_(True)),
+            func.count().filter(Picture.score >= HIGH_SCORE),
+        ).where(scope)
+    ).one()
+    first = session.exec(
+        select(Picture.id)
+        .where(scope)
+        .order_by(
+            Picture.favourite.desc(),
+            func.coalesce(Picture.score, 0).desc(),
+            Picture.id.desc(),
+        )
+        .limit(NOTICE_PREVIEW_LIMIT)
+    ).all()
+    return {
+        "picture_count": len(ids),
+        "favourite_count": favourites,
+        "high_score_count": high_scores,
+        "picture_ids": list(first),
+    }
+
+
+def operation_pictures(vault: "Vault", operation_id: int) -> Optional[dict]:
+    """Vault wrapper for :func:`operation_pictures_in_session`."""
+    return vault.db.run_immediate_read_task(operation_pictures_in_session, operation_id)
 
 
 def _finish(

@@ -533,7 +533,7 @@ describe("the loose-pictures offer for an empty library", () => {
     const libraries = useLibrariesStore();
     libraries.hasLoadedSuccessfully = true;
     libraries.canManage = true;
-    const readResult = { levels: [{ depth: 1, folders: [] }] };
+    const readResult = { picture_count: 12, levels: [{ depth: 1, folders: [] }] };
     const takePendingMapping = vi.fn(async () => ({ path, result: readResult }));
     window.pixlstashDesktop = { takePendingMapping };
     const wrapper = await mountSidebar();
@@ -669,7 +669,7 @@ describe("the loose-pictures offer for an empty library", () => {
     const libraries = useLibrariesStore();
     libraries.hasLoadedSuccessfully = true;
     libraries.canManage = true;
-    const readResult = { levels: [{ depth: 1, folders: [] }] };
+    const readResult = { picture_count: 12, levels: [{ depth: 1, folders: [] }] };
     window.pixlstashDesktop = {
       takePendingMapping: async () => ({ path: `${path}/`, result: readResult }),
     };
@@ -691,6 +691,40 @@ describe("the loose-pictures offer for an empty library", () => {
       mode: "local_import",
     });
     expect(inspect).not.toHaveBeenCalled();
+
+    delete window.pixlstashDesktop;
+    wrapper.unmount();
+  });
+
+  it("opens nothing when the parked read found no pictures", async () => {
+    // A GPU first run parks its read even for a new, empty folder. Opening
+    // the wizard on it asked to set up a library with nothing in it. The
+    // inspect still runs, and it decides, like it does without a parked read.
+    const path = "/home/me/Pictures";
+    activeLibraryAt(path);
+    const libraries = useLibrariesStore();
+    libraries.hasLoadedSuccessfully = true;
+    libraries.canManage = true;
+    window.pixlstashDesktop = {
+      takePendingMapping: async () => ({
+        path,
+        result: { picture_count: 0, folder_count: 0, levels: [] },
+      }),
+    };
+    const inspect = vi.fn();
+    apiGet.mockImplementation((url) => {
+      if (url.includes("inspect")) {
+        inspect();
+        return Promise.resolve({ data: { picture_count: 0 } });
+      }
+      return Promise.resolve(respond());
+    });
+    const wrapper = await mountSidebar();
+
+    await wrapper.vm.offerLoosePictures();
+
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(useFolderMappingStore().wizardOpen).toBe(false);
 
     delete window.pixlstashDesktop;
     wrapper.unmount();

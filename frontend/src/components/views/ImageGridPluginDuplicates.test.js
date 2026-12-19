@@ -265,6 +265,22 @@ describe("ImageGrid - plugin run whose output already exists", () => {
 // A plugin reads each picture's stored description as its caption. Grid rows
 // carry none, so a caption sent from the grid could only be blank.
 describe("ImageGrid - a plugin run's captions", () => {
+  // A copy beside a result: `replace: false` reaches the server, and a run that names nothing sends no key.
+  it("sends replace: false only when the run asks for a copy beside the result", async () => {
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "skin_detail", [41], { shownId: 42, replace: false });
+    const [, copy] = apiPost.mock.calls.find(([url]) => String(url).endsWith("/pictures/plugins/skin_detail"));
+    expect(copy.replace).toBe(false);
+    wrapper.unmount();
+
+    apiPost.mockClear();
+    const plain = mountGrid();
+    await runPlugin(plain, "blur", [42]);
+    const [, body] = apiPost.mock.calls.find(([url]) => String(url).endsWith("/pictures/plugins/blur"));
+    expect(body).not.toHaveProperty("replace");
+    plain.unmount();
+  });
+
   it("leaves them to the server", async () => {
     const wrapper = mountGrid();
     await runPlugin(wrapper, "blur", [42, 43]);

@@ -1622,8 +1622,6 @@ def test_upgrade_snapshot_schema_runs_alembic_on_old_snapshot(server):
     a current snapshot, dropping the ``metadata_hash`` column and the
     ``alembic_version`` row that records its migration, then asserting that
     the upgraded temp copy has the column back."""
-    import sqlite3
-
     from sqlalchemy import inspect as sa_inspect
     from sqlmodel import create_engine
 
@@ -3836,8 +3834,6 @@ def _downgrade_snapshot_to_intermediate_schema(abs_snapshot: str):
     read path is forced through the full-entity hash computation - the exact
     combination that produced ``no such column: picture.tags_file``.
     """
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(picture)").fetchall()}
         assert "metadata_hash" in cols, "Pre-test invariant: snapshot has metadata_hash"
@@ -3852,15 +3848,11 @@ def _downgrade_snapshot_to_intermediate_schema(abs_snapshot: str):
 
 
 def _snapshot_columns(abs_snapshot: str) -> set:
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         return {r[1] for r in conn.execute("PRAGMA table_info(picture)").fetchall()}
 
 
 def _snapshot_revision(abs_snapshot: str) -> str:
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         return conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
 
@@ -5941,3 +5933,115 @@ def test_restoring_a_picture_filed_under_a_project_id_a_newer_project_holds_is_r
     assert [row["id"] for row in r.json()] == [], (
         "the newer project's link sees a picture the restore filed into it"
     )
+
+
+# ---------------------------------------------------------------------------
+# A resource restore does not change what a locked set freezes
+# ---------------------------------------------------------------------------
+
+
+def _new_set(owner, name: str) -> int:
+    r = owner.post("/api/v1/picture_sets", json={"name": name})
+    assert r.status_code == 200, r.text
+    return r.json()["picture_set"]["id"]
+
+
+def _file_in_set(owner, set_id: int, pic_id: int) -> None:
+    r = owner.post(f"/api/v1/picture_sets/{set_id}/members/{pic_id}")
+    assert r.status_code == 200, r.text
+
+
+def _set_locked(owner, set_id: int, locked: bool) -> None:
+    r = owner.patch(f"/api/v1/picture_sets/{set_id}", json={"locked": locked})
+    assert r.status_code == 200, r.text
+
+
+def _members(server, set_id: int) -> set[int]:
+    return set(
+        server.vault.db.run_immediate_read_task(
+            lambda s: s.exec(
+                select(PictureSetMember.picture_id).where(
+                    PictureSetMember.set_id == set_id
+                )
+            ).all()
+        )
+    )
+
+
+def test_restoring_a_picture_into_a_set_locked_since_is_refused(server):
+    """The picture left the set after the snapshot and the set was then locked:
+    filing it back would change the locked set's members."""
+    owner = _owner(server)
+    set_id = _new_set(owner, "Locked after the picture left")
+    pic = _imported_picture(server, "lock_left.jpg")
+    _file_in_set(owner, set_id, pic)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    r = owner.delete(f"/api/v1/picture_sets/{set_id}/members/{pic}")
+    assert r.status_code == 200, r.text
+    _set_locked(owner, set_id, True)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture/{pic}", json={})
+    assert r.status_code == 423, r.text
+    assert r.json()["detail"]["code"] == "set_locked"
+    assert _members(server, set_id) == set()
+
+
+def test_restoring_a_picture_a_locked_set_holds_is_refused(server):
+    """A locked set freezes its pictures' descriptions, so a restore may not
+    write the snapshot's description back over the live one."""
+    owner = _owner(server)
+    set_id = _new_set(owner, "Locked holder")
+    pic = _imported_picture(server, "lock_held.jpg")
+    _file_in_set(owner, set_id, pic)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _describe(session):
+        session.get(Picture, pic).description = "written after the snapshot"
+        session.commit()
+
+    server.vault.db.run_task(_describe)
+    _set_locked(owner, set_id, True)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture/{pic}", json={})
+    assert r.status_code == 423, r.text
+    assert r.json()["detail"]["code"] == "pictures_locked"
+    assert _get_picture(server, pic).description == "written after the snapshot"
+
+
+def test_restoring_a_set_over_its_locked_live_row_is_refused(server):
+    """A locked set's own fields are frozen: restoring the set may not rename it."""
+    owner = _owner(server)
+    set_id = _new_set(owner, "Name in the snapshot")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    r = owner.patch(f"/api/v1/picture_sets/{set_id}", json={"name": "Live name"})
+    assert r.status_code == 200, r.text
+    _set_locked(owner, set_id, True)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture_set/{set_id}", json={})
+    assert r.status_code == 423, r.text
+    assert r.json()["detail"]["code"] == "set_locked"
+    name = server.vault.db.run_immediate_read_task(
+        lambda s: s.get(PictureSet, set_id).name
+    )
+    assert name == "Live name"
+
+
+def test_a_batch_restores_pictures_into_a_locked_set_it_brought_back(server):
+    """The set was locked in the snapshot and deleted since. The batch brings it
+    back as the snapshot had it, locked, and its picture is then filed into it:
+    that is the snapshot's own state, not a change to a set locked live."""
+    owner = _owner(server)
+    set_id = _new_set(owner, "Locked then deleted")
+    pic = _imported_picture(server, "lock_brought_back.jpg")
+    _file_in_set(owner, set_id, pic)
+    _set_locked(owner, set_id, True)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _set_locked(owner, set_id, False)
+    r = owner.delete(f"/api/v1/picture_sets/{set_id}")
+    assert r.status_code == 200, r.text
+
+    report = server.vault.restore_service.restore_batch(
+        cp.id, [{"type": "picture", "id": pic}], confirm_restore_dependencies=True
+    )
+    assert not report.errors, report.errors
+    assert _members(server, set_id) == {pic}

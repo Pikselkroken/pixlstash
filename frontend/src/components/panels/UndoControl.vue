@@ -276,6 +276,15 @@ watch(
   },
 );
 
+// The notice's Open asks for the list. The lightbox mounts a second control
+// over the grid's, but its own notice has no Open.
+watch(
+  () => store.historyRequests,
+  () => {
+    menuOpen.value = true;
+  },
+);
+
 defineExpose({
   /** Open the History popover (for a future menu/command-palette entry). */
   openHistory() {
@@ -535,8 +544,10 @@ defineExpose({
   }
 }
 
+/* `.uc` raises this above the global `.bar-btn.bar-btn--icon { display: flex }`
+   in App.css, which has the same specificity and loads later. */
 @container toolbar (max-width: 420px) {
-  .uc-btn--redo {
+  .uc .uc-btn--redo {
     display: none;
   }
 }
