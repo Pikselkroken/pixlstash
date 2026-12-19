@@ -21,10 +21,12 @@ const UNREACHABLE = "The PixlStash server could not be reached.";
  * The reason a request failed, or "" when there is none to give.
  *
  * Always a string. The server's own sentence comes first. A structured
- * locked-set refusal becomes the sentence naming the sets. A request that
- * never reached the server says so, since "" there left the user with
- * "Couldn't set that score." and no reason. Any other non-string detail
- * becomes "", so the caller's own fallback is what the user reads.
+ * locked-set refusal becomes the sentence naming the sets. Any other structured
+ * refusal that carries its own `message` (the purged-picture 410, the
+ * not-the-newest-step undo 409) gives that message. A request that never
+ * reached the server says so, since "" there left the user with "Couldn't set
+ * that score." and no reason. Any other non-string detail becomes "", so the
+ * caller's own fallback is what the user reads.
  *
  * @param {*} err - the rejection a catch block received.
  * @returns {string}
@@ -33,6 +35,7 @@ export function errorDetail(err) {
   const detail = err?.response?.data?.detail;
   if (typeof detail === "string") return detail.trim();
   if (isLockedRefusal(err)) return lockedSetsSentence(detail?.sets);
+  if (typeof detail?.message === "string") return detail.message.trim();
   if (!err?.response && err?.code === "ERR_NETWORK") return UNREACHABLE;
   return "";
 }

@@ -488,7 +488,7 @@
               </template>
               <!-- A box is drawn while the reader asks about what it outlines
                    (a face crop or a detected tag pointed at in Info), every
-                   box while Shift is held, the detection boxes while the
+                   box while B is held, the detection boxes while the
                    Segmentation boxes toggle is pressed, the face boxes while
                    one is being drawn, and a face's box for as long as its crop
                    is clicked on. Out of the way while a selection is being
@@ -640,7 +640,7 @@
               <div
                 v-if="compareShown"
                 class="paint-compare"
-                :style="wordLayerStyle(lightboxDims)"
+                :style="wordLayerStyle(compareDims)"
               >
                 <img
                   class="paint-compare-before"
@@ -662,7 +662,7 @@
                   min="0"
                   max="100"
                   step="1"
-                  :aria-label="`Compare: how much of ${compare.beforeLabel || 'the original'} shows`"
+                  :aria-label="`Compare: how much of ${compare.versions ? compareLabel('before') : compare.beforeLabel || 'the original'} shows`"
                   @pointerdown.stop.prevent="onCompareStart"
                   @pointermove="onCompareMove"
                   @pointerup="onCompareEnd"
@@ -673,9 +673,63 @@
                   @touchend.stop
                   @keydown.esc.stop.prevent="closeCompare"
                 />
+                <!-- Between versions of one picture, each side's name opens
+                     their list: another version takes that side. -->
+                <template v-if="compare.versions">
+                  <v-menu
+                    v-for="side in COMPARE_SIDES"
+                    :key="side"
+                    :location="side === 'before' ? 'bottom start' : 'bottom end'"
+                    :offset="4"
+                  >
+                    <template #activator="{ props: menuProps }">
+                      <button
+                        v-bind="menuProps"
+                        type="button"
+                        class="paint-compare-tag"
+                        :class="`paint-compare-tag--${side}`"
+                        aria-haspopup="menu"
+                        :aria-label="`${side === 'before' ? 'Before' : 'After'}: ${compareLabel(side)}. Choose another version`"
+                        @pointerdown.stop
+                        @dblclick.stop
+                      >
+                        {{ compareLabel(side) }}
+                        <span
+                          v-if="compare.going.includes(compareSideId(side))"
+                          class="paint-compare-going"
+                        >
+                          <v-icon size="14">mdi-trash-can-outline</v-icon>
+                          Going
+                        </span>
+                        <v-icon size="14">mdi-chevron-down</v-icon>
+                      </button>
+                    </template>
+                    <div
+                      class="ctx-menu"
+                      role="menu"
+                      :aria-label="side === 'before' ? 'Before' : 'After'"
+                      @keydown="onMenuKeydown"
+                    >
+                      <button
+                        v-for="version in compare.versions"
+                        :key="version.id"
+                        type="button"
+                        class="ctx-item"
+                        role="menuitemradio"
+                        :aria-checked="compareSideId(side) === version.id ? 'true' : 'false'"
+                        @click="pickVersion(version.id, side)"
+                      >
+                        <v-icon v-if="compareSideId(side) === version.id" class="ctx-icon" aria-hidden="true">mdi-check</v-icon>
+                        <span v-else class="ctx-icon" aria-hidden="true"></span>
+                        <span class="ctx-label-text">{{ version.name }}</span>
+                        <span v-if="compare.going.includes(version.id)" class="ctx-meta">Going</span>
+                      </button>
+                    </div>
+                  </v-menu>
+                </template>
                 <!-- Each side's name is also the way out onto that side. -->
                 <button
-                  v-for="side in COMPARE_SIDES"
+                  v-for="side in compare.versions ? [] : COMPARE_SIDES"
                   :key="side"
                   type="button"
                   class="paint-compare-tag"
@@ -733,7 +787,7 @@
               aria-keyshortcuts="Escape"
               @click.stop="leaveCompare('after')"
             >
-              Exit comparison
+              {{ compare.versions ? `Exit, keep all ${compare.versions.length}` : "Exit comparison" }}
               <kbd class="compare-exit-key" aria-hidden="true">Esc</kbd>
             </button>
             <button
@@ -800,6 +854,7 @@
           </div>
 
           <button
+            v-show="!versionsShown"
             class="lightbox-nav lightbox-nav-left"
             :class="{ hidden: chromeHidden }"
             @click.stop="showPrevImage"
@@ -810,6 +865,7 @@
             <v-icon>mdi-chevron-left</v-icon>
           </button>
           <button
+            v-show="!versionsShown"
             class="lightbox-nav lightbox-nav-right"
             :class="{ hidden: chromeHidden }"
             @click.stop="showNextImage"
@@ -940,22 +996,6 @@
           >
             Cancel
           </AppButton>
-          <AppButton
-            size="sm"
-            variant="primary"
-            on-dark
-            key-hint="enter"
-            data-testid="face-pick-confirm"
-            :tooltip="facePick.confirmReason.value"
-            :aria-disabled="facePick.confirmReason.value ? 'true' : undefined"
-            @click.stop="facePick.confirm()"
-          >
-            {{
-              facePick.picked.value.length > 1
-                ? `Detail ${facePick.picked.value.length} faces…`
-                : "Detail face…"
-            }}
-          </AppButton>
         </div>
         <PaintOptionsBar
           v-if="paintActive && !chromeHidden && paintOptionsShown"
@@ -1083,7 +1123,18 @@
           ref="receiptRef"
         />
       </div>
+      <LightboxVersionTrays
+        v-if="versionsShown"
+        v-model:going="compare.going"
+        :versions="compare.versions"
+        :before-id="compare.beforeId"
+        :after-id="compare.resultId"
+        :hidden="chromeHidden"
+        @show="showVersion"
+        @tidy="tidyVersions"
+      />
       <LightboxFilmstrip
+        v-else
         ref="filmstripRef"
         :items="filmstripCanvasWindow"
         :offsets="filmstripLayout.offsets"
@@ -1091,7 +1142,6 @@
         :hidden="chromeHidden"
         :read-only="isReadOnly"
         :picked-ids="filmstripPicks"
-        :ratings="sidebarStore.filmstripRatings"
         :favouritable="!isReadOnly && favouritable"
         @select="selectImageByIndex"
         @pick="onFilmstripPick"
@@ -1102,7 +1152,6 @@
         @visible-range="onFilmstripRange"
         @point="onFilmstripPoint"
         @stack-move="(item, where) => moveStackMember(item.id, where)"
-        @toggle-ratings="sidebarStore.toggleFilmstripRatings()"
         @set-score="(item, n) => ratePicture(filmstripRow(item.id), n)"
         @toggle-favourite="(item) => favouritePicture(filmstripRow(item.id))"
       >
@@ -1251,6 +1300,9 @@
           v-model:what="editWhat"
           :paint="paint"
           :face-picking="facePick.state.active"
+          :face-pick-count="facePick.picked.value.length"
+          :face-pick-reason="facePick.confirmReason.value"
+          @detail-faces="facePick.confirm()"
           :apply-to-ids="applyToIds"
           :comfyui-configured="comfyuiConfigured"
           @show-picture="showEditResult"
@@ -1464,15 +1516,22 @@
                 v-if="image?.id"
                 :picture="image"
                 :paint="paint"
+                :foot="skinFoot"
                 :faces-key="faceBboxes.map((f) => `${f.id}:${f.character_id ?? ''}`).join()"
                 @name-faces="nameFacesFromSkinDetail"
-                @redrawn="onSkinRedrawn"
                 @run-plugin="(request) => emit('run-plugin', request)"
                 @preview="skinPreview = $event"
                 @preview-busy="skinPreviewBusy = $event"
               />
           </template>
         </LightboxEditPanel>
+        <!-- Skin's Apply, put here by SkinDetailSection: under the tab's scroll area, so it is always on screen. -->
+        <div
+          v-if="editTabAvailable && editWhat === 'skin'"
+          v-show="sidebarTab === 'edit'"
+          ref="skinFoot"
+          class="lightbox-skin-foot"
+        ></div>
       </AppInspector>
     </div>
 
@@ -1510,6 +1569,7 @@ import {
   shallowRef,
   computed,
   nextTick,
+  toRaw,
   toRefs,
   watch,
 } from "vue";
@@ -1546,6 +1606,7 @@ import {
   downloadPicture,
   rotatePictures,
   pictureStoryboardUrl,
+  pictureThumbnailUrl,
   pictureVideoCopyUrl,
   fetchWaveform,
   fetchVideoCopyStatus,
@@ -1564,7 +1625,8 @@ import {
   setStackMemberPosition,
 } from "../../api/stacks";
 import { getPictureRecipe } from "../../api/comfyui";
-import { getSkinDetailOriginal } from "../../api/skinDetail";
+import { getSkinDetailOriginal, getSkinDetailVersions } from "../../api/skinDetail";
+import { versionNames } from "../../utils/skinDetail";
 import { recipeForPanel } from "../../utils/pictureRecipe.js";
 import { listProjects } from "../../api/projects";
 import { useGenStackPrefsStore } from "../../stores/useGenStackPrefsStore";
@@ -1592,6 +1654,7 @@ import {
   letterFromEvent,
 } from "../../utils/shortcutKeys";
 import { isImeKey } from "../../utils/keyboard";
+import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -1600,6 +1663,7 @@ import InspectorEdgeTab from "../widgets/InspectorEdgeTab.vue";
 import CharacterEditor from "../editors/CharacterEditor.vue";
 import LightboxDescriptionPanel from "./LightboxDescriptionPanel.vue";
 import LightboxFilmstrip from "./LightboxFilmstrip.vue";
+import LightboxVersionTrays from "./LightboxVersionTrays.vue";
 import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import PaintLayer from "./PaintLayer.vue";
@@ -1638,6 +1702,7 @@ import {
   toggleScore,
 } from "../../utils/utils.js";
 import {
+  focusedControlOwnsKey,
   hasNativeCopyContext,
   isEditableElement,
   isTypingTarget,
@@ -1649,6 +1714,7 @@ import {
   getPictureStackId,
   getStackPositionValue,
   moveStackMemberInOrder,
+  rawRows,
   sortStackMembers,
 } from "../../utils/stack.js";
 import { dedupeTagList, getTagList } from "../../utils/tags.js";
@@ -1662,6 +1728,9 @@ import {
 } from "../../utils/rotate.js";
 import { errorDetail } from "../../utils/apiError";
 import { COVER_OUTLINE } from "../../utils/iconPaths";
+
+/** The dotted op type the backend records for a move to the Scrapheap, so the receipt note can match it. */
+const SCRAPHEAP_MOVE_OP_TYPE = "pictures.scrapheap.move";
 
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
@@ -2172,8 +2241,12 @@ const pendingDeletes = ref(new Map());
 const deletePreview = ref(null);
 
 // Membership source for everything that builds the navigation sequence. While
-// open, read the frozen snapshot; otherwise read live `allImages`.
-const lightboxImages = computed(() => {
+// open, read the frozen snapshot; otherwise read live `allImages`. Plain rows:
+// every edit replaces a row or is held in `liveRatings`, and the sequence, its
+// index and its layout each walk the whole library on every delete (#4156).
+const lightboxImages = computed(() => rawRows(membershipImages()));
+
+function membershipImages() {
   if (
     open.value &&
     Array.isArray(frozenAllImages.value) &&
@@ -2182,7 +2255,7 @@ const lightboxImages = computed(() => {
     return frozenAllImages.value;
   }
   return liveImages();
-});
+}
 
 // Opened before the grid had a row (a reload, and always the detached window),
 // the snapshot stays empty and the live list is read instead. It is the grid's
@@ -2365,6 +2438,24 @@ function setLightboxImageById(nextId) {
   // Tag state reset is handled by RailTags' picture-id watcher.
 }
 
+/** Puts a picture read by id into the sequence, after *anchorId*, so next/prev and the filmstrip can reach it. */
+function slotRowIn(row, anchorId) {
+  const list = lightboxImages.value.slice();
+  if (list.some((item) => String(item?.id) === String(row.id))) return;
+  const at = list.findIndex((item) => String(item?.id) === String(anchorId));
+  list.splice(at === -1 ? list.length : at + 1, 0, row);
+  frozenAllImages.value = list;
+  // The stack grew by this read, not by a restructure seen on the grid:
+  // re-record its signature, or the next grid repaint reads the change as
+  // one and sends the reader back to the leader.
+  const stackId = getPictureStackId(row);
+  if (stackId && lightboxStackSignatures.value.has(stackId)) {
+    const next = new Map(lightboxStackSignatures.value);
+    next.set(stackId, getLightboxStackSignature(stackId));
+    lightboxStackSignatures.value = next;
+  }
+}
+
 /**
  * The Edit tab's *Show it*: move to the picture its run made. The grid defers
  * `picture_imported` inserts while the lightbox is open (§9.1), so the result
@@ -2399,22 +2490,7 @@ async function showEditResult(id, sourceId) {
       });
       return;
     }
-    const list = lightboxImages.value.slice();
-    if (!list.some((item) => String(item?.id) === idKey)) {
-      const anchor = String(sourceId ?? fromId);
-      const at = list.findIndex((item) => String(item?.id) === anchor);
-      list.splice(at === -1 ? list.length : at + 1, 0, row);
-      frozenAllImages.value = list;
-      // The stack grew by this read, not by a restructure seen on the grid:
-      // re-record its signature, or the next grid repaint reads the change as
-      // one and sends the reader back to the leader.
-      const stackId = getPictureStackId(row);
-      if (stackId && lightboxStackSignatures.value.has(stackId)) {
-        const next = new Map(lightboxStackSignatures.value);
-        next.set(stackId, getLightboxStackSignature(stackId));
-        lightboxStackSignatures.value = next;
-      }
-    }
+    slotRowIn(row, sourceId ?? fromId);
   }
   setLightboxImageById(idKey);
   void ensureLightboxFilmstripForImage();
@@ -3911,6 +3987,7 @@ function previewDelete(ids) {
 function removePictures(ids) {
   const gone = new Set((ids ?? []).map(String));
   if (!gone.size) return true;
+  if (compare.value?.versions?.some((v) => gone.has(v.id))) compare.value = null;
   filmstripPicks.value = filmstripPicks.value.filter((id) => !gone.has(id));
   const currentId = String(image.value?.id ?? "");
   // The reader may have stepped on while the delete was in flight: then the
@@ -4026,6 +4103,9 @@ function handleKeydown(e) {
   ) {
     return;
   }
+  // `?` is the app's: the keyboard help opens over the lightbox too, and the
+  // shortcuts button above it says so. The lightbox has no `?` of its own.
+  if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) return;
   // Prevent other window keydown listeners (e.g. ImageGrid) from seeing this
   // event while the lightbox is open. Lightbox mounts before ImageGrid so
   // its handler runs first; without this, ImageGrid would process the same
@@ -4041,6 +4121,12 @@ function handleKeydown(e) {
     if (e.key === "Escape") closeFilmstripMenu();
     return;
   }
+  // A key pressed inside an open menu or popover (History) is the menu's: an
+  // arrow there moves between its rows, and Delete or a digit on a row must
+  // not act on the picture behind it. A menu has no scrim, so the dialog
+  // check above misses it. The grid and the global shortcuts already stand
+  // down here; Escape was let through to Vuetify before the stop above.
+  if (e.target?.closest?.(".v-overlay__content")) return;
   if (facePick.state.active && !isEditableElement(e.target)) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -4058,7 +4144,8 @@ function handleKeydown(e) {
   // screen, not only in its instruction box: after marking with the tools the
   // focus is on the picture or a tool. Not under an open menu or dialog: in
   // the workflow picker the highlighted row is not yet the chosen one.
-  // With What on Change, Ctrl+Enter is Run edit. On Skin it does nothing.
+  // With What on Change, Ctrl+Enter is Run edit, or Detail face… while its
+  // button is in Run's place. On Skin it does nothing.
   if (
     e.key === "Enter" &&
     (e.ctrlKey || e.metaKey) &&
@@ -4072,13 +4159,25 @@ function handleKeydown(e) {
     )
   ) {
     e.preventDefault();
-    void editPanelRef.value.submit();
+    if (facePick.state.active) facePick.confirm();
+    else void editPanelRef.value.submit();
     return;
   }
 
-  // Shift held draws every box; a capital typed into a field does not.
-  if (e.key === "Shift") {
-    if (!isTypingTarget(e.target)) shiftHeld.value = true;
+  // Shift alone does nothing (#3811). It is the first half of Shift+← or
+  // Shift+wheel, which leave a hidden chrome hidden, so it must not reveal it.
+  if (e.key === "Shift") return;
+
+  // B held draws every box; a b typed into a field does not, and on the Edit
+  // tab B is the Brush (handlePaintKey, below). Above the hidden-chrome code on
+  // purpose: the boxes show on a bare picture without bringing the chrome back.
+  if (
+    bareLetter(e) === "b" &&
+    !paintActive.value &&
+    !isTypingTarget(e.target) &&
+    !menuOverPicture()
+  ) {
+    boxesHeld.value = true;
     return;
   }
 
@@ -4251,14 +4350,16 @@ function handleKeydown(e) {
     }
   }
 
-  // Space is a focused button's own key. Without this the chrome toggle below
-  // took it, so no button in the pane (a Tasks row's Stop, the Edit tab's Run)
-  // could be pressed with it. Only a keyboard-focused one: a button just
-  // clicked keeps focus without `:focus-visible`, and Space then still hides
-  // the chrome as it always has.
+  // Space is a focused control's own key, in the pane (a Tasks row's Stop, the
+  // Edit tab's Run) and in the top bar (zoom, full screen) alike. Without this
+  // the chrome toggle below took it, so none of them could be pressed with it.
+  // No `:focus-visible` test: Chromium makes a just-clicked button match it
+  // from the first keydown on, so it never told mouse focus apart. Space with
+  // focus on the picture or the page still hides the chrome.
   if (
     (e.key === " " || e.key === "Spacebar") &&
-    e.target?.closest?.(".lightbox-sidebar button:focus-visible")
+    focusedControlOwnsKey(e) &&
+    e.target.closest(".lightbox")
   ) {
     return;
   }
@@ -4340,7 +4441,8 @@ function handleKeydown(e) {
     // time, never a repeat in the Scrapheap).
     if (!isReadOnly.value && image.value?.id != null) {
       e.preventDefault();
-      deleteSelectedHere(e.repeat);
+      // Between versions only the trays' button moves a picture.
+      if (!versionsShown.value) deleteSelectedHere(e.repeat);
     }
   } else if ((e.key === "z" || e.key === "Z") && !e.ctrlKey && !e.metaKey) {
     // Modifier-blind `z` would make Ctrl+Z and Ctrl+Shift+Z (which reports
@@ -4707,7 +4809,7 @@ function pressSortingKey(key) {
   } else if (paintActive.value) {
     return;
   } else if (key === "x") {
-    emit("delete-picture", image.value, { repeat: false });
+    if (!versionsShown.value) emit("delete-picture", image.value, { repeat: false });
   } else if (tagsEditable.value) {
     pressTagKey(key === "q" ? 0 : 1);
   }
@@ -5236,10 +5338,10 @@ watch(
 // A box is drawn while the reader asks about what it outlines. Pointing at a
 // face crop in Info draws that face's box, and clicking the crop keeps it on
 // until clicked again or the picture changes; pointing at a tag the object
-// detector found draws its box; holding Shift draws every box. The one global
+// detector found draws its box; holding B draws every box. The one global
 // switch is the toolbar's Segmentation boxes, which keeps the detection boxes
 // on. Pointing at a face on the picture rings its crop in Info.
-const shiftHeld = ref(false);
+const boxesHeld = ref(false);
 const hoveredFaceIdx = ref(null);
 const pinnedFaceIdxs = ref(new Set());
 const pictureFaceIdx = ref(null);
@@ -5264,9 +5366,9 @@ function nameFacesFromSkinDetail() {
   sidebarTab.value = "info";
   namingFaces.value = true;
 }
-// Shift means "add" to the selection tools, so boxes stand down while they
-// are out, as the face boxes always did.
-const boxesAll = computed(() => shiftHeld.value && !paintActive.value);
+// Boxes stand down while the selection tools are out, also when the Edit tab
+// opens with B still held: B is the Brush there.
+const boxesAll = computed(() => boxesHeld.value && !paintActive.value);
 // The toolbar's Segmentation boxes toggle: every detection box, left on.
 const showDetections = ref(false);
 
@@ -5348,12 +5450,15 @@ watch(
   },
 );
 
-function onShiftKeyup(event) {
-  if (event.key === "Shift") shiftHeld.value = false;
+function onBoxesKeyup(event) {
+  // Whatever is held by now: Shift or Caps Lock may have changed since the
+  // press. And Meta, because macOS sends no keyup for a letter let go while ⌘
+  // is down, which would leave the boxes on.
+  if (letterFromEvent(event) === "b" || event.key === "Meta") releaseBoxes();
 }
 
-function releaseShift() {
-  shiftHeld.value = false;
+function releaseBoxes() {
+  boxesHeld.value = false;
 }
 
 const drawMode = ref(null);
@@ -5616,7 +5721,7 @@ watch(
   },
   { immediate: true },
 );
-// Per picture, moves when the server says that picture's pixels changed (`refreshPicturePixels`): a redraw changes
+// Per picture, moves when the server says that picture's pixels changed (`refreshPicturePixels`): new pixels change
 // the bitmap under the same id and orientation, so the URL alone would be read from the browser's cache. Stepping to
 // another picture moves none, so every other picture is still read from the cache. Nor does a new thumbnail address:
 // the grid swaps its placeholder for the server's own soon after it draws, which says nothing about the pixels.
@@ -5922,6 +6027,7 @@ const paintActive = computed(
 // ── Detail face: pick a face, then the Run popup on the face detailer ─────
 /** The Edit tab's What: change or skin. */
 const editWhat = ref("change");
+const skinFoot = ref(null);
 /** A skin-detail result: the picture it was made from and the people spec it was drawn with. */
 const resultSkin = ref(null);
 /** Then: a Detail face run also draws the result's skin detail on each output. On by default. */
@@ -5948,6 +6054,8 @@ const facePick = useFacePick({
   pictureId: computed(() => image.value?.id ?? null),
   pictureUrl: fullImageSrc,
   runDialogStore,
+  // The Edit tab's checkbox, right above the button that opens the popup.
+  stack: () => editPanelRef.value?.stack() ?? true,
   // Then: the run goes on the original, and the result's skin detail rides along.
   skinDetailThen: () =>
     thenOn.value && resultSkin.value
@@ -6282,8 +6390,18 @@ const comparePosition = ref(50);
 const compareShown = computed(
   () =>
     !!compare.value &&
-    lightboxReady.value &&
+    // Between versions, which are one size, it stays up while the next one loads.
+    (lightboxReady.value || !!compare.value.versions) &&
     String(image.value?.id) === String(compare.value.resultId),
+);
+// The last measure of a picture that had loaded, for the same reason.
+const compareDims = ref({ ...lightboxDims.value });
+watch(
+  [lightboxReady, lightboxDims],
+  ([ready, dims]) => {
+    if (ready) compareDims.value = { ...dims };
+  },
+  { deep: true, immediate: true, flush: "sync" },
 );
 
 // The cut follows the pointer anywhere on the picture. A native range spread
@@ -6318,8 +6436,9 @@ function onCompareEnd(event) {
 function openCompare(next) {
   compare.value = next;
   comparePosition.value = 50;
+  void readCompareVersions(next);
   if (editPanelRef.value?.isDrafting?.()) return;
-  if (document.activeElement?.closest?.(".edit-pane")) focusLightboxCanvas();
+  if (document.activeElement?.closest?.(".edit-pane, .lightbox-skin-foot")) focusLightboxCanvas();
   sidebarTab.value = "info";
 }
 
@@ -6331,8 +6450,13 @@ function closeCompare() {
 
 const COMPARE_SIDES = ["before", "after"];
 
+const compareSideId = (side) =>
+  side === "before" ? compare.value?.beforeId : compare.value?.resultId;
+
 function compareLabel(side) {
   const current = compare.value || {};
+  const version = current.versions?.find((v) => v.id === compareSideId(side));
+  if (version) return version.name;
   return side === "before"
     ? current.beforeLabel || "Before"
     : current.afterLabel || "After";
@@ -6344,6 +6468,127 @@ function leaveCompare(side) {
   const beforeId = compare.value?.beforeId;
   closeCompare();
   if (side === "before" && beforeId) setLightboxImageById(beforeId);
+}
+
+// ── Versions: every try made from one original ────────────────────────────
+// A comparison of two of them lists them all, in the trays that take the
+// filmstrip's place (LightboxVersionTrays). `compare.versions` holds them and
+// `compare.going` the ids on their way to the Scrapheap: nothing moves until
+// the trays' button, and every other way out keeps them all.
+const versionsShown = computed(() => compareShown.value && !!compare.value.versions);
+
+// Left by an arrow key: the comparison is over, and nothing its trays held goes.
+watch(
+  () => String(image.value?.id ?? ""),
+  (id) => {
+    if (compare.value?.versions && id !== String(compare.value.resultId)) compare.value = null;
+  },
+);
+
+// The filmstrip is drawn anew after the trays: it starts on the picture now on screen.
+watch(versionsShown, (shown) => {
+  if (shown) return;
+  filmstripPlaced = false;
+  revealInFilmstrip();
+});
+
+/** Reads the versions of the two pictures of a comparison just opened, when they are two of one picture's. */
+async function readCompareVersions(opened) {
+  const { resultId, beforeId } = opened;
+  if (!beforeId || isReadOnly.value || props.inScrapheap) return;
+  let versions;
+  try {
+    const answer = await getSkinDetailVersions(resultId);
+    const listed = answer?.versions ?? [];
+    const ids = listed.map((v) => String(v.picture_id));
+    if (!ids.includes(String(resultId)) || !ids.includes(String(beforeId))) return;
+    const names = versionNames(listed, answer.original_id);
+    // The stack's own listing: a read of several members by id folds them under their cover.
+    const rows = new Map(
+      (await listStackPictures(answer.stack_id)).map((row) => [String(row.id), row]),
+    );
+    versions = listed
+      .filter((v) => rows.has(String(v.picture_id)))
+      .map((v) => {
+        const id = String(v.picture_id);
+        return {
+          id,
+          name: names.get(v.picture_id),
+          original: v.picture_id === answer.original_id,
+          locked: lockedSetsStore.isLocked(v.picture_id),
+          thumb: pictureThumbnailUrl(v.picture_id),
+          row: rows.get(id),
+        };
+      });
+  } catch (err) {
+    // The comparison stays the plain one, which moves no picture.
+    console.warn(`Could not read the versions of picture ${resultId} to compare them:`, err);
+    return;
+  }
+  // Closed, or another comparison opened, meanwhile.
+  if (toRaw(compare.value) !== opened) return;
+  compare.value = { ...opened, versions, going: [] };
+}
+
+/** The newest pick for each side, counted: an older one still loading gives way to it. */
+const newestPick = { before: 0, after: 0 };
+
+/** Puts a version on one side. The one already there, when it is the other side's, trades places with it. */
+async function showVersion(id, side) {
+  const pick = ++newestPick[side];
+  const versions = compare.value?.versions;
+  if (!versions || compareSideId(side) === id) return;
+  const rowOf = (versionId) => versions.find((v) => v.id === versionId).row;
+  // Read anew after the wait below: the other side may have got another version meanwhile.
+  const sides = () => {
+    const { beforeId, resultId } = compare.value;
+    if (id === (side === "before" ? resultId : beforeId)) return [resultId, beforeId];
+    return side === "before" ? [id, resultId] : [beforeId, id];
+  };
+  // Decoded first, so the picture on screen goes straight from one version to the next.
+  const [, loadId] = sides();
+  if (loadId !== compare.value.resultId) {
+    const next = new Image();
+    next.src = buildFullImageSrc(rowOf(loadId));
+    await next.decode?.().catch((err) =>
+      console.warn(`Could not load version ${loadId} ahead of showing it:`, err),
+    );
+    if (compare.value?.versions !== versions || pick !== newestPick[side]) return;
+  }
+  const shownId = compare.value.resultId;
+  const [beforeId, resultId] = sides();
+  if (resultId !== shownId) slotRowIn(rowOf(resultId), shownId);
+  compare.value = {
+    ...compare.value,
+    beforeId,
+    resultId,
+    beforeSrc: buildFullImageSrc(rowOf(beforeId)),
+  };
+  if (resultId !== shownId) setLightboxImageById(resultId);
+}
+
+/** A version picked from a name's menu: the keyboard goes back to the name. */
+async function pickVersion(id, side) {
+  await showVersion(id, side);
+  await nextTick();
+  lightboxCanvasRef.value?.querySelector(`.paint-compare-tag--${side}`)?.focus();
+}
+
+/** The trays' button: leaves on After, or the first version kept, and moves the going ones to the Scrapheap. */
+function tidyVersions() {
+  const { versions, going, resultId } = compare.value;
+  closeCompare();
+  if (!going.length) return;
+  if (going.includes(resultId)) {
+    const kept = versions.find((v) => !going.includes(v.id));
+    slotRowIn(kept.row, resultId);
+    setLightboxImageById(kept.id);
+  }
+  operationStore.noteNextReceipt(
+    SCRAPHEAP_MOVE_OP_TYPE,
+    `Kept ${versions.length - going.length}`,
+  );
+  emit("delete-picture", null, { ids: [...going], exact: true });
 }
 
 /** A picture's row, from the lightbox's lists or else read by id. */
@@ -7217,8 +7462,8 @@ onMounted(() => {
   updateViewportMetrics();
   window.addEventListener("resize", updateViewportMetrics);
   window.addEventListener("keydown", handleKeydown);
-  window.addEventListener("keyup", onShiftKeyup);
-  window.addEventListener("blur", releaseShift);
+  window.addEventListener("keyup", onBoxesKeyup);
+  window.addEventListener("blur", releaseBoxes);
   document.addEventListener("fullscreenchange", onFullscreenChange);
   document.addEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.addEventListener("pointerdown", handleLightboxPointerDown, true);
@@ -7235,8 +7480,8 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener("resize", updateViewportMetrics);
   window.removeEventListener("keydown", handleKeydown);
-  window.removeEventListener("keyup", onShiftKeyup);
-  window.removeEventListener("blur", releaseShift);
+  window.removeEventListener("keyup", onBoxesKeyup);
+  window.removeEventListener("blur", releaseBoxes);
   document.removeEventListener("fullscreenchange", onFullscreenChange);
   leaveFullscreen();
   document.documentElement.classList.remove(FULLSCREEN_CLASS);
@@ -7366,6 +7611,9 @@ const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);
 let metadataRequestId = 0;
+// The server rating a superseded history read still owes: `{ id, fields,
+// before }`, taken over by the next read of the same picture.
+let pendingServerRating = null;
 let faceBboxesRequestId = 0;
 let detectionBboxesRequestId = 0;
 let comfyWorkflowRequestId = 0;
@@ -7402,9 +7650,39 @@ async function fetchComfyWorkflow(imageId) {
   }
 }
 
-async function fetchLightboxMetadata(imageId) {
+/**
+ * Re-read the open picture's metadata and merge it into `image.value`.
+ *
+ * @param {number|string} imageId - the open picture.
+ * @param {Object} [options]
+ * @param {string[]} [options.serverRating=[]] - the rating fields (`score`,
+ *   `favourite`) to take from the server too. Only the fields an undo or redo
+ *   set: everywhere else the local value may be an edit not stored yet.
+ */
+async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
   if (!imageId || !backendUrl.value) return;
   const requestId = (metadataRequestId += 1);
+  // A newer read of the same picture supersedes this one, so it takes over the
+  // server rating this read still owes, with the rating as this read found it.
+  const carried =
+    pendingServerRating?.id === String(imageId) ? pendingServerRating : null;
+  // A rating or heart given while the read is in flight is newer than the
+  // read, so the server value replaces only one that has not moved since.
+  // A field this read is asked for starts from the rating shown now: a newer
+  // undo of it replaces whatever an older read found.
+  const ratingBefore = {
+    score: image.value?.score,
+    favourite: image.value?.favourite,
+  };
+  for (const field of carried?.fields ?? []) {
+    if (!serverRating.includes(field)) {
+      ratingBefore[field] = carried.before[field];
+    }
+  }
+  const ratingFields = new Set([...(carried?.fields ?? []), ...serverRating]);
+  pendingServerRating = ratingFields.size
+    ? { id: String(imageId), fields: ratingFields, before: ratingBefore }
+    : null;
   try {
     const data = await getPictureMetadata(imageId, {
       smartScore: true,
@@ -7462,6 +7740,11 @@ async function fetchLightboxMetadata(imageId) {
       // source: handleDescriptionUpdate invalidates in-flight requests.
       merged.description = data.description ?? null;
     }
+    for (const field of ratingFields) {
+      const unmoved = image.value[field] === ratingBefore[field];
+      if (data[field] !== undefined && unmoved) merged[field] = data[field];
+    }
+    pendingServerRating = null;
     const currentMeta = image.value?.metadata;
     const dataMeta = data.metadata ?? {};
     if (currentMeta == null || Object.keys(currentMeta).length === 0) {
@@ -8021,6 +8304,21 @@ onPictureSignal(tagUpdate, "named-or-all", fetchLightboxMetadata);
 
 onPictureSignal(descriptionUpdate, "named-or-all", fetchLightboxMetadata);
 
+// An undo or redo made in this window changed the open picture in place. Its
+// echo is suppressed as this window's own, and the ordinary merge keeps the
+// local rating and heart, which are the values the undo just replaced.
+watch(
+  () => operationStore.lastHistoryChange,
+  (change) => {
+    const id = image.value?.id;
+    if (!open.value || id == null) return;
+    const ids = (change?.ids ?? []).map(String);
+    if (!ids.includes(String(id))) return;
+    const serverRating = change?.ratingFields?.[String(id)] ?? [];
+    void fetchLightboxMetadata(id, { serverRating });
+  },
+);
+
 // A smart_score recompute landed somewhere (after a tag edit or a penalised-tag
 // settings change). Re-fetch the open card's metadata so the panel shows the
 // freshly-committed score. Deliberately NOT gated on the open card's id being in
@@ -8085,14 +8383,6 @@ onPictureSignal(orientationUpdate, "named", (id) => {
 onPictureSignal(pixelsUpdate, "named", (id) => {
   void refreshPicturePixels(id);
 });
-
-/** A redraw landed: Then reads the spec it now holds, and the bitmap is read again. One that lands after a step to
- * another picture is not that picture's. */
-function onSkinRedrawn({ pictureId, people }) {
-  if (String(image.value?.id) !== String(pictureId)) return;
-  if (resultSkin.value) resultSkin.value = { ...resultSkin.value, people };
-  void refreshPicturePixels(pictureId);
-}
 
 /** The picture's bytes changed under the same id: re-read its metadata, then show the new bitmap. */
 async function refreshPicturePixels(imageId) {

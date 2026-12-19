@@ -32,6 +32,11 @@ EXT = ".pixlowtest"
 PROG_ID = "PixlStash.OpenWithTest"
 _CLASSES = r"Software\Classes"
 _LAUNCH_WAIT_S = 30
+# The app gives the PowerShell helper 20 s (``open_with._LIST_TIMEOUT_S``). It
+# normally answers in about a second, but its first ``Add-Type`` compile on a
+# busy CI runner has taken longer, and the listing then came back empty. These
+# tests check that the shell starts the handler, not how fast it compiles.
+_HELPER_TIMEOUT_S = 120
 
 _HANDLER_SCRIPT = """import sys
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
@@ -66,8 +71,9 @@ def _assoc_changed() -> None:
 
 
 @pytest.fixture
-def registered_handler(tmp_path):
+def registered_handler(tmp_path, monkeypatch):
     """A handler for EXT that records the file it is opened on in ``marker``."""
+    monkeypatch.setattr(open_with, "_LIST_TIMEOUT_S", _HELPER_TIMEOUT_S)
     script = tmp_path / "handler.py"
     script.write_text(_HANDLER_SCRIPT, encoding="utf-8")
     marker = tmp_path / "opened.txt"
@@ -126,7 +132,7 @@ def test_the_helper_opens_a_listed_handler_when_waited_for(
         open_with._powershell_argv(),
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=_HELPER_TIMEOUT_S,
         env={
             **os.environ,
             "PIXL_HELPER_SOURCE": open_with._WINDOWS_HELPER_SOURCE,

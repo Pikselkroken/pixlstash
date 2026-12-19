@@ -808,6 +808,23 @@
   padding-top: 0;
 }
 
+/* Under the Edit tab, as its own foot is (LightboxEditPanel's `.edit-foot`), and one foot with it: no second rule
+   where that one shows the selection's undo, and none over nothing. */
+.lightbox-skin-foot {
+  flex: none;
+  padding-top: var(--space-4);
+  border-top: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
+}
+
+.lightbox-skin-foot:empty {
+  display: none;
+}
+
+.edit-pane:has(> .edit-foot:not(:empty)) + .lightbox-skin-foot {
+  padding-top: 0;
+  border-top: 0;
+}
+
 /* Detail face on a skin-detail result: draw the skin detail again on each output. */
 .lightbox-then {
   display: flex;
@@ -931,8 +948,8 @@
   box-shadow: inset 0 0 0 1px rgba(var(--v-theme-on-dark-surface), 0.7);
 }
 
-/* The finishing bar, where the paint options float: the pill Crop's
-   options take, holding the mode's one amber action. */
+/* What is picked and the way out, where the paint options float: the pill
+   Crop's options take. The action is the Edit tab's, in Run's place. */
 .face-pick-bar {
   position: absolute;
   top: var(--space-3);
@@ -1148,6 +1165,16 @@
   right: var(--space-3);
   background-color: rgb(var(--v-theme-tertiary));
   color: rgb(var(--v-theme-on-tertiary));
+}
+
+/* The version under this name is on its way to the Scrapheap. */
+.paint-compare-going {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-2);
+  padding-left: var(--space-2);
+  border-left: 1px solid currentColor;
 }
 
 .paint-compare-split {
