@@ -1,8 +1,11 @@
 <template>
   <!-- One operation's page: which workflows its menu lists. PixlStash's own
        first, then the owner's ticked ones in menu order, then the rest of
-       their workflows, each saying whether it fits. -->
-  <section class="owp" :aria-labelledby="headId">
+       their workflows, each saying whether it fits. The rows are selected,
+       opened and deleted as the grid's cards are: `WorkflowsView` listens on
+       this root and reads the row off its `data-key`. The root takes focus so
+       a click beside the rows keeps Ctrl+A on them. -->
+  <section class="owp" :aria-labelledby="headId" tabindex="-1">
     <header class="owp-head">
       <div class="owp-head-text">
         <h2 :id="headId" class="owp-title">
@@ -36,7 +39,14 @@
         <span>PixlStash · tested</span>
       </div>
       <ul v-if="builtIns.length" class="owp-box">
-        <li v-for="card in builtIns" :key="card.id" class="owp-row">
+        <li
+          v-for="card in builtIns"
+          :key="card.id"
+          class="owp-row"
+          :class="{ 'owp-row--selected': selected.includes(card.id) }"
+          :data-key="card.id"
+          :tabindex="card.id === cursor ? 0 : -1"
+        >
           <span class="owp-handle owp-handle--none" aria-hidden="true"></span>
           <v-checkbox-btn
             class="owp-check"
@@ -49,6 +59,7 @@
           <span class="owp-name" :class="{ 'owp-name--off': off.has(card.id) }">{{
             card.name
           }}</span>
+          <FavouriteHeart v-if="isFavourite(card)" passive />
           <span class="owp-badge">Built-in</span>
           <OperationFitStatus :fit="fitOf(card)" />
           <span class="owp-act"></span>
@@ -70,7 +81,10 @@
           v-for="(card, index) in listed"
           :key="card.id"
           class="owp-row"
+          :data-key="card.id"
+          :tabindex="card.id === cursor ? 0 : -1"
           :class="{
+            'owp-row--selected': selected.includes(card.id),
             'owp-row--dragging': dragFrom === index,
             'owp-row--over': dragOver === index && dragFrom !== index,
           }"
@@ -106,6 +120,7 @@
             @update:model-value="() => setListed(card.id, false)"
           />
           <span class="owp-name">{{ card.name }}</span>
+          <FavouriteHeart v-if="isFavourite(card)" passive />
           <OperationFitStatus :fit="fitOf(card)" />
           <span class="owp-act">
             <AppButton
@@ -142,7 +157,12 @@
           v-for="card in others"
           :key="card.id"
           class="owp-row"
-          :class="{ 'owp-row--dim': fitOf(card).static }"
+          :class="{
+            'owp-row--selected': selected.includes(card.id),
+            'owp-row--dim': fitOf(card).static,
+          }"
+          :data-key="card.id"
+          :tabindex="card.id === cursor ? 0 : -1"
         >
           <span class="owp-handle owp-handle--none" aria-hidden="true"></span>
           <v-checkbox-btn
@@ -155,6 +175,7 @@
             @update:model-value="() => setListed(card.id, true)"
           />
           <span class="owp-name">{{ card.name }}</span>
+          <FavouriteHeart v-if="isFavourite(card)" passive />
           <span v-if="card.built_in" class="owp-badge">Built-in</span>
           <OperationFitStatus :fit="fitOf(card)" />
           <span class="owp-act">
@@ -199,6 +220,7 @@ import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import { useRouter } from "vue-router";
 import { VIcon } from "vuetify/components";
 
+import FavouriteHeart from "../widgets/FavouriteHeart.vue";
 import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import OperationConvertDialog from "./OperationConvertDialog.vue";
@@ -206,6 +228,7 @@ import OperationFitStatus from "./OperationFitStatus.vue";
 import {
   deleteWorkflow,
   duplicateWorkflow,
+  faceDetailerCopyWorkflow,
   getWorkflowCard,
   inpaintCopyWorkflow,
   outpaintCopyWorkflow,
@@ -220,6 +243,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
+import { useFavouritesStore } from "../../stores/useFavouritesStore";
 import { errorMessage } from "../../utils/apiError";
 import {
   FIT_CACHE_KEY,
@@ -233,8 +257,14 @@ import {
 const props = defineProps({
   /** The operation's id: `character_sheet`, `inpaint`, ... */
   operation: { type: String, required: true },
+  /** Ids of the selected workflows. */
+  selected: { type: Array, default: () => [] },
+  /** The id of the row the keyboard is on, the one row Tab stops on. */
+  cursor: { type: String, default: "" },
 });
 
+const favourites = useFavouritesStore();
+const isFavourite = (card) => favourites.isFavourite("workflow", card.id);
 const store = useWorkflowsStore();
 const operations = useWorkflowOperationsStore();
 const tasksStore = useTasksStore();
@@ -292,6 +322,14 @@ const others = computed(() => {
   const fit = (card) => (op.value.whyNot(card) ? 1 : 0);
   return rest.sort((a, b) => fit(a) - fit(b) || byName(a, b));
 });
+
+/** Every row, top to bottom: the order the arrow keys and Shift walk. */
+const rows = computed(() => [
+  ...builtIns.value,
+  ...listed.value,
+  ...others.value,
+]);
+defineExpose({ rows });
 
 // ── Whether each one fits ────────────────────────────────────────────────
 //
@@ -542,12 +580,13 @@ const ACTIONS = {
   convert: { label: "Convert", icon: "auto-fix" },
   clone: { label: "Clone & edit", icon: "content-copy" },
 };
-// ponytail: no converter yet for object sheets, image to image and face
-// detailers. One gets Convert by being listed here.
+// ponytail: no converter yet for object sheets and image to image. One gets
+// Convert by being listed here.
 const CONVERTERS = {
   character_sheet: sheetCopyWorkflow,
   inpaint: inpaintCopyWorkflow,
   outpaint: outpaintCopyWorkflow,
+  face_detailer: faceDetailerCopyWorkflow,
 };
 /** As much of a reason as goes in the link to ComfyUI. The desktop app refuses
  * a longer one, or a link past 2048 characters (`electron/src/urlPolicy.ts`). */
@@ -797,6 +836,9 @@ async function cloneAndEdit(card, asked, name) {
   padding: 0 var(--space-4);
   border-top: 1px solid rgb(var(--v-theme-divider));
   font-size: var(--text-sm);
+  cursor: pointer;
+  /* A Shift-click selects rows, not the words between them. */
+  user-select: none;
 }
 
 .owp-row:first-child {
@@ -805,6 +847,12 @@ async function cloneAndEdit(card, asked, name) {
 
 .owp-row:hover {
   background: var(--hover-wash);
+}
+
+/* The one selection mark (style.css), as on the model shelf's rows. */
+.owp-row--selected {
+  background: var(--active-wash);
+  box-shadow: var(--selection-edge);
 }
 
 .owp-row--dragging {
