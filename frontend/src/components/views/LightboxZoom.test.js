@@ -441,6 +441,22 @@ describe("Lightbox zoom - snap stops", () => {
     expect(zoomLabel(wrapper)).toBe("50%");
   });
 
+  it("leaves Z held with Ctrl, Alt or Meta alone", async () => {
+    const wrapper = await openMeasured();
+    for (const held of [
+      { altKey: true },
+      { altKey: true, shiftKey: true },
+      { metaKey: true, altKey: true },
+    ]) {
+      press(held.shiftKey ? "Z" : "z", held);
+      await wrapper.vm.$nextTick();
+      expect(zoomLabel(wrapper), JSON.stringify(held)).toBe("50%");
+    }
+    press("z");
+    await wrapper.vm.$nextTick();
+    expect(zoomLabel(wrapper)).toBe("100%");
+  });
+
   it("the button click has identical semantics to Z", async () => {
     const wrapper = await openMeasured();
     const btn = wrapper.find(".zoom-btn");

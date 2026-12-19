@@ -1021,7 +1021,8 @@ const zoomCaption = computed(() => {
 
 /** Z zooms the selected cluster's centre from the rail. */
 function onRailKey(event) {
-  if ((event.key !== "z" && event.key !== "Z") || event.ctrlKey || event.metaKey) return;
+  if (event.key !== "z" && event.key !== "Z") return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
   event.preventDefault();
   zoomIn("clusters", rows.value[selected.value].members[0].picture_id);
 }
@@ -1051,11 +1052,17 @@ function onFieldKey(event) {
   } else if (
     (event.key === "z" || event.key === "Z" || event.key === "Enter") &&
     !event.ctrlKey &&
-    !event.metaKey
+    !event.metaKey &&
+    !event.altKey
   ) {
     event.preventDefault();
     zoomIn("field", shown.value[focusRank.value].picture_id);
-  } else if ((event.key === "c" || event.key === "C") && !event.ctrlKey && !event.metaKey) {
+  } else if (
+    (event.key === "c" || event.key === "C") &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey
+  ) {
     event.preventDefault();
     const m = shown.value[focusRank.value];
     // A probable face is not the person's: there is nothing of theirs to centre on.
