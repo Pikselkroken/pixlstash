@@ -291,8 +291,8 @@ describe("the open lightbox follows a turn made elsewhere", () => {
 });
 
 describe("a picture's new pixels", () => {
-  // A redraw rewrites a picture under the same id: its thumbnail moves, and the full picture gets a `p=` stamp so
-  // the browser reads it again. Stepping between pictures must stamp none of them, or every step refetches.
+  // A redraw rewrites a picture under the same id: the pixels signal gives the full picture a `p=` stamp, so the
+  // browser reads it again. Stepping between pictures must stamp none of them, or every step refetches.
   it("are fetched again for that picture only, never for a step to another", async () => {
     const card = (id, thumb) => ({
       id,
@@ -334,6 +334,34 @@ describe("a picture's new pixels", () => {
     await flush();
     await flush();
     expect(fullImageSrc(wrapper)).toBe("http://test/pictures/8.jpg");
+  });
+
+  // The grid draws a card under an address made from its import date until the server's own arrives. The new
+  // address is not new pixels, so the full picture must not be downloaded a second time.
+  it("are not read into a thumbnail address the server has only now answered", async () => {
+    const card = (version) => ({
+      id: 7,
+      format: "jpg",
+      orientation: 1,
+      tags: [],
+      thumbnail: `http://test/pictures/thumbnails/7.webp?v=${version}`,
+    });
+    metadataOrientation = 1;
+    const wrapper = mount(Lightbox, {
+      props: {
+        open: true,
+        initialImageId: 7,
+        allImages: [card("1700000000")],
+        backendUrl: "http://test",
+      },
+      global: { stubs: STUBS },
+    });
+    await flush();
+    await wrapper.setProps({ allImages: [card("64x48-c5f5bd41")] });
+    await flush();
+    await flush();
+    expect(wrapper.vm.image.thumbnail).toContain("v=64x48-c5f5bd41");
+    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
   });
 });
 

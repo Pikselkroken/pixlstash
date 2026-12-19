@@ -488,7 +488,7 @@
               </template>
               <!-- A box is drawn while the reader asks about what it outlines
                    (a face crop or a detected tag pointed at in Info), every
-                   box while Shift is held, the detection boxes while the
+                   box while B is held, the detection boxes while the
                    Segmentation boxes toggle is pressed, the face boxes while
                    one is being drawn, and a face's box for as long as its crop
                    is clicked on. Out of the way while a selection is being
@@ -940,22 +940,6 @@
           >
             Cancel
           </AppButton>
-          <AppButton
-            size="sm"
-            variant="primary"
-            on-dark
-            key-hint="enter"
-            data-testid="face-pick-confirm"
-            :tooltip="facePick.confirmReason.value"
-            :aria-disabled="facePick.confirmReason.value ? 'true' : undefined"
-            @click.stop="facePick.confirm()"
-          >
-            {{
-              facePick.picked.value.length > 1
-                ? `Detail ${facePick.picked.value.length} faces…`
-                : "Detail face…"
-            }}
-          </AppButton>
         </div>
         <PaintOptionsBar
           v-if="paintActive && !chromeHidden && paintOptionsShown"
@@ -1091,7 +1075,6 @@
         :hidden="chromeHidden"
         :read-only="isReadOnly"
         :picked-ids="filmstripPicks"
-        :ratings="sidebarStore.filmstripRatings"
         :favouritable="!isReadOnly && favouritable"
         @select="selectImageByIndex"
         @pick="onFilmstripPick"
@@ -1102,7 +1085,6 @@
         @visible-range="onFilmstripRange"
         @point="onFilmstripPoint"
         @stack-move="(item, where) => moveStackMember(item.id, where)"
-        @toggle-ratings="sidebarStore.toggleFilmstripRatings()"
         @set-score="(item, n) => ratePicture(filmstripRow(item.id), n)"
         @toggle-favourite="(item) => favouritePicture(filmstripRow(item.id))"
       >
@@ -1251,6 +1233,9 @@
           v-model:what="editWhat"
           :paint="paint"
           :face-picking="facePick.state.active"
+          :face-pick-count="facePick.picked.value.length"
+          :face-pick-reason="facePick.confirmReason.value"
+          @detail-faces="facePick.confirm()"
           :apply-to-ids="applyToIds"
           :comfyui-configured="comfyuiConfigured"
           @show-picture="showEditResult"
@@ -1464,6 +1449,7 @@
                 v-if="image?.id"
                 :picture="image"
                 :paint="paint"
+                :foot="skinFoot"
                 :faces-key="faceBboxes.map((f) => `${f.id}:${f.character_id ?? ''}`).join()"
                 @name-faces="nameFacesFromSkinDetail"
                 @redrawn="onSkinRedrawn"
@@ -1473,6 +1459,13 @@
               />
           </template>
         </LightboxEditPanel>
+        <!-- Skin's Apply, put here by SkinDetailSection: under the tab's scroll area, so it is always on screen. -->
+        <div
+          v-if="editTabAvailable && editWhat === 'skin'"
+          v-show="sidebarTab === 'edit'"
+          ref="skinFoot"
+          class="lightbox-skin-foot"
+        ></div>
       </AppInspector>
     </div>
 
@@ -1638,6 +1631,7 @@ import {
   toggleScore,
 } from "../../utils/utils.js";
 import {
+  focusedControlOwnsKey,
   hasNativeCopyContext,
   isEditableElement,
   isTypingTarget,
@@ -1649,6 +1643,7 @@ import {
   getPictureStackId,
   getStackPositionValue,
   moveStackMemberInOrder,
+  rawRows,
   sortStackMembers,
 } from "../../utils/stack.js";
 import { dedupeTagList, getTagList } from "../../utils/tags.js";
@@ -2172,8 +2167,12 @@ const pendingDeletes = ref(new Map());
 const deletePreview = ref(null);
 
 // Membership source for everything that builds the navigation sequence. While
-// open, read the frozen snapshot; otherwise read live `allImages`.
-const lightboxImages = computed(() => {
+// open, read the frozen snapshot; otherwise read live `allImages`. Plain rows:
+// every edit replaces a row or is held in `liveRatings`, and the sequence, its
+// index and its layout each walk the whole library on every delete (#4156).
+const lightboxImages = computed(() => rawRows(membershipImages()));
+
+function membershipImages() {
   if (
     open.value &&
     Array.isArray(frozenAllImages.value) &&
@@ -2182,7 +2181,7 @@ const lightboxImages = computed(() => {
     return frozenAllImages.value;
   }
   return liveImages();
-});
+}
 
 // Opened before the grid had a row (a reload, and always the detached window),
 // the snapshot stays empty and the live list is read instead. It is the grid's
@@ -4026,6 +4025,9 @@ function handleKeydown(e) {
   ) {
     return;
   }
+  // `?` is the app's: the keyboard help opens over the lightbox too, and the
+  // shortcuts button above it says so. The lightbox has no `?` of its own.
+  if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) return;
   // Prevent other window keydown listeners (e.g. ImageGrid) from seeing this
   // event while the lightbox is open. Lightbox mounts before ImageGrid so
   // its handler runs first; without this, ImageGrid would process the same
@@ -4058,7 +4060,8 @@ function handleKeydown(e) {
   // screen, not only in its instruction box: after marking with the tools the
   // focus is on the picture or a tool. Not under an open menu or dialog: in
   // the workflow picker the highlighted row is not yet the chosen one.
-  // With What on Change, Ctrl+Enter is Run edit. On Skin it does nothing.
+  // With What on Change, Ctrl+Enter is Run edit, or Detail face… while its
+  // button is in Run's place. On Skin it does nothing.
   if (
     e.key === "Enter" &&
     (e.ctrlKey || e.metaKey) &&
@@ -4072,13 +4075,25 @@ function handleKeydown(e) {
     )
   ) {
     e.preventDefault();
-    void editPanelRef.value.submit();
+    if (facePick.state.active) facePick.confirm();
+    else void editPanelRef.value.submit();
     return;
   }
 
-  // Shift held draws every box; a capital typed into a field does not.
-  if (e.key === "Shift") {
-    if (!isTypingTarget(e.target)) shiftHeld.value = true;
+  // Shift alone does nothing (#3811). It is the first half of Shift+← or
+  // Shift+wheel, which leave a hidden chrome hidden, so it must not reveal it.
+  if (e.key === "Shift") return;
+
+  // B held draws every box; a b typed into a field does not, and on the Edit
+  // tab B is the Brush (handlePaintKey, below). Above the hidden-chrome code on
+  // purpose: the boxes show on a bare picture without bringing the chrome back.
+  if (
+    bareLetter(e) === "b" &&
+    !paintActive.value &&
+    !isTypingTarget(e.target) &&
+    !menuOverPicture()
+  ) {
+    boxesHeld.value = true;
     return;
   }
 
@@ -4251,14 +4266,16 @@ function handleKeydown(e) {
     }
   }
 
-  // Space is a focused button's own key. Without this the chrome toggle below
-  // took it, so no button in the pane (a Tasks row's Stop, the Edit tab's Run)
-  // could be pressed with it. Only a keyboard-focused one: a button just
-  // clicked keeps focus without `:focus-visible`, and Space then still hides
-  // the chrome as it always has.
+  // Space is a focused control's own key, in the pane (a Tasks row's Stop, the
+  // Edit tab's Run) and in the top bar (zoom, full screen) alike. Without this
+  // the chrome toggle below took it, so none of them could be pressed with it.
+  // No `:focus-visible` test: Chromium makes a just-clicked button match it
+  // from the first keydown on, so it never told mouse focus apart. Space with
+  // focus on the picture or the page still hides the chrome.
   if (
     (e.key === " " || e.key === "Spacebar") &&
-    e.target?.closest?.(".lightbox-sidebar button:focus-visible")
+    focusedControlOwnsKey(e) &&
+    e.target.closest(".lightbox")
   ) {
     return;
   }
@@ -5236,10 +5253,10 @@ watch(
 // A box is drawn while the reader asks about what it outlines. Pointing at a
 // face crop in Info draws that face's box, and clicking the crop keeps it on
 // until clicked again or the picture changes; pointing at a tag the object
-// detector found draws its box; holding Shift draws every box. The one global
+// detector found draws its box; holding B draws every box. The one global
 // switch is the toolbar's Segmentation boxes, which keeps the detection boxes
 // on. Pointing at a face on the picture rings its crop in Info.
-const shiftHeld = ref(false);
+const boxesHeld = ref(false);
 const hoveredFaceIdx = ref(null);
 const pinnedFaceIdxs = ref(new Set());
 const pictureFaceIdx = ref(null);
@@ -5264,9 +5281,9 @@ function nameFacesFromSkinDetail() {
   sidebarTab.value = "info";
   namingFaces.value = true;
 }
-// Shift means "add" to the selection tools, so boxes stand down while they
-// are out, as the face boxes always did.
-const boxesAll = computed(() => shiftHeld.value && !paintActive.value);
+// Boxes stand down while the selection tools are out, also when the Edit tab
+// opens with B still held: B is the Brush there.
+const boxesAll = computed(() => boxesHeld.value && !paintActive.value);
 // The toolbar's Segmentation boxes toggle: every detection box, left on.
 const showDetections = ref(false);
 
@@ -5348,12 +5365,15 @@ watch(
   },
 );
 
-function onShiftKeyup(event) {
-  if (event.key === "Shift") shiftHeld.value = false;
+function onBoxesKeyup(event) {
+  // Whatever is held by now: Shift or Caps Lock may have changed since the
+  // press. And Meta, because macOS sends no keyup for a letter let go while ⌘
+  // is down, which would leave the boxes on.
+  if (letterFromEvent(event) === "b" || event.key === "Meta") releaseBoxes();
 }
 
-function releaseShift() {
-  shiftHeld.value = false;
+function releaseBoxes() {
+  boxesHeld.value = false;
 }
 
 const drawMode = ref(null);
@@ -5616,20 +5636,15 @@ watch(
   },
   { immediate: true },
 );
-// Per picture, moves when that picture's thumbnail is rebuilt: a redraw changes the bitmap under the same id and
-// orientation, so the URL alone would be read from the browser's cache. Stepping to another picture moves none,
-// so every other picture is still read from the cache.
+// Per picture, moves when the server says that picture's pixels changed (`refreshPicturePixels`): a redraw changes
+// the bitmap under the same id and orientation, so the URL alone would be read from the browser's cache. Stepping to
+// another picture moves none, so every other picture is still read from the cache. Nor does a new thumbnail address:
+// the grid swaps its placeholder for the server's own soon after it draws, which says nothing about the pixels.
 const pixelStamps = ref({});
 function bumpPixelStamp(id) {
   if (id == null) return;
   pixelStamps.value = { ...pixelStamps.value, [id]: (pixelStamps.value[id] ?? 0) + 1 };
 }
-watch(
-  () => [image.value?.id, image.value?.thumbnail],
-  ([id, next], [prevId, prev] = []) => {
-    if (id === prevId && prev && next && next !== prev) bumpPixelStamp(id);
-  },
-);
 const fullImageSrc = computed(() => {
   if (!image.value) return "";
   const src =
@@ -5929,6 +5944,7 @@ const paintActive = computed(
 // ── Detail face: pick a face, then the Run popup on the face detailer ─────
 /** The Edit tab's What: change or skin. */
 const editWhat = ref("change");
+const skinFoot = ref(null);
 /** A skin-detail result: the picture it was made from and the people spec it was drawn with. */
 const resultSkin = ref(null);
 /** Then: a Detail face run also draws the result's skin detail on each output. On by default. */
@@ -5955,6 +5971,8 @@ const facePick = useFacePick({
   pictureId: computed(() => image.value?.id ?? null),
   pictureUrl: fullImageSrc,
   runDialogStore,
+  // The Edit tab's checkbox, right above the button that opens the popup.
+  stack: () => editPanelRef.value?.stack() ?? true,
   // Then: the run goes on the original, and the result's skin detail rides along.
   skinDetailThen: () =>
     thenOn.value && resultSkin.value
@@ -6326,7 +6344,7 @@ function openCompare(next) {
   compare.value = next;
   comparePosition.value = 50;
   if (editPanelRef.value?.isDrafting?.()) return;
-  if (document.activeElement?.closest?.(".edit-pane")) focusLightboxCanvas();
+  if (document.activeElement?.closest?.(".edit-pane, .lightbox-skin-foot")) focusLightboxCanvas();
   sidebarTab.value = "info";
 }
 
@@ -7224,8 +7242,8 @@ onMounted(() => {
   updateViewportMetrics();
   window.addEventListener("resize", updateViewportMetrics);
   window.addEventListener("keydown", handleKeydown);
-  window.addEventListener("keyup", onShiftKeyup);
-  window.addEventListener("blur", releaseShift);
+  window.addEventListener("keyup", onBoxesKeyup);
+  window.addEventListener("blur", releaseBoxes);
   document.addEventListener("fullscreenchange", onFullscreenChange);
   document.addEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.addEventListener("pointerdown", handleLightboxPointerDown, true);
@@ -7242,8 +7260,8 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener("resize", updateViewportMetrics);
   window.removeEventListener("keydown", handleKeydown);
-  window.removeEventListener("keyup", onShiftKeyup);
-  window.removeEventListener("blur", releaseShift);
+  window.removeEventListener("keyup", onBoxesKeyup);
+  window.removeEventListener("blur", releaseBoxes);
   document.removeEventListener("fullscreenchange", onFullscreenChange);
   leaveFullscreen();
   document.documentElement.classList.remove(FULLSCREEN_CLASS);
@@ -7373,6 +7391,9 @@ const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);
 let metadataRequestId = 0;
+// The server rating a superseded history read still owes: `{ id, fields,
+// before }`, taken over by the next read of the same picture.
+let pendingServerRating = null;
 let faceBboxesRequestId = 0;
 let detectionBboxesRequestId = 0;
 let comfyWorkflowRequestId = 0;
@@ -7409,9 +7430,39 @@ async function fetchComfyWorkflow(imageId) {
   }
 }
 
-async function fetchLightboxMetadata(imageId) {
+/**
+ * Re-read the open picture's metadata and merge it into `image.value`.
+ *
+ * @param {number|string} imageId - the open picture.
+ * @param {Object} [options]
+ * @param {string[]} [options.serverRating=[]] - the rating fields (`score`,
+ *   `favourite`) to take from the server too. Only the fields an undo or redo
+ *   set: everywhere else the local value may be an edit not stored yet.
+ */
+async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
   if (!imageId || !backendUrl.value) return;
   const requestId = (metadataRequestId += 1);
+  // A newer read of the same picture supersedes this one, so it takes over the
+  // server rating this read still owes, with the rating as this read found it.
+  const carried =
+    pendingServerRating?.id === String(imageId) ? pendingServerRating : null;
+  // A rating or heart given while the read is in flight is newer than the
+  // read, so the server value replaces only one that has not moved since.
+  // A field this read is asked for starts from the rating shown now: a newer
+  // undo of it replaces whatever an older read found.
+  const ratingBefore = {
+    score: image.value?.score,
+    favourite: image.value?.favourite,
+  };
+  for (const field of carried?.fields ?? []) {
+    if (!serverRating.includes(field)) {
+      ratingBefore[field] = carried.before[field];
+    }
+  }
+  const ratingFields = new Set([...(carried?.fields ?? []), ...serverRating]);
+  pendingServerRating = ratingFields.size
+    ? { id: String(imageId), fields: ratingFields, before: ratingBefore }
+    : null;
   try {
     const data = await getPictureMetadata(imageId, {
       smartScore: true,
@@ -7469,6 +7520,11 @@ async function fetchLightboxMetadata(imageId) {
       // source: handleDescriptionUpdate invalidates in-flight requests.
       merged.description = data.description ?? null;
     }
+    for (const field of ratingFields) {
+      const unmoved = image.value[field] === ratingBefore[field];
+      if (data[field] !== undefined && unmoved) merged[field] = data[field];
+    }
+    pendingServerRating = null;
     const currentMeta = image.value?.metadata;
     const dataMeta = data.metadata ?? {};
     if (currentMeta == null || Object.keys(currentMeta).length === 0) {
@@ -8027,6 +8083,21 @@ function onPictureSignal(signal, gate, act) {
 onPictureSignal(tagUpdate, "named-or-all", fetchLightboxMetadata);
 
 onPictureSignal(descriptionUpdate, "named-or-all", fetchLightboxMetadata);
+
+// An undo or redo made in this window changed the open picture in place. Its
+// echo is suppressed as this window's own, and the ordinary merge keeps the
+// local rating and heart, which are the values the undo just replaced.
+watch(
+  () => operationStore.lastHistoryChange,
+  (change) => {
+    const id = image.value?.id;
+    if (!open.value || id == null) return;
+    const ids = (change?.ids ?? []).map(String);
+    if (!ids.includes(String(id))) return;
+    const serverRating = change?.ratingFields?.[String(id)] ?? [];
+    void fetchLightboxMetadata(id, { serverRating });
+  },
+);
 
 // A smart_score recompute landed somewhere (after a tag edit or a penalised-tag
 // settings change). Re-fetch the open card's metadata so the panel shows the
