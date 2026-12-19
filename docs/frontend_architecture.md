@@ -1274,8 +1274,10 @@ The same shape as the layout dialog, one row down the same `⋯` menu:
 /server-config/captions` address whichever library is open. Two rows, a
 checkbox per type ("Sync tags", "Sync descriptions") with the suffix field for
 new files shown only while the type is on, and an `e.g. image_tags.txt` hint
-that follows what is typed. Nothing is written until Save, which sends all
-four fields; a 400 (an unsafe suffix, or one suffix for both types) shows the
+that follows what is typed. Under "Sync tags", while it is on, "Also run the
+tagger on pictures that have a tags file" sets `tagger_adds_to_captions`. A
+sentence under the intro says a type that is off is not read on import.
+Nothing is written until Save, which sends all five fields; a 400 (an unsafe suffix, or one suffix for both types) shows the
 server's reason and keeps the dialog open. Save stays disabled until the GET
 has applied, since a failed read leaves a valid-looking "everything off" form
 the PATCH would store. A remote owner sees the locality sentence instead of

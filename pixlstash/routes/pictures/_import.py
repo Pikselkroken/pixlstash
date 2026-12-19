@@ -56,6 +56,7 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.character import Character
 from pixlstash.db_models.picture_set import PictureSet
 from pixlstash.db_models.project import Project
+from pixlstash.services.library_settings_service import caption_read_plan
 from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.service.smart_score_invalidation import (
@@ -636,8 +637,18 @@ def register_routes(router, server):
             total_import_bytes_log,
         )
 
+        # Caption files are read only while the library's tags switch is on
+        # (Settings, Libraries, Caption files): a ComfyUI save node writes its
+        # prompt to a ``.txt`` beside the picture, and that is not a caption.
+        caption_plan = caption_read_plan(server.vault.db)
         sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
-        if sidecar_text_by_key:
+        if sidecar_text_by_key and not caption_plan.reads_tags:
+            logger.info(
+                "Import: %d caption file(s) not read; the library's caption "
+                "tags switch is off",
+                len(sidecar_text_by_key),
+            )
+        elif sidecar_text_by_key:
             media_key_set = set(uploaded_file_keys)
             for sidecar_key, raw_text in sidecar_text_by_key.items():
                 # Only consume caption sidecars that have a media file with the
@@ -1041,10 +1052,22 @@ def register_routes(router, server):
                                         session.add(
                                             Tag(tag=tag_value, picture_id=pic.id)
                                         )
+                                    if caption_plan.tagger_adds_to_captions:
+                                        session.add(
+                                            Tag(
+                                                tag=TAG_PENDING_SENTINEL,
+                                                picture_id=pic.id,
+                                            )
+                                        )
                                     replaced_ids.append(pic.id)
                                     changed = True
                                 else:
-                                    if any(is_tag_sentinel(v) for v in existing_values):
+                                    # The tagger also runs on a captioned
+                                    # picture when the library says so: its
+                                    # pending sentinel stays.
+                                    if not caption_plan.tagger_adds_to_captions and any(
+                                        is_tag_sentinel(v) for v in existing_values
+                                    ):
                                         session.exec(
                                             delete(Tag).where(
                                                 Tag.picture_id == pic.id,
@@ -1872,9 +1895,19 @@ def register_routes(router, server):
         # lists). A caption only matches an image in its own folder; one at the
         # top of the drop only matches an image there. Orphan sidecars (no
         # matching staged image) are logged and skipped, not applied.
+        # Read only while the library's caption tags switch is on, as in the
+        # one-shot import.
         sidecar_text_by_key: dict[tuple[str, str], str] = session["sidecar_text_by_key"]
+        caption_plan = caption_read_plan(server.vault.db)
         sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
-        if sidecar_text_by_key:
+        if sidecar_text_by_key and not caption_plan.reads_tags:
+            logger.info(
+                "Staging %s: %d caption file(s) not read; the library's "
+                "caption tags switch is off",
+                staging_id,
+                len(sidecar_text_by_key),
+            )
+        elif sidecar_text_by_key:
             media_keys = {
                 (
                     entry["sidecar_folder"],
@@ -1941,6 +1974,7 @@ def register_routes(router, server):
             set_id=session["set_id"],
             character_id=session["character_id"],
             sidecar_tags_by_key=sidecar_tags_by_key,
+            tagger_adds_to_captions=caption_plan.tagger_adds_to_captions,
             staging_id=staging_id,
             staging_dir=session["staging_dir"],
             origin_client_id=session["origin_client_id"],

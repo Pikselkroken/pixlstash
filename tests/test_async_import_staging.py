@@ -30,12 +30,15 @@ from PIL import Image
 from sqlmodel import select
 
 from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.event_types import EventType
 from pixlstash.routes.pictures import _import as import_routes
 from pixlstash.routes.pictures._helpers import _create_picture_imports
 from pixlstash.server import Server
 from pixlstash.services import model_mover
+from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.services.library_switch_service import LibrarySwitchError
+from pixlstash.tasks import TaskType
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
 from pixlstash.utils import atomic_write
@@ -101,6 +104,19 @@ def _tags_for(srv, picture_id) -> set:
                 for t in s.exec(select(Tag).where(Tag.picture_id == picture_id)).all()
             ]
         )
+    )
+
+
+def _read_captions(srv, *, tagger_adds_to_captions=False):
+    """Switch the library's caption tags on, the opt-in every import that
+    reads a ``.txt`` now needs. Holds the tagger off, so a pending-tag
+    sentinel a test looks for is not consumed under it."""
+    srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
+    srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
+    set_caption_sync(
+        srv.vault.db,
+        sync_tags=True,
+        tagger_adds_to_captions=tagger_adds_to_captions,
     )
 
 
@@ -1015,6 +1031,7 @@ def test_staging_zip_stops_unpacking_when_cancelled(owner_server, monkeypatch):
 
 def test_staging_txt_sidecar_sets_tags(owner_server):
     srv, client = owner_server
+    _read_captions(srv)
     staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
         "staging_id"
     ]
@@ -1061,6 +1078,111 @@ def test_staging_orphan_sidecar_is_skipped_gracefully(owner_server):
     # The image imported fine; the orphan sidecar contributed no tags.
     pic_id = _only_picture_id(srv)
     assert {"alpha", "beta"} & _tags_for(srv, pic_id) == set()
+
+
+# A ``.txt`` beside a picture is read only while the library's caption tags
+# switch is on. ComfyUI save nodes write the prompt there; read as tags, it put
+# the prompt's weights, LoRA names and negative prompt on the picture and kept
+# the tagger off it. "Also run the tagger" keeps the pending sentinel beside
+# the caption's tags.
+
+_PROMPT_FILE = b"masterpiece, (score_9:1.2), <lora:test-style:0.8>, a cat"
+
+
+def _staged_prompt_import(client, stem):
+    return _open_stage_commit(
+        client,
+        lambda c, sid: c.post(
+            f"{API}/pictures/import/staging/{sid}/files",
+            files=[
+                ("file", (f"{stem}.png", _png_bytes(), "image/png")),
+                ("file", (f"{stem}.txt", _PROMPT_FILE, "text/plain")),
+            ],
+        ),
+    )
+
+
+def _one_shot_prompt_import(client, stem):
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[
+            ("file", (f"{stem}.png", _png_bytes((3, 4, 5)), "image/png")),
+            ("file", (f"{stem}.txt", _PROMPT_FILE, "text/plain")),
+        ],
+    )
+    assert r.status_code == 200, r.text
+    assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "importer",
+    [_staged_prompt_import, _one_shot_prompt_import],
+    ids=["staged", "one-shot"],
+)
+def test_a_prompt_file_is_not_read_while_the_caption_switch_is_off(
+    owner_server, importer
+):
+    srv, client = owner_server
+    srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
+    srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
+    set_caption_sync(srv.vault.db, sync_tags=False)
+
+    importer(client, "comfy-prompt")
+
+    tags = _tags_for(srv, _only_picture_id(srv))
+    assert tags == {TAG_PENDING_SENTINEL}, f"the prompt became tags: {tags}"
+
+
+@pytest.mark.parametrize(
+    "importer",
+    [_staged_prompt_import, _one_shot_prompt_import],
+    ids=["staged", "one-shot"],
+)
+def test_the_tagger_also_runs_on_a_captioned_picture_when_asked(owner_server, importer):
+    srv, client = owner_server
+    _read_captions(srv, tagger_adds_to_captions=True)
+
+    importer(client, "captioned")
+
+    tags = _tags_for(srv, _only_picture_id(srv))
+    assert {"a cat", "masterpiece"} <= tags, tags
+    assert TAG_PENDING_SENTINEL in tags, "the tagger is not queued"
+
+
+def test_a_caption_on_a_reimported_duplicate_keeps_the_tagger_queued(owner_server):
+    """A duplicate uploaded again with its caption has its tags replaced by
+    the caption's. With the tagger switch on, the replacement keeps it queued."""
+    srv, client = owner_server
+    _read_captions(srv, tagger_adds_to_captions=True)
+    _one_shot_prompt_import(client, "again")
+    picture_id = _only_picture_id(srv)
+    _give_tags(srv, picture_id, "tagged-by-model")
+
+    _one_shot_prompt_import(client, "again")
+
+    tags = _tags_for(srv, picture_id)
+    assert "tagged-by-model" not in tags and "a cat" in tags, tags
+    assert TAG_PENDING_SENTINEL in tags, "the replaced caption skipped the tagger"
+
+
+def _give_tags(srv, picture_id, *tags):
+    def write(session):
+        for tag in session.exec(select(Tag).where(Tag.picture_id == picture_id)):
+            session.delete(tag)
+        session.add_all(Tag(picture_id=picture_id, tag=t) for t in tags)
+        session.commit()
+
+    srv.vault.db.run_task(write)
+
+
+def test_a_captioned_picture_skips_the_tagger_by_default(owner_server):
+    srv, client = owner_server
+    _read_captions(srv)
+
+    _one_shot_prompt_import(client, "captioned-default")
+
+    tags = _tags_for(srv, _only_picture_id(srv))
+    assert "a cat" in tags and TAG_PENDING_SENTINEL not in tags, tags
 
 
 # A caption sidecar tags only the pictures in its own folder. A dropped folder
@@ -1143,6 +1265,7 @@ def test_a_staged_zip_keeps_each_folders_caption_with_that_folders_picture(
 ):
     srv, client = owner_server
     archive = _zip_bytes(_two_folder_tree("fd-staged-zip"))
+    _read_captions(srv)
 
     status = _open_stage_commit(
         client,
@@ -1158,6 +1281,7 @@ def test_a_staged_zip_keeps_each_folders_caption_with_that_folders_picture(
 
 def test_a_dropped_folder_tree_keeps_each_folders_caption(owner_server):
     srv, client = owner_server
+    _read_captions(srv)
     tree = _two_folder_tree("fd-staged-tree")
 
     status = _open_stage_commit(client, lambda c, sid: _stage_tree(c, sid, tree))
@@ -1168,6 +1292,7 @@ def test_a_dropped_folder_tree_keeps_each_folders_caption(owner_server):
 
 def test_the_one_shot_import_keeps_each_zip_folders_caption(owner_server):
     srv, client = owner_server
+    _read_captions(srv)
     archive = _zip_bytes(_two_folder_tree("fd-one-shot-zip"))
 
     r = client.post(
@@ -1182,6 +1307,7 @@ def test_the_one_shot_import_keeps_each_zip_folders_caption(owner_server):
 
 def test_a_zip_dropped_in_a_folder_takes_captions_from_that_folder(owner_server):
     srv, client = owner_server
+    _read_captions(srv)
     tree = {
         "shoot/fd-zipped.txt": b"test-tag-zipped, test-shoot",
         "shoot/bundle.zip": _zip_bytes({"fd-zipped.png": _sized_png(37, (205, 1, 1))}),
@@ -1198,6 +1324,7 @@ def test_a_zip_in_a_dropped_folder_keeps_its_folders_apart_from_the_drops(
     owner_server,
 ):
     srv, client = owner_server
+    _read_captions(srv)
     tree = _two_folder_tree("fd-nested")
     # The b/ half moves into a zip under shoot/ and is renamed a/ there, so the
     # drop holds an a/ at the top and another inside shoot/tree.zip.
