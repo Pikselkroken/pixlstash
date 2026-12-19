@@ -527,3 +527,19 @@ export function debounce(fn, wait) {
   };
   return debounced;
 }
+
+/**
+ * Whether *text* holds every word of a search, each on its own and in any
+ * order, ignoring case: "qwen image" finds "Qwen 2 Image Edit". Every search
+ * box over workflow and model names reads its text this way, as the Templates
+ * tab always has. A blank search matches everything.
+ *
+ * @param {string} text - what is searched: a name, or names joined.
+ * @param {string} query - what the person typed.
+ * @returns {boolean} whether every word is found.
+ */
+export function hasEveryWord(text, query) {
+  const words = String(query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const haystack = String(text ?? "").toLowerCase();
+  return words.every((word) => haystack.includes(word));
+}

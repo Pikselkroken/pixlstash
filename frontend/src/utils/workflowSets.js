@@ -25,6 +25,7 @@
 // lists them under `In no set yet`.
 
 import { favouritesFirst } from "../stores/useFavouritesStore";
+import { hasEveryWord } from "./utils";
 import {
   fileKindLabel,
   fileTime,
@@ -956,16 +957,17 @@ export function rowBaseModel(row) {
 /**
  * Does a shelf row match the picker's filter? The name the shelf shows, so
  * typing what is on screen finds it, and the filename, for someone typing what
- * is on disk (#1574).
+ * is on disk (#1574). Each word typed is found on its own, in any order.
  *
  * @param {Object} row - a shelf row.
  * @param {string} needle - the trimmed, lowercased filter text.
  */
 export function rowMatches(row, needle) {
   if (!needle) return true;
-  return `${modelName(row).text}\n${row?.filename || ""}`
-    .toLowerCase()
-    .includes(needle);
+  return hasEveryWord(
+    `${modelName(row).text}\n${row?.filename || ""}`,
+    needle,
+  );
 }
 
 /**

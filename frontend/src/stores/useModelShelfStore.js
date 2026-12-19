@@ -41,6 +41,7 @@ import { useNoticeStore } from "./useNoticeStore";
 import { favouritesFirst, useFavouritesStore } from "./useFavouritesStore";
 import { useOperationStore } from "./useOperationStore";
 import { errorDetail } from "../utils/apiError";
+import { hasEveryWord } from "../utils/utils";
 import {
   adapterKindKey,
   adapterKindLabel,
@@ -2483,7 +2484,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     // A loaded row also matches by filename, but a row is only here when its
     // block was fetched, so the name the member's card shows (and its label)
     // count too: a set must not drop out because its kind was never fetched.
-    const hit = (text) => (text ?? "").toLowerCase().includes(needle);
+    const hit = (text) => hasEveryWord(text, needle);
     return allHandMadeGroups.value.filter(
       (group) =>
         hit(setLabel(group.set)) ||
