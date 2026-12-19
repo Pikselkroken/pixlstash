@@ -43,9 +43,12 @@
     </button>
 
     <Teleport :disabled="!floating" to="body">
+      <!-- The closed menu stays mounted for its fade, so `inert` keeps its
+           search box and rows out of the Tab order and the accessibility tree. -->
       <div
         ref="menuRef"
         class="ate-menu ctx-menu"
+        :inert="!menuOpen || undefined"
         :style="[menuStyle, { maxWidth: flyoutMaxWidth }]"
         :class="{
           open: menuOpen,
