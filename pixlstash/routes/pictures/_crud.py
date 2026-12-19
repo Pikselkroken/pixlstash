@@ -176,6 +176,14 @@ class PictureFullMetadataResponse(BaseModel):
             "animated GIF/WebP/PNG. Null when the file cannot be read."
         ),
     )
+    duration_seconds: Optional[float] = Field(
+        default=None,
+        description=(
+            "A video's length in seconds: its frame count over its frame rate, "
+            "the length its storyboard's tiles are spaced over. Null for a "
+            "still, an animated image, or a video that reports no frame rate."
+        ),
+    )
     locked: bool = Field(
         default=False,
         description=(
@@ -1214,6 +1222,7 @@ def register_routes(router, server):
             pic_dict["metadata"] = embedded_metadata
 
         pic_dict["frame_count"] = ImageUtils.frame_count(file_path)
+        pic_dict["duration_seconds"] = ImageUtils.video_duration(file_path)
 
         if embedded_metadata:
             logger.debug(

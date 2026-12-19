@@ -25,6 +25,9 @@ vi.mock("../../utils/apiClient", async () => ({
       if (String(url).includes("/recipe")) {
         return { data: { available: false, reason: "no_prompt_chunk" } };
       }
+      if (String(url).includes("/pictures/9/metadata")) {
+        return { data: { id: 9, format: "mp4", duration_seconds: 12.5 } };
+      }
       if (String(url).includes("/workflow")) {
         const e = new Error("no workflow");
         e.response = { status: 404 };
@@ -101,7 +104,9 @@ describe("the clip in the filmstrip band", () => {
   it("shows a video's frames, from its storyboard at the thumbnail's version", async () => {
     const w = await openOn(9);
     expect(bandSwitch(w).exists()).toBe(true);
-    expect(board(w).props("src")).toBe("/api/v1/pictures/storyboards/9.webp?v=a1");
+    expect(board(w).props("src")).toBe(
+      "/api/v1/pictures/storyboards/9.webp?v=a1&layout=2",
+    );
   });
 
   it("shows nothing of the kind on a picture", async () => {
@@ -131,5 +136,45 @@ describe("the clip in the filmstrip band", () => {
   it("hands the strip the lightbox's own video to follow and seek", async () => {
     const w = await openOn(9);
     expect(board(w).props("media")).toBe(w.find("video").element);
+  });
+
+  it("gives the strip the server's length and the first shown frame's time", async () => {
+    // jsdom has no requestVideoFrameCallback: the test presents the frames.
+    const frames = [];
+    HTMLVideoElement.prototype.requestVideoFrameCallback = (cb) =>
+      frames.push(cb);
+    try {
+      const w = await openOn(9);
+      expect(board(w).props("length")).toBe(12.5);
+      const video = w.find("video").element;
+      video.dispatchEvent(new Event("loadstart"));
+      expect(board(w).props("origin")).toBe(null);
+      frames.at(-1)(0, { mediaTime: 5 });
+      await flush();
+      expect(board(w).props("origin")).toBe(5);
+      // A new load (the next clip in the element) starts over, and a frame
+      // the old load asked for does not count.
+      const stale = frames.at(-1);
+      video.dispatchEvent(new Event("loadstart"));
+      await flush();
+      expect(board(w).props("origin")).toBe(null);
+      stale(0, { mediaTime: 9 });
+      await flush();
+      expect(board(w).props("origin")).toBe(null);
+      frames.at(-1)(0, { mediaTime: 0 });
+      await flush();
+      expect(board(w).props("origin")).toBe(0);
+    } finally {
+      delete HTMLVideoElement.prototype.requestVideoFrameCallback;
+    }
+  });
+
+  it("keeps the server's length when the grid hands over a new list", async () => {
+    const w = await openOn(9);
+    expect(board(w).props("length")).toBe(12.5);
+    // A grid refresh: the same pictures, as grid rows, which carry no length.
+    await w.setProps({ allImages: PICTURES.map((p) => ({ ...p })) });
+    await flush();
+    expect(board(w).props("length")).toBe(12.5);
   });
 });
