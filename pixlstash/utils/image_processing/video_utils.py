@@ -30,9 +30,14 @@ VIDEO_EXTENSIONS = (".mp4", ".webm", ".avi", ".mov", ".mkv")
 # through costs well under a second at this length; longer clips seek.
 STORYBOARD_READ_THROUGH_MAX_FRAMES = 600
 
-# How far before its target ``VideoUtils.frame_at`` first seeks, in ms. It
-# doubles each time a seek lands past the target or past the end.
+# How far before its target ``VideoUtils.frame_at`` first seeks, in ms. A seek
+# that lands past the target is moved back by a step measured from where it
+# landed, up to ``_FRAME_AT_LATE_CORRECTIONS`` times. Past those, and after a
+# seek past the end, the margin doubles each time, which ends at the start.
 _FRAME_AT_MARGIN_MS = 1000.0
+# One measured step usually lands before the target. The other two cover a
+# landing in a stretch at another rate, where the measured rate is wrong.
+_FRAME_AT_LATE_CORRECTIONS = 3
 # Frame times are float ms; a frame this close to a moment counts as at it.
 _FRAME_TIME_EPSILON_MS = 0.5
 # Frames closer in time than this are one moment, as a browser treats them.
@@ -218,6 +223,22 @@ def _matroska_tags(handle, file_size: int) -> dict:
                         tags.setdefault(name.lower(), value)
         pos += size
     return tags
+
+
+def _seek_ratio(cap: cv2.VideoCapture, landed_ms: float) -> float:
+    """How far a landing moves per ms of seek, just after *landed_ms*.
+
+    The average rate times the frame interval there, read by grabbing the
+    next frame. At least 1: where frames come faster than average the
+    landing moves less than the seek, and a full step back is still the
+    safe one. That is also the answer when there is no next frame, or no
+    reported rate.
+    """
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    if fps <= 0 or not cap.grab():
+        return 1.0
+    interval = cap.get(cv2.CAP_PROP_POS_MSEC) - landed_ms
+    return max(1.0, fps * interval / 1000.0)
 
 
 class VideoUtils:
@@ -512,13 +533,21 @@ class VideoUtils:
         while the next read fails. The time ``CAP_PROP_POS_MSEC`` reads back
         after a ``grab()`` is exact, though: it is the decoded frame's own
         timestamp. So this seeks to a point before the target, checks where
-        it landed, seeks further back if it landed late or nowhere, and then
-        reads forward to the target. That costs about one keyframe interval
-        of decoding per call, whatever the clip's length.
+        it landed, and then reads forward to the target. A seek lands late
+        in a slow stretch: OpenCV counts frames from the keyframe at the
+        average rate, so each second of seek there moves the landing by the
+        average rate times the stretch's frame interval. The next seek is
+        moved back by how late it landed, plus the margin, divided by that
+        ratio, measured from the frame after the landing. Doubling the margin
+        instead took up to ten seeks, each decoding from a keyframe. A seek
+        that lands nowhere, past the end, is moved back by a doubling margin.
+        That costs about one keyframe interval of decoding per call, whatever
+        the clip's length.
         """
         margin = _FRAME_AT_MARGIN_MS
+        corrections = 0
+        start = max(0.0, target_ms - margin)
         while True:
-            start = max(0.0, target_ms - margin)
             if not cap.set(cv2.CAP_PROP_POS_MSEC, start):
                 logger.warning(
                     "%s: the decoder refused a seek to %.0f ms "
@@ -534,8 +563,15 @@ class VideoUtils:
                 # is, even when its own time is after the target.
                 if landed <= target_ms + _FRAME_TIME_EPSILON_MS or start == 0.0:
                     break
+                if corrections < _FRAME_AT_LATE_CORRECTIONS:
+                    corrections += 1
+                    late_by = landed - target_ms + _FRAME_AT_MARGIN_MS
+                    ratio = _seek_ratio(cap, landed)
+                    start = max(0.0, start - late_by / ratio)
+                    continue
             elif start == 0.0:
                 return None
+            start = max(0.0, start - margin)
             margin *= 2
         ok, frame = cap.retrieve()
         if not ok or frame is None:

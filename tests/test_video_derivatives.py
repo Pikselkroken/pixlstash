@@ -200,6 +200,49 @@ def test_frame_at_is_the_frame_on_screen_at_its_time(
         cap.release()
 
 
+class _CountedSeeks:
+    """A capture that counts its seeks."""
+
+    def __init__(self, cap):
+        self._cap = cap
+        self.seeks = 0
+
+    def __getattr__(self, name):
+        return getattr(self._cap, name)
+
+    def set(self, prop, value):
+        self.seeks += 1
+        return self._cap.set(prop, value)
+
+
+def test_a_late_seek_is_corrected_in_at_most_three_seeks(tmp_path):
+    """30 s at 60 fps, then 90 s at 5 fps, with a keyframe every 250 frames.
+    In the slow part OpenCV counts frames at the average rate from a keyframe
+    far back, and lands up to a minute past the target. Doubling the margin
+    took up to 6 seeks for these frames; a step measured from the landing
+    takes at most 3. Later targets land past the end, which still doubles."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    fast, slow = 30 * 60, 90 * 5
+    clip = str(tmp_path / "sparse-keyframes.mp4")
+    retime = f"settb=1/1000,setpts='if(lt(N,{fast}),N*1000/60,30000+(N-{fast})*200)'"
+    cmd = [exe, "-y", "-loglevel", "error", "-f", "lavfi"]
+    cmd += ["-i", "color=c=gray:size=32x16:rate=60", "-frames:v", str(fast + slow)]
+    cmd += ["-vf", retime, "-fps_mode", "passthrough", "-enc_time_base", "1:1000"]
+    subprocess.run([*cmd, "-c:v", "mpeg4", "-q:v", "5", "-g", "250", clip], check=True)
+    cap = cv2.VideoCapture(clip)
+    try:
+        for target in (35_130, 40_130, 45_130, 50_130):  # between two frames
+            counted = _CountedSeeks(cap)
+            found = VideoUtils.frame_at(counted, clip, float(target))
+            assert found is not None, target
+            # The last 5 fps frame at or before the target.
+            assert found[1] == pytest.approx(target - 130, abs=0.5), target
+            assert counted.seeks <= 3, (target, counted.seeks)
+    finally:
+        cap.release()
+
+
 class _RetrieveFailsAt:
     """A capture that decodes the frame at *failing_ms* but cannot hand it
     over, as a damaged frame in a long clip does."""
