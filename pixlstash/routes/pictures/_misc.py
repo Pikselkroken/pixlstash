@@ -349,6 +349,23 @@ def register_routes(router, server):
         # the historical behaviour; when false, outputs skip the stack but still
         # inherit the source's set/project/face associations.
         stack = bool(payload.get("stack", True))
+        # Skin detail: False keeps the earlier results of the same original (Apply as a new picture).
+        replace = bool(payload.get("replace", True))
+        if name == skin_detail_service.PLUGIN_NAME:
+            people = parameters.get("people")
+            if not isinstance(people, str):
+                # The object form is measured as the text it is kept as.
+                try:
+                    people = json.dumps(people) if people is not None else ""
+                except (TypeError, ValueError, RecursionError) as exc:
+                    raise HTTPException(
+                        status_code=422, detail="The people setting is not valid JSON."
+                    ) from exc
+            if len(people) > skin_detail_service.MAX_PEOPLE_TEXT:
+                raise HTTPException(
+                    status_code=422,
+                    detail="The people setting is too long to draw.",
+                )
 
         raw_captions = payload.get("captions")
         captions: list[str] | None = None
@@ -383,6 +400,8 @@ def register_routes(router, server):
                 result.get("output_picture_ids") or [],
                 result.get("created_picture_ids") or [],
                 allowed=scope_allowed,
+                people=skin_detail_service.people_text(parameters.get("people")),
+                replace=replace,
             )
             moved, kept = (
                 scrapheap_pictures(server, request, replaced) if replaced else ([], [])

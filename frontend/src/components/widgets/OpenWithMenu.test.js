@@ -206,8 +206,10 @@ describe("the Open with submenu", () => {
     await flushPromises();
     expect(rowTexts(wrapper)).toEqual(["No apps found for this file type"]);
     expect(
-      openWithWrap(wrapper).find(".ctx-submenu button").attributes("disabled"),
-    ).toBeDefined();
+      openWithWrap(wrapper)
+        .find(".ctx-submenu button")
+        .attributes("aria-disabled"),
+    ).toBe("true");
 
     // An empty answer may be a tool that failed once: never cached.
     listOpenWithApps.mockResolvedValue({

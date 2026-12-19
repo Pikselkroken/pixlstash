@@ -237,7 +237,8 @@
 // whole reason the context menu lives here and not in the view: every tooltip
 // below is a refusal sentence, and a second copy of them would drift.
 
-import { computed, h, onMounted, onUnmounted, ref } from "vue";
+import { computed, h, onMounted, onUnmounted, ref, watch } from "vue";
+import { VIcon } from "vuetify/components";
 
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
@@ -260,6 +261,7 @@ import {
   MAX_BASE_MODEL_LOOKUP,
   trashName,
 } from "../../utils/modelShelf";
+import { COVER_OUTLINE } from "../../utils/iconPaths";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { withRef } from "../../utils/withRef.js";
 import { hideSetsVerb } from "../../utils/workflowSets";
@@ -326,6 +328,9 @@ const contextOpen = ref(false);
 const contextSetKey = ref("");
 /** `[x, y]` in client coordinates - what v-menu's `target` takes. */
 const contextAt = ref([0, 0]);
+// What had focus when the context menu opened: the row, as a rule. A `target`
+// menu has no activator, so Vuetify has nothing to hand focus back to on close.
+let contextOpener = null;
 
 /**
  * Open the context menu at a pointer.
@@ -338,10 +343,25 @@ const contextAt = ref([0, 0]);
  * @param {number} y - clientY.
  */
 function openContextMenu(x, y, setKey = "") {
+  const active = document.activeElement;
+  contextOpener = active && active !== document.body ? active : null;
   contextSetKey.value = setKey;
   contextAt.value = [x, y];
   contextOpen.value = true;
 }
+
+// Closing hands focus back to the opener, but only when nothing else took it:
+// focus still in the closing menu, or dropped to the page with its rows. A verb
+// that opens a dialog moves focus after this runs, so the dialog still wins.
+watch(contextOpen, (open) => {
+  if (open) return;
+  const opener = contextOpener;
+  contextOpener = null;
+  if (!opener?.isConnected) return;
+  const active = document.activeElement;
+  if (!active || active === document.body || active.closest(".shelf-menu"))
+    opener.focus();
+});
 
 const single = computed(() => store.selectedRows.length === 1);
 
@@ -1136,10 +1156,12 @@ const VerbItems = (props) => {
       },
       [
         title ? h(Tooltip, { text: title, activator: "parent" }) : null,
-        h("i", {
-          class: `v-icon mdi ${icon} ctx-icon`,
-          "aria-hidden": "true",
-        }),
+        icon.startsWith("svg:")
+          ? h(VIcon, { class: "ctx-icon", icon })
+          : h("i", {
+              class: `v-icon mdi ${icon} ctx-icon`,
+              "aria-hidden": "true",
+            }),
         h("span", { class: "ctx-label-text" }, label),
         kbd ? h("span", { class: "ctx-shortcut" }, kbd) : null,
       ],
@@ -1288,7 +1310,7 @@ const VerbItems = (props) => {
     // their reason on a selection that is not a run's member: this is where a
     // reader who has never opened a stack finds out that opening one is a
     // gesture, which a hidden item could never tell them.
-    item("mdi-arrow-collapse-up", "Make this the cover", {
+    item(COVER_OUTLINE, "Make this the cover", {
       verb: "make-cover",
       on: () => props.onVerb("make-cover"),
       disabled: !props.coverable,
@@ -1424,8 +1446,18 @@ const VerbItems = (props) => {
   ];
 };
 
+// `tabindex` and the handler are the count menu's: arrows move between rows.
 const VerbMenu = (props) =>
-  h("div", { class: "ctx-menu shelf-menu", role: "menu" }, VerbItems(props));
+  h(
+    "div",
+    {
+      class: "ctx-menu shelf-menu",
+      role: "menu",
+      tabindex: -1,
+      onKeydown: onMenuKeydown,
+    },
+    VerbItems(props),
+  );
 
 // The opener the view calls, and the gates the suite asserts directly rather
 // than through seven `title` strings. Last in the file because `defineExpose`
