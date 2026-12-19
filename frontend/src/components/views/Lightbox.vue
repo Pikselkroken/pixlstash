@@ -488,7 +488,7 @@
               </template>
               <!-- A box is drawn while the reader asks about what it outlines
                    (a face crop or a detected tag pointed at in Info), every
-                   box while Shift is held, the detection boxes while the
+                   box while B is held, the detection boxes while the
                    Segmentation boxes toggle is pressed, the face boxes while
                    one is being drawn, and a face's box for as long as its crop
                    is clicked on. Out of the way while a selection is being
@@ -4080,9 +4080,20 @@ function handleKeydown(e) {
     return;
   }
 
-  // Shift held draws every box; a capital typed into a field does not.
-  if (e.key === "Shift") {
-    if (!isTypingTarget(e.target)) shiftHeld.value = true;
+  // Shift alone does nothing (#3811). It is the first half of Shift+← or
+  // Shift+wheel, which leave a hidden chrome hidden, so it must not reveal it.
+  if (e.key === "Shift") return;
+
+  // B held draws every box; a b typed into a field does not, and on the Edit
+  // tab B is the Brush (handlePaintKey, below). Above the hidden-chrome code on
+  // purpose: the boxes show on a bare picture without bringing the chrome back.
+  if (
+    bareLetter(e) === "b" &&
+    !paintActive.value &&
+    !isTypingTarget(e.target) &&
+    !menuOverPicture()
+  ) {
+    boxesHeld.value = true;
     return;
   }
 
@@ -5242,10 +5253,10 @@ watch(
 // A box is drawn while the reader asks about what it outlines. Pointing at a
 // face crop in Info draws that face's box, and clicking the crop keeps it on
 // until clicked again or the picture changes; pointing at a tag the object
-// detector found draws its box; holding Shift draws every box. The one global
+// detector found draws its box; holding B draws every box. The one global
 // switch is the toolbar's Segmentation boxes, which keeps the detection boxes
 // on. Pointing at a face on the picture rings its crop in Info.
-const shiftHeld = ref(false);
+const boxesHeld = ref(false);
 const hoveredFaceIdx = ref(null);
 const pinnedFaceIdxs = ref(new Set());
 const pictureFaceIdx = ref(null);
@@ -5270,9 +5281,9 @@ function nameFacesFromSkinDetail() {
   sidebarTab.value = "info";
   namingFaces.value = true;
 }
-// Shift means "add" to the selection tools, so boxes stand down while they
-// are out, as the face boxes always did.
-const boxesAll = computed(() => shiftHeld.value && !paintActive.value);
+// Boxes stand down while the selection tools are out, also when the Edit tab
+// opens with B still held: B is the Brush there.
+const boxesAll = computed(() => boxesHeld.value && !paintActive.value);
 // The toolbar's Segmentation boxes toggle: every detection box, left on.
 const showDetections = ref(false);
 
@@ -5354,12 +5365,15 @@ watch(
   },
 );
 
-function onShiftKeyup(event) {
-  if (event.key === "Shift") shiftHeld.value = false;
+function onBoxesKeyup(event) {
+  // Whatever is held by now: Shift or Caps Lock may have changed since the
+  // press. And Meta, because macOS sends no keyup for a letter let go while ⌘
+  // is down, which would leave the boxes on.
+  if (letterFromEvent(event) === "b" || event.key === "Meta") releaseBoxes();
 }
 
-function releaseShift() {
-  shiftHeld.value = false;
+function releaseBoxes() {
+  boxesHeld.value = false;
 }
 
 const drawMode = ref(null);
@@ -7226,8 +7240,8 @@ onMounted(() => {
   updateViewportMetrics();
   window.addEventListener("resize", updateViewportMetrics);
   window.addEventListener("keydown", handleKeydown);
-  window.addEventListener("keyup", onShiftKeyup);
-  window.addEventListener("blur", releaseShift);
+  window.addEventListener("keyup", onBoxesKeyup);
+  window.addEventListener("blur", releaseBoxes);
   document.addEventListener("fullscreenchange", onFullscreenChange);
   document.addEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.addEventListener("pointerdown", handleLightboxPointerDown, true);
@@ -7244,8 +7258,8 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener("resize", updateViewportMetrics);
   window.removeEventListener("keydown", handleKeydown);
-  window.removeEventListener("keyup", onShiftKeyup);
-  window.removeEventListener("blur", releaseShift);
+  window.removeEventListener("keyup", onBoxesKeyup);
+  window.removeEventListener("blur", releaseBoxes);
   document.removeEventListener("fullscreenchange", onFullscreenChange);
   leaveFullscreen();
   document.documentElement.classList.remove(FULLSCREEN_CLASS);
