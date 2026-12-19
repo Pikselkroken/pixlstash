@@ -13,12 +13,18 @@
 
 import { isLockedRefusal, lockedSetsSentence } from "./dedup";
 
+// What a request that never reached the server reads as. axios marks it with
+// `ERR_NETWORK` and no response: the connection dropped or the server is down.
+const UNREACHABLE = "The PixlStash server could not be reached.";
+
 /**
- * The server's sentence for a rejection, or "" when it did not give one.
+ * The reason a request failed, or "" when there is none to give.
  *
- * Always a string. A structured locked-set refusal becomes the sentence naming
- * the sets; any other non-string detail becomes "", so the caller's own
- * fallback is what the user reads.
+ * Always a string. The server's own sentence comes first. A structured
+ * locked-set refusal becomes the sentence naming the sets. A request that
+ * never reached the server says so, since "" there left the user with
+ * "Couldn't set that score." and no reason. Any other non-string detail
+ * becomes "", so the caller's own fallback is what the user reads.
  *
  * @param {*} err - the rejection a catch block received.
  * @returns {string}
@@ -27,15 +33,16 @@ export function errorDetail(err) {
   const detail = err?.response?.data?.detail;
   if (typeof detail === "string") return detail.trim();
   if (isLockedRefusal(err)) return lockedSetsSentence(detail?.sets);
+  if (!err?.response && err?.code === "ERR_NETWORK") return UNREACHABLE;
   return "";
 }
 
 /**
  * The sentence to show the user for a failed request.
  *
- * The server's reason if it gave one, then the transport's message, then the
- * caller's own copy. Pass a fallback that says what failed - `err.message` on
- * its own is "Request failed with status code 500".
+ * The reason from `errorDetail` if there is one, then the transport's message,
+ * then the caller's own copy. Pass a fallback that says what failed -
+ * `err.message` on its own is "Request failed with status code 500".
  *
  * @param {*} err
  * @param {string} fallback

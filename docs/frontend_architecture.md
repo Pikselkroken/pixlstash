@@ -4327,6 +4327,12 @@ The single most-imported utility. Exports:
 
 ---
 
+### `apiError.js`
+
+The reason a failed request shows the user, for every catch site. `errorDetail(err)` is always a string: the server's `detail` sentence, the locked-set sentence for that structured refusal, **"The PixlStash server could not be reached." for a request that never got an answer** (axios `ERR_NETWORK`, no response), else `""` so the caller's own copy shows. Sites either append it (`Couldn't set that score. ${errorDetail(e)}`) or put it first (`errorDetail(e) || "Could not X."`). `errorMessage(err, fallback)` adds the transport message between the two. `noServerAnswer(err)` says whether PixlStash itself answered at all (no status, or a proxy's 502-504 with no `detail`), for the callers that must ask again before giving up.
+
+---
+
 ### `tags.js`
 
 Tag normalisation and penalty helpers.
