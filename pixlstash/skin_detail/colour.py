@@ -138,6 +138,10 @@ class NoEdgesError(ValueError):
     """The face shows no edge to measure its blur on, so no layer can be matched to it."""
 
 
+class NoSkinLightError(ValueError):
+    """Too little of the face's skin is in the picture to read the light on it."""
+
+
 class HairFinderError(ValueError):
     """The face parser could not be loaded or failed. Its text can name server files: log it, never return it."""
 

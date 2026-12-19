@@ -26,7 +26,8 @@ from pixlstash.services import skin_detail_service as S
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
-from pixlstash.skin_detail.colour import HairFinderError
+from pixlstash.skin_detail import layers as L
+from pixlstash.skin_detail.colour import HairFinderError, NoSkinLightError
 from pixlstash.skin_detail.layers import FRECKLE_RANGES, default_rule
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.utils import (
@@ -1561,6 +1562,7 @@ ERROR_PATH = "/home/me/models/parser.pth"
     "error, reason, strength",
     [
         (HairFinderError(f"{ERROR_PATH} has SHA-256 0"), "the hair finder", 0.46),
+        (NoSkinLightError(ERROR_PATH), "too little of its skin", 0.45),
         (ValueError(f"{ERROR_PATH} is bad"), "it could not be measured", 0.47),
         (cv2.error(f"{ERROR_PATH}:12: (-215)"), "it could not be measured", 0.48),
     ],
@@ -1585,6 +1587,13 @@ def test_a_redraw_never_returns_the_text_of_the_error_that_stopped_it(
     [skipped] = r.json()["skipped"]
     assert skipped.startswith(f"A face of Alder was left as it was: {reason}")
     assert ERROR_PATH not in r.text
+
+
+def test_a_picture_with_too_little_skin_raises_the_error_that_has_its_own_sentence():
+    lm = synthetic_face_landmarks()
+    face = G.fit_face(lm.lm68, lm.lm106, None)
+    with pytest.raises(NoSkinLightError):
+        L._skin_light(np.zeros((4, 4, 3), np.uint8), face, {})
 
 
 def test_a_changed_freckle_map_is_refused_without_its_path(env):

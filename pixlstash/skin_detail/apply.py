@@ -27,7 +27,15 @@ import cv2
 import numpy as np
 
 from . import geometry as G
-from .colour import EPS, HairFinderError, NoEdgesError, edge_sigma, lin64, srgb
+from .colour import (
+    EPS,
+    HairFinderError,
+    NoEdgesError,
+    NoSkinLightError,
+    edge_sigma,
+    lin64,
+    srgb,
+)
 from .layers import (
     BLEMISH_KINDS,
     BLEMISH_LIMITS,
@@ -573,6 +581,8 @@ def _skip_reason(exc):
     can name server files (the parser's path, OpenCV's source), so that text goes to the log only."""
     if isinstance(exc, NoEdgesError):
         return "it shows no edges to measure its blur on."
+    if isinstance(exc, NoSkinLightError):
+        return "too little of its skin is visible to read the light on it."
     if isinstance(exc, HairFinderError):
         return "the hair finder could not be used. The server log says why."
     return "it could not be measured. The server log says why."
