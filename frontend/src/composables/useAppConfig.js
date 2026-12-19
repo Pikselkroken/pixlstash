@@ -246,6 +246,7 @@ export function useAppConfig({
       }
       userPrefsStore.applyTagFilter = Boolean(cfg.apply_tag_filter);
       userPrefsStore.hydrateFontSize(cfg);
+      userPrefsStore.hydrateTagShortcuts(cfg);
       guideStore.hydrate(cfg);
       const rawPt = cfg.smart_score_penalised_tags;
       if (rawPt && typeof rawPt === "object" && !Array.isArray(rawPt)) {
@@ -312,6 +313,7 @@ export function useAppConfig({
         cfu === true ? true : cfu === false ? false : null;
       userPrefsStore.hydrateTelemetry(cfg);
       userPrefsStore.keepWorkflowOnExport = cfg?.keep_workflow_on_export === true;
+      userPrefsStore.reducedMotionSetting = cfg?.reduced_motion === true;
       if (!userPrefsStore.telemetryConsentPrompted) {
         // On desktop the question is asked by the startup screen, before the
         // app loads, and the answer waits for us here. Applying it is what
