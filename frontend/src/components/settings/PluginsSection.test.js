@@ -186,7 +186,7 @@ describe("PluginsSection", () => {
     ).toBe(true);
   });
 
-  it("shows pip's answer only when an installed package would change", async () => {
+  it("lists the packages and sends every key back", async () => {
     installPlugin.mockResolvedValueOnce({
       status: "needs_confirmation",
       name: "sepia",
@@ -197,7 +197,6 @@ describe("PluginsSection", () => {
           installed: "2.4.0",
           moves: true,
           url: null,
-          flagged: true,
           key: "torch==9.9.9 --hash=sha256:test-hash",
         },
         {
@@ -206,7 +205,6 @@ describe("PluginsSection", () => {
           installed: null,
           moves: false,
           url: null,
-          flagged: false,
           key: "tinylib==1.0",
         },
       ],
@@ -232,8 +230,34 @@ describe("PluginsSection", () => {
 
     await panel.find("[data-testid='plugin-confirm-all']").trigger("click");
     expect(installPlugin).toHaveBeenLastCalledWith("sepia", {
-      accept: ["torch==9.9.9 --hash=sha256:test-hash"],
+      accept: ["torch==9.9.9 --hash=sha256:test-hash", "tinylib==1.0"],
     });
+  });
+
+  it("asks before it installs a package that replaces nothing", async () => {
+    installPlugin.mockResolvedValueOnce({
+      status: "needs_confirmation",
+      name: "sepia",
+      changes: [
+        {
+          name: "opencv-python-headless",
+          version: "4.0",
+          installed: null,
+          moves: false,
+          url: null,
+          key: "opencv-python-headless==4.0",
+        },
+      ],
+      options: [],
+      pending_restart: [],
+    });
+    const wrapper = await mountPane();
+
+    await wrapper.find("[data-testid='plugin-install-sepia']").trigger("click");
+    await flushPromises();
+    const panel = wrapper.find("[data-testid='plugin-confirm-sepia']");
+    expect(panel.text()).toContain("Installs opencv-python-headless");
+    expect(panel.text()).not.toContain("can stop it starting");
   });
 
   it("skips the packages, or cancels, from the same panel", async () => {
@@ -247,7 +271,6 @@ describe("PluginsSection", () => {
           installed: null,
           moves: false,
           url: "https://example.invalid/lib.whl",
-          flagged: true,
           key: "lib @ https://example.invalid/lib.whl",
         },
       ],

@@ -2271,16 +2271,16 @@ on the same `plugin_install` steps. There is no second installer.
   calls `plugin_install.fetch_published(name)`, the name-only half of
   `materialise`: no host path, no zip, no URL, no ref. A name the repository
   does not publish is refused there. Custom plugins stay with the CLI.
-- **pip's answer is shown only when it matters.** The service resolves the
-  requirements first (`resolve_requirements`, a dry run). A change that
-  replaces an installed package (`DependencyChange.moves`) or comes from
-  outside PyPI (`DependencyChange.url`) is *flagged*. With any flagged change
-  the install stops at `needs_confirmation` and writes nothing. It goes ahead
-  only when `accept` holds exactly the flagged changes' `key`s, which are their
+- **pip's answer is always shown.** The service resolves the requirements
+  first (`resolve_requirements`, a dry run). If pip would install anything, the
+  install stops at `needs_confirmation` and writes nothing. A package that is
+  new by name counts too, because it can carry the same module as one PixlStash
+  uses (`opencv-python-headless` and `opencv-python` both ship `cv2`). It goes
+  ahead only when `accept` holds exactly the changes' `key`s, which are their
   `pin`s, hash included, so agreeing to one resolution cannot be replayed onto
-  another. Otherwise it copies the plugin (`install`) and installs exactly that
-  resolution (`install_requirements`). `skip_packages` installs the plugin
-  alone. The CLI refuses a flagged move without `--force-deps`; the pane asks.
+  another. Then it copies the plugin (`install`) and installs exactly that
+  resolution (`install_requirements`). `skip_packages` installs the plugin alone. The CLI refuses to
+  replace an installed package without `--force-deps`; the pane asks.
 - **Background, one at a time, polled.** A daemon thread does the work, so pip
   never blocks the event loop or the vault's writer. A second `POST` while one
   runs is `409`. `GET /plugins/install` returns `status` (`idle`, `running`,

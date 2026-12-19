@@ -99,9 +99,7 @@
               </div>
             </div>
 
-            <!-- pip's answer, shown only when a package already installed
-                 would change or one comes from outside PyPI. Nothing is
-                 written until the owner picks. -->
+            <!-- pip's answer. Nothing is written until the owner picks. -->
             <div
               v-if="confirming(entry)"
               class="pl-confirm"
@@ -115,14 +113,14 @@
               <div class="pl-confirm__body">
                 <p class="pl-confirm__title">{{ confirmTitle }}</p>
                 <p class="pl-confirm__text">
-                  Replacing a package PixlStash uses can stop it starting.
+                  {{ confirmText }}
                 </p>
                 <table class="pl-changes">
                   <tbody>
                     <tr
                       v-for="change in job.changes"
                       :key="change.key"
-                      :class="{ 'pl-changes__flagged': change.flagged }"
+                      :class="{ 'pl-changes__notable': change.moves || change.url }"
                     >
                       <td class="num">{{ change.name }}</td>
                       <td class="num">
@@ -155,7 +153,7 @@
                     variant="primary"
                     size="sm"
                     data-testid="plugin-confirm-all"
-                    @click="install(entry.name, { accept: flaggedKeys })"
+                    @click="install(entry.name, { accept: changeKeys })"
                     >Install all</AppButton
                   >
                 </div>
@@ -225,9 +223,8 @@
  *
  * Only a catalogue name is sent to the server. An install runs there in the
  * background, so the pane polls its status about once a second while it runs.
- * pip's resolution is shown only when the server stops at
- * `needs_confirmation`: a package already installed would change, or one
- * comes from outside PyPI.
+ * A plugin that needs packages stops at `needs_confirmation`, and the row
+ * lists every package before any is installed.
  */
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { VIcon, VProgressLinear } from "vuetify/components";
@@ -317,18 +314,27 @@ const checkedLabel = computed(() => {
 
 const stepLabel = computed(() => STEP_LABELS[job.value.step] || "Installing…");
 
-const flaggedKeys = computed(() =>
-  job.value.changes.filter((c) => c.flagged).map((c) => c.key),
+const changeKeys = computed(() => job.value.changes.map((c) => c.key));
+const moving = computed(() =>
+  job.value.changes.filter((c) => c.moves).map((c) => c.name),
 );
 
 const confirmTitle = computed(() => {
-  const moving = job.value.changes.filter((c) => c.moves).map((c) => c.name);
-  if (moving.length) {
-    return `Replaces ${listNames(moving)}, which PixlStash already has installed`;
+  if (moving.value.length) {
+    return `Replaces ${listNames(moving.value)}, which PixlStash already has installed`;
   }
   const outside = job.value.changes.filter((c) => c.url).map((c) => c.name);
-  return `Installs ${listNames(outside)} from outside PyPI`;
+  if (outside.length) {
+    return `Installs ${listNames(outside)} from outside PyPI`;
+  }
+  return `Installs ${listNames(job.value.changes.map((c) => c.name))}`;
 });
+
+const confirmText = computed(() =>
+  moving.value.length
+    ? "Replacing a package PixlStash uses can stop it starting."
+    : "Packages run with PixlStash's access, like the plugin.",
+);
 
 const pendingNames = computed(() => listNames(pending.value));
 
@@ -614,7 +620,7 @@ onBeforeUnmount(() => {
   color: rgba(var(--v-theme-on-surface), 0.7);
 }
 
-.pl-changes__flagged td {
+.pl-changes__notable td {
   color: rgb(var(--v-theme-on-surface));
   font-weight: var(--weight-semibold);
 }

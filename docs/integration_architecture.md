@@ -2524,15 +2524,15 @@ backend half is in backend §8.4.
 
 The install status is `{status: "idle"|"running"|"needs_confirmation"|"done"|"failed",
 name, display_name, kind, step, message, changes: [{name, version, installed,
-moves, url, flagged, key}], options, warnings, packages_skipped,
+moves, url, key}], options, warnings, packages_skipped,
 restart_required, pending_restart: [display name...]}`.
 
 - **The client polls.** There is no WebSocket event; the pane reads
   `GET /plugins/install` about once a second while `status` is `running`.
-- **Confirmation.** `needs_confirmation` means nothing was written. The client
-  shows the `flagged` changes and sends the same `name` again with every
-  flagged `key` in `accept` (or `skip_packages: true`). A resolution that
-  changed in between stops again.
+- **Confirmation.** A plugin that needs any package stops at
+  `needs_confirmation`, with nothing written. The client shows the `changes`
+  and sends the same `name` again with every `key` in `accept` (or
+  `skip_packages: true`). A resolution that changed in between stops again.
 - **`can_install`** is the install route's own locality test. When it is false
   the pane shows why instead of the buttons; the install routes would answer
   403.

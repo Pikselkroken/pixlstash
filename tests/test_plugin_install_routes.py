@@ -3,8 +3,8 @@
 The install runs pip and writes code the server imports, so the authz tests
 come first and go both ways: a READ token and a remote owner are refused, a
 local owner is let through. The rest checks what the GUI promises: only a
-catalogue name installs, a package change that replaces one already installed
-waits for agreement, and a second install is refused while one runs.
+catalogue name installs, any package waits for agreement, and a second install
+is refused while one runs.
 
 pip is never run. ``subprocess.run`` inside :mod:`pixlstash.plugin_install` is
 replaced by a fake that writes a canned ``--report``, and the plugins
@@ -319,19 +319,19 @@ def test_replacing_an_installed_package_waits_for_agreement(
     owner.post(INSTALL, json={"name": "sepia"})
     status = _settled()
     assert status["status"] == "needs_confirmation", status
-    flagged = [c for c in status["changes"] if c["flagged"]]
-    assert [(c["name"], c["installed"], c["version"]) for c in flagged] == [
-        ("torch", "2.8.0", "9.9.0")
-    ]
+    assert [
+        (c["name"], c["installed"], c["version"], c["moves"]) for c in status["changes"]
+    ] == [("tinylib", None, "1.0", False), ("torch", "2.8.0", "9.9.0", True)]
     # Asked, not done: no plugin file and no pip install.
     assert not _installed(tmp_path, "image-plugins", "sepia")
     assert all("--report" in command for command, _ in sandbox["calls"])
 
-    # A different agreement is not this one.
-    owner.post(INSTALL, json={"name": "sepia", "accept": ["torch==1.0"]})
+    # Agreeing to only some of the packages is not agreement.
+    keys = [c["key"] for c in status["changes"]]
+    owner.post(INSTALL, json={"name": "sepia", "accept": keys[:1]})
     assert _settled()["status"] == "needs_confirmation"
 
-    owner.post(INSTALL, json={"name": "sepia", "accept": [flagged[0]["key"]]})
+    owner.post(INSTALL, json={"name": "sepia", "accept": keys})
     status = _settled()
     assert status["status"] == "done", status
     assert status["restart_required"] is True
@@ -344,10 +344,25 @@ def test_replacing_an_installed_package_waits_for_agreement(
         assert "PIXLSTASH_DESKTOP_SESSION" not in kwargs["env"]
 
 
-def test_new_packages_install_without_asking(env, tmp_path, sandbox):
-    sandbox["report"] = [("tinylib", "1.0")]
+def _agree(owner) -> dict:
+    """Install sepia and agree to every package it lists."""
+    owner.post(INSTALL, json={"name": "sepia"})
+    asked = _settled()
+    assert asked["status"] == "needs_confirmation", asked
+    keys = [change["key"] for change in asked["changes"]]
+    owner.post(INSTALL, json={"name": "sepia", "accept": keys})
+    return _settled()
+
+
+def test_a_new_package_waits_for_agreement(env, tmp_path, sandbox):
+    """New by name is not new by content: this one writes the app's `cv2`."""
+    sandbox["report"] = [("opencv-python-headless", "4.0")]
     env["owner"].post(INSTALL, json={"name": "sepia"})
-    status = _settled()
+    assert _settled()["status"] == "needs_confirmation"
+    assert not _installed(tmp_path, "image-plugins", "sepia")
+    assert all("--report" in command for command, _ in sandbox["calls"])
+
+    status = _agree(env["owner"])
     assert status["status"] == "done", status
     assert status["restart_required"] is False
     assert "--no-deps" in sandbox["calls"][-1][0]
@@ -364,8 +379,7 @@ def test_a_failed_package_install_keeps_the_plugin(env, tmp_path, sandbox, monke
         return result
 
     monkeypatch.setattr(plugin_install.subprocess, "run", failing_install)
-    env["owner"].post(INSTALL, json={"name": "sepia"})
-    status = _settled()
+    status = _agree(env["owner"])
     assert status["status"] == "failed", status
     assert status["plugin_installed"] is True
     assert "dependencies were not" in status["message"]

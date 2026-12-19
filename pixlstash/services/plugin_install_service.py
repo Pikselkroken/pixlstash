@@ -10,12 +10,12 @@ Only a name reaches this module. There is no path, URL or ref, so nothing
 outside the reviewed repository can be installed from the GUI; custom plugins
 stay with the CLI.
 
-**pip's answer is shown only when it matters.** A plugin that adds packages
-installs in one go. One that would replace a package already installed (most
-likely torch, which PixlStash pins), or take one from somewhere other than
-PyPI, stops at ``needs_confirmation`` with nothing written, and goes ahead only
-when the caller sends back the exact set it was shown. The CLI refuses those
-without ``--force-deps``; here the owner is asked instead.
+**pip's answer is always shown.** An install that needs any package stops at
+``needs_confirmation`` with nothing written, and goes ahead only when the
+caller sends back the exact set it was shown. A package that is new by name is
+shown too: it can carry the same module as one PixlStash uses, as
+``opencv-python-headless`` does. The CLI refuses to replace an installed
+package without ``--force-deps``; here the owner is asked instead.
 
 One install runs at a time, in a background thread, so pip never blocks the
 event loop or the vault's writer. The caller polls :func:`status`.
@@ -61,10 +61,10 @@ def start(name: str, *, skip_packages: bool = False, accept: list[str]) -> dict:
     Args:
         name: The plugin's name as the catalogue lists it.
         skip_packages: Install the plugin without its requirements.
-        accept: The ``key`` of every flagged package change the owner agreed
-            to, as the last ``needs_confirmation`` answer listed them. The
-            install goes ahead past that point only when this is exactly the
-            set the new resolution flags.
+        accept: The ``key`` of every package change the owner agreed to, as
+            the last ``needs_confirmation`` answer listed them. The install
+            goes ahead past that point only when this is exactly the set the
+            new resolution gives.
 
     Returns:
         The status at the moment the install started.
@@ -107,11 +107,6 @@ def _set(**fields) -> None:
         _state.update(fields)
 
 
-def _flagged(change: plugin_install.DependencyChange) -> bool:
-    """Whether the owner must see *change* before it is installed."""
-    return change.moves or change.url is not None
-
-
 def _describe(change: plugin_install.DependencyChange) -> dict:
     return {
         "name": change.name,
@@ -119,7 +114,6 @@ def _describe(change: plugin_install.DependencyChange) -> dict:
         "installed": change.installed,
         "moves": change.moves,
         "url": change.url,
-        "flagged": _flagged(change),
         # The exact artefact, hash included, so agreeing to one resolution
         # cannot be replayed onto a different one.
         "key": change.pin,
@@ -147,12 +141,12 @@ def _install(name: str, skip_packages: bool, accept: frozenset[str]) -> None:
             _set(step="resolving")
             options = plugin_install.pip_options(plan.requirements)
             changes = plugin_install.resolve_requirements(plan.requirements)
-            flagged = {change.pin for change in changes if _flagged(change)}
-            if flagged and flagged != accept:
+            pins = {change.pin for change in changes}
+            if pins and pins != accept:
                 logger.info(
-                    "Plugin %r would change installed packages; asking first: %s",
+                    "Plugin %r needs packages; asking first: %s",
                     name,
-                    ", ".join(sorted(flagged)),
+                    ", ".join(sorted(pins)),
                 )
                 _set(
                     status=NEEDS_CONFIRMATION,

@@ -25,8 +25,8 @@ export async function getPluginCatalogue() {
  *
  * @param {string} name A plugin name from the catalogue.
  * @param {{skipPackages?: boolean, accept?: string[]}} [options] `accept`
- *   carries the `key` of every flagged change a `needs_confirmation` answer
- *   listed; `skipPackages` installs the plugin without its packages.
+ *   carries the `key` of every change a `needs_confirmation` answer listed;
+ *   `skipPackages` installs the plugin without its packages.
  */
 export async function installPlugin(name, { skipPackages = false, accept = [] } = {}) {
   return unwrap(

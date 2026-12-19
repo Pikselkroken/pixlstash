@@ -70,8 +70,8 @@ class PluginInstallRequest(BaseModel):
         default_factory=list,
         max_length=500,
         description=(
-            "The `key` of every flagged change the last `needs_confirmation` "
-            "answer listed, to agree to them."
+            "The `key` of every change the last `needs_confirmation` answer "
+            "listed, to agree to them."
         ),
     )
 
@@ -84,7 +84,6 @@ class PackageChange(BaseModel):
     installed: Optional[str] = None
     moves: bool
     url: Optional[str] = None
-    flagged: bool
     key: str
 
 
@@ -175,10 +174,9 @@ def create_router(server) -> APIRouter:
             "Starts installing one plugin from the catalogue, by name, in the "
             "background, and answers the status at once; poll GET "
             "/plugins/install. Stops at `needs_confirmation`, with nothing "
-            "written, when its packages would replace one already installed "
-            "or come from outside PyPI; send the listed keys back in `accept` "
-            "to go ahead. 409 while another install runs. Runs pip on this "
-            "computer, so the local owner only."
+            "written, when it needs any package; send the listed keys back in "
+            "`accept` to go ahead. 409 while another install runs. Runs pip "
+            "on this computer, so the local owner only."
         ),
         tags=["plugins"],
         response_model=PluginInstallStatus,
