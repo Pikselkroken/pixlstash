@@ -16,12 +16,14 @@ import Lightbox from "./Lightbox.vue";
 
 enableAutoUnmount(afterEach);
 
-const getMock = vi.fn(async (url) => {
+async function readsOldText(url) {
   if (typeof url === "string" && url.includes("/metadata")) {
     return { data: { id: 7, description: "old text", tags: [] } };
   }
   return { data: [] };
-});
+}
+
+const getMock = vi.fn(readsOldText);
 
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
@@ -49,7 +51,7 @@ const STUBS = {
   },
   LightboxDescriptionPanel: {
     name: "LightboxDescriptionPanel",
-    props: ["image"],
+    props: ["image", "readFailed"],
     emits: ["update-description"],
     template: "<div class='desc'></div>",
   },
@@ -61,6 +63,7 @@ describe("Lightbox description update", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     getMock.mockClear();
+    getMock.mockImplementation(readsOldText);
   });
 
   it.each([
@@ -118,5 +121,41 @@ describe("Lightbox description update", () => {
     await flush();
 
     expect(panel.props("image").description).toBeNull();
+  });
+
+  it("marks a description it could not read, and reads it again on resync", async () => {
+    getMock.mockImplementation(async (url) => {
+      if (typeof url === "string" && url.includes("/metadata")) {
+        throw Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+      }
+      return { data: [] };
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    // A grid row: no description field at all.
+    const wrapper = mount(Lightbox, {
+      props: {
+        open: false,
+        initialImageId: 7,
+        allImages: [{ id: 7, tags: [] }],
+        backendUrl: "http://test",
+        resync: { key: 0 },
+      },
+      global: { stubs: STUBS },
+    });
+    await wrapper.setProps({ open: true });
+    await flush();
+    await flush();
+    const panel = wrapper.findComponent({ name: "LightboxDescriptionPanel" });
+    expect(panel.props("readFailed")).toBe(true);
+
+    getMock.mockImplementation(readsOldText);
+    // The live stream reopened.
+    await wrapper.setProps({ resync: { key: 1 } });
+    await flush();
+    await flush();
+
+    expect(panel.props("readFailed")).toBe(false);
+    expect(panel.props("image").description).toBe("old text");
+    errorSpy.mockRestore();
   });
 });

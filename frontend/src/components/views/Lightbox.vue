@@ -1211,6 +1211,7 @@
                 :active-tab="pictureText.activeTab.value"
                 :selected-words="pictureText.selectedWords.value"
                 :text-read-busy="pictureText.readAgainBusy.value"
+                :read-failed="descriptionUnread"
                 @update-description="handleDescriptionUpdate"
                 @editing-finished="focusLightboxCanvas"
                 @pick-tab="pictureText.pickTab"
@@ -7366,6 +7367,17 @@ const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);
 let metadataRequestId = 0;
+// The picture whose last metadata read failed, as a string id. Until a read
+// lands, a picture opened from the grid has no description at all (the grid
+// rows do not carry it), and an empty box there would let a save write over
+// the one on the server.
+const metadataReadFailedId = ref(null);
+const descriptionUnread = computed(
+  () =>
+    metadataReadFailedId.value !== null &&
+    metadataReadFailedId.value === String(image.value?.id) &&
+    image.value?.description === undefined,
+);
 let faceBboxesRequestId = 0;
 let detectionBboxesRequestId = 0;
 let comfyWorkflowRequestId = 0;
@@ -7470,6 +7482,7 @@ async function fetchLightboxMetadata(imageId) {
       merged.metadata = { ...currentMeta, ...dataMeta };
     }
     image.value = merged;
+    metadataReadFailedId.value = null;
     // Carry the orientation into the snapshot frozen on open as well. Every
     // re-resolve of the picture reads that snapshot - the grid's list refresh
     // after a rotate, and moving to a neighbour and back - so a stale entry
@@ -7492,7 +7505,11 @@ async function fetchLightboxMetadata(imageId) {
     }
     void ensureLightboxFilmstripForImage();
   } catch (e) {
-    console.error("Failed to fetch lightbox metadata:", e);
+    console.error(`Failed to fetch lightbox metadata for picture ${imageId}:`, e);
+    if (metadataRequestId !== requestId) return;
+    if (String(image.value?.id) !== String(imageId)) return;
+    // The reopened live stream's resync reads it again.
+    metadataReadFailedId.value = String(imageId);
   }
 }
 
