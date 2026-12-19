@@ -26,6 +26,7 @@ import SelectionBar from "./SelectionBar.vue";
 import { isReadOnly as readOnlyRef } from "../../utils/apiClient";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useTrainingStore } from "../../stores/useTrainingStore";
+import { useExportStore } from "../../stores/useExportStore";
 
 // Vuetify is not installed here. An unresolved v-menu drops its named slots,
 // so every activator would vanish and the assertions pass vacuously; the stub
@@ -159,7 +160,7 @@ describe("SelectionBar - the verbs on the selection (#2160)", () => {
   });
 
   it("names the export by the selection and forwards its confirm", async () => {
-    wrapper = mountBar();
+    wrapper = mountBar({ exportCount: { covers: 3, all: 3 } });
     expect(verb(wrapper, "export").attributes("aria-label")).toBe(
       "Export 3 pictures",
     );
@@ -167,9 +168,36 @@ describe("SelectionBar - the verbs on the selection (#2160)", () => {
     await wrapper.find(".tb-export-panel .confirm").trigger("click");
     expect(wrapper.emitted("confirm-export-zip")).toHaveLength(1);
 
-    await wrapper.setProps({ selectedCount: 1, selectedImageIds: [1] });
+    await wrapper.setProps({
+      selectedCount: 1,
+      selectedImageIds: [1],
+      exportCount: { covers: 1, all: 1 },
+    });
     expect(verb(wrapper, "export").attributes("aria-label")).toBe(
       "Export 1 picture",
+    );
+  });
+
+  // Each count on the pill is the number of pictures its action takes, which
+  // for a stack is not the number of tiles selected.
+  it("counts a collapsed stack whole on Scrapheap and as Export writes it", async () => {
+    // One tile selected: the cover of a collapsed stack of two.
+    wrapper = mountBar({
+      selectedCount: 1,
+      selectedImageIds: [1],
+      deleteCount: 2,
+      exportCount: { covers: 1, all: 2 },
+    });
+    expect(verb(wrapper, "scrapheap").attributes("aria-label")).toBe(
+      "Move 2 to Scrapheap (Del)",
+    );
+    expect(verb(wrapper, "export").attributes("aria-label")).toBe(
+      "Export 1 picture",
+    );
+    useExportStore().exportIncludeStackMembers = true;
+    await wrapper.vm.$nextTick();
+    expect(verb(wrapper, "export").attributes("aria-label")).toBe(
+      "Export 2 pictures",
     );
   });
 

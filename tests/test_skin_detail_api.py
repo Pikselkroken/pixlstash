@@ -26,8 +26,9 @@ from pixlstash.services import skin_detail_service as S
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import layers as L
+from pixlstash.skin_detail.colour import HairFinderError, NoSkinLightError
 from pixlstash.skin_detail.layers import FRECKLE_RANGES, default_rule
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -561,6 +562,7 @@ def test_a_preview_is_a_jpeg_and_saves_nothing(env):
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "image/jpeg"
     assert r.headers["x-skin-detail-drawn"] in {"0", "1"}
+    assert r.headers["x-content-type-options"] == "nosniff"
     decoded = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
     assert decoded is not None and decoded.shape[:2] == (420, 420)
     assert len(env.client.get(_url(env.Alder)).json()["layers"]) == before
@@ -1214,21 +1216,19 @@ def renders(env):
     )
 
 
-def test_applying_from_a_result_draws_on_the_original_and_replaces_the_result(
+def test_applying_from_a_result_draws_on_the_original_and_keeps_the_result(
     env, renders
 ):
     run = renders.second_run
     assert run["picture_ids"] == [env.picture]
     [second] = run["created_picture_ids"]
-    assert run["replaced_picture_ids"] == [renders.first]
-    assert _deleted(env, renders.first)
+    assert not _deleted(env, renders.first)
     assert not _deleted(env, second)
     assert not _deleted(env, env.picture)
     # Drawn on the original: the same choice applied to the original gives the same pixels, so the same picture.
     again = _apply(env, env.picture, renders.hidden)
     assert again["created_picture_ids"] == []
     assert again["output_picture_ids"] == [second]
-    assert again["replaced_picture_ids"] == []
     assert not _deleted(env, second)
 
 
@@ -1312,9 +1312,8 @@ def test_a_result_and_its_original_applied_together_make_one_result(env, renders
     assert run["picture_ids"] == [env.picture, env.picture]
     [made] = run["created_picture_ids"]
     assert run["output_picture_ids"] == [made, made]
-    assert run["replaced_picture_ids"] == [second]
     assert not _deleted(env, made)
-    assert _deleted(env, second)
+    assert not _deleted(env, second)
 
 
 def test_character_hairline_prefers_frontal_views_and_survives_a_new_context(
@@ -1506,113 +1505,173 @@ def test_a_preview_fills_the_marked_area_with_body_freckles(env, body):
     assert (above > 8).sum() == 0
 
 
-def test_a_result_is_redrawn_in_place_from_its_original(env, body):
-    spec = _people(body, paint=False)
+def test_a_result_keeps_the_people_it_was_drawn_with(env, body):
+    spec = _people(body)
     [result] = _apply(env, env.picture, spec)["created_picture_ids"]
-    original = env.client.get(
-        f"{API_PREFIX}/pictures/{result}/skin-detail/original"
-    ).json()
-    assert original["people"] == spec
-    face_only = _pixels(env, result)
-    before = _file_path(env, result)
+    url = f"{API_PREFIX}/pictures/{result}/skin-detail/original"
+    assert env.client.get(url).json()["people"] == spec
 
-    with_body = _people(body)
-    r = env.client.post(
-        f"{API_PREFIX}/pictures/{result}/skin-detail/redraw", json={"people": with_body}
+
+NO_VERSIONS = {"original_id": None, "stack_id": None, "versions": []}
+
+
+def _versions(client, picture_id):
+    r = client.get(f"{API_PREFIX}/pictures/{picture_id}/skin-detail/versions")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_second_apply_keeps_the_first_result_and_lists_both_as_versions(env, body):
+    """The old look and the new one are two pictures with their own pixels, so a comparison can tell them apart."""
+    lid = str(body.layer_id)
+
+    def at(strength, **extra):
+        # Strengths no other test draws at, so each result is a new picture.
+        entry = {"set_id": body.set_id, "strengths": {lid: strength}, **extra}
+        return {str(env.Alder): entry}
+
+    [old] = _apply(env, env.picture, at(0.31))["created_picture_ids"]
+    old_file, old_pixels = _file_path(env, old), _pixels(env, old)
+    [new] = _apply(env, old, at(0.83))["created_picture_ids"]
+    assert not _deleted(env, old) and _file_path(env, old) == old_file
+    assert np.array_equal(_pixels(env, old), old_pixels)
+    assert not np.array_equal(_pixels(env, new), old_pixels)
+    [off] = _apply(
+        env, new, at(0.5, hidden=[lid], paint=_people(body)[str(env.Alder)]["paint"])
+    )["created_picture_ids"]
+
+    listed = _versions(env.client, new)
+    assert listed["original_id"] == env.picture
+    ids = [v["picture_id"] for v in listed["versions"]]
+    assert ids[0] == env.picture and ids[1:] == sorted(ids[1:])
+    assert {old, new, off} <= set(ids)
+
+    # The same list from the original and from any result.
+    assert _versions(env.client, env.picture) == listed
+    assert _versions(env.client, old) == listed
+
+    # One in the Scrapheap is no version, and one taken out of the stack is listed with nobody.
+    r = env.client.request(
+        "DELETE", f"{API_PREFIX}/pictures", json={"picture_ids": [off]}
     )
     assert r.status_code == 200, r.text
-    assert r.json()["picture_id"] == result
-    # A new name, so every thumbnail URL keyed on the path moves; the old file is gone.
-    assert _file_path(env, result) != before
-    assert not os.path.exists(os.path.join(env.image_root, before))
-    drawn = _pixels(env, result)
-    changed = np.abs(drawn.astype(int) - face_only.astype(int)).max(-1) > 0
-    H = changed.shape[0]
-    assert changed[int(0.9 * H) :].any() and not changed[: int(0.9 * H) - 16].any()
-    assert (
-        env.client.get(f"{API_PREFIX}/pictures/{result}/skin-detail/original").json()[
-            "people"
+    assert off not in [v["picture_id"] for v in _versions(env.client, new)["versions"]]
+
+    def unstack(session):
+        pic = session.get(Picture, old)
+        stack_id, pic.stack_id = pic.stack_id, None
+        session.add(pic)
+        session.commit()
+        return stack_id
+
+    stack_id = env.server.vault.db.run_task(unstack)
+    try:
+        assert _versions(env.client, old) == NO_VERSIONS
+        assert old not in [
+            v["picture_id"] for v in _versions(env.client, new)["versions"]
         ]
-        == with_body
+    finally:
+
+        def restack(session):
+            pic = session.get(Picture, old)
+            pic.stack_id = stack_id
+            session.add(pic)
+            session.commit()
+
+        env.server.vault.db.run_task(restack)
+
+
+def test_a_token_scoped_to_a_picture_is_told_of_no_versions(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    set_id = env.client.post(
+        f"{API_PREFIX}/picture_sets", json={"name": "Versions link"}
+    ).json()["picture_set"]["id"]
+
+    def hold_result(session):
+        session.add(PictureSetMember(set_id=set_id, picture_id=second))
+        session.commit()
+
+    env.server.vault.db.run_task(hold_result)
+    token = mint_read_token(
+        env.client, "versions link", resource_type="picture_set", resource_id=set_id
     )
-    assert body.layer_id in _applied(env, result)
-
-    # Everything off is the original, in the file itself.
-    r = env.client.post(
-        f"{API_PREFIX}/pictures/{result}/skin-detail/redraw", json={"people": {}}
-    )
-    assert r.status_code == 200, r.text
-    assert np.array_equal(_pixels(env, result), _pixels(env, env.picture))
-    assert _applied(env, result) == []
-    assert not _deleted(env, result)
-
-    r = env.client.post(
-        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/redraw", json={"people": {}}
-    )
-    assert r.status_code == 404, r.text
+    scoped = bearer_client(env.server, token)
+    assert _versions(scoped, second) == NO_VERSIONS
+    # A picture outside the set is refused, and the owner is told of them all.
+    r = scoped.get(f"{API_PREFIX}/pictures/{env.picture}/skin-detail/versions")
+    assert r.status_code == 403, r.text
+    ids = [v["picture_id"] for v in _versions(env.client, second)["versions"]]
+    assert {env.picture, renders.first, second} <= set(ids)
 
 
-def test_a_redraw_whose_thumbnail_is_not_written_leaves_it_to_the_finder(
-    env, body, monkeypatch
+# A server path an error may name and a client must never get.
+ERROR_PATH = "/home/me/models/parser.pth"
+
+
+@pytest.mark.parametrize(
+    "error, reason",
+    [
+        (HairFinderError(f"{ERROR_PATH} has SHA-256 0"), "the hair finder"),
+        (NoSkinLightError(ERROR_PATH), "too little of its skin"),
+        (ValueError(f"{ERROR_PATH} is bad"), "it could not be measured"),
+        (cv2.error(f"{ERROR_PATH}:12: (-215)"), "it could not be measured"),
+    ],
+)
+def test_a_run_never_returns_the_text_of_the_error_that_stopped_it(
+    env, body, monkeypatch, error, reason
 ):
-    # A strength no other test draws at, so the result is a new picture.
-    spec = _people(body, paint=False)
-    spec[str(env.Alder)]["strengths"] = {str(body.layer_id): 0.43}
-    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
-    monkeypatch.setattr(
-        ImageUtils, "write_thumbnail_bytes", staticmethod(lambda *_a, **_k: None)
-    )
-    r = env.client.post(
-        f"{API_PREFIX}/pictures/{result}/skin-detail/redraw",
-        json={"people": _people(body)},
-    )
-    assert r.status_code == 200, r.text
+    def fail(*_args, **_kwargs):
+        raise error
 
-    def read(session):
-        pic = session.get(Picture, result)
-        return pic.file_path, pic.thumbnail_width
-
-    rel, width = env.server.vault.db.run_task(read)
-    # The missing-thumbnail finder makes it, which it does only for a row without a width: never the old
-    # file's numbers with no thumbnail behind them.
-    assert width is None or os.path.exists(
-        ImageUtils.get_thumbnail_path(env.image_root, rel)
-    )
-
-
-def test_a_redraw_whose_spec_cannot_be_kept_changes_nothing(env, body, monkeypatch):
-    # A strength no other test draws at, so the result is a new picture.
-    spec = _people(body, paint=False)
-    spec[str(env.Alder)]["strengths"] = {str(body.layer_id): 0.41}
-    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
-    before = _file_path(env, result)
-    redraw = f"{API_PREFIX}/pictures/{result}/skin-detail/redraw"
-    with monkeypatch.context() as limit:
-        limit.setattr(S, "MAX_PEOPLE_TEXT", 10)
-        r = env.client.post(redraw, json={"people": _people(body)})
-    assert r.status_code == 422, r.text
-    assert _file_path(env, result) == before
-    original = env.client.get(f"{API_PREFIX}/pictures/{result}/skin-detail/original")
-    assert original.json()["people"] == spec
-
-
-def test_apply_as_a_new_picture_keeps_the_result_it_was_made_from(env, body):
-    # A strength no other test draws at, so the result is a new picture and not one an earlier test made.
-    spec = _people(body, paint=False)
-    spec[str(env.Alder)]["strengths"] = {str(body.layer_id): 0.37}
-    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
+    monkeypatch.setattr(A, "draw_face_cropped", fail)
     r = env.client.post(
         f"{API_PREFIX}/pictures/plugins/skin_detail",
         json={
-            "picture_ids": [result],
-            "parameters": {"people": json.dumps(_people(body))},
-            "replace": False,
+            "picture_ids": [env.picture],
+            "parameters": {"people": json.dumps(_people(body, paint=False))},
         },
     )
     assert r.status_code == 200, r.text
-    [copy] = r.json()["created_picture_ids"]
-    assert r.json()["replaced_picture_ids"] == []
-    assert not _deleted(env, result) and not _deleted(env, copy)
+    assert r.json()["created_picture_ids"] == []
+    assert f"A face of Alder was left as it was: {reason}" in r.text
+    assert ERROR_PATH not in r.text
+
+
+def test_a_picture_with_too_little_skin_raises_the_error_that_has_its_own_sentence():
+    lm = synthetic_face_landmarks()
+    face = G.fit_face(lm.lm68, lm.lm106, None)
+    with pytest.raises(NoSkinLightError):
+        L._skin_light(np.zeros((4, 4, 3), np.uint8), face, {})
+
+
+def test_a_changed_freckle_map_is_refused_without_its_path(env):
+    mine = _make_set(env, env.Alder, "Changed map")
+    layer_id = _freckle(env, env.Alder, mine["id"])
+    rel = _map_file(env, layer_id)
+    with open(os.path.join(env.image_root, rel), "ab") as fh:
+        fh.write(b"\0")
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/preview",
+        json={"people": {str(env.Alder): {"set_id": mine["id"]}}},
+    )
+    assert r.status_code == 422, r.text
+    assert "changed on disk" in r.text
+    assert os.path.basename(rel) not in r.text and env.image_root not in r.text
+
+
+def test_a_face_that_cannot_be_fitted_is_refused_without_the_errors_text(
+    env, monkeypatch
+):
+    def fail(*_args):
+        raise ValueError(f"{ERROR_PATH} is bad")
+
+    monkeypatch.setattr(G, "fit_face", fail)
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/face-map",
+        json={"character_id": env.Alder, "to_picture": [], "to_map": []},
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == "This face cannot be fitted."
 
 
 def test_detail_face_outputs_get_the_skin_detail_drawn_again(env, body, monkeypatch):
@@ -1663,7 +1722,7 @@ def test_detail_face_outputs_get_the_skin_detail_drawn_again(env, body, monkeypa
 
 
 def test_body_freckles_are_the_owners_alone(env, body):
-    """A token scoped to the picture lists none; no READ token saves, deletes or redraws; the owner does all."""
+    """A token scoped to the picture lists none; no READ token saves or deletes; the owner does both."""
     r = env.client.put(
         _paint_url(env.picture, env.Alder),
         json={"layer_id": body.layer_id, "selection": _selection()},
@@ -1693,10 +1752,6 @@ def test_body_freckles_are_the_owners_alone(env, body):
         == 403
     )
     assert reader.delete(_paint_url(env.picture, env.Alder)).status_code == 403
-    redraw = f"{API_PREFIX}/pictures/{env.picture}/skin-detail/redraw"
-    assert reader.post(redraw, json={"people": {}}).status_code == 403
-    # The same routes answer the owner (redraw: a 404, not a refusal, as the picture is no result).
-    assert env.client.post(redraw, json={"people": {}}).status_code == 404
     assert env.client.delete(_paint_url(env.picture, env.Alder)).status_code == 204
 
 

@@ -26,6 +26,7 @@ import { computed, onScopeDispose, ref } from "vue";
 import { defineStore } from "pinia";
 
 import { isReadOnly, onSessionReset } from "../utils/apiClient";
+import { errorDetail } from "../utils/apiError";
 import { formatUserClock } from "../utils/utils";
 import {
   getOperationPictures,
@@ -42,6 +43,12 @@ import { useWsStore } from "./useWsStore";
 
 /** How many history steps the popover shows (design rule: capped at 50). */
 const HISTORY_LIMIT = 50;
+
+/**
+ * The 409 `detail.code` for an undo of a step that is not the newest one.
+ * Undo is last-in-first-out; the refusal says how to get back to the step.
+ */
+export const UNDO_NOT_LATEST = "undo_not_latest";
 
 /**
  * How serious a receipt looks, and how long it stays (#3858).
@@ -104,6 +111,23 @@ export const GHOST_ADOPT_TIMEOUT_MS = 2500;
  * held key or a panicked burst should not walk the whole stack.
  */
 const MAX_QUEUED_STEPS = 5;
+
+/**
+ * History operations whose undo and redo repaint their own cards. The server
+ * publishes a `pixels` change for them, which the grid applies for every
+ * origin, so the history card refresh leaves their pictures alone.
+ */
+const SELF_RECONCILED_OP_TYPES = new Set(["pictures.rotate"]);
+
+/**
+ * History operations that set a rating or a heart, and the card field each one
+ * sets. An open lightbox takes only these fields from the server after an undo:
+ * any other rating or heart it shows may be an edit still being saved.
+ */
+const RATING_FIELD_BY_OP_TYPE = {
+  "pictures.score": "score",
+  "pictures.favourite": "favourite",
+};
 
 /**
  * `op_type` → mdi glyph. Exact matches first; anything unknown falls through
@@ -295,6 +319,12 @@ export const useOperationStore = defineStore("operation", () => {
   // ── Server state ─────────────────────────────────────────────────────────
   /** The newest rows of the log, newest FIRST (the order the API returns). */
   const operations = ref([]);
+  /**
+   * The newest `applied` rows, read on their own: in `operations` the undone
+   * and superseded rows take places in the window, so the undo stack would
+   * shrink with every undo ever made rather than hold the newest 50 steps.
+   */
+  const appliedOperations = ref([]);
   const canUndo = ref(false);
   const canRedo = ref(false);
   const nextUndo = ref(null);
@@ -380,6 +410,12 @@ export const useOperationStore = defineStore("operation", () => {
   // ── Ghost state ──────────────────────────────────────────────────────────
   /** `{ids}` of the pictures the latest undo/redo brought back, or null. */
   const lastRestore = ref(null);
+  /**
+   * `{ids}` of the pictures the latest undo/redo changed in place (a rating, a
+   * heart, ...), or null. Pictures it moved in or out of the Scrapheap are not
+   * in it: those have their own paths.
+   */
+  const lastHistoryChange = ref(null);
   /** Picture ids whose tiles are ghosted in place, awaiting their undo window. */
   const ghostPictureIds = ref([]);
   /** `none` | `pending` | `committed` - see the constants above. */
@@ -390,6 +426,12 @@ export const useOperationStore = defineStore("operation", () => {
    * not reach into the grid. The grid drains it with `takeCollapsingGhosts()`.
    */
   const collapsingPictureIds = ref([]);
+  /**
+   * The latest "take me back to that step" request from an undo refusal's
+   * notice: `{kind, operationIds?, seq}`, or null. `UndoControl` acts on it.
+   */
+  const recoveryRequest = ref(null);
+  let recoverySeq = 0;
   /** The `receipt.key` that owns the live set, or null while unadopted. */
   let ghostReceiptKey = null;
   let ghostAdoptTimer = null;
@@ -401,7 +443,7 @@ export const useOperationStore = defineStore("operation", () => {
    * cleared by a later action and can never come back.
    */
   const past = computed(() =>
-    operations.value
+    appliedOperations.value
       .filter((op) => op?.status === "applied")
       .slice(0, HISTORY_LIMIT),
   );
@@ -896,9 +938,15 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Array<number|string>} ids
    */
   function unghostPictures(ids) {
-    if (!ghostPictureIds.value.length) return;
     const back = new Set((Array.isArray(ids) ? ids : []).map(String));
     if (!back.size) return;
+    // The grid may hold a collapse back for a moment (behind the lightbox).
+    if (collapsingPictureIds.value.some((id) => back.has(String(id)))) {
+      collapsingPictureIds.value = collapsingPictureIds.value.filter(
+        (id) => !back.has(String(id)),
+      );
+    }
+    if (!ghostPictureIds.value.length) return;
     const remaining = ghostPictureIds.value.filter(
       (id) => !back.has(String(id)),
     );
@@ -988,12 +1036,18 @@ export const useOperationStore = defineStore("operation", () => {
     inFlight = true;
     const request = beginRequest();
     try {
-      const [rows, state] = await Promise.all([
+      const [rows, appliedRows, state] = await Promise.all([
         listOperations({ limit: HISTORY_LIMIT, signal: request.controller.signal }),
+        listOperations({
+          status: "applied",
+          limit: HISTORY_LIMIT,
+          signal: request.controller.signal,
+        }),
         getUndoState({ signal: request.controller.signal }),
       ]);
       if (!requestIsCurrent(request)) return;
       operations.value = Array.isArray(rows) ? rows : [];
+      appliedOperations.value = Array.isArray(appliedRows) ? appliedRows : [];
       canUndo.value = Boolean(state?.can_undo);
       canRedo.value = Boolean(state?.can_redo);
       nextUndo.value = state?.next_undo ?? null;
@@ -1096,10 +1150,41 @@ export const useOperationStore = defineStore("operation", () => {
   /**
    * An undo or redo of a change that is not a picture's (filing tags under a
    * group, #2469) announces no picture: re-read what it restored.
+   *
+   * One that changed pictures in place announces them, but to THIS tab the
+   * announcement is its own echo, which the grid suppresses because an
+   * optimistic edit has usually applied it already. An undo or redo has no
+   * optimistic edit, so name the pictures here for the views to re-read.
    * @param {Object} result - the undo/redo response.
    */
   function reloadRestoredDomains(result) {
+    const moved = new Set([
+      ...(result?.restored_picture_ids ?? []),
+      ...(result?.scrapheaped_picture_ids ?? []),
+    ]);
     const ops = result?.operations ?? [];
+    // A turn reconciles itself: its undo or redo publishes a `pixels` event that
+    // the grid applies for every origin, this tab's own echo included. Leave out
+    // the pictures only a turn touched, so a turn's undo costs no card re-read
+    // and, under an open lightbox, no whole-grid refetch on close.
+    const reconciled = new Set();
+    const other = new Set();
+    const ratingFields = {};
+    for (const op of ops) {
+      if (op?.target_type !== "picture") continue;
+      const into = SELF_RECONCILED_OP_TYPES.has(op?.op_type) ? reconciled : other;
+      const field = RATING_FIELD_BY_OP_TYPE[op?.op_type];
+      for (const id of op?.target_ids ?? []) {
+        into.add(id);
+        if (field) (ratingFields[String(id)] ??= []).push(field);
+      }
+    }
+    const changed = (result?.picture_ids ?? []).filter(
+      (id) => !moved.has(id) && (!reconciled.has(id) || other.has(id)),
+    );
+    // A new object per call, so a watcher sees the same ids twice.
+    // `ratingFields` maps a picture id to the rating fields the step set on it.
+    if (changed.length) lastHistoryChange.value = { ids: changed, ratingFields };
     if (ops.some((op) => op?.target_type === TARGET_TAG_GROUP)) {
       const tagGroups = useTagGroupsStore();
       void tagGroups.fetch({ force: true }).then(() => tagGroups.refilterGroupTerms());
@@ -1110,34 +1195,47 @@ export const useOperationStore = defineStore("operation", () => {
    * Surface a failed undo/redo. Three shapes, because they mean three things:
    *
    *   409 - the stack moved under you (another tab got there first, or a new
-   *         action superseded the redo stack). Ordinary, not a defect.
+   *         action superseded the redo stack). Ordinary, not a defect. When
+   *         the step asked for is not the newest one (`undo_not_latest`), the
+   *         notice says how to get back to it and offers the way there.
    *   423 - a locked picture set froze one of the targets. A state, not a
    *         failure: the user has to unlock the set, and the server's detail
    *         names it.
    *   else - a real error, on the error level's longest window.
+   *
+   * The text goes through `errorDetail`, never the raw `detail`: the 409, 410
+   * and 423 refusals are objects, and an object pushed as text reads
+   * "[object Object]".
    */
   function reportFailure(action, error) {
-    const detail = error?.response?.data?.detail;
     const status = error?.response?.status;
+    const said = errorDetail(error);
     let level = "error";
     let text;
+    let noticeAction = null;
     if (status === 409) {
       level = "warning";
-      text = detail ?? `Nothing left to ${action}.`;
+      text = said || `Nothing left to ${action}.`;
+      noticeAction = recoveryAction(error?.response?.data?.detail);
     } else if (status === 423) {
       level = "warning";
       text =
-        detail ??
+        said ||
         `Could not ${action}: a locked picture set has frozen one of the pictures. Unlock the set to change it.`;
     } else {
-      text = detail ?? `Could not ${action}. ${error?.message ?? ""}`.trim();
+      text = said || `Could not ${action}. ${error?.message ?? ""}`.trim();
     }
     console.warn(`useOperationStore: ${action} failed`, error);
     // A receipt still offering the action that just failed is a lie; retire it
     // before the notice explains what happened.
     dismissReceipt();
     try {
-      useNoticeStore().push({ level, text, key: `operation-${action}` });
+      useNoticeStore().push({
+        level,
+        text,
+        key: `operation-${action}`,
+        action: noticeAction,
+      });
     } catch (e) {
       console.warn("useOperationStore: could not surface the failure", e);
     }
@@ -1152,6 +1250,48 @@ export const useOperationStore = defineStore("operation", () => {
       text: "Something else changed after this. Open History to undo back to it.",
       key: "operation-undo",
     });
+  }
+
+  /**
+   * The one way back offered on an `undo_not_latest` refusal, or null.
+   *
+   * A notice carries one action (§9.4), so it is the recovery that loses
+   * nothing: pictures the step put in the Scrapheap that are still there can
+   * be restored from it without undoing the later work. Otherwise History,
+   * opened on that step, so "undo back to it" is one choice away.
+   *
+   * @param {*} detail - the refusal's `detail`.
+   * @returns {{label: string, handler: Function}|null}
+   */
+  function recoveryAction(detail) {
+    if (detail?.code !== UNDO_NOT_LATEST) return null;
+    if (detail.scrapheap_picture_ids?.length) {
+      return {
+        label: "Open Scrapheap",
+        handler: () => requestRecovery({ kind: "scrapheap" }),
+      };
+    }
+    return {
+      label: "Show history",
+      handler: () =>
+        requestRecovery({
+          kind: "history",
+          operationIds: detail.operation_ids ?? [],
+        }),
+    };
+  }
+
+  /**
+   * Hand a recovery to the toolbar's History control, which owns the popover
+   * and the router. A hand-off, like `collapsingPictureIds`: the store does not
+   * reach into components. The sequence number makes a repeat of the same
+   * request a new one.
+   *
+   * @param {{kind: "history"|"scrapheap", operationIds?: number[]}} request
+   */
+  function requestRecovery(request) {
+    recoverySeq += 1;
+    recoveryRequest.value = { ...request, seq: recoverySeq };
   }
 
   /**
@@ -1416,6 +1556,7 @@ export const useOperationStore = defineStore("operation", () => {
     dismissReceipt();
     resetGhostSet();
     collapsingPictureIds.value = [];
+    recoveryRequest.value = null;
     if (wsDebounceTimer != null) clearTimeout(wsDebounceTimer);
     wsDebounceTimer = null;
     wsNarrate = false;
@@ -1427,6 +1568,7 @@ export const useOperationStore = defineStore("operation", () => {
       console.warn("useOperationStore: could not retire stale undo progress", e);
     }
     operations.value = [];
+    appliedOperations.value = [];
     canUndo.value = false;
     canRedo.value = false;
     nextUndo.value = null;
@@ -1443,6 +1585,7 @@ export const useOperationStore = defineStore("operation", () => {
   return {
     // state
     operations,
+    appliedOperations,
     canUndo,
     canRedo,
     nextUndo,
@@ -1455,8 +1598,10 @@ export const useOperationStore = defineStore("operation", () => {
     historyRequests,
     ghostPictureIds,
     lastRestore,
+    lastHistoryChange,
     ghostState,
     collapsingPictureIds,
+    recoveryRequest,
     // computed
     past,
     future,
