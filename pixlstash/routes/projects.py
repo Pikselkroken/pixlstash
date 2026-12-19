@@ -497,9 +497,7 @@ def create_router(server) -> APIRouter:
                 for s in sets
             ]
 
-        return server.vault.db.run_task(
-            fetch, id_or_name, priority=DBPriority.IMMEDIATE
-        )
+        return server.vault.db.run_immediate_read_task(fetch, id_or_name)
 
     @router.get(
         "/projects/{id_or_name}",
@@ -530,9 +528,7 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(status_code=404, detail="Project not found")
             return project
 
-        return server.vault.db.run_task(
-            fetch, id_or_name, priority=DBPriority.IMMEDIATE
-        )
+        return server.vault.db.run_immediate_read_task(fetch, id_or_name)
 
     @router.put(
         "/projects/{project_id}",
@@ -1074,7 +1070,8 @@ def create_router(server) -> APIRouter:
             headers={
                 "Content-Disposition": content_disposition(
                     "attachment", f"{safe_filename}.zip"
-                )
+                ),
+                "X-Content-Type-Options": "nosniff",
             },
             background=BackgroundTask(buf.close),
         )
@@ -1108,9 +1105,7 @@ def create_router(server) -> APIRouter:
                 .order_by(ProjectAttachment.created_at)
             ).all()
 
-        return server.vault.db.run_task(
-            fetch, project_id, priority=DBPriority.IMMEDIATE
-        )
+        return server.vault.db.run_immediate_read_task(fetch, project_id)
 
     @router.post(
         "/projects/{project_id}/attachments",
@@ -1265,8 +1260,8 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(status_code=404, detail="Attachment not found")
             return attachment
 
-        attachment = server.vault.db.run_task(
-            fetch, project_id, attachment_id, priority=DBPriority.IMMEDIATE
+        attachment = server.vault.db.run_immediate_read_task(
+            fetch, project_id, attachment_id
         )
         try:
             full_path = _attachment_file(project_id, attachment.stored_path)
@@ -1280,6 +1275,7 @@ def create_router(server) -> APIRouter:
             full_path,
             filename=attachment.original_filename,
             media_type=attachment.mime_type or "application/octet-stream",
+            headers={"X-Content-Type-Options": "nosniff"},
         )
 
     @router.delete(

@@ -8,6 +8,7 @@
     v-if="open"
     class="lightbox"
     @pointerdown.capture="noteRootPointerDown"
+    @pointermove.capture="noteRootPointerMove"
     @mousedown.capture="notePressOrigin"
     @mousedown="preventMiddleAutoscroll"
     @auxclick="handleMiddleClick"
@@ -107,7 +108,7 @@
               activator="parent"
               :describe="false"
             />
-            <v-icon size="14">mdi-star-outline</v-icon>
+            <v-icon size="14" :icon="COVER_OUTLINE" />
             Make cover
           </button>
         </div>
@@ -233,7 +234,7 @@
               :open="starMenuOpen"
             >
               <span class="lightbox-star-mobile-label">{{
-                isReadOnly ? guestScore || 0 : image?.score || 0
+                shownScore(image)
               }}</span>
             </AppBarButton>
           </template>
@@ -244,7 +245,7 @@
               class="ctx-item"
               role="menuitemradio"
               :aria-checked="
-                (isReadOnly ? guestScore || 0 : image?.score || 0) === n
+                shownScore(image) === n
                   ? 'true'
                   : 'false'
               "
@@ -268,7 +269,7 @@
                 n === 0 ? "No rating" : n
               }}</span>
               <v-icon
-                v-if="(isReadOnly ? guestScore || 0 : image?.score || 0) === n"
+                v-if="shownScore(image) === n"
                 class="ctx-check"
                 >mdi-check</v-icon
               >
@@ -338,8 +339,8 @@
           :class="{
             'lightbox-canvas--idle': fullscreenIdle,
             'lightbox-canvas--edge-tab': edgeTabShown,
-            'lightbox-canvas--map-beside': zoomMapShown && stageSize.width < 960,
-            'lightbox-canvas--map-under': zoomMapShown && stageSize.width < 660,
+            'lightbox-canvas--map-beside': zoomMapOpen && stageSize.width < 960,
+            'lightbox-canvas--map-under': zoomMapOpen && stageSize.width < 660,
           }"
           tabindex="0"
           aria-label="Image - right-click or press the menu key for actions"
@@ -487,12 +488,13 @@
               </template>
               <!-- A box is drawn while the reader asks about what it outlines
                    (a face crop or a detected tag pointed at in Info), every
-                   box while Shift is held, the detection boxes while the
+                   box while B is held, the detection boxes while the
                    Segmentation boxes toggle is pressed, the face boxes while
                    one is being drawn, and a face's box for as long as its crop
                    is clicked on. Out of the way while a selection is being
                    painted. -->
-              <!-- Detail face's pick mode: every face, the picked one ringed. -->
+              <!-- Detail faces' pick mode: every face, the picked ones ringed
+                   and numbered in the order they are redrawn. -->
               <template v-if="lightboxReady && facePick.state.active">
                 <button
                   v-for="face in facePick.state.faces"
@@ -500,19 +502,26 @@
                   type="button"
                   class="face-pick-box"
                   :class="{
-                    'face-pick-box--picked':
-                      face.face_id === facePick.state.pickedId,
+                    'face-pick-box--picked': facePick.isPicked(face),
                     'face-pick-box--blocked': !!facePick.blockedReason(face),
                   }"
                   :style="facePickBoxStyle(face)"
-                  :aria-pressed="
-                    face.face_id === facePick.state.pickedId ? 'true' : 'false'
-                  "
+                  :aria-pressed="facePick.isPicked(face) ? 'true' : 'false'"
                   :aria-label="`Pick ${facePick.label(face)}`"
                   @pointerdown.stop
-                  @click.stop="facePick.pick(face)"
+                  @click.stop="facePick.pick(face, $event)"
                 >
-                  <span class="face-pick-label">{{ facePick.label(face) }}</span>
+                  <span class="face-pick-label">
+                    <span
+                      v-if="facePick.runNumber(face)"
+                      class="face-pick-number"
+                      :class="{
+                        'face-pick-number--idle': !facePick.isPicked(face),
+                      }"
+                      aria-hidden="true"
+                      >{{ facePick.runNumber(face) }}</span
+                    >{{ facePick.label(face) }}</span
+                  >
                 </button>
               </template>
               <template v-if="lightboxReady && !paintActive">
@@ -848,6 +857,8 @@
             :frame="zoomMapFrame"
             :faces="zoomMapFaces"
             :stage-height="stageSize.height"
+            :collapsed="sidebarStore.zoomMapCollapsed"
+            @toggle="sidebarStore.toggleZoomMap()"
             @zoom-out="zoomOutFromMap"
             @zoom-to-face="zoomToFace"
             @pin="pinFace"
@@ -907,11 +918,19 @@
           v-if="facePick.state.active && !chromeHidden"
           class="face-pick-bar"
           role="toolbar"
-          aria-label="Detail face"
+          aria-label="Detail faces"
         >
           <span class="face-pick-bar-text" role="status">
             {{ facePickBarText }}
           </span>
+          <template v-if="facePick.several.value">
+            <span class="face-pick-bar-hint">
+              <kbd>{{ addKey }}</kbd> click adds or removes one
+            </span>
+            <span class="face-pick-bar-hint">
+              <kbd>Shift</kbd> click picks every face up to it
+            </span>
+          </template>
           <AppButton
             size="sm"
             variant="ghost"
@@ -920,18 +939,6 @@
             @click.stop="facePick.stop()"
           >
             Cancel
-          </AppButton>
-          <AppButton
-            size="sm"
-            variant="primary"
-            on-dark
-            key-hint="enter"
-            data-testid="face-pick-confirm"
-            :tooltip="facePick.confirmReason.value"
-            :aria-disabled="facePick.confirmReason.value ? 'true' : undefined"
-            @click.stop="facePick.confirm()"
-          >
-            Detail face…
           </AppButton>
         </div>
         <PaintOptionsBar
@@ -1068,6 +1075,7 @@
         :hidden="chromeHidden"
         :read-only="isReadOnly"
         :picked-ids="filmstripPicks"
+        :favouritable="!isReadOnly && favouritable"
         @select="selectImageByIndex"
         @pick="onFilmstripPick"
         @pick-range="onFilmstripPickRange"
@@ -1077,6 +1085,8 @@
         @visible-range="onFilmstripRange"
         @point="onFilmstripPoint"
         @stack-move="(item, where) => moveStackMember(item.id, where)"
+        @set-score="(item, n) => ratePicture(filmstripRow(item.id), n)"
+        @toggle-favourite="(item) => favouritePicture(filmstripRow(item.id))"
       >
         <template v-if="bandOptions.length > 1" #lead>
           <Segmented
@@ -1132,8 +1142,8 @@
             :picture-id="image.id"
             :card="image"
             :image="image"
-            :score="isReadOnly ? guestScore || 0 : image?.score || 0"
-            :readonly="!isReadOnly && isCurrentLocked"
+            :score="shownScore(image)"
+            :readonly="!!ratingBlock(image)"
             :favouritable="!isReadOnly && favouritable"
             :title="pictureName"
             :takes-tag-key="false"
@@ -1223,6 +1233,9 @@
           v-model:what="editWhat"
           :paint="paint"
           :face-picking="facePick.state.active"
+          :face-pick-count="facePick.picked.value.length"
+          :face-pick-reason="facePick.confirmReason.value"
+          @detail-faces="facePick.confirm()"
           :apply-to-ids="applyToIds"
           :comfyui-configured="comfyuiConfigured"
           @show-picture="showEditResult"
@@ -1397,7 +1410,7 @@
                     </div>
                   </div>
                 </v-menu>
-                <!-- Detail face: a pick mode on the picture, as Crop is, that
+                <!-- Detail faces: a pick mode on the picture, as Crop is, that
                      opens the Run popup on the face-detailer built-in. -->
                 <AppButton
                   size="sm"
@@ -1410,12 +1423,12 @@
                   :aria-disabled="detailFaceBlocked ? 'true' : undefined"
                   :aria-label="
                     detailFaceBlocked
-                      ? `Detail face: ${detailFaceTitle}`
+                      ? `Detail faces: ${detailFaceTitle}`
                       : undefined
                   "
                   @click.stop="detailFaceBlocked || toggleFacePick()"
                 >
-                  Detail face
+                  Detail faces
                 </AppButton>
               </div>
               <!-- On a skin-detail result, Detail face runs on its original and draws the skin detail again on
@@ -1426,7 +1439,7 @@
                 data-testid="lightbox-then"
               >
                 <input v-model="thenOn" type="checkbox" data-testid="lightbox-then-on" />
-                Detail face: then apply the skin detail again
+                Detail faces: then apply the skin detail again
               </label>
             </div>
           </template>
@@ -1436,6 +1449,7 @@
                 v-if="image?.id"
                 :picture="image"
                 :paint="paint"
+                :foot="skinFoot"
                 :faces-key="faceBboxes.map((f) => `${f.id}:${f.character_id ?? ''}`).join()"
                 @name-faces="nameFacesFromSkinDetail"
                 @redrawn="onSkinRedrawn"
@@ -1445,6 +1459,13 @@
               />
           </template>
         </LightboxEditPanel>
+        <!-- Skin's Apply, put here by SkinDetailSection: under the tab's scroll area, so it is always on screen. -->
+        <div
+          v-if="editTabAvailable && editWhat === 'skin'"
+          v-show="sidebarTab === 'edit'"
+          ref="skinFoot"
+          class="lightbox-skin-foot"
+        ></div>
       </AppInspector>
     </div>
 
@@ -1533,7 +1554,7 @@ import {
   createStack,
   getStack,
   listStackPictures,
-  setStackOrder,
+  setStackMemberPosition,
 } from "../../api/stacks";
 import { getPictureRecipe } from "../../api/comfyui";
 import { getSkinDetailOriginal } from "../../api/skinDetail";
@@ -1578,6 +1599,7 @@ import PaintLayer from "./PaintLayer.vue";
 import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
 import PaintOptionsBar from "./PaintOptionsBar.vue";
 import { useFacePick } from "../../composables/useFacePick";
+import { isApplePlatform } from "../../utils/shortcutHints";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
 import {
   MODE_TOOLS,
@@ -1601,6 +1623,7 @@ import Tooltip from "../widgets/Tooltip.vue";
 import ViewBackButton from "../widgets/ViewBackButton.vue";
 import {
   applyStackBadgeTint,
+  arraysEqualByString,
   faceBoxColor,
   getStackColor,
   getStackColorIndexFromId,
@@ -1608,6 +1631,7 @@ import {
   toggleScore,
 } from "../../utils/utils.js";
 import {
+  focusedControlOwnsKey,
   hasNativeCopyContext,
   isEditableElement,
   isTypingTarget,
@@ -1619,6 +1643,7 @@ import {
   getPictureStackId,
   getStackPositionValue,
   moveStackMemberInOrder,
+  rawRows,
   sortStackMembers,
 } from "../../utils/stack.js";
 import { dedupeTagList, getTagList } from "../../utils/tags.js";
@@ -1631,6 +1656,7 @@ import {
   rotateSkipNote,
 } from "../../utils/rotate.js";
 import { errorDetail } from "../../utils/apiError";
+import { COVER_OUTLINE } from "../../utils/iconPaths";
 
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
@@ -1702,6 +1728,9 @@ const props = defineProps({
   // Signals pictures were stacked, merged or unstacked in another tab or
   // window (`stack_id`).
   stackUpdate: { type: Object, default: () => ({}) },
+  // Signals the named pictures were rated or hearted, or that was undone, in
+  // any tab or window.
+  ratingUpdate: { type: Object, default: () => ({}) },
   // Signals the live stream reopened, so any of the signals above may have
   // been missed.
   resync: { type: Object, default: () => ({}) },
@@ -1724,7 +1753,8 @@ const props = defineProps({
   pluginProgress: { type: Object, default: null },
   pluginProgressPercent: { type: Number, default: 0 },
   comfyuiConfigured: { type: Boolean, default: false },
-  guestScore: { type: Number, default: 0 },
+  // A guest's own ratings by picture id, newer than the rows' (see shownScore).
+  guestScores: { type: Map, default: () => new Map() },
   // The grid's *Edit…* (`{pictureIds}`, a new object per gesture): open on
   // the Edit tab, with *Apply to* offering every picture named.
   editRequest: { type: Object, default: null },
@@ -1755,6 +1785,7 @@ const {
   pixelsUpdate,
   facesUpdate,
   stackUpdate,
+  ratingUpdate,
   resync,
   showStacks,
   showProblemIcon,
@@ -1764,7 +1795,7 @@ const {
   pluginProgress,
   pluginProgressPercent,
   comfyuiConfigured,
-  guestScore,
+  guestScores,
   editRequest,
   compareRequest,
 } = toRefs(props);
@@ -2136,8 +2167,12 @@ const pendingDeletes = ref(new Map());
 const deletePreview = ref(null);
 
 // Membership source for everything that builds the navigation sequence. While
-// open, read the frozen snapshot; otherwise read live `allImages`.
-const lightboxImages = computed(() => {
+// open, read the frozen snapshot; otherwise read live `allImages`. Plain rows:
+// every edit replaces a row or is held in `liveRatings`, and the sequence, its
+// index and its layout each walk the whole library on every delete (#4156).
+const lightboxImages = computed(() => rawRows(membershipImages()));
+
+function membershipImages() {
   if (
     open.value &&
     Array.isArray(frozenAllImages.value) &&
@@ -2145,12 +2180,26 @@ const lightboxImages = computed(() => {
   ) {
     return frozenAllImages.value;
   }
-  return Array.isArray(allImages.value) ? allImages.value : [];
-});
+  return liveImages();
+}
+
+// Opened before the grid had a row (a reload, and always the detached window),
+// the snapshot stays empty and the live list is read instead. It is the grid's
+// to write, so a rating changed here waits in this map: id → its new fields.
+const liveRatings = ref(new Map());
+
+function liveImages() {
+  const list = Array.isArray(allImages.value) ? allImages.value : [];
+  const ratings = liveRatings.value;
+  if (!ratings.size) return list;
+  return list.map((item) => {
+    const changed = ratings.get(String(item?.id));
+    return changed ? { ...item, ...changed } : item;
+  });
+}
 
 function captureFrozenAllImages() {
-  const list = Array.isArray(allImages.value) ? allImages.value : [];
-  frozenAllImages.value = list.slice();
+  frozenAllImages.value = liveImages().slice();
 }
 
 const allImageById = computed(() => {
@@ -2376,8 +2425,7 @@ async function showEditResult(id, sourceId) {
   // Always: a row already in the snapshot may predate the stacking.
   void placeStackChangeFromElsewhere([idKey]);
   if (beforeSrc) {
-    compare.value = { resultId: idKey, beforeSrc, beforeId: String(sourceId) };
-    comparePosition.value = 50;
+    openCompare({ resultId: idKey, beforeSrc, beforeId: String(sourceId) });
   }
   emit("show-picture", id);
 }
@@ -2675,6 +2723,7 @@ watch(open, (value) => {
     // Release the frozen navigation backbone so the next open re-snapshots the
     // current grid, and so closed-lightbox reads fall through to live allImages.
     frozenAllImages.value = null;
+    liveRatings.value = new Map();
     pluginMenuOpen.value = false;
     chromeHidden.value = false;
     chromeRevealTimestamp.value = 0;
@@ -3235,16 +3284,30 @@ async function moveStackMember(pictureId, where) {
   const nextIds = moveStackMemberInOrder(currentIds, pictureId, where);
   if (!nextIds) return;
   applyLightboxStackOrder(stackId, nextIds);
-  // Only the latest save may roll back; see useStackOrdering's persistStackOrder.
+  // Only the latest save may roll back; see useStackOrdering's persistStackMove,
+  // also for why one picture's place is sent and not the whole order.
   const token = (lightboxOrderSaves.get(stackId) || 0) + 1;
   lightboxOrderSaves.set(stackId, token);
   try {
-    await setStackOrder(stackId, nextIds.map(Number));
+    const saved = await setStackMemberPosition(
+      stackId,
+      Number(pictureId),
+      nextIds.indexOf(String(pictureId)),
+    );
     emit("lightbox-change", {
       imageId: pictureId,
       fields: { stack: true },
       stackId,
     });
+    const savedIds = saved?.picture_ids;
+    if (
+      lightboxOrderSaves.get(stackId) === token &&
+      Array.isArray(savedIds) &&
+      !arraysEqualByString(savedIds.slice(0, nextIds.length), nextIds)
+    ) {
+      // The strip showed an old order: place every member again.
+      void placeStackChangeFromElsewhere([pictureId]);
+    }
   } catch (err) {
     console.error(`Failed to save the order of stack ${stackId}`, err);
     if (lightboxOrderSaves.get(stackId) === token) {
@@ -3406,24 +3469,158 @@ watch(open, (isOpen) => {
   }
 });
 
-function setScore(n) {
-  if (!image.value) return;
+/** The rating a picture shows: a guest sees their own, over the owner's. */
+function shownScore(item) {
   if (isReadOnly.value) {
-    emit("set-guest-score", image.value, n);
+    return guestScores.value.get(Number(item?.id)) ?? item?.score ?? 0;
+  }
+  return item?.score || 0;
+}
+
+/** Why a picture cannot be rated, or "". A guest's own rating always can. */
+function ratingBlock(item) {
+  if (isReadOnly.value) return "";
+  // The server leaves a deleted picture's score alone, and says nothing.
+  if (props.inScrapheap) return "Restore this picture to rate it";
+  // Score is label/curation data: a locked picture can't be re-scored.
+  return lockedSetsStore.isLocked(item?.id)
+    ? lockedSetsStore.lockReason(item.id)
+    : "";
+}
+
+/** Rate the picture on screen. */
+function setScore(n) {
+  ratePicture(image.value, n);
+}
+
+/** Favourite, or unfavourite, the picture on screen. */
+function toggleFavourite() {
+  favouritePicture(image.value);
+}
+
+/**
+ * Rate a picture this Lightbox holds: the one on screen, or a neighbour from
+ * its stars in the filmstrip.
+ */
+function ratePicture(item, n) {
+  if (!item) return;
+  if (isReadOnly.value) {
+    emit("set-guest-score", item, n);
     return;
   }
-  // Score is label/curation data: a locked picture can't be re-scored.
-  if (isCurrentLocked.value) return;
-  const previous = image.value.score;
-  image.value.score = toggleScore(previous, n);
-  emit("apply-score", image.value, image.value.score, previous);
+  if (ratingBlock(item)) return;
+  const previous = item.score;
+  const score = toggleScore(previous, n);
+  writeRatings(new Map([[String(item.id), { score }]]));
+  emit("apply-score", item, score, previous);
 }
 
 // The owner's heart is not label data, so a locked picture can still take one.
-function toggleFavourite() {
-  if (!image.value || isReadOnly.value || !props.favouritable) return;
-  image.value.favourite = !image.value.favourite;
-  emit("apply-favourite", image.value, image.value.favourite);
+function favouritePicture(item) {
+  if (!item || isReadOnly.value || !props.favouritable) return;
+  const favourite = !item.favourite;
+  writeRatings(new Map([[String(item.id), { favourite }]]));
+  emit("apply-favourite", item, favourite);
+}
+
+/**
+ * Put new ratings or hearts on every copy held here.
+ *
+ * @param {Map<string, {score?: number, favourite?: boolean}>} changes - by id.
+ */
+function writeRatings(changes) {
+  for (const key of changes.keys()) ratingReads.delete(key);
+  const shown = changes.get(String(image.value?.id));
+  if (shown) Object.assign(image.value, shown);
+  patchHeldCopies([...changes.keys()], (item) => ({
+    ...item,
+    ...changes.get(String(item.id)),
+  }));
+}
+
+/**
+ * Patch pictures' ratings and hearts in the snapshot frozen on open (or over the
+ * live list, while that is empty) and in the stack members read for the
+ * filmstrip: all of them in one pass, as an undo can name thousands. `patch`
+ * answers the same object to change nothing.
+ */
+function patchHeldCopies(ids, patch) {
+  const keys = new Set(ids.map(String));
+  const apply = (item) => (keys.has(String(item?.id)) ? patch(item) : item);
+  const changes = (list) =>
+    Array.isArray(list) && list.some((item) => apply(item) !== item);
+  if (changes(frozenAllImages.value)) {
+    frozenAllImages.value = frozenAllImages.value.map(apply);
+  } else if (open.value && !frozenAllImages.value?.length) {
+    const ratings = new Map(liveRatings.value);
+    for (const key of keys) {
+      const row = allImageById.value.get(key);
+      const next = row && patch(row);
+      if (next === row) continue;
+      ratings.set(key, { score: next.score, favourite: next.favourite });
+    }
+    liveRatings.value = ratings;
+  }
+  let membersChanged = false;
+  const nextMembers = new Map();
+  for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
+    const changed = changes(entry?.images);
+    membersChanged ||= changed;
+    nextMembers.set(
+      stackId,
+      changed ? { ...entry, images: entry.images.map(apply) } : entry,
+    );
+  }
+  if (membersChanged) lightboxExpandedStackMembers.value = nextMembers;
+}
+
+// Picture id → its newest rating read still out. A rating made here meanwhile
+// drops it, so a slow answer never puts the older value back.
+const ratingReads = new Map();
+// `GET /pictures` takes its ids in the query string.
+const RATING_READ_IDS = 500;
+
+/**
+ * Read the rating and heart of pictures somebody changed, and show them: the
+ * undo of a rating made here, or one made in another tab or window. The
+ * snapshot never hears of either (the grid's own refresh waits for close).
+ */
+async function refreshRatings(pictureIds) {
+  const ids = [...new Set((pictureIds ?? []).map(String))].filter((id) =>
+    filmstripRow(id),
+  );
+  for (let at = 0; at < ids.length; at += RATING_READ_IDS) {
+    const chunk = ids.slice(at, at + RATING_READ_IDS);
+    const read = Symbol("rating read");
+    for (const id of chunk) ratingReads.set(id, read);
+    let rows;
+    try {
+      rows = await listPicturesByIds(chunk, {
+        fields: "grid",
+        onlyDeleted: props.inScrapheap,
+      });
+    } catch (err) {
+      console.warn(
+        `Could not re-read the ratings of ${chunk.length} pictures; the lightbox keeps the old ones until it closes`,
+        err,
+      );
+      continue;
+    }
+    const changes = new Map();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const key = String(row?.id);
+      if (ratingReads.get(key) !== read) continue;
+      ratingReads.delete(key);
+      const held = filmstripRow(key);
+      const same =
+        (held?.score || 0) === (row.score || 0) &&
+        Boolean(held?.favourite) === Boolean(row.favourite);
+      if (!same) {
+        changes.set(key, { score: row.score, favourite: row.favourite });
+      }
+    }
+    if (changes.size) writeRatings(changes);
+  }
 }
 
 // A rating or heart changed here lives on `image.value`, a copy. Moving to
@@ -3442,28 +3639,11 @@ watch(
   ],
   ([id, score, favourite], [previousId] = []) => {
     if (id == null || String(id) !== String(previousId ?? "")) return;
-    const key = String(id);
-    const patch = (item) =>
-      String(item?.id) === key &&
-      (item.score !== score || item.favourite !== favourite)
+    patchHeldCopies([id], (item) =>
+      item.score !== score || item.favourite !== favourite
         ? { ...item, score, favourite }
-        : item;
-    const frozen = frozenAllImages.value;
-    if (Array.isArray(frozen) && frozen.some((item) => patch(item) !== item)) {
-      frozenAllImages.value = frozen.map(patch);
-    }
-    let membersChanged = false;
-    const nextMembers = new Map();
-    for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
-      const images = entry?.images;
-      if (Array.isArray(images) && images.some((m) => patch(m) !== m)) {
-        membersChanged = true;
-        nextMembers.set(stackId, { ...entry, images: images.map(patch) });
-      } else {
-        nextMembers.set(stackId, entry);
-      }
-    }
-    if (membersChanged) lightboxExpandedStackMembers.value = nextMembers;
+        : item,
+    );
   },
 );
 
@@ -3481,25 +3661,12 @@ watch(
  */
 function restoreRating(id, field, refused, previous) {
   const key = String(id);
-  const restore = (item) =>
-    String(item?.id) === key && item[field] === refused
-      ? { ...item, [field]: previous }
-      : item;
   if (String(image.value?.id) === key && image.value[field] === refused) {
     image.value[field] = previous;
   }
-  const frozen = frozenAllImages.value;
-  if (Array.isArray(frozen)) frozenAllImages.value = frozen.map(restore);
-  const nextMembers = new Map();
-  for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
-    nextMembers.set(
-      stackId,
-      Array.isArray(entry?.images)
-        ? { ...entry, images: entry.images.map(restore) }
-        : entry,
-    );
-  }
-  lightboxExpandedStackMembers.value = nextMembers;
+  patchHeldCopies([id], (item) =>
+    item[field] === refused ? { ...item, [field]: previous } : item,
+  );
 }
 
 function showPrevImage() {
@@ -3858,6 +4025,9 @@ function handleKeydown(e) {
   ) {
     return;
   }
+  // `?` is the app's: the keyboard help opens over the lightbox too, and the
+  // shortcuts button above it says so. The lightbox has no `?` of its own.
+  if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) return;
   // Prevent other window keydown listeners (e.g. ImageGrid) from seeing this
   // event while the lightbox is open. Lightbox mounts before ImageGrid so
   // its handler runs first; without this, ImageGrid would process the same
@@ -3890,7 +4060,8 @@ function handleKeydown(e) {
   // screen, not only in its instruction box: after marking with the tools the
   // focus is on the picture or a tool. Not under an open menu or dialog: in
   // the workflow picker the highlighted row is not yet the chosen one.
-  // With What on Change, Ctrl+Enter is Run edit. On Skin it does nothing.
+  // With What on Change, Ctrl+Enter is Run edit, or Detail face… while its
+  // button is in Run's place. On Skin it does nothing.
   if (
     e.key === "Enter" &&
     (e.ctrlKey || e.metaKey) &&
@@ -3904,13 +4075,25 @@ function handleKeydown(e) {
     )
   ) {
     e.preventDefault();
-    void editPanelRef.value.submit();
+    if (facePick.state.active) facePick.confirm();
+    else void editPanelRef.value.submit();
     return;
   }
 
-  // Shift held draws every box; a capital typed into a field does not.
-  if (e.key === "Shift") {
-    if (!isTypingTarget(e.target)) shiftHeld.value = true;
+  // Shift alone does nothing (#3811). It is the first half of Shift+← or
+  // Shift+wheel, which leave a hidden chrome hidden, so it must not reveal it.
+  if (e.key === "Shift") return;
+
+  // B held draws every box; a b typed into a field does not, and on the Edit
+  // tab B is the Brush (handlePaintKey, below). Above the hidden-chrome code on
+  // purpose: the boxes show on a bare picture without bringing the chrome back.
+  if (
+    bareLetter(e) === "b" &&
+    !paintActive.value &&
+    !isTypingTarget(e.target) &&
+    !menuOverPicture()
+  ) {
+    boxesHeld.value = true;
     return;
   }
 
@@ -4083,14 +4266,16 @@ function handleKeydown(e) {
     }
   }
 
-  // Space is a focused button's own key. Without this the chrome toggle below
-  // took it, so no button in the pane (a Tasks row's Stop, the Edit tab's Run)
-  // could be pressed with it. Only a keyboard-focused one: a button just
-  // clicked keeps focus without `:focus-visible`, and Space then still hides
-  // the chrome as it always has.
+  // Space is a focused control's own key, in the pane (a Tasks row's Stop, the
+  // Edit tab's Run) and in the top bar (zoom, full screen) alike. Without this
+  // the chrome toggle below took it, so none of them could be pressed with it.
+  // No `:focus-visible` test: Chromium makes a just-clicked button match it
+  // from the first keydown on, so it never told mouse focus apart. Space with
+  // focus on the picture or the page still hides the chrome.
   if (
     (e.key === " " || e.key === "Spacebar") &&
-    e.target?.closest?.(".lightbox-sidebar button:focus-visible")
+    focusedControlOwnsKey(e) &&
+    e.target.closest(".lightbox")
   ) {
     return;
   }
@@ -4168,11 +4353,11 @@ function handleKeydown(e) {
     !e.metaKey &&
     !e.altKey
   ) {
-    // The context menu's Delete, as in the grid. The grid decides what a
-    // held key may do (one delete at a time, never a repeat in the Scrapheap).
+    // As in the grid, which decides what a held key may do (one delete at a
+    // time, never a repeat in the Scrapheap).
     if (!isReadOnly.value && image.value?.id != null) {
       e.preventDefault();
-      emit("delete-picture", image.value, { repeat: e.repeat });
+      deleteSelectedHere(e.repeat);
     }
   } else if ((e.key === "z" || e.key === "Z") && !e.ctrlKey && !e.metaKey) {
     // Modifier-blind `z` would make Ctrl+Z and Ctrl+Shift+Z (which reports
@@ -4278,10 +4463,12 @@ function showSwipeHint() {
   }, 3000);
 }
 
-// Where the last press started, so a click that ended a pan or a drag-out is
-// never read as a click on the dark area.
+// Where the last press started and whether it has moved since, so a click that
+// ended a pan or a drag-out is never read as a click on the dark area or the
+// picture.
 let pressStart = null;
 const PRESS_MOVE_TOLERANCE_PX = 5;
+const TAP_MOVE_TOLERANCE_PX = 10; // a finger is less steady than a mouse
 
 function noteRootPointerDown(event) {
   pressCarriedIn = false;
@@ -4289,14 +4476,22 @@ function noteRootPointerDown(event) {
     x: event.clientX,
     y: event.clientY,
     touch: event.pointerType === "touch",
+    // A second finger makes it a gesture, never a still tap.
+    moved: event.isPrimary === false,
   };
+}
+
+// Remembered during the press: a pan can end back where it started.
+function noteRootPointerMove(event) {
+  if (pressStart && pressMoved(event)) pressStart.moved = true;
 }
 
 function pressMoved(event) {
   if (!pressStart) return false;
   return (
+    pressStart.moved ||
     Math.hypot(event.clientX - pressStart.x, event.clientY - pressStart.y) >
-    PRESS_MOVE_TOLERANCE_PX
+      (pressStart.touch ? TAP_MOVE_TOLERANCE_PX : PRESS_MOVE_TOLERANCE_PX)
   );
 }
 
@@ -4501,6 +4696,8 @@ function handleLightboxClick(event) {
     handleUserActivity();
     return;
   }
+  // A pan or a drag ends in a click too; only a still one hides the chrome.
+  if (pressMoved(event)) return;
   // In full screen there is no chrome left to hide: a tap does what pointing
   // at the top does, for touch.
   if (fullscreen.value) {
@@ -5004,6 +5201,9 @@ const filmstripCanvasData = computed(() => {
       })(),
       stackIconStyle: stackTint ? { color: stackTint } : {},
       stackTileStyle,
+      onStackMat: isStackExpanded && stackHue !== null,
+      rating: shownScore(item),
+      ratingLock: ratingBlock(item),
     };
   });
 
@@ -5053,10 +5253,10 @@ watch(
 // A box is drawn while the reader asks about what it outlines. Pointing at a
 // face crop in Info draws that face's box, and clicking the crop keeps it on
 // until clicked again or the picture changes; pointing at a tag the object
-// detector found draws its box; holding Shift draws every box. The one global
+// detector found draws its box; holding B draws every box. The one global
 // switch is the toolbar's Segmentation boxes, which keeps the detection boxes
 // on. Pointing at a face on the picture rings its crop in Info.
-const shiftHeld = ref(false);
+const boxesHeld = ref(false);
 const hoveredFaceIdx = ref(null);
 const pinnedFaceIdxs = ref(new Set());
 const pictureFaceIdx = ref(null);
@@ -5081,9 +5281,9 @@ function nameFacesFromSkinDetail() {
   sidebarTab.value = "info";
   namingFaces.value = true;
 }
-// Shift means "add" to the selection tools, so boxes stand down while they
-// are out, as the face boxes always did.
-const boxesAll = computed(() => shiftHeld.value && !paintActive.value);
+// Boxes stand down while the selection tools are out, also when the Edit tab
+// opens with B still held: B is the Brush there.
+const boxesAll = computed(() => boxesHeld.value && !paintActive.value);
 // The toolbar's Segmentation boxes toggle: every detection box, left on.
 const showDetections = ref(false);
 
@@ -5165,12 +5365,15 @@ watch(
   },
 );
 
-function onShiftKeyup(event) {
-  if (event.key === "Shift") shiftHeld.value = false;
+function onBoxesKeyup(event) {
+  // Whatever is held by now: Shift or Caps Lock may have changed since the
+  // press. And Meta, because macOS sends no keyup for a letter let go while ⌘
+  // is down, which would leave the boxes on.
+  if (letterFromEvent(event) === "b" || event.key === "Meta") releaseBoxes();
 }
 
-function releaseShift() {
-  shiftHeld.value = false;
+function releaseBoxes() {
+  boxesHeld.value = false;
 }
 
 const drawMode = ref(null);
@@ -5433,20 +5636,15 @@ watch(
   },
   { immediate: true },
 );
-// Per picture, moves when that picture's thumbnail is rebuilt: a redraw changes the bitmap under the same id and
-// orientation, so the URL alone would be read from the browser's cache. Stepping to another picture moves none,
-// so every other picture is still read from the cache.
+// Per picture, moves when the server says that picture's pixels changed (`refreshPicturePixels`): a redraw changes
+// the bitmap under the same id and orientation, so the URL alone would be read from the browser's cache. Stepping to
+// another picture moves none, so every other picture is still read from the cache. Nor does a new thumbnail address:
+// the grid swaps its placeholder for the server's own soon after it draws, which says nothing about the pixels.
 const pixelStamps = ref({});
 function bumpPixelStamp(id) {
   if (id == null) return;
   pixelStamps.value = { ...pixelStamps.value, [id]: (pixelStamps.value[id] ?? 0) + 1 };
 }
-watch(
-  () => [image.value?.id, image.value?.thumbnail],
-  ([id, next], [prevId, prev] = []) => {
-    if (id === prevId && prev && next && next !== prev) bumpPixelStamp(id);
-  },
-);
 const fullImageSrc = computed(() => {
   if (!image.value) return "";
   const src =
@@ -5744,6 +5942,7 @@ const paintActive = computed(
 // ── Detail face: pick a face, then the Run popup on the face detailer ─────
 /** The Edit tab's What: change or skin. */
 const editWhat = ref("change");
+const skinFoot = ref(null);
 /** A skin-detail result: the picture it was made from and the people spec it was drawn with. */
 const resultSkin = ref(null);
 /** Then: a Detail face run also draws the result's skin detail on each output. On by default. */
@@ -5770,6 +5969,8 @@ const facePick = useFacePick({
   pictureId: computed(() => image.value?.id ?? null),
   pictureUrl: fullImageSrc,
   runDialogStore,
+  // The Edit tab's checkbox, right above the button that opens the popup.
+  stack: () => editPanelRef.value?.stack() ?? true,
   // Then: the run goes on the original, and the result's skin detail rides along.
   skinDetailThen: () =>
     thenOn.value && resultSkin.value
@@ -5784,22 +5985,21 @@ const detailFaceBlocked = computed(
 );
 const detailFaceTitle = computed(() => {
   if (image.value && isSupportedVideoFile(getLightboxFormat(image.value))) {
-    return "Detail face works on still pictures";
+    return "Detail faces works on still pictures";
   }
   if (paint.hasSelection.value) return SELECTION_BLOCKS_REASON;
   return facePick.state.active
-    ? "Stop picking a face"
-    : "Redraw a face with its person's LoRA, keeping its expression";
+    ? "Stop picking faces"
+    : "Redraw one or more faces, each with its person's LoRA";
 });
+const addKey = isApplePlatform() ? "⌘" : "Ctrl";
 const facePickBarText = computed(() => {
-  const face = facePick.picked.value;
+  const [face, ...more] = facePick.picked.value;
   if (facePick.state.loading) return "Finding the faces…";
   if (!face) return facePick.confirmReason.value;
+  if (more.length) return `${more.length + 1} faces picked`;
   const who = facePick.nameOf(face);
-  const whose = who ? `${who}'s face` : "This face";
-  return facePick.state.faces.length > 1
-    ? `${whose} · click another face to switch`
-    : whose;
+  return who ? `${who}'s face` : "This face";
 });
 function toggleFacePick() {
   // One mode at a time: the paint tools are put down, as Crop puts them down.
@@ -5841,7 +6041,9 @@ watch(editWhat, (what) => {
 watch(
   () => runDialogStore.facePickAgain,
   () => {
-    if (paintActive.value) toggleFacePick();
+    if (!paintActive.value) return;
+    paint.setTool(null);
+    void facePick.start({ keep: true });
   },
 );
 // ── Extend: the view holds the extended canvas ─────────────────────────────
@@ -6132,6 +6334,18 @@ function onCompareEnd(event) {
   releasePaintPointer(event);
 }
 
+// The one way into a comparison: cut down the middle, the inspector on Info.
+// A shut inspector stays shut. The Edit tab stays only while its next
+// instruction is being typed: hiding the box would turn the rest of the
+// sentence into lightbox shortcuts.
+function openCompare(next) {
+  compare.value = next;
+  comparePosition.value = 50;
+  if (editPanelRef.value?.isDrafting?.()) return;
+  if (document.activeElement?.closest?.(".edit-pane, .lightbox-skin-foot")) focusLightboxCanvas();
+  sidebarTab.value = "info";
+}
+
 // Back to the result alone; the keyboard goes back to the picture.
 function closeCompare() {
   compare.value = null;
@@ -6192,14 +6406,13 @@ async function startCompare(beforeId, afterId) {
     });
     return false;
   }
-  compare.value = {
+  openCompare({
     resultId: String(afterId),
     beforeId: String(beforeId),
     beforeSrc,
     beforeLabel: "A",
     afterLabel: "B",
-  };
-  comparePosition.value = 50;
+  });
   // From the filmstrip; the grid opens the lightbox on it itself.
   if (open.value && String(image.value?.id) !== String(afterId)) {
     setLightboxImageById(afterId);
@@ -6217,19 +6430,33 @@ watch(
 );
 
 // ── Filmstrip picks: Ctrl/Cmd-click, Shift-click ─────────────────────────
-// Ids, in the order picked, as many as the reader picks. The picture on
-// screen is never picked for them: Compare with one pick lays the picture on
-// screen under it, so a Delete of the picks never takes it unasked. Only a
-// Shift-click run that starts on it takes it, as the reader asked.
+// Ids, in the order picked, as many as the reader picks: the grid's selection
+// model. The picture on screen counts as the one selected until then, so the
+// first Ctrl-click adds to it. Ctrl-click it to leave it out.
 const filmstripPicks = ref([]);
+
+// Going to another picture selects that one alone, as a plain click or an
+// arrow does in the grid. Otherwise Delete would take picks made earlier, and
+// not the picture being looked at.
+watch(
+  () => String(image.value?.id ?? ""),
+  () => {
+    if (filmstripPicks.value.length) filmstripPicks.value = [];
+  },
+);
 
 function onFilmstripPick(item) {
   const id = item?.id == null ? "" : String(item.id);
   if (!id) return;
   const picks = filmstripPicks.value;
-  filmstripPicks.value = picks.includes(id)
-    ? picks.filter((pick) => pick !== id)
-    : [...picks, id];
+  const current = String(image.value?.id ?? "");
+  if (picks.includes(id)) {
+    filmstripPicks.value = picks.filter((pick) => pick !== id);
+  } else if (!picks.length && current && current !== id) {
+    filmstripPicks.value = [current, id];
+  } else {
+    filmstripPicks.value = [...picks, id];
+  }
 }
 
 // Shift-click adds the run of thumbs from the last pick, or from the picture
@@ -6629,6 +6856,15 @@ async function placeStackChangeFromElsewhere(pictureIds) {
   if (open.value && placeById.size) placeLightboxStackMembers(placeById);
 }
 
+/** The Delete key: every pick, else the picture on screen. */
+function deleteSelectedHere(repeat) {
+  const ids = filmstripPicks.value.filter(
+    (id) => !pendingDeletes.value.has(id),
+  );
+  if (ids.length) emit("delete-picture", null, { ids, repeat });
+  else emit("delete-picture", image.value, { repeat });
+}
+
 // The picks leave the picks as the grid removes them (`removePictures`): a
 // locked one, which stays, stays picked.
 function deleteFromFilmstripMenu() {
@@ -6787,6 +7023,11 @@ const zoomMapShown = computed(
     (isZoomed.value || !!facePin.value) &&
     !!mapPicture.value &&
     !chromeHidden.value,
+);
+
+/** Up, and not folded to its button. */
+const zoomMapOpen = computed(
+  () => zoomMapShown.value && !sidebarStore.zoomMapCollapsed,
 );
 
 const zoomMapFrame = computed(() =>
@@ -6999,8 +7240,8 @@ onMounted(() => {
   updateViewportMetrics();
   window.addEventListener("resize", updateViewportMetrics);
   window.addEventListener("keydown", handleKeydown);
-  window.addEventListener("keyup", onShiftKeyup);
-  window.addEventListener("blur", releaseShift);
+  window.addEventListener("keyup", onBoxesKeyup);
+  window.addEventListener("blur", releaseBoxes);
   document.addEventListener("fullscreenchange", onFullscreenChange);
   document.addEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.addEventListener("pointerdown", handleLightboxPointerDown, true);
@@ -7017,8 +7258,8 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener("resize", updateViewportMetrics);
   window.removeEventListener("keydown", handleKeydown);
-  window.removeEventListener("keyup", onShiftKeyup);
-  window.removeEventListener("blur", releaseShift);
+  window.removeEventListener("keyup", onBoxesKeyup);
+  window.removeEventListener("blur", releaseBoxes);
   document.removeEventListener("fullscreenchange", onFullscreenChange);
   leaveFullscreen();
   document.documentElement.classList.remove(FULLSCREEN_CLASS);
@@ -7085,7 +7326,6 @@ function onTouchEnd(event) {
   const swipeThreshold = 50;
   const maxVertical = 80;
   const maxTime = 600;
-  const tapThreshold = 10;
 
   if (absX >= swipeThreshold && absY <= maxVertical && elapsed <= maxTime) {
     if (dx > 0) {
@@ -7097,7 +7337,11 @@ function onTouchEnd(event) {
   }
 
   // Tap: toggle chrome visibility
-  if (absX < tapThreshold && absY < tapThreshold) {
+  if (
+    !pressStart?.moved &&
+    absX < TAP_MOVE_TOLERANCE_PX &&
+    absY < TAP_MOVE_TOLERANCE_PX
+  ) {
     lastTouchEndTime = Date.now();
     touchTapConsumed = true;
     const target = event?.changedTouches?.[0]
@@ -7145,6 +7389,9 @@ const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);
 let metadataRequestId = 0;
+// The server rating a superseded history read still owes: `{ id, fields,
+// before }`, taken over by the next read of the same picture.
+let pendingServerRating = null;
 let faceBboxesRequestId = 0;
 let detectionBboxesRequestId = 0;
 let comfyWorkflowRequestId = 0;
@@ -7181,9 +7428,39 @@ async function fetchComfyWorkflow(imageId) {
   }
 }
 
-async function fetchLightboxMetadata(imageId) {
+/**
+ * Re-read the open picture's metadata and merge it into `image.value`.
+ *
+ * @param {number|string} imageId - the open picture.
+ * @param {Object} [options]
+ * @param {string[]} [options.serverRating=[]] - the rating fields (`score`,
+ *   `favourite`) to take from the server too. Only the fields an undo or redo
+ *   set: everywhere else the local value may be an edit not stored yet.
+ */
+async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
   if (!imageId || !backendUrl.value) return;
   const requestId = (metadataRequestId += 1);
+  // A newer read of the same picture supersedes this one, so it takes over the
+  // server rating this read still owes, with the rating as this read found it.
+  const carried =
+    pendingServerRating?.id === String(imageId) ? pendingServerRating : null;
+  // A rating or heart given while the read is in flight is newer than the
+  // read, so the server value replaces only one that has not moved since.
+  // A field this read is asked for starts from the rating shown now: a newer
+  // undo of it replaces whatever an older read found.
+  const ratingBefore = {
+    score: image.value?.score,
+    favourite: image.value?.favourite,
+  };
+  for (const field of carried?.fields ?? []) {
+    if (!serverRating.includes(field)) {
+      ratingBefore[field] = carried.before[field];
+    }
+  }
+  const ratingFields = new Set([...(carried?.fields ?? []), ...serverRating]);
+  pendingServerRating = ratingFields.size
+    ? { id: String(imageId), fields: ratingFields, before: ratingBefore }
+    : null;
   try {
     const data = await getPictureMetadata(imageId, {
       smartScore: true,
@@ -7241,6 +7518,11 @@ async function fetchLightboxMetadata(imageId) {
       // source: handleDescriptionUpdate invalidates in-flight requests.
       merged.description = data.description ?? null;
     }
+    for (const field of ratingFields) {
+      const unmoved = image.value[field] === ratingBefore[field];
+      if (data[field] !== undefined && unmoved) merged[field] = data[field];
+    }
+    pendingServerRating = null;
     const currentMeta = image.value?.metadata;
     const dataMeta = data.metadata ?? {};
     if (currentMeta == null || Object.keys(currentMeta).length === 0) {
@@ -7800,6 +8082,21 @@ onPictureSignal(tagUpdate, "named-or-all", fetchLightboxMetadata);
 
 onPictureSignal(descriptionUpdate, "named-or-all", fetchLightboxMetadata);
 
+// An undo or redo made in this window changed the open picture in place. Its
+// echo is suppressed as this window's own, and the ordinary merge keeps the
+// local rating and heart, which are the values the undo just replaced.
+watch(
+  () => operationStore.lastHistoryChange,
+  (change) => {
+    const id = image.value?.id;
+    if (!open.value || id == null) return;
+    const ids = (change?.ids ?? []).map(String);
+    if (!ids.includes(String(id))) return;
+    const serverRating = change?.ratingFields?.[String(id)] ?? [];
+    void fetchLightboxMetadata(id, { serverRating });
+  },
+);
+
 // A smart_score recompute landed somewhere (after a tag edit or a penalised-tag
 // settings change). Re-fetch the open card's metadata so the panel shows the
 // freshly-committed score. Deliberately NOT gated on the open card's id being in
@@ -7889,6 +8186,15 @@ watch(stackUpdate, (payload) => {
   lastStackUpdateKey = key;
   if (!open.value) return;
   void placeStackChangeFromElsewhere(payload.pictureIds);
+});
+
+// Rated or hearted elsewhere, or undone: every picture the strip holds counts.
+let lastRatingUpdateKey = 0;
+watch(ratingUpdate, (payload) => {
+  const key = payload?.key || 0;
+  if (!key || key === lastRatingUpdateKey) return;
+  lastRatingUpdateKey = key;
+  if (open.value) void refreshRatings(payload.pictureIds);
 });
 
 // The live stream reopened without replaying what it missed, which can be any

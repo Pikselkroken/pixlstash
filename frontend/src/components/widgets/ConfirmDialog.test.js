@@ -52,6 +52,31 @@ describe("ConfirmDialog", () => {
     wrapper.unmount();
   });
 
+  it("says what is lost for good in the red block, and only when told", async () => {
+    const wrapper = mount(ConfirmDialog, { attachTo: document.body });
+    const pending = useConfirm().confirm({
+      message: "Their pictures stay in the library.",
+      loss: { count: 1200, label: "people" },
+    });
+    await settle();
+    expect(wrapper.find(".loss-block b").text()).toBe("1,200");
+    expect(wrapper.find(".loss-block span").text()).toContain("people");
+    expect(wrapper.find(".loss-block span").text()).toContain("There is no undo.");
+    await wrapper.find(".confirm-dialog__message").trigger("keydown", {
+      key: "Escape",
+    });
+    await expect(pending).resolves.toBe(false);
+
+    const plain = useConfirm().confirm("Continue?");
+    await settle();
+    expect(wrapper.find(".loss-block").exists()).toBe(false);
+    await wrapper.find(".confirm-dialog__message").trigger("keydown", {
+      key: "Escape",
+    });
+    await plain;
+    wrapper.unmount();
+  });
+
   it("Escape cancels and returns focus to the invoking control", async () => {
     const trigger = document.createElement("button");
     document.body.append(trigger);

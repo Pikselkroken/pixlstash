@@ -35,7 +35,6 @@ from pixlstash.hub.workflow_card_reads import (
     run_filed_workflow_ids,
     workflow_of_variant,
 )
-from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.hub.workflow_group_writes import (
     create_manual_workflow,
     set_group_attributes,
@@ -187,7 +186,6 @@ BUILTIN_RENAMES: dict[str, str] = {
     "Sheet-MiniMax-H3-Image-Reference.json": (
         "MiniMax H3 Image Sheet from Reference (PixlStash).json"
     ),
-    "Upscale-2x-RealESRGAN.json": "RealESRGAN Upscale 2x.json",
 }
 # Built-ins a release took out. A live copy the owner did not edit is hidden;
 # one they edited is left on the Workflows page.
@@ -204,11 +202,19 @@ BUILTIN_RETIRED: frozenset[str] = frozenset(
         # 30 steps on the MiniMax H3 video model: the MiniMax H3 Image
         # reference sheet draws the same sheet at 6.
         "Sheet-MiniMax-H3-Reference.json",
+        # Upscale... on a picture, and the upscale a Run popup adds, do the
+        # same at the factor and with the model chosen. Under both names it
+        # shipped with.
+        "Upscale-2x-RealESRGAN.json",
+        "RealESRGAN Upscale 2x.json",
     }
 )
 # Prefix on a retired built-in's origin row once it has been handled, so the
 # hide happens once and an owner who shows it again is not overruled.
-_RETIRED_PREFIX = "retired:"
+_RETIRED_PREFIX = "retired-everywhere:"
+# A row under this older prefix had its copy hidden only in the library open
+# at start-up; it is retired once more, so every library hides it.
+_RETIRED_IN_ONE_LIBRARY_PREFIX = "retired:"
 
 
 def _workflow_dirs() -> list[tuple[str, str]]:
@@ -1043,26 +1049,22 @@ def _rename_builtin(hub, old: str, new: str) -> None:
     logger.info("Built-in workflow record %s is now %s.", old, new)
 
 
-def _retire_builtin(hub, name: str) -> None:
-    """Hide a retired built-in's live copy, unless the owner edited it.
+def _retire_builtin(hub, key: str, name: str) -> None:
+    """Hide retired built-in *name*'s live copy, filed under *key*, unless the
+    owner edited it.
 
-    The origin row is re-keyed afterwards so this runs once: a copy the owner
-    shows again stays shown at the next start. Callers hold
-    ``workflow_inbox.INBOX_LOCK``.
+    The hide is the machine-wide one: the release retires the built-in for
+    every library on the hub, and a library where the owner shows it again
+    keeps its own answer. The origin row is re-keyed afterwards so this runs
+    once. Callers hold ``workflow_inbox.INBOX_LOCK``.
     """
-    stored = workflow_origin.stored_with_hash(hub, workflow_origin.BUILTIN_ORIGIN, name)
+    stored = workflow_origin.stored_with_hash(hub, workflow_origin.BUILTIN_ORIGIN, key)
     if stored is None:
         return  # never listed, or already removed by the owner
     workflow_id, filed = stored
     current = workflow_versions.current_content_hash(hub, workflow_id)
     if filed is not None and current == filed:
-        library = LibraryRegistry(hub).active_library()
-        set_group_attributes(
-            hub,
-            workflow_id,
-            hidden=True,
-            library_uuid=library.uuid if library else None,
-        )
+        set_group_attributes(hub, workflow_id, hidden=True)
         logger.info(
             "Hid built-in workflow %s (%s): PixlStash no longer ships it.",
             name,
@@ -1079,7 +1081,7 @@ def _retire_builtin(hub, name: str) -> None:
         workflow_origin.move(
             conn,
             workflow_origin.BUILTIN_ORIGIN,
-            name,
+            key,
             f"{_RETIRED_PREFIX}{name}",
         )
 
@@ -1108,7 +1110,8 @@ def _migrate_builtin_names(hub) -> None:
             )
     for name in sorted(BUILTIN_RETIRED):
         try:
-            _retire_builtin(hub, name)
+            _retire_builtin(hub, name, name)
+            _retire_builtin(hub, f"{_RETIRED_IN_ONE_LIBRARY_PREFIX}{name}", name)
         except sqlite3.Error as exc:
             logger.warning(
                 "Built-in workflow %s could not be retired; the next start "
