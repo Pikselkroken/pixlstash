@@ -298,6 +298,38 @@
           }}<mark>{{ descriptionDraft.slice(markRange[0], markRange[1]) }}</mark
           >{{ descriptionDraft.slice(markRange[1]) }}</div>
         </div>
+        <div
+          v-if="descriptionConflict"
+          class="description-conflict"
+          role="alert"
+        >
+          <div class="description-conflict-text">
+            <v-icon size="12" class="description-conflict-icon"
+              >mdi-alert-outline</v-icon
+            >
+            <span>This description changed after you started editing.</span>
+          </div>
+          <div class="description-conflict-actions">
+            <button
+              class="picture-text-mini"
+              type="button"
+              :disabled="isSavingDescription"
+              @mousedown.prevent
+              @click.stop="saveMineAnyway"
+            >
+              Save mine anyway
+            </button>
+            <button
+              class="picture-text-mini"
+              type="button"
+              :disabled="isSavingDescription"
+              @mousedown.prevent
+              @click.stop="keepCurrentDescription"
+            >
+              Keep the current one
+            </button>
+          </div>
+        </div>
         <div class="description-actions">
           <template v-if="isEditingDescription">
             <button
@@ -556,6 +588,13 @@ function setDescriptionCollapsed(value) {
 
 const isEditingDescription = ref(false);
 const isSavingDescription = ref(false);
+// The description the edit started from. The save sends it, and the server
+// refuses the save when the description has changed since (a captioner
+// finished, another tab saved), rather than writing over the newer text.
+const editBaseDescription = ref(null);
+// That refusal, holding the description now stored, until the person picks
+// their text or the current one.
+const descriptionConflict = ref(null);
 const descriptionDraft = ref(
   formatDescriptionSentinel(props.image?.description) || "",
 );
@@ -610,6 +649,8 @@ function startEditDescription() {
   // An edit already open keeps its draft when focus or a click comes back.
   if (isEditingDescription.value) return;
   descriptionDraft.value = props.image?.description || "";
+  editBaseDescription.value = props.image?.description ?? null;
+  descriptionConflict.value = null;
   isEditingDescription.value = true;
   nextTick(() => {
     if (descriptionEditorRef.value) {
@@ -674,6 +715,7 @@ function selectText(text) {
 function cancelEditDescription() {
   isEditingDescription.value = false;
   isSavingDescription.value = false;
+  descriptionConflict.value = null;
   descriptionDraft.value =
     formatDescriptionSentinel(props.image?.description) || "";
   // Editing is over, so the keyboard must leave the field: a textarea that
@@ -683,21 +725,52 @@ function cancelEditDescription() {
   emit("editing-finished");
 }
 
-async function saveDescription() {
+function saveDescription() {
+  return submitDescription({ checkBase: true });
+}
+
+// The conflict's first choice: the person's text, over the newer one.
+function saveMineAnyway() {
+  return submitDescription({ checkBase: false });
+}
+
+// The conflict's second choice: drop the edit and show the newer text.
+function keepCurrentDescription() {
+  if (!props.image || !descriptionConflict.value) return;
+  emit(
+    "update-description",
+    props.image.id,
+    descriptionConflict.value.description,
+  );
+  cancelEditDescription();
+}
+
+async function submitDescription({ checkBase }) {
   if (!props.image || isSavingDescription.value) return;
   isSavingDescription.value = true;
   const capturedImageId = props.image.id;
   const newDescription = descriptionDraft.value.trim();
   const payload = { description: newDescription || null };
+  if (checkBase) payload.base_description = editBaseDescription.value;
   try {
     await patchPicture(capturedImageId, payload);
     emit("update-description", capturedImageId, newDescription);
+    descriptionConflict.value = null;
     isEditingDescription.value = false;
     // Same contract as cancel: a save ends the edit, so the keyboard goes
     // back to the lightbox (the parent refocuses its canvas on this signal).
     descriptionEditorRef.value?.blur?.();
     emit("editing-finished");
   } catch (err) {
+    const detail = err?.response?.data?.detail;
+    if (
+      err?.response?.status === 409 &&
+      detail?.code === "description_changed"
+    ) {
+      // The edit stays open, with its text, for the person to choose.
+      descriptionConflict.value = { description: detail.description ?? null };
+      return;
+    }
     console.error("Failed to update description", err);
     noticeStore.error(
       `Couldn't save the description. ${errorDetail(err) || err?.message || "Please try again."}`,
@@ -898,6 +971,31 @@ defineExpose({
 
 .description-editor textarea:hover {
   scrollbar-color: rgba(var(--v-theme-on-dark-surface), 0.55) transparent;
+}
+
+.description-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  font-size: var(--text-2xs);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+}
+
+.description-conflict-text {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.description-conflict-icon {
+  color: rgb(var(--v-theme-dark-surface-warning));
+}
+
+.description-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .description-actions {

@@ -27,6 +27,7 @@ from pixlstash.db_models import (
     Project,
     Tag,
 )
+from pixlstash.db_models.tag import description_caption_content
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring.prompt_match import looks_like_prompt
@@ -1335,7 +1336,12 @@ def register_routes(router, server):
             "and the picture's description file was changed outside PixlStash "
             "since it was last read, the file's text is read in and stored, and "
             "the whole request is refused with 409 before any field it carries "
-            "is changed: send it again to apply it."
+            "is changed: send it again to apply it. A request that also sends "
+            "`base_description`, the description the editor started from, is "
+            'refused with 409 and detail `{code: "description_changed", '
+            "message, description}` when the stored description is no longer "
+            "that one; NULL, an empty string and a pending caption all count "
+            "as no description."
         ),
         response_model=PicturePatchResponse,
     )
@@ -1375,11 +1381,48 @@ def register_routes(router, server):
             "origin_client_id": getattr(request.state, "origin_client_id", None),
             "change_kind": "updated",
         }
-        if "description" in params and read_in_outside_description(server, picture_id):
+        # Not a picture field: the description the editor started from.
+        has_base = "base_description" in params
+        base_description = params.pop("base_description", None)
+        if base_description is not None and not isinstance(base_description, str):
+            raise HTTPException(
+                status_code=400, detail="base_description must be a string or null"
+            )
+        read_in = "description" in params and read_in_outside_description(
+            server, picture_id
+        )
+        if read_in:
             server.vault.notify(EventType.CHANGED_PICTURES, announcement)
             # The grid's rail holds the description apart from the card and
             # re-reads it on a description event, not on pictures_changed.
             server.vault.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
+        if "description" in params and has_base:
+            current = pic.description
+            if read_in:
+                current = server.vault.db.run_task(
+                    lambda session: session.get(Picture, picture_id).description
+                )
+            if description_caption_content(current) != description_caption_content(
+                base_description
+            ):
+                logger.info(
+                    "Picture %s: refused a description edit started from %.80r; "
+                    "the description is now %.80r",
+                    picture_id,
+                    base_description,
+                    current,
+                )
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "description_changed",
+                        "message": (
+                            "This description changed after you started editing."
+                        ),
+                        "description": current,
+                    },
+                )
+        if read_in:
             raise HTTPException(
                 status_code=409,
                 detail=(

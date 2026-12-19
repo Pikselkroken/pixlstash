@@ -64,10 +64,10 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     await Promise.resolve();
     await w.vm.$nextTick();
 
-    expect(patchPicture).toHaveBeenCalledWith(
-      7,
-      { description: "a louder harbour" },
-    );
+    expect(patchPicture).toHaveBeenCalledWith(7, {
+      description: "a louder harbour",
+      base_description: "a quiet harbour",
+    });
     expect(w.emitted("update-description")).toBeTruthy();
     expect(w.emitted("editing-finished")).toBeTruthy();
     expect(document.activeElement).not.toBe(area.element);
@@ -118,6 +118,7 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     await w.vm.$nextTick();
     expect(patchPicture).toHaveBeenCalledWith(7, {
       description: "a louder harbour",
+      base_description: "a quiet harbour",
     });
     w.unmount();
   });
@@ -294,6 +295,95 @@ describe("LightboxDescriptionPanel - a description file changed outside", () => 
       "Couldn't reset the description. Its description file was changed " +
         "outside PixlStash and has been read in. Reset again to replace it.",
     );
+  });
+});
+
+describe("LightboxDescriptionPanel - a description that changed during the edit", () => {
+  const CHANGED = {
+    response: {
+      status: 409,
+      data: {
+        detail: {
+          code: "description_changed",
+          message: "This description changed after you started editing.",
+          description: "a harbour at dusk, by the captioner",
+        },
+      },
+    },
+  };
+
+  async function refusedEdit() {
+    patchPicture.mockRejectedValueOnce(CHANGED);
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("my harbour");
+    await area.trigger("keydown.enter");
+    await Promise.resolve();
+    await w.vm.$nextTick();
+    return w;
+  }
+
+  it("keeps the edit open and offers both choices, with no error notice", async () => {
+    const w = await refusedEdit();
+
+    expect(patchPicture).toHaveBeenCalledWith(7, {
+      description: "my harbour",
+      base_description: "a quiet harbour",
+    });
+    const alert = w.find(".description-conflict");
+    expect(alert.attributes("role")).toBe("alert");
+    expect(alert.text()).toContain(
+      "This description changed after you started editing.",
+    );
+    expect(w.vm.isEditingDescription).toBe(true);
+    expect(w.find("textarea").element.value).toBe("my harbour");
+    expect(useNoticeStore().notices).toHaveLength(0);
+    expect(w.emitted("update-description")).toBeFalsy();
+    w.unmount();
+  });
+
+  it("Save mine anyway sends the text again without the base", async () => {
+    const w = await refusedEdit();
+    const save = w
+      .findAll(".description-conflict button")
+      .find((b) => b.text() === "Save mine anyway");
+    await save.trigger("click");
+    await Promise.resolve();
+    await w.vm.$nextTick();
+
+    expect(patchPicture).toHaveBeenLastCalledWith(7, {
+      description: "my harbour",
+    });
+    expect(w.emitted("update-description").at(-1)).toEqual([7, "my harbour"]);
+    expect(w.vm.isEditingDescription).toBe(false);
+    expect(w.find(".description-conflict").exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("Keep the current one drops the edit and shows the newer text", async () => {
+    const w = await refusedEdit();
+    const keep = w
+      .findAll(".description-conflict button")
+      .find((b) => b.text() === "Keep the current one");
+    await keep.trigger("click");
+    await w.setProps({
+      image: { id: 7, description: "a harbour at dusk, by the captioner" },
+    });
+    await w.vm.$nextTick();
+
+    expect(patchPicture).toHaveBeenCalledTimes(1);
+    expect(w.emitted("update-description").at(-1)).toEqual([
+      7,
+      "a harbour at dusk, by the captioner",
+    ]);
+    expect(w.vm.isEditingDescription).toBe(false);
+    expect(w.find(".description-conflict").exists()).toBe(false);
+    expect(w.find("textarea").element.value).toBe(
+      "a harbour at dusk, by the captioner",
+    );
+    w.unmount();
   });
 });
 

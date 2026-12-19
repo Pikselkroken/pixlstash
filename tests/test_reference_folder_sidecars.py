@@ -1512,6 +1512,107 @@ def test_a_description_edit_reads_in_a_changed_file_in_a_mapped_folder(
     assert _picture(server, pic_id).description == "A black cat."
 
 
+def test_a_description_edit_started_from_an_older_description_is_refused(
+    server, tmp_path
+):
+    """A captioner wrote a description after the editor opened: the edit is
+    refused with the description now stored, and nothing it carries is saved."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="A black cat."
+    )
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": "", "tags": ["tabby"]},
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == {
+        "code": "description_changed",
+        "message": "This description changed after you started editing.",
+        "description": "A black cat.",
+    }
+    assert _picture(server, pic_id).description == "A black cat."
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
+@pytest.mark.parametrize(
+    ("stored", "base"),
+    [
+        ("A black cat.", "A black cat."),
+        (None, ""),
+        ("", None),
+        ("__description::florence", None),
+        (None, "__description::florence"),
+    ],
+)
+def test_a_description_edit_started_from_the_stored_description_is_saved(
+    server, tmp_path, stored, base
+):
+    """A base that matches is saved. NULL, "" and a pending caption are all
+    "no description", so an edit started from one saves over another."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description=stored)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": base},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+def test_a_description_edit_without_a_base_is_saved_over_any_description(
+    server, tmp_path
+):
+    """An older client sends no base and saves as before."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description="A black cat.")
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+def test_a_description_edit_with_a_base_over_a_file_changed_outside_is_refused_once(
+    server, tmp_path
+):
+    """The file read in is newer than the editor's base: one 409 that names
+    it, not the file's 409 and then a second one on the next save."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
+    )
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": "A cat."},
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "description_changed"
+    assert resp.json()["detail"]["description"] == "A black cat."
+    assert _picture(server, pic_id).description == "A black cat."
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 200, resp.text
+    assert _read(paths["description"]) == "A tabby."
+
+
 def _mapped_folder(server, tmp_path, monkeypatch):
     """A folder saved by its host path, whose pictures are at its container path."""
     host_dir = str(tmp_path / "host" / "refs")
