@@ -5616,20 +5616,15 @@ watch(
   },
   { immediate: true },
 );
-// Per picture, moves when that picture's thumbnail is rebuilt: a redraw changes the bitmap under the same id and
-// orientation, so the URL alone would be read from the browser's cache. Stepping to another picture moves none,
-// so every other picture is still read from the cache.
+// Per picture, moves when the server says that picture's pixels changed (`refreshPicturePixels`): a redraw changes
+// the bitmap under the same id and orientation, so the URL alone would be read from the browser's cache. Stepping to
+// another picture moves none, so every other picture is still read from the cache. Nor does a new thumbnail address:
+// the grid swaps its placeholder for the server's own soon after it draws, which says nothing about the pixels.
 const pixelStamps = ref({});
 function bumpPixelStamp(id) {
   if (id == null) return;
   pixelStamps.value = { ...pixelStamps.value, [id]: (pixelStamps.value[id] ?? 0) + 1 };
 }
-watch(
-  () => [image.value?.id, image.value?.thumbnail],
-  ([id, next], [prevId, prev] = []) => {
-    if (id === prevId && prev && next && next !== prev) bumpPixelStamp(id);
-  },
-);
 const fullImageSrc = computed(() => {
   if (!image.value) return "";
   const src =
