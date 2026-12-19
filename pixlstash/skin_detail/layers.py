@@ -35,6 +35,7 @@ from . import geometry as G
 from . import skin_map as SM
 from .colour import (
     FACE_BLUR,
+    NoSkinLightError,
     add_lab,
     apply_drop,
     bgr_to_lab,
@@ -1791,7 +1792,9 @@ def _skin_light(img, face, r):
     inside = (ri[:, 0] >= 0) & (ri[:, 0] < W) & (ri[:, 1] >= 0) & (ri[:, 1] < H)
     sel = vis & skin & inside
     if sel.sum() < 4:
-        raise ValueError("too little visible skin in the picture to read its light")
+        raise NoSkinLightError(
+            "too little visible skin in the picture to read its light"
+        )
     lum = cv2.GaussianBlur(
         luminance(img), (0, 0), max(face.width / r["light_blur_widths"], 1.0)
     )

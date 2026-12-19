@@ -2,12 +2,12 @@
 //
 // A mode the way Crop is one: pressing the tool rings the face PixlStash
 // would choose, a click on another face switches, Ctrl-click adds or removes
-// one and Shift-click picks every face up to it, left to right, and the bar
-// over the picture finishes the pick by opening the Run popup on a face detailer (the
+// one and Shift-click picks every face up to it, left to right. The
+// Edit tab's Detail face…, in Run edit's place, finishes the pick by opening the Run popup on a face detailer (the
 // one that fits the person's LoRA best; the popup's Workflow list offers the
 // others the Face detailer operation's menu lists), with that face's box as
-// the selection and its person's LoRA added. While it is on, Run edit and More settings wait (the Edit tab greys
-// them), so the bar's Detail face… is the one action on screen.
+// the selection and its person's LoRA added. While it is on, Run edit is away and More settings is greyed,
+// so Detail face… is the one action on screen.
 
 import { computed, reactive } from "vue";
 import { getCharacterName } from "../api/characters";
@@ -28,12 +28,14 @@ import {
 /**
  * *pictureUrl*, optional, is the whole picture as the lightbox shows it: the
  * Run popup draws the face's box on it, which a square thumbnail cannot hold.
+ * *stack*, optional, answers the Edit tab's Stack with the original.
  */
 export function useFacePick({
   pictureId,
   pictureUrl,
   runDialogStore,
   beforeOpen,
+  stack,
   skinDetailThen,
 }) {
   const operations = useWorkflowOperationsStore();
@@ -87,7 +89,7 @@ export function useFacePick({
   /** Whether there is more than one face to pick. */
   const several = computed(() => canDetail.value.length > 1);
 
-  /** Why the bar's Detail face… is greyed, or "" when it runs. */
+  /** Why Detail face… is greyed, or "" when it runs. */
   const confirmReason = computed(() => {
     if (state.loading) return "Finding the faces…";
     if (state.error) return state.error;
@@ -264,7 +266,7 @@ export function useFacePick({
       kind: "edit",
       pictureIds: [then?.pictureId ?? id],
       skinDetail: then?.people ?? null,
-      stack: true,
+      stack: stack?.() ?? true,
       fromEditTab: true,
       selection: faceSelection(face, state.width, state.height),
       lora: {
