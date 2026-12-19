@@ -8610,10 +8610,59 @@ function extractFrame(target = null) {
 // The sound the person chose last goes to the next clip too. Clip to clip the
 // <video> is reused and keeps it, but a still picture or a refused clip
 // between them drops the element, and a new one starts unmuted at full volume.
+// It is saved in this browser too, so the next Lightbox starts with it.
+const VIDEO_SOUND_KEY = "pixlstash.lightboxVideoSound";
 const videoSound = { muted: false, volume: 1 };
+/**
+ * Takes the good parts of a saved or handed-over sound, the volume clamped to
+ * 0..1, and returns the names of the parts it could not take as they were.
+ */
+function adoptVideoSound(sound) {
+  const bad = [];
+  if (typeof sound?.muted === "boolean") videoSound.muted = sound.muted;
+  else if (sound?.muted !== undefined) bad.push("muted");
+  if (Number.isFinite(sound?.volume)) {
+    videoSound.volume = Math.min(1, Math.max(0, sound.volume));
+    if (videoSound.volume !== sound.volume) bad.push("volume");
+  } else if (sound?.volume !== undefined) bad.push("volume");
+  return bad;
+}
+function loadVideoSound() {
+  let stored;
+  try {
+    stored = localStorage.getItem(VIDEO_SOUND_KEY);
+  } catch (e) {
+    console.warn("Could not read the saved clip sound:", e);
+    return;
+  }
+  if (stored == null) return;
+  let saved;
+  try {
+    saved = JSON.parse(stored);
+  } catch (e) {
+    console.warn(`Ignoring the saved clip sound ${stored}:`, e);
+    return;
+  }
+  if (!saved || typeof saved !== "object") {
+    console.warn(`Ignoring the saved clip sound ${stored}: not an object`);
+    return;
+  }
+  const bad = adoptVideoSound(saved);
+  if (bad.length) {
+    console.warn(
+      `Saved clip sound ${stored} has a bad ${bad.join(" and ")}; using ${JSON.stringify(videoSound)}`,
+    );
+  }
+}
+loadVideoSound();
 function rememberVideoSound(event) {
   videoSound.muted = event.target.muted;
   videoSound.volume = event.target.volume;
+  try {
+    localStorage.setItem(VIDEO_SOUND_KEY, JSON.stringify(videoSound));
+  } catch (e) {
+    console.warn("Could not save the clip sound:", e);
+  }
 }
 function applyVideoSound(el) {
   if (!el) return;
@@ -8698,12 +8747,7 @@ watch(editPanelRef, (panel) => {
 function restoreHandoff(state) {
   if (!state) return;
   if (state.tab) chosenSidebarTab.value = state.tab;
-  if (typeof state.sound?.muted === "boolean") {
-    videoSound.muted = state.sound.muted;
-  }
-  if (Number.isFinite(state.sound?.volume)) {
-    videoSound.volume = Math.min(1, Math.max(0, state.sound.volume));
-  }
+  adoptVideoSound(state.sound);
   applyVideoSound(videoRef.value);
   if (state.video?.id != null) {
     pendingVideo = state.video;

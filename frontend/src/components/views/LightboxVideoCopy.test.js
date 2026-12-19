@@ -122,6 +122,7 @@ const hint = (w) => w.find(".lightbox-copy-hint");
 const board = (w) => w.findComponent({ name: "VideoStoryboard" });
 
 beforeEach(() => {
+  localStorage.clear();
   setActivePinia(createPinia());
   useSidebarStore().lightboxRailOpen = true;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -185,6 +186,44 @@ describe("a clip's sound and place", () => {
     expect(third).not.toBe(first);
     expect(third.muted).toBe(true);
     expect(third.volume).toBeCloseTo(0.4);
+  });
+
+  it("starts the next lightbox with the sound saved last", async () => {
+    const first = await openOn(9);
+    const el = first.find("video").element;
+    el.muted = true;
+    el.volume = 0.3;
+    el.dispatchEvent(new Event("volumechange"));
+    first.unmount();
+
+    const again = await openOn(9);
+    const video = again.find("video").element;
+    expect(video.muted).toBe(true);
+    expect(video.volume).toBeCloseTo(0.3);
+  });
+
+  it("ignores a bad saved sound, clamps the volume and says so", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const KEY = "pixlstash.lightboxVideoSound";
+    localStorage.setItem(KEY, JSON.stringify({ muted: "yes", volume: -2 }));
+    const clamped = await openOn(9);
+    expect(clamped.find("video").element.muted).toBe(false);
+    expect(clamped.find("video").element.volume).toBe(0);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("has a bad muted and volume"),
+    );
+    clamped.unmount();
+
+    warn.mockClear();
+    localStorage.setItem(KEY, "{not json");
+    const broken = await openOn(9);
+    expect(broken.find("video").element.muted).toBe(false);
+    expect(broken.find("video").element.volume).toBe(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Ignoring the saved clip sound {not json"),
+      expect.any(SyntaxError),
+    );
+    warn.mockRestore();
   });
 
   it("hands a playing clip's place and sound to the other window", async () => {
