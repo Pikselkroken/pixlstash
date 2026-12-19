@@ -497,14 +497,13 @@ export function useUpdatesSocket({
             wsStore.wsDetectionUpdate = { key: nextKey, pictureIds };
           }
           // A rating, a heart, or the undo of one: none of them names its
-          // field, so every unnamed change counts. Only one a client made:
-          // background work names no origin and rates nothing. Nor does a
-          // delete or a restore.
-          if (
-            payload.origin_client_id &&
-            payload.change_kind === "updated" &&
-            changedFields.length === 0
-          ) {
+          // field, so every unnamed change counts, whoever made it. A script
+          // (the MCP server, the CLI, a REST call) names no origin, and no
+          // frame field tells it from background work. Background work never
+          // sets a rating or a heart, so its frames only re-read values that
+          // did not change, which writes nothing. A delete or a restore does
+          // not count.
+          if (payload.change_kind === "updated" && changedFields.length === 0) {
             wsStore.wsRatingUpdate = {
               key: (wsStore.wsRatingUpdate?.key || 0) + 1,
               pictureIds,
