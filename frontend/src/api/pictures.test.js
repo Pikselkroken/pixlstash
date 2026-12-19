@@ -339,7 +339,7 @@ describe("api/pictures", () => {
     const result = await downloadExport("/pictures/export/download/t1");
     expect(apiClient.get).toHaveBeenCalledWith(
       "/pictures/export/download/t1",
-      { responseType: "blob" },
+      { responseType: "blob", timeout: 0 },
     );
     expect(result).toEqual({ blob, filename: "trip.zip" });
   });
@@ -374,7 +374,7 @@ describe("api/pictures", () => {
 
     expect(apiClient.get).toHaveBeenCalledWith(
       "/pictures/42.jpg?v=pixel-hash",
-      { responseType: "blob" },
+      { responseType: "blob", timeout: 0 },
     );
     expect(result).toBe(blob);
   });
