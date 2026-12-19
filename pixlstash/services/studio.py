@@ -349,10 +349,28 @@ def _angle(pose: str, view: int) -> int:
     """Which of an outfit's or prop's angles the camera sees."""
     if view == 1:
         return 3  # the Reverse view sees the Back
-    words = (pose or "").lower()
-    if "¾" in words or "three-quarter" in words or "3/4" in words:
+    # "_" parts words as a space does, as in tags like "from_side".
+    words = (pose or "").lower().replace("_", " ")
+    # A space, a hyphen (the non-breaking U+2011 too), or an en or em dash
+    # between two words.
+    gap = r"[\s\-\u2011\u2013\u2014]"
+    # ¾ is a turn, not an amount or a length: "three quarters full", "¾
+    # eaten", "three quarters of the way", "3/4 sleeves". "Full body" and
+    # "full length" are framing: "three-quarter full-body pose" is a turn.
+    amount = (
+        rf"(?:full|empty)\b(?!{gap}*(?:body|length))"
+        r"|filled|eaten|drunk|of|length|sleeves?"
+    )
+    if re.search(
+        rf"(?:¾|(?<!\d)3\s*/\s*4(?!\d)|three{gap}*quarters?\b)"
+        rf"(?!{gap}*(?:{amount})\b)",
+        words,
+    ):
         return 1
-    if "side" in words or "profile" in words:
+    # Whole words: "inside" or "beside" is no side view, and neither is
+    # people standing side by side.
+    words = re.sub(rf"\bside{gap}+by{gap}+side\b", "", words)
+    if re.search(r"\b(side|sideways|profile)\b", words):
         return 2
     return 0
 
