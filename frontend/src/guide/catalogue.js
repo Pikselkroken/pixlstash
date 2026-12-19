@@ -64,7 +64,7 @@ export const NEEDS = {
 export const HEADLINES = [
   { id: "detach-lightbox", title: "The Lightbox on a second display", concept: "browse-inspect", task: "detach-lightbox", release: "next", unstable: false },
   { id: "set-tabs", title: "Set tabs on your pictures", concept: "sets-projects", task: "set-tabs", release: "next", unstable: false },
-  { id: "detail-face", title: "Detail face: redraw a face sharper", concept: "edit-picture", task: "detail-face", release: "next", unstable: false },
+  { id: "detail-face", title: "Detail faces: redraw faces sharper", concept: "edit-picture", task: "detail-face", release: "next", unstable: false },
   { id: "skin-detail", title: "Skin detail that stays in place on every picture", concept: "edit-picture", task: "skin-detail", release: "next", unstable: false },
   { id: "workflow-operations", title: "Choose the workflows each edit menu offers", concept: "workflows", task: "operations", release: "next", unstable: false },
   { id: "date-filter", title: "Filter by date", concept: "filters-smart-sets", task: "filter-by-date", release: "next", unstable: false },
@@ -1631,7 +1631,7 @@ export const CONCEPTS = [
         id: "face-detailer",
         name: "Face detailer",
         sentence: "A face detailer workflow redraws one face at full size and puts it back into the picture.",
-        entry: "lightbox › Edit › Quick changes › Detail face",
+        entry: "lightbox › Edit › Quick changes › Detail faces",
         needs: [],
         unstable: false,
         steps: [
@@ -1639,6 +1639,7 @@ export const CONCEPTS = [
           { say: "Crop to the face with Inpaint Crop, redraw the crop, and put it back with Inpaint Stitch. The face is then drawn at full size, however small it is in the picture." },
           { say: "Load a model the person's LoRA was trained on. Detail face adds that LoRA to the run itself." },
           { go: "/workflows", say: "Start from Clone & edit on the Face detailer page, under Operations in the sidebar. Only a copy made there counts as a face detailer: its nodes alone read as Inpaint." },
+          { go: "/workflows", say: "Or press Convert on the same page. A workflow with the Impact Pack's FaceDetailer keeps its model, prompts and settings, and redraws the face you pick." },
         ],
       },
       {
@@ -1928,17 +1929,17 @@ export const CONCEPTS = [
       },
       {
         id: "detail-face",
-        name: "Detail face",
-        sentence: "Pick a face and redraw it sharper with that person's Z-Image or Krea 2 LoRA, keeping its expression, colour and surroundings.",
-        entry: "lightbox › Edit › Quick changes › Detail face, then click a face › Detail face…",
+        name: "Detail faces",
+        sentence: "Pick one or more faces and redraw each sharper with that person's Z-Image or Krea 2 LoRA, into one new picture. Each keeps its expression unless you type another.",
+        entry: "lightbox › Edit › Quick changes › Detail faces, then click a face › Detail face…",
         needs: ["face"],
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Click a person in the sidebar." },
           { target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click one of their pictures." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-testid="lightbox-detail-face"]', say: "Click Detail face, then click a face on the picture and press Detail face… in the bar over the picture." },
-          { say: "In the Run popup, set Redraw strength, and raise Edge blend if the edge of the redraw shows, then run it. Choose which face detailers it offers under Workflows › Operations › Face detailer." },
+          { target: '[data-testid="lightbox-detail-face"]', say: "Click Detail faces, then click a face on the picture. Ctrl-click adds another, and Shift-click picks every face up to it. Then press Detail face… in the bar over the picture." },
+          { say: "In the Run popup each face has its own tab. Type an Expression to change it, set Redraw strength, and raise Edge blend if the edge of the redraw shows, then run it. Choose which face detailers it offers under Workflows › Operations › Face detailer." },
         ],
       },
       {
