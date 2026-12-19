@@ -17,6 +17,7 @@ vi.mock("../../api/pictureImport", () => ({
 import ImageImporter from "./ImageImporter.vue";
 import * as api from "../../api/pictureImport";
 import { useImportArrivalsStore } from "../../stores/useImportArrivalsStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { extractSupportedImportFilesFromDataTransfer } from "../../utils/media";
 
@@ -356,6 +357,27 @@ describe("ImageImporter staging", () => {
     const run = useImportArrivalsStore().runs[0];
     expect(run.tiles.find((t) => t.name === "a.txt")?.state).toBe("failed");
     expect(run.counts.failed).toBe(1);
+  });
+
+  it("says a caption needs its picture, and sends nothing, for captions alone", async () => {
+    stagedWhole();
+    wrapper = mount(ImageImporter);
+    wrapper.vm.startImport([
+      new File(["a beach"], "a.txt"),
+      new File(["a dog"], "b.txt"),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(api.openStagingSession).not.toHaveBeenCalled();
+    expect(api.commitStaging).not.toHaveBeenCalled();
+    expect(useImportArrivalsStore().runs).toEqual([]);
+    expect(wrapper.emitted("import-started")).toBeUndefined();
+    expect(useNoticeStore().notices).toContainEqual(
+      expect.objectContaining({
+        level: "warning",
+        text: "A caption file needs the picture or video of the same name. Import them together.",
+      }),
+    );
   });
 
   it("sends nothing for a batch of files it could not read", async () => {
