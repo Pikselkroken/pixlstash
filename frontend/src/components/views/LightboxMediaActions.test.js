@@ -462,7 +462,7 @@ describe("Lightbox Extract frame", () => {
 
       expect(wrapper.emitted("run-plugin")).toBeUndefined();
       expect(noticeStore.notices.at(-1)?.text).toBe(
-        "Couldn't extract the frame. Play the video for a moment and try again.",
+        "Couldn't extract the frame. Close and reopen the video, then try again.",
       );
     } finally {
       warn.mockRestore();

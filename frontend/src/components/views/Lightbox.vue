@@ -8660,7 +8660,7 @@ function extractFrame(target = null) {
       "Extract frame: the video's first frame time is not known, so the frame on screen cannot be named",
     );
     noticeStore.error(
-      "Couldn't extract the frame. Play the video for a moment and try again.",
+      "Couldn't extract the frame. Close and reopen the video, then try again.",
       { key: "extract-lightbox-frame" },
     );
     return;
