@@ -201,7 +201,7 @@ def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_p
     )
 
 
-@pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2"])
+@pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2", "_watermarked-v3"])
 def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     """A cached render is valid by mtime alone, so one cached under a name an
     earlier version wrote, with that version's metadata, is rendered again and

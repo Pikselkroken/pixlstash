@@ -1170,7 +1170,8 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        thumbnail_cache_version = 18
+        # 19: a 16-bit grey picture is scaled to 8 bits, not clipped to white.
+        thumbnail_cache_version = 19
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
