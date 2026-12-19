@@ -410,6 +410,33 @@ describe("Lightbox zoom - the continuous wheel", () => {
     );
   });
 
+  // A touchpad pinch arrives as Ctrl+wheel frames, each deltaY = -100 * ln of
+  // the frame's scale (Chromium). Read as notches, a 1.5x pinch zoomed 1.08x.
+  it("a touchpad pinch zooms as far as the fingers, a Ctrl+notch keeps its step", async () => {
+    const wrapper = await openMeasured();
+    const ctrlWheel = async (deltaY) => {
+      const ev = new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        deltaY,
+        deltaMode: 0,
+        ctrlKey: true,
+        clientX: 400,
+        clientY: 300,
+      });
+      wrapper.find(".lightbox-canvas").element.dispatchEvent(ev);
+      await wrapper.vm.$nextTick();
+    };
+    for (let i = 0; i < 10; i += 1) await ctrlWheel((-100 * Math.log(1.5)) / 10);
+    expect(mediaTransform(wrapper).scale).toBeCloseTo(1.5, 3);
+    expect(zoomLabel(wrapper)).toBe("75%");
+    press("z"); // back to fit
+    await wrapper.vm.$nextTick();
+    expect(zoomLabel(wrapper)).toBe("50%");
+    await ctrlWheel(-100);
+    expect(mediaTransform(wrapper).scale).toBeCloseTo(Math.exp(0.2), 3);
+  });
+
   it("a big out-wheel rests at fit - hard clamp, no exit, overlay stays open", async () => {
     const wrapper = await openMeasured();
     press("z"); // 100%

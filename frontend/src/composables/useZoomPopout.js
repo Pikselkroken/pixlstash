@@ -44,6 +44,7 @@ export function useZoomPopout(list, onClosed) {
     openZoom(id, {
       deltaY: event.deltaY,
       deltaMode: event.deltaMode,
+      ctrlKey: event.ctrlKey,
       fx: (event.clientX - r.left) / r.width,
       fy: (event.clientY - r.top) / r.height,
     });
