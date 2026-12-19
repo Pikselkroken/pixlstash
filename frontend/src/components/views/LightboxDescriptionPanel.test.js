@@ -5,6 +5,7 @@
 // which rightly defers to typing targets - stayed dead until a click. Ending
 // an edit must blur the field and tell the parent, which refocuses its canvas.
 
+import { readFileSync } from "node:fs";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
@@ -84,6 +85,37 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     }
     expect(patchPicture).not.toHaveBeenCalled();
     expect(w.vm.isEditingDescription).toBe(true);
+    w.unmount();
+  });
+
+  it("Shift+Enter leaves the line break to the field, and Enter saves it", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    await area.trigger("focus");
+    await area.setValue("line one");
+    const shiftEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      shiftKey: true,
+      cancelable: true,
+    });
+    area.element.dispatchEvent(shiftEnter);
+    expect(shiftEnter.defaultPrevented).toBe(false);
+    expect(patchPicture).not.toHaveBeenCalled();
+    expect(w.vm.isEditingDescription).toBe(true);
+
+    // jsdom does not type the break itself, so put it in as the browser would.
+    await area.setValue("line one\nline two");
+    const enter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      cancelable: true,
+    });
+    area.element.dispatchEvent(enter);
+    await Promise.resolve();
+    await w.vm.$nextTick();
+    expect(enter.defaultPrevented).toBe(true);
+    expect(patchPicture).toHaveBeenCalledWith(7, {
+      description: "line one\nline two",
+    });
     w.unmount();
   });
 
@@ -598,5 +630,41 @@ describe("LightboxDescriptionPanel - the head's title in the description", () =>
     expect(document.activeElement).toBe(area);
     expect([area.selectionStart, area.selectionEnd]).toEqual([4, 17]);
     w.unmount();
+  });
+});
+
+describe("LightboxDescriptionPanel - the title mark lines up with the field", () => {
+  // The mark is a copy of the text laid over the textarea, so it only lands on
+  // the right words when it wraps exactly as the field does. jsdom lays out
+  // nothing, so this reads the component's own rules instead.
+  const source = readFileSync(
+    `${process.cwd()}/src/components/views/LightboxDescriptionPanel.vue`,
+    "utf8",
+  ).replace(/\/\*[\s\S]*?\*\//g, "");
+  const blockOf = (selector) => {
+    const start = source.indexOf(`\n${selector} {`);
+    expect(start).toBeGreaterThan(-1);
+    return source.slice(start, source.indexOf("}", start));
+  };
+  const valueIn = (block, prop) =>
+    block.match(new RegExp(`[\\s;{]${prop}:\\s*([^;]+);`))?.[1].trim();
+  const field = blockOf(".description-field");
+  // A rule that inherits takes the value from the box both sit in.
+  const resolved = (block, prop) => {
+    const value = valueIn(block, prop);
+    return value === "inherit" || value === undefined
+      ? valueIn(field, prop)
+      : value;
+  };
+
+  it("sets its type and box as the textarea does", () => {
+    const textarea = blockOf(".description-editor textarea");
+    const mark = blockOf(".description-mark");
+    expect(resolved(mark, "font-size")).toBeDefined();
+    expect(resolved(mark, "font-size")).toBe(resolved(textarea, "font-size"));
+    expect(valueIn(mark, "padding")).toBe(valueIn(textarea, "padding"));
+    expect(valueIn(mark, "border").split(" ")[0]).toBe(
+      valueIn(textarea, "border").split(" ")[0],
+    );
   });
 });

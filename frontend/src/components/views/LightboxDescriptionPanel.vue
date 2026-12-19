@@ -279,9 +279,7 @@
             :readonly="!isEditingDescription || readOnly"
             @focus="onFieldFocus"
             @click="!readOnly && startEditDescription()"
-            @keydown.enter.prevent="
-              !isImeKey($event) && isEditingDescription && !$event.shiftKey && saveDescription()
-            "
+            @keydown.enter="onFieldEnter"
             @keydown="handleDescriptionEditorKey"
             @blur="onFieldBlur"
             @scroll="syncMarkScroll"
@@ -771,6 +769,18 @@ async function refreshDescription(model = null) {
   }
 }
 
+/**
+ * Enter saves the edit. Shift+Enter is left to the field, which adds a line
+ * break: a description can hold several lines, as one read in from a caption
+ * file does. Not while an input method is composing, where Enter picks a
+ * candidate.
+ */
+function onFieldEnter(event) {
+  if (isImeKey(event) || event.shiftKey) return;
+  event.preventDefault();
+  if (isEditingDescription.value) saveDescription();
+}
+
 function handleDescriptionEditorKey(event) {
   if (event.key === "Escape" && !isImeKey(event)) {
     event.preventDefault();
@@ -850,8 +860,7 @@ defineExpose({
   width: 100%;
   min-height: 56px;
   border-radius: var(--radius-md);
-  /* Reading text: one step above the tag chips and captions around it. */
-  font-size: var(--text-sm);
+  font-size: inherit;
   border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.2);
   background: rgba(var(--v-theme-shadow), 0.35);
   color: rgb(var(--v-theme-on-dark-surface));
@@ -864,23 +873,27 @@ defineExpose({
   scrollbar-color: rgba(var(--v-theme-on-dark-surface), 0.4) transparent;
 }
 
+/* Reading text: one step above the tag chips and captions around it. Set once
+   here, for the field and its mark, so the two always wrap alike. */
 .description-field {
   position: relative;
+  font-size: var(--text-sm);
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
 
-/* The field's box and type exactly, so the mark lands on its words; its own
-   scrollbar is kept (to wrap at the same width) but never painted. */
+/* The field's box and type exactly, so the mark lands on its words: both take
+   their font from .description-field. Its own scrollbar is kept (to wrap at the
+   same width) but never painted. */
 .description-mark {
   position: absolute;
   inset: 0;
   overflow: auto;
   border: 1px solid transparent;
   padding: 6px;
-  font-size: var(--text-xs);
+  font-size: inherit;
   letter-spacing: normal;
   white-space: pre-wrap;
   overflow-wrap: break-word;
