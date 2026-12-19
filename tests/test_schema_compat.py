@@ -12,10 +12,12 @@ import json
 import re
 import shutil
 import sqlite3
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from alembic import command as alembic_command
 
 from pixlstash import schema_compat
 from pixlstash.database import VaultDatabase
@@ -118,6 +120,40 @@ def test_opening_an_existing_vault_records_the_floor(vault):
     VaultDatabase(str(vault)).close()
 
     assert _revision_and_floor(vault)[1] == schema_compat.SCHEMA_FLOOR
+
+
+def test_only_a_pending_upgrade_tells_the_desktop_shell(vault, monkeypatch, capsys):
+    """The desktop shell keeps waiting for a server that prints this record.
+
+    It comes before the upgrade and its end after it. A vault already at head
+    prints nothing, so a server that hangs there still falls back.
+    """
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    VaultDatabase(str(vault)).close()
+    assert "PIXLSTASH_LIBRARY_UPGRADE=" not in capsys.readouterr().err
+
+    older = sorted(set(_alembic_known_revisions()) - set(_alembic_head_revisions()))
+    with contextlib.closing(sqlite3.connect(vault)) as conn:
+        conn.execute("UPDATE alembic_version SET version_num = ?", (older[-1],))
+        conn.commit()
+
+    def upgrade(config, revision):
+        # Only where the upgrade runs, not the migrations themselves.
+        sys.stderr.write("the upgrade ran\n")
+
+    monkeypatch.setattr(alembic_command, "upgrade", upgrade)
+    VaultDatabase(str(vault)).close()
+
+    lines = [
+        line
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith("PIXLSTASH_LIBRARY_UPGRADE=") or line == "the upgrade ran"
+    ]
+    assert lines == [
+        "PIXLSTASH_LIBRARY_UPGRADE=started",
+        "the upgrade ran",
+        "PIXLSTASH_LIBRARY_UPGRADE=finished",
+    ]
 
 
 def test_a_newer_vault_with_a_known_floor_opens_as_it_is(vault):
