@@ -62,6 +62,8 @@ _PEAK_SAMPLE_RATE = 8000
 # passes if hour-long recordings matter.
 _PEAK_MAX_SECONDS = 30 * 60
 _AUDIO_STREAM = re.compile(r"Stream #\d+:\d+.*: Audio: (\w+)")
+# The first frame's time in seconds, as the ``showinfo`` filter prints it.
+_FIRST_FRAME_TIME = re.compile(r"\] n: *0 .*?pts_time:(-?\d+(?:\.\d+)?(?:e-?\d+)?) ")
 # The audio codecs each container a filtered video is written in takes as
 # they are, and the encoder for any other track: AAC in an MP4, and ffmpeg's
 # own Opus encoder in a WebM (``-strict -2``: it is in every build, libopus
@@ -284,9 +286,11 @@ def add_source_audio(video: str, source: str) -> Optional[str]:
     """Write *video* with *source*'s first audio track to a new file beside it.
 
     *video* is a re-encode of *source*'s frames, one for one at the same frame
-    rate, so the track lines up as it did in *source*. The frames are copied,
-    not encoded again; the track is copied too when *video*'s container takes
-    its codec, and encoded again otherwise (``_AUDIO_ENCODER``).
+    rate, but its first frame is at 0 s. So the track is read from *source*'s
+    first frame on: each frame keeps the sound it had in *source*, and sound
+    from before that frame is dropped. The frames are copied, not encoded
+    again; the track is copied too when *video*'s container takes its codec,
+    and encoded again otherwise (``_AUDIO_ENCODER``).
 
     Returns:
         The new file's path, which the caller removes, or ``None`` when
@@ -298,14 +302,32 @@ def add_source_audio(video: str, source: str) -> Optional[str]:
     """
     if not ffmpeg_executable():
         raise RuntimeError("no ffmpeg")
+    # The stream list, and the time of the first frame (from the start of the
+    # file, as ffmpeg counts it when it reads the file below).
+    first_frame = [*_input(source), "-map", "0:v:0", "-frames:v", "1"]
+    first_frame += ["-vf", "showinfo", "-f", "null", "-"]
     try:
-        probe = _run(_input(source), timeout=60)
+        probe = _run(first_frame, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("ffmpeg could not read the streams of %s: %s", source, exc)
         raise RuntimeError(f"ffmpeg could not run: {exc}") from exc
-    found = _AUDIO_STREAM.search(probe.stderr.decode("utf-8", "replace"))
+    listing = probe.stderr.decode("utf-8", "replace")
+    found = _AUDIO_STREAM.search(listing)
     if not found:
         return None
+    frame_time = _FIRST_FRAME_TIME.search(listing)
+    if not frame_time:
+        logger.warning(
+            "ffmpeg could not read the first frame of %s (exit %s): %s",
+            source,
+            probe.returncode,
+            listing[-2048:],
+        )
+        raise RuntimeError("ffmpeg could not read the first frame")
+    # The audio input is read from the first frame on (-ss), so it starts
+    # with the frames, which start at 0 s in *video*.
+    start = float(frame_time.group(1))
+    skip = ["-ss", f"{start:.6f}"] if start > 0 else []
     ext = os.path.splitext(video)[1].lower()
     if found.group(1) in _COPYABLE_AUDIO[ext]:
         audio_codec = ["-c:a", "copy"]
@@ -318,6 +340,7 @@ def add_source_audio(video: str, source: str) -> Optional[str]:
         "-loglevel",
         "error",
         *_input(video),
+        *skip,
         *_input(source),
         "-map",
         "0:v:0",

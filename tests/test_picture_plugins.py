@@ -389,6 +389,81 @@ def test_a_filtered_video_keeps_the_sound_of_its_source(plugin_name, params, tmp
     assert min(peaks[1:-1]) > 0.5
 
 
+def _tone_onset_and_length(path: str) -> tuple[float, float]:
+    """When *path*'s tone starts and its audio ends, counted from 0 s."""
+    found = subprocess.run(
+        [
+            ffmpeg_utils.ffmpeg_executable(),
+            "-loglevel",
+            "error",
+            "-i",
+            path,
+            "-map",
+            "0:a:0",
+            # Pad with silence from 0 s, so a track that starts late shows it.
+            "-af",
+            "aresample=async=1:first_pts=0",
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-f",
+            "s16le",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    samples = np.abs(np.frombuffer(found, np.int16).astype(np.int32))
+    loud = np.flatnonzero(samples > samples.max() // 2)
+    return loud[0] / 8000, samples.size / 8000
+
+
+@pytest.mark.parametrize(
+    ("video_start", "audio_start"),
+    [
+        # Both from 0 s: the sound plays with the first frame, as before.
+        (0.0, 0.0),
+        # The picture starts 1 s after the sound: that first second is dropped.
+        (1.0, 0.0),
+        # The sound starts 0.5 s after the picture: it still starts 0.5 s in.
+        (0.0, 0.5),
+    ],
+)
+def test_a_filtered_video_keeps_its_sound_in_step_with_the_picture(
+    video_start, audio_start, tmp_path
+):
+    """Each frame plays with the sound it had in the source (#4237 review)."""
+    source = str(tmp_path / "offset.mp4")
+    # A 1 s picture from video_start. The sound runs from audio_start to the
+    # end of the picture: silent before the picture starts, a tone after.
+    silence = max(0.0, video_start - audio_start)
+    tone = video_start + 1 - max(video_start, audio_start)
+    _ffmpeg(
+        "-itsoffset",
+        str(video_start),
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=d=1:s=64x48:r=12",
+        "-itsoffset",
+        str(audio_start),
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=f=440:d={tone},adelay={silence * 1000:.0f}:all=1",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "aac",
+        source,
+    )
+    onset, length = _tone_onset_and_length(_filtered("rotate", {}, source))
+    expected_onset = max(0.0, audio_start - video_start)
+    assert abs(onset - expected_onset) < 0.05, f"tone starts at {onset:.3f} s"
+    assert abs(length - 1.0) < 0.1, f"audio runs {length:.3f} s"
+
+
 def test_a_filtered_silent_video_stays_silent(tmp_path):
     out = _filtered(
         "colour_filter",

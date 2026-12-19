@@ -324,15 +324,18 @@ make ffmpeg fetch a URL or follow a playlist to other files.
 
 An image plugin's video output loses no sound. `ImagePlugin.transform_video`
 writes the filtered frames with OpenCV, which writes no audio, then calls
-`add_source_audio(video, source)`. That reads the source's stream list, and
-for a source with audio writes a new file: the filtered frames copied as they
-are, plus the source's first audio track. The track is copied when the output
+`add_source_audio(video, source)`. That reads the source's stream list and
+the time of its first frame (ffmpeg's `showinfo` filter on one frame), and for
+a source with audio writes a new file: the filtered frames copied as they are,
+plus the source's first audio track. The track is copied when the output
 container takes its codec (`_COPYABLE_AUDIO`), and is otherwise encoded as AAC
 in an MP4 or Opus in a WebM. The frames are the source's, one for one at its
-frame rate, so the sound stays in step. A failed mux fails the plugin run: it
-never imports a silent copy. With no ffmpeg the output is silent and a warning
-is logged on each run, since without ffmpeg there is no way to tell whether the
-source had sound.
+frame rate, but OpenCV writes the first one at 0 s. So the track is read from
+the time of the source's first frame (`-ss`): each frame keeps the sound it
+had, and sound from before the first frame is dropped. A failed mux fails the
+plugin run: it never imports a silent copy. With no ffmpeg the output is
+silent and a warning is logged on each run, since without ffmpeg there is no
+way to tell whether the source had sound.
 
 ### Math & System
 
