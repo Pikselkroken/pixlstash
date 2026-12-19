@@ -72,11 +72,14 @@ import SideBar from "./SideBar.vue";
 
 const REVIEW = { id: 5, tag: "hair", scope: {}, stats: { found: 4 }, progress: { done: 2 } };
 
+const ADA = { id: 7, name: "Ada", image_count: 3, project_image_count: 3 };
+const BEACH = { id: 4, name: "Beach", image_count: 2, project_image_count: 2 };
+
 function respond(url) {
   const u = String(url ?? "");
-  if (u.includes("/characters")) return { data: [] };
+  if (u.includes("/characters")) return { data: [ADA] };
   if (u.includes("/projects")) return { data: [] };
-  if (u.includes("/picture_sets")) return { data: [] };
+  if (u.includes("/picture_sets")) return { data: [BEACH] };
   if (u.includes("/summary")) return { data: { image_count: 0 } };
   return { data: [] };
 }
@@ -220,13 +223,15 @@ describe("sidebar review row menu", () => {
     wrapper.unmount();
   });
 
-  it("Shift+F10 on the row opens the same menu", async () => {
+  it("Shift+F10 on the row opens the same menu, focused", async () => {
     const { wrapper } = await mountWithReviews();
+    rowOf(wrapper, "hair").element.focus();
     await rowOf(wrapper, "hair").trigger("keydown", { key: "F10", shiftKey: true });
     await flushPromises();
 
     expect(document.querySelector(".sidebar-ctx-menu")).not.toBeNull();
     expect(menuItem("End review")).toBeDefined();
+    expect(document.activeElement).toBe(menuItem("Continue review"));
     wrapper.unmount();
   });
 });
@@ -294,6 +299,116 @@ describe("sidebar row menu focus", () => {
     expect(document.querySelector(".sidebar-ctx-menu")).toBeNull();
     expect(document.activeElement).not.toBe(allMediaRow(wrapper).element);
     expect(document.activeElement).toBe(row.element);
+    wrapper.unmount();
+  });
+});
+
+// Every row with a right-click menu opens it from the Menu key and Shift+F10
+// too. The native contextmenu those keys fire opened it with focus left on the
+// row, so ArrowDown moved the grid's cursor and selection behind the open menu.
+describe("sidebar row menus from the keyboard", () => {
+  const ROWS = {
+    "a person row": (w) => w.find('[data-tour-row="character:7"]'),
+    "a set row": (w) => w.find('[data-tour-row="set:4"]'),
+    "the All media row": (w) =>
+      w.findAll("button.sidebar-list-item").find((b) => b.text().includes("All media")),
+    "the Sets header": (w) =>
+      w
+        .findAll(".sidebar-section-header")
+        .find((h) => h.text().includes("Sets"))
+        .find("button"),
+  };
+
+  async function openFromKey(rowName, init) {
+    const { wrapper } = await mountWithReviews();
+    wrapper.vm.refreshSidebar();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+    const row = ROWS[rowName](wrapper);
+    row.element.focus();
+    await row.trigger("keydown", init);
+    await flushPromises();
+    return { wrapper, row };
+  }
+
+  const liveItems = () =>
+    [...document.querySelectorAll(".sidebar-ctx-menu .ctx-item")].filter(
+      (b) =>
+        b.closest(".ctx-menu, .ctx-submenu")?.classList.contains("sidebar-ctx-menu") &&
+        !b.disabled &&
+        !b.classList.contains("ctx-item--disabled"),
+    );
+
+  it.each([
+    ["a person row", "Shift+F10", { key: "F10", shiftKey: true }],
+    ["a set row", "the Menu key", { key: "ContextMenu" }],
+    ["the All media row", "Shift+F10", { key: "F10", shiftKey: true }],
+    ["the Sets header", "the Menu key", { key: "ContextMenu" }],
+  ])("%s opens its menu from %s with focus on the first item", async (rowName, _key, init) => {
+    const { wrapper, row } = await openFromKey(rowName, init);
+
+    expect(document.querySelector(".sidebar-ctx-menu")).not.toBeNull();
+    expect(document.activeElement).toBe(liveItems()[0]);
+
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await flushPromises();
+    expect(document.querySelector(".sidebar-ctx-menu")).toBeNull();
+    expect(document.activeElement).toBe(row.element);
+    wrapper.unmount();
+  });
+
+  it("the person menu is the one its right-click opens", async () => {
+    const { wrapper } = await openFromKey("a person row", { key: "ContextMenu" });
+    try {
+      // Only the person menu offers the face clusters.
+      expect(menuItem("Faces and reference cluster")).toBeDefined();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("keeps the arrows in the menu, away from the grid", async () => {
+    const { wrapper } = await openFromKey("a set row", { key: "F10", shiftKey: true });
+    const windowKeys = vi.fn();
+    window.addEventListener("keydown", windowKeys);
+    try {
+      const [first, second] = liveItems();
+      expect(document.activeElement).toBe(first);
+      first.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+      );
+      expect(document.activeElement).toBe(second);
+      expect(windowKeys).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", windowKeys);
+      wrapper.unmount();
+    }
+  });
+
+  it("a right-click leaves focus on the row", async () => {
+    const { wrapper } = await mountWithReviews();
+    wrapper.vm.refreshSidebar();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+    const row = ROWS["a set row"](wrapper);
+    row.element.focus();
+    await row.trigger("contextmenu");
+    await flushPromises();
+
+    expect(document.querySelector(".sidebar-ctx-menu")).not.toBeNull();
+    expect(document.activeElement).toBe(row.element);
+    wrapper.unmount();
+  });
+
+  it("leaves Shift+F10 in the find field to the field", async () => {
+    const { wrapper } = await mountWithReviews();
+    const field = wrapper.find(".sidebar-find-input");
+    field.element.focus();
+    await field.trigger("keydown", { key: "F10", shiftKey: true });
+    await flushPromises();
+
+    expect(document.querySelector(".sidebar-ctx-menu")).toBeNull();
+    expect(document.activeElement).toBe(field.element);
     wrapper.unmount();
   });
 });
