@@ -63,27 +63,34 @@ function stackMembers(stackId) {
     .filter((p) => p.stack_id === stackId)
     .sort((a, b) => a.stack_position - b.stack_position || a.id - b.id);
 }
-function leaders() {
+// A person's view lists a stack by its first member tagged with that person.
+function leaders(characterId = null) {
+  const inView = (p) =>
+    characterId == null || (p.characters ?? []).includes(characterId);
   const rows = [];
   for (const p of live().sort((a, b) => b.id - a.id)) {
+    if (!inView(p)) continue;
     if (p.stack_id == null) {
       rows.push({ ...p });
       continue;
     }
+    // The badge counts every live member, as `_enrich_stack_counts` does.
     const members = stackMembers(p.stack_id);
-    if (members[0].id !== p.id) continue;
+    if (members.filter(inView)[0].id !== p.id) continue;
     rows.push({ ...p, stack_count: members.length });
   }
   return rows;
 }
 function serve(url) {
   const path = String(url);
-  if (path.startsWith("/pictures/count")) return { count: leaders().length };
+  const params = new URLSearchParams(path.split("?")[1]);
+  const person = params.get("character_id");
+  const view = leaders(person == null ? null : Number(person));
+  if (path.startsWith("/pictures/count")) return { count: view.length };
   if (path.startsWith("/pictures/stream")) {
-    const params = new URLSearchParams(path.split("?")[1]);
     const offset = Number(params.get("offset") || 0);
     const limit = Number(params.get("batch_limit") || 100);
-    return { pictures: leaders().slice(offset, offset + limit) };
+    return { pictures: view.slice(offset, offset + limit) };
   }
   const members = path.match(/^\/stacks\/(\d+)\/pictures/);
   if (members) return stackMembers(Number(members[1])).map((p) => ({ ...p }));
@@ -241,6 +248,25 @@ describe("deleting pictures from a stack", () => {
     await deleteOne(1201);
     await settle(5000);
     expect(liveIds()).toEqual(["1300", "1100"]);
+    expect(shownIds()).toEqual(["1300", "1100"]);
+  });
+
+  it("drops a stack from a person's view when its only picture of that person leaves", async () => {
+    // Only the cover shows person 5. The open stack still lists every member.
+    for (const p of pictures) p.characters = p.stack_id == null ? [5] : [];
+    pictures.find((p) => p.id === 1201).characters = [5];
+    useSelectionStore().selectedCharacter = 5;
+    const grid = await mountGrid();
+    expect(shownIds()).toEqual(["1300", "1201", "1100"]);
+    const header = wrapper.vm.allGridImages.find((img) => img.stack_id === 22);
+    await grid.toggleStackExpand(header);
+    await flushPromises();
+    expect(shownIds()).toHaveLength(11);
+
+    pictures.find((p) => p.id === 1201).characters = [];
+    grid.handleRemoveFromCharacter({ pictureIds: [1201], characterId: 5 });
+    await settle(5000);
+    expect(leaders(5).map((p) => String(p.id))).toEqual(["1300", "1100"]);
     expect(shownIds()).toEqual(["1300", "1100"]);
   });
 });

@@ -4558,7 +4558,7 @@ async function deleteSelected(
     // did. The own-origin `removed` echo of this same delete is suppressed by
     // the realtime decision table, so nothing else races to drop them.
     if (!operationStore.markGhosted(removedIds)) {
-      removeImagesById(removedIds);
+      removeImagesById(removedIds, { leftLibrary: true });
     }
     // Overlay path: don't touch the grid selection. removeImagesById already
     // drops any deleted id from it (a no-op when the overlay picture wasn't
@@ -4620,7 +4620,7 @@ async function deleteSelected(
     // for the actual state. Drop the confirmed ones at once, selection too,
     // rather than waiting for the re-read, which leaves the selection alone.
     const confirmedIds = moveTo ? movedIds : deletedIds;
-    removeImagesById([...confirmedIds]);
+    removeImagesById([...confirmedIds], { leftLibrary: true });
     if (confirmedIds.has(String(lastSelectedImageId.value))) {
       lastSelectedImageId.value = null;
     }
@@ -4723,7 +4723,7 @@ async function runKeepCoverOnly() {
     // grid closes the gap. `markGhosted` declines in a read-only session, where
     // there is no undo window at all.
     if (movedIds.length && !operationStore.markGhosted(movedIds)) {
-      removeImagesById(movedIds);
+      removeImagesById(movedIds, { leftLibrary: true });
     }
     selectedImageIds.value = [];
     lastSelectedImageId.value = null;
@@ -9998,7 +9998,8 @@ async function collapseGhostedImages(ids) {
     }
   }
 
-  removeImagesById(ids);
+  // Ghosts are pictures that went to the Scrapheap or another library.
+  removeImagesById(ids, { leftLibrary: true });
 
   if (anchorId === null || !wrapper) return;
   await nextTick();
@@ -10018,10 +10019,13 @@ async function collapseGhostedImages(ids) {
 /**
  * The fetched rows without the removed pictures.
  *
- * A folded load lists a stack by one row, its cover. When the cover goes and
- * the grid holds the stack's other members, the next of them takes its row,
- * as the server makes it the cover. Dropping the row alone took every other
- * member of an open stack off screen until a reload.
+ * A folded load lists a stack by one row, its cover. When the cover left the
+ * library and the grid holds the stack's other members, the next of them
+ * takes its row, as the server makes it the cover. Dropping the row alone took
+ * every other member of an open stack off screen until a reload. Only for
+ * pictures that left the library: the held members are the whole stack, not
+ * this view's part of it, so after a picture only leaves the view (a person or
+ * a set taken off it) the next member may not belong here.
  *
  * @param {Array<Object>} rows - the fetched rows.
  * @param {(img: Object) => boolean} isRemoved
@@ -10051,8 +10055,15 @@ function withoutRemovedRows(rows, isRemoved, members) {
   });
 }
 
-// Remove images by ID (for event-driven removal)
-function removeImagesById(imageIds) {
+/**
+ * Remove images by ID (for event-driven removal).
+ *
+ * @param {Array<string|number|Object>} imageIds
+ * @param {{leftLibrary?: boolean}} [options] - `leftLibrary` when the pictures
+ *   went to the Scrapheap or another library, so a removed cover hands its
+ *   row to the stack's next held member (`withoutRemovedRows`).
+ */
+function removeImagesById(imageIds, { leftLibrary = false } = {}) {
   if (!Array.isArray(imageIds) || !imageIds.length) {
     return;
   }
@@ -10075,11 +10086,10 @@ function removeImagesById(imageIds) {
   }
   expandedStackMembers.value = nextMembers;
   if (Array.isArray(lastFetchedGridImages.value)) {
-    lastFetchedGridImages.value = withoutRemovedRows(
-      rawRows(lastFetchedGridImages.value),
-      removeId,
-      nextMembers,
-    );
+    const rows = rawRows(lastFetchedGridImages.value);
+    lastFetchedGridImages.value = leftLibrary
+      ? withoutRemovedRows(rows, removeId, nextMembers)
+      : rows.filter((img) => !removeId(img));
   }
   selectedImageIds.value = selectedImageIds.value.filter(
     (id) => !dIds.has(getPictureId(id)),
