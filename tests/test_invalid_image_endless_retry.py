@@ -538,6 +538,8 @@ class _NoCaptionWorkflow:
     takes the task's batch-wide branch instead.
     """
 
+    tagger_settings = {"active_description_plugin": "florence2"}
+
     def __init__(self, per_picture: bool):
         self._per_picture = per_picture
 
