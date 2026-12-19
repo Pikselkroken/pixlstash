@@ -754,6 +754,35 @@ def test_a_face_crop_that_oomed_completes_on_the_cpu(device, message, monkeypatc
     assert service.device == CPU
 
 
+def test_a_tagger_that_fell_back_to_the_cpu_loads_on_its_device_after_an_unload(
+    tmp_path, monkeypatch
+):
+    import safetensors.torch
+
+    from pixlstash.tagger_plugins import pixlstash_tagger as tagger_module
+
+    (tmp_path / tagger_module.PIXLSTASH_TAGGER_FILENAME).write_bytes(b"")
+    (tmp_path / tagger_module.PIXLSTASH_TAGGER_META_FILENAME).write_text(
+        '{"labels": ["blur"]}'
+    )
+    loaded_on = []
+
+    def _load_file(path, device):
+        loaded_on.append(device)
+        if device == CUDA:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 64.00 MiB")
+        raise RuntimeError("the weights are not read in this test")
+
+    monkeypatch.setattr(safetensors.torch, "load_file", _load_file)
+    service = tagger_module.PixlStashTaggerService(CUDA, str(tmp_path), lambda: 1)
+    service.init_or_cpu_fallback()
+
+    service.unload()
+    service.init_or_cpu_fallback()
+
+    assert loaded_on == [CUDA, CPU, CUDA, CPU]
+
+
 def test_the_cache_flush_accepts_the_device_being_spilled_from():
     """The seam itself, stated once so the callers above cannot be the only
     thing holding it: ``empty_device_cache`` takes the optional device that
