@@ -934,6 +934,7 @@ def create_router(server) -> APIRouter:
             content=jpeg.tobytes(),
             media_type="image/jpeg",
             headers={
+                "X-Content-Type-Options": "nosniff",
                 "X-Skin-Detail-Drawn": str(drawn),
                 "X-Skin-Detail-Skipped": str(len(messages)),
                 # The named people's layers already on the picture, drawn only with reapply.
