@@ -127,10 +127,10 @@ def fill_marks(layer, face, area):
     return paler_depth(marks, dials["paler"], r)
 
 
-def draw_filled(out, img, face, layer, marked, strength, s_face):
+def draw_filled(out, img, face, layer, marked, strength, s_face, tone=1.0):
     """out with freckles filled into the marked skin. img: the picture as it was (BGR), for the skin's colour.
     marked: (H, W) 0 to 1, the selection's mask. s_face: the face's blur, which the freckles are blurred to as the
-    face's are. Returns (picture, freckles drawn)."""
+    face's are. tone: draw_freckles', so the body's freckles take the face's colour. Returns (picture, freckles drawn)."""
     if not marked.any():
         return out, 0
     r = ranged_rule(layer)
@@ -169,4 +169,4 @@ def draw_filled(out, img, face, layer, marked, strength, s_face):
     extra = float(np.sqrt(max(s_face**2 - m["psf_px"] ** 2, 0.0)))
     if extra > r["extra_blur_min"]:
         D = cv2.GaussianBlur(D, (0, 0), extra)
-    return fields_drop(out, D, r, m["exponent"], F), n
+    return fields_drop(out, D, r, m["exponent"], F, tone), n
