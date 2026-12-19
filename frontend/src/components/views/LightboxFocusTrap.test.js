@@ -77,7 +77,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 // What the browser's own Tab would reach: jsdom moves no focus on Tab, so the
 // test does it, in document order, whenever the page leaves the key alone.
 const TABBABLE =
-  'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+  'button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 
 function nativeTabOrder() {
   return [...document.querySelectorAll(TABBABLE)].filter(
@@ -257,6 +257,33 @@ describe("Lightbox focus", () => {
       expect(seen.filter((el) => !root.contains(el))).toEqual([]);
     } finally {
       frameBody.remove();
+    }
+  });
+
+  // The Recipe tab's Workflow JSON is a <details>: its summary is a tab stop
+  // the browser walks through, and Tab from it goes on to the next control,
+  // not back round to the first.
+  it("walks on from a disclosure summary inside the lightbox", async () => {
+    const wrapper = await mountClosed();
+    await open(wrapper);
+    const root = document.querySelector(".lightbox");
+    const first = nativeTabOrder().find((el) => root.contains(el));
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Workflow JSON";
+    details.append(summary);
+    first.after(details);
+    try {
+      const order = nativeTabOrder();
+      const after = order[order.indexOf(summary) + 1];
+      expect(root.contains(after)).toBe(true);
+      summary.focus();
+      pressTab();
+      expect(document.activeElement).toBe(after);
+      pressTab({ shift: true });
+      expect(document.activeElement).toBe(summary);
+    } finally {
+      details.remove();
     }
   });
 

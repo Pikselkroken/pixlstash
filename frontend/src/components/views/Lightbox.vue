@@ -5013,8 +5013,10 @@ function keepFocusOffCoveredGrid(event) {
   lightboxCanvasRef.value?.focus({ preventScroll: true });
 }
 
+// A <details>' summary is a native stop too (the Recipe tab's Workflow JSON).
+// Any other <summary> reports tabIndex -1, and the filter below drops it.
 const TAB_STOPS =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
 /** The tab stops inside the lightbox, in document order. */
 function lightboxTabStops(root) {
