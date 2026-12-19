@@ -56,6 +56,9 @@ import { useTasksStore } from "../../stores/useTasksStore";
 
 enableAutoUnmount(afterEach);
 
+// The gear beside Run: More settings.
+const MORE = '[data-testid="edit-more-settings"]';
+
 const CARDS = [
   { id: "t2i", name: "Portrait", type: "txt2img", type_label: "Text to Image" },
   { id: "up", name: "4x", type: "upscale", type_label: "Upscale" },
@@ -577,9 +580,7 @@ describe("the Edit tab", () => {
     ]);
     expect(checkedRow(wrapper)).toBe("Widen, Outpaint");
     // More settings… still opens the tab's own card, not the click event.
-    const moreOptions = wrapper.findAll("button").find((b) =>
-      b.text().includes("More settings"),
-    );
+    const moreOptions = wrapper.find(MORE);
     await moreOptions.trigger("click");
     expect(wrapper.emitted("more-options").at(-1)[0]).toEqual(
       expect.objectContaining({ workflowId: "out", edit: false }),
@@ -683,9 +684,7 @@ describe("the Edit tab", () => {
 
   it("hands More settings the instruction trimmed, blank as empty", async () => {
     const wrapper = await mountPanel();
-    const moreOptions = wrapper.findAll("button").find((b) =>
-      b.text().includes("More settings"),
-    );
+    const moreOptions = wrapper.find(MORE);
     await wrapper.find("textarea").setValue("   ");
     await moreOptions.trigger("click");
     await wrapper.find("textarea").setValue("  warmer light ");
@@ -1192,11 +1191,59 @@ describe("the Edit tab with the Paint tools", () => {
     await wrapper.vm.submit();
     expect(runWorkflowCard).not.toHaveBeenCalled();
     // Nor through the Run popup.
-    const more = wrapper.findAll("button").find((b) => b.text() === "More settings…");
+    const more = wrapper.find(MORE);
     expect(more.attributes("disabled")).toBeDefined();
     paint.tool.value = "rect";
     await flush();
     expect(wrapper.find("button.run").attributes("disabled")).toBeUndefined();
+  });
+
+  it("ends on Run and the gear, with Stack with the original above them", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint([RECT]) });
+    const rows = wrapper.get(".edit-foot").element.children;
+    const last = rows[rows.length - 1];
+    expect([...last.querySelectorAll("button")].map((b) => b.textContent.trim())).toEqual([
+      "Run edit",
+      "",
+    ]);
+    expect(last.querySelector(MORE).getAttribute("tooltip")).toContain("More settings");
+    expect(rows[rows.length - 2].textContent).toContain("Stack with the original");
+    expect(rows[rows.length - 2].textContent).toContain("Undo stroke");
+  });
+
+  it("puts Detail face… in Run's place while faces are picked", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint() });
+    const confirm = () => wrapper.find('.edit-run-row [data-testid="face-pick-confirm"]');
+    expect(confirm().exists()).toBe(false);
+    await wrapper.setProps({
+      facePicking: true,
+      facePickReason: "Click a face on the picture.",
+    });
+    expect(wrapper.text()).not.toContain("Run edit");
+    expect(confirm().text()).toBe("Detail face…");
+    expect(confirm().attributes("aria-disabled")).toBe("true");
+    expect(confirm().attributes("tooltip")).toBe("Click a face on the picture.");
+    expect(wrapper.find(MORE).attributes("disabled")).toBeDefined();
+    await wrapper.setProps({ facePickCount: 2, facePickReason: "" });
+    expect(confirm().text()).toBe("Detail 2 faces…");
+    expect(confirm().attributes("aria-disabled")).toBeUndefined();
+    await confirm().trigger("click");
+    expect(wrapper.emitted("detail-faces")).toHaveLength(1);
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    await wrapper.setProps({ facePicking: false });
+    expect(wrapper.find("button.run").text()).toBe("Run edit");
+  });
+
+  it.each([
+    ["no edit workflow is listed", {}],
+    ["there is no ComfyUI", { comfyuiConfigured: false }],
+  ])("still has Detail face… to finish the pick when %s", async (_, extra) => {
+    listWorkflowCards.mockResolvedValue({ cards: [] });
+    const wrapper = await mountPanel({ paint: fakePaint(), ...extra });
+    expect(wrapper.find(".edit-foot").exists()).toBe(false);
+    await wrapper.setProps({ facePicking: true, facePickCount: 1 });
+    await wrapper.get('[data-testid="face-pick-confirm"]').trigger("click");
+    expect(wrapper.emitted("detail-faces")).toHaveLength(1);
   });
 
   it("opens no Run popup from the picker's fill-in cards while cropping", async () => {
@@ -1243,7 +1290,7 @@ describe("the Edit tab with the Paint tools", () => {
 
   it("hands the selection to the Run popup through More settings…", async () => {
     const wrapper = await mountPanel({ paint: fakePaint([RECT]) });
-    const more = wrapper.findAll("button").find((b) => b.text() === "More settings…");
+    const more = wrapper.find(MORE);
     await more.trigger("click");
     expect(wrapper.emitted("more-options")[0][0].selection).toMatchObject({
       steps: [RECT],
