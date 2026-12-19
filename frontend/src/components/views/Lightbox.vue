@@ -1582,6 +1582,7 @@ import { nextFreeCharacterName } from "../../utils/characterCreateFlow.js";
 import {
   bareDigit,
   bareLetter,
+  chordHeld,
   letterFromEvent,
 } from "../../utils/shortcutKeys";
 import { isImeKey } from "../../utils/keyboard";
@@ -4194,7 +4195,8 @@ function handleKeydown(e) {
   // With the chrome hidden, Space and Escape only bring it back and the arrows
   // step without it. Every other key is a hotkey: the chrome comes back first,
   // then the key does its job below (T, E, S, a digit...). A key held with
-  // Ctrl, Alt or Meta is the browser's or the system's and leaves it hidden.
+  // Ctrl, Alt or Meta is the browser's or the system's and leaves it hidden;
+  // a character typed with AltGr is not (`chordHeld`).
   if (chromeHidden.value) {
     if (e.key === " " || e.key === "Spacebar") {
       e.preventDefault();
@@ -4224,7 +4226,7 @@ function handleKeydown(e) {
       handleUserActivity();
       return;
     }
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (chordHeld(e)) return;
   }
 
   handleUserActivity();
@@ -4397,8 +4399,9 @@ function handleKeydown(e) {
     // One press is one 90° step, same as the toolbar buttons; two presses make
     // 180°. Unmodified only - Ctrl+[ / Cmd+[ is the browser's own Back on
     // several platforms, and a bracket that both navigated history and turned
-    // the picture would be the worst kind of collision.
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && canRotateCurrent.value) {
+    // the picture would be the worst kind of collision. A bracket typed with
+    // AltGr (German, French, Nordic layouts) is still a bare bracket.
+    if (!chordHeld(e) && canRotateCurrent.value) {
       e.preventDefault();
       void rotateCurrentImage(e.key === "[" ? ROTATE_CCW : ROTATE_CW);
     }
