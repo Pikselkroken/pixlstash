@@ -18,6 +18,7 @@ import { useSnapshotsStore } from "../../stores/useSnapshotsStore";
 import { formatUserDate } from "../../utils/utils";
 import { kindChipColor, relativeDate } from "../../utils/snapshots";
 import { errorDetail } from "../../utils/apiError";
+import { plural } from "../../utils/lockedDelete";
 import {
   beginFullRestoreRequest,
   endFullRestoreRequest,
@@ -96,18 +97,20 @@ const effectiveSnapshotId = computed(
 
 const snapshots = computed(() => store.snapshots);
 
-function summaryLabel(key) {
+/** The label under a summary count, singular when the count is 1. */
+function summaryLabel(key, count) {
   const labels = {
-    pictures_to_revert: "Pictures to revert",
-    pictures_to_recreate: "Pictures to recreate",
-    pictures_to_delete: "Pictures to delete",
-    pictures_unchanged: "Unchanged",
-    missing_files: "Missing files",
-    picture_sets_to_revert: "Sets to revert",
-    projects_to_revert: "Projects to revert",
-    characters_to_revert: "Characters to revert",
+    pictures_to_revert: ["Picture to revert", "Pictures to revert"],
+    pictures_to_recreate: ["Picture to recreate", "Pictures to recreate"],
+    pictures_to_delete: ["Picture to delete", "Pictures to delete"],
+    pictures_unchanged: ["Unchanged", "Unchanged"],
+    missing_files: ["Missing file", "Missing files"],
+    picture_sets_to_revert: ["Set to revert", "Sets to revert"],
+    projects_to_revert: ["Project to revert", "Projects to revert"],
+    characters_to_revert: ["Character to revert", "Characters to revert"],
   };
-  return labels[key] ?? key;
+  const forms = labels[key];
+  return forms ? plural(count, ...forms) : key;
 }
 
 // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -465,7 +468,9 @@ const canRestore = computed(
               }"
             >
               <span class="restore-summary-value">{{ val }}</span>
-              <span class="restore-summary-label">{{ summaryLabel(key) }}</span>
+              <span class="restore-summary-label">{{
+                summaryLabel(key, val)
+              }}</span>
             </div>
           </template>
         </div>
@@ -482,7 +487,7 @@ const canRestore = computed(
             {{ showDiffTable ? "Hide" : "Show" }} details ({{
               preview.resources.length
             }}
-            resources)
+            {{ plural(preview.resources.length, "resource", "resources") }})
           </button>
           <div v-if="showDiffTable" class="restore-diff-table">
             <div
