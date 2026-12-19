@@ -133,7 +133,7 @@
         <ul
           class="skin-detail__rows"
           aria-label="Layers in this set"
-          :aria-busy="previewBusy ? 'true' : 'false'"
+          :aria-busy="busy ? 'true' : 'false'"
         >
           <li
             v-for="layer in members"
@@ -419,14 +419,14 @@
           size="sm"
           block
           icon-left="auto-fix"
-          :disabled="!members.length || (!toDraw.length && people.length < 2)"
+          :disabled="!members.length || (!toDraw.length && people.length < 2) || (isResult && !resultChanged)"
           data-testid="skin-detail-apply"
           @click="apply"
         >
           Apply as a new picture
         </AppButton>
         <p v-if="isResult" class="skin-detail__note" data-testid="skin-detail-apply-note">
-          Only to keep another copy · this one stays
+          {{ resultChanged ? "Only to keep another copy · this one stays" : "Off until something changes" }}
         </p>
       </template>
 
@@ -500,7 +500,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore.js";
  * @emits run-plugin - the Lightbox's plugin request (`skin_detail`, compare).
  * @emits preview - `{url, label}` while a set is previewed, or null. The
  *   Lightbox draws it over the picture; the URL is an object URL from the api.
- * @emits preview-busy - true while a preview is being drawn, false once it
+ * @emits preview-busy - true while a preview (or a result's redraw) is being drawn, false once it
  *   lands, fails or is no longer wanted. The Lightbox shows it over the picture.
  * @emits name-faces - the person asked to name a face, or add one. The
  *   Lightbox opens its faces panel.
@@ -531,6 +531,8 @@ let redrawTimer = null;
 let redrawFor = null;
 /** A redraw is in flight; the newest spec waiting behind it replaces an older one. */
 let redrawInFlight = false;
+/** The result a redraw is scheduled or in flight for, null when none is: the picture shows it is being drawn. */
+const redrawing = ref(null);
 let redrawLatest = null;
 /** The area is being edited: Mark changes are saved after a pause. */
 const editingArea = ref(false);
@@ -561,6 +563,8 @@ const members = computed(() => layersOfSet(selectedSet.value, skin.layers.value)
 /** The people spec the open picture was drawn with, when it is a skin-detail result; null for an ordinary picture. */
 const resultSpec = ref(null);
 const isResult = computed(() => resultSpec.value !== null);
+/** The result has been changed since it was opened: until then a copy of it would be the same picture twice. */
+const resultChanged = ref(false);
 // Add layer sits in the section's heading, so it shows only where the layer rows do. On a result too: the
 // layer is the person's, and the result is drawn again with it.
 const canAddLayer = computed(() => !peopleLoading.value && !!person.value && !skin.loadError.value && !!selectedSet.value);
@@ -672,6 +676,7 @@ async function loadPeople(again = false) {
     flushRedraw();
     // A change made on the last picture never redraws the one being opened.
     redrawRequested = false;
+    resultChanged.value = false;
   }
   const seq = (peopleSeq += 1);
   const shown = props.picture;
@@ -1149,8 +1154,10 @@ function redrawAfterSave(resultId) {
 
 /** The redraw of a result, after a pause. */
 function scheduleRedraw() {
+  resultChanged.value = true;
   clearTimeout(redrawTimer);
   redrawFor = props.picture?.id ?? null;
+  redrawing.value = redrawFor;
   redrawTimer = setTimeout(() => {
     redrawTimer = null;
     runScheduledRedraw();
@@ -1171,12 +1178,21 @@ function runScheduledRedraw() {
   if (resultId == null) return;
   if (seedPending || !selectedSet.value) {
     console.warn(`Skin detail: not redrawing picture ${resultId}, its layers are not read yet.`);
+    redrawEnded();
     return;
   }
   buildPeople().then(
     (people) => queueRedraw(resultId, people),
-    (e) => console.error(`Couldn't read the skin detail to redraw picture ${resultId}`, e),
+    (e) => {
+      console.error(`Couldn't read the skin detail to redraw picture ${resultId}`, e);
+      redrawEnded();
+    },
   );
+}
+
+/** Nothing is being drawn any more, unless another redraw is waiting or out. */
+function redrawEnded() {
+  if (redrawTimer == null && !redrawInFlight) redrawing.value = null;
 }
 
 /** Queues one redraw. A spec that arrives while one is in flight replaces any older waiting spec. */
@@ -1185,6 +1201,7 @@ function queueRedraw(resultId, people) {
   // still being drawn must not be undone by a change to another person.
   if (props.picture?.id === resultId) resultSpec.value = people;
   redrawLatest = { resultId, people };
+  redrawing.value = resultId;
   if (!redrawInFlight) void drainRedraws();
 }
 
@@ -1207,12 +1224,19 @@ async function drainRedraws() {
     }
   } finally {
     redrawInFlight = false;
+    redrawEnded();
   }
 }
 
 async function refreshPreview() {
   const seq = (previewSeq += 1);
   if (!work.value?.id || !selectedSet.value || !members.value.length) {
+    clearPreview();
+    return;
+  }
+  // A step to a result starts this pause before the picture is known to be one. A preview would cover the result
+  // and hide its redraws.
+  if (isResult.value) {
     clearPreview();
     return;
   }
@@ -1244,8 +1268,13 @@ async function refreshPreview() {
   }
 }
 
-// A result is drawn on the picture itself: there is no preview over it to show busy.
-watch(previewBusy, (busy) => emit("preview-busy", busy && !isResult.value));
+/** The picture on screen is being drawn. On a result that is its redraw, and the save a layer's change waits for. */
+const busy = computed(() => {
+  if (!isResult.value) return previewBusy.value;
+  return redrawing.value === props.picture?.id || unsavedLayers.size > 0 || savesOut.value > 0;
+});
+// Told again for each picture: the Lightbox starts every picture as not busy.
+watch([busy, () => props.picture?.id], () => emit("preview-busy", busy.value));
 
 watch(
   () => [
@@ -1327,9 +1356,12 @@ const queuedStrengths = new Map();
 // Every save runs after the one before it lands. A membership save sends the whole set, read when it
 // runs, so two saves in flight cannot each put back the strength the other changed.
 let saveChain = Promise.resolve();
+/** Saves waiting or in flight. */
+const savesOut = ref(0);
 
 function queueSave(job) {
-  const next = saveChain.then(job);
+  savesOut.value += 1;
+  const next = saveChain.then(job).finally(() => (savesOut.value -= 1));
   saveChain = next.catch((e) => console.error("A skin detail save failed unexpectedly", e));
   return next;
 }

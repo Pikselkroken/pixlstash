@@ -918,6 +918,7 @@ describe("SkinDetailSection", () => {
     });
     const wrapper = mountSection();
     await settle();
+    await wrapper.get('[data-testid="skin-detail-strength-7"]').setValue("0.6");
     await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
     await settle();
     const [request] = wrapper.emitted("run-plugin").at(-1);
@@ -925,6 +926,125 @@ describe("SkinDetailSection", () => {
     expect(request.shownId).toBe(42);
     expect(request.replace).toBe(false);
     expect(wrapper.get('[data-testid="skin-detail-apply-note"]').text()).toContain("this one stays");
+  });
+
+  // Stepping to a result starts the preview's pause before the picture is known to be a result. A preview drawn
+  // then would lie over the result and hide every redraw made under it.
+  it("stepping to a result draws no preview over it, and a strength change redraws it", async () => {
+    const wrapper = mountSection();
+    await settle();
+    await vi.waitFor(() => expect(wrapper.emitted("preview")?.at(-1)[0]?.url).toBe("blob:preview"));
+    skinApi.previewSkinDetail.mockClear();
+
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } } },
+    });
+    await wrapper.setProps({ picture: { id: 43, format: "png" } });
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.previewSkinDetail).not.toHaveBeenCalled();
+    expect(wrapper.emitted("preview").at(-1)[0]).toBe(null);
+    expect(wrapper.emitted("preview-busy").at(-1)[0]).toBe(false);
+
+    await wrapper.get('[data-testid="skin-detail-strength-7"]').setValue("0.6");
+    await vi.waitFor(() =>
+      expect(skinApi.redrawSkinDetail).toHaveBeenLastCalledWith(43, {
+        3: { set_id: 1, strengths: { 7: 0.6, 8: 0.8 } },
+      }),
+    );
+    expect(skinApi.previewSkinDetail).not.toHaveBeenCalled();
+  });
+
+  // A redraw can take seconds: the lightbox is told from the change until the last redraw ends, also when it fails.
+  it("tells the lightbox while a result is being redrawn", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } } },
+    });
+    const answers = [];
+    skinApi.redrawSkinDetail.mockImplementation(
+      () => new Promise((resolve, reject) => answers.push({ resolve, reject })),
+    );
+    const wrapper = mountSection();
+    await settle();
+    const told = () => wrapper.emitted("preview-busy")?.at(-1)[0] ?? false;
+    expect(told()).toBe(false);
+
+    const slider = wrapper.get('[data-testid="skin-detail-strength-7"]');
+    await slider.setValue("0.6");
+    expect(told()).toBe(true);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    // A change made during the redraw waits for it: still busy between the two.
+    await slider.setValue("0.7");
+    await new Promise((r) => setTimeout(r, 200));
+    const before = wrapper.emitted("preview-busy").length;
+    answers[0].resolve({ picture_id: 42, drawn: 1, skipped: 0 });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    await settle();
+    expect(wrapper.emitted("preview-busy")).toHaveLength(before);
+    expect(wrapper.get(".skin-detail__rows").attributes("aria-busy")).toBe("true");
+
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    answers[1].reject(new Error("offline"));
+    await settle();
+    error.mockRestore();
+    expect(told()).toBe(false);
+    expect(wrapper.get(".skin-detail__rows").attributes("aria-busy")).toBe("false");
+  });
+
+  // A layer's settings are saved before the result is drawn with them: that wait counts too.
+  it("on a result, a layer's change is shown as busy from the slider to the end of the redraw", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } } },
+    });
+    let saved;
+    skinApi.patchSkinLayer.mockImplementation(() => new Promise((r) => (saved = r)));
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+    await settle();
+    const editor = wrapper.findComponent(SkinDetailLayerEditor);
+    editor.vm.$emit("draft", { moles: [{ u: 1, v: 2, d_mm: 3 }] });
+    await settle();
+    const told = () => wrapper.emitted("preview-busy").at(-1)[0];
+    expect(told()).toBe(true);
+    const since = wrapper.emitted("preview-busy").length;
+    editor.vm.$emit("settle");
+    await vi.waitFor(() => expect(saved).toBeTruthy());
+    saved(LAYERS[0]);
+    await vi.waitFor(() => expect(wrapper.emitted("redrawn")).toHaveLength(1));
+    await settle();
+    // One change only: it never went off between the save and the redraw.
+    expect(wrapper.emitted("preview-busy").slice(since)).toEqual([[false]]);
+  });
+
+  // A copy of a result nobody changed is the same picture twice.
+  it("Apply on a result is off until something changes, and off again on the next result", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } } },
+    });
+    const wrapper = mountSection();
+    await settle();
+    const apply = () => wrapper.get('[data-testid="skin-detail-apply"]').attributes("disabled");
+    expect(apply()).toBeDefined();
+    expect(wrapper.get('[data-testid="skin-detail-apply-note"]').text()).toContain("Off until something changes");
+
+    await wrapper.get('[data-testid="skin-detail-strength-7"]').setValue("0.6");
+    expect(apply()).toBeUndefined();
+    // Still on once the change is drawn.
+    await vi.waitFor(() => expect(wrapper.emitted("redrawn")).toHaveLength(1));
+    expect(apply()).toBeUndefined();
+
+    await wrapper.setProps({ picture: { id: 43, format: "png" } });
+    await settle();
+    expect(apply()).toBeDefined();
   });
 
   // Any other picture is its own original.
