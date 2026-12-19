@@ -3,6 +3,7 @@ import errno
 import io
 import logging
 import os
+import runpy
 import shutil
 import sqlite3
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlmodel import select
 
 from pixlstash.server import Server
 from pixlstash.task_runner import TaskRunner
@@ -22,6 +24,7 @@ from pixlstash.work_planner import WorkPlanner
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import (
     TaskType,
     missing_watch_folder_import_finder,
@@ -1072,6 +1075,104 @@ def test_a_watched_copy_of_a_picture_in_the_library_is_named_when_skipped(
     assert f"picture {pictures[0].id}" in said[0].getMessage()
 
 
+def _scan_with_a_new_finder(server, monkeypatch, rows):
+    """Scan *rows* with a finder that has seen nothing, as after a restart, and
+    run the import it hands out."""
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        server.vault.db
+    )
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    finder._find_task_from_db(rows)
+    task = finder._find_task_from_db(rows)
+    assert task is not None, "the new finder offered no file"
+    task.run()
+
+
+def _bin(session, picture_ids):
+    for picture_id in picture_ids:
+        picture = session.get(Picture, picture_id)
+        picture.deleted = True
+        picture.deleted_at = datetime.now(timezone.utc)
+    session.commit()
+
+
+def test_a_watched_file_deleted_forever_is_not_imported_after_a_restart(
+    tmp_path, monkeypatch, caplog
+):
+    """With delete-after-import off the file stays in the folder, and the
+    finder forgets what it handed over when the server stops. Wrong if the next
+    server imports a file whose picture was deleted forever; or refuses a file
+    the library never had, or one whose deleted picture had no content hash to
+    record; or refuses that content in a folder that deletes after import,
+    where a file is one put in on purpose."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "deleted.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "unhashed.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        _scan_with_a_new_finder(server, monkeypatch, rows)
+
+        def bin_all(session):
+            pictures = session.exec(select(Picture)).all()
+            for picture in pictures:
+                if picture.original_file_name == "unhashed.png":
+                    picture.pixel_sha = None
+            ids = [picture.id for picture in pictures]
+            _bin(session, ids)
+            return ids
+
+        ids = server.vault.db.run_task(bin_all)
+        outcome = purge_scrapheap_pictures(server.vault, ids, include_protected=False)
+        assert outcome.deleted_count == 2
+        Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "new.png")
+        shutil.copyfile(watch / "deleted.png", drop / "again.png")
+        rows.append(
+            ImportFolder(id=2, folder=str(drop), label="drop", delete_after_import=True)
+        )
+
+        with caplog.at_level(logging.INFO, logger=WatchFolderImportTask.__module__):
+            _scan_with_a_new_finder(server, monkeypatch, rows)
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    assert sorted(pic.original_file_name for pic in pictures) == [
+        "again.png",
+        "new.png",
+        "unhashed.png",
+    ]
+    assert not (drop / "again.png").exists()
+    said = [r.getMessage() for r in caplog.records if "deleted.png" in r.getMessage()]
+    assert len(said) == 1
+    assert "sampled hash matches a picture removed from the library" in said[0]
+    assert "dropped when its file went missing" in said[0]
+
+
+def test_a_watched_file_whose_picture_is_in_the_scrapheap_is_not_imported_again(
+    tmp_path, monkeypatch
+):
+    """A picture in the Scrapheap still has its row. Wrong if a new finder
+    imports its file in the watch folder as a second picture."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "binned.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        _scan_with_a_new_finder(server, monkeypatch, rows)
+        [binned] = server.vault.db.run_task(lambda session: Picture.find(session))
+        server.vault.db.run_task(_bin, [binned.id])
+
+        _scan_with_a_new_finder(server, monkeypatch, rows)
+        pictures = server.vault.db.run_task(
+            lambda session: Picture.find(session, include_deleted=True)
+        )
+
+    assert [(pic.id, pic.deleted) for pic in pictures] == [(binned.id, True)]
+
+
 def test_two_new_files_that_share_a_sampled_hash_add_two_pictures(
     tmp_path, monkeypatch
 ):
@@ -1843,9 +1944,23 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
     assert (led_to / "picture.png").exists()
 
 
+def test_the_folder_walk_asks_only_to_pass_through_where_there_is_no_o_path(
+    monkeypatch,
+):
+    """macOS has O_SEARCH and no O_PATH. Wrong if the walk there opens each
+    folder for reading, which a folder that cannot be listed refuses."""
+    search = 0x40100000  # macOS's O_SEARCH
+    monkeypatch.delattr(os, "O_PATH", raising=False)
+    monkeypatch.setattr(os, "O_SEARCH", search, raising=False)
+
+    flags = runpy.run_path(path_utils.__file__)["_WALK_FLAGS"]
+
+    assert flags & search == search
+
+
 @pytest.mark.skipif(
-    not hasattr(os, "O_PATH") or os.geteuid() == 0,
-    reason="needs O_PATH and a user that a traverse-only folder refuses",
+    not (hasattr(os, "O_PATH") or hasattr(os, "O_SEARCH")) or os.geteuid() == 0,
+    reason="needs O_PATH or O_SEARCH, and a user a traverse-only folder refuses",
 )
 def test_a_watch_folder_under_a_folder_that_cannot_be_listed_is_deleted_from(
     tmp_path, monkeypatch
