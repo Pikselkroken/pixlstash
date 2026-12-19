@@ -248,15 +248,48 @@ const WORKFLOW_ID_RE = /^(?:auto:[0-9a-f]{64}|manual:[0-9a-f]{32})$/;
 const RUN_OPENING_RE = /^[0-9a-f]{32}$/;
 
 /**
+ * The operations a *Clone & edit* link may name, as `?pixlstash_guide=` carries
+ * them: the ids in `frontend/src/utils/workflowOperations.js`, held to them by
+ * a test.
+ */
+const GUIDE_OPERATIONS = new Set([
+  'character_sheet',
+  'object_sheet',
+  'img2img',
+  'inpaint',
+  'outpaint',
+  'face_detailer',
+]);
+
+/** As much as `?pixlstash_guide_why=` may hold: what the frontend cuts it to. */
+const MAX_GUIDE_WHY = 200;
+
+/**
+ * Whether the parameters after the workflow are ones a link of ours has:
+ * none, *Open original*'s flag, or *Clone & edit*'s operation with, after it,
+ * why PixlStash could not change the workflow itself.
+ */
+function knownWorkflowExtras(extras: [string, string][]): boolean {
+  if (extras.length === 0) return true;
+  const [[name, value], why] = extras;
+  if (name === 'pixlstash_original') return extras.length === 1 && value === '1';
+  if (name !== 'pixlstash_guide' || !GUIDE_OPERATIONS.has(value)) return false;
+  if (!why) return true;
+  return extras.length === 2 && why[0] === 'pixlstash_guide_why' && why[1].length <= MAX_GUIDE_WHY;
+}
+
+/**
  * The URL `desktop:openComfyui` may hand to the OS browser, or `null`.
  *
  * `openExternalSafely` refuses plain `http:` because nothing in the app links
  * out over it, and a ComfyUI almost always IS plain `http:`. So the Workflow
  * tab's *Open in ComfyUI* gets its own channel, and this is the whole of what
  * it will open: an `http(s)` address with no credentials in it, no fragment,
- * and one query parameter, `pixlstash_workflow`, holding a workflow id. The
- * one thing allowed beside it is `pixlstash_original=1`, which *Open original
- * in ComfyUI* adds: a flag the ComfyUI-PixlStash node reads, and nothing else.
+ * and one query parameter, `pixlstash_workflow`, holding a workflow id. Beside
+ * it only what the ComfyUI-PixlStash node reads (`knownWorkflowExtras`):
+ * `pixlstash_original=1`, which *Open original in ComfyUI* adds, or the
+ * operation and the reason *Clone & edit* adds. The reason is the one free
+ * text in here: it is short, and the node shows it as text.
  * The Run popup's *Open in ComfyUI* is the one other shape: `pixlstash_run`,
  * the run the backend holds, then `pixlstash_of`, the workflow it is of, and
  * nothing beside the two.
@@ -281,13 +314,8 @@ export function comfyuiOpenTarget(raw: unknown): string | null {
     if (!WORKFLOW_ID_RE.test(url.searchParams.get('pixlstash_of') ?? '')) return null;
     return url.toString();
   }
-  if (keys[0] !== 'pixlstash_workflow' || keys.length > 2) return null;
-  if (
-    keys.length === 2 &&
-    (keys[1] !== 'pixlstash_original' || url.searchParams.get('pixlstash_original') !== '1')
-  ) {
-    return null;
-  }
+  if (keys[0] !== 'pixlstash_workflow') return null;
+  if (!knownWorkflowExtras([...url.searchParams.entries()].slice(1))) return null;
   if (!WORKFLOW_ID_RE.test(url.searchParams.get('pixlstash_workflow') ?? '')) {
     return null;
   }
