@@ -44,7 +44,7 @@ vi.mock("vuetify/components", async () => {
 });
 vi.mock("vue-router", () => ({
   useRoute: () => ({ query: {}, params: {}, path: "/", name: "grid" }),
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), currentRoute: ref({ query: {} }) }),
+  useRouter: () => ({ push: vi.fn(async () => {}), replace: vi.fn(async () => {}), currentRoute: ref({ query: {} }) }),
 }));
 
 import ImageGrid from "./ImageGrid.vue";
@@ -74,12 +74,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function prepareGrid() {
+async function prepareGrid(stubs = {}) {
   wrapper = mount(ImageGrid, {
     shallow: true,
     props: { backendUrl: "/api/v1" },
     global: {
-      stubs: { "v-icon": true, "v-snackbar": true },
+      stubs: { "v-icon": true, "v-snackbar": true, ...stubs },
       config: { compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") } },
     },
   });
@@ -284,6 +284,62 @@ describe("rapid lightbox deletes", () => {
     expect(useOperationStore().ghostPictureIds.map(String)).toEqual(["2"]);
     await grid.handleLightboxDelete({ id: 1 });
     expect(apiDelete).toHaveBeenCalledTimes(3);
+  });
+
+  // #4156: the covered grid was rebuilt and the sidebar read on every delete.
+  describe("behind the open lightbox", () => {
+    const shownIds = () => wrapper.vm.allGridImages.map((picture) => picture.id);
+
+    // It always has a next picture to show.
+    const Lightbox = {
+      render: () => null,
+      methods: {
+        previewDelete: () => () => {},
+        removePictures: () => true,
+        expandedStackIds: () => new Set(),
+      },
+    };
+
+    async function prepareLightbox() {
+      await prepareGrid({ Lightbox });
+      const grid = wrapper.vm.$.setupState;
+      grid.lightboxOpen = true;
+      await flushPromises();
+      return grid;
+    }
+
+    it("drops the tiles together once the deletes pause", async () => {
+      const grid = await prepareLightbox();
+      vi.useFakeTimers();
+      try {
+        for (const id of [1, 2, 3]) await grid.handleLightboxDelete({ id });
+        await flushPromises();
+        expect(shownIds().slice(0, 4)).toEqual([1, 2, 3, 4]);
+        await vi.advanceTimersByTimeAsync(1000);
+        // The newest delete is still one Undo away, so its tile stays.
+        expect(shownIds().slice(0, 2)).toEqual([3, 4]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("drops them at once when the lightbox closes", async () => {
+      const grid = await prepareLightbox();
+      for (const id of [1, 2]) await grid.handleLightboxDelete({ id });
+      expect(shownIds()[0]).toBe(1);
+      grid.closeLightbox();
+      expect(shownIds()[0]).toBe(2);
+    });
+
+    it("asks for the sidebar counts once for a run of deletes", async () => {
+      const grid = await prepareLightbox();
+      const deleted = [1, 2, 3].map((id) => grid.handleLightboxDelete({ id }));
+      await Promise.all(deleted);
+      expect(apiDelete).toHaveBeenCalledTimes(3);
+      expect(wrapper.emitted("refresh-sidebar")).toHaveLength(1);
+      await grid.handleLightboxDelete({ id: 4 });
+      expect(wrapper.emitted("refresh-sidebar")).toHaveLength(2);
+    });
   });
 
   it("does not send queued ids or apply late results across a session reset", async () => {

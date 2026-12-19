@@ -553,7 +553,7 @@ def _png_with_orientation(data: bytes, orientation: int) -> bytes:
     and everything else. Only the ``eXIf`` chunk is replaced, and it is placed
     before the first ``IDAT`` as the spec requires.
     """
-    payload = _exif_payload(orientation)
+    payload = _png_exif_body(data, orientation)
     out = bytearray(data[: len(_PNG_SIGNATURE)])
     written = False
 
@@ -574,3 +574,34 @@ def _png_with_orientation(data: bytes, orientation: int) -> bytes:
     if not written:
         raise ValueError("Not a usable PNG: no IDAT chunk to place an eXIf before")
     return bytes(out)
+
+
+def _png_exif_body(data: bytes, orientation: int) -> bytes:
+    """The body of the ``eXIf`` chunk that gives the PNG *data* *orientation*.
+
+    The PNG's own block is edited, so every other tag is kept, as in a JPEG.
+    A PNG without one, or whose block does not parse or write back, gets the
+    orientation alone. The body is the TIFF block without the ``Exif`` prefix
+    that opens a JPEG's block: an ``eXIf`` chunk does not carry it, and piexif,
+    which dates the picture, cannot read a chunk that does.
+    """
+    existing = next(
+        (body for chunk_type, body in _iter_png_chunks(data) if chunk_type == b"eXIf"),
+        None,
+    )
+    exif = Image.Exif()
+    try:
+        if existing is not None:
+            exif.load(existing)
+        exif[ORIENTATION_TAG] = orientation
+        block = exif.tobytes()
+    # OverflowError: tobytes() follows a sub-IFD offset too large to seek to.
+    except EXIF_PARSE_ERRORS + EXIF_WRITE_ERRORS + (OverflowError,) as exc:
+        logger.warning(
+            "EXIF in a rotated PNG does not parse or write back (%s: %s); "
+            "it keeps the orientation alone",
+            type(exc).__name__,
+            exc,
+        )
+        block = _exif_payload(orientation)
+    return block.removeprefix(b"Exif\x00\x00")

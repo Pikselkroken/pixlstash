@@ -502,18 +502,32 @@
           <details class="studio-group" open>
             <summary>What it is doing</summary>
             <div class="studio-group__body">
-              <AppInput v-model="draft.setting.weather" label="Weather" placeholder="heavy rain" @blur="save(['setting'])" />
-              <AppInput v-model="draft.setting.time" label="Time" placeholder="night" @blur="save(['setting'])" />
+              <AppInput
+                v-model="draft.setting.weather"
+                label="Weather"
+                placeholder="heavy rain"
+                @update:model-value="saveSoon(['setting'])"
+                @blur="save(['setting'])"
+              />
+              <AppInput
+                v-model="draft.setting.time"
+                label="Time"
+                placeholder="night"
+                @update:model-value="saveSoon(['setting'])"
+                @blur="save(['setting'])"
+              />
               <AppInput
                 v-model="draft.setting.happening"
                 label="Happening"
                 placeholder="a taxi pulling up, steam from a grate"
+                @update:model-value="saveSoon(['setting'])"
                 @blur="save(['setting'])"
               />
               <AppInput
                 v-model="draft.setting.light"
                 label="Light on the cast"
                 placeholder="pink neon from the left"
+                @update:model-value="saveSoon(['setting'])"
                 @blur="save(['setting'])"
               />
             </div>
@@ -1003,8 +1017,6 @@ async function save(fields) {
     const answer = await sent;
     if (!alive) return;
     scene.value = { ...scene.value, ...answer };
-    // A cast change can put a prop down: take the props back.
-    if (body.cast && !body.props) draft.value.props = answer.props.map((p) => ({ ...p }));
     emit("changed");
     refreshShot();
   } catch (e) {
@@ -1721,7 +1733,12 @@ function onPickerKey(event) {
 
 // ── the prompt and the shoot ──────────────────────────────────────────────
 const cards = ref([]);
-const stillWorkflow = ref(readChoice("still"));
+// "loading", "read" or "failed": until the cards answer, an empty list says
+// nothing about which workflows there are.
+const cardsState = ref("loading");
+// Set from the kept choice once the cards are read: only a card says whether
+// a workflow is the 3D-figure route, which Shoot must not run as a workflow.
+const stillWorkflow = ref(null);
 const clipWorkflow = ref(readChoice("clip"));
 
 function readChoice(kind) {
@@ -1824,7 +1841,17 @@ const stillOptions = computed(() =>
           : `${c.name} · ${c.reference_inputs} ${c.reference_inputs === 1 ? "picture" : "pictures"} in`,
         value: c.id,
       }))
-    : [{ label: "No workflow here takes reference pictures in", value: "", disabled: true }],
+    : [
+        {
+          label: {
+            loading: "Loading workflows…",
+            failed: "Couldn't list the workflows",
+            read: "No workflow here takes reference pictures in",
+          }[cardsState.value],
+          value: "",
+          disabled: true,
+        },
+      ],
 );
 // A clip starts from a still: a video workflow that takes a picture, as its
 // pre-flight says (a card cannot). Each is asked once.
@@ -1865,9 +1892,11 @@ async function loadCards() {
     const { cards: list } = await listWorkflowCards();
     if (!alive) return;
     cards.value = list;
+    cardsState.value = "read";
     // A choice kept from before that is no longer offered gives way.
     const stills = new Set(stillCards.value.map((c) => c.id));
-    if (!stills.has(stillWorkflow.value)) stillWorkflow.value = stillCards.value[0]?.id ?? null;
+    const kept = readChoice("still");
+    stillWorkflow.value = stills.has(kept) ? kept : stillCards.value[0]?.id ?? null;
     if (!SCENE_CLIPS) return;
     await weighClipWorkflows(list);
     if (!alive) return;
@@ -1878,6 +1907,8 @@ async function loadCards() {
     }
   } catch (e) {
     console.warn("Couldn't list the workflows for the Studio", e);
+    cardsState.value = "failed";
+    shootError.value = `Couldn't list the workflows, so Shoot is off. ${errorMessage(e, "Please open the scene again.")}`;
   }
 }
 
