@@ -90,3 +90,18 @@ describe("StarRatingOverlay favourite heart", () => {
     expect(wrapper.find(".star-overlay__heart").exists()).toBe(true);
   });
 });
+
+// Each star is named for what a click does ("Set rating 3"), and set and unset
+// stars differ only by colour. The row itself says the current rating, so a
+// screen reader can tell which stars are set.
+describe("StarRatingOverlay rating state", () => {
+  it("names the star row with the current rating", async () => {
+    const wrapper = mountStrip({ score: 3 });
+    const row = wrapper.find(".star-overlay__full");
+    expect(row.attributes("role")).toBe("group");
+    expect(row.attributes("aria-label")).toBe("Rating: 3 of 5");
+
+    await wrapper.setProps({ score: 0 });
+    expect(row.attributes("aria-label")).toBe("Rating: not rated");
+  });
+});

@@ -1695,6 +1695,8 @@ Both people modes take the opt-in `allowCreate` prop (default false; set by `Ima
 #### `StarRatingOverlay.vue`
 5-star score widget. Props: `score`, `max`, `iconSize`, `compact`, `numberMode`, `stars`, `shortens`, `favouritable`, `favourite`. Emits: `set-score`, `toggle-favourite`. Used in `Lightbox`, `ImageGrid` cells, the selection rail, `CharacterEditor` and `DedupGroupRow`. Glyphs are SVG paths, not font glyphs, so they centre in the pill at a fractional display scale (`StackBadge` does the same).
 
+**The rating is in the row's name.** Each star is named for what a click does ("Set rating 3 (3)"), and set and unset stars differ only by colour. So the full row is a `role="group"` named "Rating: 3 of 5", or "Rating: not rated", which a screen reader reads on entering it. The short form and number mode already say "Rated 3" in their own names.
+
 **The short form (`shortens`).** A narrow grid tile has no room for five stars, the heart and the stack count in the opposite corner, so the strip says the score as "3★" (unrated: a bare uncoloured star) and a click steps the rating. Which form shows is CSS, not JS: `.thumbnail-top-right-badges` spans the tile as the `score-strip` size container with its `font-size` set to the star size, and the component's `@container score-strip (max-width: calc(6em + 64px))` compares the tile's width with the room the row and a stack count need, stated in stars. Shortening takes both: the `shortens` prop renders the short form, and only inside the named container does it ever show. Because the container's em is the star size, the compact strip's hairline (`1em` of its `0.6em`) scales with the stars.
 
 #### `ProgressOverlay.vue`
