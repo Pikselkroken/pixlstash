@@ -9,6 +9,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { ref } from "vue";
 
 import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
 import { useWsStore } from "../../stores/useWsStore.js";
 
@@ -152,5 +153,36 @@ describe("a tag edit from this tab", () => {
   it("reloads the grid under a filter-strip tag", async () => {
     useFilterStore().tagFilter = ["beach"];
     expect(await gridQueriesAfterOwnTagEdit()).toBeGreaterThan(0);
+  });
+});
+
+describe("clearing impossible tags twice", () => {
+  it("keeps each clear's Undo for what that clear removed", async () => {
+    const wrapper = mountGrid();
+    await vi.advanceTimersByTimeAsync(3000);
+    useFilterStore().impossibleSources = ["anatomy"];
+    const first = [{ picture_id: 1, tag: "tail" }];
+    const second = [{ picture_id: 2, tag: "wings" }];
+    apiPost.mockImplementation(async (url) => {
+      if (String(url).endsWith("/impossible-tags/clear")) {
+        const removed = wrapper.vm.selectedImageIds[0] === 1 ? first : second;
+        return { data: { count: 1, removed } };
+      }
+      return { data: [] };
+    });
+    wrapper.vm.selectedImageIds = [1];
+    await wrapper.vm.handleClearImpossibleTags();
+    wrapper.vm.selectedImageIds = [2];
+    await wrapper.vm.handleClearImpossibleTags();
+
+    const undos = useNoticeStore().notices.filter((n) => n.action);
+    expect(undos).toHaveLength(2);
+    apiPost.mockClear();
+    undos[0].action.handler();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      apiPost.mock.calls.filter(([url]) => String(url).endsWith("/restore")),
+    ).toEqual([["/pictures/impossible-tags/restore", { pairs: first }]]);
+    wrapper.unmount();
   });
 });

@@ -1915,7 +1915,8 @@ async function handleClearImpossibleTags() {
         ? `Removed ${count} tag${count === 1 ? "" : "s"}`
         : "No impossible tags found",
       {
-        key: "impossible-tags",
+        // No key: each clear's card keeps the Undo for what that clear
+        // removed, so a second clear never takes over or wipes the first's.
         action: removed.length
           ? {
               label: "Undo",
@@ -1944,7 +1945,6 @@ async function handleUndoImpossibleTags(pairs) {
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to restore impossible tags:", e);
     noticeStore.error(`Failed to undo. ${errorDetail(e)}`, {
-      key: "impossible-tags",
       action: {
         label: "Retry",
         handler: () => {

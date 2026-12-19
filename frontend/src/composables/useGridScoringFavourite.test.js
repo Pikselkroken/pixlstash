@@ -122,7 +122,7 @@ describe("a heart that moves a stack cover", () => {
 
     expect(h.debouncedFetchAllGridImages).toHaveBeenCalledWith({ force: true });
     const notices = useNoticeStore();
-    const notice = notices.notices.find((n) => n.key === "favourite-cover");
+    const notice = notices.notices.find((n) => n.action);
     expect(notice.text).toBe("Favourited. It is now the cover of this stack.");
     expect(notice.action.label).toBe("Keep the old cover");
 
@@ -140,9 +140,7 @@ describe("a heart that moves a stack cover", () => {
       ],
     });
     await h.scoring.setFavourite([1, 2], true);
-    const notice = useNoticeStore().notices.find(
-      (n) => n.key === "favourite-cover",
-    );
+    const notice = useNoticeStore().notices.find((n) => n.action);
     expect(notice.text).toBe("Favourited. It is now the cover of 2 stacks.");
     await notice.action.handler();
     expect(setStackMemberPosition.mock.calls).toEqual([
@@ -151,13 +149,32 @@ describe("a heart that moves a stack cover", () => {
     ]);
   });
 
+  it("keeps each heart's way back on its own card", async () => {
+    const h = makeHarness();
+    setPicturesFavourite
+      .mockResolvedValueOnce({
+        updated_ids: [2],
+        covers_changed: [{ stack_id: 7, picture_id: 2, previous_cover_id: 5 }],
+      })
+      .mockResolvedValueOnce({
+        updated_ids: [3],
+        covers_changed: [{ stack_id: 8, picture_id: 3, previous_cover_id: 6 }],
+      });
+    await h.scoring.setFavourite([2], true);
+    await h.scoring.setFavourite([3], true);
+    const cards = useNoticeStore().notices.filter((n) => n.action);
+    expect(cards).toHaveLength(2);
+    await cards[0].action.handler();
+    expect(setStackMemberPosition.mock.calls).toEqual([[7, 5, 0]]);
+  });
+
   it("says nothing when no cover moved", async () => {
     const h = makeHarness();
     setPicturesFavourite.mockResolvedValueOnce({ updated_ids: [2], covers_changed: [] });
     await h.scoring.setFavourite([2], true);
     expect(h.debouncedFetchAllGridImages).not.toHaveBeenCalled();
     expect(
-      useNoticeStore().notices.some((n) => n.key === "favourite-cover"),
+      useNoticeStore().notices.some((n) => n.action),
     ).toBe(false);
   });
 });

@@ -12,6 +12,13 @@ import { errorDetail } from "../utils/apiError";
 
 const NOTICE_KEY = "detect-faces";
 
+// A run's answer is keyed by its pictures: a repeat on the same pictures
+// folds onto its card, and a run on others gets its own, so one card's
+// "Try more sensitive" never runs on another run's pictures.
+function resultKey(ids) {
+  return `${NOTICE_KEY}:${[...ids].sort((a, b) => a - b).join(",")}`;
+}
+
 export function useFaceRedetect() {
   const wsStore = useWsStore();
   const noticeStore = useNoticeStore();
@@ -50,12 +57,12 @@ export function useFaceRedetect() {
       if (sensitive) {
         noticeStore.info(
           `No new faces in ${where}, even on the more sensitive setting.`,
-          { key: NOTICE_KEY },
+          { key: resultKey(ids) },
         );
         return;
       }
       noticeStore.info(`No new faces found in ${where}.`, {
-        key: NOTICE_KEY,
+        key: resultKey(ids),
         action: {
           label: "Try more sensitive",
           handler: () => {
