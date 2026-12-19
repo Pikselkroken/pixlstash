@@ -166,6 +166,9 @@ export function useWheelZoom(options = {}) {
       );
       reclampOffset();
     }
+    // Another picture or a resize moves the scale: what the status node says
+    // follows it. Nothing is announced before the reader's first zoom.
+    if (announcement.value) announcement.value = announcementText();
   }
 
   function announcementText() {

@@ -177,6 +177,23 @@ describe("useWheelZoom - the settle announcer", () => {
     expect(zoom.announcement.value).toBe("Zoom fit, 50%");
   });
 
+  it("follows a re-measure once something was announced", () => {
+    const zoom = measured(useWheelZoom());
+    // Another picture before any zoom: nothing to say.
+    const smaller = { containerWidth: 800, containerHeight: 600 };
+    zoom.setMeasurements({ ...smaller, naturalWidth: 800, naturalHeight: 600 });
+    expect(zoom.announcement.value).toBe("");
+    zoom.snapTo(zoom.fitScale.value);
+    expect(zoom.announcement.value).toBe("Zoom fit, 100%");
+    // Back to the 1600×1200 picture, still at fit.
+    measured(zoom);
+    expect(zoom.announcement.value).toBe("Zoom fit, 50%");
+    // Zoomed to 100%, then a tiny picture whose fit is above it.
+    zoom.snapTo(1);
+    zoom.setMeasurements({ ...smaller, naturalWidth: 200, naturalHeight: 150 });
+    expect(zoom.announcement.value).toBe("Zoom fit, 400%");
+  });
+
   it("a snap cancels a pending wheel settle - one announcement, not two", () => {
     vi.useFakeTimers();
     const zoom = measured(useWheelZoom());

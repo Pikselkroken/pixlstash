@@ -809,6 +809,23 @@ describe("Lightbox exits - dark area and middle click", () => {
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
 
+  it.each([
+    ["a tooltip", "v-tooltip", 1],
+    ["the guest banner", "v-snackbar", 1],
+    ["a menu", "v-menu", undefined],
+  ])("with %s showing, a letterbox click", async (_name, kind, closes) => {
+    const wrapper = await openLetterboxed();
+    const overlay = document.createElement("div");
+    overlay.className = `v-overlay v-overlay--active ${kind}`;
+    document.body.appendChild(overlay);
+    try {
+      await clickAt(wrapper, { down: { x: 50, y: 300 } });
+      expect(wrapper.emitted("close")?.length).toBe(closes);
+    } finally {
+      overlay.remove();
+    }
+  });
+
   it("a press that moved (a pan or a drag) never closes", async () => {
     const wrapper = await openLetterboxed();
     await clickAt(wrapper, { down: { x: 400, y: 300 }, up: { x: 50, y: 300 } });
