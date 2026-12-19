@@ -595,6 +595,10 @@ const editBaseDescription = ref(null);
 // That refusal, holding the description now stored, until the person picks
 // their text or the current one.
 const descriptionConflict = ref(null);
+// Which edit is open: every start and cancel moves it on, so a save or reset
+// answered after the person left the edit (another picture) cannot act on
+// the edit open now.
+let editSerial = 0;
 const descriptionDraft = ref(
   formatDescriptionSentinel(props.image?.description) || "",
 );
@@ -651,6 +655,7 @@ function startEditDescription() {
   descriptionDraft.value = props.image?.description || "";
   editBaseDescription.value = props.image?.description ?? null;
   descriptionConflict.value = null;
+  editSerial += 1;
   isEditingDescription.value = true;
   nextTick(() => {
     if (descriptionEditorRef.value) {
@@ -713,6 +718,7 @@ function selectText(text) {
 }
 
 function cancelEditDescription() {
+  editSerial += 1;
   isEditingDescription.value = false;
   isSavingDescription.value = false;
   descriptionConflict.value = null;
@@ -726,12 +732,19 @@ function cancelEditDescription() {
 }
 
 function saveDescription() {
-  return submitDescription({ checkBase: true });
+  return submitDescription({
+    checkBase: true,
+    stored: editBaseDescription.value,
+  });
 }
 
-// The conflict's first choice: the person's text, over the newer one.
+// The conflict's first choice: the person's text, over the newer one. The
+// refusal named what is stored now, so an empty draft clears it.
 function saveMineAnyway() {
-  return submitDescription({ checkBase: false });
+  return submitDescription({
+    checkBase: false,
+    stored: descriptionConflict.value?.description ?? null,
+  });
 }
 
 // The conflict's second choice: drop the edit and show the newer text.
@@ -739,27 +752,33 @@ function keepCurrentDescription() {
   if (!props.image || !descriptionConflict.value) return;
   emit(
     "update-description",
-    props.image.id,
+    descriptionConflict.value.pictureId,
     descriptionConflict.value.description,
   );
   cancelEditDescription();
 }
 
-async function submitDescription({ checkBase }) {
+async function submitDescription({ checkBase, stored }) {
   if (!props.image || isSavingDescription.value) return;
   isSavingDescription.value = true;
   const capturedImageId = props.image.id;
+  const capturedEdit = editSerial;
+  const isSameEdit = () =>
+    capturedEdit === editSerial &&
+    String(props.image?.id) === String(capturedImageId);
   const newDescription = descriptionDraft.value.trim();
   // A clear is "", which the captioner leaves alone: NULL is the refresh's
   // "caption it again". An empty save over no description keeps its NULL.
   const payload = {
-    description:
-      newDescription || (editBaseDescription.value === null ? null : ""),
+    description: newDescription || (stored === null ? null : ""),
   };
   if (checkBase) payload.base_description = editBaseDescription.value;
   try {
     await patchPicture(capturedImageId, payload);
     emit("update-description", capturedImageId, newDescription);
+    // The person left this edit while it saved: the edit open now is not
+    // the one that was saved.
+    if (!isSameEdit()) return;
     descriptionConflict.value = null;
     isEditingDescription.value = false;
     // Same contract as cancel: a save ends the edit, so the keyboard goes
@@ -772,8 +791,19 @@ async function submitDescription({ checkBase }) {
       err?.response?.status === 409 &&
       detail?.code === "description_changed"
     ) {
+      if (!isSameEdit()) {
+        // The edit is gone, so there is nothing to choose from: say the
+        // text was not saved.
+        noticeStore.error(`Couldn't save the description. ${detail.message}`, {
+          key: "description-save",
+        });
+        return;
+      }
       // The edit stays open, with its text, for the person to choose.
-      descriptionConflict.value = { description: detail.description ?? null };
+      descriptionConflict.value = {
+        pictureId: capturedImageId,
+        description: detail.description ?? null,
+      };
       return;
     }
     console.error("Failed to update description", err);
@@ -782,7 +812,8 @@ async function submitDescription({ checkBase }) {
       { key: "description-save" },
     );
   } finally {
-    isSavingDescription.value = false;
+    // A cancel already cleared it, and a save of the next edit may be busy.
+    if (isSameEdit()) isSavingDescription.value = false;
   }
 }
 
@@ -832,7 +863,11 @@ async function refreshDescription(model = null) {
       );
     }
     emit("update-description", capturedImageId, null);
-    cancelEditDescription();
+    // An edit of the picture being reset is over; one of another picture
+    // the person moved to meanwhile is not.
+    if (String(props.image?.id) === String(capturedImageId)) {
+      cancelEditDescription();
+    }
   } catch (err) {
     console.error("Failed to reset description", err);
     // The server's 409 asks for the request to be sent again "with your

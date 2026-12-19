@@ -385,6 +385,106 @@ describe("LightboxDescriptionPanel - a description that changed during the edit"
     );
     w.unmount();
   });
+
+  it("Save mine anyway with an empty draft clears the newer text", async () => {
+    patchPicture.mockRejectedValueOnce(CHANGED);
+    const w = mountPanel({ image: { id: 7, description: null } });
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.trigger("keydown.enter");
+    await Promise.resolve();
+    await w.vm.$nextTick();
+    expect(patchPicture).toHaveBeenLastCalledWith(7, {
+      description: null,
+      base_description: null,
+    });
+
+    const save = w
+      .findAll(".description-conflict button")
+      .find((b) => b.text() === "Save mine anyway");
+    await save.trigger("click");
+    await Promise.resolve();
+
+    expect(patchPicture).toHaveBeenLastCalledWith(7, { description: "" });
+    w.unmount();
+  });
+
+  it("a refusal that comes after the person moved on offers no choices", async () => {
+    let refuse;
+    patchPicture.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (refuse = reject)),
+    );
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("my harbour");
+    await area.trigger("keydown.enter");
+    await w.setProps({ image: { id: 8, description: "a lighthouse" } });
+    w.find("textarea").element.focus();
+    await w.vm.$nextTick();
+
+    refuse(CHANGED);
+    await Promise.resolve();
+    await w.vm.$nextTick();
+
+    expect(w.find(".description-conflict").exists()).toBe(false);
+    expect(w.vm.isEditingDescription).toBe(true);
+    expect(w.find("textarea").element.value).toBe("a lighthouse");
+    expect(w.emitted("update-description")).toBeFalsy();
+    expect(useNoticeStore().notices.at(-1).text).toBe(
+      "Couldn't save the description. This description changed after you started editing.",
+    );
+    w.unmount();
+  });
+
+  it("a save that lands after the person moved on keeps the next edit", async () => {
+    let saved;
+    patchPicture.mockImplementationOnce(
+      () => new Promise((resolve) => (saved = resolve)),
+    );
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("my harbour");
+    await area.trigger("keydown.enter");
+    await w.setProps({ image: { id: 8, description: "a lighthouse" } });
+    w.find("textarea").element.focus();
+    await w.vm.$nextTick();
+
+    saved({});
+    await Promise.resolve();
+    await w.vm.$nextTick();
+
+    expect(w.emitted("update-description").at(-1)).toEqual([7, "my harbour"]);
+    expect(w.vm.isEditingDescription).toBe(true);
+    w.unmount();
+  });
+
+  it("a reset that lands after the person moved on keeps the next edit", async () => {
+    let reset;
+    patchPicture.mockImplementationOnce(
+      () => new Promise((resolve) => (reset = resolve)),
+    );
+    const w = mountPanel();
+    await w
+      .find('button[aria-label^="Regenerate description"]')
+      .trigger("click");
+    await w.setProps({ image: { id: 8, description: "a lighthouse" } });
+    w.find("textarea").element.focus();
+    await w.vm.$nextTick();
+
+    reset({});
+    await Promise.resolve();
+    await w.vm.$nextTick();
+
+    expect(patchPicture).toHaveBeenCalledWith(7, { description: null });
+    expect(w.emitted("update-description").at(-1)).toEqual([7, null]);
+    expect(w.vm.isEditingDescription).toBe(true);
+    w.unmount();
+  });
 });
 
 describe("LightboxDescriptionPanel - clearing a description", () => {
