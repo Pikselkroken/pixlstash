@@ -5,6 +5,9 @@
 // realtime layer intentionally suppresses this tab's own echo. Without the
 // explicit post-history reconciliation in ImageGrid, the changed assignment
 // stays rendered until the user manually refreshes.
+//
+// The same suppression hits an undone rating or heart, which the last block
+// covers: the card has to re-read the picture the undo changed.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -13,6 +16,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { useOperationStore } from "../../stores/useOperationStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
+import { useSortStore } from "../../stores/useSortStore.js";
+import { useFilterStore } from "../../stores/useFilterStore.js";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -463,6 +468,303 @@ describe("project, set and stack membership undo grid reconciliation", () => {
     await flushPromises();
 
     expect(gridQueryCount()).toBe(0);
+    wrapper.unmount();
+  });
+});
+
+describe("rating undo card refresh", () => {
+  const RATING = {
+    ...ASSIGNMENT,
+    id: 20,
+    target_type: "picture",
+    op_type: "pictures.score",
+    summary: "Rated 1 picture(s)",
+  };
+
+  it("shows the rating from before the undo on the card", async () => {
+    let score = 3;
+    const base = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      const value = String(url ?? "");
+      if (value.includes("/pictures/101/metadata")) {
+        return { data: { id: 101, score, favourite: false, tags: [] } };
+      }
+      return base(url);
+    });
+    apiPost.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/operations/undo")) {
+        score = null;
+        return {
+          data: {
+            operations: [{ ...RATING, status: "undone" }],
+            picture_ids: [101],
+            picture_count: 1,
+            scrapheaped_picture_ids: [],
+            restored_picture_ids: [],
+          },
+        };
+      }
+      return { data: {} };
+    });
+    const store = primeUndo(RATING);
+    // The rating is not a character change, so the character refetch above
+    // stays out of it: only the card refresh can repair the card.
+    const wrapper = mountGrid(42);
+    await flushPromises();
+    wrapper.vm.$.setupState.allGridImages = [
+      { id: 101, name: "rated.jpg", width: 100, height: 100, score: 3 },
+    ];
+    apiGet.mockClear();
+
+    await store.undo();
+    await flushPromises();
+
+    expect(gridQueryCount()).toBe(0);
+    // The undo cleared the rating; the card reads an unrated picture as 0.
+    expect(wrapper.vm.allGridImages[0].score).toBe(0);
+    wrapper.unmount();
+  });
+
+  // A heart given just before the undo may still be saving, so the server
+  // still holds the old one. The undo set only the rating, so the card and the
+  // fetched row keep the heart and take only the rating from the server.
+  it("keeps a heart that is still saving when an undo re-reads the card", async () => {
+    let score = 3;
+    const base = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      const value = String(url ?? "");
+      if (value.includes("/pictures/101/metadata")) {
+        return { data: { id: 101, score, favourite: false, tags: [] } };
+      }
+      return base(url);
+    });
+    apiPost.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/operations/undo")) {
+        score = null;
+        return {
+          data: {
+            operations: [{ ...RATING, status: "undone" }],
+            picture_ids: [101],
+            picture_count: 1,
+            scrapheaped_picture_ids: [],
+            restored_picture_ids: [],
+          },
+        };
+      }
+      return { data: {} };
+    });
+    const store = primeUndo(RATING);
+    const wrapper = mountGrid(42);
+    await flushPromises();
+    const card = {
+      id: 101,
+      name: "rated.jpg",
+      width: 100,
+      height: 100,
+      score: 3,
+      favourite: true,
+    };
+    wrapper.vm.$.setupState.allGridImages = [{ ...card }];
+    wrapper.vm.$.setupState.lastFetchedGridImages = [{ ...card }];
+
+    await store.undo();
+    await flushPromises();
+
+    expect(wrapper.vm.allGridImages[0].score).toBe(0);
+    expect(wrapper.vm.allGridImages[0].favourite).toBe(true);
+    expect(wrapper.vm.$.setupState.lastFetchedGridImages[0].favourite).toBe(
+      true,
+    );
+    wrapper.unmount();
+  });
+
+  // A card re-read changes the card's value but not its place. When the value
+  // decides the order or what the grid holds, the grid has to be read again.
+  it.each([
+    ["sorted by rating", "pictures.score", { sort: "SCORE" }],
+    ["showing favourites only", "pictures.favourite", { favouritesOnly: true }],
+  ])("re-reads the grid when %s", async (_label, opType, view) => {
+    apiPost.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/operations/undo")) {
+        return {
+          data: {
+            operations: [
+              {
+                ...RATING,
+                op_type: opType,
+                status: "undone",
+              },
+            ],
+            picture_ids: [101],
+            picture_count: 1,
+            scrapheaped_picture_ids: [],
+            restored_picture_ids: [],
+          },
+        };
+      }
+      return { data: {} };
+    });
+    if (view.sort) useSortStore().selectedSort = view.sort;
+    if (view.favouritesOnly) useFilterStore().favouriteOnlyFilter = true;
+    const store = primeUndo({ ...RATING, op_type: opType });
+    const wrapper = mountGrid("ALL");
+    await flushPromises();
+    apiGet.mockClear();
+
+    await store.undo();
+    await flushPromises();
+
+    expect(gridQueryCount()).toBeGreaterThan(0);
+    wrapper.unmount();
+  });
+});
+
+describe("card refresh racing the character refetch", () => {
+  // An undone assignment names its picture for the card refresh and makes the
+  // character view refetch. When the refetch lands first, the card's late read
+  // must not write into the rebuilt grid at the index the card used to have.
+  it("keeps the refetched card when the late read lands", async () => {
+    let releaseRead;
+    const read = new Promise((resolve) => {
+      releaseRead = resolve;
+    });
+    const base = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      const value = String(url ?? "");
+      if (value.includes("/pictures/101/metadata")) {
+        await read;
+        return { data: { id: 101, name: "assigned.jpg", score: 5, tags: [] } };
+      }
+      if (value.includes("/pictures/stream") && !characterHasPicture) {
+        return {
+          data: {
+            pictures: [{ id: 102, name: "other.jpg", width: 100, height: 100 }],
+          },
+        };
+      }
+      if (value.includes("/pictures/count") && !characterHasPicture) {
+        return { data: { count: 1 } };
+      }
+      return base(url);
+    });
+    const store = primeUndo();
+    const wrapper = mountGrid(42);
+    await flushPromises();
+    wrapper.vm.$.setupState.allGridImages = [
+      { id: 101, name: "assigned.jpg", width: 100, height: 100 },
+    ];
+
+    await store.undo();
+    await flushPromises();
+    expect(wrapper.vm.allGridImages.map((img) => img.id)).toEqual([102]);
+
+    releaseRead();
+    await flushPromises();
+
+    expect(wrapper.vm.allGridImages.map((img) => img.id)).toEqual([102]);
+    expect(wrapper.vm.allGridImages[0].name).toBe("other.jpg");
+    wrapper.unmount();
+  });
+});
+
+describe("card refresh ordering", () => {
+  // Two undos in a row each re-read the card. The reads can finish out of
+  // order, and the user can star the card while one is in flight: neither may
+  // put an older value back on the card.
+  function serveMetadata(replies) {
+    const base = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/pictures/101/metadata")) {
+        const reply = replies.shift();
+        await reply.wait;
+        return { data: { id: 101, tags: [], ...reply.data } };
+      }
+      return base(url);
+    });
+  }
+
+  function deferred() {
+    let release;
+    const wait = new Promise((resolve) => {
+      release = resolve;
+    });
+    return { wait, release };
+  }
+
+  async function mountWithCard(score) {
+    const wrapper = mountGrid(42);
+    await flushPromises();
+    wrapper.vm.$.setupState.allGridImages = [
+      { id: 101, name: "rated.jpg", width: 100, height: 100, score },
+    ];
+    return wrapper;
+  }
+
+  it("keeps the newer read when an older one lands last", async () => {
+    const older = deferred();
+    const newer = deferred();
+    serveMetadata([
+      { wait: older.wait, data: { score: 4 } },
+      { wait: newer.wait, data: { score: 2 } },
+    ]);
+    const wrapper = await mountWithCard(5);
+    const { refreshGridImage } = wrapper.vm.$.setupState;
+
+    const first = refreshGridImage(101, { force: true });
+    const second = refreshGridImage(101, { force: true });
+    newer.release();
+    await second;
+    older.release();
+    await first;
+    await flushPromises();
+
+    expect(wrapper.vm.allGridImages[0].score).toBe(2);
+    wrapper.unmount();
+  });
+
+  it("keeps a star given while the read was in flight", async () => {
+    const read = deferred();
+    serveMetadata([{ wait: read.wait, data: { score: 3 } }]);
+    const wrapper = await mountWithCard(3);
+    const { refreshGridImage } = wrapper.vm.$.setupState;
+
+    const pending = refreshGridImage(101, { force: true });
+    await flushPromises();
+    wrapper.vm.$.setupState.allGridImages = [
+      { ...wrapper.vm.allGridImages[0], score: 5 },
+    ];
+    read.release();
+    await pending;
+    await flushPromises();
+
+    expect(wrapper.vm.allGridImages[0].score).toBe(5);
+    wrapper.unmount();
+  });
+
+  it("puts the read rating on the fetched row too, so a stack rebuild keeps it", async () => {
+    const read = deferred();
+    serveMetadata([{ wait: read.wait, data: { score: 2, favourite: false } }]);
+    const wrapper = await mountWithCard(5);
+    wrapper.vm.$.setupState.lastFetchedGridImages = [
+      {
+        id: 101,
+        name: "rated.jpg",
+        width: 100,
+        height: 100,
+        score: 5,
+        favourite: true,
+      },
+    ];
+    const { refreshGridImage } = wrapper.vm.$.setupState;
+
+    const pending = refreshGridImage(101, { force: true });
+    read.release();
+    await pending;
+    await flushPromises();
+
+    const row = wrapper.vm.$.setupState.lastFetchedGridImages[0];
+    expect(row.score).toBe(2);
+    expect(row.favourite).toBe(false);
     wrapper.unmount();
   });
 });

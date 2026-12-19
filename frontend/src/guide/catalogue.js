@@ -1938,7 +1938,7 @@ export const CONCEPTS = [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Click a person in the sidebar." },
           { target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click one of their pictures." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-testid="lightbox-detail-face"]', say: "Click Detail faces, then click a face on the picture. Ctrl-click adds another, and Shift-click picks every face up to it. Then press Detail face… in the bar over the picture." },
+          { target: '[data-testid="lightbox-detail-face"]', say: "Click Detail faces, then click a face on the picture. Ctrl-click adds another, and Shift-click picks every face up to it. Then press Detail face… at the bottom of the Edit tab." },
           { say: "In the Run popup each face has its own tab. Type an Expression to change it, set Redraw strength, and raise Edge blend if the edge of the redraw shows, then run it. Choose which face detailers it offers under Workflows › Operations › Face detailer." },
         ],
       },
