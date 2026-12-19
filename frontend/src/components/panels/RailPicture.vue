@@ -178,6 +178,7 @@
       :lock-note="lockNote"
       :takes-tag-key="takesTagKey"
       :boxed-tags="boxedTags"
+      :tag-keys="tagKeys"
       @tags-applied="emit('tags-applied', $event)"
       @hover-tag="emit('hover-tag', $event)"
     />
@@ -339,6 +340,8 @@ const props = defineProps({
   allowCreate: { type: Boolean, default: false },
   /** Lower-cased labels the object detector found (`RailTags`). */
   boxedTags: { type: Set, default: () => new Set() },
+  /** The tag panel shows the tags of the lightbox's Q and R (`RailTags`). */
+  tagKeys: { type: Boolean, default: false },
   /** A video's runtime in seconds, when the host measured it. */
   videoDuration: { type: Number, default: null },
   /** Words to mark in the description: the host's head title, pointed at. */
@@ -712,6 +715,10 @@ defineExpose({
   tagsEditing: computed(() => Boolean(tagsRef.value?.editing)),
   /** Ctrl+V: the copied tags onto this picture. */
   pasteTags: () => tagsRef.value?.pasteClipboard(),
+  /** Q and R: switch the key's tag on a picture, or choose one for the key. */
+  switchTag: (pictureId, tag) => tagsRef.value?.switchTag(pictureId, tag),
+  chooseKeyTag: (index, pictureId) =>
+    tagsRef.value?.chooseKeyTag(index, pictureId),
   focusPencil: () => pencilRef.value?.focus(),
   /** A row of the open faces panel (back from the new-person dialog). */
   focusFaceRow: (key) => facesPanelRef.value?.focusRow(key),

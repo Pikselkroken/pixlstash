@@ -1162,6 +1162,24 @@
     var(--space-4) 0 var(--space-6) rgba(var(--v-theme-tertiary), 0.7);
 }
 
+/* The map of a zoomed picture stands bottom left: on a narrow stage the pill
+   moves out of its way, to the right and then also above it. The panel at its
+   tallest is a 144px map, its two face rows and caption, and its own edges. */
+.lightbox-canvas--map-beside .compare-exit {
+  left: auto;
+  right: var(--space-4);
+  transform: none;
+  white-space: nowrap;
+}
+
+.lightbox-canvas--map-under .compare-exit {
+  right: var(--space-1);
+  bottom: calc(
+    var(--space-6) + 146px + 2 * var(--control-h-sm) + var(--control-h) + 4 *
+      var(--space-2) + var(--space-3)
+  );
+}
+
 .compare-exit > button {
   display: inline-flex;
   align-items: center;
