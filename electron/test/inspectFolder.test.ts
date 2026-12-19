@@ -130,7 +130,7 @@ describe('the startup screen’s verdict on a folder', () => {
   it('reads the vault read-only, so inspecting can never write to it', async () => {
     let seen = '';
     const runner = async (_file: string, args: string[]) => {
-      seen = args[1];
+      seen = args[args.indexOf('-c') + 1];
       return { stdout: '{"pictures":1,"people":0,"tags":0}', stderr: '' };
     };
     await readVaultCounts('/fake/python', '/tmp/vault.db', runner);

@@ -120,6 +120,23 @@ describe("scanning", () => {
     expect(useNoticeStore().notices.map((n) => n.text)).toEqual(texts);
   });
 
+  it("says how many linked files the first scan skipped", async () => {
+    createModelFolder.mockResolvedValue(
+      folder({ id: 2, scan_status: "pending" }),
+    );
+    listModelFolders.mockResolvedValue([
+      folder({ id: 2, scan_status: "completed", skipped_links: 2 }),
+    ]);
+    const store = useModelFoldersStore();
+    await store.add({ path: "/home/me/loras", kind: "user" });
+    const notice = useNoticeStore().notices.at(-1);
+    // Partly done: listed, but not everything that was there.
+    expect(notice.level).toBe("warning");
+    expect(notice.text).toBe(
+      "Scanned loras. 91 files listed. Skipped 2 files linked into a restricted system directory.",
+    );
+  });
+
   it("says so when the first scan of a folder it added failed", async () => {
     createModelFolder.mockResolvedValue(
       folder({ id: 2, scan_status: "pending" }),

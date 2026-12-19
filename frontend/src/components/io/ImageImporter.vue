@@ -256,6 +256,57 @@ function logImportTrace(message, details = null) {
   console.info(`[IMPORT TRACE] ${message}`);
 }
 
+// What a read check's race returns once its wait is over: a deadline or Cancel.
+const READ_CHECK_STOPPED = Symbol("read-check-stopped");
+
+/**
+ * The positions in `batch` of the files the browser can no longer read: held
+ * open by another program, moved or deleted since the drop, or at a Windows
+ * path past 260 characters. One such file fails its whole upload request
+ * without naming itself, so each file is read before its batch goes up. A
+ * file Chromium reports as empty is read whole: a path it cannot reach comes
+ * through as zero bytes, and only a whole read touches the disk.
+ *
+ * A read can hang, as on a network drive that went away, and a browser read
+ * cannot be aborted. So a file with no answer by `deadlineMs` counts as
+ * unreadable, and an abort of `signal` (Cancel) stops the wait at once.
+ */
+async function unreadablePositions(batch, signal, deadlineMs) {
+  let deadline = null;
+  const stop = new Promise((resolve) => {
+    deadline = setTimeout(resolve, deadlineMs);
+    signal.addEventListener("abort", resolve, { once: true });
+  }).then(() => READ_CHECK_STOPPED);
+  try {
+    const positions = await Promise.all(
+      batch.map(async (file, position) => {
+        try {
+          const read = (file.size ? file.slice(0, 1) : file).arrayBuffer();
+          const answer = await Promise.race([read, stop]);
+          if (answer !== READ_CHECK_STOPPED) return null;
+          if (!signal.aborted) {
+            console.warn(
+              `[IMPORT] A dropped file gave no answer in ${deadlineMs}ms`,
+              file.name,
+            );
+          }
+          return position;
+        } catch (error) {
+          console.warn(
+            "[IMPORT] Could not read a dropped file",
+            file.name,
+            error,
+          );
+          return position;
+        }
+      }),
+    );
+    return new Set(positions.filter((position) => position !== null));
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
 async function startImport(files, options = {}) {
   if (!files || !files.length) return;
   if (importActive.value) {
@@ -357,6 +408,7 @@ async function startImport(files, options = {}) {
   const TIMEOUT_PER_MB_MS = 100;
   const NO_PROGRESS_ABORT_MS = 15000;
   const FIRST_BYTE_TIMEOUT_MS = 60000;
+  const READ_CHECK_TIMEOUT_MS = 60000;
   const overrideTimeout =
     typeof options.timeoutMs === "number" && options.timeoutMs > 0
       ? options.timeoutMs
@@ -387,8 +439,40 @@ async function startImport(files, options = {}) {
         return;
       }
 
-      const batch = files.slice(i, i + BATCH_SIZE);
-      const batchKeys = fileKeys.slice(i, i + BATCH_SIZE);
+      let batch = files.slice(i, i + BATCH_SIZE);
+      let batchKeys = fileKeys.slice(i, i + BATCH_SIZE);
+      // A file the browser cannot read is set aside by name, so it costs only
+      // itself rather than the whole import. Cancel aborts this controller.
+      const readCheck = new AbortController();
+      currentImportController.value = readCheck;
+      const unreadable = await unreadablePositions(
+        batch,
+        readCheck.signal,
+        READ_CHECK_TIMEOUT_MS,
+      );
+      if (readCheck === currentImportController.value) {
+        currentImportController.value = null;
+      }
+      if (cancelImport.value) {
+        finalizeCancelled();
+        return;
+      }
+      if (unreadable.size) {
+        const lost = batch.filter((_, n) => unreadable.has(n));
+        const lostBytes = lost.reduce((sum, f) => sum + (f.size || 0), 0);
+        arrivals.markUnreadable(
+          importRunId,
+          batchKeys.filter((_, n) => unreadable.has(n)),
+          lost,
+        );
+        uploadBytesTotal.value = Math.max(
+          0,
+          uploadBytesTotal.value - lostBytes,
+        );
+        batch = batch.filter((_, n) => !unreadable.has(n));
+        batchKeys = batchKeys.filter((_, n) => !unreadable.has(n));
+      }
+      if (!batch.length) continue;
       // Where each file sat in the drop, so a caption tags only the picture in
       // its own folder.
       const batchRelpaths = batch.map(importRelativePath);
@@ -698,7 +782,10 @@ async function startImport(files, options = {}) {
           console.warn("Failed to cancel staging after commit error", e),
         );
         if (cancelImport.value) finalizeCancelled();
-        else finalizeError(errorMessage(commitError, "Import commit failed."));
+        else
+          finalizeError(
+            st.error || errorMessage(commitError, "Import commit failed."),
+          );
         return;
       }
       // Past "committing" the commit has started. A refused commit goes back
