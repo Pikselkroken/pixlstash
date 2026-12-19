@@ -386,7 +386,7 @@ describe("api/pictures", () => {
 
     expect(apiClient.get).toHaveBeenCalledWith(
       "/pictures/7.tif?original=1",
-      { responseType: "blob" },
+      { responseType: "blob", timeout: 0 },
     );
   });
 
