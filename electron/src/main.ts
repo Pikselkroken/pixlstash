@@ -2359,16 +2359,36 @@ function registerIpc(): void {
     // installOverlay wipes the target directory first, and a backend running on
     // this overlay holds its DLLs open - on Windows that wipe fails outright.
     // Await teardown for the same reason changeBackendsLocation does.
-    if ((await manager.getActiveAccel()) === accel) {
+    const stopped = (await manager.getActiveAccel()) === accel;
+    if (stopped) {
       await serverProcess?.stop();
       serverProcess = null;
     }
-    await manager.installOverlay(
-      accel,
-      runtime,
-      (p) => mainWindow?.webContents.send('install:progress', p),
-      app.getVersion(),
-    );
+    try {
+      await manager.installOverlay(
+        accel,
+        runtime,
+        (p) => mainWindow?.webContents.send('install:progress', p),
+        app.getVersion(),
+      );
+    } catch (installError) {
+      // The stop above left no server: start one on what is still usable, the
+      // old overlay or, once the wipe has run, the bundled env.
+      if (stopped) {
+        try {
+          await startWithOverlayFallback(await activeOverlayAccel());
+        } catch (relaunchError) {
+          // The install's error is the one to report.
+          console.error(
+            `[overlay] backend did not start again after the failed ${accel} install: ${(relaunchError as Error).message}`,
+          );
+        }
+        // The start reloads the window, and can fail after it has, so the
+        // Settings page awaiting this call may be gone and cannot show the error.
+        dialog.showErrorBox('GPU acceleration install failed', (installError as Error).message);
+      }
+      throw installError;
+    }
     // If the freshly-installed overlay fails to start, fall back to CPU - the
     // just-downloaded dir is kept (only the active state is cleared), and the
     // state returned below is computed AFTER, so it reflects the real outcome.
@@ -2400,11 +2420,38 @@ function registerIpc(): void {
   ipcMain.handle('accel:remove', async (event, raw: unknown) => {
     requireAppRenderer(event, 'accel:remove');
     refuseAccelChangeInDev();
-    await manager.remove(requireAccel(raw));
-    // Relaunch on whatever remains active (another overlay or null). A remaining
-    // overlay that fails to start falls back to CPU; a null start failure
-    // rethrows to the IPC caller unchanged, as before.
-    await startWithOverlayFallback(await activeOverlayAccel());
+    const accel = requireAccel(raw);
+    // A backend running on this overlay holds its DLLs open, and on Windows the
+    // delete fails on them: stop it first, as accel:install does.
+    if ((await manager.getActiveAccel()) === accel) {
+      await serverProcess?.stop();
+      serverProcess = null;
+    }
+    let removeError: unknown;
+    try {
+      await manager.remove(accel);
+    } catch (e) {
+      removeError = e;
+    }
+    // Relaunch on whatever remains active (another overlay or null), after a
+    // failed delete too, since the stop above may have left no server. A
+    // remaining overlay that fails to start falls back to CPU; a null start
+    // failure rethrows to the IPC caller, except after a failed delete, whose
+    // error is the one reported.
+    try {
+      await startWithOverlayFallback(await activeOverlayAccel());
+      // The start reloaded the window, so the Settings page awaiting this call
+      // is gone and cannot show the error.
+      if (removeError) {
+        dialog.showErrorBox('GPU acceleration removal failed', (removeError as Error).message);
+      }
+    } catch (relaunchErr) {
+      if (!removeError) throw relaunchErr;
+      console.error(
+        `[overlay] backend did not start again after the failed ${accel} removal: ${(relaunchErr as Error).message}`,
+      );
+    }
+    if (removeError) throw removeError;
     return acceleratorState();
   });
 }
