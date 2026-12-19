@@ -333,6 +333,32 @@ describe("SkinDetailLayerEditor", () => {
     expect(wrapper.findAll(".skin-layer__mark").at(-1).attributes("data-testid")).toBe("skin-layer-mark-selected");
   });
 
+  // A size drag asks where the rings sit at every step; the step before's
+  // request is cancelled, not left to run on the server for nothing.
+  it("cancels the rings request of a size step the next one replaces", async () => {
+    faceMapForPicture.mockImplementation(() => new Promise(() => {}));
+    const layer = { id: 7, name: "Moles", kind: "moles", set_ids: [1], moles: [{ u: 0.5, v: 0.4, d_mm: 2, part: "chin" }] };
+    const wrapper = mount(SkinDetailLayerEditor, {
+      props: {
+        layer,
+        kind: "moles",
+        characterId: 3,
+        pictureId: 42,
+        pictureSrc: "/api/v1/pictures/42.jpg",
+        limits: { ...LIMITS, moles_d_mm: [1, 6, 2] },
+      },
+    });
+    const img = wrapper.get("img");
+    Object.defineProperty(img.element, "naturalWidth", { value: 800 });
+    Object.defineProperty(img.element, "naturalHeight", { value: 600 });
+    await img.trigger("load");
+    const size = wrapper.get('[data-testid="skin-layer-mole-size"]');
+    await size.setValue(2.1);
+    await size.setValue(2.2);
+    const aborted = faceMapForPicture.mock.calls.map(([, , options]) => options?.signal?.aborted);
+    expect(aborted).toEqual([true, true, false]);
+  });
+
   // A save that failed while the pane is open shows in its error line.
   it("shows a save error in its line", async () => {
     const layer = { id: 9, kind: "freckles", set_ids: [1] };

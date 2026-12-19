@@ -1148,6 +1148,7 @@ function membersWithDrafts() {
 let previewUrl = null;
 let previewSeq = 0;
 let previewTimer = null;
+let previewAbort = null;
 
 function clearPreview() {
   if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -1167,6 +1168,7 @@ function noteUserChange(who = personId.value) {
 
 async function refreshPreview() {
   const seq = (previewSeq += 1);
+  const { signal } = (previewAbort = new AbortController());
   if (!work.value?.id || !selectedSet.value || !members.value.length) {
     clearPreview();
     return;
@@ -1186,7 +1188,7 @@ async function refreshPreview() {
     // The open layer's sliders are drawn before they are saved.
     const mine = people[String(person.value?.id)];
     if (draft && mine) mine.layers = { [String(draft.layerId)]: draft.settings };
-    const answer = await previewSkinDetail(pictureId, people);
+    const answer = await previewSkinDetail(pictureId, people, { signal });
     if (seq !== previewSeq) return;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = URL.createObjectURL(answer.blob);
@@ -1224,8 +1226,10 @@ watch(
   () => {
     if (isResult.value && !resultChanged.value) return;
     clearTimeout(previewTimer);
-    // An answer still out was asked for what is no longer chosen: it must not land.
+    // An answer still out was asked for what is no longer chosen: it must not
+    // land, and its request is cancelled.
     previewSeq += 1;
+    previewAbort?.abort();
     previewBusy.value = true;
     previewTimer = setTimeout(refreshPreview, 120);
   },
@@ -1263,6 +1267,7 @@ onUnmounted(() => {
   clearTimeout(previewTimer);
   // A preview still in flight must not land (and leak its object URL) after this.
   previewSeq += 1;
+  previewAbort?.abort();
   clearPreview();
   emit("preview-busy", false);
 });

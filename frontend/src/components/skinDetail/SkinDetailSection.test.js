@@ -228,7 +228,7 @@ describe("SkinDetailSection", () => {
 
     expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(42, {
       3: { set_id: 1, strengths: { 7: 0.65, 8: 0.8 } },
-    });
+    }, { signal: expect.any(AbortSignal) });
     expect(wrapper.emitted("preview").at(-1)[0]).toEqual({ url: "blob:preview", label: "Everyday" });
     expect(wrapper.get('[data-testid="skin-detail-preview-label"]').text()).toBe(
       "Previewing Everyday · not applied",
@@ -262,6 +262,25 @@ describe("SkinDetailSection", () => {
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 
+  // A full-resolution preview nobody will show is cancelled rather than drawn
+  // and downloaded: one a newer change replaces, and one still out at unmount.
+  it("cancels a preview a newer change replaces, and one still out at unmount", async () => {
+    skinApi.previewSkinDetail.mockImplementation(() => new Promise(() => {}));
+    const wrapper = mountSection();
+    await settle();
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    input.element.value = "0.4";
+    await input.trigger("input");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    const aborted = () => skinApi.previewSkinDetail.mock.calls.map(([, , options]) => options?.signal?.aborted);
+    expect(aborted()).toEqual([true, false]);
+    wrapper.unmount();
+    expect(aborted()).toEqual([true, true]);
+  });
+
   // The eye switches a layer off for this run: the preview and Apply leave it
   // out, its slider rests, and its strength is kept for when it comes back.
   it("the eye leaves a layer out of the preview and Apply, and brings it back", async () => {
@@ -280,7 +299,7 @@ describe("SkinDetailSection", () => {
     expect(wrapper.get('[data-testid="skin-detail-strength-8"]').element.disabled).toBe(false);
     expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(42, {
       3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["7"] },
-    });
+    }, { signal: expect.any(AbortSignal) });
     await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
     await settle();
     const [request] = wrapper.emitted("run-plugin").at(-1);
@@ -294,7 +313,7 @@ describe("SkinDetailSection", () => {
     expect(eye.attributes("aria-pressed")).toBe("false");
     expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(42, {
       3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } },
-    });
+    }, { signal: expect.any(AbortSignal) });
   });
 
   // The Lightbox shows "Drawing skin detail" from the moment a change asks for a
@@ -433,7 +452,7 @@ describe("SkinDetailSection", () => {
     await settle();
     expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(42, {
       3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, layers: { 8: { count: 3 } } },
-    });
+    }, { signal: expect.any(AbortSignal) });
     expect(skinApi.patchSkinLayer).not.toHaveBeenCalled();
   });
 
@@ -816,7 +835,7 @@ describe("SkinDetailSection", () => {
     await settle();
     expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(42, {
       3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, reapply: true },
-    });
+    }, { signal: expect.any(AbortSignal) });
     expect(wrapper.get('[data-testid="skin-detail-already-on"]').text()).toBe(
       "Moles · face and Blemishes · six are already on this picture. Apply draws them again.",
     );
