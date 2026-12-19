@@ -256,6 +256,24 @@ def test_favicon(server):
     assert resp.content[:4] == b"\x00\x00\x01\x00"  # ICO file signature
 
 
+def test_a_slow_request_is_logged_by_its_route_not_its_url(server, monkeypatch, caplog):
+    """A request slower than the bound leaves one warning naming its route, so a
+    hang can be placed. The URL is not logged: a share link's file name is its
+    token. A route that is slow by design leaves nothing."""
+    client = TestClient(server.api)
+    client.post("/login", json={"username": "testuser", "password": "testpassword"})
+    monkeypatch.setattr("pixlstash.server.SLOW_REQUEST_S", 0)
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.server"):
+        client.get("http://testserver/share/test-secret-token.jpg?token=test-secret")
+        client.get("/projects/999/export")
+
+    slow = [r.getMessage() for r in caplog.records if "Slow request" in r.getMessage()]
+    assert len(slow) == 1, slow
+    assert "GET /share/{token_slug}" in slow[0]
+    assert "test-secret" not in caplog.text
+
+
 def test_watermark(server):
     """Test /users/me/watermark returns the default watermark as PNG with nosniff."""
     client = TestClient(server.api)

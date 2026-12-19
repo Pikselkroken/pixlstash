@@ -371,6 +371,18 @@ class RegistrationStatusResponse(BaseModel):
 
 API_V1_PREFIX = "/api/v1"
 
+# A request whose response starts this long after it arrived is logged, the same
+# bound as the database's SLOW_DB_TASK_S. The routes below build a whole archive,
+# or write a sidecar per picture, before they answer, so they are slow by design.
+SLOW_REQUEST_S = 2.0
+SLOW_BY_DESIGN_ROUTES = frozenset(
+    {
+        "/projects/{project_id}/export",
+        "/training/jobs/{job_id}/snapshot/export",
+        "/reference-folders/{folder_id}/metadata/export",
+    }
+)
+
 
 class Server(
     WsBroadcasterMixin, ListenersMixin, MaintenanceMixin, OpenApiMixin, SslSetupMixin
@@ -2429,12 +2441,36 @@ class Server(
 
         @self.api.middleware("http")
         async def auth_middleware(request: Request, call_next):
-            return await self.auth.auth_middleware(
+            """Authenticate the request, and log it if it was slow to answer.
+
+            The time runs to the first byte of the response, so the body of a
+            download or a stream is not counted. The line names the route's
+            template, never the URL, so no id, query string or share token
+            reaches the log. A request refused before routing has no route and
+            is not logged.
+            """
+            started = time.perf_counter()
+            response = await self.auth.auth_middleware(
                 request,
                 call_next,
                 self.allow_origins,
                 self.allow_origin_regex,
             )
+            seconds = time.perf_counter() - started
+            route = request.scope.get("route")
+            if (
+                seconds >= SLOW_REQUEST_S
+                and route is not None
+                and route.path not in SLOW_BY_DESIGN_ROUTES
+            ):
+                logger.warning(
+                    "Slow request: %s %s answered %d after %d ms",
+                    request.method,
+                    route.path,
+                    response.status_code,
+                    round(seconds * 1000),
+                )
+            return response
 
         @self.api.get(
             f"{API_V1_PREFIX}/check-session",
