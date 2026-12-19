@@ -1798,6 +1798,9 @@ class ExportUtils:
             logger.debug(
                 f"Export task {task_id}: ZIP file created with size {zip_size} bytes."
             )
+            # A face crops export of pictures with no face writes nothing. The
+            # status route then says so rather than offer an empty ZIP.
+            export_tasks[task_id]["empty"] = not zip_file.namelist()
 
             export_tasks[task_id]["status"] = "completed"
             export_tasks[task_id]["file_path"] = zip_path

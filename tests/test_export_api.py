@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageSequence, PngImagePlugin
 from PIL.PngImagePlugin import PngInfo
+from sqlmodel import select
 
 from pixlstash.db_models import Face, Picture
 from pixlstash.server import Server
@@ -106,6 +107,49 @@ def test_pictures_export_produces_valid_zip():
 
         buf = BytesIO(resp.content)
         assert zipfile.is_zipfile(buf)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_zip_export_that_writes_nothing_offers_no_download():
+    """A face crops export of a picture with no face writes no member, so the
+    status says it is empty and offers no ZIP. Its task and file go at once."""
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        # Face finding must not add a face back after the drop below.
+        quiesce_background_work(server)
+
+        def drop_faces(session):
+            for face in session.exec(select(Face).where(Face.picture_id == pid)):
+                session.delete(face)
+            session.commit()
+
+        server.vault.db.run_task(drop_faces)
+        resp = client.post(
+            f"{API_PREFIX}/pictures/export",
+            params={"export_type": "face"},
+            json={"picture_ids": [pid]},
+        )
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        private_dir = None
+        start = time.time()
+        while time.time() - start < 30:
+            # Recorded last, once the task has ended.
+            private_dir = (server.export_tasks.get(task_id) or {}).get("private_dir")
+            if private_dir:
+                break
+            time.sleep(0.1)
+
+        status = _wait_for_export(client, task_id)
+        assert status["empty"] is True
+        assert status.get("download_url") is None
+        assert private_dir and not os.path.lexists(private_dir)
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+        assert resp.status_code == 404, resp.text
     finally:
         server.close()
         temp_dir.cleanup()

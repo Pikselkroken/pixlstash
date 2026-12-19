@@ -10028,6 +10028,8 @@ async function exportCurrentViewToZip(options = {}) {
     // export runs on without the connection, and Abort or closing the grid
     // ends the loop while the server stays out of reach.
     let downloadUrl = null;
+    // The server wrote nothing, so there is no ZIP to download.
+    let wroteNothing = false;
     for (;;) {
       if (exportProgress.cancelRequested) {
         exportProgress.status = "cancelled";
@@ -10054,6 +10056,7 @@ async function exportCurrentViewToZip(options = {}) {
           ? "Finalizing download..."
           : "Exporting images...";
       if (status === "completed") {
+        wroteNothing = statusBody?.empty === true;
         downloadUrl = statusBody?.download_url;
         break;
       }
@@ -10067,6 +10070,19 @@ async function exportCurrentViewToZip(options = {}) {
       exportProgress.status = "cancelled";
       exportProgress.message = "Export cancelled.";
       exportProgress.visible = false;
+      return;
+    }
+
+    if (wroteNothing) {
+      noticeStore.warning(
+        exportType === "face"
+          ? "Nothing to export: no faces to crop in these pictures."
+          : "Nothing to export: these pictures' files could not be read.",
+        { key: "export-empty" },
+      );
+      exportProgress.visible = false;
+      exportProgress.status = "idle";
+      exportProgress.message = "";
       return;
     }
 

@@ -1,4 +1,4 @@
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 
 export const useExportStore = defineStore("export", () => {
@@ -23,6 +23,9 @@ export const useExportStore = defineStore("export", () => {
       : exportTotalCount.value[key];
   });
 
+  // A face crops export writes the cropped faces alone: no caption, box
+  // sidecar, original name or workflow. Those options keep the person's
+  // choice for Full images and only read as off while this holds.
   const exportTypeLocksCaptions = computed(() => exportType.value !== "full");
 
   const exportCaptionOptions = [
@@ -48,17 +51,6 @@ export const useExportStore = defineStore("export", () => {
     { title: "COCO JSON", value: "coco-json" },
     { title: "Ideogram 4 JSON", value: "ideogram-json" },
   ];
-
-  watch(
-    exportType,
-    (value) => {
-      if (value !== "full") {
-        exportCaptionMode.value = "tags";
-        exportIncludeCharacterName.value = false;
-      }
-    },
-    { immediate: true },
-  );
 
   return {
     exportMenuOpen,
