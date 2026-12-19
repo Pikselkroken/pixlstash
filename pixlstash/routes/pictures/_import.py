@@ -297,8 +297,9 @@ class StagingRefusal(BaseModel):
     reason: Literal["unsupported", "empty", "unreadable", "cancelled"]
     """``unsupported``: not a picture, video, caption or zip, or a zip with no
     picture or video in it. ``empty``: the file has no bytes. ``unreadable``:
-    the server could not read or store it, such as a damaged zip.
-    ``cancelled``: the session stopped while a zip was being unpacked."""
+    the server could not read or store it, such as a damaged zip or a zip none
+    of whose pictures or videos could be staged. ``cancelled``: the session
+    stopped while a zip was being unpacked."""
 
 
 class StagingFilesResponse(BaseModel):
@@ -1559,7 +1560,7 @@ def register_routes(router, server):
             )
             return True
 
-        def _stage_zip_entries(upload_file, zip_name: str) -> bool:
+        def _stage_zip_entries(upload_file, zip_name: str) -> Optional[str]:
             """Extract a zip's media and sidecar entries into the staging dir.
 
             Runs on a worker thread. Stops early when the session is cancelled
@@ -1567,7 +1568,10 @@ def register_routes(router, server):
             rmtree can lose the race with a file written as it ran.
 
             Returns:
-                True when at least one media entry was staged.
+                ``None`` when at least one media entry was staged, else why
+                the zip is refused: ``cancelled``, ``unsupported`` when it
+                holds no picture or video, or ``unreadable`` when none of the
+                ones it holds could be staged.
             """
             with zipfile.ZipFile(upload_file) as zip_file:
                 entries = [i for i in zip_file.infolist() if not i.is_dir()]
@@ -1598,6 +1602,7 @@ def register_routes(router, server):
                     per_member_bytes=_STAGING_MAX_FILE_BYTES,
                 )
                 added = 0
+                media = 0
                 for info in entries:
                     if session["stage"] != "staging":
                         logger.info(
@@ -1619,7 +1624,7 @@ def register_routes(router, server):
                                     staging_dir,
                                     exc,
                                 )
-                        return False
+                        return "cancelled"
                     # Still busy: an hour-long unpack must not read as idle to
                     # the reaper.
                     session["last_update_epoch_ms"] = int(time.time() * 1000)
@@ -1638,14 +1643,19 @@ def register_routes(router, server):
                         continue
                     if inner_ext not in STAGING_ALLOWED_MEDIA_EXTS:
                         continue
+                    media += 1
                     data = budget.read_member(zip_file, info)
                     if _stage_media_bytes(data, inner_ext, info.filename):
                         added += 1
-            if not added:
-                logger.warning(
-                    "Staging %s: no valid media in zip %s", staging_id, zip_name
-                )
-            return added > 0
+            if added:
+                return None
+            logger.warning(
+                "Staging %s: no valid media in zip %s (%d media entries)",
+                staging_id,
+                zip_name,
+                media,
+            )
+            return "unreadable" if media else "unsupported"
 
         for upload_index, upload in enumerate(file):
             if session["stage"] != "staging":
@@ -1711,19 +1721,13 @@ def register_routes(router, server):
                     # Unpacking a multi-GB archive takes minutes. Run it off the
                     # event loop, or every other request (the grid, the status
                     # poll, the WebSocket) freezes until it is done.
-                    if await asyncio.to_thread(
+                    reason = await asyncio.to_thread(
                         _stage_zip_entries, upload_file, upload.filename
-                    ):
+                    )
+                    if reason is None:
                         received.append(upload.filename)
                     else:
-                        # No picture or video in it, unless the session
-                        # stopped while it was being unpacked.
-                        _refuse(
-                            upload.filename,
-                            "unsupported"
-                            if session["stage"] == "staging"
-                            else "cancelled",
-                        )
+                        _refuse(upload.filename, reason)
                 except HTTPException:
                     raise
                 except zipfile.BadZipFile:

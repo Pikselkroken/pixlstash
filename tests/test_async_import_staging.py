@@ -380,8 +380,18 @@ def test_staging_files_rejects_unsupported_extension(owner_server):
             ("file", ("empty.zip", b"")),
             ("file", ("broken.zip", b"not a zip")),
             ("file", ("docs.zip", _zip_bytes({"readme.md": b"hello"}))),
+            ("file", ("blank.zip", _zip_bytes({"blank.png": b""}))),
         ],
-        data={"key": ["k-exe", "k-png", "k-empty-zip", "k-broken", "k-docs"]},
+        data={
+            "key": [
+                "k-exe",
+                "k-png",
+                "k-empty-zip",
+                "k-broken",
+                "k-docs",
+                "k-blank",
+            ]
+        },
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -392,6 +402,7 @@ def test_staging_files_rejects_unsupported_extension(owner_server):
         "empty.zip",
         "broken.zip",
         "docs.zip",
+        "blank.zip",
     ]
     assert body["refused"] == [
         {"name": "notes.exe", "key": "k-exe", "reason": "unsupported"},
@@ -399,6 +410,7 @@ def test_staging_files_rejects_unsupported_extension(owner_server):
         {"name": "empty.zip", "key": "k-empty-zip", "reason": "empty"},
         {"name": "broken.zip", "key": "k-broken", "reason": "unreadable"},
         {"name": "docs.zip", "key": "k-docs", "reason": "unsupported"},
+        {"name": "blank.zip", "key": "k-blank", "reason": "unreadable"},
     ]
 
     # Committing an empty session is a 400.

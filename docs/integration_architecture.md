@@ -2919,7 +2919,8 @@ entries share the zip's key; a cancelled run's unreached files have no entry.
 **Why staging refused a file.** The `POST .../staging/{id}/files` answer names each file it did not stage in
 `skipped[]` and, in the same order, gives `refused[]`: `{name, key, reason}` per file, `key` the form field sent
 with it. `reason` is `unsupported` (not a picture, video, caption or zip, or a zip with no picture or video in it),
-`empty` (no bytes), `unreadable` (a damaged zip, a caption or file the server could not read or store) or
+`empty` (no bytes), `unreadable` (a damaged zip, a zip none of whose pictures or videos could be staged, a caption
+or file the server could not read or store) or
 `cancelled` (the session stopped while a zip was unpacked). The arriving tiles show `empty` and `unreadable` as
 "Could not be read" and `unsupported` as "Not a supported format". `refused[]` is additive: `skipped[]` keeps its
 shape for older clients.
