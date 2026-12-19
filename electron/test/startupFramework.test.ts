@@ -128,3 +128,33 @@ describe('the startup framework', () => {
     assert.match(mainSrc, /ipcMain\.handle\('startup:takePendingTelemetry'/);
   });
 });
+
+/**
+ * A server that dies after a healthy start leaves the window on a URL nothing
+ * answers, and the app open with no way back but quitting it.
+ */
+describe('a server that stops after it started', () => {
+  const offer = mainSrc.slice(mainSrc.indexOf('async function offerServerRestart('));
+  const body = offer.slice(0, offer.indexOf('\n}\n'));
+
+  it('can be started again from the box that says so', () => {
+    const start = mainSrc.indexOf('serverProcess = new ServerProcess(');
+    const onExit = mainSrc.slice(start, mainSrc.indexOf('\n  });\n', start));
+    assert.match(onExit, /offerServerRestart\(code\)/, 'the exit box must offer a restart');
+    assert.match(body, /buttons: \['Restart PixlStash server', 'Open log', 'Quit'\]/);
+    assert.match(body, /await boot\(\)/, 'Restart must launch the way the app does at start-up');
+  });
+
+  it('restarts into a window, not into the stopped server', () => {
+    assert.match(
+      body,
+      /currentUrl = null;/,
+      'a window opened after the restart must boot, not load the stopped server',
+    );
+    assert.match(
+      body,
+      /if \(!mainWindow\) \{\s*showWindow\(\);/,
+      'with the window closed, Restart must open one to show its progress and any failure',
+    );
+  });
+});
