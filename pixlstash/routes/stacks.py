@@ -700,7 +700,7 @@ def create_router(server) -> APIRouter:
             penalised_tags = get_smart_score_penalised_tags_from_request(
                 server, request
             )
-            good_anchors, bad_anchors, candidates, tag_precisions = (
+            good_anchors, bad_anchors, candidates, scorer_config = (
                 fetch_smart_score_data(
                     server,
                     None,
@@ -719,7 +719,7 @@ def create_router(server) -> APIRouter:
                         cand_list,
                         good_list,
                         bad_list,
-                        config={"tag_precisions": tag_precisions},
+                        config=scorer_config,
                     )
                     return {
                         int(pid): float(score)

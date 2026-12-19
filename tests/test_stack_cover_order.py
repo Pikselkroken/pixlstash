@@ -11,13 +11,17 @@ import json
 import os
 import tempfile
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Picture, PictureStack
+from pixlstash.db_models import Picture, PictureLikeness, PictureStack
+from pixlstash.db_models.tag import DEFAULT_SMART_SCORE_PENALIZED_TAGS
+from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.image_plugins import service as image_plugin_service
 from pixlstash.server import Server
 from pixlstash.services import comfyui_service
@@ -26,6 +30,8 @@ from pixlstash.stacking import (
     normalize_stack_cover_order,
     parse_stack_tags_from_filename,
 )
+from pixlstash.tasks.smart_score_task import SmartScoreTask
+from pixlstash.utils.service.label_ledger import HUMAN, POS
 
 _T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -208,6 +214,84 @@ def test_a_merge_of_two_stacks_is_sorted_in_the_order(env):
     assert resp.status_code == 200, resp.text
     assert resp.json()["id"] == stack_a
     assert resp.json()["picture_ids"][0] == b2
+
+
+def test_a_stack_and_its_likeness_group_rank_by_the_stored_smart_score(env):
+    """Both score with the owner's penalised-tag table, as the grid's score does.
+
+    The flawed picture is otherwise the better one, and the owner penalises
+    only watermarks, so its stored Smart score is the higher of the two.
+    """
+    client, server = env
+    flaw = "bad anatomy"
+    assert flaw in DEFAULT_SMART_SCORE_PENALIZED_TAGS
+    resp = client.patch(
+        "/users/me/config", json={"smart_score_penalised_tags": {"watermark": 3}}
+    )
+    assert resp.status_code == 200, resp.text
+    try:
+        flawed, plain = _insert(server, [{}, {}])
+        embedding = np.random.default_rng(7).random(512, dtype=np.float32).tobytes()
+
+        def prepare(session):
+            for picture_id, aesthetic in ((flawed, 7.0), (plain, 5.0)):
+                pic = session.get(Picture, picture_id)
+                pic.image_embedding = embedding
+                pic.aesthetic_score = aesthetic
+                session.add(pic)
+            session.add(
+                TagPrediction(
+                    picture_id=flawed,
+                    tag=flaw,
+                    confidence=1.0,
+                    model_version="test-v1",
+                    status="PENDING",
+                    predicted_at=datetime.now(timezone.utc),
+                    label_state=POS,
+                    label_source=HUMAN,
+                )
+            )
+            low, high = sorted((flawed, plain))
+            session.add(
+                PictureLikeness(
+                    picture_id_a=low, picture_id_b=high, likeness=0.99, metric="test"
+                )
+            )
+            session.commit()
+
+        def read_scores(session):
+            return {
+                int(pid): score
+                for pid, score in session.exec(
+                    select(Picture.id, Picture.smart_score).where(
+                        Picture.id.in_([flawed, plain])
+                    )
+                ).all()
+            }
+
+        server.vault.db.run_task(prepare, priority=DBPriority.IMMEDIATE)
+        task = SmartScoreTask(
+            server.vault, [SimpleNamespace(id=flawed), SimpleNamespace(id=plain)]
+        )
+        assert task._run_task()["changed_count"] == 2
+        stored = server.vault.db.run_task(read_scores, priority=DBPriority.IMMEDIATE)
+        assert stored[flawed] > stored[plain]
+
+        # Read the groups first: a group whose pictures all share one stack is
+        # left out of them.
+        resp = client.get("/pictures/likeness-groups", params={"threshold": 0.9})
+        assert resp.status_code == 200, resp.text
+        shown = {
+            item["id"]: item["smartScore"]
+            for item in resp.json()
+            if item["id"] in stored
+        }
+        assert shown == pytest.approx(stored)
+
+        _stack_id, ordered = _stack(client, [plain, flawed])
+        assert ordered[0] == flawed
+    finally:
+        client.patch("/users/me/config", json={"smart_score_penalised_tags": None})
 
 
 def test_hearting_a_member_makes_it_the_cover_and_unhearting_moves_nothing(env):

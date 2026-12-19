@@ -1039,7 +1039,7 @@ def register_routes(router, server):
                 penalised_tags = get_smart_score_penalised_tags_from_request(
                     server, request
                 )
-                good_anchors, bad_anchors, candidates, tag_precisions = (
+                good_anchors, bad_anchors, candidates, scorer_config = (
                     fetch_smart_score_data(
                         server,
                         None,
@@ -1058,7 +1058,7 @@ def register_routes(router, server):
                             cand_list,
                             good_list,
                             bad_list,
-                            config={"tag_precisions": tag_precisions},
+                            config=scorer_config,
                         )
                         smart_score_by_id = {
                             int(pid): float(score)
