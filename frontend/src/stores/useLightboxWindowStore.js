@@ -9,7 +9,10 @@ import { defineStore } from "pinia";
  * `?window=lightbox`. It runs its own grid (hidden) so the Lightbox keeps
  * every path it has today, and its own socket, so a change made in one window
  * reaches the other the way any other change does. The two windows only talk
- * about which picture is on display 2, over one BroadcastChannel:
+ * about which picture is on display 2, over one BroadcastChannel. The main
+ * grid's filters, search and sort travel on the detached window's URL
+ * (`?listing=`, see `useDetachedLightbox`), so a `show` with another listing
+ * reloads that window like one for another view:
  *
  * | message   | from     | means                                             |
  * |-----------|----------|---------------------------------------------------|

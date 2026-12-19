@@ -15,10 +15,16 @@ export const useSearchStore = defineStore("search", () => {
   // The result pill's "In text" switch: narrow a text search's results to the
   // pictures whose text matched. Never persisted, and reset by every change of
   // query (including a clear), so no later search is silently narrowed.
+  // At the change itself, so a switch set right after a query (the detached
+  // Lightbox taking both from its URL) survives.
   const textMatchesOnly = ref(false);
-  watch(searchQuery, () => {
-    textMatchesOnly.value = false;
-  });
+  watch(
+    searchQuery,
+    () => {
+      textMatchesOnly.value = false;
+    },
+    { flush: "sync" },
+  );
 
   const isSearchActive = computed(() => !!searchQuery.value?.trim());
 

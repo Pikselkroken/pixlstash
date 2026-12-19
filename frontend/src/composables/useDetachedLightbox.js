@@ -1,8 +1,121 @@
 import { nextTick, onMounted, onUnmounted, watch } from "vue";
+import { useFilterStore } from "../stores/useFilterStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
+import { useSearchStore } from "../stores/useSearchStore";
+import { useSortStore } from "../stores/useSortStore";
+import { COLOUR_AMOUNT_DEFAULT } from "../utils/colourSwatches";
 
 // Query keys about the lightbox rather than the view under it.
 const LIGHTBOX_ONLY_QUERY = ["overlay", "from", "window", "pair"];
+// Detached window: the Lightbox's tab and Edit instruction over a reload.
+const RELOAD_HANDOFF_KEY = "pixlstash:lightboxReloadHandoff";
+
+// The grid's listing state that no route holds: the filter menu, the text
+// search and the sort, as `[store, key, default]`. The detached window starts
+// with none of it, so it travels on that window's URL as `?listing=` (#3886),
+// each key still at its default left out. Applied in this order: a new
+// query resets `textMatchesOnly`, and a new person clears
+// `faceClusterFilter`, so both come after what resets them. The Random
+// sort's seed is not here: see `listingQuery`.
+const LISTING_STATE = [
+  ["search", "searchQuery", ""],
+  ["search", "textMatchesOnly", false],
+  ["sort", "selectedSort", ""],
+  ["sort", "selectedDescending", true],
+  ["sort", "selectedSimilarityCharacter", null],
+  ["sort", "stackThreshold", null],
+  ["filter", "mediaTypeFilter", "all"],
+  ["filter", "minScoreFilter", null],
+  ["filter", "maxScoreFilter", null],
+  ["filter", "unscoredOnlyFilter", false],
+  ["filter", "favouriteOnlyFilter", false],
+  ["filter", "smartScoreBucketFilter", null],
+  ["filter", "resolutionBucketFilter", null],
+  ["filter", "tagFilter", []],
+  ["filter", "tagRejectedFilter", []],
+  ["filter", "tagConfidenceAboveFilter", []],
+  ["filter", "tagConfidenceBelowFilter", []],
+  ["filter", "colourFilter", []],
+  ["filter", "colourAmountFilter", COLOUR_AMOUNT_DEFAULT],
+  ["filter", "dateFromFilter", ""],
+  ["filter", "dateToFilter", ""],
+  ["filter", "faceBboxFilter", null],
+  ["filter", "sharedOnlyFilter", false],
+  ["filter", "importedFromFilter", null],
+  ["filter", "noCharacterFilter", false],
+  ["filter", "noSetFilter", false],
+  ["filter", "comfyuiModelFilter", []],
+  ["filter", "comfyuiLoraFilter", []],
+  ["filter", "impossibleSources", []],
+  ["filter", "stackStateFilter", "all"],
+  ["filter", "workflowFilter", []],
+  ["filter", "faceClusterFilter", null],
+];
+
+function listingStores() {
+  return {
+    filter: useFilterStore(),
+    search: useSearchStore(),
+    sort: useSortStore(),
+  };
+}
+
+/**
+ * The grid's listing state as a `?listing=` value, or null when every key is
+ * at its default.
+ */
+export function listingQuery(stores = listingStores()) {
+  const state = {};
+  for (const [name, key, fallback] of LISTING_STATE) {
+    const value = stores[name][key];
+    if (JSON.stringify(value) !== JSON.stringify(fallback)) state[key] = value;
+  }
+  // The Random sort's order is its seed. It has no default, and under another
+  // sort it orders nothing, so it goes only with Random. Shuffle changes only
+  // the seed, and so reaches display 2 too.
+  if (stores.sort.selectedSort === "RANDOM") {
+    state.randomSeed = stores.sort.randomSeed;
+  }
+  return Object.keys(state).length ? JSON.stringify(state) : null;
+}
+
+/** Write a `?listing=` value into the stores: the keys it leaves out reset. */
+export function applyListingQuery(raw, stores = listingStores()) {
+  let state = {};
+  if (raw) {
+    try {
+      state = JSON.parse(raw);
+    } catch (err) {
+      console.warn(
+        "[lightbox-window] could not read ?listing=; the filmstrip shows the view unfiltered",
+        raw,
+        err,
+      );
+    }
+    if (state === null || typeof state !== "object") {
+      console.warn(
+        "[lightbox-window] ?listing= is not an object; the filmstrip shows the view unfiltered",
+        raw,
+      );
+      state = {};
+    }
+  }
+  for (const [name, key, fallback] of LISTING_STATE) {
+    stores[name][key] = Object.hasOwn(state, key)
+      ? state[key]
+      : structuredClone(fallback);
+  }
+  // After `selectedSort`: its change to Random drew a seed of this window's
+  // own, which the main window's replaces.
+  if (Number.isInteger(state.randomSeed)) {
+    stores.sort.randomSeed = state.randomSeed;
+  } else if (stores.sort.selectedSort === "RANDOM") {
+    console.warn(
+      "[lightbox-window] ?listing= has the Random sort but no seed; the filmstrip's order differs from the grid's",
+      raw,
+    );
+  }
+}
 
 /** A route query without its lightbox keys: the view the grid shows. */
 export function viewQuery(query) {
@@ -51,13 +164,16 @@ export function useDetachedLightbox({
   // Main window: the selection a display-2 cursor move made, which must not
   // be sent back as a new picture to show (a stack member selects its cover).
   let selectedByCursor = null;
+  // Main window: the `?listing=` display 2 was last sent.
+  let sentListing = null;
 
   /** Where a picture opens on display 2, and that window's URL for it. */
   function display2Location(id) {
-    const location = {
-      path: route.path,
-      query: { ...viewQuery(route.query), overlay: String(id) },
-    };
+    const query = { ...viewQuery(route.query), overlay: String(id) };
+    const listing = listingQuery();
+    if (listing) query.listing = listing;
+    sentListing = listing;
+    const location = { path: route.path, query };
     const href = router.resolve({
       ...location,
       query: { ...location.query, window: "lightbox", pair: store.pairId },
@@ -126,6 +242,43 @@ export function useDetachedLightbox({
     lightboxRef.value?.restoreHandoff?.(state);
   }
 
+  /**
+   * Detached window: keep the Lightbox's tab and Edit instruction over a
+   * reload onto the same picture (a new listing), as Detach hands them over.
+   */
+  function keepForReload(id) {
+    const picture = lightboxRef.value?.currentPicture?.();
+    if (picture?.id == null || String(picture.id) !== String(id)) return;
+    const state = {
+      ...lightboxRef.value?.handoffState?.(),
+      railOpen: sidebarStore.lightboxRailOpen,
+      id: String(picture.id),
+    };
+    try {
+      window.sessionStorage.setItem(RELOAD_HANDOFF_KEY, JSON.stringify(state));
+    } catch (err) {
+      console.warn(
+        "[lightbox-window] could not keep the Lightbox's tab and Edit instruction; they reset on the new listing",
+        err,
+      );
+    }
+  }
+
+  /** Detached window: what `keepForReload` kept before this load, once. */
+  function takeKeptState() {
+    try {
+      const raw = window.sessionStorage.getItem(RELOAD_HANDOFF_KEY);
+      window.sessionStorage.removeItem(RELOAD_HANDOFF_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (err) {
+      console.warn(
+        "[lightbox-window] could not read the Lightbox's kept tab and Edit instruction; they reset",
+        err,
+      );
+      return null;
+    }
+  }
+
   /** Detached window: show what the main window asked for. */
   function follow({ location, href }) {
     const id = location?.query?.overlay;
@@ -135,6 +288,7 @@ export function useDetachedLightbox({
       !sameView(location.query, route.query)
     ) {
       // Another view: its grid is the filmstrip, so load the window on it.
+      keepForReload(id);
       store.reloadTo(href);
       return;
     }
@@ -150,6 +304,11 @@ export function useDetachedLightbox({
       return;
     }
     if (message.type === "here" && message.id != null) {
+      // A filter, search or sort change made while display 2 loaded found no
+      // window to send to: it goes now, on the picture display 2 answered on.
+      if (store.detached && listingQuery() !== sentListing) {
+        openOnDisplay2(message.id);
+      }
       const ids = selectedImageIds.value || [];
       if (ids.length === 1 && String(ids[0]) === String(message.id)) return;
       // The selection the reveal made (a stack member selects its cover),
@@ -192,11 +351,25 @@ export function useDetachedLightbox({
   });
 
   if (store.isLightboxWindow) {
+    // The main grid's filters, search and sort, before this grid's first
+    // load: the Lightbox freezes its filmstrip on that load and never closes,
+    // so a later change could not reach it (#3886). After App.vue's route
+    // sync, so the person a face cluster belongs to is already set.
+    applyListingQuery(
+      new URLSearchParams(window.location.search).get("listing"),
+    );
     // The shared cursor: every picture shown here, filmstrip steps included.
+    // The first one gets back what a reload onto it kept.
+    let kept = takeKeptState();
     watch(
       () => lightboxRef.value?.currentPicture?.()?.id,
       (id) => {
-        if (id != null) store.announce(id);
+        if (id == null) return;
+        store.announce(id);
+        if (!kept) return;
+        const state = kept;
+        kept = null;
+        if (String(id) === state.id) void restore(state);
       },
     );
     // The window is the Lightbox: when it closes (the back button, the last
@@ -205,6 +378,7 @@ export function useDetachedLightbox({
       if (!open) window.close();
     });
   } else {
+    sentListing = listingQuery();
     // A single selection in the grid follows onto display 2 while it is up.
     watch(selectedImageIds, (ids) => {
       if (!store.detached || !store.live || ids?.length !== 1) return;
@@ -216,6 +390,16 @@ export function useDetachedLightbox({
       if (fromCursor || String(id) === String(store.shownId)) return;
       openOnDisplay2(id);
     });
+    // A filter, search or sort change here changes display 2's filmstrip too:
+    // the picture on display 2 is sent again with it, and that window loads
+    // on the new listing. A search changes on Enter, not per keystroke.
+    watch(
+      () => listingQuery(),
+      () => {
+        if (!store.detached || !store.live || store.shownId == null) return;
+        openOnDisplay2(store.shownId);
+      },
+    );
   }
 
   return { store, openOnDisplay2, detach, attachToMain };
