@@ -5,8 +5,10 @@ import {
   buildStackReorderedMembers,
   getStackBadgeCount,
   getPictureStackId,
+  indexCardsById,
   moveStackMemberInOrder,
   normalizeStackIdValue,
+  rawRows,
   sortStackMembers,
 } from "../utils/stack.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
@@ -212,7 +214,7 @@ export function useStackOrdering(
 
   function mapGridImages(images) {
     const existingById = new Map(
-      allGridImages.value
+      rawRows(allGridImages.value)
         .filter((img) => img && img.id != null)
         .map((img) => [getPictureId(img.id), img]),
     );
@@ -532,7 +534,9 @@ export function useStackOrdering(
   }
 
   function emitStackStats() {
-    const expandable = collectExpandableStackIds(lastFetchedGridImages.value);
+    const expandable = collectExpandableStackIds(
+      rawRows(lastFetchedGridImages.value),
+    );
     const expandableSet = new Set(expandable);
     let expanded = 0;
     for (const stackId of expandedStackIds.value || []) {
@@ -547,7 +551,9 @@ export function useStackOrdering(
   }
 
   function syncExpandAllStacksFromFetchedImages() {
-    const autoIds = collectExpandableStackIds(lastFetchedGridImages.value);
+    const autoIds = collectExpandableStackIds(
+      rawRows(lastFetchedGridImages.value),
+    );
     const autoIdSet = new Set(autoIds);
     const currentIds = Array.from(expandedStackIds.value || []);
     const nextIds = new Set(currentIds.filter((id) => autoIdSet.has(id)));
@@ -575,10 +581,8 @@ export function useStackOrdering(
    * @returns {Array<Object>}
    */
   function rebuildSource() {
-    const fetched = Array.isArray(lastFetchedGridImages.value)
-      ? lastFetchedGridImages.value
-      : [];
-    const grid = Array.isArray(allGridImages.value) ? allGridImages.value : [];
+    const fetched = rawRows(lastFetchedGridImages.value);
+    const grid = rawRows(allGridImages.value);
     if (!grid.some((img) => img?.id == null)) return fetched;
     const fetchedIds = new Set(fetched.map((img) => getPictureId(img?.id)));
     // Placeholders by the last still-fetched picture before them (null: none).
@@ -1743,13 +1747,9 @@ export function useStackOrdering(
   // 40k-card walk per click is what made switching the selection take seconds
   // in a large library (#3336). ImageGrid keeps its own copy of this index for
   // its own computeds.
-  const gridCardById = computed(() => {
-    const byId = new Map();
-    for (const img of allGridImages.value || []) {
-      if (img?.id != null) byId.set(String(img.id), img);
-    }
-    return byId;
-  });
+  const gridCardById = computed(() =>
+    indexCardsById(rawRows(allGridImages.value)),
+  );
 
   const selectedStackId = computed(() => {
     const ids = Array.isArray(selectedImageIds.value)
