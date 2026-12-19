@@ -206,6 +206,7 @@ import OperationFitStatus from "./OperationFitStatus.vue";
 import {
   deleteWorkflow,
   duplicateWorkflow,
+  faceDetailerCopyWorkflow,
   getWorkflowCard,
   inpaintCopyWorkflow,
   outpaintCopyWorkflow,
@@ -542,12 +543,13 @@ const ACTIONS = {
   convert: { label: "Convert", icon: "auto-fix" },
   clone: { label: "Clone & edit", icon: "content-copy" },
 };
-// ponytail: no converter yet for object sheets, image to image and face
-// detailers. One gets Convert by being listed here.
+// ponytail: no converter yet for object sheets and image to image. One gets
+// Convert by being listed here.
 const CONVERTERS = {
   character_sheet: sheetCopyWorkflow,
   inpaint: inpaintCopyWorkflow,
   outpaint: outpaintCopyWorkflow,
+  face_detailer: faceDetailerCopyWorkflow,
 };
 /** As much of a reason as goes in the link to ComfyUI. The desktop app refuses
  * a longer one, or a link past 2048 characters (`electron/src/urlPolicy.ts`). */
