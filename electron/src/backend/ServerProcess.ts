@@ -9,12 +9,17 @@ import { Writable } from 'node:stream';
 import { existsSync } from 'node:fs';
 import { bundledFfmpeg, bundledInterpreter, isDevBackend, serverConfigPath, serverLogPath } from '../config';
 import {
+  isPermissionRepairRequired,
   parsePermissionRepairRequest,
   PermissionRepairRequiredError,
 } from './StartupPermissions';
-import { parseUnusableVaultReport, VaultUnusableError } from './VaultRecovery';
+import { isVaultUnusable, parseUnusableVaultReport, VaultUnusableError } from './VaultRecovery';
 import { SAFE_PATH } from './pythonFlags';
-import { LibraryUnavailableError, parseLibraryUnavailableReport } from './LibraryRecovery';
+import {
+  isLibraryUnavailable,
+  LibraryUnavailableError,
+  parseLibraryUnavailableReport,
+} from './LibraryRecovery';
 
 /**
  * One-shot authorisations carried into a relaunch, each standing for a native
@@ -183,23 +188,30 @@ async function stableLoopbackPort(): Promise<number> {
 
 /**
  * The backend was still running but had not answered /version when the start
- * window closed; the caller stops it. A slow start, such as a long library
- * upgrade, and not a broken GPU overlay.
+ * window closed; the caller stops it. A GPU runtime that hangs ends here, so the
+ * overlay fallback treats it like a crash.
  */
 export class StartupTimeoutError extends Error {
   constructor(timeoutMs: number, logPath: string) {
     super(
-      `PixlStash was still starting after ${timeoutMs / 1000} seconds, so it was stopped. ` +
-        'The first start after an update can take longer while the library is upgraded. ' +
-        'Quit and open PixlStash again to try once more; the log shows the step it was on.' +
+      `PixlStash did not finish starting within ${timeoutMs / 1000} seconds, so it was stopped. ` +
+        'The log shows the last step it reached.' +
         `\n\nFull log: ${logPath}`,
     );
     this.name = 'StartupTimeoutError';
   }
 }
 
-export function isStartupTimeout(error: unknown): error is StartupTimeoutError {
-  return error instanceof StartupTimeoutError;
+/**
+ * Whether a failed start may be the GPU overlay's fault, so a CPU retry can
+ * help. A refused file permission or a library that will not open fails the
+ * same way on the CPU, and the retry would throw away the typed error that
+ * offers the user a way out.
+ */
+export function overlayMayBeAtFault(error: unknown): boolean {
+  return (
+    !isPermissionRepairRequired(error) && !isVaultUnusable(error) && !isLibraryUnavailable(error)
+  );
 }
 
 /**

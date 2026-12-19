@@ -37,19 +37,22 @@ describe('pollHealth trusts only the backend it started', () => {
     for (const body of [{ version: '1' }, { version: '1', desktop_nonce: 'other' }, 'not json']) {
       const { url, server } = await serve(body);
       servers.push(server);
-      await assert.rejects(pollHealth(url, 600, 'test-nonce', 'server.log'), /still starting/);
+      await assert.rejects(
+        pollHealth(url, 600, 'test-nonce', 'server.log'),
+        /did not finish starting/,
+      );
     }
   });
 
-  it('says at the deadline that the server was still starting, and where its log is', async () => {
-    // A slow start (a long library upgrade) must not read as a broken GPU
-    // overlay: the overlay fallback keys on this type, and the splash shows the
-    // message.
+  it('says at the deadline how long it waited and where the log is, and promises no retry', async () => {
+    // A pack that hangs ends here (no upgrade record). Starting again does not
+    // help a start that is too slow, so the message must not suggest it.
     const { url, server } = await serve({ version: '1' });
     servers.push(server);
     await assert.rejects(pollHealth(url, 600, 'test-nonce', 'server.log'), (e: Error) => {
       assert.ok(e instanceof StartupTimeoutError, `a plain ${e.name} for a timeout`);
-      assert.match(e.message, /was still starting after 0\.6 seconds/);
+      assert.match(e.message, /did not finish starting within 0\.6 seconds/);
+      assert.doesNotMatch(e.message, /again|once more|retry/i);
       assert.match(e.message, /Full log: server\.log$/);
       return true;
     });

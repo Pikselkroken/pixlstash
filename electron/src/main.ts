@@ -45,7 +45,7 @@ import {
   devInterpreter,
   devPythonPath,
   devRepoRoot,
-  isStartupTimeout,
+  overlayMayBeAtFault,
 } from './backend/ServerProcess';
 import { SAFE_PATH } from './backend/pythonFlags';
 import {
@@ -1125,14 +1125,9 @@ async function startWithOverlayFallback(
     // Permission failures and an unopenable library database are unrelated to
     // an accelerator: retrying on the CPU env fails identically and throws the
     // typed error away. Preserve the active overlay and let the caller offer
-    // the dedicated recovery dialog. A start that outlasted the health window
-    // with the server still running is slow, not broken (a long library
-    // upgrade), and a CPU retry would begin the same work again.
-    shouldFallback: (error) =>
-      !isPermissionRepairRequired(error) &&
-      !isVaultUnusable(error) &&
-      !isLibraryUnavailable(error) &&
-      !isStartupTimeout(error),
+    // the dedicated recovery dialog. A start that runs out of time does fall
+    // back: a GPU runtime can hang.
+    shouldFallback: overlayMayBeAtFault,
   });
 }
 
