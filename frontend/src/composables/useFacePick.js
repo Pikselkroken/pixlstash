@@ -26,7 +26,13 @@ import {
  * *pictureUrl*, optional, is the whole picture as the lightbox shows it: the
  * Run popup draws the face's box on it, which a square thumbnail cannot hold.
  */
-export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen }) {
+export function useFacePick({
+  pictureId,
+  pictureUrl,
+  runDialogStore,
+  beforeOpen,
+  skinDetailThen,
+}) {
   const operations = useWorkflowOperationsStore();
   const state = reactive({
     active: false,
@@ -179,11 +185,14 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
     if (confirmReason.value) return false;
     const face = picked.value;
     const id = Number(pictureId.value);
+    // Then: a skin-detail result is detailed on its original, and its skin detail rides along.
+    const then = skinDetailThen?.() ?? null;
     beforeOpen?.();
     runDialogStore.openRun({
       // The picture is what is edited: its own recipe is not read.
       kind: "edit",
-      pictureIds: [id],
+      pictureIds: [then?.pictureId ?? id],
+      skinDetail: then?.people ?? null,
       stack: true,
       fromEditTab: true,
       selection: faceSelection(face, state.width, state.height),
@@ -192,7 +201,13 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
         entityId: face.character_id,
         name: nameOf(face),
       },
-      faceDetail: { name: nameOf(face), pictureUrl: pictureUrl?.value || "" },
+      // The picture's size as the selection's fractions measure it, for Blend.
+      faceDetail: {
+        name: nameOf(face),
+        pictureUrl: pictureUrl?.value || "",
+        width: state.width,
+        height: state.height,
+      },
     });
     state.active = false;
     return true;

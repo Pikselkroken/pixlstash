@@ -529,6 +529,29 @@
   border-radius: var(--radius-md);
   transition: none;
 }
+/* High Contrast drops the wash and the inset edge, so a selected tile looked
+   like any other. A Highlight ring inside the tile instead, a rail's width so
+   it stays apart from the 2px focus ring. The justified grid already outlines
+   its selection (forced to the text colour there) and is left alone. */
+@media (forced-colors: active) {
+  .image-grid:not(.image-grid--justified) .selection-overlay {
+    outline: var(--rail-w) solid Highlight;
+    outline-offset: calc(-1 * var(--rail-w));
+  }
+  /* The raised overlay covers the card's own Highlight focus outline, so a
+     focused selected tile looked like any selected tile. A CanvasText ring
+     just inside the selection ring marks keyboard position. `::before`,
+     because touch-select mode draws its ✓ badge on the overlay's `::after`. */
+  .image-grid:not(.image-grid--justified)
+    .image-card:focus-visible
+    .selection-overlay::before {
+    content: "";
+    position: absolute;
+    inset: var(--rail-w);
+    border: var(--focus-width) solid CanvasText;
+    border-radius: inherit;
+  }
+}
 /* Touch select mode: show a checkmark badge on each selected image */
 .touch-select-mode .image-card {
   user-select: none;

@@ -37,7 +37,6 @@ export class ReviewSessions {
     this.sortableHeaders = page.locator('.rs-board-row--head button.rs-board-hdr')
     this.filterInput = page.locator('.rs-board-filter-input')
     this.anomalyToggle = page.locator('.rs-board-anomaly-toggle')
-    this.disputesToggle = page.locator('.rs-board-disputes')
     this.sortSelect = page.locator('select.rs-board-sort')
     this.buildingBar = page.locator('.rs-board-building')
     this.rebuildButton = page.locator('.rs-board-rebuild')

@@ -81,6 +81,26 @@ describe("font size", () => {
   });
 });
 
+describe("the tags for Q and R (#3898)", () => {
+  it("are loaded, saved together and put back when a save is refused", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    patchUserConfig.mockResolvedValue({});
+    const prefs = useUserPrefsStore();
+    expect(prefs.tagShortcutsLoaded).toBe(false);
+    prefs.hydrateTagShortcuts({ tag_shortcuts: ["portfolio", ""] });
+    expect(prefs.tagShortcutsLoaded).toBe(true);
+
+    expect(await prefs.setTagShortcut(1, " retouch ")).toBe(true);
+    expect(patchUserConfig).toHaveBeenLastCalledWith({
+      tag_shortcuts: ["portfolio", "retouch"],
+    });
+
+    patchUserConfig.mockRejectedValue(new Error("refused"));
+    expect(await prefs.setTagShortcut(0, "__tag")).toBe(false);
+    expect(prefs.tagShortcuts).toEqual(["portfolio", "retouch"]);
+  });
+});
+
 describe("Smart score turns", () => {
   it("runs the next turn after a failed one, and the caller sees the failure", async () => {
     const prefs = useUserPrefsStore();
