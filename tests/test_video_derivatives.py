@@ -459,6 +459,88 @@ def test_a_clip_that_does_not_say_how_long_it_is_is_searched_for_faces(tmp_path)
     assert [index for index, _, _ in units] == [0]
 
 
+def _shown_at(kind, target_ms) -> int:
+    """The frame of a ``_VARIABLE_RATES`` clip on screen at *target_ms*."""
+    at_ms = _VARIABLE_RATES[kind][1]
+    return max(n for n in range(30) if at_ms(n) <= target_ms + 0.5)
+
+
+def _reported_rate(clip) -> tuple:
+    cap = cv2.VideoCapture(clip)
+    try:
+        return int(cap.get(cv2.CAP_PROP_FRAME_COUNT)), cap.get(cv2.CAP_PROP_FPS)
+    finally:
+        cap.release()
+
+
+@pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))
+def test_a_variable_rate_clip_is_searched_for_faces_at_its_frames_times(tmp_path, kind):
+    """Face extraction and the face model refresh both take frame ``n`` as
+    the frame on screen ``n / fps`` after the first, as a phone clip whose
+    frame rate varies is played, and both find the same frames."""
+    clip = _write_variable_rate_clip(tmp_path, kind)
+    count, fps = _reported_rate(clip)
+    step = max(1, count // 3)
+    numbers = [0, *range(step, count, step)]
+    expected = [_shown_at(kind, n * 1000 / fps) for n in numbers]
+
+    frames, _ = FaceExtractionTask._read_video_frames(clip)
+    refresh = FaceModelRefreshTask(
+        database=SimpleNamespace(image_root=str(tmp_path)), engine=None, pictures=[]
+    )
+    picture = SimpleNamespace(id=1, file_path=os.path.basename(clip))
+    units = refresh._load_detection_units(picture)
+    for sampled in (frames, [(n, frame) for n, frame, _ in units]):
+        assert [n for n, _ in sampled] == numbers
+        for (n, frame), shown in zip(sampled, expected):
+            assert abs(float(frame.mean()) - _shade(shown)) < 4, (n, shown)
+
+
+@pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))
+def test_a_variable_rate_clip_is_tagged_from_its_start_middle_and_end(tmp_path, kind):
+    """The taggers' three frames are spaced in time, so the last is the
+    clip's final frame rather than one a frame-number seek cannot reach."""
+    clip = _write_variable_rate_clip(tmp_path, kind)
+    count, fps = _reported_rate(clip)
+    frames = VideoUtils.extract_representative_video_frames(clip, count=3)
+    numbers = [0, (count - 1) // 2, count - 1]
+    expected = [_shown_at(kind, n * 1000 / fps) for n in numbers]
+    assert expected[-1] == 29
+    assert len(frames) == 3
+    for frame, shown in zip(frames, expected):
+        assert abs(_mean(frame) - _shade(shown)) < 4, (shown, _mean(frame))
+
+
+class _Untimed:
+    """A capture whose three frames all read back as 0 ms, as a stream
+    without timestamps does."""
+
+    def __init__(self):
+        self._grabbed = 0
+
+    def grab(self):
+        self._grabbed += 1
+        return self._grabbed <= 3
+
+    def retrieve(self):
+        return True, np.full((4, 4, 3), self._grabbed, dtype=np.uint8)
+
+    def get(self, prop):
+        return 10.0 if prop == cv2.CAP_PROP_FPS else 0.0
+
+    def set(self, prop, value):
+        return True
+
+
+def test_frames_without_times_give_only_the_first_frame(caplog):
+    """Without times no moment can be placed: frame 0 is still the first
+    frame, and the later samples are refused with a warning, not guessed."""
+    frames = VideoUtils.frames_by_number(_Untimed(), "untimed.mp4", [0, 1, 2])
+    assert [n for n, _ in frames] == [0]
+    assert int(frames[0][1].mean()) == 1
+    assert "untimed.mp4: its frames carry no usable times" in caplog.text
+
+
 def test_a_clip_that_does_not_say_how_long_it_is_is_prepared_for_tagging(tmp_path):
     """The taggers' dataset prepper reads its first frame."""
     path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
