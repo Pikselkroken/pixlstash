@@ -8,6 +8,9 @@ every picture, and covers the documented tricky cases.
 """
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -848,3 +851,18 @@ def test_from_query_params_malformed_score_raises_422_not_500(param):
         PredicateFilter.from_query_params(req)
     assert excinfo.value.status_code == 422
     assert param in str(excinfo.value.detail)
+
+
+def test_query_package_imports_first_in_a_fresh_interpreter():
+    """``pixlstash.utils.query`` imports before anything else has.
+
+    A subprocess, since this session has imported the package already.
+    """
+    proc = subprocess.run(
+        [sys.executable, "-c", "import pixlstash.utils.query"],
+        capture_output=True,
+        text=True,
+        cwd=str(Path(__file__).resolve().parents[1]),
+        timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr
