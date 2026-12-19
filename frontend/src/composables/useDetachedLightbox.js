@@ -15,7 +15,8 @@ const RELOAD_HANDOFF_KEY = "pixlstash:lightboxReloadHandoff";
 // with none of it, so it travels on that window's URL as `?listing=` (#3886),
 // each key still at its default left out. Applied in this order: a new
 // query resets `textMatchesOnly`, and a new person clears
-// `faceClusterFilter`, so both come after what resets them.
+// `faceClusterFilter`, so both come after what resets them. The Random
+// sort's seed is not here: see `listingQuery`.
 const LISTING_STATE = [
   ["search", "searchQuery", ""],
   ["search", "textMatchesOnly", false],
@@ -69,6 +70,12 @@ export function listingQuery(stores = listingStores()) {
     const value = stores[name][key];
     if (JSON.stringify(value) !== JSON.stringify(fallback)) state[key] = value;
   }
+  // The Random sort's order is its seed. It has no default, and under another
+  // sort it orders nothing, so it goes only with Random. Shuffle changes only
+  // the seed, and so reaches display 2 too.
+  if (stores.sort.selectedSort === "RANDOM") {
+    state.randomSeed = stores.sort.randomSeed;
+  }
   return Object.keys(state).length ? JSON.stringify(state) : null;
 }
 
@@ -97,6 +104,16 @@ export function applyListingQuery(raw, stores = listingStores()) {
     stores[name][key] = Object.hasOwn(state, key)
       ? state[key]
       : structuredClone(fallback);
+  }
+  // After `selectedSort`: its change to Random drew a seed of this window's
+  // own, which the main window's replaces.
+  if (Number.isInteger(state.randomSeed)) {
+    stores.sort.randomSeed = state.randomSeed;
+  } else if (stores.sort.selectedSort === "RANDOM") {
+    console.warn(
+      "[lightbox-window] ?listing= has the Random sort but no seed; the filmstrip's order differs from the grid's",
+      raw,
+    );
   }
 }
 

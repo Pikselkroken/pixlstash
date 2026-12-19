@@ -249,6 +249,47 @@ describe("the filmstrip lists what the main grid lists (#3886)", () => {
     expect(useSortStore().selectedSort).toBe("DATE");
   });
 
+  it("both windows sort Random with the same seed", async () => {
+    const main = mountMain();
+    const sort = useSortStore();
+    sort.selectedSort = "RANDOM";
+    sort.randomSeed = 4242;
+    await nextTick();
+    const listing = main.show.mock.lastCall[0].query.listing;
+    expect(JSON.parse(listing)).toEqual({
+      selectedSort: "RANDOM",
+      randomSeed: 4242,
+    });
+    main.wrapper.unmount();
+
+    // The detached window, on the URL it was sent. Picking Random there
+    // draws a seed of its own first.
+    window.history.replaceState(
+      null,
+      "",
+      `/?overlay=10&window=lightbox&pair=p&listing=${encodeURIComponent(listing)}`,
+    );
+    setActivePinia(createPinia());
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    mountMain({ answered: false });
+    await nextTick();
+    expect(useSortStore().selectedSort).toBe("RANDOM");
+    expect(useSortStore().randomSeed).toBe(4242);
+  });
+
+  it("Shuffle in the main window reaches display 2", async () => {
+    const { show } = mountMain();
+    useSortStore().selectedSort = "RANDOM";
+    await nextTick();
+    const before = carriedListing(show).randomSeed;
+    vi.spyOn(Math, "random").mockReturnValueOnce(0.25);
+    useSortStore().reshuffleRandom();
+    await nextTick();
+    expect(show.mock.lastCall[0].query.overlay).toBe("10");
+    expect(carriedListing(show).randomSeed).toBe(2 ** 29);
+    expect(carriedListing(show).randomSeed).not.toBe(before);
+  });
+
   it("a new listing keeps display 2's tab and typed Edit instruction", async () => {
     window.history.replaceState(
       null,
