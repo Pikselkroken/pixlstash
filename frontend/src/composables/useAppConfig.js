@@ -246,6 +246,7 @@ export function useAppConfig({
       }
       userPrefsStore.applyTagFilter = Boolean(cfg.apply_tag_filter);
       userPrefsStore.hydrateFontSize(cfg);
+      userPrefsStore.hydrateTagShortcuts(cfg);
       guideStore.hydrate(cfg);
       const rawPt = cfg.smart_score_penalised_tags;
       if (rawPt && typeof rawPt === "object" && !Array.isArray(rawPt)) {

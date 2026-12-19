@@ -391,17 +391,22 @@ export async function exportWorkflow(workflowId) {
  * @param {string} workflowId
  * @param {number} [version] - copy this version of its graph (`… (version
  *   N)`), not the current one; the workflow stays on the version it has.
+ * @param {{name?: string, operation?: string}} [copy] - the copy's name, and
+ *   the operation it is to be changed into a workflow for (Clone & edit).
  * @returns {Promise<{name: string, workflow_id: string}>}
  */
-export async function duplicateWorkflow(workflowId, version) {
+export async function duplicateWorkflow(workflowId, version, copy) {
   return unwrap(
     apiClient.post(
       wf(workflowId, "/duplicate"),
-      undefined,
+      copy,
       version != null ? { params: { version } } : undefined,
     ),
   );
 }
+
+/** A named copy's body; none when the server is to name it. */
+const named = (name) => (name ? { name } : undefined);
 
 /**
  * Store a new MANUAL workflow that inpaints with Crop & Stitch (`… (inpaint)`).
@@ -411,10 +416,11 @@ export async function duplicateWorkflow(workflowId, version) {
  * a 422 whose detail says why.
  *
  * @param {string} workflowId
+ * @param {string} [name] - the copy's name, else the server's own.
  * @returns {Promise<{name: string, workflow_id: string}>}
  */
-export async function inpaintCopyWorkflow(workflowId) {
-  return unwrap(apiClient.post(wf(workflowId, "/inpaint-copy")));
+export async function inpaintCopyWorkflow(workflowId, name) {
+  return unwrap(apiClient.post(wf(workflowId, "/inpaint-copy"), named(name)));
 }
 
 /**
@@ -425,10 +431,11 @@ export async function inpaintCopyWorkflow(workflowId) {
  * graph it cannot convert is a 422 whose detail says why.
  *
  * @param {string} workflowId
+ * @param {string} [name] - the copy's name, else the server's own.
  * @returns {Promise<{name: string, workflow_id: string}>}
  */
-export async function sheetCopyWorkflow(workflowId) {
-  return unwrap(apiClient.post(wf(workflowId, "/sheet-copy")));
+export async function sheetCopyWorkflow(workflowId, name) {
+  return unwrap(apiClient.post(wf(workflowId, "/sheet-copy"), named(name)));
 }
 
 /**
@@ -438,10 +445,11 @@ export async function sheetCopyWorkflow(workflowId) {
  * the padding. A graph it cannot convert is a 422 whose detail says why.
  *
  * @param {string} workflowId
+ * @param {string} [name] - the copy's name, else the server's own.
  * @returns {Promise<{name: string, workflow_id: string}>}
  */
-export async function outpaintCopyWorkflow(workflowId) {
-  return unwrap(apiClient.post(wf(workflowId, "/outpaint-copy")));
+export async function outpaintCopyWorkflow(workflowId, name) {
+  return unwrap(apiClient.post(wf(workflowId, "/outpaint-copy"), named(name)));
 }
 
 /**
