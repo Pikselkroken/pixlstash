@@ -1653,6 +1653,7 @@ import {
   ROTATE_OP_TYPE,
   canRotateInPlace,
   rotateBlockReason,
+  rotateNothingTurnedNotice,
   rotateSkipNote,
 } from "../../utils/rotate.js";
 import { errorDetail } from "../../utils/apiError";
@@ -2628,7 +2629,8 @@ async function refreshAfterTurn(imageId) {
  *
  *   * the **operation log**, so the receipt narrates the step and offers undo.
  *     Anything the server refused rides that same pill as a second sentence -
- *     a separate notice would be the half the user dismisses;
+ *     a separate notice would be the half the user dismisses. A rotate that
+ *     turned nothing has no pill, so that one case is a notice;
  *   * the **overlay's own record** - metadata, boxes and text, which
  *     {@link refreshAfterTurn} owns because a turn made elsewhere costs
  *     exactly the same reads;
@@ -2645,15 +2647,21 @@ async function refreshAfterTurn(imageId) {
 async function runRotate(imageId, direction) {
   try {
     const result = await rotatePictures([imageId], direction);
-    operationStore.noteNextReceipt(ROTATE_OP_TYPE, rotateSkipNote(result));
-    operationStore.refresh();
     const rotated = Array.isArray(result?.rotated_picture_ids)
       ? result.rotated_picture_ids.map((id) => String(id))
       : [];
-    // Nothing turned: the server refused this picture after all (a lock taken
-    // between render and click, or a container the client gate misread). The
-    // receipt already says so, so there is nothing left to refresh.
-    if (!rotated.includes(String(imageId))) return;
+    // Nothing turned: the server refused this picture after all (a file it
+    // could not write, or a container the client gate misread). It records no
+    // operation then, so no receipt comes to carry a note. Say so here, and arm
+    // nothing that the next rotate's receipt would pick up.
+    if (!rotated.includes(String(imageId))) {
+      noticeStore.warning(rotateNothingTurnedNotice(result), {
+        key: "rotate-picture",
+      });
+      return;
+    }
+    operationStore.noteNextReceipt(ROTATE_OP_TYPE, rotateSkipNote(result));
+    operationStore.refresh();
     await refreshAfterTurn(imageId);
     emit("lightbox-change", { imageId, fields: { pixels: true } });
   } catch (e) {

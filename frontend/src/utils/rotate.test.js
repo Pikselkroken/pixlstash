@@ -13,6 +13,7 @@ import {
   canRotateInPlace,
   rotateBlockReason,
   rotateMenuLabel,
+  rotateNothingTurnedNotice,
   rotateSkipNote,
   ROTATE_FORMAT_REASON,
   ROTATE_REFERENCE_FOLDER_REASON,
@@ -140,6 +141,29 @@ describe("rotateSkipNote", () => {
       skipped_picture_ids: [3, 4],
     });
     expect(note).toContain("1 left as it is");
-    expect(note).toContain("2 skipped");
+    expect(note).toContain("2 could not be turned");
+  });
+
+  it("does not call a file it could not write gone from the library", () => {
+    // The server's skipped bucket also holds a file the write failed on, such
+    // as a read-only one, which is still in the library.
+    const note = rotateSkipNote({
+      rotated_picture_ids: [],
+      skipped_picture_ids: [3],
+    });
+    expect(note).not.toContain("no longer in the library");
+    expect(note).toContain("could not be written");
+  });
+});
+
+describe("rotateNothingTurnedNotice", () => {
+  it("says nothing was rotated, and why", () => {
+    const text = rotateNothingTurnedNotice({
+      rotated_picture_ids: [],
+      unsupported_picture_ids: [],
+      skipped_picture_ids: [7],
+    });
+    expect(text).toMatch(/^Nothing was rotated/);
+    expect(text).toContain("1 could not be turned");
   });
 });
