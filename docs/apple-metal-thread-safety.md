@@ -500,8 +500,9 @@ measurement: no reload beside a running worker has been recorded on an M-series
 Mac, and the weight copy and casts run outside `MODEL_CONSTRUCTION_LOCK`. Nor has
 how long a warm reload makes that first search wait. A reload that fails
 refuses that one search with a 503 and the next search tries again. The sweep
-runs only from the worker-progress poll and only while every worker is idle, so
-"180 s" is the earliest the copies go, not a promise that they do.
+runs every 180 s on the vault's idle timer, besides the worker-progress poll,
+and only while every worker is idle, so "180 s" is the earliest the copies go,
+not a promise that they do.
 
 The first load is different: if either copy fails it, nothing retries it and
 every search answers 503 until a restart, rather than fall back to the Metal
@@ -552,6 +553,7 @@ unload runs between tasks on the worker and never under one:
 
 - **The idle sweep.** With "keep models in memory" off,
   `Vault._maybe_aggressive_unload` runs from the worker-progress poll (a request
+  thread), from the vault's idle timer (`Vault._idle_release_loop`, its own
   thread) and from `PATCH /users/me/config` when the setting is switched off
   (the event loop). With a GPU worker running it now only queues
   `Vault.unload_models` and returns, so the event loop no longer waits for an

@@ -19,8 +19,9 @@ const userPrefs = useUserPrefsStore();
 // way - a macOS reader was being taught `Ctrl+A` for a chord their keyboard
 // spells `⌘A`, and the shelf's own keycap now reports the platform.
 const undoKeyHintKeys = undoKeyHint();
-// The stack reorder keys, spelled as the Edit stack menu spells them, and the
-// shelf's cut and paste (#2204), which take the same modifier.
+// The stack reorder keys, spelled as the Edit stack menu spells them, the
+// shelf's cut and paste (#2204) and the lightbox's stack steps, which take the
+// same modifier.
 const stackModKey = isApplePlatform() ? "⌘" : "Ctrl";
 const redoKeyHintKeys = redoKeyHint();
 const selectAllKeyHintKeys = selectAllKeyHint();
@@ -183,8 +184,29 @@ const open = computed(() => props.modelValue);
           <td colspan="2" class="shortcuts-section">Lightbox</td>
         </tr>
         <tr>
-          <td><kbd>←</kbd> <kbd class="kbd-or">→</kbd></td>
+          <td>
+            <kbd>←</kbd> <kbd class="kbd-or">→</kbd>
+            {{ " " }}<kbd class="kbd-or">A</kbd> <kbd class="kbd-or">D</kbd>
+          </td>
           <td>Previous / next image</td>
+        </tr>
+        <tr>
+          <td>
+            <KeyCap :k="stackModKey" /><kbd>←</kbd>
+            {{ " " }}<KeyCap :k="stackModKey" class="kbd-or" /><kbd>→</kbd>
+            {{ " " }}<br /><KeyCap :k="stackModKey" /><kbd>A</kbd>
+            {{ " " }}<KeyCap :k="stackModKey" class="kbd-or" /><kbd>D</kbd>
+          </td>
+          <td>Previous / next stack</td>
+        </tr>
+        <tr>
+          <td>
+            <KeyCap k="Shift" /><kbd>←</kbd>
+            {{ " " }}<KeyCap k="Shift" class="kbd-or" /><kbd>→</kbd>
+            {{ " " }}<br /><KeyCap k="Shift" /><kbd>A</kbd>
+            {{ " " }}<KeyCap k="Shift" class="kbd-or" /><kbd>D</kbd>
+          </td>
+          <td>Previous / next picture in this stack</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>1</kbd> – <kbd class="kbd-or">5</kbd></td>
@@ -197,6 +219,31 @@ const open = computed(() => props.modelValue);
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>T</kbd></td>
           <td>Add tag</td>
+        </tr>
+        <tr
+          v-for="(key, i) in ['Q', 'R']"
+          :key="key"
+          :class="{ 'shortcut-disabled': isReadOnly }"
+        >
+          <td>
+            <kbd>{{ key }}</kbd>
+          </td>
+          <td>
+            <template v-if="userPrefs.tagShortcuts[i]"
+              >Add or remove the tag “{{ userPrefs.tagShortcuts[i] }}”</template
+            ><template v-else
+              >Add or remove a tag you choose: press {{ key }} to choose
+              it</template
+            ><template v-if="key === 'R'"> (on the Edit tab, with ComfyUI: Rectangle)</template>
+          </td>
+        </tr>
+        <tr :class="{ 'shortcut-disabled': isReadOnly }">
+          <td><kbd>G</kbd></td>
+          <td>Add to the set last added to</td>
+        </tr>
+        <tr :class="{ 'shortcut-disabled': isReadOnly }">
+          <td><kbd>Delete</kbd> / <kbd class="kbd-or">X</kbd></td>
+          <td>Delete the picture (on the Edit tab, with ComfyUI, X is Extend)</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>E</kbd></td>

@@ -20,6 +20,7 @@ import { useDedupStore } from "../stores/useDedupStore";
 import { useMovesStore } from "../stores/useMovesStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useReviewSessionsStore } from "../stores/useReviewSessionsStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
@@ -189,6 +190,7 @@ export function useUpdatesSocket({
   const movesStore = useMovesStore();
   const importFoldersStore = useImportFoldersStore();
   const inboxStore = useInboxStore();
+  const reviewSessionsStore = useReviewSessionsStore();
   const noticeStore = useNoticeStore();
   const workflowsStore = useWorkflowsStore();
   const modelShelfStore = useModelShelfStore();
@@ -450,6 +452,11 @@ export function useUpdatesSocket({
       ) {
         inboxStore.refreshSoon();
       }
+      // An arrival outdates every open review's scan: its "Vault changed
+      // since scan" hint follows.
+      if (payload?.type === "picture_imported" && !isReadOnly.value) {
+        reviewSessionsStore.refreshSoon();
+      }
       if (isPictureChange) {
         // An arrival from an import folder: the Settings table's counts and
         // the Filter menu's "Imported from" follow.
@@ -486,6 +493,20 @@ export function useUpdatesSocket({
             const nextKey = (wsStore.wsDetectionUpdate?.key || 0) + 1;
             wsStore.wsDetectionUpdate = { key: nextKey, pictureIds };
           }
+          // A rating, a heart, or the undo of one: none of them names its
+          // field, so every unnamed change counts. Only one a client made:
+          // background work names no origin and rates nothing. Nor does a
+          // delete or a restore.
+          if (
+            payload.origin_client_id &&
+            payload.change_kind === "updated" &&
+            changedFields.length === 0
+          ) {
+            wsStore.wsRatingUpdate = {
+              key: (wsStore.wsRatingUpdate?.key || 0) + 1,
+              pictureIds,
+            };
+          }
           // Same for the text read from a picture: the lightbox re-reads it.
           if (changedFields.includes("ocr_text")) {
             const nextKey = (wsStore.wsTextUpdate?.key || 0) + 1;
@@ -514,6 +535,11 @@ export function useUpdatesSocket({
           if (changedFields.includes("orientation")) {
             const nextKey = (wsStore.wsOrientationUpdate?.key || 0) + 1;
             wsStore.wsOrientationUpdate = { key: nextKey, pictureIds };
+          }
+          // New bytes or a moved file: the open lightbox re-reads the picture and its `?v=` moves.
+          if (changedFields.includes("pixels") || changedFields.includes("file_path")) {
+            const nextKey = (wsStore.wsPixelsUpdate?.key || 0) + 1;
+            wsStore.wsPixelsUpdate = { key: nextKey, pictureIds };
           }
           // Stacked, merged or unstacked in another tab or window: an open
           // lightbox folds its filmstrip, which the grid's deferred re-read
@@ -856,6 +882,7 @@ export function useUpdatesSocket({
     dedupStore.resync();
     inboxStore.refreshSoon();
     importFoldersStore.refreshSoon();
+    reviewSessionsStore.refreshSoon();
     tasksStore.nudge();
     movesStore.fetchPending();
     workflowsStore.onWorkflowsChanged({ reason: "recipes" });

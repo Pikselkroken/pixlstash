@@ -152,6 +152,7 @@ def test_the_root_watch_ignores_what_pixlstash_writes_itself(tmp_path):
         "snapshots/2026/c.png",
         "tmp/set_thumbnails/d.webp",
         "Mira/e_watermarked-v3.png",
+        "Mira/.thumb-0a1b2c.png",  # an atomic write's temp file, before its rename
     ):
         root_handler.dispatch(
             SimpleNamespace(is_directory=False, src_path=str(tmp_path / relative))
@@ -170,6 +171,25 @@ def test_the_root_watch_ignores_what_pixlstash_writes_itself(tmp_path):
         )
     )
     assert seen == [None, 7], "a reference folder has no internal folders to skip"
+
+    seen.clear()
+    mira = tmp_path / "Mira"
+    root_handler.dispatch(
+        SimpleNamespace(
+            is_directory=False,
+            src_path=str(mira / ".thumb-0a1b2c.png"),
+            dest_path=str(mira / "e_oriented-v2.png"),
+        )
+    )
+    assert seen == [], "an atomic write's rename is PixlStash's own"
+    root_handler.dispatch(
+        SimpleNamespace(
+            is_directory=False,
+            src_path=str(mira / "e.png"),
+            dest_path=str(mira / ".e.png"),
+        )
+    )
+    assert seen == [None], "a picture moved to a hidden name has left the library"
 
 
 def test_reading_a_file_is_not_a_change_and_the_suffixes_are_the_callers(tmp_path):

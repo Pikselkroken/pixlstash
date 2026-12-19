@@ -38,8 +38,9 @@ describe("SkinDetailLayerEditor", () => {
       props: { layer, kind: "blemishes", characterId: 3, limits: LIMITS },
     });
     expect(wrapper.get('[data-testid="skin-layer-count"]').element.value).toBe("5");
-    await wrapper.get('[data-testid="skin-layer-save"]').trigger("click");
-    expect(wrapper.emitted("save").at(-1)[0].body).toEqual({ count: 5 });
+    // Nothing is saved by the editor itself: it reports what it shows as saved.
+    expect(wrapper.emitted("draft")).toBeUndefined();
+    expect(wrapper.emitted("baseline").at(-1)[0]).toEqual({ count: 5 });
   });
 
   it("previews and saves the blemish size with the count", async () => {
@@ -54,8 +55,9 @@ describe("SkinDetailLayerEditor", () => {
     await size.setValue("1.75");
     const body = { count: 40, size_scale: 1.75 };
     expect(wrapper.emitted("draft").at(-1)[0]).toEqual(body);
-    await wrapper.get('[data-testid="skin-layer-save"]').trigger("click");
-    expect(wrapper.emitted("save").at(-1)[0].body).toEqual(body);
+    // A slider let go (its change bubbles up) asks the section to save now.
+    await size.trigger("change");
+    expect(wrapper.emitted("settle")).toBeTruthy();
   });
 
   // The Light angle opens at the layer's own value, or at the default for a layer saved before the dial,
@@ -74,8 +76,8 @@ describe("SkinDetailLayerEditor", () => {
     expect(slider.element.value).toBe("12");
     await slider.setValue("30");
     expect(wrapper.emitted("draft").at(-1)[0]).toEqual({ count: 1, light_angle: 30 });
-    await wrapper.get('[data-testid="skin-layer-save"]').trigger("click");
-    expect(wrapper.emitted("save").at(-1)[0].body).toEqual({ count: 1, light_angle: 30 });
+    await slider.trigger("change");
+    expect(wrapper.emitted("settle")).toBeTruthy();
   });
 
   // Each slider move is reported for the preview, with the kind's settings only; the
@@ -196,7 +198,6 @@ describe("SkinDetailLayerEditor", () => {
   it("sets every slider from a freckle preset and shows Custom once a slider moves", async () => {
     const presets = {
       subtle: { amount: 2, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.25, 1.5], darkness: [0.008, 0.07], colours: [0.3, 1.1] },
-      mild: { amount: 11, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.3, 3.5], darkness: [0.03, 0.16], colours: [0.3, 1.1] },
       medium: { amount: 20, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.3, 3.5], darkness: [0.03, 0.12], colours: [0.2, 0.8] },
       full: { amount: 35, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.2, 2], darkness: [0.1, 0.4], colours: [0.8, 2.5] },
     };
@@ -218,24 +219,37 @@ describe("SkinDetailLayerEditor", () => {
     const on = () => wrapper.find('[data-testid="skin-layer-presets"] [aria-checked="true"]').text();
     expect(on()).toBe("Medium");
     const labels = wrapper.findAll('[data-testid="skin-layer-presets"] [role="radio"]').map((b) => b.text());
-    expect(labels).toEqual(["Subtle", "Mild", "Medium", "Full-on", "Custom"]);
+    expect(labels).toEqual(["Subtle", "Medium", "Full-on", "Custom"]);
     await wrapper.get('[data-testid="skin-layer-preset-full"]').trigger("click");
     expect(on()).toBe("Full-on");
     const draft = wrapper.emitted("draft").at(-1)[0];
     expect([draft.amount, draft.sizes_mm, draft.darkness, draft.colours]).toEqual([35, [0.2, 2], [0.1, 0.4], [0.8, 2.5]]);
     await wrapper.get('[data-testid="skin-layer-amount"]').setValue(30);
     expect(on()).toBe("Custom");
-    // The research behind the presets is a page on the website, opened outside the app.
-    const about = wrapper.get('[data-testid="skin-layer-presets-about"]');
-    expect(about.attributes("href")).toBe("https://pixlstash.dev/freckle-distributions.html");
-    expect([about.attributes("target"), about.text()]).toEqual(["_blank", expect.stringContaining("pixlstash.dev")]);
-    const pdf = wrapper.get('[data-testid="skin-layer-presets-pdf"]');
-    expect([pdf.attributes("href"), pdf.attributes("target"), pdf.attributes("rel"), pdf.text()]).toEqual([
+  });
+
+  it("links the freckle research PDF as How? in the footer, with no Cancel or Save", async () => {
+    const layer = { id: 9, kind: "freckles", set_ids: [1] };
+    const wrapper = mount(SkinDetailLayerEditor, { props: { layer, kind: "freckles", characterId: 3, limits: LIMITS } });
+    const footer = wrapper.get(".skin-layer__footer");
+    // One link, to the PDF on the website, opened outside the app.
+    const about = footer.get('[data-testid="skin-layer-about"]');
+    expect([about.attributes("href"), about.attributes("target"), about.attributes("rel"), about.text()]).toEqual([
       "https://pixlstash.dev/freckle-distributions.pdf",
       "_blank",
       "noopener noreferrer",
-      expect.stringMatching(/^PDF\b/),
+      expect.stringMatching(/^How\?/),
     ]);
+    expect(about.attributes("aria-label")).toContain("How we create freckles");
+    expect(wrapper.findAll('a[href*="pixlstash.dev"]')).toHaveLength(1);
+    expect(footer.findAll("button")).toHaveLength(0);
+    expect(footer.text()).not.toContain("Save layer");
+    expect(footer.text()).not.toContain("Cancel");
+    // Moles and blemishes have no freckle research to link.
+    const moles = mount(SkinDetailLayerEditor, {
+      props: { layer: { id: 5, kind: "moles", set_ids: [1], moles: [] }, kind: "moles", characterId: 3, limits: LIMITS },
+    });
+    expect(moles.find('[data-testid="skin-layer-about"]').exists()).toBe(false);
   });
 
   it("places a mole where the face is clicked without a separate add button", async () => {
@@ -313,5 +327,14 @@ describe("SkinDetailLayerEditor", () => {
     expect(selectedMark()[0].get("circle").attributes("cy")).toBe("400");
     // The selected mark is drawn last, on top of the others.
     expect(wrapper.findAll(".skin-layer__mark").at(-1).attributes("data-testid")).toBe("skin-layer-mark-selected");
+  });
+
+  // A save that failed while the pane is open shows in its error line.
+  it("shows a save error in its line", async () => {
+    const layer = { id: 9, kind: "freckles", set_ids: [1] };
+    const wrapper = mount(SkinDetailLayerEditor, {
+      props: { layer, kind: "freckles", characterId: 3, limits: LIMITS, saveError: "Couldn't save that." },
+    });
+    expect(wrapper.get('[role="alert"]').text()).toBe("Couldn't save that.");
   });
 });

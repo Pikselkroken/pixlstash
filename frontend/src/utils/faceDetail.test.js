@@ -4,9 +4,11 @@ vi.mock("./apiClient", () => ({ apiClient: { post: vi.fn() } }));
 vi.mock("../api/modelShelf", () => ({ listAdapters: vi.fn() }));
 
 import {
+  blendedSelection,
   defaultFace,
   detailerFamilies,
   detailerModels,
+  faceBlendPx,
   faceBlockedReason,
   faceSelection,
   hasDetailerLora,
@@ -38,6 +40,16 @@ describe("faceDetail", () => {
       version: 1,
       steps: [{ tool: "rect", mode: "new", box: [0.3, 0, 0.05, 0.12] }],
     });
+  });
+
+  it("blends by a share of the face's shorter side, within the server's cap", () => {
+    const box = [0.3, 0, 0.05, 0.12]; // 50 x 60 px on 1000 x 500
+    expect(faceBlendPx(box, 1000, 500, 0.1)).toBe(5);
+    expect(faceBlendPx([0, 0, 1, 1], 4000, 3000, 0.25)).toBe(100);
+    expect(faceBlendPx(box, undefined, 500, 0.1)).toBe(0);
+    const selection = faceSelection(small, 1000, 500);
+    expect(blendedSelection(selection, 5).refine).toEqual({ grow: 5, feather: 5 });
+    expect(blendedSelection(selection, 0)).toBe(selection);
   });
 
   it("rings the largest face that can be detailed, not the largest face", () => {
