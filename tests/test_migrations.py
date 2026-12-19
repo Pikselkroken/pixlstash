@@ -2616,7 +2616,11 @@ def _schema_and_rows(conn, known=None):
             t: repr(
                 conn.execute(
                     "SELECT rowid, "
-                    + ", ".join(f'"{col[1]}"' for col in columns[t])
+                    + ", ".join(
+                        f'"{col[1]}"'
+                        for col in columns[t]
+                        if (t, col[1]) not in _VALUES_RESET_AFTER_0156
+                    )
                     + f' FROM "{t}" ORDER BY rowid'
                 ).fetchall()
             )
@@ -2633,6 +2637,12 @@ _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
 _DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
+
+# Columns whose values a data-only migration after 0156 clears, so that a
+# finder computes them again. The 0156 test leaves their values out of its row
+# comparison; their schema is still compared. Each migration adds its columns
+# on a line of its own, beside its own test.
+_VALUES_RESET_AFTER_0156: set[tuple[str, str]] = set()
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
@@ -2769,7 +2779,10 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
             )
             conn.commit()
 
-        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        # Only to 0158: 0172 clears the thumbnail of every TIFF.
+        up = run_alembic(
+            ["upgrade", "0158_rerender_turned_tiff_thumbnails"], db_url, MIGRATIONS_DIR
+        )
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -2790,6 +2803,158 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
             "unread.tif": kept,
             "turned.jpg": kept,
         }
+
+
+# 0172 clears these on every PNG and TIFF of the populated-library fixture.
+_VALUES_RESET_AFTER_0156 |= {
+    ("picture", column)
+    for column in (
+        "image_embedding",
+        "aesthetic_score",
+        "perceptual_hash",
+        "size_bin_index",
+        "text_score",
+        "smart_score",
+    )
+}
+_VALUES_RESET_AFTER_0156 |= {
+    ("quality", column)
+    for column in (
+        "sharpness",
+        "edge_density",
+        "contrast",
+        "brightness",
+        "noise_level",
+        "colorfulness",
+        "luminance_entropy",
+        "dominant_hue",
+    )
+}
+
+_PICTURE_DATA_0172_CLEARS = (
+    "thumbnail_width",
+    "thumbnail_height",
+    "square_crop_x",
+    "square_crop_y",
+    "square_crop_side",
+    "colour_shares",
+    "image_embedding",
+    "aesthetic_score",
+    "perceptual_hash",
+    "size_bin_index",
+    "text_score",
+    "ocr_text",
+    "ocr_words",
+    "smart_score",
+)
+
+
+def test_0172_clears_what_was_read_from_every_png_and_tiff():
+    """A PNG or TIFF loses the thumbnail, embedding, scores, read text and
+    quality metrics read from its pixels, so the finders compute them again; a
+    JPEG keeps them, and every picture keeps its description and tags.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        made = dict(
+            thumbnail_width=256,
+            thumbnail_height=192,
+            square_crop_x=32,
+            square_crop_y=0,
+            square_crop_side=192,
+            colour_shares="[1.0]",
+            image_embedding=b"\x01\x02",
+            aesthetic_score=0.5,
+            perceptual_hash="ab" * 8,
+            size_bin_index=7,
+            text_score=0.25,
+            ocr_text="EXIT",
+            ocr_words="[]",
+            smart_score=3.5,
+        )
+        made_quality = dict(
+            sharpness=0.1,
+            edge_density=0.2,
+            contrast=0.3,
+            brightness=0.4,
+            noise_level=0.5,
+            colorfulness=0.6,
+            luminance_entropy=0.7,
+            dominant_hue=0.8,
+        )
+        seeded = (
+            ("grey.png", "PNG"),
+            ("scan.tiff", "TIFF"),
+            ("scan.tif", "TIF"),
+            ("photo.jpg", "JPEG"),
+        )
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, fmt in seeded:
+                insert_minimal_row(
+                    conn,
+                    "picture",
+                    file_path=path,
+                    format=fmt,
+                    description="A grey hill.",
+                    **made,
+                )
+                (picture_id,) = conn.execute(
+                    "SELECT id FROM picture WHERE file_path = ?", (path,)
+                ).fetchone()
+                insert_minimal_row(
+                    conn, "quality", picture_id=picture_id, **made_quality
+                )
+                insert_minimal_row(conn, "tag", picture_id=picture_id, tag="hill")
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0170_add_skin_detail_paint'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            pictures = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, description, "
+                    + ", ".join(_PICTURE_DATA_0172_CLEARS)
+                    + " FROM picture"
+                )
+            }
+            qualities = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT picture.file_path, "
+                    + ", ".join(f"quality.{c}" for c in made_quality)
+                    + " FROM quality JOIN picture ON picture.id = quality.picture_id"
+                )
+            }
+            tags = dict(
+                conn.execute(
+                    "SELECT picture.file_path, tag.tag FROM tag "
+                    "JOIN picture ON picture.id = tag.picture_id"
+                )
+            )
+        cleared = ("A grey hill.",) + (None,) * len(_PICTURE_DATA_0172_CLEARS)
+        kept = ("A grey hill.",) + tuple(made[c] for c in _PICTURE_DATA_0172_CLEARS)
+        assert pictures == {
+            "grey.png": cleared,
+            "scan.tiff": cleared,
+            "scan.tif": cleared,
+            "photo.jpg": kept,
+        }
+        assert qualities == {
+            "grey.png": (None,) * len(made_quality),
+            "scan.tiff": (None,) * len(made_quality),
+            "scan.tif": (None,) * len(made_quality),
+            "photo.jpg": tuple(made_quality.values()),
+        }
+        assert tags == dict.fromkeys(pictures, "hill")
 
 
 _REVISION_BEFORE_BOX_TURN = "0163_add_face_detail_bbox"
