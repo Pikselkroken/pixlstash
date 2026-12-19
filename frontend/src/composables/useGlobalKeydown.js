@@ -6,6 +6,34 @@ import { useOperationStore } from "../stores/useOperationStore";
 import { useSearchStore } from "../stores/useSearchStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
 import { isTypingTarget } from "../utils/dom.js";
+import { isApplePlatform } from "../utils/shortcutHints.js";
+
+/**
+ * Alt+Left and Alt+Right go Back and Forward in the desktop app, as the mouse
+ * buttons already do. A browser binds them itself; the desktop shell has no
+ * browser around it, so they did nothing. Only within the app's own history:
+ * the router records on each entry whether there is one that way, and the
+ * first has none (the shell's start screen is before it). Not while typing,
+ * not held down, and not on macOS, where Alt+Left moves by a word.
+ *
+ * @param {KeyboardEvent} e
+ * @returns {boolean} whether the key went Back or Forward.
+ */
+function goThroughHistory(e) {
+  if (typeof window === "undefined" || !window.pixlstashDesktop) return false;
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) {
+    return false;
+  }
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return false;
+  if (isApplePlatform() || isTypingTarget(e.target)) return false;
+  const back = e.key === "ArrowLeft";
+  const entry = window.history.state;
+  if (!(back ? entry?.back : entry?.forward)) return false;
+  e.preventDefault();
+  if (back) window.history.back();
+  else window.history.forward();
+  return true;
+}
 
 /**
  * The app-wide keyboard shortcuts: undo/redo, search focus, sidebar and grid
@@ -57,6 +85,9 @@ export function useGlobalKeydown({
   }
 
   function handleGlobalKeydown(e) {
+    // Back and Forward act wherever the mouse buttons do, so they come first;
+    // Back with a dialog open closes the dialog (AppDialog).
+    if (goThroughHistory(e)) return;
     // The review overlay is modal and owns its own keyboard handler; don't
     // run the app/grid shortcuts (scroll, search, help) behind it.
     if (reviewSessionsStore.overlayOpen) return;

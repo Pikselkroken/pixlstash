@@ -26,6 +26,12 @@ const stackModKey = isApplePlatform() ? "⌘" : "Ctrl";
 const redoKeyHintKeys = redoKeyHint();
 const selectAllKeyHintKeys = selectAllKeyHint();
 const copyFiles = canCopyFiles();
+// Alt+Left and Alt+Right are the desktop app's own (a browser has them
+// already, and macOS goes Back with ⌘[ instead): useGlobalKeydown.
+const historyKeys =
+  typeof window !== "undefined" &&
+  !!window.pixlstashDesktop &&
+  !isApplePlatform();
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -307,6 +313,13 @@ const open = computed(() => props.modelValue);
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>F1</kbd></td>
           <td>Open the Guide</td>
+        </tr>
+        <tr v-if="historyKeys">
+          <td>
+            <KeyCap k="Alt" /><kbd>←</kbd>
+            {{ " " }}<KeyCap k="Alt" class="kbd-or" /><kbd>→</kbd>
+          </td>
+          <td>Go back or forward, or close the open dialog</td>
         </tr>
       </tbody>
     </table>

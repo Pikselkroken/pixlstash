@@ -320,3 +320,91 @@ describe("the app's shortcuts behind a dialog or menu", () => {
     expect(shortcutsDialogOpen.value).toBe(false);
   });
 });
+
+describe("Alt+Left and Alt+Right in the desktop app", () => {
+  /** An app entry with history both ways, as the router records it. */
+  function onEntry({ back = "/", forward = "/guide" } = {}) {
+    window.history.replaceState({ back, current: "/scrapheap", forward }, "");
+  }
+
+  function pressAlt(key, init = {}) {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    (init.target ?? document.body).dispatchEvent(event);
+    return event;
+  }
+
+  let goBack;
+  let goForward;
+  beforeEach(() => {
+    window.pixlstashDesktop = {};
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    });
+    goBack = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    goForward = vi
+      .spyOn(window.history, "forward")
+      .mockImplementation(() => {});
+    onEntry();
+  });
+
+  afterEach(() => {
+    delete window.pixlstashDesktop;
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "");
+  });
+
+  it("goes back and forward, as the mouse buttons do", () => {
+    expect(pressAlt("ArrowLeft").defaultPrevented).toBe(true);
+    expect(goBack).toHaveBeenCalledTimes(1);
+    expect(pressAlt("ArrowRight").defaultPrevented).toBe(true);
+    expect(goForward).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes back from inside an open dialog, so the dialog can close", () => {
+    const overlay = document.createElement("div");
+    overlay.className = "v-overlay v-overlay--active";
+    overlay.innerHTML =
+      '<div class="v-overlay__scrim"></div>' +
+      '<div class="v-overlay__content"><button type="button">OK</button></div>';
+    document.body.appendChild(overlay);
+    pressAlt("ArrowLeft", { target: overlay.querySelector("button") });
+    expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays inside the app's own history", () => {
+    onEntry({ back: null, forward: null });
+    expect(pressAlt("ArrowLeft").defaultPrevented).toBe(false);
+    expect(pressAlt("ArrowRight").defaultPrevented).toBe(false);
+    expect(goBack).not.toHaveBeenCalled();
+    expect(goForward).not.toHaveBeenCalled();
+  });
+
+  it("leaves a text field, a held key and other chords alone", () => {
+    const field = document.createElement("input");
+    document.body.appendChild(field);
+    field.focus();
+    pressAlt("ArrowLeft", { target: field });
+    field.blur();
+    pressAlt("ArrowLeft", { repeat: true });
+    pressAlt("ArrowLeft", { shiftKey: true });
+    pressAlt("ArrowLeft", { ctrlKey: true });
+    expect(goBack).not.toHaveBeenCalled();
+  });
+
+  it("leaves the keys to a browser and to macOS", () => {
+    delete window.pixlstashDesktop;
+    pressAlt("ArrowLeft");
+    window.pixlstashDesktop = {};
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)",
+    });
+    pressAlt("ArrowLeft");
+    expect(goBack).not.toHaveBeenCalled();
+  });
+});
