@@ -1153,6 +1153,17 @@ describe("useOperationStore - ghost tiles", () => {
     expect(store.takeCollapsingGhosts()).toEqual([1, 2]);
   });
 
+  it("keeps a picture an undo put back out of a collapse the grid still holds", () => {
+    const store = useOperationStore();
+    store.markGhosted([1, 2]);
+    store.markGhosted([3]);
+    expect(store.collapsingPictureIds).toEqual([1, 2]);
+
+    store.unghostPictures(["2"]);
+    expect(store.takeCollapsingGhosts()).toEqual([1]);
+    expect(store.ghostPictureIds).toEqual([3]);
+  });
+
   it("collapses the set when an unrelated action takes the pill's slot", () => {
     const store = useOperationStore();
     store.markGhosted([5]);
@@ -1302,5 +1313,44 @@ describe("the receipt's second sentence", () => {
     serve([op(KEEP_COVER), op()]);
     await store.refresh();
     expect(store.receipt.note).toBe("");
+  });
+});
+
+describe("useOperationStore - history card refresh", () => {
+  it("leaves out pictures only a turn touched, and keeps the rest", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockResolvedValue({
+      operations: [
+        op({ id: 10, op_type: "pictures.rotate", target_ids: [1, 2], status: "undone" }),
+        op({ id: 11, op_type: "pictures.score", target_ids: [2, 3], status: "undone" }),
+      ],
+      picture_ids: [1, 2, 3],
+      restored_picture_ids: [],
+      scrapheaped_picture_ids: [],
+    });
+    serve([op({ id: 10, status: "undone" })]);
+    await store.undo();
+
+    // 1 repaints through its own `pixels` event; 2 also had its rating undone.
+    expect(store.lastHistoryChange).toEqual({
+      ids: [2, 3],
+      ratingFields: { 2: ["score"], 3: ["score"] },
+    });
+  });
+
+  it("publishes nothing for the undo of a turn alone", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockResolvedValue({
+      operations: [
+        op({ id: 10, op_type: "pictures.rotate", target_ids: [1], status: "undone" }),
+      ],
+      picture_ids: [1],
+      restored_picture_ids: [],
+      scrapheaped_picture_ids: [],
+    });
+    serve([op({ id: 10, status: "undone" })]);
+    await store.undo();
+
+    expect(store.lastHistoryChange).toBeNull();
   });
 });
