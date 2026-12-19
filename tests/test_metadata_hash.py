@@ -15,6 +15,7 @@ import json
 import tempfile
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import inspect as sa_inspect
 from sqlmodel import select
 
@@ -34,6 +35,8 @@ from pixlstash.server import Server
 from pixlstash.tasks.text_embedding_task import TextEmbeddingTask
 from tests.utils import wipe_tables
 
+API = "/api/v1"
+
 
 @pytest.fixture(scope="module")
 def server():
@@ -43,6 +46,16 @@ def server():
             json.dump({"disable_background_workers": True}, fh)
         with Server(config_path) as srv:
             yield srv
+
+
+@pytest.fixture(scope="module")
+def client(server):
+    client = TestClient(server.api)
+    resp = client.post(
+        f"{API}/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert resp.status_code == 200, resp.text
+    return client
 
 
 @pytest.fixture(autouse=True)
@@ -381,3 +394,92 @@ _HASHED_PICTURE_COLUMNS = frozenset(
 def test_every_picture_column_is_hashed_or_skipped():
     columns = {attr.key for attr in sa_inspect(Picture).column_attrs}
     assert columns - _HASH_SKIP_COLS == _HASHED_PICTURE_COLUMNS
+
+
+# ---------------------------------------------------------------------------
+# Writes the flush hook never sees: each must clear the hash
+# ---------------------------------------------------------------------------
+
+
+def _rate(session, pic_id):
+    return (
+        "POST",
+        "/pictures/apply-scores",
+        {"scores": {str(pic_id): 5}, "only_unscored": False},
+    )
+
+
+def _favourite(session, pic_id):
+    return "POST", "/pictures/favourite", {"picture_ids": [pic_id], "favourite": True}
+
+
+def _reset_description(session, pic_id):
+    return "POST", "/pictures/reset_description", {"picture_ids": [pic_id]}
+
+
+def _remove_tag_in_bulk(session, pic_id):
+    session.add(Tag(picture_id=pic_id, tag="drop"))
+    session.commit()
+    return (
+        "POST",
+        "/pictures/tags/bulk_remove",
+        {"picture_ids": [pic_id], "tag": "drop"},
+    )
+
+
+def _delete_second_project(session, pic_id):
+    kept, deleted = Project(name="kept"), Project(name="deleted")
+    session.add_all([kept, deleted])
+    session.flush()
+    session.add_all(
+        PictureProjectMember(picture_id=pic_id, project_id=project.id)
+        for project in (kept, deleted)
+    )
+    session.get(Picture, pic_id).project_id = kept.id
+    session.commit()
+    return "DELETE", f"/projects/{deleted.id}", None
+
+
+def _delete_pending_character(session, pic_id):
+    character = Character(name="pending")
+    session.add(character)
+    session.flush()
+    session.get(Picture, pic_id).pending_character_id = character.id
+    session.commit()
+    return "DELETE", f"/characters/{character.id}", None
+
+
+def _delete_set(session, pic_id):
+    picture_set = PictureSet(name="s")
+    session.add(picture_set)
+    session.flush()
+    session.add(PictureSetMember(picture_id=pic_id, set_id=picture_set.id))
+    session.commit()
+    return "DELETE", f"/picture_sets/{picture_set.id}", None
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [
+        _rate,
+        _favourite,
+        _reset_description,
+        _remove_tag_in_bulk,
+        _delete_second_project,
+        _delete_pending_character,
+        _delete_set,
+    ],
+)
+def test_core_write_does_not_leave_the_old_hash(server, client, prepare):
+    """Each of these requests changes a hashed input the flush hook cannot see."""
+    pic_id = _add_picture(server).id
+    method, url, body = server.vault.db.run_task(prepare, pic_id)
+    before = _hash_of(server, pic_id)
+    assert before is not None
+
+    resp = client.request(method, f"{API}{url}", json=body)
+    assert resp.status_code == 200, resp.text
+
+    assert _hash_of(server, pic_id) != before, (
+        "the stored hash still describes the picture before the change"
+    )
