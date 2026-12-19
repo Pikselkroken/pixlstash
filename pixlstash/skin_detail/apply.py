@@ -27,7 +27,15 @@ import cv2
 import numpy as np
 
 from . import geometry as G
-from .colour import EPS, NoEdgesError, edge_sigma, lin64, srgb
+from .colour import (
+    EPS,
+    HairFinderError,
+    NoEdgesError,
+    NoSkinLightError,
+    edge_sigma,
+    lin64,
+    srgb,
+)
 from .layers import (
     BLEMISH_KINDS,
     BLEMISH_LIMITS,
@@ -568,6 +576,18 @@ def draw_face_cropped(img, face, stack, cache=None):
     return out, records
 
 
+def _skip_reason(exc):
+    """Why a face was left as it was, in fixed words. The reason is returned to the client, and the error's own text
+    can name server files (the parser's path, OpenCV's source), so that text goes to the log only."""
+    if isinstance(exc, NoEdgesError):
+        return "it shows no edges to measure its blur on."
+    if isinstance(exc, NoSkinLightError):
+        return "too little of its skin is visible to read the light on it."
+    if isinstance(exc, HairFinderError):
+        return "the hair finder could not be used. The server log says why."
+    return "it could not be measured. The server log says why."
+
+
 def apply(img, faces, stack, face_shape=None, cache=None):
     """The picture with the stack drawn on each face.
 
@@ -580,7 +600,7 @@ def apply(img, faces, stack, face_shape=None, cache=None):
 
     Returns:
         (picture, ApplyReport). A face that cannot be fitted or measured is left as it was, logged, and
-        listed in the report's ``skipped``.
+        listed in the report's ``skipped`` with a fixed reason (``_skip_reason``).
 
     Raises:
         ValueError: a layer or strength outside what was approved, or a freckle layer without its maps.
@@ -598,11 +618,13 @@ def apply(img, faces, stack, face_shape=None, cache=None):
         try:
             face = G.fit_face(f.lm68, f.lm106, face_shape)
             out, records = draw_face_cropped(out, face, stack, cache)
-        except (NoEdgesError, ValueError, np.linalg.LinAlgError, cv2.error) as exc:
+        except (ValueError, np.linalg.LinAlgError, cv2.error) as exc:
             logger.warning(
                 "Skin detail: face %s (bbox %s) left as it was: %s", f.ref, f.bbox, exc
             )
-            report.skipped.append(dict(ref=f.ref, bbox=f.bbox, reason=str(exc)))
+            report.skipped.append(
+                dict(ref=f.ref, bbox=f.bbox, reason=_skip_reason(exc))
+            )
             continue
         report.drawn.append(dict(ref=f.ref, records=records))
     return out, report
