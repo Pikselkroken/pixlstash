@@ -45,6 +45,14 @@ _WEBM_WRITER_CANDIDATES = [
 ]
 
 
+class PluginParameterError(ValueError):
+    """A parameter value the plugin cannot use, refused before the run starts.
+
+    The message is shown to the person who ran the plugin, so it names the
+    field by its label and says what to give instead.
+    """
+
+
 class ImagePlugin(ABC):
     """Base class for image transformation plugins.
 
@@ -147,6 +155,10 @@ class ImagePlugin(ABC):
         ``"boolean"``, ``"string"``), ``default`` (Any, value used when the
         parameter is omitted). Optional keys: ``description`` (str, help text).
 
+        A ``"number"`` or ``"integer"`` field may declare ``min`` and ``max``.
+        The settings panel shows them on the input, and ``check_parameters``
+        refuses a value outside them before the run starts.
+
         **A dropdown is ``"string"`` plus an ``enum`` list**, optionally with an
         ``enumLabels`` map from value to display text. This docstring used to
         describe a ``"select"`` type with an ``"options"`` key; no such branch
@@ -192,6 +204,49 @@ class ImagePlugin(ABC):
         Returns:
             Transformed images in the same order as ``images``.
         """
+
+    def check_parameters(self, parameters: dict[str, Any] | None) -> None:
+        """Refuse parameter values the plugin cannot use, before any picture.
+
+        The service calls this once per run. A ``"number"`` or ``"integer"``
+        field that declares ``min`` or ``max`` refuses a value outside that
+        range, or NaN. A value that is missing, empty or not a number is left
+        to ``run``, which uses the default. Override this to refuse a
+        combination the schema cannot express, and call the base method first.
+
+        Args:
+            parameters: The same parameter dict passed to ``run``/``run_video``.
+
+        Raises:
+            PluginParameterError: A value is out of range. The message names
+                the field by its label.
+        """
+        values = parameters or {}
+        for field in self.parameter_schema():
+            # Read like the value, so a limit written as "0" still counts.
+            low = self._coerce_number(field.get("min"), None)
+            high = self._coerce_number(field.get("max"), None)
+            if field.get("type") not in ("number", "integer") or (
+                low is None and high is None
+            ):
+                continue
+            value = values.get(field.get("name"))
+            if value is None or value == "" or isinstance(value, bool):
+                continue
+            number = self._coerce_number(value, None)
+            if number is None:
+                continue
+            # Written as "not inside" so NaN is refused too.
+            if (low is None or number >= low) and (high is None or number <= high):
+                continue
+            label = field.get("label") or field.get("name")
+            if low is None:
+                allowed = f"Use {high:g} or less."
+            elif high is None:
+                allowed = f"Use {low:g} or more."
+            else:
+                allowed = f"Use a value from {low:g} to {high:g}."
+            raise PluginParameterError(f"{label} cannot be {number:g}. {allowed}")
 
     def get_bbox_transform(
         self,

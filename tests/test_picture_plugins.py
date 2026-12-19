@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, select
 
-from pixlstash.db_models import make_description_sentinel
+from pixlstash.db_models import Picture, make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.server import Server
@@ -205,6 +205,21 @@ def test_picture_plugins_list_and_run_colour_filter():
             assert brightness_payload.get("status") == "success"
             brightness_ids = brightness_payload.get("created_picture_ids") or []
             assert len(brightness_ids) == 2
+
+            # Out of range: refused with the reason, and nothing is made.
+            def picture_count(session: Session) -> int:
+                return len(session.exec(select(Picture.id)).all())
+
+            before = server.vault.db.run_task(picture_count)
+            refused_resp = client.post(
+                f"{API_PREFIX}/pictures/plugins/brightness_contrast",
+                json={"picture_ids": selected_ids, "parameters": {"brightness": -0.5}},
+            )
+            assert refused_resp.status_code == 422, refused_resp.text
+            assert refused_resp.json()["detail"] == (
+                "Brightness cannot be -0.5. Use 0 or more."
+            )
+            assert server.vault.db.run_task(picture_count) == before
 
             blur_resp = client.post(
                 f"{API_PREFIX}/pictures/plugins/blur_sharpen",
@@ -1460,7 +1475,7 @@ class _FoundPluginManager:
         pass
 
     def get_plugin(self, name):
-        return object()
+        return SimpleNamespace(check_parameters=lambda parameters: None)
 
 
 def _library_runtime(name: str, notify):
@@ -1687,3 +1702,117 @@ def test_a_plugin_run_is_refused_while_the_library_switches(monkeypatch):
 
     assert refused.value.status_code == 503
     assert applied == []
+
+
+def _built_in_plugin(tmp_path, name: str):
+    from pixlstash.image_plugins.registry import ImagePluginManager
+
+    built_in = os.path.join(
+        os.path.dirname(plugin_service.__file__), "..", "image_plugins", "built-in"
+    )
+    manager = ImagePluginManager(built_in, str(tmp_path / "user"))
+    manager.reload()
+    return manager.get_plugin(name)
+
+
+@pytest.mark.parametrize(
+    ("name", "parameters", "message"),
+    [
+        (
+            "brightness_contrast",
+            {"brightness": -0.5},
+            "Brightness cannot be -0.5. Use 0 or more.",
+        ),
+        ("brightness_contrast", {"contrast": "-2"}, "Contrast cannot be -2."),
+        ("blur_sharpen", {"strength": -1}, "Strength cannot be -1."),
+        (
+            "pixelate",
+            {"block_size": 100},
+            "Block size cannot be 100. Use a value from 2 to 8.",
+        ),
+        ("pixelate", {"sharpen_strength": 2.5}, "Sharpen cannot be 2.5."),
+        ("extract_frame", {"time": -3}, "Time (seconds) cannot be -3."),
+        ("crop", {"width": 0}, "The crop box is empty."),
+        ("crop", {"height": -0.2}, "The crop box is empty."),
+        ("crop", {"left": 1.0}, "The crop box is empty."),
+        ("crop", {"top": float("nan")}, "The crop box is empty."),
+    ],
+)
+def test_a_filter_value_out_of_range_is_refused_with_the_reason(
+    tmp_path, name, parameters, message
+):
+    """It was replaced quietly: a negative brightness ran as 1.0 and made
+    nothing, a zero-width crop made a one-pixel picture."""
+    from pixlstash.image_plugins.base import PluginParameterError
+
+    plugin = _built_in_plugin(tmp_path, name)
+
+    with pytest.raises(PluginParameterError) as refused:
+        plugin.check_parameters(parameters)
+
+    assert str(refused.value).startswith(message)
+
+
+@pytest.mark.parametrize(
+    ("name", "parameters"),
+    [
+        ("brightness_contrast", {"brightness": 0, "contrast": 3}),
+        ("brightness_contrast", {"brightness": None, "contrast": ""}),
+        ("pixelate", {"block_size": 8, "error_rate": 0, "blur_strength": 2}),
+        ("crop", {"left": 0.5, "top": 0.5, "width": 2, "height": 0.01}),
+        ("crop", {}),
+    ],
+)
+def test_a_filter_value_in_range_is_accepted(tmp_path, name, parameters):
+    _built_in_plugin(tmp_path, name).check_parameters(parameters)
+
+
+def test_a_zero_brightness_makes_a_black_picture_not_the_original(tmp_path):
+    """Zero was replaced by 1.0, which gave back the picture unchanged."""
+    plugin = _built_in_plugin(tmp_path, "brightness_contrast")
+    picture = Image.new("RGB", (4, 4), (200, 120, 40))
+
+    (out,) = plugin.run([picture], {"brightness": 0})
+
+    assert out.getpixel((0, 0)) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("mode", ["blur", "sharpen", "motion_blur", "camera_shake"])
+def test_a_zero_blur_strength_leaves_the_picture_unchanged(tmp_path, mode):
+    """Zero is allowed, so no mode may still apply its smallest effect."""
+    plugin = _built_in_plugin(tmp_path, "blur_sharpen")
+    picture = Image.new("RGB", (16, 16), (0, 0, 0))
+    picture.paste((255, 255, 255), (0, 0, 8, 16))
+
+    (out,) = plugin.run([picture], {"mode": mode, "strength": 0})
+
+    assert list(out.getdata()) == list(picture.getdata())
+
+
+def test_a_refused_filter_value_starts_no_run(tmp_path, monkeypatch):
+    from pixlstash.image_plugins.base import PluginParameterError
+
+    crop = _built_in_plugin(tmp_path, "crop")
+
+    class _Manager:
+        def reload(self):
+            pass
+
+        def get_plugin(self, name):
+            return crop
+
+    applied = []
+    events = []
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _Manager)
+    monkeypatch.setattr(
+        plugin_service, "apply_plugin_to_pictures", lambda *a, **k: applied.append(a)
+    )
+    server = _leased_server(lambda event, data: events.append(data))
+
+    with pytest.raises(PluginParameterError):
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(server, "crop", [1], {"width": 0})
+        )
+
+    assert applied == []
+    assert events == []

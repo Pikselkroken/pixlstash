@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from PIL import Image
 
-from pixlstash.image_plugins.base import ImagePlugin
+from pixlstash.image_plugins.base import ImagePlugin, PluginParameterError
 
 
 class CropPlugin(ImagePlugin):
@@ -45,18 +45,37 @@ class CropPlugin(ImagePlugin):
             fraction("height", "Height", 0.9, "How tall the box is"),
         ]
 
-    @staticmethod
-    def box(parameters: dict[str, Any] | None, size: tuple[int, int]) -> tuple:
+    def check_parameters(self, parameters: dict[str, Any] | None) -> None:
+        """Refuse a box with nothing in it.
+
+        ``box`` keeps at least one pixel, so a zero width, or a box that starts
+        at the far edge, would otherwise make a one-pixel picture.
+
+        Args:
+            parameters: The crop fractions, as passed to ``run``.
+
+        Raises:
+            PluginParameterError: The box is empty.
+        """
+        super().check_parameters(parameters)
+        read = self._fractions(parameters)
+        # Written as "not inside" so NaN is refused too.
+        if not (
+            read("width", 0.9) > 0
+            and read("height", 0.9) > 0
+            and read("left", 0.05) < 1
+            and read("top", 0.05) < 1
+        ):
+            raise PluginParameterError(
+                "The crop box is empty. Give it a width and a height above 0, "
+                "and start it inside the picture."
+            )
+
+    @classmethod
+    def box(cls, parameters: dict[str, Any] | None, size: tuple[int, int]) -> tuple:
         """``(left, top, right, bottom)`` in pixels, clamped inside *size*."""
-        params = parameters or {}
         width, height = size
-
-        def read(name: str, default: float) -> float:
-            try:
-                return min(max(float(params.get(name, default)), 0.0), 1.0)
-            except (TypeError, ValueError):
-                return default
-
+        read = cls._fractions(parameters)
         left = int(round(read("left", 0.05) * width))
         top = int(round(read("top", 0.05) * height))
         right = int(round((read("left", 0.05) + read("width", 0.9)) * width))
@@ -93,3 +112,16 @@ class CropPlugin(ImagePlugin):
                 )
                 out.append(image.copy())
         return out
+
+    @staticmethod
+    def _fractions(parameters: dict[str, Any] | None) -> Callable[[str, float], float]:
+        """A reader of one crop fraction, clamped to 0-1, or its default."""
+        params = parameters or {}
+
+        def read(name: str, default: float) -> float:
+            try:
+                return min(max(float(params.get(name, default)), 0.0), 1.0)
+            except (TypeError, ValueError):
+                return default
+
+        return read

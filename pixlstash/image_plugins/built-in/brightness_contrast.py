@@ -26,6 +26,7 @@ class BrightnessContrastPlugin(ImagePlugin):
                 "label": "Brightness",
                 "type": "number",
                 "default": 1.0,
+                "min": 0,
                 "description": "Brightness multiplier (1.0 = no change).",
             },
             {
@@ -33,6 +34,7 @@ class BrightnessContrastPlugin(ImagePlugin):
                 "label": "Contrast",
                 "type": "number",
                 "default": 1.0,
+                "min": 0,
                 "description": "Contrast multiplier (1.0 = no change).",
             },
         ]
@@ -46,8 +48,8 @@ class BrightnessContrastPlugin(ImagePlugin):
         captions: list[str] | None = None,
     ) -> list[Image.Image]:
         params = parameters or {}
-        brightness = self._coerce_positive_number(params.get("brightness"), 1.0)
-        contrast = self._coerce_positive_number(params.get("contrast"), 1.0)
+        brightness = self._coerce_number(params.get("brightness"), 1.0)
+        contrast = self._coerce_number(params.get("contrast"), 1.0)
 
         out: list[Image.Image] = []
         total = len(images)
@@ -79,8 +81,8 @@ class BrightnessContrastPlugin(ImagePlugin):
         error_callback=None,
     ) -> tuple[bytes, str]:
         params = parameters or {}
-        brightness = self._coerce_positive_number(params.get("brightness"), 1.0)
-        contrast = self._coerce_positive_number(params.get("contrast"), 1.0)
+        brightness = self._coerce_number(params.get("brightness"), 1.0)
+        contrast = self._coerce_number(params.get("contrast"), 1.0)
 
         return self.transform_video(
             source_path,
