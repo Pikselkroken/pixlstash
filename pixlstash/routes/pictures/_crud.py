@@ -70,6 +70,7 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_picture_project_ids,
 )
 from pixlstash.utils.watermark import request_requires_metadata_strip
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anchor_change,
@@ -554,6 +555,8 @@ def register_routes(router, server):
         else:
             try:
                 project_id_value = int(project_id_raw)
+                if abs(project_id_value) > _SQLITE_MAX_INT:
+                    raise OverflowError
             except Exception as exc:
                 raise HTTPException(
                     status_code=400,
@@ -742,7 +745,7 @@ def register_routes(router, server):
                     status_code=400,
                     detail="scores keys must be valid positive integer picture ids",
                 ) from exc
-            if picture_id <= 0:
+            if not 0 < picture_id <= _SQLITE_MAX_INT:
                 raise HTTPException(
                     status_code=400,
                     detail="scores keys must be valid positive integer picture ids",
@@ -908,7 +911,7 @@ def register_routes(router, server):
         if not isinstance(favourite, bool):
             raise HTTPException(status_code=400, detail="favourite must be a boolean")
         # Strict: int() would read `true` and `1.9` as picture 1.
-        if not all(type(pid) is int for pid in raw_ids):
+        if not all(type(pid) is int and abs(pid) <= _SQLITE_MAX_INT for pid in raw_ids):
             raise HTTPException(
                 status_code=400, detail="picture_ids must be integer picture ids"
             )
