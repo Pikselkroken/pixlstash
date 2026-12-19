@@ -454,34 +454,66 @@ describe("DedupCompareDialog: the wheel", () => {
     wrapper.unmount();
   });
 
-  it("drags pan the overflowing view; the wheel never does", async () => {
-    const wrapper = mountDialog();
-    wrapper.vm.openZoom(0);
-    await wrapper.vm.$nextTick();
-    const surface = await primeZoom(wrapper);
-    wheel(surface, -600); // well past fit: the view overflows
-    await wrapper.vm.$nextTick();
+  /** A pointer event as the zoom reads it; jsdom has no PointerEvent. */
+  function pointer(el, type, x, y, pointerType) {
+    const event = new window.MouseEvent(type, {
+      clientX: x,
+      clientY: y,
+      button: 0,
+      bubbles: true,
+    });
+    Object.defineProperty(event, "pointerId", { value: 7 });
+    Object.defineProperty(event, "pointerType", { value: pointerType });
+    el.dispatchEvent(event);
+  }
 
-    surface.scrollLeft = 100;
-    surface.scrollTop = 80;
-    surface.dispatchEvent(
-      new window.MouseEvent("mousedown", {
-        clientX: 100,
-        clientY: 100,
-        button: 0,
-        bubbles: true,
-      }),
-    );
-    surface.dispatchEvent(
-      new window.MouseEvent("mousemove", {
-        clientX: 80,
-        clientY: 90,
-        bubbles: true,
-      }),
-    );
-    expect(surface.scrollLeft).toBe(120);
-    expect(surface.scrollTop).toBe(90);
-    wrapper.unmount();
+  // A touch screen sends no mouse drag, only pointer (and touch) events, and
+  // the view is overflow: hidden, so it has no scroll of its own for a finger.
+  it.each(["mouse", "touch"])(
+    "a %s drag pans the overflowing view; the wheel never does",
+    async (pointerType) => {
+      const wrapper = mountDialog();
+      wrapper.vm.openZoom(0);
+      await wrapper.vm.$nextTick();
+      const surface = await primeZoom(wrapper);
+      wheel(surface, -600); // well past fit: the view overflows
+      await wrapper.vm.$nextTick();
+      surface.setPointerCapture = vi.fn();
+
+      surface.scrollLeft = 100;
+      surface.scrollTop = 80;
+      pointer(surface, "pointerdown", 100, 100, pointerType);
+      pointer(surface, "pointermove", 80, 90, pointerType);
+      expect(surface.scrollLeft).toBe(120);
+      expect(surface.scrollTop).toBe(90);
+      // Captured, so the pan keeps going past the view's edge.
+      expect(surface.setPointerCapture).toHaveBeenCalledWith(7);
+      expect(surface.classList).toContain("dc-zv-img--pannable");
+
+      // The click that ends the drag is no pick, even a tick later.
+      pointer(surface, "pointerup", 80, 90, pointerType);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      surface.click();
+      expect(wrapper.emitted("set-cover")).toBeUndefined();
+      wrapper.unmount();
+    },
+  );
+
+  // jsdom applies no touch-action, so the rule is read from the component.
+  it("keeps a finger drag on the pannable view for the pan", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(
+      `${process.cwd()}/src/components/widgets/DedupCompareDialog.vue`,
+      "utf8",
+    )
+      .split("<style scoped>")[1]
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule =
+      css
+        .split("}")
+        .find((r) => r.split("{")[0].trim() === ".dc-zv-img--pannable")
+        ?.split("{")[1] ?? "";
+    expect(rule).toMatch(/touch-action:\s*none/);
   });
 
   // Fit and 100% are snap stops on the continuum: P flips between them and
