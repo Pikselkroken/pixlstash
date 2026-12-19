@@ -948,8 +948,8 @@
   box-shadow: inset 0 0 0 1px rgba(var(--v-theme-on-dark-surface), 0.7);
 }
 
-/* The finishing bar, where the paint options float: the pill Crop's
-   options take, holding the mode's one amber action. */
+/* What is picked and the way out, where the paint options float: the pill
+   Crop's options take. The action is the Edit tab's, in Run's place. */
 .face-pick-bar {
   position: absolute;
   top: var(--space-3);
