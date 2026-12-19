@@ -43,7 +43,9 @@ def clean(server):
     reset_owner_auth(server)
     library_settings_service.set_similarity_character(server.vault.db, None)
     with server.hub.transaction() as conn:
+        conn.execute("DELETE FROM user_tag_shortcut")
         conn.execute("DELETE FROM user_display_preference")
+        conn.execute("DELETE FROM user_random_sort")
     yield
 
 
@@ -402,6 +404,64 @@ class TestRequestBody:
         assert response.status_code == 422, response.text
 
 
+class TestTagShortcuts:
+    """The tags of the lightbox's Q and R keys, in their own hub table (#3898)."""
+
+    def test_neither_key_has_a_tag_by_default(self, server):
+        body = _owner(server).get(f"{API}/users/me/config").json()
+        assert body["tag_shortcuts"] == ["", ""]
+
+    def test_a_patch_round_trips_trimmed(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        response = client.patch(url, json={"tag_shortcuts": [" Portfolio ", "  "]})
+        assert response.status_code == 200, response.text
+        assert response.json()["updated"] is True
+        assert client.get(url).json()["tag_shortcuts"] == ["Portfolio", ""]
+
+        again = client.patch(url, json={"tag_shortcuts": ["Portfolio", ""]})
+        assert again.json()["updated"] is False
+
+        # A patch about something else leaves them alone; blanks clear them.
+        client.patch(url, json={"font_size": "large"})
+        assert client.get(url).json()["tag_shortcuts"] == ["Portfolio", ""]
+        client.patch(url, json={"tag_shortcuts": ["", ""]})
+        assert client.get(url).json()["tag_shortcuts"] == ["", ""]
+
+    @pytest.mark.parametrize(
+        "tags",
+        [
+            None,
+            "portfolio",
+            ["portfolio"],
+            ["a", "b", "c"],
+            ["a", 1],
+            ["a", None],
+            ["x" * 201, ""],
+            ["__tag", ""],
+            ["", " __tag:engine"],
+        ],
+    )
+    def test_anything_else_is_refused_and_saves_nothing(self, server, tags):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        client.patch(url, json={"tag_shortcuts": ["kept", ""]})
+        response = client.patch(url, json={"tag_shortcuts": tags, "font_size": "large"})
+        assert response.status_code == 400, response.text
+        body = client.get(url).json()
+        assert body["tag_shortcuts"] == ["kept", ""]
+        assert body["font_size"] == "medium"
+
+    def test_a_patch_refused_elsewhere_saves_no_tags(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        response = client.patch(
+            url, json={"tag_shortcuts": ["a", "b"], "no_such_setting": 1}
+        )
+        assert response.status_code == 400, response.text
+        assert client.get(url).json()["tag_shortcuts"] == ["", ""]
+
+
 class TestFontSize:
     """The font size is the owner's, kept in its own hub table."""
 
@@ -439,3 +499,37 @@ class TestFontSize:
         assert response.status_code == 400, response.text
         body = client.get(f"{API}/users/me/config").json()
         assert body["font_size"] == "medium"
+
+
+class TestRandomSortSeed:
+    """The Random sort's seed outlives a restart, in its own hub table (#3822)."""
+
+    def test_a_seed_round_trips_and_null_clears_it(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        assert client.get(url).json()["random_sort_seed"] is None
+
+        sort = client.get(url).json()["sort"]
+        response = client.patch(url, json={"random_sort_seed": 4242})
+        assert response.status_code == 200, response.text
+        assert response.json()["updated"] is True
+        body = client.get(url).json()
+        assert body["random_sort_seed"] == 4242
+        # The stored sort never reads RANDOM, which an older build refuses.
+        assert body["sort"] == sort
+
+        # A patch about something else leaves the seed alone.
+        client.patch(url, json={"descending": False})
+        assert client.get(url).json()["random_sort_seed"] == 4242
+
+        client.patch(url, json={"random_sort_seed": None})
+        assert client.get(url).json()["random_sort_seed"] is None
+
+    @pytest.mark.parametrize("seed", [-1, 2**31, True, 1.5, "7"])
+    def test_a_bad_seed_is_refused(self, server, seed):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        client.patch(url, json={"random_sort_seed": 7})
+        response = client.patch(url, json={"random_sort_seed": seed})
+        assert response.status_code == 400, response.text
+        assert client.get(url).json()["random_sort_seed"] == 7

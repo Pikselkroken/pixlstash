@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 import uvicorn
 
+from pixlstash import mcp_server
 from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin
 from pixlstash.server import Server
 from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
@@ -355,6 +356,35 @@ def test_run_bounds_how_long_shutdown_waits_for_open_requests(monkeypatch):
 
     timeouts = [config.get("timeout_graceful_shutdown") for config in configs]
     assert timeouts == [GRACEFUL_SHUTDOWN_TIMEOUT_S]
+
+
+def test_the_desktop_backend_records_its_window_for_pixlstash_mcp(
+    monkeypatch, tmp_path
+):
+    """pixlstash-mcp finds the desktop window from the file written here.
+
+    The desktop app binds the configured port only for remote access, so the
+    window's loopback port is the one address an agent on this computer can
+    always reach. The file is written before the listeners start, beside the
+    server-config.json the desktop shim passes to pixlstash-mcp.
+    """
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    monkeypatch.setenv("PIXLSTASH_HOST", "127.0.0.1")
+    monkeypatch.setenv("PIXLSTASH_PORT", "62811")
+    config_path = tmp_path / "server-config.json"
+    served = []
+    server = SimpleNamespace(
+        _server_config={"port": 8000},
+        _server_config_path=str(config_path),
+        _get_version=lambda: "0.0.0-test",
+        _run_electron_listeners=lambda version, host, port: served.append(
+            mcp_server.desktop_window_url(str(config_path))
+        ),
+    )
+
+    Server.run(server)
+
+    assert served == ["http://127.0.0.1:62811"]
 
 
 _DESKTOP_LISTENER = """

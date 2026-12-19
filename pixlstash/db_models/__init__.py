@@ -81,6 +81,7 @@ from .studio import Scene, SceneTake, StudioFavourite, StudioItem  # noqa: F401
 from .skin_detail import (  # noqa: F401
     SkinDetailApplied,
     SkinDetailLayer,
+    SkinDetailPaint,
     SkinDetailSet,
     SkinDetailSetLayer,
 )

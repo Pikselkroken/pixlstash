@@ -105,6 +105,16 @@ class PixelShaTask(BaseTask):
         return changed
 
     @staticmethod
+    def missing_pixel_sha_filter() -> tuple:
+        """The pictures this task still owes a hash, as WHERE terms; the Tasks
+        row counts the same ones."""
+        return (
+            Picture.pixel_sha.is_(None),
+            Picture.deleted.is_(False),
+            Picture.file_path.is_not(None),
+        )
+
+    @staticmethod
     def find_pictures_missing_pixel_sha(
         session: Session, limit: int, suppressed_ids: set[int]
     ) -> list:
@@ -113,11 +123,6 @@ class PixelShaTask(BaseTask):
         *suppressed_ids*, the pictures whose file could not be read, are left
         out so they cannot fill the window.
         """
-        stmt = (
-            select(Picture)
-            .where(Picture.pixel_sha.is_(None))
-            .where(Picture.deleted.is_(False))
-            .where(Picture.file_path.is_not(None))
-        )
+        stmt = select(Picture).where(*PixelShaTask.missing_pixel_sha_filter())
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(stmt.limit(limit)).all()

@@ -431,6 +431,14 @@ class ModelFolderResponse(BaseModel):
             "it is not scanned, watched or filled; null when they allow it."
         ),
     )
+    skipped_links: Optional[int] = Field(
+        default=None,
+        description=(
+            "Linked model files the most recent scan skipped because their "
+            "targets are in a restricted system directory. Null until that scan "
+            "completes, and for a folder PixlStash declares rather than walks."
+        ),
+    )
 
 
 class ModelFolderListResponse(BaseModel):
@@ -1208,7 +1216,7 @@ def create_router(server) -> APIRouter:
         row: dict,
         file_count: int = 0,
         present_bytes: int = 0,
-        scan: Optional[tuple[Optional[str], Optional[str]]] = None,
+        scan: Optional[tuple[Optional[str], Optional[str], Optional[int]]] = None,
         stability_matrix_roots: Optional[list[str]] = None,
         default_id: Optional[int] = None,
         download_id: Optional[int] = None,
@@ -1218,7 +1226,7 @@ def create_router(server) -> APIRouter:
         if download_id is None:
             download_id = _download_folder_id()
         delete_after_import = row["delete_after_import"]
-        scan_status, scan_error = (
+        scan_status, scan_error, skipped_links = (
             scan if scan is not None else scan_state(int(row["id"]))
         )
         return ModelFolderResponse(
@@ -1243,6 +1251,7 @@ def create_router(server) -> APIRouter:
             scan_status=scan_status,
             scan_error=scan_error,
             refused=refused_by_path_rules(row),
+            skipped_links=skipped_links,
         )
 
     @router.get(

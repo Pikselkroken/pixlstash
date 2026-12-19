@@ -236,6 +236,7 @@ fixing while the pill is rebuilt. Truncate to ~24 chars, full string in `title`.
 | Text, all pictures | `42 matches for "sunset"` |
 | Text, category scope | `42 matches for "sunset" in Landscapes` |
 | Zero | `No matches for "sunset" in Landscapes` |
+| Search failed (nothing shown) | `Couldn't search for "sunset"`; the empty-state card carries the reason and Try again |
 
 Type: numeral `--text-md` / `--weight-semibold` / `tabular-nums`; the rest
 `--text-sm` / `--weight-regular` / `rgba(var(--v-theme-on-surface), .65)`.

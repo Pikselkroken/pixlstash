@@ -241,7 +241,13 @@ def _save_output_images(
     if not isinstance(image, Image.Image):
         raise ValueError("Plugin output must be PIL image or encoded bytes")
 
-    if normalized in {"JPG", "JPEG"}:
+    # A transparent output, such as a cut-out, keeps its alpha as a PNG
+    # whatever the source's format; flattening it to RGB would lose it.
+    keeps_alpha = image.has_transparency_data
+    if keeps_alpha:
+        ext = ".png"
+        save_format = "PNG"
+    elif normalized in {"JPG", "JPEG"}:
         ext = ".jpg"
         save_format = "JPEG"
     elif normalized in {"WEBP"}:
@@ -257,7 +263,7 @@ def _save_output_images(
         ext = ".png"
         save_format = "PNG"
 
-    out = image.convert("RGB")
+    out = image.convert("RGBA" if keeps_alpha else "RGB")
     buf = BytesIO()
     save_kwargs: dict[str, Any] = {}
     if save_format == "PNG":
