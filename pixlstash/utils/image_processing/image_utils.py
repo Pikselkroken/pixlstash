@@ -852,12 +852,30 @@ class ImageUtils:
                                 )
                                 return dt.astimezone(timezone.utc)
 
+                            # No offset tag: the camera wrote local wall time.
+                            # astimezone() on a naive datetime applies the
+                            # system zone's offset for that date, so a summer
+                            # photo keeps its summer offset all year.
                             dt = datetime.strptime(date_str, "%Y:%m:%d %H:%M:%S")
-                            local_tz = (
-                                datetime.now(timezone.utc).astimezone().tzinfo
-                                or timezone.utc
-                            )
-                            return dt.replace(tzinfo=local_tz).astimezone(timezone.utc)
+                            try:
+                                return dt.astimezone(timezone.utc)
+                            except (OSError, OverflowError) as exc:
+                                # Windows cannot convert a local time before
+                                # 1970. Take the offset the system zone gives
+                                # the same date and time in 2000 (a leap year,
+                                # so 29 February works too).
+                                offset = dt.replace(year=2000).astimezone().utcoffset()
+                                logger.debug(
+                                    "EXIF date %s is outside the range the system "
+                                    "can convert (%s); using the offset for the "
+                                    "same date in 2000 (%s).",
+                                    date_str,
+                                    exc,
+                                    offset,
+                                )
+                                return dt.replace(tzinfo=timezone(offset)).astimezone(
+                                    timezone.utc
+                                )
                         except Exception as exc:
                             logger.debug("Failed to parse EXIF datetime: %s", exc)
         except Exception as exc:
