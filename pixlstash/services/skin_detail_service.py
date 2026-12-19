@@ -389,7 +389,8 @@ def fit(lm: A.FaceLandmarks) -> G.Face:
     try:
         return G.fit_face(lm.lm68, lm.lm106, None)
     except FIT_ERRORS as exc:
-        raise ValueError(f"This face cannot be fitted: {exc}") from exc
+        logger.warning("Skin detail: face %s cannot be fitted: %s", lm.ref, exc)
+        raise ValueError("This face cannot be fitted.") from exc
 
 
 def person_face(session: Session, picture_id: int, character_id: int, face_id=None):
@@ -784,6 +785,12 @@ def _stack(person: dict, choice: Optional[dict]) -> list[tuple[int, A.StackEntry
             except FileNotFoundError as exc:
                 raise ValueError(
                     f"The freckle map of layer {key} is missing from the vault."
+                ) from exc
+            except ValueError as exc:
+                # The error names the map's path on the server, so only the log gets it.
+                logger.error("Skin detail: layer %s's map is refused: %s", key, exc)
+                raise ValueError(
+                    f"The freckle map of layer {key} is damaged or was changed on disk."
                 ) from exc
         layer = lay["layer"]
         if key in drafts:

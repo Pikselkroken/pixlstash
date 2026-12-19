@@ -3,6 +3,7 @@ import errno
 import io
 import logging
 import os
+import runpy
 import shutil
 import sqlite3
 import sys
@@ -1843,9 +1844,23 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
     assert (led_to / "picture.png").exists()
 
 
+def test_the_folder_walk_asks_only_to_pass_through_where_there_is_no_o_path(
+    monkeypatch,
+):
+    """macOS has O_SEARCH and no O_PATH. Wrong if the walk there opens each
+    folder for reading, which a folder that cannot be listed refuses."""
+    search = 0x40100000  # macOS's O_SEARCH
+    monkeypatch.delattr(os, "O_PATH", raising=False)
+    monkeypatch.setattr(os, "O_SEARCH", search, raising=False)
+
+    flags = runpy.run_path(path_utils.__file__)["_WALK_FLAGS"]
+
+    assert flags & search == search
+
+
 @pytest.mark.skipif(
-    not hasattr(os, "O_PATH") or os.geteuid() == 0,
-    reason="needs O_PATH and a user that a traverse-only folder refuses",
+    not (hasattr(os, "O_PATH") or hasattr(os, "O_SEARCH")) or os.geteuid() == 0,
+    reason="needs O_PATH or O_SEARCH, and a user a traverse-only folder refuses",
 )
 def test_a_watch_folder_under_a_folder_that_cannot_be_listed_is_deleted_from(
     tmp_path, monkeypatch
