@@ -26,6 +26,7 @@ from sqlalchemy import (
     update as sa_update,
     select as sa_select,
 )
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm.util import identity_key
 from sqlmodel import create_engine, select, Session
 from fastapi import HTTPException
@@ -37,9 +38,10 @@ import numpy as np
 from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError, create_private_file
+from pixlstash.upgrade_notice import UpgradeNotice
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
-from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK
+from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.sqlite_uri import sqlite_url
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 
@@ -465,11 +467,12 @@ def _after_flush_layout_marker(session, flush_context) -> None:
     with session.no_autoflush:
         # Core UPDATE against the Table for the same reason the hash hook uses
         # one: it must not re-enter the ORM flush cycle that called it.
-        session.execute(
-            sa_update(Picture.__table__)
-            .where(Picture.__table__.c.id.in_(sorted(dirty_pids)))
-            .values(layout_check_due_at=due_at)
-        )
+        for chunk in chunked(sorted(dirty_pids)):
+            session.execute(
+                sa_update(Picture.__table__)
+                .where(Picture.__table__.c.id.in_(chunk))
+                .values(layout_check_due_at=due_at)
+            )
         for pid in dirty_pids:
             cached = session.identity_map.get((Picture, (pid,)))
             if cached is not None:
@@ -505,12 +508,13 @@ def _after_flush_smart_score_reset(session, flush_context) -> None:
     with session.no_autoflush:
         # Core UPDATE, as in the hooks above, so the flush cycle is not re-entered.
         table = Picture.__table__
-        session.execute(
-            sa_update(table)
-            .where(table.c.id.in_(sorted(dirty_pids)))
-            .where(table.c.smart_score.is_not(None))
-            .values(smart_score=None)
-        )
+        for chunk in chunked(sorted(dirty_pids)):
+            session.execute(
+                sa_update(table)
+                .where(table.c.id.in_(chunk))
+                .where(table.c.smart_score.is_not(None))
+                .values(smart_score=None)
+            )
         for pid in dirty_pids:
             cached = session.identity_map.get(identity_key(Picture, pid))
             if cached is not None:
@@ -947,6 +951,12 @@ SQLITE_CACHE_SIZE_KIB = -16384
 # file and only a pinned burst is truncated.
 SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 4 * 1024 * 1024
 
+# The engine's QueuePool, at SQLAlchemy's defaults. Named because VaultDatabase
+# lets immediate reads hold one connection fewer than their sum, so the writer
+# always finds one free.
+SQLITE_POOL_SIZE = 5
+SQLITE_POOL_MAX_OVERFLOW = 10
+
 
 def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None:
     """Apply the documented SQLite connection settings to a raw DBAPI connection.
@@ -1025,6 +1035,8 @@ def create_configured_engine(
         sqlite_url(db_path),
         echo=echo,
         connect_args={"timeout": SQLITE_BUSY_TIMEOUT_S},
+        pool_size=SQLITE_POOL_SIZE,
+        max_overflow=SQLITE_POOL_MAX_OVERFLOW,
     )
     # A flush whose rows need a server-filled value read back (``library_id``)
     # goes out as one multi-row INSERT ... RETURNING. SQLAlchemy sizes those
@@ -1113,24 +1125,31 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
                 schema_compat.record_older_open(connection, script.get_heads())
                 connection.commit()
                 return
-            command.upgrade(config, "head")
-            schema_compat.write_floor(connection, known)
-            # Alembic is running on our already-open, security-validated
-            # SQLAlchemy connection. Introspection above may have started
-            # an implicit SQLAlchemy 2.x transaction before Alembic enters
-            # its own context; without this explicit commit, upgrades of an
-            # existing vault can be rolled back when the connection closes.
-            connection.commit()
+            with UpgradeNotice("the library database") as notice:
+                if set(schema_compat.library_revisions(connection)) != set(
+                    script.get_heads()
+                ):
+                    notice.start()
+                command.upgrade(config, "head")
+                schema_compat.write_floor(connection, known)
+                # Alembic is running on our already-open, security-validated
+                # SQLAlchemy connection. Introspection above may have started
+                # an implicit SQLAlchemy 2.x transaction before Alembic enters
+                # its own context; without this explicit commit, upgrades of an
+                # existing vault can be rolled back when the connection closes.
+                connection.commit()
             return
         if table_names:
             logger.info(
                 "Existing database without Alembic version table detected; "
                 "stamping baseline and upgrading to head to apply missing columns."
             )
-            command.stamp(config, "0001_baseline")
-            command.upgrade(config, "head")
-            schema_compat.write_floor(connection, known)
-            connection.commit()
+            with UpgradeNotice("the library database") as notice:
+                notice.start()
+                command.stamp(config, "0001_baseline")
+                command.upgrade(config, "head")
+                schema_compat.write_floor(connection, known)
+                connection.commit()
             return
 
     command.upgrade(config, "head")
@@ -1247,6 +1266,11 @@ class VaultDatabase:
         # Fences immediate reads against the live-DB file swap (see
         # exclusive_engine_access / run_immediate_read_task).
         self._engine_rwlock = _EngineRWLock()
+        # Immediate reads may hold every pooled connection but one. The writer
+        # is the pool's only other user, so its checkout never waits on reads.
+        self._read_slots = threading.BoundedSemaphore(
+            SQLITE_POOL_SIZE + SQLITE_POOL_MAX_OVERFLOW - 1
+        )
         self._closed = False
         self._task_worker = threading.Thread(target=self._task_worker_loop, daemon=True)
         self._task_worker.start()
@@ -1440,8 +1464,16 @@ class VaultDatabase:
         with self._engine_rwlock.read():
             if self._closed or self._engine is None:
                 raise RuntimeError("VaultDatabase is closed.")
-            with Session(self._engine) as session:
-                return func(session, *args, **kwargs)
+            timeout = self._engine.pool.timeout()
+            if not self._read_slots.acquire(timeout=timeout):
+                raise PoolTimeoutError(
+                    f"Every immediate-read connection stayed busy for {timeout} s."
+                )
+            try:
+                with Session(self._engine) as session:
+                    return func(session, *args, **kwargs)
+            finally:
+                self._read_slots.release()
 
     @contextmanager
     def exclusive_engine_access(self):

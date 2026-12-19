@@ -192,6 +192,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | GET | `/api/v1/pictures/count` | scoped_list |  |  |
 | POST | `/api/v1/pictures/detect` | scoped_list |  |  |
 | GET | `/api/v1/pictures/export` | scoped_list |  |  |
+| POST | `/api/v1/pictures/export/cancel/{task_id}` | owner_only |  | Stops a running export (Abort) or drops a finished one; POST not in READ_SAFE, so READ tokens are blocked; owner only. The handler still answers only the export's starter (`owned_export`), so the owner cannot stop a share token's export; any other starter gets the unknown-id 404. Returns the task's status only. Backend §16.1 |
 | POST | `/api/v1/pictures/export` | scoped_list |  | `GET /pictures/export` with the selection's ids in the body (#3496). In `READ_SAFE_POST_PATHS`; the export scope-filters the ids |
 | GET | `/api/v1/pictures/export/download/{task_id}` | any_token |  | Answers only the credential that started the export (owner, or the scoped token by public id); any other gets the unknown-id 404. Backend §16.1 |
 | POST | `/api/v1/pictures/export/folder` | **loopback_owner_only** |  | §16.3 RED LINE (#291): writes exported pictures straight onto the host disk and, once done, opens the destination in the host file manager (same host-GUI spawn as `pictures/{id}/open-location`, via `pixlstash/utils/host_open.py`); loopback-only, `allow_remote_host_ops` can NOT loosen it |

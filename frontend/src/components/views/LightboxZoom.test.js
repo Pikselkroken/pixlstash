@@ -600,8 +600,8 @@ describe("Lightbox zoom - the readout and the announcer", () => {
 describe("Lightbox zoom - overlays ride the transform", () => {
   it("face bboxes keep their layout-space position at an intermediate scale", async () => {
     const wrapper = await openMeasured();
-    // Shift held draws every box.
-    press("Shift");
+    // B held draws every box.
+    press("b");
     await flush();
     await wrapper.vm.$nextTick();
     const boxAtFit = wrapper.find(".face-bbox-overlay");
