@@ -26,6 +26,7 @@ from pixlstash.services import skin_detail_service as S
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail.colour import HairFinderError
 from pixlstash.skin_detail.layers import FRECKLE_RANGES, default_rule
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.utils import (
@@ -1550,6 +1551,70 @@ def test_a_result_is_redrawn_in_place_from_its_original(env, body):
         f"{API_PREFIX}/pictures/{env.picture}/skin-detail/redraw", json={"people": {}}
     )
     assert r.status_code == 404, r.text
+
+
+# A server path an error may name and a client must never get.
+ERROR_PATH = "/home/me/models/parser.pth"
+
+
+@pytest.mark.parametrize(
+    "error, reason, strength",
+    [
+        (HairFinderError(f"{ERROR_PATH} has SHA-256 0"), "the hair finder", 0.46),
+        (ValueError(f"{ERROR_PATH} is bad"), "it could not be measured", 0.47),
+        (cv2.error(f"{ERROR_PATH}:12: (-215)"), "it could not be measured", 0.48),
+    ],
+)
+def test_a_redraw_never_returns_the_text_of_the_error_that_stopped_it(
+    env, body, monkeypatch, error, reason, strength
+):
+    # A strength no other test draws at, so the result is a new picture.
+    spec = _people(body, paint=False)
+    spec[str(env.Alder)]["strengths"] = {str(body.layer_id): strength}
+    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
+
+    def fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(A, "draw_face_cropped", fail)
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{result}/skin-detail/redraw", json={"people": spec}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["drawn"] == 0
+    [skipped] = r.json()["skipped"]
+    assert skipped.startswith(f"A face of Alder was left as it was: {reason}")
+    assert ERROR_PATH not in r.text
+
+
+def test_a_changed_freckle_map_is_refused_without_its_path(env):
+    mine = _make_set(env, env.Alder, "Changed map")
+    layer_id = _freckle(env, env.Alder, mine["id"])
+    rel = _map_file(env, layer_id)
+    with open(os.path.join(env.image_root, rel), "ab") as fh:
+        fh.write(b"\0")
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/preview",
+        json={"people": {str(env.Alder): {"set_id": mine["id"]}}},
+    )
+    assert r.status_code == 422, r.text
+    assert "changed on disk" in r.text
+    assert os.path.basename(rel) not in r.text and env.image_root not in r.text
+
+
+def test_a_face_that_cannot_be_fitted_is_refused_without_the_errors_text(
+    env, monkeypatch
+):
+    def fail(*_args):
+        raise ValueError(f"{ERROR_PATH} is bad")
+
+    monkeypatch.setattr(G, "fit_face", fail)
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/face-map",
+        json={"character_id": env.Alder, "to_picture": [], "to_map": []},
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == "This face cannot be fitted."
 
 
 def test_a_redraw_whose_thumbnail_is_not_written_leaves_it_to_the_finder(
