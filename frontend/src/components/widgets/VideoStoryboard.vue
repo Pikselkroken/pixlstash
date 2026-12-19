@@ -16,6 +16,7 @@
          stored dimensions. A 404 hides the strip. -->
     <img
       :key="src"
+      ref="probe"
       class="storyboard-probe"
       :src="src"
       alt=""
@@ -165,14 +166,21 @@ watch(
   },
 );
 
+// The probe now in the strip. A src change swaps in a new <img>, and the one
+// it replaced still fires load or error when its request ends. That event is
+// about the clip shown before, so it must not hide or shape this one.
+const probe = ref(null);
+
 function onLoad(event) {
+  if (event.target !== probe.value) return;
   const { naturalWidth, naturalHeight } = event.target;
   if (naturalWidth && naturalHeight) {
     aspect.value = naturalWidth / FRAMES / naturalHeight;
   }
 }
 
-function onError() {
+function onError(event) {
+  if (event.target !== probe.value) return;
   failed.value = true;
   emit("unavailable");
 }
