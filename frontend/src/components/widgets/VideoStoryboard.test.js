@@ -164,6 +164,14 @@ describe("VideoStoryboard", () => {
       });
     });
 
+    it("counts its time down to whole seconds, as the player does", async () => {
+      const w = mountBoard({ duration: 75, waveform: WAVE });
+      await playTo(w, 3.5);
+      expect(lane(w).attributes("aria-valuetext")).toBe("0:03");
+      await playTo(w, 62.9);
+      expect(lane(w).attributes("aria-valuetext")).toBe("1:02");
+    });
+
     it("spans the audio's share of the video's length, played bars first", async () => {
       const w = mountBoard({ duration: 10, waveform: WAVE });
       await playTo(w, 2);
