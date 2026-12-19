@@ -10,65 +10,70 @@
       class="rail-tags__compose"
       :class="{ 'rail-tags__compose--keys': tagKeys }"
     >
-      <div
-        class="rail-tags__field"
-        :class="{ 'rail-tags__field--focus': focused }"
-        @mousedown.self.prevent="focus()"
-      >
-        <v-icon size="16" aria-hidden="true">mdi-tag-plus-outline</v-icon>
-        <input
-          ref="inputRef"
-          v-model="draft"
-          class="rail-tags__input"
-          :placeholder="many ? `Add a tag to all ${n}` : 'Add a tag'"
-          :aria-label="many ? `Add a tag to all ${n}` : 'Add a tag'"
-          aria-keyshortcuts="T"
-          autocomplete="off"
-          spellcheck="false"
-          role="combobox"
-          aria-autocomplete="list"
-          :aria-controls="listId"
-          :aria-expanded="suggestionsOpen ? 'true' : 'false'"
-          :aria-activedescendant="activeId"
-          @focus="onFocus"
-          @blur="focused = false"
-          @keydown="onKey"
-        />
-        <template v-if="focused && draft.trim()">
-          <span v-if="many" class="rail-tags__to">to all {{ n }}</span>
-          <KeyCap k="Enter" class="fm-kbd" aria-hidden="true" />
-        </template>
-        <kbd v-else-if="!focused" class="fm-kbd" aria-hidden="true">T</kbd>
-      </div>
-      <div
-        v-if="suggestionsOpen"
-        :id="listId"
-        class="rail-tags__sugg"
-        role="listbox"
-        :aria-label="query ? 'Tag suggestions' : 'Recent tags'"
-      >
-        <!-- mousedown only keeps the field focused; the click picks. -->
-        <span
-          v-for="(item, i) in suggestions"
-          :id="`${listId}-${i}`"
-          :key="item.tag"
-          class="rail-chip rail-chip--sugg"
-          :class="{ 'rail-chip--on': i === suggestionIndex }"
-          role="option"
-          :aria-selected="i === suggestionIndex ? 'true' : 'false'"
-          @mousedown.prevent
-          @click="pick(item)"
+      <!-- The list lies over what follows, so it never moves the tags: a
+           press on one closes it, and a list in the flow pulled the tag up
+           from under the pointer before the click. -->
+      <div class="rail-tags__combo">
+        <div
+          class="rail-tags__field"
+          :class="{ 'rail-tags__field--focus': focused }"
+          @mousedown.self.prevent="focus()"
         >
+          <v-icon size="16" aria-hidden="true">mdi-tag-plus-outline</v-icon>
+          <input
+            ref="inputRef"
+            v-model="draft"
+            class="rail-tags__input"
+            :placeholder="many ? `Add a tag to all ${n}` : 'Add a tag'"
+            :aria-label="many ? `Add a tag to all ${n}` : 'Add a tag'"
+            aria-keyshortcuts="T"
+            autocomplete="off"
+            spellcheck="false"
+            role="combobox"
+            aria-autocomplete="list"
+            :aria-controls="listId"
+            :aria-expanded="suggestionsOpen ? 'true' : 'false'"
+            :aria-activedescendant="activeId"
+            @focus="onFocus"
+            @blur="focused = false"
+            @keydown="onKey"
+          />
+          <template v-if="focused && draft.trim()">
+            <span v-if="many" class="rail-tags__to">to all {{ n }}</span>
+            <KeyCap k="Enter" class="fm-kbd" aria-hidden="true" />
+          </template>
+          <kbd v-else-if="!focused" class="fm-kbd" aria-hidden="true">T</kbd>
+        </div>
+        <div
+          v-if="suggestionsOpen"
+          :id="listId"
+          class="rail-tags__sugg"
+          role="listbox"
+          :aria-label="query ? 'Tag suggestions' : 'Recent tags'"
+        >
+          <!-- mousedown only keeps the field focused; the click picks. -->
           <span
-            ><mark>{{ item.tag.slice(0, query.length) }}</mark
-            >{{ item.tag.slice(query.length) }}</span
+            v-for="(item, i) in suggestions"
+            :id="`${listId}-${i}`"
+            :key="item.tag"
+            class="rail-chip rail-chip--sugg"
+            :class="{ 'rail-chip--on': i === suggestionIndex }"
+            role="option"
+            :aria-selected="i === suggestionIndex ? 'true' : 'false'"
+            @mousedown.prevent
+            @click="pick(item)"
           >
-          <span class="rail-chip__n">{{ item.note }}</span>
-          <!-- The completion Tab will take, marked on the chip itself. -->
-          <kbd v-if="query && i === tabTarget" class="fm-kbd" aria-hidden="true"
-            >Tab</kbd
-          >
-        </span>
+            <span
+              ><mark>{{ item.tag.slice(0, query.length) }}</mark
+              >{{ item.tag.slice(query.length) }}</span
+            >
+            <span class="rail-chip__n">{{ item.note }}</span>
+            <!-- The completion Tab will take, marked on the chip itself. -->
+            <kbd v-if="query && i === tabTarget" class="fm-kbd" aria-hidden="true"
+              >Tab</kbd
+            >
+          </span>
+        </div>
       </div>
       <p v-if="tagError" class="rail-tags__note rail-tags__note--error" role="alert">
         {{ tagError }}
@@ -1852,9 +1857,12 @@ defineExpose({
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
-.rail-tags__compose--keys > .rail-tags__sugg,
 .rail-tags__compose--keys > .rail-tags__note {
   grid-column: 1 / -1;
+}
+
+.rail-tags__combo {
+  position: relative;
 }
 
 .rail-tags__field {
@@ -1902,11 +1910,23 @@ defineExpose({
   white-space: nowrap;
 }
 
+/* A dropdown under the field, over the tags rather than pushing them down.
+   `--rail-pop` is a host's way to give it a dark ground, as `--rail-field`
+   re-inks the field. */
 .rail-tags__sugg {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  right: 0;
+  z-index: var(--z-dropdown);
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin-top: var(--space-3);
+  padding: var(--space-2);
+  border: 1px solid var(--rail-line, rgb(var(--v-theme-border)));
+  border-radius: var(--radius-md);
+  background: var(--rail-pop, rgb(var(--v-theme-surface)));
+  box-shadow: var(--elevation-2);
 }
 
 .rail-tags__sugg mark {

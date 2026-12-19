@@ -21,3 +21,41 @@ test.describe('tags', () => {
     await expect(lightbox.tag(TEMP_TAG)).toBeHidden()
   })
 })
+
+// #3366 follow-up: with the caret in the field and nothing typed, the field
+// offers the recent tags. A press on a tag below ends the focus and closes that
+// list; the list must lie over the tags, or closing it pulls the tag up from
+// under the pointer and the first click is lost.
+const RECENT_A = 'zz-e2e-recent-a'
+const RECENT_B = 'zz-e2e-recent-b'
+const BELOW = 'zz-e2e-below-recent'
+
+test.describe('recent tags', () => {
+  test('the first click on a tag under the open recent list lands', async ({ grid, lightbox, page }) => {
+    await grid.goto()
+    await lightbox.openFromGrid()
+    await lightbox.addTag(RECENT_A)
+    await lightbox.addTag(RECENT_B)
+    await expect(lightbox.tag(RECENT_B)).toBeVisible()
+
+    // The arrows move the caret while it is in the field.
+    await lightbox.tagInput.blur()
+    await lightbox.showNext()
+    await expect(lightbox.tag(RECENT_B)).toBeHidden()
+    await lightbox.addTag(BELOW)
+    await expect(lightbox.tag(BELOW)).toBeVisible()
+    const recent = page.locator('.lightbox').getByRole('listbox', { name: 'Recent tags' })
+    await expect(recent).toBeVisible()
+
+    await lightbox.removeTag(BELOW)
+    await expect(lightbox.tag(BELOW)).toBeHidden()
+
+    await page.evaluate(() => document.activeElement?.blur())
+    await lightbox.showPrev()
+    await expect(lightbox.tag(RECENT_A)).toBeVisible()
+    await lightbox.removeTag(RECENT_A)
+    await expect(lightbox.tag(RECENT_A)).toBeHidden()
+    await lightbox.removeTag(RECENT_B)
+    await expect(lightbox.tag(RECENT_B)).toBeHidden()
+  })
+})
