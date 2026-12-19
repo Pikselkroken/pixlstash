@@ -22,6 +22,41 @@ import { isImeKey } from "./keyboard";
 
 const NAV_KEYS = ["ArrowDown", "ArrowUp", "Home", "End"];
 
+/** Every key a menu moves with: its rows, and into and out of a submenu. */
+const MENU_KEYS = [...NAV_KEYS, "ArrowLeft", "ArrowRight"];
+/** A menu, wherever it is drawn: not every one is in a Vuetify overlay. */
+const MENU_SELECTOR = '[role="menu"], [role="menubar"]';
+/** A button that opens a menu; `true` is ARIA's older spelling of `menu`. */
+const MENU_TRIGGER_SELECTOR = '[aria-haspopup="menu"], [aria-haspopup="true"]';
+
+/**
+ * Whether a navigation key belongs to a menu rather than to the surface
+ * behind it: the grid cursor, the grid's Home and End, the lightbox's step.
+ *
+ * Those surfaces listen on the window, so they also get a menu's keys. Inside
+ * a menu every one of them is the menu's. On a closed trigger, Up and Down
+ * open the menu (`VMenu`'s activator, which marks every activator
+ * `aria-haspopup="menu"`). While the trigger's menu is open
+ * (`aria-expanded="true"`, focus left on the trigger after Enter or a click),
+ * none of them may move what is behind it.
+ *
+ * @param {KeyboardEvent} event a keydown seen on the window.
+ * @returns {boolean}
+ */
+export function menuOwnsKey(event) {
+  if (!MENU_KEYS.includes(event.key)) return false;
+  const target = event.target;
+  if (!(target instanceof Element)) return false;
+  if (target.closest(MENU_SELECTOR)) return true;
+  const trigger = target.closest(MENU_TRIGGER_SELECTOR);
+  if (!trigger) return false;
+  return (
+    event.key === "ArrowDown" ||
+    event.key === "ArrowUp" ||
+    trigger.getAttribute("aria-expanded") === "true"
+  );
+}
+
 /**
  * @param {KeyboardEvent} event keydown on the `.ctx-menu` surface.
  * @returns {boolean} whether the key moved focus, so a caller with keys of its

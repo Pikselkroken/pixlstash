@@ -203,6 +203,43 @@ describe("the lightbox toolbar is navigation, filing and view", () => {
   });
 });
 
+describe("arrows on a menu's trigger", () => {
+  // Up and Down on a trigger open its menu or step into it, and while the menu
+  // is open focus can stay on the trigger (opened with Enter or a click).
+  it("leave the picture where it is", async () => {
+    const wrapper = await openMeasured();
+    const src = () => wrapper.find(".lightbox-img").attributes("src");
+    const before = src();
+    const page = document.createElement("div");
+    page.innerHTML =
+      '<button type="button" class="open" aria-haspopup="menu" aria-expanded="true">Run</button>' +
+      '<button type="button" class="shut" aria-haspopup="menu" aria-expanded="false">Rate</button>';
+    document.body.appendChild(page);
+    const open = page.querySelector(".open");
+    const shut = page.querySelector(".shut");
+    try {
+      for (const [target, key] of [
+        [open, "ArrowRight"],
+        [open, "ArrowDown"],
+        [shut, "ArrowDown"],
+        [shut, "ArrowUp"],
+      ]) {
+        press(key, { target });
+        await flush();
+        await flush();
+        expect(src(), `${key} on .${target.className}`).toBe(before);
+      }
+      // A closed trigger's Left and Right are no menu's keys: they step.
+      press("ArrowRight", { target: shut });
+      await flush();
+      await flush();
+      expect(src()).not.toBe(before);
+    } finally {
+      page.remove();
+    }
+  });
+});
+
 describe("hidden chrome", () => {
   const hidden = (wrapper) =>
     wrapper.find(".lightbox-shell").classes().includes("chrome-hidden");

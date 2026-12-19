@@ -1569,6 +1569,7 @@ import {
   letterFromEvent,
 } from "../../utils/shortcutKeys";
 import { isImeKey } from "../../utils/keyboard";
+import { menuOwnsKey } from "../../utils/menuKeyboard";
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -3999,6 +4000,9 @@ function handleKeydown(e) {
   // So does a dialog over it (the Scrapheap's Delete forever confirm): an
   // arrow under it would move the picture its confirm is about.
   if (document.querySelector(".v-overlay--active.v-dialog")) return;
+  // An arrow on a menu's trigger opens the menu, or belongs to it while it is
+  // open: it must not also step the picture behind it.
+  if (menuOwnsKey(e)) return;
   if (filmstripMenu.value) {
     if (e.key === "Escape") closeFilmstripMenu();
     return;

@@ -220,7 +220,8 @@ describe("useGridKeyboardNav - keys pressed in a dialog or menu", () => {
     document.body.appendChild(page);
     try {
       for (const [selector, keys] of [
-        [".sort", ["ArrowDown", "ArrowUp"]],
+        // An open menu's trigger: none of the menu's keys reach the grid.
+        [".sort", ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]],
         [".more", ["ArrowDown", "ArrowUp"]],
         [".row", ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]],
       ]) {
