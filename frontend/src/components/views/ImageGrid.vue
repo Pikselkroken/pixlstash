@@ -8328,17 +8328,19 @@ const emptyStateLoading = computed(
 // The fetched set counted the way the load folds it: a stack opened in place
 // spreads its members over several tiles but is still one match, as it is in
 // the strip's "of M" (stack leaders). A load that keeps every row (Random, the
-// Scrapheap) counts every row.
+// Scrapheap) counts every row. With no stack open the length is the count, so
+// a thumbnail landing does not walk the whole library.
 const matchedCardCount = computed(() => {
   const images = allGridImages.value;
-  if (!loadFoldsStacks.value) return images.length;
-  const openStacks = new Set();
+  const open = expandedStackIds.value;
+  if (!loadFoldsStacks.value || !open.size) return images.length;
+  const counted = new Set();
   let count = 0;
   for (const img of images) {
-    if (isStackExpandedForImage(img)) {
-      const stackId = getPictureStackId(img);
-      if (openStacks.has(stackId)) continue;
-      openStacks.add(stackId);
+    const stackId = getPictureStackId(img);
+    if (stackId && open.has(stackId)) {
+      if (counted.has(stackId)) continue;
+      counted.add(stackId);
     }
     count += 1;
   }
