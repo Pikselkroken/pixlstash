@@ -742,6 +742,50 @@ describe('comfyuiOpenTarget — the Open in ComfyUI channel opens only a workflo
     }
   });
 
+  it('accepts the link Clone & edit builds, for every operation there is, and only that', () => {
+    // The ids are the frontend's: one added there and not here is a button the
+    // desktop app refuses to act on.
+    const operations = [
+      ...readFileSync(
+        join(__dirname, '..', '..', '..', 'frontend', 'src', 'utils', 'workflowOperations.js'),
+        'utf8',
+      ).matchAll(/^ {4}id: "(\w+)",$/gm),
+    ].map((match) => match[1]);
+    assert.equal(operations.length, 6);
+    const link = (extra: Record<string, string>) => {
+      const url = new URL('http://127.0.0.1:8188/');
+      url.searchParams.set('pixlstash_workflow', `manual:${MINTED}`);
+      for (const [name, value] of Object.entries(extra)) url.searchParams.set(name, value);
+      return url.toString();
+    };
+    const why = 'It samples in 2 passes (a refiner or a hires fix).';
+    for (const operation of operations) {
+      for (const good of [
+        link({ pixlstash_guide: operation }),
+        link({ pixlstash_guide: operation, pixlstash_guide_why: why }),
+        // The longest reason there can be, in the script that encodes longest.
+        link({ pixlstash_guide: operation, pixlstash_guide_why: '\u754c'.repeat(200) }),
+      ]) {
+        assert.equal(comfyuiOpenTarget(good), good, good);
+      }
+    }
+    for (const bad of [
+      link({ pixlstash_guide: 'upscale' }),
+      link({ pixlstash_guide: '' }),
+      link({ pixlstash_guide: 'constructor' }),
+      link({ pixlstash_guide_why: why }),
+      link({ pixlstash_guide_why: why, pixlstash_guide: 'inpaint' }),
+      link({ pixlstash_guide: 'inpaint', pixlstash_guide_why: 'x'.repeat(201) }),
+      link({ pixlstash_guide: 'inpaint', pixlstash_original: '1' }),
+      link({ pixlstash_original: '1', pixlstash_guide: 'inpaint' }),
+      link({ pixlstash_guide: 'inpaint', next: 'http://example.com' }),
+      link({ pixlstash_guide: 'inpaint', pixlstash_guide_why: why, next: '1' }),
+      `${link({ pixlstash_guide: 'inpaint' })}&pixlstash_guide=inpaint`,
+    ]) {
+      assert.equal(comfyuiOpenTarget(bad), null, bad);
+    }
+  });
+
   it('accepts the link the Run popup builds for a run the backend holds, and only that', () => {
     const RUN = 'c'.repeat(32);
     const url = new URL('http://127.0.0.1:8188/');

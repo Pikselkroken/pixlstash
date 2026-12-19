@@ -1220,6 +1220,18 @@ describe("useUpdatesSocket: pictures were stacked elsewhere (#3773)", () => {
     expect(wsStore.wsStackUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
   });
 
+  it("signals the lightbox for a reorder in another window (#4015)", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(
+      stacked({
+        origin_client_id: "the-other-window",
+        fields: ["stack_position"],
+      }),
+    );
+    expect(wsStore.wsStackUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+  });
+
   it("stays put for this window's own stack, folded where it was made", () => {
     connect();
     const wsStore = useWsStore();
@@ -1241,6 +1253,36 @@ describe("useUpdatesSocket: pictures were stacked elsewhere (#3773)", () => {
       stacked({ origin_client_id: "the-other-window", fields: ["stack_count"] }),
     );
     expect(wsStore.wsStackUpdate.key).toBe(0);
+  });
+});
+
+// The wire that carries a rating, a heart or the undo of one to the open
+// lightbox, whose filmstrip shows them from a frozen snapshot (#3826).
+describe("useUpdatesSocket: pictures were rated (#3826)", () => {
+  const rated = (extra) => ({
+    type: "pictures_changed",
+    change_kind: "updated",
+    picture_ids: [5, 9],
+    origin_client_id: "some-tab",
+    ...extra,
+  });
+
+  it("signals the lightbox, also for this window's own undo", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(rated());
+    expect(wsStore.wsRatingUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+    receive(rated({ origin_client_id: wsStore.clientId, source: "ui" }));
+    expect(wsStore.wsRatingUpdate.key).toBe(2);
+  });
+
+  it("stays put for background work, a delete and a change that names its field", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(rated({ origin_client_id: null }));
+    receive(rated({ change_kind: "removed" }));
+    receive(rated({ fields: ["detections"] }));
+    expect(wsStore.wsRatingUpdate.key).toBe(0);
   });
 });
 
