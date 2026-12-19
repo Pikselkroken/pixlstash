@@ -303,14 +303,22 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
 
   const aggregatedPredictions = computed(() => {
     if (!fetchedPredictionData.value.length) return [];
-    const confirmedAll = new Set(
-      tagsOnAll.value.map((t) => t.name.toLowerCase()),
-    );
+    // A picture that has the tag is not one it was rejected on, whatever its
+    // prediction row's status says (the status is review state, not a read of
+    // the applied tags). Judged per picture, so a tag on 2 of 3 counts 1, and
+    // Accept confirms it on that 1 only.
+    const applied = new Set();
+    for (const img of fetchedTagData.value) {
+      for (const t of img.tags || []) {
+        const name = typeof t === "string" ? t : t.tag;
+        if (name) applied.add(`${Number(img.id)}:${name.toLowerCase()}`);
+      }
+    }
     const freq = new Map();
     for (const { id, predictions } of fetchedPredictionData.value) {
       for (const p of predictions) {
         const key = p.tag.toLowerCase();
-        if (confirmedAll.has(key)) continue;
+        if (applied.has(`${Number(id)}:${key}`)) continue;
         // Skip synthetic `manual` rows: these are human-label ledger entries with a
         // placeholder confidence (1.0/0.0), not tagger predictions. A manually
         // removed tag would otherwise resurface here as a high-confidence "suggested
