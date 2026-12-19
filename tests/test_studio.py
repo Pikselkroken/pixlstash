@@ -144,6 +144,152 @@ def test_a_three_person_shot_names_everyone_in_their_outfit_with_the_prop_held()
     assert shot["loras"] == []
 
 
+def test_a_word_that_holds_side_is_not_the_side_angle():
+    people, outfits, cast = _three_people()
+    basket = {32: Item("Basket", "a wicker basket", [81, 82, 83, 84])}
+    mira = {**cast[0], "pose": "from_side"}
+    juno = {**cast[1], "pose": "standing beside the taxi"}
+    theo = {**cast[2], "pose": "turned sideways"}
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[{"set_id": 32, "state": "with bread and fruit inside", "box": None}],
+    )
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props=basket
+    )
+    # Juno's and the basket's Front angles; Mira's and Theo's Side.
+    assert shot["references"] == [10, 100, 43, 51, 63, 81]
+
+
+def test_people_standing_side_by_side_are_seen_from_the_front():
+    people, outfits, cast = _three_people()
+    mira = {**cast[0], "pose": "standing side  by\nside with them"}
+    juno = {**cast[1], "pose": "standing side by side with Theo"}
+    theo = {**cast[2], "pose": "side-by-side with Juno"}
+    scene = _scene(cast=[mira, juno, theo])
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props={}
+    )
+    # All three outfits' Front angles.
+    assert shot["references"] == [10, 100, 41, 51, 61]
+
+
+def test_three_quarter_written_with_a_space_is_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    juno = {**cast[1], "pose": "three quarter view"}
+    shot = compose_shot(
+        _scene(cast=[juno]), location=STREET, people=people, outfits=outfits, props={}
+    )
+    # Juno's ¾ angle.
+    assert shot["references"] == [10, 52]
+
+
+def test_a_fill_level_or_a_sleeve_length_is_not_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    props = {
+        32: Item("Basket", "a wicker basket", [81, 82, 83, 84]),
+        33: Item("Jug", "a glass jug", [91, 92, 93, 94]),
+        34: Item("Glass", "a wine glass", [111, 112, 113, 114]),
+        35: Item("Cup", "a tea cup", [121, 122, 123, 124]),
+    }
+    mira = {**cast[0], "pose": "in three quarter length sleeves"}
+    juno = {**cast[1], "pose": "in a three-quarter-length coat"}
+    theo = {**cast[2], "pose": "turned three quarters to the left"}
+    states = ["three quarters full", "three quarter full of water"]
+    states += ["three-quarters empty", "¾ full"]
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[
+            {"set_id": set_id, "state": state, "box": None}
+            for set_id, state in zip(props, states)
+        ],
+    )
+    shot = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=props,
+        max_references=9,
+    )
+    # Theo's ¾ angle; every other outfit's and prop's Front.
+    assert shot["references"] == [10, 100, 41, 51, 62, 81, 91, 111, 121]
+
+
+def test_a_three_quarter_turn_in_a_full_body_shot_is_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    mira = {**cast[0], "pose": "three-quarter full-body pose"}
+    juno = {**cast[1], "pose": "3/4 full body view"}
+    theo = {**cast[2], "pose": "three quarter full-length portrait"}
+    scene = _scene(cast=[mira, juno, theo])
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props={}
+    )
+    # All three outfits' ¾ angles.
+    assert shot["references"] == [10, 100, 42, 52, 62]
+
+
+def test_a_sleeve_an_amount_or_a_longer_number_is_not_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    props = {
+        32: Item("Basket", "a wicker basket", [81, 82, 83, 84]),
+        33: Item("Jug", "a glass jug", [91, 92, 93, 94]),
+        34: Item("Glass", "a wine glass", [111, 112, 113, 114]),
+        35: Item("Cup", "a tea cup", [121, 122, 123, 124]),
+        36: Item("Book", "a paperback", [131, 132, 133, 134]),
+    }
+    mira = {**cast[0], "pose": "in three-quarter sleeves"}
+    juno = {**cast[1], "pose": "in a 3/4 sleeve top"}
+    theo = {**cast[2], "pose": "wearing number 13/4"}
+    states = ["three quarters eaten", "three-quarters filled"]
+    states += ["three quarters drunk", "three quarters of the way full"]
+    states += ["open at page 3/45"]
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[
+            {"set_id": set_id, "state": state, "box": None}
+            for set_id, state in zip(props, states)
+        ],
+    )
+    shot = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=props,
+        max_references=10,
+    )
+    # Every outfit's and prop's Front angle.
+    assert shot["references"] == [10, 100, 41, 51, 61, 81, 91, 111, 121, 131]
+
+
+def test_a_dash_or_a_spaced_slash_is_read_as_a_hyphen_or_a_slash():
+    people, outfits, cast = _three_people()
+    basket = {32: Item("Basket", "a wicker basket", [81, 82, 83, 84])}
+    mira = {**cast[0], "pose": "standing side\u2014by\u2014side with Juno"}
+    juno = {**cast[1], "pose": "three\u2013quarter view"}
+    theo = {**cast[2], "pose": "3 / 4 view"}
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[{"set_id": 32, "state": "turned threequarter", "box": None}],
+    )
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props=basket
+    )
+    # Mira's Front angle; Juno's, Theo's and the basket's ¾.
+    assert shot["references"] == [10, 100, 41, 52, 62, 82]
+
+
+def test_a_non_breaking_hyphen_parts_words_as_a_hyphen_does():
+    people, outfits, cast = _three_people()
+    juno = {**cast[1], "pose": "three\u2011quarter view"}
+    shot = compose_shot(
+        _scene(cast=[juno]), location=STREET, people=people, outfits=outfits, props={}
+    )
+    # Juno's ¾ angle.
+    assert shot["references"] == [10, 52]
+
+
 def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
     people, outfits, cast = _three_people()
     shot = compose_shot(

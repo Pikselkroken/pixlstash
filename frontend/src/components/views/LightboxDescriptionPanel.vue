@@ -270,6 +270,7 @@
         :class="{ 'description-editor--sentinel': isSentinelDescription }"
         :role="showTabs ? 'tabpanel' : undefined"
         :aria-labelledby="showTabs ? descTabId : undefined"
+        @focusout="onEditorFocusOut"
       >
         <div class="description-field">
           <textarea
@@ -304,6 +305,7 @@
               type="button"
               aria-label="Save description"
               :disabled="isSavingDescription"
+              @mousedown.prevent
               @click.stop="saveDescription"
             >
               <Tooltip
@@ -320,6 +322,7 @@
               type="button"
               aria-label="Cancel editing"
               :disabled="isSavingDescription"
+              @mousedown.prevent
               @click.stop="cancelEditDescription"
             >
               <Tooltip
@@ -581,6 +584,19 @@ watch(
   },
 );
 
+// An edit belongs to the picture it began on. Stepping to another picture
+// (the wheel, the filmstrip) ends it, as the lightbox drops its other
+// per-picture state, so Save or Enter cannot write it onto the next one.
+// A refetch of the same picture keeps it.
+watch(
+  () => props.image?.id,
+  (id, previousId) => {
+    if (isEditingDescription.value && String(id) !== String(previousId)) {
+      cancelEditDescription();
+    }
+  },
+);
+
 const canCopyDescription = computed(() => {
   if (isSentinelDescription.value) return false;
   const source = isEditingDescription.value
@@ -591,6 +607,8 @@ const canCopyDescription = computed(() => {
 
 function startEditDescription() {
   if (!props.image || isSentinelDescription.value) return;
+  // An edit already open keeps its draft when focus or a click comes back.
+  if (isEditingDescription.value) return;
   descriptionDraft.value = props.image?.description || "";
   isEditingDescription.value = true;
   nextTick(() => {
@@ -623,6 +641,15 @@ function onFieldFocus() {
 
 function onFieldBlur() {
   fieldFocused.value = false;
+}
+
+// Leaving the editor cancels the edit. Focus that moves from the field to
+// its own Save or Cancel button stays inside, so the click still lands.
+// A save in flight disables Save, and the browser then moves focus off it;
+// that is not the person leaving, and a failed save must keep the text.
+function onEditorFocusOut(event) {
+  if (isSavingDescription.value) return;
+  if (event.currentTarget.contains(event.relatedTarget)) return;
   cancelEditDescription();
 }
 

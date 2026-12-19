@@ -158,7 +158,7 @@ describe("forced colors: tabs and colour swatches", () => {
     for (const [path, selector] of [
       [
         "../components/io/RunDialog.vue",
-        '.rund-tab[aria-selected="true"]::after',
+        '.rund-face-row[aria-selected="true"]::after',
       ],
       [
         "../components/io/PhotosImportDialog.vue",

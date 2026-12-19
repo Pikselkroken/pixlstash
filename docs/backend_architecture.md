@@ -386,6 +386,7 @@ Key endpoints (see the auto-generated index below for the full set):
 | GET | `/pictures/export` | Start async ZIP export |
 | GET | `/pictures/export/status?task_id=…` | Export progress |
 | GET | `/pictures/export/download/{task_id}` | Download finished ZIP |
+| POST | `/pictures/export/cancel/{task_id}` | Stop a running export (Abort); drop a finished one |
 | POST | `/pictures/share-copies` | Share-ready copies in a staging folder (see below) |
 | GET | `/open-with?picture_id=` | Apps the host OS offers for the picture's type (see below) |
 | POST | `/open-with` | Open an edit copy in one of them (see below) |
@@ -836,6 +837,7 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/pictures/detect                                                       | pictures        | Detect objects in pictures                                    |
 | GET    | /api/v1/pictures/export                                                       | pictures        | Start picture export job                                      |
 | POST   | /api/v1/pictures/export                                                       | pictures        | Start picture export job for a selection                      |
+| POST   | /api/v1/pictures/export/cancel/{task_id}                                      | pictures        | Cancel export job                                             |
 | GET    | /api/v1/pictures/export/download/{task_id}                                    | pictures        | Download completed export                                     |
 | POST   | /api/v1/pictures/export/folder                                                | pictures        | Start picture export-to-folder job                            |
 | POST   | /api/v1/pictures/export/folder/selection                                      | pictures        | Start picture export-to-folder job for a selection            |
@@ -2879,7 +2881,7 @@ only gains tables and columns older builds ignore (`hub/schema.py`).
 - File-based **SQLite** at `{image_root}/vault.db`
 - All writes are serialised through `VaultDatabase`'s task queue (single writer); reads run in parallel.
 - **No model inference runs inside a database task.** An encode on the writer thread blocks every write for the length of the model call. Encode on the calling thread and pass the result in as a value: text search (`GET /pictures/search`) and export by query encode before their database task, and `Picture.semantic_search` takes `query_embedding` / `clip_query_embedding`. `tests/test_server.py` asserts both routes encode off the writer thread.
-- **A request's read-only work goes on the read path** (`run_immediate_read_task`), not the writer queue. `DBPriority.IMMEDIATE` only jumps the queue; it still waits for the task in flight, and on a library that is still importing or tagging there is always one, so the waits add up past the browser's 60 s timeout (#3230). Text search and the reads that draw its results (`POST /pictures/thumbnails`, `GET /pictures/{id}/tags`, `GET /pictures/{id}/{field}`), `GET /tags`, `POST /pictures/tags/bulk_fetch` and every vault read in `model_shelf_service` (only `replace_attachments` writes) read this way. A read-path read sees the last commit, not a write still in flight on the writer. `tests/test_pictures_stream.py::test_text_search_and_tag_reads_answer_while_the_writer_is_held` and `tests/test_model_shelf_api.py::test_the_shelf_lists_answer_while_the_vault_writer_is_held` hold the writer and require an answer.
+- **A request's read-only work goes on the read path** (`run_immediate_read_task`), not the writer queue. `DBPriority.IMMEDIATE` only jumps the queue; it still waits for the task in flight, and on a library that is still importing or tagging there is always one, so the waits add up past the browser's 60 s timeout (#3230). Text search and the reads that draw its results (`POST /pictures/thumbnails`, `GET /pictures/{id}/tags`, `GET /pictures/{id}/{field}`), `GET /tags`, `POST /pictures/tags/bulk_fetch` and every vault read in `model_shelf_service` (only `replace_attachments` writes) read this way. So do the stack reads (`GET /stacks/{id}`, `GET /stacks/{id}/pictures`, `GET /pictures/{id}/stack`; the owner's first read of a stack with no stored order still writes that order on the writer), `GET /reference-folders`, the project reads (`GET /projects/{id_or_name}`, its `picture_sets`, its attachment list and download), `GET /characters/{id}/reference_pictures`, `GET /operations/{id}`, and `GET /training/dataset` and `GET /training/sample-prompts` with the training-set reads behind them (`ExportUtils._training_pictures`, `training_facts`). A read-path read sees the last commit, not a write still in flight on the writer. Do not nest one: the engine lock is not re-entrant, so a read-path callable never calls `run_immediate_read_task` itself. `tests/test_pictures_stream.py::test_text_search_and_tag_reads_answer_while_the_writer_is_held`, `tests/test_pictures_stream.py::test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held` and `tests/test_model_shelf_api.py::test_the_shelf_lists_answer_while_the_vault_writer_is_held` hold the writer and require an answer.
 - **A slow writer task names itself.** A task that waited or ran past `SLOW_DB_TASK_S` (2 s) logs one `Slow DB task` warning with its function's module, name and line, its priority, both times and the queue depth behind it. The one that *ran* long is the cause; the ones that *waited* long are what it held up, such as a request's create or delete timing out in the browser.
 - **An ordered read of one row carries `.limit(1)`.** `Result.first()` and `.scalar()` add no `LIMIT`, and an ORM result is buffered, so `session.exec(select(Model).order_by(...)).first()` fetches and builds every matching row to keep one. The "newest applied operation" lookups behind undo, redo and `GET /operations/undo-state` did this over the whole history, on the writer queue, so they slowed down as the history grew. `tests/test_architecture_guardrails.py::test_no_ordered_select_is_reduced_to_one_row_without_a_limit` fails on the shapes it follows; the comment above it lists the shapes it lets through. The legacy `Query.first()` adds the `LIMIT` itself.
 
@@ -3914,9 +3916,11 @@ back, and its upsert clears `dismissed`. A built-in deleted before this kept
 no row and is listed once more. **A built-in a release renames** is moved,
 not filed again: `BUILTIN_RENAMES` (old file name to new) re-keys its origin row
 (`_rename_builtin`), and renames the copy when its name still says the old stem.
-**A built-in a release retires** (`BUILTIN_RETIRED`) is hidden once, if the
-owner never edited it, and its row is re-keyed `retired:<name>` so a copy the
-owner shows again stays shown (`_retire_builtin`). Both run first in
+**A built-in a release retires** (`BUILTIN_RETIRED`) is hidden once, in every
+library, if the owner never edited it, and its row is re-keyed
+`retired-everywhere:<name>` so a copy the owner shows again stays shown
+(`_retire_builtin`). A row under the older `retired:<name>` was hidden only in
+the library open at start-up, so it is retired once more. Both run first in
 `list_builtin_workflows`, under `INBOX_LOCK`. **A release that changes a built-in's file updates
 the copy the owner never edited** (`refresh_builtin_workflow`, from the same
 start-up pass, for each live one): the origin row's `content_hash` is the file
@@ -6397,7 +6401,7 @@ It is follow-up work. Do not read rule 2 as covering it.
 
 **Residual inline exception — 4 name-derived routes.** Four `*_SCOPED` routes resolve their object id from a *name* rather than a numeric path id: `GET /projects/{project_name}/characters/{character_name}`, `GET /projects/{project_name}/picture_sets/{picture_set_name}`, `GET /projects/{id_or_name}`, and `GET /projects/{id_or_name}/picture_sets`. The gate cannot resolve name→id without duplicating each handler's own int-or-name lookup — a gate/handler divergence risk, the exact defect this refactor exists to kill. These carry `resolved_inline=True` in the registry and KEEP their inline check as the live enforcement. This is the only place an inline object check remains; it retires when a shared name→id resolver exists. Two of the four (`GET /projects/{id_or_name}` and `GET /projects/{id_or_name}/picture_sets`) had their inline `_require_scope_allows_project` **replaced** by `enforce_project_path_scope`, and the other two gained it *in addition to* their `_require_scope_allows_{character,picture_set}` check: all four also name a **project** in the path, which is a second question the gate cannot see, and answering it after resolving the project made the routes a project-existence oracle (#708 condition 2 — see §16.6 for the reproduction and the uniform-refusal rule). (Two aggregate-summary handlers, `get_characters_summary` and `get_project_summary`, also retain a small inline `ALL`/`UNASSIGNED` guard that doubles as input validation; the gate independently fails those closed for a scoped token, so the inline guard is defence-in-depth, not the sole enforcement.)
 
-**Who started an export is not object scope, and the gate does not answer it.** `GET /pictures/export` is `scoped_list`, so a share token may start a ZIP export of its own scope, which keeps `GET /pictures/export/status` and `GET /pictures/export/download/{task_id}` at `any_token`. The task id is all those two take, so each export records its starter at creation (`principal`: `("owner",)` for the owner, `("token", <public_id>)` for a scoped token, keyed on the public id for the reason in §16.5) and both routes answer only that starter (`owned_export` in `routes/pictures/_export.py`). Any other credential gets exactly the 404 an unknown id gets, so a refusal does not confirm the id. This is an ownership check on an in-memory task, the same shape as the guest-score routes' `token_public_id` match, not a library-object check the registry could declare; `tests/test_read_token_security.py::TestResourceScopedReadTokenIsolation::test_an_export_answers_only_the_credential_that_started_it` holds both directions.
+**Who started an export is not object scope, and the gate does not answer it.** `GET /pictures/export` is `scoped_list`, so a share token may start a ZIP export of its own scope, which keeps `GET /pictures/export/status` and `GET /pictures/export/download/{task_id}` at `any_token`. The task id is all those two take, so each export records its starter at creation (`principal`: `("owner",)` for the owner, `("token", <public_id>)` for a scoped token, keyed on the public id for the reason in §16.5) and both routes answer only that starter (`owned_export` in `routes/pictures/_export.py`). Any other credential gets exactly the 404 an unknown id gets, so a refusal does not confirm the id. This is an ownership check on an in-memory task, the same shape as the guest-score routes' `token_public_id` match, not a library-object check the registry could declare; `tests/test_read_token_security.py::TestResourceScopedReadTokenIsolation::test_an_export_answers_only_the_credential_that_started_it` holds both directions. `POST /pictures/export/cancel/{task_id}` (Abort) is `owner_only`, because a READ token cannot send a POST, and it makes the same starter check: the owner gets the unknown-id 404 on a share token's export, which runs on (`test_only_the_starter_can_cancel_an_export` in the same class).
 
 ### 16.2 Centralised authorization chokepoint (SHIPPED — the authz gate)
 
@@ -11855,12 +11859,21 @@ stage is refused rather than half taken out. Then:
 All or nothing: the work is done on a copy and written back only when every
 node of the stage went. A node that cannot go (a FaceDetailer whose MASK or
 DETAILER_PIPE is read, a class this ComfyUI does not know, a pixel-space hires
-fix, a graph that loops) raises `LookupError`
+fix, a SeedVR2 node feeding a sampler, a graph that loops) raises `LookupError`
 naming it, which the run reports as `stage_not_skippable: {stage, message}`.
+Only a sampler some output reads counts here: ComfyUI never runs the others.
 It blocks the card, `allow_unchecked` included, and **never falls back to a
 full run**: the owner asked for a run without the stage. With ComfyUI
 unreachable a graph holding the stage is refused the same way; one without it
 has nothing to skip.
+
+**SeedVR2 goes with the upscale stage.** `node_groups` leaves SeedVR2 out
+(#1939), so for `upscale` `bypass_stage` also takes the SeedVR2 nodes
+`special_groups` shows the stage for; their loaders go in the prune. The
+SeedVR2 pack's `SeedVR2VideoUpscaler` is bypassed onto its `image`. A SeedVR2
+node that feeds a sampler is refused, never left alone as an input step: in
+ComfyUI's own SeedVR2 pass that sampler is the upscale, and a SeedVR2 node left
+in would keep upscaling while the card shows the stage switched off.
 
 #### Adding an upscale (#1868)
 

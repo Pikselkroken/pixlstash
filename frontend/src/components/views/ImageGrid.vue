@@ -1475,6 +1475,7 @@ import {
   startExport,
   startFolderExport,
   getExportStatus,
+  cancelExport,
   downloadExport,
   listPicturesByIds,
   rotatePictures,
@@ -1560,6 +1561,7 @@ import {
   getStackPositionValue,
   groupCardsByStackId,
   indexCardsById,
+  rawRows,
   selectNewestStackMember,
   shouldShowStackBadge,
 } from "../../utils/stack.js";
@@ -2956,6 +2958,12 @@ watch(
   },
 );
 
+// Above this many pictures a descriptions_changed event refreshes no cards.
+// Cards show no description, so a bulk reset or a folder's sidecar read-in
+// would only cost one metadata read per card. The rail and the lightbox
+// re-read their own picture from the same event.
+const MAX_DESCRIPTION_CARD_REFRESH = 50;
+
 watch(
   () => wsStore.wsDescriptionUpdate,
   (payload) => {
@@ -2967,6 +2975,7 @@ watch(
       ? payload.pictureIds
       : [];
     if (!pictureIds.length) return;
+    if (pictureIds.length > MAX_DESCRIPTION_CARD_REFRESH) return;
     for (const id of pictureIds) {
       refreshGridImage(id);
     }
@@ -4387,11 +4396,7 @@ async function deleteSelected(
   // holds only leaders, so we refetch to bring the promoted leader/members back.
   let deletedExpandedStackLeader = false;
   if (!isScrapheapSelection) {
-    const imageById = new Map(
-      (allGridImages.value || [])
-        .filter((img) => img && img.id != null)
-        .map((img) => [String(img.id), img]),
-    );
+    const imageById = indexCardsById(rawRows(allGridImages.value));
 
     const resolved = new Set();
     const collapsedStackIds = new Set();
@@ -4588,7 +4593,8 @@ async function deleteSelected(
       preserveScrollOnNextFetch.value = true;
       debouncedFetchAllGridImages();
     }
-    emit("refresh-sidebar");
+    // Lightbox deletes ask once per run of them (`handleLightboxDelete`).
+    if (!lightboxDelete) emit("refresh-sidebar");
     if (moveTo) {
       showLibraryMoveNotice(moveTo, {
         movedCount: movedIds.size,
@@ -6513,7 +6519,7 @@ const allGridImagesLength = computed(() => allGridImages.value?.length ?? 0);
 // pictures, unprobed videos) fall back to square so justified packing never
 // divides by zero.
 const gridAspectRatios = computed(() =>
-  (allGridImages.value || []).map(displayedAspectRatio),
+  rawRows(allGridImages.value).map(displayedAspectRatio),
 );
 
 const {
@@ -7218,23 +7224,22 @@ usePublishTransientProgress(() => ({
 // shows its size as the "of N".
 const filterCountBaseQuery = computed(() => buildFilterCountBaseQuery());
 
-// ── Character membership undo/redo must reconcile a character grid ───
-// The history endpoint changes the face metadata and the operation store updates
+// ── Membership undo/redo must reconcile a view scoped by it ───────────
+// The history endpoint changes the membership and the operation store updates
 // its history/receipt, but the resulting pictures_changed event carries this
 // tab's own origin and is deliberately suppressed by the realtime grid sync.
-// That leaves a character view showing pictures whose assignment was just
-// undone or redone until an unrelated full refresh. Subscribe to the completed
-// shared history action, as DuplicateQueue does for its domain state, and
-// re-read only when character membership can affect the active grid.
-const CHARACTER_MEMBERSHIP_HISTORY_ACTIONS = new Set([
+// That leaves a person, project or set view showing pictures whose membership
+// was just undone or redone, and missing the ones it put back, until an
+// unrelated full refresh. A stack change is the same in every view: the grid
+// folds each stack to its cover, so an undone stack keeps its members hidden
+// and a redone one leaves them loose. Subscribe to the completed shared
+// history action, as DuplicateQueue does for its domain state, and re-read
+// only when the undone membership can affect the active grid.
+const MEMBERSHIP_HISTORY_ACTIONS = new Set([
   "undo",
   "undoTo",
   "undoBatchById",
   "redo",
-]);
-const CHARACTER_MEMBERSHIP_OP_TYPES = new Set([
-  "characters.assign",
-  "characters.unassign",
 ]);
 
 const isCharacterScopedView = computed(() => {
@@ -7249,8 +7254,30 @@ const isCharacterScopedView = computed(() => {
   ].includes(key);
 });
 
+// Operation type -> whether the active grid is scoped by what it changes.
+// Adding pictures to a set that belongs to a project also puts them in that
+// project, so a set change can move pictures in a project view too. Stack
+// changes, including the duplicate-review verdicts that stack or unstack
+// pictures, fold or unfold cards in any view.
+const setOrProjectScopedView = () =>
+  hasSetSelection.value || isProjectScopedView.value;
+const anyView = () => true;
+const MEMBERSHIP_OP_SCOPES = {
+  "stacks.create": anyView,
+  "stacks.dissolve": anyView,
+  "dedup.stack": anyView,
+  "dedup.split_stack": anyView,
+  "dedup.reopen": anyView,
+  "characters.assign": () => isCharacterScopedView.value,
+  "characters.unassign": () => isCharacterScopedView.value,
+  "pictures.project": () => isProjectScopedView.value,
+  "picture_sets.members.add": setOrProjectScopedView,
+  "picture_sets.members.remove": setOrProjectScopedView,
+  "picture_sets.members.replace": setOrProjectScopedView,
+};
+
 /** Operations a history action is about to touch, before its stack moves. */
-function characterMembershipHistoryTargets(name, args) {
+function membershipHistoryTargets(name, args) {
   if (name === "undo") {
     const id = args?.[0]?.operationId;
     const target =
@@ -7276,22 +7303,18 @@ function characterMembershipHistoryTargets(name, args) {
 }
 
 operationStore.$onAction(({ name, args, after }) => {
-  if (!CHARACTER_MEMBERSHIP_HISTORY_ACTIONS.has(name)) return;
-  const targets = characterMembershipHistoryTargets(name, args);
-  if (
-    !targets.some((op) =>
-      CHARACTER_MEMBERSHIP_OP_TYPES.has(String(op?.op_type || "")),
-    )
-  ) {
-    return;
-  }
+  if (!MEMBERSHIP_HISTORY_ACTIONS.has(name)) return;
+  const scopes = membershipHistoryTargets(name, args)
+    .map((op) => MEMBERSHIP_OP_SCOPES[String(op?.op_type || "")])
+    .filter(Boolean);
+  if (!scopes.length) return;
 
   after(async (result) => {
     // History actions return null on failure; `undoTo` returns the number of
     // operations actually reverted, including a partial successful walk. A
     // failed undo or redo must leave the current grid untouched.
     const succeeded = name === "undoTo" ? Number(result) > 0 : result != null;
-    if (!succeeded || !isCharacterScopedView.value) return;
+    if (!succeeded || !scopes.some((inScope) => inScope())) return;
     if (lightboxOpen.value) {
       pendingLightboxGridRefresh.value = true;
       return;
@@ -7815,6 +7838,8 @@ function closeLightbox(returnToOrigin = true) {
   // Read before the lightbox goes: the picture it ended on, not the one it
   // was opened on.
   const lastShown = lightboxRef.value?.currentPicture?.() ?? null;
+  // Before anything below counts on the grid's rows or their places.
+  collapseEndedGhosts();
   lightboxOpen.value = false;
   lightboxImageId.value = null;
   lightboxInitialExpandedStackIds.value = [];
@@ -7886,7 +7911,7 @@ function closeLightbox(returnToOrigin = true) {
  */
 function selectAndRevealPicture(picture) {
   if (picture?.id == null) return;
-  const list = allGridImages.value || [];
+  const list = rawRows(allGridImages.value);
   let idx = list.findIndex((img) => String(img?.id) === String(picture.id));
   const stackId = getPictureStackId(picture);
   if (idx < 0 && stackId) {
@@ -9286,6 +9311,7 @@ function openLightboxSegmentDialog() {
 // and never queue auto-repeats or a second delete of the last visible picture.
 const pendingLightboxDeletes = new Set();
 let lightboxDeleteTail = Promise.resolve();
+let sidebarOwedForLightboxDeletes = false;
 
 async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
   const requested = options?.ids ?? (img?.id == null ? [] : [img.id]);
@@ -9331,12 +9357,17 @@ async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
       gesture,
     );
     if (!gesture.cancelled && removed.length) {
+      sidebarOwedForLightboxDeletes = true;
       leaveDeletedLightboxPictures(removed);
     }
   } finally {
     clearPreview?.();
     unregister();
     for (const id of ids) pendingLightboxDeletes.delete(String(id));
+    if (sidebarOwedForLightboxDeletes && !pendingLightboxDeletes.size) {
+      sidebarOwedForLightboxDeletes = false;
+      emit("refresh-sidebar");
+    }
     release();
   }
 }
@@ -9714,7 +9745,7 @@ watch(ghostedIdSet, (set) => {
 watch(allGridImages, () => {
   if (operationStore.ghostState !== GHOST_PENDING) return;
   const present = new Set(
-    (allGridImages.value || []).map((img) => String(getPictureId(img?.id))),
+    rawRows(allGridImages.value).map((img) => String(getPictureId(img?.id))),
   );
   const anyGone = operationStore.ghostPictureIds.some(
     (id) => !present.has(String(getPictureId(id))),
@@ -9722,15 +9753,36 @@ watch(allGridImages, () => {
   if (anyGone) operationStore.dropGhosts();
 });
 
-// The store hands back the ids whose window has closed.
+// The store hands back the ids whose window has closed. Behind an open
+// lightbox nobody sees the gap close, and each delete there ends the one
+// before it: rebuilding a large grid per delete held up the next one (#4156).
+// They are dropped together once the deletes pause, or as the lightbox closes.
+const LIGHTBOX_COLLAPSE_DELAY_MS = 1000;
+let ghostCollapseTimer = null;
+
+function collapseEndedGhosts() {
+  clearTimeout(ghostCollapseTimer);
+  ghostCollapseTimer = null;
+  const doomed = operationStore.takeCollapsingGhosts();
+  if (doomed.length) void collapseGhostedImages(doomed);
+}
+
 watch(
   () => operationStore.collapsingPictureIds,
   (ids) => {
     if (!ids || !ids.length) return;
-    const doomed = operationStore.takeCollapsingGhosts();
-    if (doomed.length) void collapseGhostedImages(doomed);
+    if (!lightboxOpen.value) {
+      collapseEndedGhosts();
+      return;
+    }
+    clearTimeout(ghostCollapseTimer);
+    ghostCollapseTimer = setTimeout(
+      collapseEndedGhosts,
+      LIGHTBOX_COLLAPSE_DELAY_MS,
+    );
   },
 );
+onUnmounted(() => clearTimeout(ghostCollapseTimer));
 
 /** Pixel top of a grid item, in whichever layout mode is active. */
 function gridItemTopOffset(index) {
@@ -9799,7 +9851,7 @@ async function collapseGhostedImages(ids) {
     const doomed = new Set(
       ids.map((id) => String(getPictureId(id))).filter((id) => id !== "null"),
     );
-    const list = allGridImages.value || [];
+    const list = rawRows(allGridImages.value);
     for (let i = 0; i < list.length; i += 1) {
       const pictureId = getPictureId(list[i]?.id);
       if (pictureId === null || doomed.has(String(pictureId))) continue;
@@ -9817,7 +9869,7 @@ async function collapseGhostedImages(ids) {
 
   if (anchorId === null || !wrapper) return;
   await nextTick();
-  const newIndex = (allGridImages.value || []).findIndex(
+  const newIndex = rawRows(allGridImages.value).findIndex(
     (img) => getPictureId(img?.id) === anchorId,
   );
   if (newIndex < 0) return;
@@ -9839,9 +9891,11 @@ function removeImagesById(imageIds) {
     imageIds.map((id) => getPictureId(id)).filter((id) => id !== null),
   );
   const removeId = (img) => dIds.has(getPictureId(img?.id));
-  allGridImages.value = allGridImages.value.filter((img) => !removeId(img));
+  allGridImages.value = rawRows(allGridImages.value).filter(
+    (img) => !removeId(img),
+  );
   if (Array.isArray(lastFetchedGridImages.value)) {
-    lastFetchedGridImages.value = lastFetchedGridImages.value.filter(
+    lastFetchedGridImages.value = rawRows(lastFetchedGridImages.value).filter(
       (img) => !removeId(img),
     );
   }
@@ -10022,7 +10076,8 @@ async function exportCurrentViewToZip(options = {}) {
       throw new Error("Missing task_id from export response.");
     }
 
-    // No deadline: the server ends every export as completed or failed, and
+    // No deadline: the server ends every export as completed, failed or
+    // cancelled, and
     // answers 404 once it has lost the task. A large export can run well past
     // ten minutes. A status request with no answer is sent again, since the
     // export runs on without the connection, and Abort or closing the grid
@@ -10030,9 +10085,7 @@ async function exportCurrentViewToZip(options = {}) {
     let downloadUrl = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
-        exportProgress.status = "cancelled";
-        exportProgress.message = "Export cancelled.";
-        exportProgress.visible = false;
+        await endCancelledExport(taskId);
         return;
       }
       let statusBody;
@@ -10060,13 +10113,17 @@ async function exportCurrentViewToZip(options = {}) {
       if (status === "failed") {
         throw new Error("Export failed on server.");
       }
+      // A cancel sent from elsewhere by the same starter. Ending it here
+      // also drops the task on the server.
+      if (status === "cancelled") {
+        await endCancelledExport(taskId);
+        return;
+      }
       await sleep(1000);
     }
 
     if (exportProgress.cancelRequested) {
-      exportProgress.status = "cancelled";
-      exportProgress.message = "Export cancelled.";
-      exportProgress.visible = false;
+      await endCancelledExport(taskId);
       return;
     }
 
@@ -10101,6 +10158,49 @@ async function exportCurrentViewToZip(options = {}) {
 function abortExport() {
   if (!exportProgress.visible) return;
   exportProgress.cancelRequested = true;
+}
+
+/**
+ * End an export the person aborted, on the server as well as here. Without
+ * the cancel, the server built the whole ZIP, or wrote every picture into the
+ * folder and opened it, after the card had already said "cancelled".
+ *
+ * A folder export (one with a `destination`) says "stopped" only once the
+ * server has taken the cancel: otherwise it keeps writing into the person's
+ * folder. The server answers "completed" when every picture was already
+ * written, and then the export is reported as finished. A ZIP that was not
+ * stopped is only a file nobody downloads, which the server removes later,
+ * and a share token is never allowed to cancel, so that case stays quiet.
+ */
+async function endCancelledExport(taskId, { destination = null } = {}) {
+  exportProgress.status = "cancelled";
+  exportProgress.message = "Export cancelled.";
+  exportProgress.visible = false;
+  let answer;
+  try {
+    answer = await cancelExport(taskId);
+  } catch (err) {
+    console.warn("[EXPORT] The server did not take the cancel for", taskId, err);
+    if (destination) {
+      noticeStore.warning(
+        "Could not stop the export on the server. It may keep writing pictures into the folder.",
+        { key: "export-folder" },
+      );
+    }
+    return;
+  }
+  if (!destination) return;
+  if (answer?.status === "completed") {
+    noticeStore.info(
+      `The export finished before it could be stopped. The pictures are in ${destination}.`,
+      { key: "export-folder" },
+    );
+    return;
+  }
+  noticeStore.info(
+    "Export stopped. The pictures written so far stay in the folder.",
+    { key: "export-folder" },
+  );
 }
 
 // Local-owner counterpart to exportCurrentViewToZip (#291): writes straight
@@ -10172,9 +10272,7 @@ async function exportCurrentViewToFolder(options = {}) {
     let completedBody = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
-        exportProgress.status = "cancelled";
-        exportProgress.message = "Export cancelled.";
-        exportProgress.visible = false;
+        await endCancelledExport(taskId, { destination });
         return;
       }
       let statusBody;
@@ -10200,16 +10298,16 @@ async function exportCurrentViewToFolder(options = {}) {
       if (status === "failed") {
         throw new Error("Export failed on server.");
       }
+      // As in exportCurrentViewToZip.
+      if (status === "cancelled") {
+        await endCancelledExport(taskId, { destination });
+        return;
+      }
       await sleep(1000);
     }
 
-    if (exportProgress.cancelRequested) {
-      exportProgress.status = "cancelled";
-      exportProgress.message = "Export cancelled.";
-      exportProgress.visible = false;
-      return;
-    }
-
+    // An Abort that came while the last poll was answering "completed" is too
+    // late: every picture is written and the folder is open, so say so.
     const count = exportProgress.processed;
     // The folder the picker returned, not one read back off the status route:
     // that route is any_token (a share token polls its own ZIP export through
