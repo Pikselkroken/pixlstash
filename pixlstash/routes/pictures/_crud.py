@@ -600,6 +600,14 @@ def register_routes(router, server):
                 .where(Picture.id.in_(target_scope))
                 .where(Picture.deleted.is_(False))
             ).all()
+            member_ids = set(
+                session.exec(
+                    select(PictureProjectMember.picture_id).where(
+                        PictureProjectMember.picture_id.in_(target_scope),
+                        PictureProjectMember.project_id == project_id_target,
+                    )
+                ).all()
+            )
             updated_ids: list[int] = []
             found_ids: set[int] = set()
             for pic in pics:
@@ -650,13 +658,7 @@ def register_routes(router, server):
                         session.add(pic)
                         changed = True
                 else:
-                    member = session.exec(
-                        select(PictureProjectMember).where(
-                            PictureProjectMember.picture_id == int(pic.id),
-                            PictureProjectMember.project_id == project_id_target,
-                        )
-                    ).first()
-                    if member is None:
+                    if int(pic.id) not in member_ids:
                         session.add(
                             PictureProjectMember(
                                 picture_id=int(pic.id),

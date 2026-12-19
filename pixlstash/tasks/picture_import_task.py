@@ -632,14 +632,16 @@ class PictureImportTask(BaseTask):
             return
 
         def apply_project(session: Session, ids: list[int], project_id_value: int):
-            for pic in session.exec(select(Picture).where(Picture.id.in_(ids))).all():
-                member = session.exec(
-                    select(PictureProjectMember).where(
-                        PictureProjectMember.picture_id == pic.id,
+            member_ids = set(
+                session.exec(
+                    select(PictureProjectMember.picture_id).where(
+                        PictureProjectMember.picture_id.in_(ids),
                         PictureProjectMember.project_id == project_id_value,
                     )
-                ).first()
-                if member is None:
+                ).all()
+            )
+            for pic in session.exec(select(Picture).where(Picture.id.in_(ids))).all():
+                if pic.id not in member_ids:
                     session.add(
                         PictureProjectMember(
                             picture_id=pic.id, project_id=project_id_value

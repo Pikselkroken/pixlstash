@@ -257,19 +257,25 @@ def reconcile_entity_projects_change(
     picture_scope = scope_id_subquery(
         session, pic_id_list, name="_pixlstash_entity_project_picture_ids"
     )
+    # Read once, before the loop: a query per picture would also autoflush the
+    # previous picture's changes, metadata-hash work included, one at a time.
+    existing_memberships = set(
+        session.exec(
+            select(
+                PictureProjectMember.picture_id, PictureProjectMember.project_id
+            ).where(
+                PictureProjectMember.picture_id.in_(picture_scope),
+                PictureProjectMember.project_id.in_(ensure_ids),
+            )
+        ).all()
+    )
     for pic in session.exec(select(Picture).where(Picture.id.in_(picture_scope))).all():
         if pic.id is None:
             continue
 
         # 1. Associate the picture with every project the entity now belongs to.
         for project_id in ensure_ids:
-            membership = session.exec(
-                select(PictureProjectMember).where(
-                    PictureProjectMember.picture_id == int(pic.id),
-                    PictureProjectMember.project_id == project_id,
-                )
-            ).first()
-            if membership is None:
+            if (int(pic.id), project_id) not in existing_memberships:
                 session.add(
                     PictureProjectMember(
                         picture_id=int(pic.id),

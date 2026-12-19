@@ -1097,19 +1097,23 @@ def register_routes(router, server):
                         pics = session.exec(
                             select(Picture).where(Picture.id.in_(ids))
                         ).all()
+                        member_ids: set[int] = set()
+                        if project_id_value is not None:
+                            member_ids = set(
+                                session.exec(
+                                    select(PictureProjectMember.picture_id).where(
+                                        PictureProjectMember.picture_id.in_(ids),
+                                        PictureProjectMember.project_id
+                                        == project_id_value,
+                                    )
+                                ).all()
+                            )
                         updated = []
                         for pic in pics:
                             if pic.imported_at is None:
                                 pic.imported_at = now
                             if project_id_value is not None:
-                                member = session.exec(
-                                    select(PictureProjectMember).where(
-                                        PictureProjectMember.picture_id == pic.id,
-                                        PictureProjectMember.project_id
-                                        == project_id_value,
-                                    )
-                                ).first()
-                                if member is None:
+                                if pic.id not in member_ids:
                                     session.add(
                                         PictureProjectMember(
                                             picture_id=pic.id,
