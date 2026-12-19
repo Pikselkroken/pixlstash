@@ -33,6 +33,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
 from pixlstash.utils.system_utils import child_process_env
 
@@ -259,7 +260,7 @@ def make_playable_copy(
                 tail,
             )
             raise RuntimeError(f"ffmpeg exited with {proc.returncode}")
-        os.replace(tmp, dest)
+        replace_file(tmp, dest)
     finally:
         _running = None
         if os.path.exists(tmp):
