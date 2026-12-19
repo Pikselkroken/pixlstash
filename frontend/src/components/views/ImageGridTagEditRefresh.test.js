@@ -2,6 +2,7 @@
 // the whole grid (#3332). The grid hears of it through the backend's
 // origin-stamped tags_changed event, and refetches only when a tag filter can
 // change what it shows: the filter strip's tags, or the hidden-tag filter.
+// A descriptions_changed event re-reads only a few cards, never a bulk batch.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
@@ -239,5 +240,33 @@ describe("a re-read that changes what the grid shows", () => {
 
     expect(ws.pendingExternalImportIds).toEqual([10]);
     wrapper.unmount();
+  });
+});
+
+describe("a descriptions_changed event", () => {
+  // Cards show no description, so a bulk event (a reset of the whole
+  // selection, a folder's sidecar read-in) must not read every card again.
+  async function metadataReadsAfter(eventIds) {
+    const wrapper = mountGrid();
+    await vi.advanceTimersByTimeAsync(3000);
+    wrapper.vm.allGridImages = eventIds.map((id) => ({ id }));
+    apiGet.mockClear();
+    useWsStore().wsDescriptionUpdate = { key: 1, pictureIds: eventIds };
+    await vi.advanceTimersByTimeAsync(100);
+    const reads = apiGet.mock.calls.filter(([url]) =>
+      /^\/pictures\/\d+\/metadata/.test(String(url ?? "")),
+    ).length;
+    wrapper.unmount();
+    return reads;
+  }
+
+  const ids = (n) => Array.from({ length: n }, (_, i) => i + 1);
+
+  it("re-reads each card it names when it names a few", async () => {
+    expect(await metadataReadsAfter(ids(3))).toBe(3);
+  });
+
+  it("re-reads no card when it names more than fifty", async () => {
+    expect(await metadataReadsAfter(ids(51))).toBe(0);
   });
 });

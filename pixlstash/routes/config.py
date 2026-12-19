@@ -1144,7 +1144,11 @@ def create_router(server) -> APIRouter:
             img_bytes = get_default_watermark_bytes()
         if not img_bytes:
             raise HTTPException(status_code=404, detail="No watermark available")
-        return FastAPIResponse(content=img_bytes, media_type="image/png")
+        return FastAPIResponse(
+            content=img_bytes,
+            media_type="image/png",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
 
     @router.post(
         "/users/me/watermark",
