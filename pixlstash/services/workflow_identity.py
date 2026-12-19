@@ -631,8 +631,8 @@ _LOADER_CLASS_RE = re.compile(r"(Loader|DetectorProvider)$")
 def special_groups(document: dict) -> tuple[str, ...]:
     """Which of :data:`SPECIAL_GROUPS` this document actually DOES.
 
-    The same classification ``core_hash`` strips, asked of one graph on its
-    own: what a card *has* is what its name is allowed to say.
+    The stages :func:`stage_groups` reads, asked of one graph on its own: what
+    a card *has* is what its name is allowed to say.
 
     **Narrower than the strip, deliberately.** Over-inclusion is free when the
     answer is which nodes to remove and costly when it is a sentence printed on
@@ -645,7 +645,7 @@ def special_groups(document: dict) -> tuple[str, ...]:
     nodes = _reduce(document)
     present = {
         group
-        for node_id, group in node_groups(nodes).items()
+        for node_id, group in stage_groups(nodes).items()
         if group in SPECIAL_GROUPS
         and not _LOADER_CLASS_RE.search(nodes[node_id].class_type)
     }
@@ -675,7 +675,12 @@ def upscale_kinds(document: dict) -> tuple[str, ...]:
     Raises:
         WorkflowGraphError: The document is a raw graph rather than a stored one.
     """
-    classes = {node.class_type for node in _reduce(document).values()}
+    nodes = _reduce(document)
+    classes = {
+        nodes[node_id].class_type
+        for node_id, group in stage_groups(nodes).items()
+        if group == UPSCALE
+    }
     kinds = [
         kind
         for kind, prefix in (
@@ -914,6 +919,77 @@ def node_groups(nodes: dict[str, ReducedNode]) -> dict[str, Optional[str]]:
         ):
             groups[node_id] = UPSCALE
         else:
+            groups[node_id] = None
+    return groups
+
+
+def stage_groups(nodes: dict[str, ReducedNode]) -> dict[str, Optional[str]]:
+    """:func:`node_groups` as a stage reads it: what a card offers to switch
+    off, and what switching it off takes out.
+
+    Narrower for :data:`UPSCALE`, whose classes also size pictures that are
+    not the result. A node of the group that samples or feeds a sampler, with
+    no sampler upstream, prepares an input (img2img's resize to the model's
+    size). An ``ImageScale*`` whose width or height is read off a picture,
+    with no sampler after it, fits the result to that picture for a paste or
+    a batch. Neither enlarges the result, so neither is the stage. An upscale
+    with no sampler on either side (a branch upscaling a loaded picture) and
+    a resize to a picture's size that is sampled again (a hires fix) are. A
+    loader has nothing upstream to place it by and keeps its class's group. A
+    latent upscale sized off a picture is still a hires fix: its second
+    sampler is in the group by its latent.
+
+    The core strip keeps :func:`node_groups`: also dropping these there costs
+    nothing, and narrowing it would move every such graph's identity.
+    """
+    groups = node_groups(nodes)
+    samplers = {
+        node_id
+        for node_id, node in nodes.items()
+        if _SAMPLER_CLASS_RE.search(node.class_type)
+    }
+
+    upstream = {
+        node_id: [source for _, source, _ in node.inputs]
+        for node_id, node in nodes.items()
+    }
+    downstream: dict[str, list[str]] = {node_id: [] for node_id in nodes}
+    for node_id, sources in upstream.items():
+        for source in sources:
+            if source in downstream:
+                downstream[source].append(node_id)
+
+    def meets_a_sampler(node_id: str, edges: dict[str, list[str]]) -> bool:
+        seen: set[str] = set()
+        stack = list(edges[node_id])
+        while stack:
+            current = stack.pop()
+            if current in seen or current not in nodes:
+                continue
+            if current in samplers:
+                return True
+            seen.add(current)
+            stack.extend(edges[current])
+        return False
+
+    def sized_off_a_picture(node: ReducedNode) -> bool:
+        return node.class_type.startswith("ImageScale") and any(
+            name in ("width", "height")
+            and source in nodes
+            and any(n in ("image", "images") for n, _, _ in nodes[source].inputs)
+            for name, source, _ in node.inputs
+        )
+
+    for node_id, group in groups.items():
+        if group != UPSCALE:
+            continue
+        node = nodes[node_id]
+        # A sampler joins the group through a latent upscale; with no sampler
+        # before it, it is the graph's first pass, not a hires fix.
+        sampled = node_id in samplers or meets_a_sampler(node_id, downstream)
+        if (sampled and node.inputs and not meets_a_sampler(node_id, upstream)) or (
+            not sampled and sized_off_a_picture(node)
+        ):
             groups[node_id] = None
     return groups
 
