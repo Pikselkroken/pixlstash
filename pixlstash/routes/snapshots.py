@@ -606,6 +606,10 @@ def create_router(server) -> APIRouter:
         (SQLite reuses a deleted row's id), the response is HTTP 409 with
         ``{"code": "id_reused", "reused": {...}}`` and nothing is written.
 
+        If the restore would change a locked set's row, a picture a locked set
+        holds, or a locked set's members, the response is HTTP 423 with code
+        ``set_locked`` or ``pictures_locked`` and nothing is written.
+
         Authentication is required.
         """
         try:
@@ -637,6 +641,8 @@ def create_router(server) -> APIRouter:
                     "reused": exc.reused,
                 },
             ) from exc
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.error(
                 "Per-resource restore of snapshot %d (%s/%s) failed: %s",

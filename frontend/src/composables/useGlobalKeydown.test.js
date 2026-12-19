@@ -213,6 +213,18 @@ describe("F1 is the Guide, ? is Keyboard shortcuts (#2825)", () => {
     expect(shortcuts.value).toBe(true);
     expect(openGuide).not.toHaveBeenCalled();
   });
+
+  // The lightbox owns the keyboard, but not the help sheet: the shortcuts
+  // button over it says "(?)". The undo chord stays the lightbox's.
+  it("? opens the shortcuts over the lightbox, and nothing else does", () => {
+    const lightbox = mountShelfMarker("lightbox");
+    vi.spyOn(useOperationStore(), "undo").mockResolvedValue(undefined);
+    press("z");
+    expect(useOperationStore().undo).not.toHaveBeenCalled();
+    press("?", { ctrlKey: false, shiftKey: true });
+    lightbox.remove();
+    expect(shortcuts.value).toBe(true);
+  });
 });
 
 // A key pressed in a dialog or a menu is that overlay's. Vuetify lets the keys
