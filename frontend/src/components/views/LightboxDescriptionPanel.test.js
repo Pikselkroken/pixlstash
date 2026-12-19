@@ -297,6 +297,30 @@ describe("LightboxDescriptionPanel - a description file changed outside", () => 
   });
 });
 
+describe("LightboxDescriptionPanel - typing through an input method", () => {
+  it("counts the characters being composed before they are committed", async () => {
+    const w = mountPanel({ image: { id: 7, description: "" } });
+    const count = () => w.find(".section-head__count").text();
+    const area = w.find("textarea");
+    await area.trigger("focus");
+    expect(count()).toBe("0");
+
+    // A Japanese input method composes "にほんご": v-model waits for the
+    // commit, but the field already shows the four characters.
+    await area.trigger("compositionstart");
+    area.element.value = "にほんご";
+    area.element.dispatchEvent(new InputEvent("input", { isComposing: true }));
+    await w.vm.$nextTick();
+    expect(count()).toBe("4");
+
+    // The commit converts them; the count follows the field again.
+    area.element.value = "日本語";
+    await area.trigger("compositionend");
+    expect(count()).toBe("3");
+    w.unmount();
+  });
+});
+
 describe("LightboxDescriptionPanel - Description and Text tabs (#1197)", () => {
   const word = (text, matched = false) => ({
     text,
