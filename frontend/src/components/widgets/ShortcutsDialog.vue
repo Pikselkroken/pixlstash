@@ -282,6 +282,14 @@ const open = computed(() => props.modelValue);
           <td>Previous / next image</td>
         </tr>
         <tr>
+          <td><kbd>F</kbd></td>
+          <td>Toggle full screen</td>
+        </tr>
+        <tr>
+          <td><kbd>Space</kbd></td>
+          <td>Hide or show the controls</td>
+        </tr>
+        <tr>
           <td><kbd>Esc</kbd></td>
           <td>Close lightbox</td>
         </tr>
