@@ -43,7 +43,7 @@ describe("VideoStoryboard", () => {
       seeks.push(media.currentTime);
     }
     expect(seeks).toEqual([0, 3, 5]);
-    expect(tiles[6].attributes("aria-label")).toBe("Seek to 0:03");
+    expect(tiles[6].attributes("aria-label")).toBe("Seek to 0:03.0");
   });
 
   it("marks the tile nearest the playing time as current", async () => {
@@ -96,6 +96,33 @@ describe("VideoStoryboard", () => {
     expect(preview.text()).toContain("9 / 11");
     await w.findAll("button.storyboard-tile")[8].trigger("mouseleave");
     expect(w.find(".storyboard-preview").exists()).toBe(false);
+  });
+
+  it("names a different moment on every tile of a short clip, the one it seeks to", async () => {
+    const labels = (w) =>
+      w.findAll("button.storyboard-tile").map((t) => t.attributes("aria-label"));
+    const twoSeconds = mountBoard({ duration: 2 });
+    expect(labels(twoSeconds)).toEqual(
+      [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20].map(
+        (tenths) => `Seek to 0:${String(Math.floor(tenths / 10)).padStart(2, "0")}.${tenths % 10}`,
+      ),
+    );
+    await loadSprite(twoSeconds);
+    await twoSeconds.findAll("button.storyboard-tile")[7].trigger("mouseenter");
+    expect(twoSeconds.find(".storyboard-preview").text()).toContain("Seek to 0:01.4");
+    // Under a second the tiles are hundredths apart; float error (a 0.7 s
+    // clip's second tile is at 0.0699... s) does not cost a step.
+    expect(labels(mountBoard({ duration: 0.7 })).slice(0, 4)).toEqual([
+      "Seek to 0:00.00",
+      "Seek to 0:00.07",
+      "Seek to 0:00.14",
+      "Seek to 0:00.21",
+    ]);
+    for (const duration of [0.7, 2.5, 9, 10, 75]) {
+      expect(new Set(labels(mountBoard({ duration }))).size).toBe(11);
+    }
+    // A second or more apart, the tiles keep whole seconds.
+    expect(labels(mountBoard({ duration: 10 }))[6]).toBe("Seek to 0:06");
   });
 
   it("stops following a video it no longer has", async () => {
