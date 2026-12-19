@@ -457,6 +457,28 @@ def test_a_non_memory_detector_failure_still_degrades_to_no_faces():
         module.BatchedFaceRunner = original
 
 
+def test_an_image_the_detector_fails_on_costs_only_that_image_its_faces():
+    """The "no faces" verdict is the bad image's alone. A still chunk is up to
+    100 pictures in one call, and each empty result becomes a sentinel row
+    that is never scanned again."""
+
+    class _Detector:
+        def detect(self, img):
+            if img[0, 0, 0] == 255:
+                raise ValueError("fake: the detector cannot read this image")
+            return np.array([[8, 8, 40, 40, 0.9]], dtype=np.float32), None
+
+    good = np.zeros((64, 64, 3), dtype=np.uint8)
+    bad = np.full((64, 64, 3), 255, dtype=np.uint8)
+    app = SimpleNamespace(det_model=_Detector(), models={})
+
+    results = FaceExtractionTask.detect_faces_in_images(app, [good, bad, good])
+
+    assert [len(faces) for faces in results] == [1, 0, 1], (
+        "one image the detector failed on cost the whole batch its faces"
+    )
+
+
 # ── the video path is the still path ────────────────────────────────────────
 
 

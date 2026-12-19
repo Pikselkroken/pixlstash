@@ -135,6 +135,7 @@ const OP_ICONS = {
   "picture_sets.members.replace": "mdi-playlist-edit-outline",
   "stacks.create": "mdi-layers-outline",
   "stacks.dissolve": "mdi-layers-off-outline",
+  "stacks.reorder": "mdi-swap-horizontal",
   // The inverse of the mdi-layers-plus the user pressed to build the stack, and
   // the same glyph the menu item and the confirm button carry, so the operation
   // is named identically at all three moments.
@@ -895,9 +896,15 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Array<number|string>} ids
    */
   function unghostPictures(ids) {
-    if (!ghostPictureIds.value.length) return;
     const back = new Set((Array.isArray(ids) ? ids : []).map(String));
     if (!back.size) return;
+    // The grid may hold a collapse back for a moment (behind the lightbox).
+    if (collapsingPictureIds.value.some((id) => back.has(String(id)))) {
+      collapsingPictureIds.value = collapsingPictureIds.value.filter(
+        (id) => !back.has(String(id)),
+      );
+    }
+    if (!ghostPictureIds.value.length) return;
     const remaining = ghostPictureIds.value.filter(
       (id) => !back.has(String(id)),
     );

@@ -127,7 +127,9 @@ describe("a heart that moves a stack cover", () => {
     expect(notice.action.label).toBe("Keep the old cover");
 
     await notice.action.handler();
-    expect(setStackMemberPosition).toHaveBeenCalledWith(7, 5, 0);
+    expect(setStackMemberPosition).toHaveBeenCalledWith(7, 5, 0, {
+      batchId: expect.stringMatching(/^cli-/),
+    });
   });
 
   it("counts the stacks when a bulk heart moves several covers", async () => {
@@ -143,9 +145,10 @@ describe("a heart that moves a stack cover", () => {
     const notice = useNoticeStore().notices.find((n) => n.action);
     expect(notice.text).toBe("Favourited. It is now the cover of 2 stacks.");
     await notice.action.handler();
+    const batch = setStackMemberPosition.mock.calls[0][3];
     expect(setStackMemberPosition.mock.calls).toEqual([
-      [7, 5, 0],
-      [8, 6, 0],
+      [7, 5, 0, batch],
+      [8, 6, 0, batch],
     ]);
   });
 
@@ -165,7 +168,9 @@ describe("a heart that moves a stack cover", () => {
     const cards = useNoticeStore().notices.filter((n) => n.action);
     expect(cards).toHaveLength(2);
     await cards[0].action.handler();
-    expect(setStackMemberPosition.mock.calls).toEqual([[7, 5, 0]]);
+    expect(setStackMemberPosition.mock.calls).toEqual([
+      [7, 5, 0, { batchId: expect.stringMatching(/^cli-/) }],
+    ]);
   });
 
   it("says nothing when no cover moved", async () => {
