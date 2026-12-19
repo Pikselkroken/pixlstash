@@ -182,6 +182,33 @@ describe("UndoControl - enablement", () => {
     );
   });
 
+  it("names every tag of a comma entry that one undo takes back", () => {
+    // "a, b" in the tag field is one request per tag under one batch id, and
+    // undo reverts the batch. The server's next_undo is its newest row only.
+    const store = useOperationStore();
+    const ab = { batch_id: "cli-ab", target_ids: [7], target_count: 1 };
+    const xy = {
+      batch_id: "cli-xy",
+      status: "undone",
+      target_ids: [3, 4],
+      target_count: 2,
+    };
+    seed(store, [
+      op({ ...ab, id: 12, summary: "Added tag 'b' to 1 picture" }),
+      op({ ...ab, id: 11, summary: "Added tag 'a' to 1 picture" }),
+      op({ ...xy, id: 9, summary: "Added tag 'y' to 2 pictures" }),
+      op({ ...xy, id: 8, summary: "Added tag 'x' to 2 pictures" }),
+    ]);
+    const wrapper = mount(UndoControl, globalOpts);
+
+    expect(tip(wrapper.find(".uc-btn--undo"))).toContain(
+      "Added tag 'b' and 1 more (",
+    );
+    expect(tip(wrapper.find(".uc-btn--redo"))).toContain(
+      "Added tag 'y' and 1 more · 2 (",
+    );
+  });
+
   it("does not call the server when the button is unavailable", async () => {
     const store = useOperationStore();
     const undo = vi.spyOn(store, "undo").mockResolvedValue(null);

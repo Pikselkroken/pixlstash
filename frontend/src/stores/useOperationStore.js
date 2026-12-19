@@ -498,6 +498,38 @@ export const useOperationStore = defineStore("operation", () => {
     return rows.length ? rows : [operation];
   }
 
+  /**
+   * A step's name without its count: its newest row, and how many other things
+   * its batch did. A tag entry "a, b" is one step of two rows, and naming only
+   * the newest would hide half of what Ctrl+Z takes back.
+   */
+  function stepTitle(operation) {
+    const title = receiptTitle(operation);
+    const others = new Set(stepRows(operation).map(receiptTitle));
+    others.delete(title);
+    return others.size ? `${title} and ${others.size} more` : title;
+  }
+
+  /**
+   * What one undo or redo of this step takes back, for the toolbar's tooltip:
+   * the server's sentence for one row, the receipt's wording for a batch.
+   *
+   * @param {Object|null} operation - the step's newest row, as `nextUndo`.
+   * @returns {string}
+   */
+  function stepLabel(operation) {
+    if (!operation) return "";
+    const title = stepTitle(operation);
+    if (title === receiptTitle(operation)) return summarizeOperation(operation);
+    const rows = stepRows(operation);
+    const targets = new Set(rows.flatMap((op) => op?.target_ids ?? []));
+    return summarizeOperation({
+      ...operation,
+      summary: title,
+      target_count: Math.max(targets.size, Number(operation.target_count) || 0),
+    });
+  }
+
   /** Are these two the same undo step? */
   function isSameStep(entry, operation) {
     if (!entry || !operation || entry.local) return false;
@@ -530,10 +562,6 @@ export const useOperationStore = defineStore("operation", () => {
     const targetCount =
       pictures?.picture_count ??
       Math.max(targets.size, Number(operation?.target_count) || 0);
-    // A gesture over several tags is named by its newest one, and says so.
-    const title = receiptTitle(operation);
-    const others = new Set(rows.map(receiptTitle));
-    others.delete(title);
     const level =
       mode === "did" ? receiptLevel(loss, targetCount) : "plain";
     // Consumed by the first receipt built after it was set, whether or not the
@@ -552,7 +580,8 @@ export const useOperationStore = defineStore("operation", () => {
       batchId,
       opType,
       icon: iconForOpType(opType),
-      summary: others.size ? `${title} and ${others.size} more` : title,
+      // A gesture over several tags is named by its newest one, and says so.
+      summary: stepTitle(operation),
       // What the action deliberately left alone, as a second sentence on the
       // same pill. Empty for everything that has nothing to add.
       note,
@@ -1538,6 +1567,7 @@ export const useOperationStore = defineStore("operation", () => {
     takeLocalReceiptAction,
     setLocalReceiptHost,
     buildReceipt,
+    stepLabel,
     noteNextReceipt,
     dismissReceipt,
     leaveView,
