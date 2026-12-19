@@ -22,6 +22,7 @@
         :autofocus="autofocus"
         :min="min === '' ? undefined : min"
         :max="max === '' ? undefined : max"
+        :maxlength="maxlength"
         :aria-label="ariaLabel || undefined"
         :aria-invalid="error ? 'true' : undefined"
         @input="emit('update:modelValue', $event.target.value)"
@@ -72,6 +73,8 @@ const props = defineProps({
   ariaLabel: { type: String, default: "" },
   min: { type: [String, Number], default: "" },
   max: { type: [String, Number], default: "" },
+  // The most characters the field takes, as the server allows for the value.
+  maxlength: { type: [String, Number], default: undefined },
 });
 
 // focus and blur pass the native event on: a tooltip activator's handlers

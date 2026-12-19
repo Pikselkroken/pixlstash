@@ -62,6 +62,12 @@ describe("AppInput", () => {
     expect(mount(AppInput).find("input").attributes("min")).toBeUndefined();
   });
 
+  it("takes no more characters than its maxlength", () => {
+    const w = mount(AppInput, { props: { maxlength: 200 } });
+    expect(w.find("input").attributes("maxlength")).toBe("200");
+    expect(mount(AppInput).find("input").attributes("maxlength")).toBeUndefined();
+  });
+
   it("focuses itself on mount when autofocus is set", () => {
     const w = mount(AppInput, {
       props: { autofocus: true },

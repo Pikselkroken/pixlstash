@@ -36,6 +36,7 @@
           ref="nameEl"
           v-model="draft.name"
           class="scene-name"
+          maxlength="200"
           aria-label="Scene name"
           data-testid="scene-name"
           @change="save(['name'])"

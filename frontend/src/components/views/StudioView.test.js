@@ -288,6 +288,8 @@ describe("the Studio's grids", () => {
     expect(dialog.props("open")).toBe(true);
     const location = wrapper.findComponent('[data-testid="studio-new-location"]');
     expect(location.props("modelValue")).toBe("30");
+    // The server keeps at most 200 characters of a scene name.
+    expect(wrapper.find('[data-testid="studio-new-name"] input').attributes("maxlength")).toBe("200");
   });
 
   it("lists every outfit in the Wardrobe, filtered by who wears it, and adds a set as an outfit", async () => {
