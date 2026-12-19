@@ -419,14 +419,14 @@
           size="sm"
           block
           icon-left="auto-fix"
-          :disabled="!members.length || (!toDraw.length && people.length < 2)"
+          :disabled="!members.length || (!toDraw.length && people.length < 2) || (isResult && !resultChanged)"
           data-testid="skin-detail-apply"
           @click="apply"
         >
           Apply as a new picture
         </AppButton>
         <p v-if="isResult" class="skin-detail__note" data-testid="skin-detail-apply-note">
-          Only to keep another copy · this one stays
+          {{ resultChanged ? "Only to keep another copy · this one stays" : "Off until something changes" }}
         </p>
       </template>
 
@@ -561,6 +561,8 @@ const members = computed(() => layersOfSet(selectedSet.value, skin.layers.value)
 /** The people spec the open picture was drawn with, when it is a skin-detail result; null for an ordinary picture. */
 const resultSpec = ref(null);
 const isResult = computed(() => resultSpec.value !== null);
+/** The result has been changed since it was opened: until then a copy of it would be the same picture twice. */
+const resultChanged = ref(false);
 // Add layer sits in the section's heading, so it shows only where the layer rows do. On a result too: the
 // layer is the person's, and the result is drawn again with it.
 const canAddLayer = computed(() => !peopleLoading.value && !!person.value && !skin.loadError.value && !!selectedSet.value);
@@ -672,6 +674,7 @@ async function loadPeople(again = false) {
     flushRedraw();
     // A change made on the last picture never redraws the one being opened.
     redrawRequested = false;
+    resultChanged.value = false;
   }
   const seq = (peopleSeq += 1);
   const shown = props.picture;
@@ -1149,6 +1152,7 @@ function redrawAfterSave(resultId) {
 
 /** The redraw of a result, after a pause. */
 function scheduleRedraw() {
+  resultChanged.value = true;
   clearTimeout(redrawTimer);
   redrawFor = props.picture?.id ?? null;
   redrawTimer = setTimeout(() => {
@@ -1213,6 +1217,12 @@ async function drainRedraws() {
 async function refreshPreview() {
   const seq = (previewSeq += 1);
   if (!work.value?.id || !selectedSet.value || !members.value.length) {
+    clearPreview();
+    return;
+  }
+  // A step to a result starts this pause before the picture is known to be one. A preview would cover the result
+  // and hide its redraws.
+  if (isResult.value) {
     clearPreview();
     return;
   }
