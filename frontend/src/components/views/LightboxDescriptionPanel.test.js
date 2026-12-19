@@ -52,6 +52,16 @@ beforeEach(() => {
   listTaggers.mockResolvedValue([]);
 });
 
+// The box sits under a header that says Description, but nothing tied the two,
+// so a screen reader heard only "edit text" in the lightbox and the Inspector.
+describe("LightboxDescriptionPanel - the field's name", () => {
+  it("names the description box", () => {
+    const w = mountPanel();
+    expect(w.find("textarea").attributes("aria-label")).toBe("Description");
+    w.unmount();
+  });
+});
+
 describe("LightboxDescriptionPanel - ending an edit", () => {
   it("saves on Enter, blurs the field and signals editing-finished", async () => {
     const w = mountPanel();

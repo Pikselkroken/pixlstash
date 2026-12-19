@@ -366,6 +366,15 @@ describe("LightboxRecipePanel", () => {
     );
   });
 
+  // A screen reader read the box as a bare "edit text": the field takes the
+  // box's own title as its name, so it says which graph it holds.
+  it("names the graph box by its title", async () => {
+    const box = await openGraph(render());
+    const id = box.find("textarea").attributes("aria-labelledby");
+    expect(id).toBeTruthy();
+    expect(box.find(`[id="${id}"]`).text()).toBe("Workflow JSON");
+  });
+
   // The panel outlives a filmstrip step, and the Lightbox clears the recipe
   // before the next picture's arrives, so one picture's slow read can land
   // after the step.

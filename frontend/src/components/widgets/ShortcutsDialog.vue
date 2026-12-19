@@ -43,8 +43,13 @@ const open = computed(() => props.modelValue);
   >
     <table class="shortcuts-table">
       <tbody>
+        <!-- Each section title is a heading inside its cell, so heading keys
+             jump between sections. A role on the cell itself would take it
+             out of the table. -->
         <tr>
-          <td colspan="2" class="shortcuts-section">Grid view</td>
+          <td colspan="2" class="shortcuts-section">
+            <span role="heading" aria-level="3">Grid view</span>
+          </td>
         </tr>
         <tr>
           <td><kbd>F</kbd></td>
@@ -181,7 +186,9 @@ const open = computed(() => props.modelValue);
           <td>Scroll image grid</td>
         </tr>
         <tr>
-          <td colspan="2" class="shortcuts-section">Lightbox</td>
+          <td colspan="2" class="shortcuts-section">
+            <span role="heading" aria-level="3">Lightbox</span>
+          </td>
         </tr>
         <tr>
           <td>
@@ -290,7 +297,9 @@ const open = computed(() => props.modelValue);
           <td>Close lightbox</td>
         </tr>
         <tr>
-          <td colspan="2" class="shortcuts-section">General</td>
+          <td colspan="2" class="shortcuts-section">
+            <span role="heading" aria-level="3">General</span>
+          </td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>F2</kbd></td>
