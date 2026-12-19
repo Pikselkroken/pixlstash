@@ -5454,23 +5454,28 @@ const searchStatus = computed(() => {
   if (total === 0 && imagesError.value) {
     return { count: null, label: `Couldn't search${forQuery}` };
   }
+  // The label follows the count: "1 match", "2 matches".
+  const matches = total === 1 ? "match" : "matches";
   if (faceLikenessSearchFaceId.value) {
-    return { count: total, label: "similar faces" };
+    return {
+      count: total,
+      label: total === 1 ? "similar face" : "similar faces",
+    };
   }
   if (reverseImageSearchPictureIds.value.length > 1) {
     return {
       count: total,
-      label: `matches for ${reverseImageSearchPictureIds.value.length} pictures`,
+      label: `${matches} for ${reverseImageSearchPictureIds.value.length} pictures`,
     };
   }
   if (reverseImageSearchPictureIds.value.length) {
-    return { count: total, label: "matches for this picture" };
+    return { count: total, label: `${matches} for this picture` };
   }
 
   const scope = selectionStore.isAllPicturesActive
     ? ""
     : ` in ${props.activeCategoryLabel}`;
-  const noun = searchStore.textMatchesOnly ? "matches in text" : "matches";
+  const noun = searchStore.textMatchesOnly ? `${matches} in text` : matches;
   if (total === 0) {
     return { count: null, label: `No ${noun}${forQuery}${scope}` };
   }
