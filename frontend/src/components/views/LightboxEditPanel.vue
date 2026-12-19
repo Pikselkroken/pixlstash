@@ -1654,6 +1654,20 @@ defineExpose({
   flex: 1;
 }
 
+/* With no workflow to run, what is under the notice scrolls here too: a foot
+   below the pane stays on screen. */
+.edit-pane > .edit-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* On Skin the foot can have nothing in it: no rule over nothing. */
+.edit-foot:empty {
+  display: none;
+}
+
 .edit-scroll {
   flex: 1;
   min-height: 0;

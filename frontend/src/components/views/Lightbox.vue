@@ -1462,6 +1462,7 @@
                 v-if="image?.id"
                 :picture="image"
                 :paint="paint"
+                :foot="skinFoot"
                 :faces-key="faceBboxes.map((f) => `${f.id}:${f.character_id ?? ''}`).join()"
                 @name-faces="nameFacesFromSkinDetail"
                 @redrawn="onSkinRedrawn"
@@ -1471,6 +1472,13 @@
               />
           </template>
         </LightboxEditPanel>
+        <!-- Skin's Apply, put here by SkinDetailSection: under the tab's scroll area, so it is always on screen. -->
+        <div
+          v-if="editTabAvailable && editWhat === 'skin'"
+          v-show="sidebarTab === 'edit'"
+          ref="skinFoot"
+          class="lightbox-skin-foot"
+        ></div>
       </AppInspector>
     </div>
 
@@ -5931,6 +5939,7 @@ const paintActive = computed(
 // ── Detail face: pick a face, then the Run popup on the face detailer ─────
 /** The Edit tab's What: change or skin. */
 const editWhat = ref("change");
+const skinFoot = ref(null);
 /** A skin-detail result: the picture it was made from and the people spec it was drawn with. */
 const resultSkin = ref(null);
 /** Then: a Detail face run also draws the result's skin detail on each output. On by default. */
@@ -6328,7 +6337,7 @@ function openCompare(next) {
   compare.value = next;
   comparePosition.value = 50;
   if (editPanelRef.value?.isDrafting?.()) return;
-  if (document.activeElement?.closest?.(".edit-pane")) focusLightboxCanvas();
+  if (document.activeElement?.closest?.(".edit-pane, .lightbox-skin-foot")) focusLightboxCanvas();
   sidebarTab.value = "info";
 }
 
