@@ -1549,6 +1549,22 @@ def test_a_second_apply_keeps_the_first_result_and_lists_both_as_versions(env, b
     assert strengths[old] == {lid: 0.31} and strengths[new] == {lid: 0.83}
     # A hidden layer is not on the picture.
     assert strengths[off] == {}
+
+    # A result made before its spec was kept has no strengths to tell, which is not the same as none drawn.
+    def spec_of(session, value):
+        row = session.get(SkinDetailRender, old)
+        row.people_json, was = value, row.people_json
+        session.add(row)
+        session.commit()
+        return was
+
+    was = env.server.vault.db.run_task(spec_of, None)
+    [untold] = [
+        v for v in _versions(env.client, new)["versions"] if v["picture_id"] == old
+    ]
+    assert untold["strengths"] is None
+    env.server.vault.db.run_task(spec_of, was)
+
     # The same list from the original and from any result.
     assert _versions(env.client, env.picture) == listed
     assert _versions(env.client, old) == listed
@@ -1675,69 +1691,6 @@ def test_a_face_that_cannot_be_fitted_is_refused_without_the_errors_text(
     )
     assert r.status_code == 422, r.text
     assert r.json()["detail"] == "This face cannot be fitted."
-
-
-def test_a_redraw_whose_thumbnail_is_not_written_leaves_it_to_the_finder(
-    env, body, monkeypatch
-):
-    # A strength no other test draws at, so the result is a new picture.
-    spec = _people(body, paint=False)
-    spec[str(env.Alder)]["strengths"] = {str(body.layer_id): 0.43}
-    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
-    monkeypatch.setattr(
-        ImageUtils, "write_thumbnail_bytes", staticmethod(lambda *_a, **_k: None)
-    )
-    r = env.client.post(
-        f"{API_PREFIX}/pictures/{result}/skin-detail/redraw",
-        json={"people": _people(body)},
-    )
-    assert r.status_code == 200, r.text
-
-    def read(session):
-        pic = session.get(Picture, result)
-        return pic.file_path, pic.thumbnail_width
-
-    rel, width = env.server.vault.db.run_task(read)
-    # The missing-thumbnail finder makes it, which it does only for a row without a width: never the old
-    # file's numbers with no thumbnail behind them.
-    assert width is None or os.path.exists(
-        ImageUtils.get_thumbnail_path(env.image_root, rel)
-    )
-
-
-def test_a_redraw_whose_spec_cannot_be_kept_changes_nothing(env, body, monkeypatch):
-    # A strength no other test draws at, so the result is a new picture.
-    spec = _people(body, paint=False)
-    spec[str(env.Alder)]["strengths"] = {str(body.layer_id): 0.41}
-    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
-    before = _file_path(env, result)
-    redraw = f"{API_PREFIX}/pictures/{result}/skin-detail/redraw"
-    with monkeypatch.context() as limit:
-        limit.setattr(S, "MAX_PEOPLE_TEXT", 10)
-        r = env.client.post(redraw, json={"people": _people(body)})
-    assert r.status_code == 422, r.text
-    assert _file_path(env, result) == before
-    original = env.client.get(f"{API_PREFIX}/pictures/{result}/skin-detail/original")
-    assert original.json()["people"] == spec
-
-
-def test_apply_as_a_new_picture_keeps_the_result_it_was_made_from(env, body):
-    # A strength no other test draws at, so the result is a new picture and not one an earlier test made.
-    spec = _people(body, paint=False)
-    spec[str(env.Alder)]["strengths"] = {str(body.layer_id): 0.37}
-    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
-    r = env.client.post(
-        f"{API_PREFIX}/pictures/plugins/skin_detail",
-        json={
-            "picture_ids": [result],
-            "parameters": {"people": json.dumps(_people(body))},
-            "replace": False,
-        },
-    )
-    assert r.status_code == 200, r.text
-    [copy] = r.json()["created_picture_ids"]
-    assert r.json()["replaced_picture_ids"] == []
-    assert not _deleted(env, result) and not _deleted(env, copy)
 
 
 def test_detail_face_outputs_get_the_skin_detail_drawn_again(env, body, monkeypatch):

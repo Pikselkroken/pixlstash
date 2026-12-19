@@ -232,8 +232,8 @@ export async function deleteSkinPaint(pictureId, characterId) {
  * The pictures in a picture's stack made from the same original: the original first, then the results in the order
  * they were made.
  * @param {number|string} pictureId
- * @returns {Promise<{original_id: number|null, stack_id: number|null, versions: Array<{picture_id: number, strengths: Object<string, number>}>}>}
- *   `strengths` is what each was drawn at, by layer id, without hidden layers.
+ * @returns {Promise<{original_id: number|null, stack_id: number|null, versions: Array<{picture_id: number, strengths: Object<string, number>|null}>}>}
+ *   `strengths` is what each was drawn at, by layer id, without hidden layers; null when it was not kept.
  */
 export async function getSkinDetailVersions(pictureId) {
   return unwrap(apiClient.get(`/pictures/${encodeURIComponent(pictureId)}/skin-detail/versions`));

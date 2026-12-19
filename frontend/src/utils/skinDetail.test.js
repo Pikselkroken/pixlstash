@@ -103,6 +103,8 @@ describe("versionNames", () => {
     expect(named(version(2, { 7: 0.4 }), version(3, { 7: 0.4 }))).toEqual(tries);
     expect(named(version(2, { 7: 0.401 }), version(3, { 7: 0.402 }))).toEqual(tries);
     expect(named(version(2), version(3))).toEqual(tries);
+    // Made before strengths were kept: unknown, which is not "None".
+    expect(named(version(2, null), version(3, { 7: 0.4 }))).toEqual(tries);
   });
 
   it("has no Original when the original is gone", () => {

@@ -238,6 +238,41 @@ describe("Lightbox - comparing versions", () => {
     expect(wrapper.emitted("close")).toBeUndefined();
   });
 
+  it("Delete, Backspace and X move nothing past the trays", async () => {
+    const wrapper = await compareTwo();
+    for (const key of ["Delete", "Backspace", "x"]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    }
+    await flushPromises();
+    expect(wrapper.emitted("delete-picture")).toBeUndefined();
+    expect(trays(wrapper).props("versions")).toHaveLength(4);
+    // The same keys on the same picture, once the comparison is left.
+    wrapper.vm.closeCompare();
+    await flushPromises();
+    for (const key of ["Delete", "Backspace", "x"]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    }
+    expect(wrapper.emitted("delete-picture")).toHaveLength(3);
+  });
+
+  it("ends when the reader steps away, or a version is deleted elsewhere", async () => {
+    // ← and → step between stacks, so there is a picture outside this one.
+    const lone = { id: 9, format: "png", tags: [] };
+    const wrapper = await compareTwo({ allImages: [lone, card(3), card(4)] });
+    trays(wrapper).vm.$emit("update:going", ["1"]);
+    await flushPromises();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+    await flushPromises();
+    expect(shown(wrapper)).toBe("9");
+    expect(wrapper.vm.compare).toBeNull();
+
+    const other = await compareTwo();
+    other.vm.removePictures(["2"]);
+    await flushPromises();
+    expect(other.vm.compare).toBeNull();
+    expect(shown(other)).toBe("4");
+  });
+
   it("the button moves only the ones going, and leaves on a kept one", async () => {
     const wrapper = await compareTwo();
     const note = vi.spyOn(useOperationStore(), "noteNextReceipt");

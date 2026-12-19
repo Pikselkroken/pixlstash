@@ -220,7 +220,8 @@ class PaintListOut(BaseModel):
 
 class VersionOut(BaseModel):
     picture_id: int
-    strengths: dict[str, float]
+    # None for a result made before its people spec was kept.
+    strengths: Optional[dict[str, float]]
 
 
 class VersionsOut(BaseModel):
