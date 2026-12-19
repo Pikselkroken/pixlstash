@@ -4,10 +4,15 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";
+import { computed } from "vue";
 
 import { getPictureCount } from "../api/pictures";
 import { notifySessionReset } from "../utils/apiClient";
-import { resetFilterCounts, useFilterCounts } from "./useFilterCounts";
+import {
+  refreshFilterCounts,
+  resetFilterCounts,
+  useFilterCounts,
+} from "./useFilterCounts";
 
 vi.mock("../api/pictures", () => ({ getPictureCount: vi.fn() }));
 
@@ -117,6 +122,31 @@ describe("useFilterCounts", () => {
     count("");
     await flushPromises();
     expect(getPictureCount).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again after the library changed, keeping the old count meanwhile", async () => {
+    // The strip's "of N" is a computed over the cache. It read "of 54" for
+    // the rest of the session after five pictures went to the Scrapheap,
+    // because only opening the Filters menu emptied the cache.
+    const fresh = deferred();
+    getPictureCount
+      .mockResolvedValueOnce({ count: 54 })
+      .mockReturnValueOnce(fresh.promise);
+    const { count } = useFilterCounts(() => "set_id=1");
+    const total = computed(() => count(""));
+    expect(total.value).toBeUndefined();
+    await flushPromises();
+    expect(total.value).toBe(54);
+
+    refreshFilterCounts();
+    // Still the old number while the new one is on its way: no blink.
+    expect(total.value).toBe(54);
+    await flushPromises();
+    expect(getPictureCount).toHaveBeenCalledTimes(2);
+
+    fresh.resolve({ count: 49 });
+    await flushPromises();
+    expect(total.value).toBe(49);
   });
 
   it("asks nothing when the view cannot be counted", async () => {
