@@ -1145,7 +1145,8 @@ def test_a_watched_file_deleted_forever_is_not_imported_after_a_restart(
     assert not (drop / "again.png").exists()
     said = [r.getMessage() for r in caplog.records if "deleted.png" in r.getMessage()]
     assert len(said) == 1
-    assert "deleted forever" in said[0]
+    assert "sampled hash matches a picture removed from the library" in said[0]
+    assert "dropped when its file went missing" in said[0]
 
 
 def test_a_watched_file_whose_picture_is_in_the_scrapheap_is_not_imported_again(
