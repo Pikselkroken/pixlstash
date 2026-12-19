@@ -1455,6 +1455,9 @@ def create_router(server) -> APIRouter:
         server.auth.require_user_id(request)
 
         picture_ids = _normalize_picture_ids(payload.get("picture_ids") or [])
+        # Filled by the change, read by the summary: the changed pictures that
+        # are in the Scrapheap, taken from the rows this change loads anyway.
+        scrapheap_ids: set[int] = set()
 
         def remove_members(session: Session, stack_id: int, picture_ids: list[int]):
             stack = session.get(PictureStack, stack_id)
@@ -1495,6 +1498,9 @@ def create_router(server) -> APIRouter:
             remaining = session.exec(
                 select(Picture).where(Picture.stack_id == stack_id)
             ).all()
+            scrapheap_ids.update(
+                pic.id for pic in (*pictures, *remaining) if pic.deleted
+            )
 
             # A stack is a visible relationship between LIVE pictures. A hidden
             # scrapheaped row must not keep a one-live-member stack alive: the
@@ -1541,9 +1547,10 @@ def create_router(server) -> APIRouter:
             expand_stacks=True,
             expand_stacks_include_deleted=True,
             summary=operation_log_service.changed_pictures_summary(
-                lambda count: f"Unstacked {count} picture(s)",
+                lambda count: f"Unstacked {count} picture{'' if count == 1 else 's'}",
                 operation_log_service.FACET_STACK,
                 key="id",
+                scrapheap_ids=scrapheap_ids,
             ),
             **context,
         )

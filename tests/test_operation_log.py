@@ -1434,7 +1434,7 @@ def test_a_stack_or_set_step_counts_the_pictures_that_changed(client, server):
     )
     assert resp.status_code == 200, resp.text
     latest = _operations(server, op_type="stacks.dissolve")[0]
-    assert latest["summary"] == "Unstacked 1 picture(s)"
+    assert latest["summary"] == "Unstacked 1 picture"
 
     resp = client.post(f"{API}/stacks", json={"picture_ids": [stacked[1], outsider]})
     assert resp.status_code == 200, resp.text
@@ -1463,6 +1463,25 @@ def test_a_stack_merge_counts_its_scrapheap_pictures_apart(client, server):
     assert resp.status_code == 200, resp.text
     latest = _operations(server, op_type="stacks.create")[0]
     assert latest["summary"] == "Stacked 2 pictures (1 more in the Scrapheap)"
+
+
+def test_an_unstack_counts_its_scrapheap_pictures_apart(client, server):
+    """Taking one of two live pictures out dissolves the stack, its Scrapheap
+    member too. The summary counts the two the grid shows and names the third."""
+    _stack_id, stacked = _make_stack(client, 3)
+    resp = client.request(
+        "DELETE", f"{API}/pictures", json={"picture_ids": [stacked[2]]}
+    )
+    assert resp.status_code == 200, resp.text
+
+    resp = client.request(
+        "DELETE",
+        f"{API}/stacks/{_stack_id}/members",
+        json={"picture_ids": [stacked[0]]},
+    )
+    assert resp.status_code == 200, resp.text
+    latest = _operations(server, op_type="stacks.dissolve")[0]
+    assert latest["summary"] == "Unstacked 2 pictures (1 more in the Scrapheap)"
 
 
 def test_undo_is_last_in_first_out(client, server):
