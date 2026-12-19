@@ -93,6 +93,7 @@ describe("ShortcutsDialog: the lightbox's left-hand keys (#3898)", () => {
       "Previous / next stack",
     ]);
     expect(rows).toContainEqual(["G", "Add to the set last added to"]);
+    expect(rows).toContainEqual(["Hold B", "Show all face and object boxes"]);
     expect(rows).toContainEqual([
       "Delete / X",
       "Delete the picture (on the Edit tab, with ComfyUI, X is Extend)",
