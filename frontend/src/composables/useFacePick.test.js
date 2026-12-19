@@ -107,6 +107,15 @@ describe("useFacePick", () => {
     expect(pick.state.active).toBe(false);
   });
 
+  it("opens the popup with the Edit tab's Stack with the original", async () => {
+    for (const on of [true, false]) {
+      const pick = useFacePick({ pictureId: ref(42), runDialogStore: store, stack: () => on });
+      await pick.start();
+      pick.confirm();
+      expect(store.openRun.mock.lastCall[0].stack).toBe(on);
+    }
+  });
+
   // Then: a result is detailed on its original, and the skin detail it was drawn with rides along.
   it("Then runs on the original picture and sends the result's skin detail", async () => {
     const people = { 6: { set_id: 1, strengths: { 7: 0.5 } } };
