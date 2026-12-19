@@ -93,6 +93,7 @@
       class="grid-breadcrumb"
       :class="{
         'grid-breadcrumb--above-bar': isMultiCharacterView || isSetOverlapView,
+        'grid-breadcrumb--pill-up': selectionBarHeight > 0,
       }"
       aria-label="Current view"
     >

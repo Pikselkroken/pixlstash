@@ -456,6 +456,11 @@ button:focus:not(:focus-visible) {
 .shortcuts-fab--above-foot {
   bottom: calc(52px + var(--space-2));
 }
+/* Above the grid's action pill, on the line notices rest on. The button is
+   outside `.app-viewport`, so App.vue binds `--floating-bottom-h` on it. */
+.shortcuts-fab--above-pill {
+  bottom: calc(var(--space-5) + var(--floating-bottom-h));
+}
 /* Shift left of the stats rail so the FAB stays over the grid. */
 .shortcuts-fab--stats-open {
   right: calc(var(--stats-panel-w) + var(--space-3));

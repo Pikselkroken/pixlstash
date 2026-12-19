@@ -89,7 +89,10 @@ import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
 import FaceClustersDialog from "./components/io/FaceClustersDialog.vue";
 import LibrarySwitchOverlay from "./components/settings/LibrarySwitchOverlay.vue";
 import Tooltip from "./components/widgets/Tooltip.vue";
-import { useFloatingBottomInset } from "./composables/useBottomAnchor";
+import {
+  useAnchorHeight,
+  useFloatingBottomInset,
+} from "./composables/useBottomAnchor";
 import { toPx } from "./utils/floatingBottom.js";
 
 // These surfaces are mutually exclusive with the primary grid (or explicitly
@@ -901,6 +904,15 @@ watch(
 // modifier there so a white card does not read as foreign chrome (§2.5).
 const lightboxOpen = ref(false);
 const noticeOnDark = computed(() => lightboxOpen.value);
+
+// The "?" button sits in the grid's bottom-right corner, where the pill can
+// cover it in a narrow grid (#4118). While the pill is up it rises to the line
+// notices rest on. It is outside `.app-viewport`, so the variable is bound on
+// the button itself.
+const { height: gridPillHeight } = useAnchorHeight("selection-bar");
+const shortcutsFabAbovePill = computed(
+  () => !lightboxOpen.value && gridPillHeight.value > 0,
+);
 // The detached Lightbox (#3331). In its own window the grid's sidebar is not
 // drawn: the Lightbox covers the rest. In the main window the rail is told
 // which picture is out there, so it does not show that picture twice.
@@ -1516,6 +1528,7 @@ defineExpose({
       :class="{
         'shortcuts-fab--above-bar': multiSelectBarShown,
         'shortcuts-fab--above-foot': !!buildingSet,
+        'shortcuts-fab--above-pill': shortcutsFabAbovePill,
         'shortcuts-fab--stats-open': lightboxOpen
           ? sidebarStore.lightboxRailOpen
           : isWorkflowsView
@@ -1524,6 +1537,7 @@ defineExpose({
               ? sidebarStore.modelsRailOpen
               : sidebarStore.statsOpen,
       }"
+      :style="{ '--floating-bottom-h': toPx(floatingBottomInset) }"
       type="button"
       :disabled="librarySwitchOverlayOpen"
       @click="shortcutsDialogOpen = true"
