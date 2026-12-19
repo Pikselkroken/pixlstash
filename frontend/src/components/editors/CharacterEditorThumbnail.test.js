@@ -95,7 +95,6 @@ describe("CharacterEditor - thumbnail pin", () => {
     expect(second.classes()).toContain("ref-picture-pick--selected");
     expect(second.attributes("aria-pressed")).toBe("true");
     expect(wrapper.findAll(".ref-picture-badge")).toHaveLength(1);
-    wrapper.unmount();
   });
 
   it("PATCHes the clicked picture as the new thumbnail", async () => {
@@ -104,7 +103,6 @@ describe("CharacterEditor - thumbnail pin", () => {
     await wrapper.vm.save();
     await flushPromises();
     expect(patchCharacter.mock.calls[0][1].thumbnail_picture_id).toBe(11);
-    wrapper.unmount();
   });
 
   it("clears the pin back to automatic when the current one is clicked", async () => {
@@ -119,7 +117,6 @@ describe("CharacterEditor - thumbnail pin", () => {
     const payload = patchCharacter.mock.calls[0][1];
     expect("thumbnail_picture_id" in payload).toBe(true);
     expect(payload.thumbnail_picture_id).toBeNull();
-    wrapper.unmount();
   });
 
   it("omits the key entirely when the user did not pick", async () => {
@@ -133,7 +130,6 @@ describe("CharacterEditor - thumbnail pin", () => {
     expect("thumbnail_picture_id" in patchCharacter.mock.calls[0][1]).toBe(
       false,
     );
-    wrapper.unmount();
   });
 
   it("offers a way back when the pin is no longer in the reference list", async () => {
@@ -153,7 +149,6 @@ describe("CharacterEditor - thumbnail pin", () => {
     await wrapper.vm.save();
     await flushPromises();
     expect(patchCharacter.mock.calls[0][1].thumbnail_picture_id).toBeNull();
-    wrapper.unmount();
   });
 
   it("does not offer the reset while the pin IS in the list", async () => {
@@ -163,7 +158,6 @@ describe("CharacterEditor - thumbnail pin", () => {
       thumbnail_picture_id: 22,
     });
     expect(wrapper.find(".ref-pin-reset").exists()).toBe(false);
-    wrapper.unmount();
   });
 
   it("matches a pin the server sent as a string", async () => {
@@ -181,7 +175,6 @@ describe("CharacterEditor - thumbnail pin", () => {
     expect("thumbnail_picture_id" in patchCharacter.mock.calls[0][1]).toBe(
       false,
     );
-    wrapper.unmount();
   });
 
   it("keeps the preview on its own control, not on the picture", async () => {
@@ -216,6 +209,5 @@ describe("CharacterEditor - thumbnail pin", () => {
       "http://x/pictures/thumbnails/11.webp",
     );
     expect(wrapper.find(".ref-pictures-empty").exists()).toBe(false);
-    wrapper.unmount();
   });
 });
