@@ -670,26 +670,29 @@ export function useGridScoring({
       debouncedFetchAllGridImages();
     }
 
-    // The unscored filter is the one view a score can throw a picture out of.
+    // The score filters are the views a score can throw a picture out of.
     // Drop it here rather than refetching: scoring straight through a backlog
-    // is the workflow this filter exists for, and a refetch per keystroke would
-    // be both janky and needless. A score of 0 is still unscored (the filter is
-    // `score IS NULL OR score = 0`), so only 1-5 leaves. With a score range
-    // beside it the filter is "range or unscored", so a score inside the range
-    // stays.
-    if (filterStore.unscoredOnlyFilter && removeImagesById) {
-      const min = filterStore.minScoreFilter;
-      const max = filterStore.maxScoreFilter;
-      const hasRange = min != null || max != null;
-      const scoredIds = entries
+    // is the workflow the unscored filter exists for, and a refetch per
+    // keystroke would be both janky and needless. This is the server's rule
+    // (PredicateFilter): a range alone keeps `min <= score <= max`, unscored
+    // alone keeps `score IS NULL OR score = 0`, and the two together keep
+    // "range or unscored". So a score of 0 stays under unscored, and a score
+    // inside the range stays under either.
+    const min = filterStore.minScoreFilter;
+    const max = filterStore.maxScoreFilter;
+    const hasRange = min != null || max != null;
+    const unscored = filterStore.unscoredOnlyFilter;
+    if ((hasRange || unscored) && removeImagesById) {
+      const leavingIds = entries
         .filter(([, score]) => {
           const n = Number(score);
-          if (n <= 0) return false;
-          if (!hasRange) return true;
-          return (min != null && n < min) || (max != null && n > max);
+          const inRange =
+            hasRange && (min == null || n >= min) && (max == null || n <= max);
+          const matches = unscored ? inRange || n <= 0 : inRange;
+          return !matches;
         })
         .map(([id]) => id);
-      if (scoredIds.length) removeImagesById(scoredIds);
+      if (leavingIds.length) removeImagesById(leavingIds);
     }
 
     if (emitRefreshSidebar) {
