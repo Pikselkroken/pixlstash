@@ -1131,6 +1131,17 @@ describe("useOperationStore - ghost tiles", () => {
     expect(store.takeCollapsingGhosts()).toEqual([1, 2]);
   });
 
+  it("keeps a picture an undo put back out of a collapse the grid still holds", () => {
+    const store = useOperationStore();
+    store.markGhosted([1, 2]);
+    store.markGhosted([3]);
+    expect(store.collapsingPictureIds).toEqual([1, 2]);
+
+    store.unghostPictures(["2"]);
+    expect(store.takeCollapsingGhosts()).toEqual([1]);
+    expect(store.ghostPictureIds).toEqual([3]);
+  });
+
   it("collapses the set when an unrelated action takes the pill's slot", () => {
     const store = useOperationStore();
     store.markGhosted([5]);

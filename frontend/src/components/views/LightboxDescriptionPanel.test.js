@@ -99,6 +99,171 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     expect(document.activeElement).not.toBe(area.element);
   });
 
+  it("the Save button saves the text when focus reaches it first", async () => {
+    // A mouse press (or Tab) moves focus from the field to Save before the
+    // click lands. That must not end the edit and throw the text away.
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    const save = w.find('button[aria-label="Save description"]');
+    save.element.focus();
+    await w.vm.$nextTick();
+    expect(w.vm.isEditingDescription).toBe(true);
+
+    await w.find('button[aria-label="Save description"]').trigger("click");
+    await Promise.resolve();
+    await w.vm.$nextTick();
+    expect(patchPicture).toHaveBeenCalledWith(7, {
+      description: "a louder harbour",
+    });
+    w.unmount();
+  });
+
+  it("focus returning from Save to the field keeps the typed text", async () => {
+    // Tab to Save, then Shift+Tab back: the edit is still open, so the field
+    // must not reload the stored description over the draft.
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    w.find('button[aria-label="Save description"]').element.focus();
+    await w.vm.$nextTick();
+    area.element.focus();
+    await w.vm.$nextTick();
+    expect(area.element.value).toBe("a louder harbour");
+    w.unmount();
+  });
+
+  it("a click in the field during an edit keeps the typed text", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    await area.trigger("click");
+    await w.vm.$nextTick();
+    expect(area.element.value).toBe("a louder harbour");
+    w.unmount();
+  });
+
+  it("a failed save keeps the text when the busy Save button loses focus", async () => {
+    // Chromium moves focus off a button that becomes disabled. A keyboard
+    // Save disables its own button, and that focus loss must not cancel the
+    // edit while the request runs, or a failed save loses the text.
+    let rejectSave;
+    patchPicture.mockReturnValue(
+      new Promise((_, reject) => {
+        rejectSave = reject;
+      }),
+    );
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    const save = w.find('button[aria-label="Save description"]');
+    save.element.focus();
+    await save.trigger("click");
+    await w.vm.$nextTick();
+    save.element.dispatchEvent(
+      new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+    );
+    rejectSave(new Error("offline"));
+    await Promise.resolve();
+    await w.vm.$nextTick();
+
+    expect(w.vm.isEditingDescription).toBe(true);
+    expect(area.element.value).toBe("a louder harbour");
+    w.unmount();
+  });
+
+  it("pressing Save or Cancel keeps the caret in the field", async () => {
+    const w = mountPanel();
+    w.find("textarea").element.focus();
+    await w.vm.$nextTick();
+    for (const label of ["Save description", "Cancel editing"]) {
+      const press = new MouseEvent("mousedown", { cancelable: true });
+      w.find(`button[aria-label="${label}"]`).element.dispatchEvent(press);
+      expect(press.defaultPrevented).toBe(true);
+    }
+    w.unmount();
+  });
+
+  it("focus leaving the editor still cancels the edit", async () => {
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    outside.focus();
+    await w.vm.$nextTick();
+    expect(w.vm.isEditingDescription).toBe(false);
+    expect(area.element.value).toBe("a quiet harbour");
+    expect(patchPicture).not.toHaveBeenCalled();
+    w.unmount();
+    outside.remove();
+  });
+
+  it("moving to another picture ends the edit, so Save cannot write to it", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("text for picture 7");
+
+    await w.setProps({ image: { id: 8, description: "picture 8's own" } });
+    await w.vm.$nextTick();
+
+    expect(w.vm.isEditingDescription).toBe(false);
+    expect(w.find('button[aria-label="Save description"]').exists()).toBe(false);
+    expect(w.find("textarea").element.value).toBe("picture 8's own");
+    expect(patchPicture).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("moving to another picture ends the edit, so Enter cannot write to it", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("text for picture 7");
+
+    await w.setProps({ image: { id: 8, description: "picture 8's own" } });
+    await w.vm.$nextTick();
+    await w.find("textarea").trigger("keydown.enter");
+    await Promise.resolve();
+
+    expect(patchPicture).not.toHaveBeenCalled();
+    expect(w.find("textarea").element.value).toBe("picture 8's own");
+    w.unmount();
+  });
+
+  it("a fresh copy of the same picture keeps the edit", async () => {
+    // The lightbox replaces the picture object when it rereads it.
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    await w.setProps({ image: { ...IMAGE } });
+    await w.vm.$nextTick();
+
+    expect(w.vm.isEditingDescription).toBe(true);
+    expect(w.find("textarea").element.value).toBe("a louder harbour");
+    w.unmount();
+  });
+
   it("adopts an external description change while not editing", async () => {
     // This is the panel half of undo/redo reaching an open overlay: the
     // parent refetches metadata and the prop moves; the field must follow.

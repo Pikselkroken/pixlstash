@@ -258,7 +258,7 @@ def register_routes(router, server):
             char_ids = [c.id for c in pic.characters] if pic.characters else []
             return {"character_ids": char_ids}
 
-        context = server.vault.db.run_task(fetch_picture_characters)
+        context = server.vault.db.run_immediate_read_task(fetch_picture_characters)
         if not context:
             raise HTTPException(status_code=404, detail="Picture not found")
 
@@ -277,7 +277,7 @@ def register_routes(router, server):
             return set(named), set(filed)
 
         if character_id == "UNASSIGNED":
-            named, filed = server.vault.db.run_task(fetch_assignments)
+            named, filed = server.vault.db.run_immediate_read_task(fetch_assignments)
             # A scoped token counts only the people and sets it can see
             # (``AssignmentScope``).
             scope = fetch_assignment_scope(server, request)
@@ -305,7 +305,7 @@ def register_routes(router, server):
                 query = query.where(Face.character_id == person_id)
             return session.exec(query).all()
 
-        face_ids = server.vault.db.run_task(fetch_face_ids)
+        face_ids = server.vault.db.run_immediate_read_task(fetch_face_ids)
         if not face_ids:
             if character_id and character_id not in ("ALL", "UNASSIGNED"):
                 # Ineligible: the requested character has no faces here. Final.
@@ -332,7 +332,7 @@ def register_routes(router, server):
                     is not None
                 )
 
-            extraction_done = server.vault.db.run_task(has_any_face)
+            extraction_done = server.vault.db.run_immediate_read_task(has_any_face)
             return {
                 "picture_id": pic_id,
                 "character_likeness": 0.0,
