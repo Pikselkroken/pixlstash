@@ -253,7 +253,22 @@ def test_favicon(server):
     resp = client.get("/favicon.ico")
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "image/vnd.microsoft.icon"
+    assert resp.headers["x-content-type-options"] == "nosniff"
     assert resp.content[:4] == b"\x00\x00\x01\x00"  # ICO file signature
+
+
+def test_watermark(server):
+    """Test /users/me/watermark returns the default watermark as PNG with nosniff."""
+    client = TestClient(server.api)
+    response = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert response.status_code == 200
+    resp = client.get("/api/v1/users/me/watermark")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/png"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.content[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 def test_pictures_likeness_groups(server):
