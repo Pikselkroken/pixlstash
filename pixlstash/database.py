@@ -111,7 +111,10 @@ _HASH_SKIP_COLS: frozenset = frozenset(
         "workflow_structural_hash",
         "workflow_instance_hash",
         "workflow_hash_version",
-        # The thumbnail's size and square crop, recomputed with the thumbnail.
+        # The thumbnail's size and square crop, and a video's size as it
+        # plays, recomputed with the thumbnail.
+        "display_width",
+        "display_height",
         "thumbnail_width",
         "thumbnail_height",
         "square_crop_x",

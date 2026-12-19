@@ -4,6 +4,7 @@ import { useNoticeStore } from '../stores/useNoticeStore'
 import {
   buildMediaUrl,
   displayedAspectRatio,
+  shownSize,
   dropEffectFor,
   extractSupportedImportFilesFromDataTransfer,
   importRelativePath,
@@ -240,6 +241,35 @@ describe('displayedAspectRatio', () => {
   it('falls back to square rather than dividing by zero', () => {
     expect(displayedAspectRatio(null)).toBe(1)
     expect(displayedAspectRatio({ width: 0, height: 0 })).toBe(1)
+  })
+
+  it('lays a video with stretched pixels out at the shape it plays at', () => {
+    expect(
+      displayedAspectRatio({
+        width: 320,
+        height: 240,
+        display_width: 640,
+        display_height: 240,
+        orientation: 6,
+      }),
+    ).toBeCloseTo(640 / 240)
+  })
+})
+
+describe('shownSize', () => {
+  it('is the size a video with stretched pixels plays at', () => {
+    expect(
+      shownSize({ width: 320, height: 240, display_width: 640, display_height: 240 }),
+    ).toEqual({ width: 640, height: 240 })
+  })
+
+  it('is the stored size otherwise, and null with neither', () => {
+    expect(shownSize({ width: 320, height: 240, display_width: null })).toEqual({
+      width: 320,
+      height: 240,
+    })
+    expect(shownSize({ width: 0, height: 0 })).toBeNull()
+    expect(shownSize(null)).toBeNull()
   })
 })
 

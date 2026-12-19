@@ -57,6 +57,19 @@ describe("RailPicture's Properties", () => {
     expect(value({ id: 1, width: 1600, height: 1200 }, "Aspect")).toBe("4:3");
   });
 
+  it("shows the size a video with stretched pixels plays at", () => {
+    const video = {
+      id: 1,
+      format: "mp4",
+      width: 320,
+      height: 240,
+      display_width: 640,
+      display_height: 240,
+    };
+    expect(value(video, "Dimensions")).toBe("640 × 240");
+    expect(value(video, "Aspect")).toBe("8:3");
+  });
+
   it("has no id row without an id", () => {
     expect(rows({ width: 10, height: 20 }).map((r) => r.label)).not.toContain("ID");
   });

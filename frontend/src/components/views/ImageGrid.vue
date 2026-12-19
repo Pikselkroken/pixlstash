@@ -828,19 +828,14 @@
               </div>
               <!-- Resolution overlay (always rendered, visible on hover) -->
               <div
-                v-if="
-                  img.width &&
-                  img.height &&
-                  isThumbnailReady(img.id) &&
-                  img.thumbnail
-                "
+                v-if="shownSize(img) && isThumbnailReady(img.id) && img.thumbnail"
                 :class="[
                   'resolution-hover-overlay',
                   'thumbnail-badge',
                   'thumbnail-badge--bottom-right',
                 ]"
               >
-                {{ img.width }}×{{ img.height }}
+                {{ shownSize(img).width }}×{{ shownSize(img).height }}
               </div>
               <template
                 v-if="
@@ -1413,6 +1408,7 @@ import {
   getPictureId,
   buildMediaUrl,
   displayedAspectRatio,
+  shownSize,
 } from "../../utils/media.js";
 import {
   pictureGridLabel,

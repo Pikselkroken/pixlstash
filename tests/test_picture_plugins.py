@@ -228,6 +228,9 @@ def test_create_picture_from_bytes_preserves_video_extension_format(monkeypatch)
         def __init__(self, *_args):
             self._read = False
 
+        def isOpened(self):
+            return True
+
         def read(self):
             if self._read:
                 return False, None

@@ -72,6 +72,9 @@ class _FakeVideoCapture:
     def __init__(self, *_args):
         self._read = False
 
+    def isOpened(self):
+        return True
+
     def read(self):
         if self._read:
             return False, None

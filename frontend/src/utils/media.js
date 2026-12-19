@@ -550,6 +550,26 @@ const QUARTER_TURNED_ORIENTATIONS = new Set([5, 6, 7, 8]);
 const UPRIGHT_ON_OPEN_FORMATS = new Set(["tiff", "tif"]);
 
 /**
+ * The size a picture is shown at. A video can store its pixels stretched
+ * (320x240 at a 2:1 sample aspect ratio plays at 640x240): the size it plays
+ * at is `display_width`/`display_height`, already upright. Anything else
+ * shows at its stored `width`/`height`.
+ *
+ * @param {Object|null} image - a grid or metadata picture record.
+ * @returns {{width: number, height: number}|null} null when neither pair is
+ *   usable.
+ */
+export function shownSize(image) {
+  const dw = Number(image?.display_width);
+  const dh = Number(image?.display_height);
+  if (dw > 0 && dh > 0) return { width: dw, height: dh };
+  const w = Number(image?.width);
+  const h = Number(image?.height);
+  if (w > 0 && h > 0) return { width: w, height: h };
+  return null;
+}
+
+/**
  * The aspect ratio a picture is DISPLAYED at, for justified packing.
  *
  * Two dimension pairs live on a picture record and only one of them is in
@@ -580,6 +600,10 @@ export function displayedAspectRatio(image) {
   if (Number.isFinite(tw) && tw > 0 && Number.isFinite(th) && th > 0) {
     return tw / th;
   }
+  // A video's size as it plays is already upright, never turned again.
+  const dw = Number(image.display_width);
+  const dh = Number(image.display_height);
+  if (dw > 0 && dh > 0) return dw / dh;
   const w = Number(image.width);
   const h = Number(image.height);
   if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {

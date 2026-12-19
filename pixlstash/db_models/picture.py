@@ -297,6 +297,13 @@ class Picture(LibraryScoped, table=True):
     # copies every pixel byte through, so the stored bitmap keeps its shape.
     width: Optional[int] = None
     height: Optional[int] = None
+    # A video's size as it plays, which differs from ``width``/``height`` when
+    # its pixels are stored stretched (a sample aspect ratio other than 1:1):
+    # 320x240 at 2:1 plays at 640x240. ``width``/``height`` stay the decoded
+    # frame's, the space face boxes and crops are in; the thumbnail takes this
+    # shape. NULL for a still, and for a video until its thumbnail is rendered.
+    display_width: Optional[int] = Field(default=None)
+    display_height: Optional[int] = Field(default=None)
     # The EXIF orientation (1-8) the file on disk currently carries, mirrored
     # here so it can be read without opening the file. It is a *mirror*, not the
     # source of truth: the file is. The column exists because
@@ -1507,6 +1514,8 @@ class Picture(LibraryScoped, table=True):
             "id",
             "width",
             "height",
+            "display_width",
+            "display_height",
             "format",
             "score",
             "favourite",

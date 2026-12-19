@@ -1076,6 +1076,7 @@ class ImageUtils:
         face_bboxes: Optional[list] = None,
         short_edge: int = THUMBNAIL_SHORT_EDGE,
         long_edge_cap: int = THUMBNAIL_LONG_EDGE_CAP,
+        display_size: Optional[tuple[int, int]] = None,
     ) -> Optional[tuple]:
         """Render the whole-frame AR bitmap thumbnail and its square-crop rect.
 
@@ -1089,7 +1090,10 @@ class ImageUtils:
         scale), so its ``size`` afterwards is not the file's: read it first.
         ``face_bboxes`` are ``[x1, y1, x2, y2]`` boxes in the SOURCE image's pixel
         space (optional); when omitted the square crop is landscape-centred and
-        portrait-top-anchored.
+        portrait-top-anchored. ``display_size`` is the ``(w, h)`` shape the
+        frame plays at when it differs from its pixels, as for a video with
+        stretched pixels (:meth:`VideoUtils.display_size`): the bitmap takes
+        that shape, and the face boxes stay in the frame's pixel space.
 
         Returns ``(thumbnail_bytes, bitmap_w, bitmap_h, square_crop)`` where
         ``square_crop`` is ``{"x", "y", "side"}`` in BITMAP pixel space
@@ -1116,7 +1120,8 @@ class ImageUtils:
             # phone photo, a transpose of the thumbnail almost nothing (#2843).
             swap = transpose in _SWAPPING_TRANSPOSES
             raw_w, raw_h = pil_img.size
-            src_w, src_h = (raw_h, raw_w) if swap else (raw_w, raw_h)
+            pix_w, pix_h = (raw_h, raw_w) if swap else (raw_w, raw_h)
+            src_w, src_h = display_size or (pix_w, pix_h)
             dims = ImageUtils.thumbnail_bitmap_size(
                 src_w, src_h, short_edge, long_edge_cap
             )
@@ -1146,12 +1151,14 @@ class ImageUtils:
             if thumbnail_bytes is None:
                 return None
 
-            # Map source-space face boxes into bitmap space (uniform scale).
+            # Map source-space face boxes into bitmap space. The scale is the
+            # same both ways unless the bitmap took a display shape.
             faces_bitmap = None
             if face_bboxes:
-                scale = bmp_w / float(src_w) if src_w else 1.0
+                sx = bmp_w / float(pix_w)
+                sy = bmp_h / float(pix_h) if display_size else sx
                 faces_bitmap = [
-                    [v * scale for v in bbox]
+                    [bbox[0] * sx, bbox[1] * sy, bbox[2] * sx, bbox[3] * sy]
                     for bbox in face_bboxes
                     if bbox and len(bbox) == 4
                 ]
@@ -1166,25 +1173,27 @@ class ImageUtils:
 
     @staticmethod
     def render_storyboard(
-        frames: list, tile_height: int = STORYBOARD_TILE_HEIGHT
+        frames: list,
+        tile_height: int = STORYBOARD_TILE_HEIGHT,
+        display_size: Optional[tuple[int, int]] = None,
     ) -> Optional[bytes]:
         """Lay *frames* left to right, each scaled to *tile_height*, as WebP.
 
         Every frame of a clip shares one size, so the tiles are equal and the
         client can address tile ``i`` as ``i / (count - 1)`` of the sprite's
-        width. Returns ``None`` (logged) for no frames or a failed encode.
+        width. A tile takes the ``display_size`` shape when one is given, as
+        the thumbnail does. Returns ``None`` (logged) for no frames or a
+        failed encode.
         """
         if not frames:
             return None
-        first = frames[0]
+        shape_w, shape_h = display_size or frames[0].size
         # WebP holds at most 16383 px a side: a very wide clip gets lower tiles,
         # and one so wide that even 1px tiles overflow gets narrower ones.
         tile_height = max(
-            1, min(tile_height, (16383 * first.height) // (first.width * len(frames)))
+            1, min(tile_height, (16383 * shape_h) // (shape_w * len(frames)))
         )
-        tile_w = max(
-            1, min(16383 // len(frames), first.width * tile_height // first.height)
-        )
+        tile_w = max(1, min(16383 // len(frames), shape_w * tile_height // shape_h))
         sheet = Image.new("RGB", (tile_w * len(frames), tile_height))
         for i, frame in enumerate(frames):
             tile = frame.convert("RGB").resize(
@@ -1197,6 +1206,7 @@ class ImageUtils:
     def generate_thumbnail_bytes(
         img,
         face_bboxes: Optional[list] = None,
+        display_size: Optional[tuple[int, int]] = None,
     ) -> Optional[bytes]:
         """Return only the encoded whole-frame AR bitmap bytes.
 
@@ -1204,7 +1214,9 @@ class ImageUtils:
         and square-crop metadata. Accepts a PIL Image or a numpy (OpenCV BGR)
         array.
         """
-        rendered = ImageUtils.render_thumbnail(img, face_bboxes=face_bboxes)
+        rendered = ImageUtils.render_thumbnail(
+            img, face_bboxes=face_bboxes, display_size=display_size
+        )
         if rendered is None:
             return None
         return rendered[0]
@@ -1584,7 +1596,12 @@ class ImageUtils:
             # The first frame comes from the library copy just written rather
             # than from a second, temporary copy of the same bytes (#2844).
             frame = VideoUtils.read_first_video_frame_bgr(full_path)
-            rendered = ImageUtils.render_thumbnail(frame) if frame is not None else None
+            display = VideoUtils.display_size(full_path) if frame is not None else None
+            rendered = (
+                ImageUtils.render_thumbnail(frame, display_size=display)
+                if frame is not None
+                else None
+            )
             if rendered is None:
                 logger.error(
                     "Could not render a thumbnail from the first frame of %s "
@@ -1604,7 +1621,11 @@ class ImageUtils:
                 raise ValueError("Failed to read first frame from video")
             height, width = frame.shape[:2]
             thumbnail_bytes, bmp_w, bmp_h, crop = rendered
+            # Unknown (None) only if the file would not open a second time.
+            display_w, display_h = display or (None, None)
             thumb_cols = {
+                "display_width": display_w,
+                "display_height": display_h,
                 "thumbnail_width": bmp_w,
                 "thumbnail_height": bmp_h,
                 "square_crop_x": crop["x"],

@@ -368,6 +368,50 @@ class VideoUtils:
         }
 
     @staticmethod
+    def display_size(file_path: str) -> Optional[tuple[int, int]]:
+        """The ``(width, height)`` a browser plays the video at, or ``None``
+        when OpenCV cannot open it.
+
+        A clip can store its pixels stretched: 320x240 with a sample aspect
+        ratio of 2:1 plays at 640x240. The frames OpenCV decodes keep the
+        stored 320x240, so this is the shape to show, not the pixel count.
+        It widens or heightens the way Chromium does, keeping the other side
+        whole, in the upright space OpenCV's frames are already turned to.
+        A ratio within 1% of square counts as square, and a backend that
+        reports no ratio (0:0) as square too.
+        """
+        cap = VideoUtils.open_capture(
+            file_path, cv2.CAP_ANY, [cv2.CAP_PROP_N_THREADS, 1]
+        )
+        try:
+            if not cap.isOpened():
+                return None
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            sar_num = cap.get(cv2.CAP_PROP_SAR_NUM)
+            sar_den = cap.get(cv2.CAP_PROP_SAR_DEN)
+            # The ratio is the stored frame's, before it is turned: on a clip
+            # turned a quarter, OpenCV's height is the stored width.
+            turned = (
+                bool(cap.get(cv2.CAP_PROP_ORIENTATION_AUTO))
+                and int(cap.get(cv2.CAP_PROP_ORIENTATION_META)) % 180 == 90
+            )
+        finally:
+            cap.release()
+        if width <= 0 or height <= 0:
+            return None
+        sar = sar_num / sar_den if sar_num > 0 and sar_den > 0 else 1.0
+        if abs(sar - 1.0) <= 0.01:
+            return width, height
+        if turned:
+            width, height = height, width
+        if sar > 1.0:
+            width = round(width * sar)
+        else:
+            height = round(height / sar)
+        return (height, width) if turned else (width, height)
+
+    @staticmethod
     def frame_pixel_limit() -> int:
         """The most pixels a video frame may have to be decoded: twice what
         Pillow decodes as a still, and no limit when Pillow has none."""

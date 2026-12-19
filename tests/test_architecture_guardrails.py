@@ -1952,6 +1952,11 @@ _PICTURE_METADATA_FIELDS = {
     "description",
     "description_file",
     "description_file_mtime",
+    # The size this picture plays at, for a video with stretched pixels: two
+    # integers about this one picture, the same class as `width` and `height`,
+    # naming nothing else.
+    "display_height",
+    "display_width",
     # The owner's heart beside the score: a fact about this one picture, the
     # same class as `score`, naming nothing else.
     "favourite",
