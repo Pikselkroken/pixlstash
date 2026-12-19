@@ -1220,6 +1220,18 @@ describe("useUpdatesSocket: pictures were stacked elsewhere (#3773)", () => {
     expect(wsStore.wsStackUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
   });
 
+  it("signals the lightbox for a reorder in another window (#4015)", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(
+      stacked({
+        origin_client_id: "the-other-window",
+        fields: ["stack_position"],
+      }),
+    );
+    expect(wsStore.wsStackUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+  });
+
   it("stays put for this window's own stack, folded where it was made", () => {
     connect();
     const wsStore = useWsStore();
