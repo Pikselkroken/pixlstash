@@ -77,6 +77,11 @@ class ImagePlugin(ABC):
             weights it downloads.
         supports_images: Whether the plugin handles still images via ``run``.
         supports_videos: Whether the plugin handles video files via ``run_video``.
+        supports_animation: Whether ``run`` can be handed every frame of an
+            animated GIF, WebP or PNG, as one batch of whole frames. The
+            service then writes the outputs back as an animation with the
+            source's frame timings and loop count. False (the default) refuses
+            an animated picture, so the plugin never turns one into a still.
         needs_picture_context: Whether ``run`` takes a ``picture_context``
             keyword. A plugin that sets this True is called with one context
             dict per image, in the same order as ``images``, built by the
@@ -107,6 +112,7 @@ class ImagePlugin(ABC):
     models: list[dict[str, str]] = []
     supports_images: bool = True
     supports_videos: bool = False
+    supports_animation: bool = False
     needs_picture_context: bool = False
     keeps_faces: bool = False
     transparency: str = ""

@@ -1036,6 +1036,110 @@ def test_a_plugin_that_does_not_keep_transparency_still_gets_rgb():
         Misspelt().plugin_schema()
 
 
+def _write_animation(path: str, fmt: str) -> None:
+    """Three 24x16 frames, each a colour of its own with a clear strip.
+
+    The strip is away from the edges: the WebP writer crops a clear edge off a
+    frame and its reader then reports no transparency at all.
+    """
+    frames = []
+    for colour in ((200, 40, 40), (40, 200, 40), (40, 40, 200)):
+        frame = Image.new("RGBA", (24, 16), (*colour, 255))
+        frame.paste((0, 0, 0, 0), (9, 0, 15, 16))
+        frames.append(frame)
+    frames[0].save(
+        path,
+        format=fmt,
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 200, 300],
+        loop=2,
+        **({"disposal": 2} if fmt == "GIF" else {}),
+    )
+
+
+def _run_on_animation(monkeypatch, plugin, ext: str, fmt: str, params: dict):
+    from pixlstash.image_plugins import service
+
+    captured = {}
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, f"moving{ext}")
+        _write_animation(source, fmt)
+        pic = SimpleNamespace(
+            id=7, file_path=source, format=fmt, created_at=None, description=""
+        )
+        server = SimpleNamespace(
+            vault=SimpleNamespace(
+                db=SimpleNamespace(run_task=lambda _fn, _ids: [pic]),
+                library_picture_path=lambda path: path,
+            )
+        )
+
+        def fake_import(_server, _sources, entries, **_kwargs):
+            captured["entries"] = entries
+            return [8], [], [8]
+
+        monkeypatch.setattr(service, "import_derived_outputs", fake_import)
+        service.apply_plugin_to_pictures(server, plugin, [7], params)
+    return captured.get("entries")
+
+
+@pytest.mark.parametrize(
+    ("ext", "fmt"), [(".gif", "GIF"), (".webp", "WEBP"), (".png", "PNG")]
+)
+def test_a_filter_keeps_every_frame_of_an_animated_picture(monkeypatch, ext, fmt):
+    """Rotate on an animated picture gives an animation in the same format
+    with every frame turned, each frame's duration, the loop count and the
+    clear strip, not a still of the first frame."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("rotate")
+    [(data, out_ext)] = _run_on_animation(
+        monkeypatch, plugin, ext, fmt, {"direction": "90_right"}
+    )
+
+    assert out_ext == ext
+    with Image.open(BytesIO(data)) as out:
+        assert out.format == fmt
+        assert out.n_frames == 3
+        assert out.info.get("loop") == 2
+        durations, colours, clear = [], [], []
+        for index in range(3):
+            out.seek(index)
+            frame = out.convert("RGBA")
+            durations.append(out.info.get("duration"))
+            # Turned right, the clear strip runs across rows 9 to 14.
+            assert frame.size == (16, 24)
+            clear.append(frame.getpixel((8, 11))[3])
+            colours.append(int(np.argmax(frame.getpixel((8, 20))[:3])))
+    assert durations == [100, 200, 300]
+    assert clear == [0, 0, 0]
+    assert colours == [0, 1, 2]
+
+
+def test_a_filter_that_cannot_animate_refuses_an_animated_picture(monkeypatch):
+    """A plugin that does not set ``supports_animation`` is not run on an
+    animated GIF, so it never stores a still in its place."""
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    ran: list[int] = []
+
+    class Stills(ImagePlugin):
+        name = "test-stills-only"
+        display_name = "Stills only"
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **_):
+            ran.append(len(images))
+            return [image.rotate(90) for image in images]
+
+    with pytest.raises(ValueError, match="Stills only cannot keep the frames"):
+        _run_on_animation(monkeypatch, Stills(), ".gif", "GIF", {})
+    assert ran == []
+
+
 def test_encoded_plugin_output_is_returned_untouched():
     """Video sources and pre-encoded bytes must not be re-muxed for metadata."""
     from pixlstash.image_plugins.service import _save_output_images
