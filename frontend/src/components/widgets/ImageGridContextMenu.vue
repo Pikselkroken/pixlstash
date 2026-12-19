@@ -427,6 +427,7 @@
         <button
           v-if="showCreateStackButton"
           class="ctx-item"
+          role="menuitem"
           data-guide="stacks-duplicates.stack-pictures"
           :disabled="isReadOnly"
           @click="onAction('create-stack')"
@@ -441,6 +442,7 @@
         <button
           v-if="showGroupStackButton"
           class="ctx-item"
+          role="menuitem"
           :disabled="isReadOnly"
           @click="onAction('create-stacks-from-groups')"
         >
@@ -466,13 +468,14 @@
           @dissolve-stacks="onAction('dissolve-stacks')"
           @keep-cover-only="onAction('keep-cover-only')"
         />
-        <div class="ctx-sep" />
+        <div class="ctx-sep" role="separator" />
       </template>
 
       <!-- ── Tag + the four tool groups ────────────────────────────── -->
       <template v-if="!isScrapheapView">
         <button
           class="ctx-item"
+          role="menuitem"
           :disabled="!selectedImageIds.length || isReadOnly || !!lockReason"
           aria-keyshortcuts="T"
           @click="delegate('open-tag-panel')"
@@ -496,6 +499,7 @@
         >
           <button
             class="ctx-item"
+            role="menuitem"
             aria-haspopup="menu"
             :aria-expanded="openGroup === 'analyse'"
             @click="openGroup = 'analyse'"
@@ -511,6 +515,7 @@
                 v-for="plugin in taggerPlugins"
                 :key="plugin.name"
                 class="ctx-item"
+                role="menuitem"
                 :disabled="!selectedImageIds.length || isReadOnly || !!lockReason"
                 @click="onAction('auto-tag', { model: plugin.name })"
               >
@@ -528,6 +533,7 @@
                 v-for="plugin in captionerPlugins"
                 :key="plugin.name"
                 class="ctx-item"
+                role="menuitem"
                 :disabled="!selectedImageIds.length || isReadOnly || !!lockReason"
                 @click="onAction('generate-description', { model: plugin.name })"
               >
@@ -539,9 +545,10 @@
                 >
               </button>
             </template>
-            <div class="ctx-sep" />
+            <div class="ctx-sep" role="separator" />
             <button
               class="ctx-item"
+              role="menuitem"
               :disabled="!selectedImageIds.length || isReadOnly"
               @click="onAction('segment')"
             >
@@ -554,6 +561,7 @@
             </button>
             <button
               class="ctx-item"
+              role="menuitem"
               :disabled="!selectedImageIds.length || isReadOnly"
               @click="onAction('detect-faces')"
             >
@@ -580,6 +588,7 @@
         >
           <button
             class="ctx-item"
+            role="menuitem"
             aria-haspopup="menu"
             :aria-expanded="openGroup === 'generate'"
             @click="openGroup = 'generate'"
@@ -592,6 +601,7 @@
             <button
               v-if="comfyuiConfigured"
               class="ctx-item"
+              role="menuitem"
               :disabled="!selectedImageIds.length || isReadOnly"
               data-guide="generate-comfyui.make-more"
               @click="delegate('make-more')"
@@ -606,6 +616,7 @@
             <button
               v-if="comfyuiConfigured"
               class="ctx-item"
+              role="menuitem"
               :disabled="!selectedImageIds.length || isReadOnly"
               data-guide="generate-comfyui.run-workflow"
               @click="delegate('run-workflow')"
@@ -616,6 +627,7 @@
             <button
               v-if="comfyuiConfigured"
               class="ctx-item"
+              role="menuitem"
               :disabled="!selectedImageIds.length || isReadOnly"
               data-guide="edit-picture.edit-tab"
               @click="delegate('edit-pictures')"
@@ -639,6 +651,7 @@
         >
           <button
             class="ctx-item"
+            role="menuitem"
             aria-haspopup="menu"
             :aria-expanded="openGroup === 'adjust'"
             @click="openGroup = 'adjust'"
@@ -656,6 +669,7 @@
                  points at the copy route. -->
             <button
               class="ctx-item"
+              role="menuitem"
               :disabled="!selectedImageIds.length || isReadOnly || !!rotateBlockReason"
               @click="onAction('rotate-left')"
             >
@@ -665,6 +679,7 @@
             </button>
             <button
               class="ctx-item"
+              role="menuitem"
               :disabled="!selectedImageIds.length || isReadOnly || !!rotateBlockReason"
               @click="onAction('rotate-right')"
             >
@@ -675,6 +690,7 @@
             <button
               v-if="pluginOptions.length"
               class="ctx-item"
+              role="menuitem"
               :disabled="!selectedImageIds.length || isReadOnly"
               @click="delegate('open-plugin-panel')"
             >
@@ -694,6 +710,7 @@
         >
           <button
             class="ctx-item"
+            role="menuitem"
             aria-haspopup="menu"
             :aria-expanded="openGroup === 'restore'"
             @click="openGroup = 'restore'"
@@ -707,6 +724,7 @@
               v-for="cp in recentSnapshots"
               :key="cp.id"
               class="ctx-item"
+              role="menuitem"
               :disabled="identicalSnapshotIds.has(cp.id)"
               @click="handleRestoreFromSnapshot(cp.id)"
             >
@@ -724,7 +742,7 @@
                 cp.created_at ? formatSnapshotDate(cp.created_at) : ""
               }}</span>
             </button>
-            <button class="ctx-item" @click="handleRestoreMore">
+            <button class="ctx-item" role="menuitem" @click="handleRestoreMore">
               <v-icon class="ctx-icon">mdi-dots-horizontal</v-icon>
               More…
             </button>
@@ -742,6 +760,7 @@
         >
           <button
             class="ctx-item"
+            role="menuitem"
             aria-haspopup="menu"
             :aria-expanded="openGroup === 'find'"
             @click="openFindGroup"
@@ -760,6 +779,7 @@
                   (contextClickedFace || contextImageFaces.length === 1)
                 "
                 class="ctx-item"
+                role="menuitem"
                 @click="
                   onAction(
                     'find-similar-faces',
@@ -780,6 +800,7 @@
                   v-for="(face, idx) in contextImageFaces"
                   :key="face.id ?? idx"
                   class="ctx-item ctx-face-item"
+                  role="menuitem"
                   @click="onAction('find-similar-faces', face.id)"
                 >
                   <div
@@ -789,11 +810,12 @@
                   <span>{{ faceLabel(face, idx) }}</span>
                 </button>
               </template>
-              <div v-if="contextImageFaces.length" class="ctx-sep" />
+              <div v-if="contextImageFaces.length" class="ctx-sep" role="separator" />
             </template>
             <button
               v-if="contextImage?.id"
               class="ctx-item"
+              role="menuitem"
               :disabled="!selectedImageIds.length"
               data-guide="similar-faces.reverse-image-search"
               @click="onAction('reverse-image-search')"
@@ -805,6 +827,7 @@
             <!-- Any two pictures, ComfyUI or not; mirrors SelectionMenu.vue. -->
             <button
               class="ctx-item"
+              role="menuitem"
               :disabled="!!compareBlockReason"
               data-guide="browse-inspect.compare"
               @click="delegate('compare-pictures')"
@@ -822,6 +845,7 @@
             <!-- Mirrors SelectionMenu.vue. -->
             <button
               class="ctx-item"
+              role="menuitem"
               :disabled="!!seedClusterReason"
               data-testid="start-cluster"
               @click="delegate('start-cluster')"
@@ -838,13 +862,14 @@
             </button>
           </div>
         </div>
-        <div class="ctx-sep" />
+        <div class="ctx-sep" role="separator" />
       </template>
 
       <!-- ── Share image + Move to library ─────────────────────────── -->
       <template v-if="contextImage?.id && selectedImageIds.length === 1">
         <button
           class="ctx-item"
+          role="menuitem"
           :disabled="isReadOnly"
           data-guide="share-links.share-picture"
           @click="onAction('share-picture')"
@@ -855,6 +880,7 @@
         <button
           v-if="isShared"
           class="ctx-item ctx-item--danger"
+          role="menuitem"
           data-guide="share-links.remove-shares"
           :disabled="isReadOnly"
           @click="onAction('remove-picture-shares')"
@@ -896,6 +922,7 @@
       >
         <button
           class="ctx-item"
+          role="menuitem"
           :disabled="!selectedImageIds.length"
           aria-haspopup="true"
           :aria-expanded="openGroup === 'move'"
@@ -909,11 +936,12 @@
           Move to library
           <v-icon class="ctx-arrow">mdi-chevron-right</v-icon>
         </button>
-        <div v-if="openGroup === 'move'" v-submenu-fit class="ctx-submenu">
+        <div v-if="openGroup === 'move'" v-submenu-fit class="ctx-submenu" role="menu">
           <button
             v-for="library in otherLibraries"
             :key="library.uuid"
             class="ctx-item"
+            role="menuitem"
             :disabled="!selectedImageIds.length"
             @click="onAction('move-to-library', library)"
           >
@@ -922,7 +950,7 @@
           </button>
         </div>
       </div>
-      <div v-if="showShareOrMoveGroup" class="ctx-sep" />
+      <div v-if="showShareOrMoveGroup" class="ctx-sep" role="separator" />
 
       <!-- ── Remove / Delete ───────────────────────────────────────────
            The trailing danger group. Keep cover only lives under Edit stack ▸,
@@ -931,12 +959,14 @@
         v-if="showRemoveButton"
         class="ctx-item ctx-item--danger"
         :disabled="!selectedImageIds.length || isReadOnly"
+        role="menuitem"
         @click="onAction('remove-from-group')"
       >
         {{ removeButtonLabel }}
       </button>
       <button
         class="ctx-item ctx-item--danger"
+        role="menuitem"
         :disabled="!selectedImageIds.length || isReadOnly || !!lockReason"
         aria-keyshortcuts="Delete"
         @click="onAction('delete-selected')"
