@@ -279,7 +279,9 @@ class ClipService:
                     self._device,
                     exc,
                 )
-                self._model = self._model.float().to("cpu")
+                # Off the device first: widening the fp16 weights there would
+                # allocate their fp32 copy on the device that just ran out.
+                self._model = self._model.to("cpu").float()
                 previous_device = self._device
                 self._device = "cpu"
                 empty_device_cache(previous_device)
