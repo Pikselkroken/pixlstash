@@ -224,6 +224,16 @@ def _loopback_port(server) -> int:
     return int(port) if port else int(server._server_config.get("port", 9537))
 
 
+def reached_on_the_windows_port(server, request) -> bool:
+    """Whether *request* came in on the desktop window's own port.
+
+    That port is this install's and can change, so nothing a person follows or
+    keeps may name it: only the configured port may be linked to.
+    """
+    port = (request.scope.get("server") or (None, None))[1]
+    return _is_desktop() and port != int(server._server_config.get("port", 9537))
+
+
 def _external_listener_up(server) -> bool:
     """Whether the desktop serves its configured port: the rule
     ``_build_electron_configs`` binds the external listener by.

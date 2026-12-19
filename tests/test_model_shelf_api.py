@@ -87,6 +87,7 @@ from pixlstash.services import model_folder_scanner
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import JUNCTION_TAG
 from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.services import workflow_set_verdicts as verdicts
 from pixlstash.services import workflow_templates
@@ -121,6 +122,7 @@ _SHELF_ROUTES = (
     ("PUT", "/api/v1/favourites"),
     ("GET", "/api/v1/workflow-operations"),
     ("PUT", "/api/v1/workflow-operations/{operation}"),
+    ("POST", "/api/v1/workflow-operations/{operation}/steps"),
     ("GET", "/api/v1/models/workflow-sets"),
     ("POST", "/api/v1/models/workflow-sets"),
     ("PATCH", "/api/v1/models/workflow-sets/{set_id}"),
@@ -1889,6 +1891,71 @@ def test_a_share_token_cannot_choose_an_operation_menu(shelf_env):
     assert menu["character_sheet"]["listed"] == []
     r = owner.put(f"{API}/workflow-operations/character_sheet", json=body)
     assert r.json()["operations"]["character_sheet"]["listed"] == ["manual:mine"]
+
+
+_STEPS_GRAPH = {
+    "1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+    "2": {"class_type": "VAEEncode", "inputs": {"pixels": ["1", 0]}},
+    "3": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+}
+
+
+def test_the_steps_say_what_a_graph_lacks_and_where_the_guide_is(
+    shelf_env, monkeypatch
+):
+    """Wrong if the guide's address is given on the desktop window's own port,
+    which changes with the install, or withheld on the configured one."""
+    url = f"{API}/workflow-operations/inpaint/steps"
+    r = shelf_env.owner.post(url, json={"graph": _STEPS_GRAPH})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [(s["id"], s["done"]) for s in body["steps"]] == [
+        ("picture", True),
+        ("mask-node", False),
+        ("mask-wire", False),
+        ("save", False),
+    ]
+    assert body["steps"][1]["node_id"] == "2"
+    path = "/guide/build-workflows?view=docs&task=inpaint"
+    assert body["guide_path"] == path
+
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    config = shelf_env.server._server_config
+    # A TestClient arrives on port 80.
+    for port, expected in ((9537, None), (80, path)):
+        monkeypatch.setitem(config, "port", port)
+        r = shelf_env.owner.post(url, json={"graph": _STEPS_GRAPH})
+        assert r.json()["guide_path"] == expected, port
+
+
+def test_the_steps_refuse_what_they_cannot_read(shelf_env):
+    url = f"{API}/workflow-operations/inpaint/steps"
+    owner = shelf_env.owner
+    many = {str(n): {"class_type": "Note", "inputs": {}} for n in range(2001)}
+    assert owner.post(url, json={"graph": many}).status_code == 413
+    for body in (
+        {"graph": {"1": {"class_type": 3}}},
+        {"graph": []},
+        {"graph": _STEPS_GRAPH, "extra": 1},
+    ):
+        assert owner.post(url, json=body).status_code == 422, body
+    # A shelf id is digits, and Python refuses to read more than 4300 of them.
+    loader = {"class_type": "UNETLoader", "inputs": {"unet_name": "9" * 5000}}
+    sheet = f"{API}/workflow-operations/object_sheet/steps"
+    assert owner.post(sheet, json={"graph": {"1": loader}}).status_code == 422
+    unknown = f"{API}/workflow-operations/upscale/steps"
+    assert owner.post(unknown, json={"graph": _STEPS_GRAPH}).status_code == 422
+
+
+def test_a_share_token_cannot_ask_for_the_steps(shelf_env):
+    """The negative direction, with the owner's own call as the control."""
+    url = f"{API}/workflow-operations/inpaint/steps"
+    token = mint_read_token(shelf_env.owner, "steps global token")
+    client = bearer_client(shelf_env.server, token)
+    assert client.get(f"{API}/pictures").status_code == 200
+    body = {"graph": _STEPS_GRAPH}
+    assert client.post(url, json=body).status_code == 403
+    assert shelf_env.owner.post(url, json=body).status_code == 200
 
 
 def test_a_model_hide_with_no_library_writes_nothing(shelf_env):
@@ -5728,6 +5795,7 @@ def test_a_sample_inside_the_registered_root_is_served(shelf_env, import_folders
     r = _sample(shelf_env, import_folders, "Clementine", "sample_000000500_0.png")
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "image/png"
+    assert r.headers["x-content-type-options"] == "nosniff"
     assert r.content.startswith(b"\x89PNG")
 
 
@@ -5987,6 +6055,7 @@ def test_an_import_leaves_the_samples_and_an_earlier_copy_is_still_served(
     )
     assert served.status_code == 200, served.text
     assert served.headers["content-type"] == "image/jpeg"
+    assert served.headers["x-content-type-options"] == "nosniff"
     assert served.content == b"\xff\xd8\xff500-1"
 
 
@@ -9002,6 +9071,7 @@ def test_setting_an_icon_surfaces_it_on_the_list(shelf_env):
     served = shelf_env.owner.get(f"{API}/model-icons/{digest}")
     assert served.status_code == 200, served.text
     assert served.headers["content-type"] == "image/png"
+    assert served.headers["x-content-type-options"] == "nosniff"
     assert served.content == _PNG
 
     shelf_env.owner.post(f"{API}/models/icons/clear", json={"ids": [alice]})
@@ -9716,9 +9786,9 @@ def test_the_download_serves_the_bytes_the_named_hash_stands_for(shelf_env, tmp_
 def test_the_bytes_are_served_as_an_attachment_and_never_as_a_document(
     shelf_env, tmp_path
 ):
-    """Nothing in this app sets X-Content-Type-Options, so a served file is
-    sniffable. `attachment` is what keeps these bytes from being rendered as a
-    document on our own origin."""
+    """`attachment` is what keeps these bytes from being rendered as a document
+    on our own origin, and nosniff keeps a browser from guessing another type
+    for them."""
     folder = tmp_path / "disp"
     folder.mkdir()
     write_adapter(folder / "alice.safetensors")
@@ -9728,6 +9798,7 @@ def test_the_bytes_are_served_as_an_attachment_and_never_as_a_document(
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "application/octet-stream"
     assert r.headers["content-disposition"].startswith("attachment")
+    assert r.headers["x-content-type-options"] == "nosniff"
 
 
 def test_a_hash_the_shelf_has_never_seen_is_404(shelf_env):
@@ -12842,7 +12913,7 @@ def test_a_junction_is_listed_as_a_link_and_never_walked(tmp_path, monkeypatch):
                 st_mode=stat.S_IFDIR,
                 st_size=0,
                 st_mtime_ns=0,
-                st_reparse_tag=model_files_routes._JUNCTION_TAG,
+                st_reparse_tag=JUNCTION_TAG,
             )
         return real_lstat(path, *args, **kwargs)
 

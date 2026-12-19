@@ -29,6 +29,8 @@ class _Engine:
     """Records the settings pushed into it, in order."""
 
     query_encoders = None
+    # Not a CPU engine, so the start-up build loads no search models into it.
+    device = "cuda"
 
     def __init__(self, events=None):
         self.calls = []
@@ -65,7 +67,7 @@ def _stand_in_vault(create_engine):
         wakes=[],
     )
     stand_in.wake = lambda: stand_in.wakes.append(stand_in._engine)
-    stand_in.ensure_ready = lambda: Vault.ensure_ready(stand_in)
+    stand_in.ensure_ready = lambda **kwargs: Vault.ensure_ready(stand_in, **kwargs)
     stand_in._reapply_engine_settings = lambda: Vault._reapply_engine_settings(stand_in)
     stand_in._build_engine_in_background = lambda: Vault._build_engine_in_background(
         stand_in
@@ -223,3 +225,72 @@ def test_a_failed_build_is_logged_and_leaves_no_engine(caplog):
     assert stand_in.wakes == []
     assert "Could not build the inference engine" in caplog.text
     assert "example-download-failure" in caplog.text
+
+
+class _SearchModel:
+    """A CLIP or SBERT service that records its load, or fails it."""
+
+    def __init__(self, error=None):
+        self.loaded = False
+        self.error = error
+
+    def ensure_ready(self):
+        if self.error is not None:
+            raise self.error
+        self.loaded = True
+
+
+def _search_engine(device, clip_error=None):
+    """An engine with stand-in search models; ``loaded()`` says which loaded."""
+    engine = _Engine()
+    engine.device = device
+    engine.clip_service = _SearchModel(error=clip_error)
+    engine.sbert_service = _SearchModel()
+    engine.loaded = lambda: (engine.clip_service.loaded, engine.sbert_service.loaded)
+    return engine
+
+
+def test_the_start_up_build_loads_the_search_models_on_a_cpu_host():
+    """The first search after start-up no longer builds CLIP and SBERT itself.
+
+    Built on its request thread, behind whatever model the worker was building,
+    that first search could pass the app's 60 s request limit. They load before
+    the engine is published, so no other model load runs beside them.
+    """
+    engine = _search_engine("cpu")
+    loaded_when_published = []
+
+    def create_engine():
+        return engine
+
+    stand_in = _stand_in_vault(create_engine)
+    stand_in.wake = lambda: loaded_when_published.append(engine.loaded())
+    Vault.start_engine_build(stand_in).join(5)
+
+    assert stand_in._engine is engine
+    assert loaded_when_published == [(True, True)]
+
+
+def test_only_the_start_up_build_on_a_cpu_host_loads_the_search_models():
+    """An import's build keeps its speed, and CUDA loads only through a lease."""
+    engine = _search_engine("cpu")
+    Vault.ensure_ready(_stand_in_vault(lambda: engine))
+    assert engine.loaded() == (False, False), "an import's build loaded them"
+
+    engine = _search_engine("cuda:0")
+    Vault.start_engine_build(_stand_in_vault(lambda: engine)).join(5)
+    assert engine.loaded() == (False, False), "loaded on CUDA without a lease"
+
+
+def test_a_search_model_that_fails_to_load_does_not_fail_the_build(caplog):
+    """Tagging and embeddings still start; the log names the model that failed."""
+    engine = _search_engine("cpu", clip_error=OSError("example-missing-weights"))
+    stand_in = _stand_in_vault(lambda: engine)
+
+    with caplog.at_level(logging.ERROR, logger="pixlstash.vault"):
+        Vault.start_engine_build(stand_in).join(5)
+
+    assert stand_in._engine is engine
+    assert engine.loaded() == (False, True)
+    assert "Could not load CLIP for search" in caplog.text
+    assert "example-missing-weights" in caplog.text
