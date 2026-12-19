@@ -65,6 +65,16 @@ class MyPlugin(ImagePlugin):
     # Set to True and implement run_video() if this plugin can process video files.
     supports_videos = False
 
+    # Set to True if run() can take every frame of an animated GIF, WebP or PNG
+    # as one batch; the service writes the outputs back as an animation.  When
+    # False, an animated picture is refused rather than turned into a still.
+    supports_animation = False
+
+    # A transparent picture comes in as RGB and comes out opaque by default.
+    # "restore" puts its alpha back on a same-size output; "rgba" hands run()
+    # RGBA to carry the alpha itself.  See docs/writing-image-filter-plugins.md §4.
+    transparency = ""
+
     def parameter_schema(self) -> list[dict[str, Any]]:
         """Declare the parameters your plugin exposes in the UI.
 

@@ -152,8 +152,18 @@ def run(self, images, parameters=None, progress_callback=None,
 ```
 
 - `images` are PIL images, already EXIF-oriented (`ImageOps.exif_transpose`) and
-  **converted to RGB** — there is no alpha channel on the way in, whatever the source
-  file had.
+  **converted to RGB** by default — there is no alpha channel on the way in, whatever
+  the source file had, and the output of a transparent picture is opaque. Set the
+  class attribute `transparency` to keep it:
+  - `transparency = "restore"`: `images` are still RGB, and PixlStash puts the
+    source's alpha back on each output of the input's size. Use it for a filter that
+    changes colours and never moves a pixel (Brightness, Blur, Colour filter).
+  - `transparency = "rgba"`: a picture with transparency comes in `RGBA`, and the
+    plugin must return it with the alpha moved the way it moved the pixels. Use it for
+    a plugin that moves pixels (Crop, Scaling, Rotate). Opaque pictures still come in
+    RGB.
+
+  Any other value is a load error.
 - **The returned list must be the same length as `images`, in the same order.** A
   mismatch raises and the whole run fails, so on a per-image failure append a fallback
   (usually `image.copy()`) and report the error rather than dropping the entry.
@@ -217,6 +227,21 @@ A video source reaching a plugin that only sets `supports_videos = True` without
 overriding `run_video` falls back to the still-image path on the extracted frame, rather
 than failing.
 
+### Animated GIF, WebP and PNG
+
+An animated picture is not a video: it reaches `run()`, not `run_video()`. Set
+`supports_animation = True` when `run()` can take **every frame of one animation as one
+batch**: whole frames (earlier frames already drawn in), all the same size and mode, each
+with the picture's caption. Return one output per frame, all the same size. The service
+writes them back as an animation in the source's format, with each frame's duration, the
+loop count and the transparency (`transparency` applies to each frame as it does to a
+still). A GIF keeps one bit of transparency: a pixel under half opacity is clear.
+
+Leave it `False` (the default) when the frames would not belong together, for example a
+filter that picks a random pattern per call. An animated picture is then **refused** with
+a message naming the plugin, before anything runs, so the plugin never stores a still of
+the first frame in its place. A one-frame GIF is a still and needs nothing.
+
 ## 6. What happens to your output
 
 Outputs are imported as new pictures, not written over the source. **An output whose
@@ -226,7 +251,7 @@ that finds nothing to change makes no copy. Per output imported:
 
 - **Format follows the source** — a JPEG in, a JPEG out — unless you returned
   `(bytes, ".ext")`, which is taken as-is, or an image with alpha, which is saved as a
-  PNG (§4).
+  PNG (§4). An animation stays an animation in its own format (§5).
 - **Placed in the source's stack** by default; the caller can pass `stack=false` to skip
   the stack placement while keeping every association below.
 - **Set and project memberships are copied** from the source.

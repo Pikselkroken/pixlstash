@@ -44,6 +44,9 @@ _WEBM_WRITER_CANDIDATES = [
     (".mp4", "mp4v"),
 ]
 
+# The values ``ImagePlugin.transparency`` may take; see its docstring.
+TRANSPARENCY_MODES = frozenset({"", "restore", "rgba"})
+
 
 class ImagePlugin(ABC):
     """Base class for image transformation plugins.
@@ -74,6 +77,11 @@ class ImagePlugin(ABC):
             weights it downloads.
         supports_images: Whether the plugin handles still images via ``run``.
         supports_videos: Whether the plugin handles video files via ``run_video``.
+        supports_animation: Whether ``run`` can be handed every frame of an
+            animated GIF, WebP or PNG, as one batch of whole frames. The
+            service then writes the outputs back as an animation with the
+            source's frame timings and loop count. False (the default) refuses
+            an animated picture, so the plugin never turns one into a still.
         needs_picture_context: Whether ``run`` takes a ``picture_context``
             keyword. A plugin that sets this True is called with one context
             dict per image, in the same order as ``images``, built by the
@@ -84,6 +92,14 @@ class ImagePlugin(ABC):
             were, at the same size (it draws on them, never moves them). The
             service then gives a new output a copy of the input's face rows,
             people included, at once, instead of detecting them again.
+        transparency: What happens to a picture's transparency. ``""`` (the
+            default) hands ``run`` an RGB image, so the output is opaque.
+            ``"restore"`` also hands ``run`` RGB, and the service puts the
+            source's alpha back on each output of the input's size: for a
+            filter that changes colours and never moves a pixel.
+            ``"rgba"`` hands ``run`` an RGBA image when the source has
+            transparency, for a plugin that moves pixels (crop, scale,
+            rotate) and so must carry the alpha itself.
     """
 
     name: str = ""
@@ -96,8 +112,10 @@ class ImagePlugin(ABC):
     models: list[dict[str, str]] = []
     supports_images: bool = True
     supports_videos: bool = False
+    supports_animation: bool = False
     needs_picture_context: bool = False
     keeps_faces: bool = False
+    transparency: str = ""
 
     def plugin_schema(self) -> dict[str, Any]:
         """Return the JSON-serialisable metadata dict for this plugin.
@@ -111,8 +129,9 @@ class ImagePlugin(ABC):
             ``supports_videos``, and ``parameters``.
 
         Raises:
-            TypeError: If ``models`` is not a list of dicts. The registry
-                probes this at load, so the plugin is refused with the message
+            TypeError: If ``models`` is not a list of dicts, or
+                ``transparency`` is not one of ``TRANSPARENCY_MODES``. The
+                registry probes this at load, so the plugin is refused with the message
                 below rather than the shape reaching a caller.
         """
         models = self.models or []
@@ -123,6 +142,11 @@ class ImagePlugin(ABC):
                 f"{type(self).__name__}.models must be a list of "
                 "{'name': ..., 'license': ...} dicts - one entry per model, "
                 "a list even when there is only one"
+            )
+        if self.transparency not in TRANSPARENCY_MODES:
+            raise TypeError(
+                f"{type(self).__name__}.transparency must be one of "
+                f"{sorted(TRANSPARENCY_MODES)}, not {self.transparency!r}"
             )
         return {
             "name": self.name,

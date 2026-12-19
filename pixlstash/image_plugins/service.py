@@ -4,6 +4,7 @@ import functools
 import os
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any
@@ -27,6 +28,11 @@ from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
 from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.services import import_dedup_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
+from pixlstash.utils.image_processing.animation import (
+    ANIMATED_FORMATS,
+    animation_frames,
+    save_animation,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
@@ -42,6 +48,8 @@ from pixlstash.stacking import (
 logger = get_logger(__name__)
 
 _VIDEO_FORMATS = {"MP4", "WEBM", "MOV", "AVI", "MKV"}
+
+_ANIMATION_EXTENSIONS = {"GIF": ".gif", "WEBP": ".webp", "PNG": ".png"}
 
 # Standard TIFF/EXIF tag id for the Orientation field.
 _EXIF_ORIENTATION_TAG = 0x0112
@@ -83,8 +91,189 @@ def _load_input_images(
                 f"Could not convert image/video data to PIL image: {picture_id}"
             ) from exc
         source_format = str(pic.format or "").strip().upper() or "PNG"
+        if source_format not in _VIDEO_FORMATS:
+            frame_image = _with_source_alpha(frame_image, resolved_path)
         loaded.append((pic, frame_image, source_format, resolved_path))
     return loaded
+
+
+@dataclass
+class _Animation:
+    """The frames of one animated GIF, WebP or PNG and how they play.
+
+    Attributes:
+        format: Pillow's name for the file's format, one of ``ANIMATED_FORMATS``.
+        frames: Every frame, whole and upright, all in one mode.
+        durations: Each frame's display time in milliseconds.
+        loop: The file's loop count, or ``None`` when it gives none.
+        poster: Whether the first frame is an APNG still that is not played.
+    """
+
+    format: str
+    frames: list[Image.Image]
+    durations: list[int]
+    loop: int | None
+    poster: bool
+
+
+def _is_animation(source_path: str) -> bool:
+    """Whether *source_path* is an animated GIF, WebP or PNG; reads no frames."""
+    try:
+        with Image.open(source_path) as img:
+            return bool(getattr(img, "is_animated", False)) and (
+                img.format in ANIMATED_FORMATS
+            )
+    except OSError as exc:
+        # The loader read this file some other way, so Pillow writes no
+        # animation of it either: it is a still to the plugin.
+        logger.debug("Pillow cannot open %s, so it is a still: %s", source_path, exc)
+        return False
+
+
+def _read_animation(source_path: str, picture_id: int | None) -> _Animation:
+    """Every frame of the animated picture at *source_path* and how they play."""
+    try:
+        with Image.open(source_path) as img:
+            img.seek(0)
+            # Read before the frames: walking them can change ``img.info``.
+            loop = img.info.get("loop")
+            poster = img.format == "PNG" and bool(img.info.get("default_image"))
+            frames, durations = animation_frames(img, upright=True)
+            return _Animation(img.format, frames, durations, loop, poster)
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Could not read the frames of picture %s at %s: %s",
+            picture_id,
+            source_path,
+            exc,
+        )
+        raise ValueError(
+            f"Could not read the frames of animated picture {picture_id}"
+        ) from exc
+
+
+def _run_on_animation(
+    server,
+    plugin: ImagePlugin,
+    animation: _Animation,
+    picture_id: int | None,
+    source_path: str,
+    caption: str,
+    run_kwargs: dict[str, Any],
+) -> tuple[Image.Image, tuple[bytes, str] | None, set[int]]:
+    """Run *plugin* on every frame of *animation* and encode the result.
+
+    Returns:
+        The first output frame; the encoded ``(bytes, extension)``, or
+        ``None`` when the plugin changed no frame; and the skin-detail layer
+        ids the plugin drew on any frame.
+    """
+    frames = animation.frames
+    if plugin.transparency != "rgba":
+        frames = [_opaque(frame) for frame in frames]
+    extra = {}
+    if plugin.needs_picture_context:
+        extra["picture_context"] = _picture_contexts(
+            server, [picture_id] * len(frames), frames
+        )
+    outputs = plugin.run(
+        frames, captions=[caption] * len(frames), **run_kwargs, **extra
+    )
+    drawn_layers = {
+        layer_id
+        for context in extra.get("picture_context") or []
+        for layer_id in context.get("drawn_layer_ids") or ()
+    }
+    if len(outputs) != len(frames) or not all(
+        isinstance(output, Image.Image) for output in outputs
+    ):
+        raise ValueError(
+            f"Plugin '{plugin.name}' did not return one image for each of the "
+            f"{len(frames)} frames of picture {picture_id}"
+        )
+    if plugin.transparency == "restore":
+        outputs = [
+            _restore_alpha(output, source, plugin.name)
+            for output, source in zip(outputs, animation.frames)
+        ]
+    inputs = animation.frames if plugin.transparency else frames
+    if all(
+        output.mode == source.mode
+        and output.size == source.size
+        and output.tobytes() == source.tobytes()
+        for output, source in zip(outputs, inputs)
+    ):
+        return outputs[0], None, drawn_layers
+    save_kwargs: dict[str, Any] = {}
+    if animation.format == "PNG":
+        pnginfo = _source_png_text(source_path)
+        if pnginfo is not None:
+            save_kwargs["pnginfo"] = pnginfo
+    elif animation.format == "WEBP":
+        exif_bytes = _source_exif_bytes(source_path)
+        if exif_bytes:
+            save_kwargs["exif"] = exif_bytes
+    buffer = BytesIO()
+    save_animation(
+        buffer,
+        outputs,
+        animation.durations,
+        animation.format,
+        loop=animation.loop,
+        poster=animation.poster,
+        save_kwargs=save_kwargs,
+    )
+    entry = (buffer.getvalue(), _ANIMATION_EXTENSIONS[animation.format])
+    return outputs[0], entry, drawn_layers
+
+
+def _with_source_alpha(rgb: Image.Image, source_path: str) -> Image.Image:
+    """*rgb* with the still picture's transparency put back, or *rgb* itself.
+
+    ``ImageUtils.load_image_or_video`` flattens every picture to RGB. A picture
+    with a pixel that is not fully opaque comes back RGBA, so a plugin that
+    keeps transparency (``ImagePlugin.transparency``) has the alpha to keep.
+    """
+    try:
+        with Image.open(source_path) as src:
+            if not src.has_transparency_data:
+                return rgb
+            alpha = exif_transposed(src).convert("RGBA").getchannel("A")
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Could not read the transparency of %s, so plugins see it as opaque: %s",
+            source_path,
+            exc,
+        )
+        return rgb
+    if alpha.getextrema()[0] == 255:
+        return rgb
+    rgba = rgb.copy()
+    rgba.putalpha(alpha)
+    return rgba
+
+
+def _opaque(image: Image.Image) -> Image.Image:
+    """*image* as RGB, the input a plugin that does not keep transparency gets."""
+    return image if image.mode == "RGB" else image.convert("RGB")
+
+
+def _restore_alpha(output: Any, source: Image.Image, plugin_name: str) -> Any:
+    """Put *source*'s alpha back on one output of a ``"restore"`` plugin."""
+    if source.mode != "RGBA" or not isinstance(output, Image.Image):
+        return output
+    if output.size != source.size:
+        logger.warning(
+            "Plugin '%s' returned a %s output for a %s input, so its "
+            "transparency cannot be put back; the output is opaque",
+            plugin_name,
+            output.size,
+            source.size,
+        )
+        return output
+    restored = output.convert("RGB")
+    restored.putalpha(source.getchannel("A"))
+    return restored
 
 
 def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
@@ -973,7 +1162,47 @@ def apply_plugin_to_pictures(
     image_indices: list[int] = []
     image_inputs: list[Image.Image] = []
 
+    # An animated picture is run frame by frame. A plugin that cannot keep the
+    # frames is refused before anything runs, rather than giving a still.
+    animated = [
+        idx
+        for idx, (_pic, _image, source_format, source_path) in enumerate(loaded)
+        if source_format not in _VIDEO_FORMATS and _is_animation(source_path)
+    ]
+    if animated and not plugin.supports_animation:
+        raise ValueError(
+            f"{plugin.display_name or plugin.name} cannot keep the frames of an "
+            f"animated picture, so it did not run (picture {loaded[animated[0]][0].id})"
+        )
+    # loaded index -> the encoded animation, or None when no frame changed.
+    animated_entries: dict[int, tuple[bytes, str] | None] = {}
+    run_kwargs = {
+        "parameters": params,
+        "progress_callback": progress_cb,
+        "error_callback": error_cb,
+    }
+    # One animation's frames at a time, so a selection of long GIFs is never
+    # all in memory at once.
+    for idx in animated:
+        outputs[idx], animated_entries[idx], layers = _run_on_animation(
+            server,
+            plugin,
+            _read_animation(loaded[idx][3], loaded[idx][0].id),
+            loaded[idx][0].id,
+            loaded[idx][3],
+            resolved_captions[idx],
+            run_kwargs,
+        )
+        if layers:
+            drawn_layers[idx] = layers
+
+    # Only an "rgba" plugin is handed the alpha; the others get RGB, as before.
+    keeps_alpha = plugin.transparency == "rgba"
     for idx, (_pic, pil_image, source_format, source_path) in enumerate(loaded):
+        if idx in animated_entries:
+            continue
+        if not keeps_alpha:
+            pil_image = _opaque(pil_image)
         if source_format in _VIDEO_FORMATS and plugin.supports_videos:
             if type(plugin).run_video is not ImagePlugin.run_video:
                 outputs[idx] = plugin.run_video(
@@ -1013,7 +1242,10 @@ def apply_plugin_to_pictures(
                 f"Plugin '{plugin.name}' returned {len(image_outputs)} images for {len(image_inputs)} inputs"
             )
         for out_idx, loaded_idx in enumerate(image_indices):
-            outputs[loaded_idx] = image_outputs[out_idx]
+            output = image_outputs[out_idx]
+            if plugin.transparency == "restore":
+                output = _restore_alpha(output, loaded[loaded_idx][1], plugin.name)
+            outputs[loaded_idx] = output
 
     if any(output is None for output in outputs):
         raise ValueError(
@@ -1024,6 +1256,13 @@ def apply_plugin_to_pictures(
     changed: list[int] = []
     for idx, output in enumerate(outputs):
         pic, pil_image, source_format, source_path = loaded[idx]
+        if idx in animated_entries:
+            if animated_entries[idx] is not None:
+                changed.append(idx)
+                output_entries.append(animated_entries[idx])
+            continue
+        if not plugin.transparency:
+            pil_image = _opaque(pil_image)
         # A filter that found nothing to change hands back its input. Imported,
         # the re-encoded file would never match the original's bytes and would
         # become a second, pixel-identical picture; the source is the output.
