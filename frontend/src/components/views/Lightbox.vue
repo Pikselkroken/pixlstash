@@ -8632,16 +8632,29 @@ function canvasToBlob(canvas, type) {
 /**
  * The frame on screen as a new picture: the built-in `extract_frame` plugin
  * reads it from the original at the video's current time, as a JPEG dated
- * like the video, in this video's stack.
+ * like the video, in this video's stack. The plugin counts that time from the
+ * clip's first frame, so the time sent is from `videoOrigin`; without it the
+ * frame on screen cannot be named, and nothing is extracted.
  */
 function extractFrame(target = null) {
   const info = mediaActionInfo(target);
   if (info?.mediaKind !== "video") return;
   if (String(info.id) !== String(image.value?.id)) return;
+  if (videoOrigin.value === null) {
+    console.warn(
+      "Extract frame: the video's first frame time is not known, so the frame on screen cannot be named",
+    );
+    noticeStore.error(
+      "Couldn't extract the frame. Play the video for a moment and try again.",
+      { key: "extract-lightbox-frame" },
+    );
+    return;
+  }
+  const time = Math.max(0, (videoRef.value?.currentTime || 0) - videoOrigin.value);
   emit("run-plugin", {
     pluginName: "extract_frame",
     pictureIds: [info.id],
-    parameters: { time: videoRef.value?.currentTime || 0 },
+    parameters: { time },
     stack: true,
   });
 }
