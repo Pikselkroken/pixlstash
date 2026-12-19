@@ -755,9 +755,16 @@ def http_fetch(
                     f"The wait was over before PixlStash answered {path}."
                 ) from exc
             logger.warning("[mcp] %s timed out after %ss", path, TIMEOUT_SECONDS)
-            raise ToolError(
-                f"PixlStash did not answer {path} within {TIMEOUT_SECONDS}s."
-            ) from exc
+            message = f"PixlStash did not answer {path} within {TIMEOUT_SECONDS}s."
+            if method != "GET" and path != "/workflows/run/preflight":
+                # The request was sent and only its answer is missing, so a
+                # blind retry could run a workflow twice. A preflight is a
+                # POST that changes nothing.
+                message += (
+                    " It may still have carried the request out. Look for its "
+                    "result, or ask the owner, before sending it again."
+                )
+            raise ToolError(message) from exc
 
     return fetch
 
