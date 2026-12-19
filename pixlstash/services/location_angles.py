@@ -22,7 +22,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
 from pixlstash.image_plugins.service import (
     _import_output_images,
@@ -36,6 +36,7 @@ from pixlstash.services.character_sheet import (
     unlink_from_sheet_in_session,
 )
 from pixlstash.studio_figures import shoot as figure_shoot
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 logger = get_logger(__name__)
@@ -542,7 +543,7 @@ def turn_windows(server, picture_id: int, sides: list[str]) -> list[int]:
     try:
         frame = figure_shoot.frame_of(Path(path), None)
         with Image.open(path) as opened:
-            full = ImageOps.exif_transpose(opened).convert("RGB")
+            full = exif_transposed(opened).convert("RGB")
     except (OSError, ValueError) as exc:
         logger.warning(
             "Couldn't read picture %s at %s to turn it: %s", picture_id, path, exc

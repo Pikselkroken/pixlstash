@@ -28,6 +28,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from string import Template
 from types import SimpleNamespace
 
 import pytest
@@ -41,6 +42,7 @@ import pixlstash.routes.characters_faces as characters_faces_module
 import pixlstash.routes.comfyui as comfyui_module
 import pixlstash.routes.pictures._crud as crud_module
 import pixlstash.routes.pictures._misc as misc_module
+import pixlstash.routes.pictures._thumbnails as thumbnails_module
 from pixlstash.db_models import Picture, Tag, UserToken
 from pixlstash.routes.pictures import _helpers as helpers_module
 from pixlstash.server import Server
@@ -716,6 +718,73 @@ def test_a_face_box_on_a_turned_tiff_is_bounded_by_its_long_side(env, tmp_path):
     server.vault.db.run_task(imported)
     r = client.post(f"{API}/pictures/{target}/face", json={"bbox": [10, 65, 50, 78]})
     assert r.status_code == 200, r.text
+
+
+# JSON reads 1e999 as infinity, which int() cannot convert, and 2**63 is one
+# past the largest value an SQLite INTEGER holds.
+_IDS_PAST_64_BITS = ("1e999", str(2**63))
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "/picture_sets", '{"name": "s", "project_ids": [$id]}'),
+        ("POST", "/picture_sets", '{"name": "s", "project_id": $id}'),
+        ("POST", "/picture_sets/1/members", '{"picture_ids": [$id]}'),
+        ("PUT", "/picture_sets/1/members", '{"picture_ids": [$id]}'),
+        ("PATCH", "/characters/$character", '{"project_ids": [$id]}'),
+        ("PATCH", "/characters/$character", '{"project_id": $id}'),
+        ("PATCH", "/characters/$character", '{"thumbnail_picture_id": $id}'),
+        (
+            "POST",
+            "/characters/$character/faces",
+            '{"face_assignments": [{"picture_id": $picture, "face_id": $id}]}',
+        ),
+        ("POST", "/pictures/scrapheap/delete-preview", '{"ids": [$id]}'),
+        ("POST", "/pictures/detect", '{"picture_ids": [$id]}'),
+        ("POST", "/pictures/scrapheap/restore", '{"picture_ids": [$id]}'),
+        ("DELETE", "/pictures", '{"picture_ids": [$id]}'),
+        ("POST", "/pictures/rotate", '{"picture_ids": [$id], "direction": "cw"}'),
+        ("POST", "/pictures/plugins/blur_sharpen", '{"picture_ids": [$id]}'),
+        ("POST", "/stacks", '{"picture_ids": [$picture, $id]}'),
+        ("PATCH", "/pictures/project", '{"picture_ids": [$id], "project_id": null}'),
+        (
+            "PATCH",
+            "/pictures/project",
+            '{"picture_ids": [$picture], "project_id": $id}',
+        ),
+        ("POST", "/pictures/apply-scores", '{"scores": {"$id": 3}}'),
+        ("POST", "/pictures/favourite", '{"picture_ids": [$id], "favourite": true}'),
+    ],
+)
+def test_a_json_id_past_64_bits_is_refused(env, method, path, body):
+    """Such an id gets the route's 400 for an id that is not an integer."""
+    _, client, picture_ids, character_id = env
+    for value in _IDS_PAST_64_BITS:
+        fields = {"id": value, "picture": picture_ids[0], "character": character_id}
+        r = client.request(
+            method,
+            API + Template(path).substitute(fields),
+            content=Template(body).substitute(fields),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 400, (value, r.text)
+
+
+@pytest.mark.parametrize("scope_filter", [False, True])
+def test_thumbnails_skip_an_id_past_64_bits(env, monkeypatch, scope_filter):
+    """The batch skips an id it cannot read and answers for the rest."""
+    _, client, picture_ids, _ = env
+    if scope_filter:
+        _scope_to(monkeypatch, [thumbnails_module], set(picture_ids))
+    for value in _IDS_PAST_64_BITS:
+        r = client.post(
+            f"{API}/pictures/thumbnails",
+            content=f'{{"ids": [{picture_ids[0]}, {value}]}}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 200, (value, r.text)
+        assert list(r.json()) == [str(picture_ids[0])]
 
 
 def test_delete_face_scoped_token_blocked(env, scoped):
