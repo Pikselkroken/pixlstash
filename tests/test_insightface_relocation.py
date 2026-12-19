@@ -374,6 +374,41 @@ def test_a_folder_swapped_for_a_link_during_the_copy_is_left_alone(
     assert not (tmp_path / "to" / ("buffalo_l" + PARTIAL_SUFFIX)).exists()
 
 
+def test_a_folder_swapped_for_a_link_while_a_linked_source_moves_is_left_alone(
+    tmp_path, monkeypatch
+):
+    """A source that is itself a link is carried as the link, then unlinked by
+    name. A folder on the way swapped for a link meanwhile must not hand that
+    unlink the file of the same name behind the link."""
+    (tmp_path / "from").mkdir()
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "buffalo_l").write_bytes(b"unrelated")
+    _write_pack(tmp_path / "packs", "buffalo_l")
+    source = tmp_path / "from" / "buffalo_l"
+    os.symlink(tmp_path / "packs" / "buffalo_l", source, target_is_directory=True)
+    destination = tmp_path / "to" / "buffalo_l"
+    destination.parent.mkdir(parents=True)
+    monkeypatch.setattr(
+        "pixlstash.services.model_mover.same_device", lambda *args: False
+    )
+    symlink = os.symlink
+
+    def swapped_at_the_link(src, dst, **kwargs):
+        symlink(src, dst, **kwargs)
+        os.rename(tmp_path / "from", tmp_path / "from.real")
+        symlink(tmp_path / "outside", tmp_path / "from", target_is_directory=True)
+
+    monkeypatch.setattr(
+        "pixlstash.services.model_mover.os.symlink", swapped_at_the_link
+    )
+
+    with pytest.raises(OSError, match="leads elsewhere"):
+        move_directory(str(source), str(destination))
+
+    assert os.listdir(tmp_path / "outside") == ["buffalo_l"]
+    assert not os.path.lexists(destination)
+
+
 # --------------------------------------------------------------------------- #
 # The route: what it now accepts
 # --------------------------------------------------------------------------- #

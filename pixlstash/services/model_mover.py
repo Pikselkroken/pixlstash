@@ -835,6 +835,10 @@ def move_directory(source_path: str, destination_path: str) -> None:
     the I/O errors a digest would be catching. Re-running the relocation is the
     repair, and the packs are re-downloadable besides.
 
+    **A link is carried as the link**, the directory itself included. Copied
+    through, its target's bytes would land inside the destination folder, where
+    a containment check that refused the link has no link left to refuse.
+
     Args:
         source_path: The directory to move. Removed once the copy has landed.
         destination_path: Where it goes. Must not exist; its parent must.
@@ -854,8 +858,17 @@ def move_directory(source_path: str, destination_path: str) -> None:
     refuse_junctions(source_path)
     partial = destination_path + PARTIAL_SUFFIX
     resolved = real_path(source_path)
+    if os.path.islink(source_path):
+        # ``copytree`` follows the directory it is handed, whatever ``symlinks``
+        # says. The link is removed by name, so it is checked as a copy is.
+        os.symlink(os.readlink(source_path), destination_path, target_is_directory=True)
+        if real_path(source_path) != resolved:
+            os.unlink(destination_path)
+            raise OSError(f"{source_path} leads elsewhere than when its move began.")
+        os.unlink(source_path)
+        return
     try:
-        shutil.copytree(source_path, partial)
+        shutil.copytree(source_path, partial, symlinks=True)
         # The copy reads by name and can take minutes: a folder on the way
         # swapped for a link meanwhile fed it files from behind that link, and
         # the removal below would follow the same link.

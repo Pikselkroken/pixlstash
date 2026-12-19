@@ -859,6 +859,56 @@ def test_previews_that_arrived_are_not_reported_as_lost(two_folders, monkeypatch
     assert os.path.isdir(two_folders["source_dir"] / "alice_samples")
 
 
+def test_a_linked_sample_arrives_as_the_link_not_its_target(
+    two_folders, cross_device, tmp_path
+):
+    """The sample route refuses a link that leads out of the folder. Copied
+    through, the target's bytes would sit inside the destination folder, where
+    nothing refuses them."""
+    private = tmp_path / "private.jpg"
+    private.write_bytes(b"private")
+    samples = _with_samples(two_folders)
+    os.symlink(private, samples / "1712345678901__000000500_0.jpg")
+
+    mover = ModelMover(two_folders["hub"])
+    mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    moved = two_folders["destination_dir"] / "alice_samples"
+    assert os.path.islink(moved / "1712345678901__000000500_0.jpg")
+
+
+def test_a_linked_samples_directory_arrives_as_the_link(
+    two_folders, cross_device, tmp_path
+):
+    """``copytree`` follows the directory it is handed, so the link itself is
+    carried, and removing it at the source leaves what it points at alone."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "1712345678901__000000500_0.jpg").write_bytes(b"private")
+    os.symlink(
+        elsewhere,
+        two_folders["source_dir"] / "alice_samples",
+        target_is_directory=True,
+    )
+
+    mover = ModelMover(two_folders["hub"])
+    mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert os.path.islink(two_folders["destination_dir"] / "alice_samples")
+    assert not os.path.lexists(two_folders["source_dir"] / "alice_samples")
+    assert os.listdir(elsewhere) == ["1712345678901__000000500_0.jpg"]
+
+
 def test_a_model_with_no_samples_directory_moves_as_before(two_folders):
     """The common case, pinned: nothing is created beside a model that never had
     previews."""
