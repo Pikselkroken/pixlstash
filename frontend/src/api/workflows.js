@@ -424,6 +424,22 @@ export async function inpaintCopyWorkflow(workflowId, name) {
 }
 
 /**
+ * Store a new MANUAL workflow Detail face can run (`… (face detailer)`). One
+ * that finds faces itself (the Impact Pack's FaceDetailer) keeps its model,
+ * prompts and sampler settings; any other is converted to inpaint. A graph it
+ * cannot convert is a 422 whose detail says why.
+ *
+ * @param {string} workflowId
+ * @param {string} [name] - the copy's name, else the server's own.
+ * @returns {Promise<{name: string, workflow_id: string}>}
+ */
+export async function faceDetailerCopyWorkflow(workflowId, name) {
+  return unwrap(
+    apiClient.post(wf(workflowId, "/face-detailer-copy"), named(name)),
+  );
+}
+
+/**
  * Store a copy of an image-edit workflow that draws on a canvas of its own
  * size, its picture a reference only: what a character sheet drawn from a
  * reference runs. Of a text-to-image workflow, a copy that reads the sheet's
