@@ -60,7 +60,7 @@ afterEach(() => {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("the lane under a thumb", () => {
-  function mountStrip(items, props = {}, slots = {}) {
+  function mountStrip(items, props = {}, slots = {}, stubs = {}) {
     return mount(LightboxFilmstrip, {
       props: {
         items: items.map((item, index) => ({ index, rating: 0, ...item })),
@@ -74,6 +74,7 @@ describe("the lane under a thumb", () => {
         stubs: {
           "transition-group": false,
           Tooltip: { props: ["text"], template: "<i :data-tip='text'></i>" },
+          ...stubs,
         },
       },
       attachTo: document.body,
@@ -195,6 +196,47 @@ describe("the lane under a thumb", () => {
     }
   });
 
+  it("moves the row into view before the keyboard's focus goes into it", async () => {
+    // A scroll shuts the row, so the focus must not scroll the strip to it.
+    const strip = mountStrip(
+      [{ id: 7 }, { id: 5, rating: 5 }],
+      { offsets: [0, 560], widths: [558, 40] },
+      {},
+      {
+        StarRatingOverlay: {
+          name: "StarRatingOverlay",
+          template: `<span><button v-for="n in 5" :key="n" type="button"
+            :data-n="n">{{ n }}</button></span>`,
+        },
+      },
+    );
+    const view = strip.find(".filmstrip-viewport").element;
+    Object.defineProperty(view, "clientWidth", { value: 600 });
+    const width = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockReturnValue(130);
+    const realFocus = HTMLElement.prototype.focus;
+    const seen = [];
+    const focus = vi
+      .spyOn(HTMLElement.prototype, "focus")
+      .mockImplementation(function (options) {
+        if (this.dataset.n) {
+          seen.push([this.dataset.n, options, this.closest("[style]").style.left]);
+        }
+        return realFocus.call(this, options);
+      });
+    try {
+      const rate = thumb(strip, 1).find(".filmstrip-rate").element;
+      rate.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+      await flush();
+      expect(seen).toEqual([["5", { preventScroll: true }, "470px"]]);
+      expect(row(strip).exists()).toBe(true);
+    } finally {
+      focus.mockRestore();
+      width.mockRestore();
+    }
+  });
+
   it("says why a locked picture cannot be rated, and opens nothing", async () => {
     const strip = mountStrip([{ id: 7, ratingLock: "Locked by the set Final" }]);
     const rate = thumb(strip, 0).find(".filmstrip-rate");
@@ -211,6 +253,134 @@ describe("the lane under a thumb", () => {
     const guest = mountStrip([{ id: 7, rating: 3 }], { favouritable: false });
     expect(guest.find(".filmstrip-rate").exists()).toBe(true);
     expect(guest.find(".filmstrip-fav").exists()).toBe(false);
+  });
+
+  it("puts no control inside another, so the keyboard reaches each one", () => {
+    const strip = mountStrip([
+      { id: 7, stackPlace: { position: 0, count: 2 } },
+      { id: 5, stackPlace: { position: 1, count: 2 } },
+    ]);
+    const CONTROL = "button, [role='button'], [tabindex]";
+    const controls = [
+      ...strip.find(".filmstrip-list").element.querySelectorAll(CONTROL),
+    ];
+    const nested = controls.filter((el) =>
+      el.parentElement.closest(CONTROL),
+    );
+    expect(nested.map((el) => el.className)).toEqual([]);
+    const lane = [".filmstrip-rate", ".filmstrip-fav", ".filmstrip-stack-btn"];
+    for (const at of [0, 1]) {
+      for (const control of lane) {
+        expect(thumb(strip, at).find(control).element.tagName).toBe("BUTTON");
+      }
+    }
+  });
+
+  it("rates and hearts from the keyboard, and gives the focus back", async () => {
+    // The row's own stars as real buttons, as the Enter key needs them.
+    const strip = mountStrip([{ id: 7 }, { id: 5, rating: 3 }], {}, {}, {
+      StarRatingOverlay: {
+        name: "StarRatingOverlay",
+        emits: ["set-score"],
+        template: `<span><button v-for="n in 5" :key="n" type="button"
+          :data-n="n" @click="$emit('set-score', n)">{{ n }}</button></span>`,
+      },
+    });
+    // Enter on a focused button is a click with no press count.
+    const press = (el) =>
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+    const rate = thumb(strip, 1).find(".filmstrip-rate").element;
+    rate.focus();
+    press(rate);
+    await flush();
+    expect(row(strip).exists()).toBe(true);
+    // On the star the picture has now.
+    expect(document.activeElement.dataset.n).toBe("3");
+    press(row(strip).find("[data-n='5']").element);
+    await flush();
+    const [item, n] = strip.emitted("set-score")[0];
+    expect([item.id, n]).toEqual([5, 5]);
+    expect(row(strip).exists()).toBe(false);
+    expect(document.activeElement).toBe(rate);
+
+    const fav = thumb(strip, 1).find(".filmstrip-fav").element;
+    press(fav);
+    expect(strip.emitted("toggle-favourite")[0][0].id).toBe(5);
+    expect(strip.emitted("select")).toBeUndefined();
+  });
+
+  it("gives the focus back to the star when Escape shuts the row", async () => {
+    const strip = mountStrip([{ id: 7 }], {}, {}, {
+      StarRatingOverlay: {
+        name: "StarRatingOverlay",
+        template: `<span><button type="button" data-n="1">1</button></span>`,
+      },
+    });
+    const rate = thumb(strip, 0).find(".filmstrip-rate").element;
+    rate.focus();
+    rate.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+    await flush();
+    expect(document.activeElement.dataset.n).toBe("1");
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await flush();
+    expect(row(strip).exists()).toBe(false);
+    expect(document.activeElement).toBe(rate);
+  });
+
+  it("presses the row's own stars with Enter and Space", async () => {
+    // The real stars: icons Vuetify makes focusable (role "button") but gives
+    // no key of their own.
+    const { VIcon } = await vi.importActual("vuetify/components");
+    const { createVuetify } = await import("vuetify");
+    const strip = mount(LightboxFilmstrip, {
+      props: {
+        items: [{ id: 5, index: 0, rating: 2 }],
+        offsets: [0],
+        widths: [98],
+      },
+      global: {
+        plugins: [createVuetify({ components: { VIcon } })],
+        stubs: {
+          "transition-group": false,
+          Tooltip: true,
+          "v-icon": VIcon,
+        },
+      },
+      attachTo: document.body,
+    });
+    const rate = strip.find(".filmstrip-rate").element;
+    const openFromKeyboard = async () => {
+      rate.focus();
+      rate.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+      await flush();
+    };
+    const key = (k) => {
+      const event = new KeyboardEvent("keydown", {
+        key: k,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement.dispatchEvent(event);
+      return event;
+    };
+
+    await openFromKeyboard();
+    expect(document.activeElement.getAttribute("aria-label")).toBe(
+      "Set rating 2 (2)",
+    );
+    expect(key("Enter").defaultPrevented).toBe(true);
+    await flush();
+    expect(strip.emitted("set-score")[0][1]).toBe(2);
+    expect(row(strip).exists()).toBe(false);
+    expect(document.activeElement).toBe(rate);
+
+    await openFromKeyboard();
+    expect(key(" ").defaultPrevented).toBe(true);
+    await flush();
+    expect(strip.emitted("set-score")[1][1]).toBe(2);
+    expect(document.activeElement).toBe(rate);
   });
 
   it("has nothing left of the pictures but a video's band switch", () => {
@@ -238,7 +408,7 @@ describe("the lane under a thumb", () => {
 });
 
 describe("rating a neighbour from the lightbox's filmstrip", () => {
-  async function openOn(id, allImages, props = {}) {
+  async function openOn(id, allImages, props = {}, stubs = {}) {
     const wrapper = mount(Lightbox, {
       props: {
         open: false,
@@ -270,6 +440,7 @@ describe("rating a neighbour from the lightbox's filmstrip", () => {
             methods: { reveal() {} },
             template: "<div></div>",
           },
+          ...stubs,
         },
       },
       attachTo: document.body,
@@ -307,6 +478,36 @@ describe("rating a neighbour from the lightbox's filmstrip", () => {
     // The same star again clears it.
     await rate(wrapper, 2, 5);
     expect(item(wrapper, 2).rating).toBe(0);
+  });
+
+  it("leaves Space to a filmstrip button the keyboard is on", async () => {
+    // The real strip: Space on its focused heart must press the heart, not
+    // hide the lightbox's controls.
+    const wrapper = await openOn(1, PAIR(), {}, {
+      LightboxFilmstrip: false,
+      Tooltip: true,
+    });
+    const hidden = () =>
+      wrapper.find(".lightbox-shell").classes().includes("chrome-hidden");
+    const space = (target) => {
+      const event = new KeyboardEvent("keydown", {
+        key: " ",
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      return event;
+    };
+    const fav = wrapper.findAll(".lightbox-rail .filmstrip-fav")[1].element;
+    fav.focus();
+    expect(space(fav).defaultPrevented).toBe(false);
+    await flush();
+    expect(hidden()).toBe(false);
+    // Anywhere else it still hides them.
+    fav.blur();
+    expect(space(window).defaultPrevented).toBe(true);
+    await flush();
+    expect(hidden()).toBe(true);
   });
 
   it("hearts it, and puts back what the server refused", async () => {

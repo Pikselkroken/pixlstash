@@ -81,7 +81,33 @@ describe("LightboxFilmstrip picks", () => {
     expect(thumbs[0].find(".filmstrip-badge--pick").text()).toBe("2");
     expect(thumbs[2].find(".filmstrip-badge--pick").exists()).toBe(false);
     expect(thumbs[1].classes()).toContain("filmstrip-thumb--picked");
-    expect(thumbs[2].attributes("aria-pressed")).toBe("false");
+    expect(
+      thumbs[2].find(".filmstrip-picture").attributes("aria-pressed"),
+    ).toBe("false");
+  });
+
+  it("names each thumb for its picture, as the grid names its tiles", () => {
+    // Every thumb read "Thumbnail", so a screen reader could not tell them apart.
+    const strip = mount(LightboxFilmstrip, {
+      props: {
+        items: [
+          { ...ITEMS[0], file_path: "/pics/a.jpg", width: 640, height: 480 },
+          { ...ITEMS[1], file_path: "C:\\pics\\b.mp4", isVideo: true },
+          { id: 3, index: 2 },
+        ],
+      },
+      global: { stubs: { "v-icon": true, "transition-group": false } },
+    });
+    const names = strip
+      .findAll(".filmstrip-picture")
+      .map((picture) => picture.attributes("aria-label"));
+    expect(names).toEqual([
+      "Picture a.jpg, 640 by 480 pixels",
+      "Video b.mp4",
+      "Picture ID 3",
+    ]);
+    // The picture inside adds nothing to the button's name.
+    expect(strip.find(".filmstrip-thumb-image").attributes("alt")).toBe("");
   });
 });
 
@@ -161,7 +187,9 @@ describe("LightboxFilmstrip scrolling", () => {
     });
     const thumbs = strip.findAll(".filmstrip-thumb");
     expect(thumbs[1].classes()).toContain("filmstrip-thumb--active");
-    expect(thumbs[1].attributes("aria-current")).toBe("true");
+    expect(
+      thumbs[1].find(".filmstrip-picture").attributes("aria-current"),
+    ).toBe("true");
     expect(thumbs[0].classes()).not.toContain("filmstrip-thumb--active");
   });
 

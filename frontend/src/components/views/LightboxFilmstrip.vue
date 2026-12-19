@@ -39,7 +39,11 @@
           :css="false"
           class="filmstrip-list"
         >
-          <button
+          <!-- A thumb holds the picture's button and, beside it, the rating
+               lane's and the stack bar's own buttons: no control inside
+               another, so Tab reaches each one and Enter presses it. A press
+               anywhere else on the thumb is the picture's, as before. -->
+          <div
             v-for="item in items"
             :key="item.id ? `filmstrip-${item.id}` : `filmstrip-${item.index}`"
             :class="[
@@ -52,84 +56,89 @@
               },
             ]"
             :style="slotStyle(item.index)"
-            :aria-current="item.isActive ? 'true' : undefined"
-            :aria-pressed="
-              pickedIds.length ? String(isPicked(item)) : undefined
-            "
             @click.stop="onThumbClick(item, $event)"
             @contextmenu.prevent.stop="emit('context-menu', item, $event)"
             @pointerenter="onThumbPoint(item, $event)"
             @pointerleave="onThumbPoint(null, $event)"
           >
-            <Tooltip
-              :text="item.description || 'Image'"
-              activator="parent"
-              :describe="false"
-            />
-            <div class="filmstrip-thumb-tile" :style="item.stackTileStyle">
-              <img
-                v-if="item.thumbSrc && !isThumbBroken(item)"
-                class="filmstrip-thumb-image"
-                :src="item.thumbSrc"
-                :alt="item.description || 'Thumbnail'"
-                decoding="async"
-                draggable="false"
-                @error="onThumbError(item)"
+            <button
+              type="button"
+              class="filmstrip-picture"
+              :aria-label="pictureGridLabel(item, { video: item.isVideo })"
+              :aria-current="item.isActive ? 'true' : undefined"
+              :aria-pressed="
+                pickedIds.length ? String(isPicked(item)) : undefined
+              "
+            >
+              <Tooltip
+                :text="item.description || 'Image'"
+                activator="parent"
+                :describe="false"
               />
-              <div v-else class="filmstrip-thumb-placeholder">
-                <v-icon :size="isThumbBroken(item) ? 22 : 18">
-                  {{
-                    isThumbBroken(item)
-                      ? "mdi-image-broken-variant"
-                      : item.isVideo
-                        ? "mdi-video"
-                        : "mdi-image"
-                  }}
-                </v-icon>
+              <div class="filmstrip-thumb-tile" :style="item.stackTileStyle">
+                <img
+                  v-if="item.thumbSrc && !isThumbBroken(item)"
+                  class="filmstrip-thumb-image"
+                  :src="item.thumbSrc"
+                  alt=""
+                  decoding="async"
+                  draggable="false"
+                  @error="onThumbError(item)"
+                />
+                <div v-else class="filmstrip-thumb-placeholder">
+                  <v-icon :size="isThumbBroken(item) ? 22 : 18">
+                    {{
+                      isThumbBroken(item)
+                        ? "mdi-image-broken-variant"
+                        : item.isVideo
+                          ? "mdi-video"
+                          : "mdi-image"
+                    }}
+                  </v-icon>
+                </div>
               </div>
-            </div>
-            <div
-              v-if="isPicked(item)"
-              class="filmstrip-badge filmstrip-badge--pick"
-              aria-hidden="true"
-            >
-              {{ pickNumber(item) }}
-            </div>
-            <div
-              v-if="item.stackBadgeVisible && item.thumbSrc && item.isStackLead"
-              class="filmstrip-badge filmstrip-badge--top-left"
-              @click.stop="emit('toggle-expand', item)"
-              @mouseenter.stop="emit('prefetch', item)"
-            >
-              <Tooltip :text="item.stackBadgeTitle" activator="parent" />
-              <v-icon size="12" :style="item.stackIconStyle">mdi-layers</v-icon>
-            </div>
-            <div
-              v-if="item.problemBadgeVisible"
-              class="filmstrip-badge filmstrip-badge--top-right"
-            >
-              <Tooltip :text="item.problemTitle" activator="parent" />
-              <v-icon size="12" color="dark-surface-error"
-                >mdi-emoticon-sad-outline</v-icon
+              <div
+                v-if="isPicked(item)"
+                class="filmstrip-badge filmstrip-badge--pick"
+                aria-hidden="true"
               >
-            </div>
+                {{ pickNumber(item) }}
+              </div>
+              <div
+                v-if="item.stackBadgeVisible && item.thumbSrc && item.isStackLead"
+                class="filmstrip-badge filmstrip-badge--top-left"
+                @click.stop="emit('toggle-expand', item)"
+                @mouseenter.stop="emit('prefetch', item)"
+              >
+                <Tooltip :text="item.stackBadgeTitle" activator="parent" />
+                <v-icon size="12" :style="item.stackIconStyle">mdi-layers</v-icon>
+              </div>
+              <div
+                v-if="item.problemBadgeVisible"
+                class="filmstrip-badge filmstrip-badge--top-right"
+              >
+                <Tooltip :text="item.problemTitle" activator="parent" />
+                <v-icon size="12" color="dark-surface-error"
+                  >mdi-emoticon-sad-outline</v-icon
+                >
+              </div>
+            </button>
             <!-- The rating lane: the room under the picture, shared with the
                  stack colour, where a chip keeps the amber legible. Bare SVG
-                 and not `v-icon`, as it is drawn under every thumb. Spans for
-                 the reason the stack bar below gives; a press with a modifier
-                 is the thumb's own pick. -->
+                 and not `v-icon`, as it is drawn under every thumb. A press
+                 with a modifier is the thumb's own pick. -->
             <div class="filmstrip-lane">
               <span
                 class="filmstrip-lane-marks"
                 :class="{ 'filmstrip-lane-marks--chip': item.onStackMat }"
               >
-                <span
+                <button
+                  type="button"
                   class="filmstrip-rate"
                   :class="{ 'filmstrip-rate--locked': item.ratingLock }"
-                  role="button"
                   :aria-label="rateLabel(item)"
                   :aria-disabled="item.ratingLock ? 'true' : undefined"
-                  @click.exact.stop="toggleRateRow(item)"
+                  @click.exact.stop="toggleRateRow(item, $event)"
                 >
                   <Tooltip
                     :text="rateLabel(item)"
@@ -144,12 +153,12 @@
                       :d="STAR_PATH"
                     />
                   </svg>
-                </span>
-                <span
+                </button>
+                <button
                   v-if="favouritable"
+                  type="button"
                   class="filmstrip-fav"
                   :class="{ 'filmstrip-fav--on': item.favourite }"
-                  role="button"
                   :aria-label="item.favourite ? 'Unfavourite' : 'Favourite'"
                   :aria-pressed="item.favourite ? 'true' : 'false'"
                   @click.exact.stop="emit('toggle-favourite', item)"
@@ -164,28 +173,27 @@
                       :d="item.favourite ? HEART_PATH : HEART_OUTLINE_PATH"
                     />
                   </svg>
-                </span>
+                </button>
               </span>
             </div>
             <!-- Move earlier / Make cover / Move later on a picture of a stack
-                 opened here. Spans, not buttons: the thumb is itself a
-                 button. -->
+                 opened here. -->
             <div
               v-if="item.stackPlace && !readOnly"
               class="filmstrip-stack-bar"
               role="group"
               aria-label="Stack order"
             >
-              <span
+              <button
                 v-for="handle in stackHandles(item.stackPlace)"
                 :key="handle.where"
+                type="button"
                 class="filmstrip-stack-btn"
                 :class="{
                   'filmstrip-stack-btn--cover': handle.where === 'cover',
                   'filmstrip-stack-btn--disabled': handle.disabled,
                   'filmstrip-stack-btn--is-cover': handle.isCover,
                 }"
-                role="button"
                 :aria-label="handle.label"
                 :aria-disabled="
                   handle.disabled || handle.isCover ? 'true' : undefined
@@ -198,17 +206,18 @@
               >
                 <Tooltip :text="handle.label" activator="parent" />
                 <v-icon size="14">{{ handle.icon }}</v-icon>
-              </span>
+              </button>
             </div>
-          </button>
+          </div>
         </transition-group>
         <!-- The full-size stars a press on a thumb's rating opens. Beside
-             the thumbs and not in one: a thumb is itself a button. -->
+             the thumbs and not in one, so it is no thumb's control. -->
         <div
           v-if="ratingItem"
           ref="rateRowRef"
           class="filmstrip-rate-row"
           :style="{ left: `${rateRowLeft}px` }"
+          @keydown="onRateRowKeydown"
         >
           <StarRatingOverlay
             :score="ratingItem.rating"
@@ -233,6 +242,7 @@ import {
 } from "vue";
 import StarRatingOverlay from "../widgets/StarRatingOverlay.vue";
 import Tooltip from "../widgets/Tooltip.vue";
+import { pictureGridLabel } from "../../utils/gridAccessibility.js";
 import {
   COVER,
   COVER_OUTLINE,
@@ -327,14 +337,31 @@ const ratingItem = computed(() =>
     : props.items.find((item) => item.id === ratingId.value) || null,
 );
 
+// The thumb's star that opened the row from the keyboard: the focus goes
+// back to it when the row shuts from inside.
+let rateOpener = null;
+
 function closeRateRow() {
   ratingId.value = null;
 }
 
-async function toggleRateRow(item) {
+// Shut the row; if the focus was in it, hand it back to the star that opened
+// it rather than lose it to the page.
+function closeRateRowFromInside() {
+  const row = rateRowRef.value;
+  const hadFocus = !!row && row.contains(document.activeElement);
+  closeRateRow();
+  if (hadFocus && rateOpener?.isConnected) rateOpener.focus();
+}
+
+async function toggleRateRow(item, event) {
   if (item.ratingLock) return;
   ratingId.value = ratingId.value === item.id ? null : item.id;
   if (ratingId.value === null) return;
+  // Enter on the star (a click with no pointer) carries the focus into the
+  // row, onto the star for the rating it has now.
+  const fromKeyboard = event?.detail === 0;
+  rateOpener = fromKeyboard ? event.currentTarget : null;
   rateRowLeft.value = props.offsets[item.index] ?? 0;
   await nextTick();
   // Wider than a narrow thumb, so one at the strip's right edge slides back
@@ -346,11 +373,19 @@ async function toggleRateRow(item) {
   const viewLeft = el.scrollLeft - origin;
   const max = viewLeft + el.clientWidth - row.offsetWidth;
   rateRowLeft.value = Math.max(viewLeft, Math.min(rateRowLeft.value, max));
+  if (!fromKeyboard) return;
+  // Once the row is in view, and with no scroll of the browser's own to the
+  // star: a scroll of the strip shuts the row.
+  await nextTick();
+  const stars = row.querySelectorAll("button, [tabindex='0']");
+  if (!stars.length) return;
+  const at = Math.min(Math.max((item.rating || 1) - 1, 0), stars.length - 1);
+  stars[at].focus({ preventScroll: true });
 }
 
 function rateAndClose(n) {
   emit("set-score", ratingItem.value, n);
-  closeRateRow();
+  closeRateRowFromInside();
 }
 
 // Open, a press anywhere else shuts it, and so does Escape, which must not
@@ -363,7 +398,20 @@ function onRateKeydown(event) {
   if (event.key !== "Escape") return;
   event.preventDefault();
   event.stopPropagation();
-  closeRateRow();
+  closeRateRowFromInside();
+}
+// The full-size stars are icons that Vuetify makes focusable but gives no
+// key, so Enter and Space press the one the focus is on. A real button
+// presses itself. Stopped here, so Space does not also hide the lightbox's
+// controls.
+function onRateRowKeydown(event) {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  const star = event.target;
+  if (!(star instanceof Element) || star.tagName === "BUTTON") return;
+  if (star.getAttribute("role") !== "button") return;
+  event.preventDefault();
+  event.stopPropagation();
+  star.click();
 }
 function listenWhileRating(on) {
   const change = on ? "addEventListener" : "removeEventListener";
@@ -653,7 +701,8 @@ function reveal(index, { centre = false } = {}) {
 }
 
 .filmstrip-viewport--dragging,
-.filmstrip-viewport--dragging .filmstrip-thumb {
+.filmstrip-viewport--dragging .filmstrip-thumb,
+.filmstrip-viewport--dragging .filmstrip-picture {
   cursor: grabbing;
   user-select: none;
 }
@@ -676,6 +725,13 @@ function reveal(index, { centre = false } = {}) {
   position: absolute;
   top: 0;
   bottom: 0;
+}
+
+/* The picture's button fills its thumb; the lane and the stack bar lie over
+   it as its siblings. */
+.filmstrip-picture {
+  position: absolute;
+  inset: 0;
   padding: 0;
   border-radius: 0;
 }
@@ -782,7 +838,7 @@ function reveal(index, { centre = false } = {}) {
 }
 
 .filmstrip-thumb:hover .filmstrip-lane .filmstrip-fav,
-.filmstrip-thumb:focus-visible .filmstrip-lane .filmstrip-fav {
+.filmstrip-thumb:has(:focus-visible) .filmstrip-lane .filmstrip-fav {
   display: flex;
   visibility: visible;
 }
@@ -943,7 +999,7 @@ function reveal(index, { centre = false } = {}) {
 }
 
 .filmstrip-thumb:hover .filmstrip-stack-bar,
-.filmstrip-thumb:focus-visible .filmstrip-stack-bar {
+.filmstrip-thumb:has(:focus-visible) .filmstrip-stack-bar {
   opacity: 1;
   pointer-events: auto;
 }

@@ -140,10 +140,11 @@ const visible = computed(() => props.count >= 2);
  * same backing and the glyph's colour, and "whichever rule came last in the
  * stylesheet" is not a design decision. An OPEN disclosure outranks the flag:
  * the band below the row is already showing the pictures the flag is about, so
- * the corner goes back to being a plain count.
+ * the corner goes back to being a plain count. A stack tab keeps its paint
+ * open: it wears the same label closed and open, so `expanded` only says which.
  */
 const variant = computed(() => {
-  if (props.expanded === true) return "expanded";
+  if (props.expanded === true && props.hue == null) return "expanded";
   if (props.flagged) return "flagged";
   // An unresolved group has no stack, so it has no stack colour, and tinting it
   // would hand a suggestion the one signal that says "this stack exists".

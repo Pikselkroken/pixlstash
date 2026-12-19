@@ -71,6 +71,7 @@ export function useStackOrdering(
     loadFoldsStacks,
     imagesLoading = ref(false),
     dragSourceImageIds = ref(new Set()),
+    cursorIdx = ref(null),
   },
   props,
   emit,
@@ -610,12 +611,81 @@ export function useStackOrdering(
     return source;
   }
 
+  // A member of an OPEN stack that the cursor was on while its members were
+  // out of the grid for a moment: a rebuild or a refresh takes them out and
+  // puts them back. Kept with the index of the stack's card the cursor waits
+  // on, so the cursor goes back to the member unless the reader moved it.
+  let cursorWaitingMember = null;
+
+  /**
+   * The picture under the keyboard cursor, read before the grid changes.
+   *
+   * The cursor is a grid index, so a change that moves tiles would leave it on
+   * another picture. Read it here, then hand it to `keepCursorOn` once the new
+   * grid is in place.
+   *
+   * @returns {Object|null} The card the cursor is on, or null.
+   */
+  function cursorCard() {
+    if (cursorIdx.value == null) return null;
+    if (cursorWaitingMember?.idx === cursorIdx.value) {
+      return cursorWaitingMember.card;
+    }
+    const card = allGridImages.value?.[cursorIdx.value];
+    return card?.id == null ? null : card;
+  }
+
+  /**
+   * Puts the keyboard cursor back on the picture it was on. A picture that
+   * folded into a stack is shown by its stack's card, so the cursor goes
+   * there. A picture that left the grid leaves the cursor where it was.
+   *
+   * @param {Object|null} card - The card `cursorCard` returned.
+   */
+  function keepCursorOn(card) {
+    cursorWaitingMember = null;
+    if (!card) return;
+    const grid = allGridImages.value || [];
+    const id = getPictureId(card.id);
+    let idx = grid.findIndex((img) => getPictureId(img?.id) === id);
+    if (idx < 0) {
+      const row = (lastFetchedGridImages.value || []).find(
+        (img) => getPictureId(img?.id) === id,
+      );
+      const stackId = getPictureStackId(row ?? card);
+      if (stackId) {
+        idx = grid.findIndex((img) => getPictureStackId(img) === stackId);
+      }
+      // Its stack is still open, so its members are coming back.
+      if (idx >= 0 && expandedStackIds.value.has(stackId)) {
+        cursorWaitingMember = { card, idx };
+      }
+    }
+    if (idx >= 0) cursorIdx.value = idx;
+  }
+
+  /**
+   * Runs a change to the grid's tiles and keeps the keyboard cursor on its
+   * picture.
+   *
+   * @param {Function} change - Changes `allGridImages` synchronously.
+   * @returns {*} What `change` returns.
+   */
+  function keepingCursor(change) {
+    const card = cursorCard();
+    const result = change();
+    keepCursorOn(card);
+    return result;
+  }
+
   function rebuildGridImagesFromLastFetch() {
     const source = rebuildSource();
     syncExpandAllStacksFromFetchedImages();
     const collapsed = collapseStackImages(source);
     const newImages = mapGridImages(collapsed);
-    allGridImages.value = newImages;
+    keepingCursor(() => {
+      allGridImages.value = newImages;
+    });
     if (visibleStart.value >= newImages.length) {
       const cols = Math.max(1, gridStore.columns || 1);
       const windowCount = Math.max(cols, divisibleViewWindow.value || cols);
@@ -765,9 +835,11 @@ export function useStackOrdering(
     const fetchEnd = visibleEnd.value;
     const nextExpanded = new Set(expandedStackIds.value);
 
-    for (const stackId of expanded) {
-      removeExpandedStackMembers(stackId);
-    }
+    keepingCursor(() => {
+      for (const stackId of expanded) {
+        removeExpandedStackMembers(stackId);
+      }
+    });
 
     const toLoad = [];
     for (const stackId of expanded) {
@@ -803,19 +875,21 @@ export function useStackOrdering(
       return;
     }
 
-    for (const { stackId, fallbackCount, loaded } of fetchResults) {
-      if (loaded !== false) {
-        const insertedCount = insertExpandedStackMembers(
-          stackId,
-          fallbackCount,
-        );
-        if (insertedCount <= 0) {
+    keepingCursor(() => {
+      for (const { stackId, fallbackCount, loaded } of fetchResults) {
+        if (loaded !== false) {
+          const insertedCount = insertExpandedStackMembers(
+            stackId,
+            fallbackCount,
+          );
+          if (insertedCount <= 0) {
+            nextExpanded.delete(stackId);
+          }
+        } else {
           nextExpanded.delete(stackId);
         }
-      } else {
-        nextExpanded.delete(stackId);
       }
-    }
+    });
 
     if (nextExpanded.size !== expandedStackIds.value.size) {
       expandedStackIds.value = nextExpanded;
@@ -853,11 +927,10 @@ export function useStackOrdering(
       const fallbackCount = header?.stackCount ?? header?.stack_count ?? null;
       const loaded = await ensureStackMembersLoaded(stackId, fallbackCount);
       if (loaded !== false && expandedStackIds.value.has(stackId)) {
-        removeExpandedStackMembers(stackId);
-        const insertedCount = insertExpandedStackMembers(
-          stackId,
-          fallbackCount,
-        );
+        const insertedCount = keepingCursor(() => {
+          removeExpandedStackMembers(stackId);
+          return insertExpandedStackMembers(stackId, fallbackCount);
+        });
         if (insertedCount <= 0) {
           const nextExpanded = new Set(expandedStackIds.value);
           nextExpanded.delete(stackId);
@@ -887,7 +960,7 @@ export function useStackOrdering(
       const nextIds = new Set(expandedStackIds.value);
       nextIds.delete(stackId);
       expandedStackIds.value = nextIds;
-      removeExpandedStackMembers(stackId);
+      keepingCursor(() => removeExpandedStackMembers(stackId));
       return;
     }
     const nextIds = new Set(expandedStackIds.value);
@@ -898,7 +971,9 @@ export function useStackOrdering(
     const localMembers = getLocalStackMembers(stackId);
     if (localMembers.length > 1) {
       cacheExpandedStackMembers(stackId, localMembers);
-      insertedCount = insertExpandedStackMembers(stackId, stackCount);
+      insertedCount = keepingCursor(() =>
+        insertExpandedStackMembers(stackId, stackCount),
+      );
     }
 
     const loaded = await ensureStackMembersLoaded(stackId, stackCount);
@@ -916,14 +991,16 @@ export function useStackOrdering(
       ) {
         return;
       }
-      removeExpandedStackMembers(stackId);
-      insertedCount = insertExpandedStackMembers(stackId, stackCount);
-      if (insertedCount <= 0) {
-        const resetExpanded = new Set(expandedStackIds.value);
-        resetExpanded.delete(stackId);
-        expandedStackIds.value = resetExpanded;
+      keepingCursor(() => {
         removeExpandedStackMembers(stackId);
-      }
+        insertedCount = insertExpandedStackMembers(stackId, stackCount);
+        if (insertedCount <= 0) {
+          const resetExpanded = new Set(expandedStackIds.value);
+          resetExpanded.delete(stackId);
+          expandedStackIds.value = resetExpanded;
+          removeExpandedStackMembers(stackId);
+        }
+      });
       return;
     }
 
@@ -931,7 +1008,7 @@ export function useStackOrdering(
       const resetExpanded = new Set(expandedStackIds.value);
       resetExpanded.delete(stackId);
       expandedStackIds.value = resetExpanded;
-      removeExpandedStackMembers(stackId);
+      keepingCursor(() => removeExpandedStackMembers(stackId));
     }
   }
 
