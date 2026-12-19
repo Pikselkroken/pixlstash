@@ -4,11 +4,11 @@
 
 PixlStash does not currently support older releases with security updates. Only the very latest version will be updated to patch vulnerabilities. This may and should change in the future as the project matures.
 
-| Version  | Supported          |
-| -------- | ------------------ |
-| 2.0.x    | :white_check_mark: |
-| 1.13.x   | :x:                |
-| < 1.13.x | :x:                |
+| Version | Supported          |
+| ------- | ------------------ |
+| 2.1.x   | :white_check_mark: |
+| 2.0.x   | :x:                |
+| < 2.0.x | :x:                |
 
 ## Reporting a Vulnerability
 

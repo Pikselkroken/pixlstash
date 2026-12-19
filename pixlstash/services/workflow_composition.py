@@ -6,9 +6,10 @@ and asks three things more of the graph, all here:
 - **Canvas aspect**: picture 1 is centre-cropped to the aspect before anything
   reads it, so the canvas, the conditioning and the collage all see the crop.
   The crop is inserted after the fan-out, so the fanned pictures are not cut.
-- **Collage**: a rough cut-and-paste of the boxed items, each reference picture
-  scaled into its box and pasted over the location. MiniMax follows the boxes
-  closely from it. It is wired in as one more picture, and saved nowhere.
+- **Collage**: the location's picture with each boxed person drawn as a grey
+  figure the size of their box and each boxed prop's picture scaled into its
+  box. MiniMax follows the boxes closely from it. It stands in for picture 1,
+  and is saved nowhere.
 - **Canvas megapixels**: the size of ``ImageScaleToTotalPixels`` nodes whose
   IMAGE a ``GetImageSize`` reads, which is how a workflow sizes its canvas.
 
