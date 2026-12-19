@@ -32,6 +32,18 @@ person and matches nothing is kept as it was - old box, old embedding - rather
 than removed, so a re-detection never takes a person off a picture. The cost
 of that last rule is a stale box beside the new unnamed one when the turned
 face did not match; the owner reassigns it.
+
+A pack refresh treats a video's later frames (``frame_index > 0``) the same
+way for the first two rules: the index match needs the boxes to overlap, and
+a face that names a person and matches nothing is kept. Those frames used to
+be read by OpenCV frame-number seeks, which on a clip whose frame rate varies
+land on another frame than the time-based read of today, so a stored
+``frame_index`` may name a different picture of the scene. The kept face's
+old embedding belongs to the old pack and cannot sit beside the new pack's,
+so it is dropped: the face stays as a box with its person, like a hand-drawn
+one, and the stale-pack finder does not select the picture again. Frame 0 is
+the first frame under both reads, so a still and a clip's first frame are
+matched as before.
 """
 
 from __future__ import annotations
@@ -496,9 +508,9 @@ class FaceModelRefreshTask(BaseTask):
         Returns ``(pairs, unmatched_new, unmatched_existing)`` where ``pairs`` is a
         list of ``(existing_face, new_face)``. Matching is by
         ``(frame_index, face_index)`` first, then by bbox IoU for the leftovers.
-        With ``redetect`` the index match also needs the boxes to overlap, and
-        the last leftovers are matched by embedding similarity within the same
-        frame and pack.
+        With ``redetect``, or on a video's later frames, the index match also
+        needs the boxes to overlap. With ``redetect`` the last leftovers are
+        matched by embedding similarity within the same frame and pack.
         """
         existing_by_key = {(f.frame_index, f.face_index): f for f in existing}
         pairs: list[tuple[Face, Face]] = []
@@ -512,7 +524,8 @@ class FaceModelRefreshTask(BaseTask):
                 ef is not None
                 and id(ef) not in matched_existing
                 and (
-                    not redetect or _bbox_iou(ef.bbox, nf.bbox) >= _IOU_MATCH_THRESHOLD
+                    not (redetect or nf.frame_index > 0)
+                    or _bbox_iou(ef.bbox, nf.bbox) >= _IOU_MATCH_THRESHOLD
                 )
             ):
                 pairs.append((ef, nf))
@@ -618,6 +631,8 @@ class FaceModelRefreshTask(BaseTask):
 
         With ``redetect`` a detected face that names a person and matches nothing
         is kept as it is, slot reserved like a manual one, instead of removed.
+        A pack refresh keeps such a face too when it is on a video's later
+        frame, without its old pack's embedding (``_faces_to_keep``).
 
         Manual annotations - a human-drawn bbox with no embedding
         (``features IS NULL``) - are NOT managed by this pack-refresh sweep: there
@@ -649,7 +664,9 @@ class FaceModelRefreshTask(BaseTask):
             # No faces detected now. Remove the detected rows (their embeddings are
             # stale and the current pack no longer finds them) but KEEP manual
             # annotations - they were never detector output.
-            kept = cls._keep_assigned(real_existing, picture_id) if redetect else []
+            kept = cls._faces_to_keep(
+                session, real_existing, picture_id, model_pack, redetect
+            )
             if real_existing:
                 kept_ids = {id(f) for f in kept}
                 for f in real_existing:
@@ -695,14 +712,13 @@ class FaceModelRefreshTask(BaseTask):
             real_existing, new_faces, redetect=redetect
         )
 
-        if redetect:
-            kept = cls._keep_assigned(unmatched_existing, picture_id)
-            kept_ids = {id(f) for f in kept}
-            unmatched_existing = [
-                f for f in unmatched_existing if id(f) not in kept_ids
-            ]
-            for f in kept:
-                reserved.setdefault(f.frame_index, set()).add(f.face_index)
+        kept = cls._faces_to_keep(
+            session, unmatched_existing, picture_id, model_pack, redetect
+        )
+        kept_ids = {id(f) for f in kept}
+        unmatched_existing = [f for f in unmatched_existing if id(f) not in kept_ids]
+        for f in kept:
+            reserved.setdefault(f.frame_index, set()).add(f.face_index)
 
         for f in unmatched_existing:
             logger.info(
@@ -747,6 +763,45 @@ class FaceModelRefreshTask(BaseTask):
             session.add(nf)
 
         return len(unmatched_new) if cls._commit(session, picture_id) else 0
+
+    @classmethod
+    def _faces_to_keep(
+        cls,
+        session,
+        faces: list[Face],
+        picture_id: int,
+        model_pack: str,
+        redetect: bool,
+    ) -> list[Face]:
+        """The unmatched detected faces among *faces* that stay, so a refresh
+        never takes a person off a picture only because frames are read
+        differently.
+
+        A redetect keeps every face that names a person, as it is. A pack
+        refresh keeps one only on a video's later frame (``frame_index > 0``),
+        where the old frame-number seeks may have read another frame than
+        today's time-based read, and drops its embedding: it came from the old
+        pack, and left in place it would keep the picture stale for the
+        finder forever.
+        """
+        if redetect:
+            return cls._keep_assigned(faces, picture_id)
+        kept = cls._keep_assigned([f for f in faces if f.frame_index > 0], picture_id)
+        for f in kept:
+            logger.info(
+                "FaceModelRefreshTask: face %s on frame %s of picture %s keeps "
+                "its person (char=%s) without an embedding; pack %s did not "
+                "find it on the frame read now.",
+                f.face_index,
+                f.frame_index,
+                picture_id,
+                f.character_id,
+                model_pack,
+            )
+            f.features = None
+            f.model_pack = None
+            session.add(f)
+        return kept
 
     @staticmethod
     def _keep_assigned(faces: list[Face], picture_id: int) -> list[Face]:

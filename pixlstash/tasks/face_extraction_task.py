@@ -656,10 +656,11 @@ class FaceExtractionTask(BaseTask):
         pairs at the clip's own size.
 
         Frame 0 plus every ``max(1, frame_count // 3)``-th frame after it.
-        Frame ``n`` is the frame on screen ``n / fps`` after the first
-        (``VideoUtils.frames_by_number``), so a phone clip whose frame rate
-        varies is sampled at the same times as one with a fixed rate, and its
-        last sample is not lost to a seek that cannot reach it. Extraction and
+        Frame ``n`` is the frame on screen ``n / (frame_count - 1)`` of the
+        way through the clip (``VideoUtils.frames_by_number``), so a phone
+        clip whose frame rate varies is sampled across its whole length, as
+        one with a fixed rate is, and no sample is lost to a seek that cannot
+        reach it. Extraction and
         the face model refresh both read these, so a refresh finds each face
         at the ``frame_index`` extraction stored it at.
 

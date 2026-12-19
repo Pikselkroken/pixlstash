@@ -465,6 +465,13 @@ def _shown_at(kind, target_ms) -> int:
     return max(n for n in range(30) if at_ms(n) <= target_ms + 0.5)
 
 
+def _sampled_as(kind, count, n) -> int:
+    """The frame of a ``_VARIABLE_RATES`` clip of *count* frames that frame
+    ``n`` is: the one on screen ``n / (count - 1)`` of its timeline."""
+    last_ms = _VARIABLE_RATES[kind][1](count - 1)
+    return _shown_at(kind, last_ms * n / (count - 1))
+
+
 def _reported_rate(clip) -> tuple:
     cap = cv2.VideoCapture(clip)
     try:
@@ -476,13 +483,13 @@ def _reported_rate(clip) -> tuple:
 @pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))
 def test_a_variable_rate_clip_is_searched_for_faces_at_its_frames_times(tmp_path, kind):
     """Face extraction and the face model refresh both take frame ``n`` as
-    the frame on screen ``n / fps`` after the first, as a phone clip whose
-    frame rate varies is played, and both find the same frames."""
+    the frame on screen ``n / (count - 1)`` of the way through, as a phone
+    clip whose frame rate varies is played, and both find the same frames."""
     clip = _write_variable_rate_clip(tmp_path, kind)
-    count, fps = _reported_rate(clip)
+    count, _ = _reported_rate(clip)
     step = max(1, count // 3)
     numbers = [0, *range(step, count, step)]
-    expected = [_shown_at(kind, n * 1000 / fps) for n in numbers]
+    expected = [_sampled_as(kind, count, n) for n in numbers]
 
     frames, _ = FaceExtractionTask._read_video_frames(clip)
     refresh = FaceModelRefreshTask(
@@ -501,14 +508,30 @@ def test_a_variable_rate_clip_is_tagged_from_its_start_middle_and_end(tmp_path, 
     """The taggers' three frames are spaced in time, so the last is the
     clip's final frame rather than one a frame-number seek cannot reach."""
     clip = _write_variable_rate_clip(tmp_path, kind)
-    count, fps = _reported_rate(clip)
+    count, _ = _reported_rate(clip)
     frames = VideoUtils.extract_representative_video_frames(clip, count=3)
     numbers = [0, (count - 1) // 2, count - 1]
-    expected = [_shown_at(kind, n * 1000 / fps) for n in numbers]
+    expected = [_sampled_as(kind, count, n) for n in numbers]
     assert expected[-1] == 29
     assert len(frames) == 3
     for frame, shown in zip(frames, expected):
         assert abs(_mean(frame) - _shade(shown)) < 4, (shown, _mean(frame))
+
+
+def test_a_gif_whose_frames_last_different_times_is_tagged_from_all_three(
+    tmp_path,
+):
+    """Frames lasting 100, 1000 and 100 ms report 2.5 fps, so ``2 / fps`` is
+    800 ms, while the last frame starts at 1100 ms. The frames are spaced on
+    the GIF's own timeline, so its last frame is still one of the three."""
+    path = str(tmp_path / "uneven.gif")
+    shades = [0, 100, 200]
+    frames = [Image.new("RGB", (32, 16), (s, s, s)) for s in shades]
+    frames[0].save(
+        path, save_all=True, append_images=frames[1:], duration=[100, 1000, 100]
+    )
+    picked = VideoUtils.extract_representative_video_frames(path, count=3)
+    assert [round(_mean(frame)) for frame in picked] == shades
 
 
 class _Untimed:

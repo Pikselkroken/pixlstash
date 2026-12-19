@@ -572,42 +572,63 @@ class VideoUtils:
         ``(n, BGR array)`` in the order given, or ``[]`` when not even the
         first frame can be read.
 
-        Frame ``n`` is the frame on screen ``n / fps`` after the first frame
-        (``frame_at``): the ``n``-th frame of a clip with a fixed frame rate,
-        and on a phone clip whose rate varies, the frame a player shows at
-        that time rather than the one OpenCV's frame-number seek lands on. A
-        number past the end gives the last frame. A number that gives the
-        same frame as an earlier one is left out, so no frame is read twice.
+        Frame ``n`` of a clip of ``N`` frames is the frame on screen
+        ``n / (N - 1)`` of the way from the first frame's time to the last
+        frame's (``frame_at``). On a clip with a fixed frame rate that is the
+        ``n``-th frame. On a phone clip whose rate varies it is the frame a
+        player shows at that point, rather than the one OpenCV's frame-number
+        seek lands on, and frame ``N - 1`` is still the last frame. The
+        timeline is the clip's own, not ``n / fps``: a GIF whose frames last
+        100, 1000 and 100 ms reports 2.5 fps, so ``2 / fps`` is 800 ms, but
+        its last frame starts at 1100 ms. A number past the end gives the
+        last frame. A number that gives the same frame as an earlier one is
+        left out, so no frame is read twice.
 
-        Frame 0 is the first frame. Without a frame rate or usable frame
-        times (``first_frame_and_time``) no other frame can be placed, so
-        only frame 0 is given, with a warning. A frame that cannot be read is
-        left out with a warning.
+        The last frame is the one on screen at the clip's reported length,
+        its frame count over its frame rate, which is at or after the last
+        frame's start. Frame 0 is the first frame. Without usable frame
+        times (``first_frame_and_time``), a frame count and rate, or a
+        readable last frame, no other frame can be placed, so only frame 0
+        is given, with a warning. A frame that cannot be read is left out
+        with a warning.
         """
         start = VideoUtils.first_frame_and_time(cap, file_path)
         if start is None:
             return []
         first_frame, first_ms = start
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        later = [n for n in frame_numbers if n > 0]
-        if later and (first_ms is None or not fps > 0):
-            if first_ms is not None:
-                logger.warning(
-                    "%s reports a frame rate of %s; only its first frame can be placed",
-                    file_path,
-                    fps,
-                )
-            later = []
         frames = [(0, first_frame)] if 0 in frame_numbers else []
+        later = [n for n in frame_numbers if n > 0]
+        if not later or first_ms is None:
+            return frames
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if total <= 1 or not fps > 0:
+            logger.warning(
+                "%s reports %d frame(s) at %s fps; only its first frame can be placed",
+                file_path,
+                total,
+                fps,
+            )
+            return frames
+        end = VideoUtils.frame_at(cap, first_ms + total * 1000.0 / fps)
+        if end is None:
+            logger.warning(
+                "Could not read the last frame of %s (near %.0f ms); only its "
+                "first frame can be placed",
+                file_path,
+                total * 1000.0 / fps,
+            )
+            return frames
+        span = end[1] - first_ms
         seen = [first_ms] if frames else []
         for n in later:
-            found = VideoUtils.frame_at(cap, first_ms + n * 1000.0 / fps)
+            offset = span * min(n, total - 1) / (total - 1)
+            found = (
+                end if n >= total - 1 else VideoUtils.frame_at(cap, first_ms + offset)
+            )
             if found is None:
                 logger.warning(
-                    "Could not read frame %d (%.0f ms) of %s",
-                    n,
-                    n * 1000.0 / fps,
-                    file_path,
+                    "Could not read frame %d (%.0f ms) of %s", n, offset, file_path
                 )
                 continue
             frame, landed = found
@@ -809,9 +830,10 @@ class VideoUtils:
         """
         Extract ``count`` evenly spaced frames from a video (e.g. start, middle, end).
 
-        The frames are spaced in time, by ``frames_by_number``, so on a clip
-        whose frame rate varies the middle frame is the one shown halfway
-        through and the last is the final frame.
+        The frames are spaced along the clip's own timeline, by
+        ``frames_by_number``, so on a clip whose frame rate varies, a GIF
+        whose frames last different times included, the middle frame is the
+        one shown halfway through and the last is the final frame.
 
         Args:
             file_path: Path to video file.

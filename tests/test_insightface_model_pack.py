@@ -1309,6 +1309,65 @@ def test_redetect_lets_two_named_faces_trade_places(tmp_path):
     )
 
 
+@pytest.mark.parametrize("found", ["a stranger", "nothing"])
+def test_a_pack_refresh_keeps_a_named_face_on_a_later_video_frame(tmp_path, found):
+    """A face stored on frame 10 of a phone clip was found on the frame an
+    OpenCV frame-number seek landed on; the refresh reads frame 10 by time,
+    which can be another moment. The person must not move onto the face found
+    there now, nor be taken off the clip because nothing is found there."""
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        char = Character(name="Alice")
+        pic = Picture(file_path="clip.mp4")
+        session.add(char)
+        session.add(pic)
+        session.commit()
+        face = Face(
+            picture_id=pic.id,
+            frame_index=10,
+            face_index=0,
+            bbox=[10, 10, 30, 30],
+            features=_unit(0),
+            model_pack="buffalo_l",
+            character_id=char.id,
+        )
+        session.add(face)
+        session.commit()
+        pic_id, char_id, face_id = pic.id, char.id, face.id
+    new = []
+    if found == "a stranger":
+        new = [
+            Face(
+                picture_id=pic_id,
+                frame_index=10,
+                face_index=0,
+                bbox=[300, 300, 330, 330],
+                features=_unit(1),
+                model_pack="auraface",
+            )
+        ]
+
+    with Session(engine) as session:
+        FaceModelRefreshTask._refresh_picture_faces(session, pic_id, new, "auraface")
+
+    by_id = {f.id: f for f in _faces(engine, pic_id)}
+    kept = by_id.pop(face_id)
+    assert (kept.character_id, kept.bbox) == (char_id, [10, 10, 30, 30])
+    # The old pack's embedding cannot stay beside the new pack's, and left in
+    # place it would keep the picture stale for the sweep.
+    assert (kept.features, kept.model_pack) == (None, None)
+    assert [(f.character_id, f.bbox) for f in by_id.values() if f.face_index >= 0] == (
+        [(None, [300, 300, 330, 330])] if found == "a stranger" else []
+    )
+    with Session(engine) as session:
+        assert (
+            MissingFaceModelRefreshFinder._fetch_stale_pack_pictures(
+                session, "auraface"
+            )
+            == []
+        )
+
+
 @pytest.mark.parametrize("redetect", [False, True])
 def test_only_a_redetect_announces_its_faces(redetect):
     """The owner's redetect tells the grid its face boxes changed; the
