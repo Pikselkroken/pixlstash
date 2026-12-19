@@ -6,7 +6,14 @@ import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
+import { computed } from "vue";
 import Lightbox from "./Lightbox.vue";
+import { isReadOnly } from "../../utils/apiClient";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
+import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useSidebarStore } from "../../stores/useSidebarStore";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
 enableAutoUnmount(afterEach);
 
@@ -35,6 +42,10 @@ vi.mock("../../api/operations", () => ({
 }));
 
 const pasteTags = vi.fn();
+const switchTag = vi.fn();
+const chooseKeyTag = vi.fn();
+const addToLastSet = vi.fn();
+const toggleMenu = vi.fn();
 
 // Info's one-picture view, reduced to what the lightbox's keys reach into.
 // Escape, Delete and Ctrl+C on selected chips are RailTags' own
@@ -42,7 +53,21 @@ const pasteTags = vi.fn();
 const RailPictureStub = {
   template: "<div />",
   setup(_, { expose }) {
-    expose({ pasteTags, focusFaceRow: vi.fn() });
+    expose({ pasteTags, switchTag, chooseKeyTag, focusFaceRow: vi.fn() });
+  },
+};
+
+// The Set menu's shared last set, where the lightbox's G reads it.
+const AddToEntityControlStub = {
+  props: ["type"],
+  template: "<div />",
+  setup(_, { expose }) {
+    const lists = useEntityListsStore();
+    expose({
+      lastUsedSet: computed(() => lists.lastUsedSet),
+      addToLastSet,
+      toggleMenu,
+    });
   },
 };
 
@@ -50,23 +75,26 @@ const STUBS = {
   RailPicture: RailPictureStub,
   LightboxFilmstrip: true,
   LightboxDescriptionPanel: true,
-  AddToEntityControl: true,
+  AddToEntityControl: AddToEntityControlStub,
   CharacterEditor: true,
   StarRatingOverlay: true,
   PluginParametersUI: true,
   "v-icon": true,
   "v-menu": true,
-  "v-tooltip": true,
+  // The Set menu sits in a tooltip's activator slot.
+  "v-tooltip": {
+    template: "<div><slot name='activator' :props='{}' /></div>",
+  },
 };
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function openLightbox() {
+async function openLightbox(picture = {}) {
   const wrapper = mount(Lightbox, {
     props: {
       open: false,
       initialImageId: 7,
-      allImages: [{ id: 7, format: "jpg", tags: [], score: 0 }],
+      allImages: [{ id: 7, format: "jpg", tags: [], score: 0, ...picture }],
       backendUrl: "http://test",
       tagUpdate: { key: 0, pictureIds: [] },
       descriptionUpdate: { key: 0, pictureIds: [] },
@@ -94,7 +122,161 @@ function press(key, init = {}, target = window) {
 
 beforeEach(() => {
   setActivePinia(createPinia());
-  pasteTags.mockReset();
+  for (const fn of [pasteTags, switchTag, chooseKeyTag, addToLastSet, toggleMenu]) {
+    fn.mockReset();
+  }
+});
+
+describe("Lightbox - the left-hand keys (#3898)", () => {
+  async function openWithTags(tags = ["portfolio", "retouch"]) {
+    const wrapper = await openLightbox();
+    useUserPrefsStore().hydrateTagShortcuts({ tag_shortcuts: tags });
+    useEntityListsStore().lastUsedSet = { id: 3, name: "Calendar 2027" };
+    await flush();
+    return wrapper;
+  }
+
+  /** What X, Q, R and G did, and forget it. */
+  function took(wrapper) {
+    const did = {
+      deleted: (wrapper.emitted("delete-picture") || []).length,
+      tagged: switchTag.mock.calls.length + chooseKeyTag.mock.calls.length,
+      added: addToLastSet.mock.calls.length + toggleMenu.mock.calls.length,
+    };
+    delete wrapper.emitted()["delete-picture"];
+    for (const fn of [switchTag, chooseKeyTag, addToLastSet, toggleMenu]) fn.mockClear();
+    return did;
+  }
+  const NOTHING = { deleted: 0, tagged: 0, added: 0 };
+  function pressAll(init, target) {
+    for (const key of ["x", "q", "r", "g"]) press(key, init, target);
+  }
+
+  it("X deletes, Q and R switch their tags and G adds to the last set", async () => {
+    const wrapper = await openWithTags();
+    press("x");
+    const [[picture, options]] = wrapper.emitted("delete-picture");
+    expect(picture.id).toBe(7);
+    expect(options).toEqual({ repeat: false });
+    press("q");
+    press("R");
+    expect(switchTag.mock.calls).toEqual([
+      [7, "portfolio"],
+      [7, "retouch"],
+    ]);
+    press("g");
+    expect(addToLastSet).toHaveBeenCalledTimes(1);
+    expect(toggleMenu).not.toHaveBeenCalled();
+  });
+
+  it("acts once on a held key, and only on the bare letter", async () => {
+    const wrapper = await openWithTags();
+    pressAll({ repeat: true });
+    for (const mod of ["ctrlKey", "shiftKey", "altKey", "metaKey"]) {
+      pressAll({ [mod]: true });
+    }
+    expect(took(wrapper)).toEqual(NOTHING);
+    pressAll();
+    expect(took(wrapper)).toEqual({ deleted: 1, tagged: 2, added: 1 });
+  });
+
+  it("does nothing in a text field or for a guest", async () => {
+    const wrapper = await openWithTags();
+    const field = document.createElement("input");
+    document.body.appendChild(field);
+    pressAll({}, field);
+    field.remove();
+    expect(took(wrapper)).toEqual(NOTHING);
+    isReadOnly.value = true;
+    try {
+      await flush();
+      pressAll();
+    } finally {
+      isReadOnly.value = false;
+    }
+    expect(took(wrapper)).toEqual(NOTHING);
+  });
+
+  it.each([
+    ["a Vuetify menu", "v-overlay--active v-menu"],
+    ["the picture's menu", "image-ctx-menu"],
+  ])("does nothing under %s, and a tooltip is no menu", async (_name, classes) => {
+    const wrapper = await openWithTags();
+    const over = document.createElement("div");
+    document.body.appendChild(over);
+    try {
+      over.className = classes;
+      pressAll();
+      expect(took(wrapper)).toEqual(NOTHING);
+      over.className = "v-overlay--active v-tooltip";
+      pressAll();
+      expect(took(wrapper)).toEqual({ deleted: 1, tagged: 2, added: 1 });
+    } finally {
+      over.remove();
+    }
+  });
+
+  // No ComfyUI here, so Extend and Rectangle do not take X and R.
+  it("X, Q and R do nothing on the Edit tab, where no tool takes them", async () => {
+    const wrapper = await openWithTags();
+    useSidebarStore().lightboxRailOpen = true;
+    press("e");
+    await flush();
+    expect(wrapper.vm.paintActive).toBe(true);
+    pressAll();
+    expect(took(wrapper)).toEqual({ ...NOTHING, added: 1 });
+  });
+
+  it("leaves a locked picture's tags alone", async () => {
+    const wrapper = await openWithTags();
+    useLockedSetsStore().sets = [{ id: 3, name: "Frozen", picture_ids: [7] }];
+    await flush();
+    press("q");
+    press("r");
+    expect(took(wrapper)).toEqual(NOTHING);
+  });
+
+  it("Q with no tag opens the pane and asks; before the tags load it waits", async () => {
+    await openLightbox();
+    useSidebarStore().lightboxRailOpen = false;
+    press("q");
+    expect(chooseKeyTag).not.toHaveBeenCalled();
+    useUserPrefsStore().hydrateTagShortcuts({ tag_shortcuts: ["", ""] });
+    press("q");
+    expect(useSidebarStore().lightboxRailOpen).toBe(true);
+    expect(chooseKeyTag.mock.calls).toEqual([[0, 7]]);
+    expect(switchTag).not.toHaveBeenCalled();
+  });
+
+  it("G with no set used yet opens the Set menu", async () => {
+    await openLightbox();
+    press("g");
+    expect(toggleMenu).toHaveBeenCalledTimes(1);
+    expect(addToLastSet).not.toHaveBeenCalled();
+  });
+
+  it("G on a stacked picture says to unstack it, as the greyed control does", async () => {
+    await openLightbox({ stack_id: 5, stack_count: 3, stack_position: 0 });
+    useEntityListsStore().lastUsedSet = { id: 3, name: "Calendar 2027" };
+    press("g");
+    expect(addToLastSet).not.toHaveBeenCalled();
+    expect(toggleMenu).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      expect.stringContaining("Unstack first"),
+    ]);
+  });
+
+  it("refreshes the pictures a tag change names, not the one on screen", async () => {
+    const wrapper = await openLightbox();
+    wrapper.findComponent(RailPictureStub).vm.$emit("tags-applied", {
+      tag: "portfolio",
+      pictureIds: [42],
+      action: "add",
+    });
+    expect(
+      wrapper.emitted("lightbox-change").map(([change]) => change.imageId),
+    ).toEqual([42]);
+  });
 });
 
 describe("Lightbox - star keys", () => {
