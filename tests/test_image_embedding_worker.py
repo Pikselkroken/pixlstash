@@ -24,6 +24,7 @@ from pixlstash.tagger_plugins.clip_service import (
     ClipService,
 )
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
+from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
 from pixlstash.vault import Vault
 from tests.utils import serve_bytes
 
@@ -502,6 +503,40 @@ def test_a_scorer_download_that_cannot_be_saved_leaves_no_partial_file(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_scorer_download_whose_file_cannot_be_created_warns_of_no_cleanup(
+    monkeypatch, tmp_path, caplog
+):
+    """Wrong if a partial file that was never created is reported as one that
+    could not be removed."""
+    path = tmp_path / "scorer.pth"
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+
+    def refuse_partial(file, *args, **kwargs):
+        if str(file).endswith(".partial"):
+            raise PermissionError(13, "Permission denied")
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.image_embedding_task.open", refuse_partial, raising=False
+    )
+    caplog.set_level(logging.WARNING)
+    with serve_bytes(b"\0" * 64) as url:
+        monkeypatch.setattr(
+            ImageEmbeddingTask,
+            "_aesthetic_config",
+            classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
+        )
+        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+    assert ImageEmbeddingTask._aesthetic_model is None
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and ".partial" in r.getMessage()
+    ] == []
+
+
 def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
     monkeypatch, tmp_path
 ):
@@ -685,3 +720,74 @@ def test_a_picture_with_an_embedding_is_embedded_again_only_to_be_scored(
     else:
         assert (a_embedding, a_prompt_match) == (old_embedding, 0.25), "kept"
         assert [call["n"] for call in workflow.calls] == [1]
+
+
+@pytest.mark.parametrize("ends_during_next_query", [False, True])
+def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
+    monkeypatch, tmp_path, ends_during_next_query
+):
+    """Wrong if CLIP's NaN vector is stored: the scorer turns it into a NaN
+    score, SQLite stores NaN as NULL, and a NULL score is work again, so the
+    picture would be embedded on every planner sweep. The picture decoded, so
+    its perceptual hash is still stored. *ends_during_next_query*: the task's
+    completion lands while the next sweep reads its candidates."""
+    PILImage.new("RGB", (32, 24), "blue").save(tmp_path / "a.png")
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", torch.nn.Linear(4, 1))
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+
+    class _NanWorkflow(_RecordingWorkflow):
+        def suggested_batch_size(self):
+            return 8
+
+        def encode_images(self, images, tensors=None):
+            super().encode_images(images, tensors)
+            return np.full((len(images), 4), np.nan, dtype=np.float32)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        now = datetime.now(timezone.utc)
+
+        def seed(session: Session):
+            picture = Picture(
+                file_path="a.png",
+                format="png",
+                width=32,
+                height=24,
+                imported_at=now,
+                created_at=now,
+            )
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        pid = vault.db.run_task(seed)
+        engine = SimpleNamespace(clip_embedding_workflow=_NanWorkflow())
+        finder = MissingImageEmbeddingFinder(vault.db, lambda: engine)
+        task = finder.find_task()
+        task._preload_images_task()
+        task.run()
+        if ends_during_next_query:
+            fetch_work = ImageEmbeddingTask.fetch_work
+
+            def fetch_work_then_complete(**kwargs):
+                rows = fetch_work(**kwargs)
+                finder.on_task_complete(task, None)
+                return rows
+
+            monkeypatch.setattr(
+                ImageEmbeddingTask, "fetch_work", fetch_work_then_complete
+            )
+        else:
+            finder.on_task_complete(task, None)
+
+        embedding, perceptual_hash = vault.db.run_task(
+            lambda session: (
+                session.get(Picture, pid).image_embedding,
+                session.get(Picture, pid).perceptual_hash,
+            )
+        )
+        again = finder.find_task()
+
+    assert embedding is None, "a NaN vector was stored as the embedding"
+    assert perceptual_hash is not None, "the hash of a picture that decoded was dropped"
+    assert again is None, "the picture was handed out again on the next sweep"
