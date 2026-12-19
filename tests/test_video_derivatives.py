@@ -1359,17 +1359,120 @@ def test_the_waveform_decodes_at_most_the_cap(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# HDR stills are tone-mapped by ffmpeg (#4208)
+# ---------------------------------------------------------------------------
+
+# PQ from SDR test patterns, with SDR white at 203 nits (ITU-R BT.2408).
+_TO_PQ = (
+    "format=gbrpf32le,setparams=color_trc=bt709:color_primaries=bt709:"
+    "colorspace=gbr:range=pc,zscale=t=linear:npl=203,"
+    "zscale=p=bt2020:t=smpte2084:m=bt2020nc:r=tv:npl=203,format=yuv420p10le"
+)
+_PQ_TAGS = ["-color_trc", "smpte2084", "-color_primaries", "bt2020"]
+_PQ_TAGS += ["-colorspace", "bt2020nc", "-color_range", "tv"]
+
+
+def _pq_clip(path, source="smptebars=s=224x128:r=10:d=1", *output) -> str:
+    """A 10-bit PQ (HDR10) FFV1 clip of the lavfi *source*."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    if not exe or not ffmpeg_utils.has_zscale():
+        pytest.skip("needs an ffmpeg with the zscale filter (libzimg)")
+    cmd = [exe, "-y", "-loglevel", "error", "-f", "lavfi", "-i", source]
+    cmd += ["-vf", _TO_PQ, "-c:v", "ffv1", *_PQ_TAGS, *output, path]
+    subprocess.run(cmd, check=True)
+    return path
+
+
+def _opencv_frames(path) -> list[tuple[float, np.ndarray]]:
+    """Every frame OpenCV reads, with the time it reports for it."""
+    cap = cv2.VideoCapture(path)
+    frames = []
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        frames.append((cap.get(cv2.CAP_PROP_POS_MSEC) / 1000, frame))
+    cap.release()
+    assert frames, path
+    return frames
+
+
+def _saturation(frame) -> float:
+    return float(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[..., 1].mean())
+
+
+def test_an_hdr_clips_still_is_tone_mapped_not_washed_out(tmp_path):
+    clip = _pq_clip(str(tmp_path / "pq.mkv"))
+    assert ffmpeg_utils.hdr_transfer(clip) == "smpte2084"
+    (_, plain), *_ = _opencv_frames(clip)
+    still = VideoUtils.read_first_video_frame_bgr(clip)
+    assert still.shape == plain.shape
+    # The colour bars: about 201 from OpenCV and 211 tone-mapped.
+    bars = slice(0, plain.shape[0] // 2)
+    assert _saturation(still[bars]) > _saturation(plain[bars]) + 5
+
+
+def test_an_sdr_clips_still_is_opencvs_unchanged(tmp_path):
+    clip = _ffmpeg_clip(str(tmp_path / "sdr.mp4"), sound=False)
+    assert ffmpeg_utils.hdr_transfer(clip) is None
+    (_, plain), *_ = _opencv_frames(clip)
+    assert np.array_equal(VideoUtils.read_first_video_frame_bgr(clip), plain)
+
+
+def test_the_tone_map_reads_the_frame_opencv_chose_on_a_clip_not_at_zero(tmp_path):
+    # Twenty frames, each its own colour, starting 10 s into the file.
+    ramp = "nullsrc=s=64x32:r=10:d=2,geq=r='10+11*N':g='200-9*N':b='40+5*N'"
+    clip = _pq_clip(str(tmp_path / "late.mkv"), ramp, "-output_ts_offset", "10")
+    decoded = subprocess.run(
+        [ffmpeg_utils.ffmpeg_executable(), "-loglevel", "error", "-i", clip]
+        + ["-vf", ffmpeg_utils._TONE_MAP, "-f", "rawvideo", "-"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    toned = np.frombuffer(decoded, np.uint8).reshape(-1, 32, 64, 3)
+    frames = _opencv_frames(clip)
+    assert len(frames) == len(toned) == 20
+    for n in (0, 1, 9, 19):
+        seconds, _ = frames[n]
+        still = ffmpeg_utils.tone_mapped_still(clip, seconds, 64, 32)
+        assert np.array_equal(still, toned[n]), (n, seconds)
+
+
+def test_without_zscale_an_hdr_still_keeps_opencvs_colours_and_says_so_once(
+    tmp_path, monkeypatch, caplog
+):
+    clip = _pq_clip(str(tmp_path / "pq.mkv"))
+    (_, plain), *_ = _opencv_frames(clip)
+    monkeypatch.setattr(ffmpeg_utils, "has_zscale", lambda: False)
+    ffmpeg_utils._keep_opencv_colours.cache_clear()
+    with caplog.at_level(logging.INFO, logger=ffmpeg_utils.logger.name):
+        for _ in range(2):
+            assert np.array_equal(VideoUtils.read_first_video_frame_bgr(clip), plain)
+    said = [r for r in caplog.records if "no zscale filter" in r.getMessage()]
+    assert len(said) == 1 and said[0].levelno == logging.INFO
+    ffmpeg_utils._keep_opencv_colours.cache_clear()
+
+
+# ---------------------------------------------------------------------------
 # Which ffmpeg, and which H.264 encoder (no GPL ffmpeg is shipped)
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
 def fresh_resolver():
-    """Forget the cached ffmpeg and encoder, before and after."""
-    for fn in (ffmpeg_utils.ffmpeg_executable, ffmpeg_utils.h264_encoder):
+    """Forget the cached ffmpeg, encoder and zscale answer, before and after."""
+    for fn in (
+        ffmpeg_utils.ffmpeg_executable,
+        ffmpeg_utils.h264_encoder,
+        ffmpeg_utils.has_zscale,
+    ):
         fn.cache_clear()
     yield
-    for fn in (ffmpeg_utils.ffmpeg_executable, ffmpeg_utils.h264_encoder):
+    for fn in (
+        ffmpeg_utils.ffmpeg_executable,
+        ffmpeg_utils.h264_encoder,
+        ffmpeg_utils.has_zscale,
+    ):
         fn.cache_clear()
 
 

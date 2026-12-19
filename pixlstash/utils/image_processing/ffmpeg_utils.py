@@ -1,4 +1,5 @@
-"""ffmpeg, run as a separate program: playable copies and audio peaks (#2807).
+"""ffmpeg, run as a separate program: playable copies, audio peaks (#2807) and
+tone-mapped stills of HDR video (#4208).
 
 **ffmpeg only ever runs as a subprocess.** Never ``import`` or link it: no
 PyAV, no ``ctypes`` into ``libav*``, in the core or in any plugin. PixlStash's
@@ -61,6 +62,19 @@ _PEAK_SAMPLE_RATE = 8000
 # passes if hour-long recordings matter.
 _PEAK_MAX_SECONDS = 30 * 60
 _AUDIO_STREAM = re.compile(r"Stream #\d+:\d+.*: Audio:")
+_VIDEO_STREAM = re.compile(r"Stream #\d+:\d+.*: Video:.*")
+#: The transfer names ffmpeg prints for HDR video: PQ (HDR10, the base layer of
+#: Dolby Vision) and HLG. Immich and Jellyfin key HDR on the same two.
+HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
+# Jellyfin's software tone map, ending in the BGR bytes an OpenCV frame holds.
+# OpenCV's own FFmpeg converts HDR with a colorimetric intent, which clips the
+# highlights and washes the colours out (#4208).
+_TONE_MAP = (
+    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+    "tonemap=tonemap=hable:desat=0:peak=100,"
+    "zscale=t=bt709:m=bt709:out_range=full,format=bgr24"
+)
+_STILL_TIMEOUT_SECONDS = 120
 # The demuxers that read each video extension PixlStash accepts
 # (``VIDEO_EXTENSIONS``). ffmpeg may open only these, and only local files, so
 # a crafted file cannot make it fetch a URL or follow a playlist (HLS, concat)
@@ -156,6 +170,33 @@ def h264_encoder() -> Optional[str]:
             ", ".join(H264_ENCODERS),
         )
     return encoder
+
+
+@functools.cache
+def has_zscale() -> bool:
+    """Whether this install's ffmpeg has the ``zscale`` filter, read once.
+
+    It comes with ``--enable-libzimg``; the HDR tone map needs it.
+    """
+    exe = ffmpeg_executable()
+    if not exe:
+        return False
+    try:
+        listing = subprocess.run(
+            [exe, "-hide_banner", "-filters"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            creationflags=_NO_WINDOW,
+            env=child_process_env(),
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("Could not list the filters of %s: %s", exe, exc)
+        return False
+    return any(
+        len(parts) > 1 and parts[1] == "zscale"
+        for parts in map(str.split, listing.splitlines())
+    )
 
 
 def _input(source: str) -> list[str]:
@@ -327,3 +368,108 @@ def audio_peaks(
     if top > 0:
         peaks = peaks / top
     return samples.size / _PEAK_SAMPLE_RATE, [round(float(p), 4) for p in peaks]
+
+
+def hdr_transfer(source: str) -> Optional[str]:
+    """The HDR transfer of *source*'s first video stream, or ``None``.
+
+    One of ``HDR_TRANSFERS``; ``None`` for SDR, an unknown transfer or no
+    video. Read off the stream list ffmpeg prints for a bare ``-i``, as
+    :func:`audio_peaks` does: ``yuv420p10le(tv, bt2020nc/bt2020/smpte2084)``.
+    """
+    probe = _run(_input(source), timeout=60)
+    match = _VIDEO_STREAM.search(probe.stderr.decode("utf-8", "replace"))
+    if not match:
+        return None
+    words = set(re.split(r"[\s(),/]+", match.group()))
+    return next((name for name in HDR_TRANSFERS if name in words), None)
+
+
+@functools.cache
+def _keep_opencv_colours(reason: str) -> None:
+    """Say, once per reason, why HDR stills keep OpenCV's colours."""
+    logger.info(
+        "HDR video stills keep OpenCV's washed-out colours on this install: %s",
+        reason,
+    )
+
+
+def tone_mapped_still(
+    source: str, seconds: float, width: int, height: int
+) -> Optional[np.ndarray]:
+    """The frame of an HDR *source* at *seconds*, tone-mapped to SDR, as BGR.
+
+    ``None`` when the clip is not HDR or the tone map cannot run: the caller
+    then keeps its own OpenCV frame, the reason logged (once per process for
+    a missing ffmpeg or ``zscale``, each time for a failed run).
+
+    *seconds* is the time OpenCV reports for the frame it read
+    (``CAP_PROP_POS_MSEC``), so the frame stays the one OpenCV chose: an input
+    ``-ss`` gives the first frame at or after its time, which is that frame.
+    It is passed a millisecond early so a rounded time cannot step past it.
+    OpenCV counts from the video stream's start and ffmpeg from the file's;
+    they differ only when another stream starts first, which moves a later
+    frame but never the first one.
+    """
+    if os.path.splitext(source)[1].lower() not in VIDEO_EXTENSIONS:
+        return None
+    exe = ffmpeg_executable()
+    if not exe:
+        _keep_opencv_colours("no ffmpeg was found")
+        return None
+    try:
+        transfer = hdr_transfer(source)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning(
+            "Could not read the streams of %s, so its still keeps OpenCV's colours: %s",
+            source,
+            exc,
+        )
+        return None
+    if transfer is None:
+        return None
+    if not has_zscale():
+        _keep_opencv_colours(f"{exe} has no zscale filter (built without libzimg)")
+        return None
+    args = [
+        "-loglevel",
+        "error",
+        "-ss",
+        f"{max(0.0, seconds - 0.001):.6f}",
+        *_input(source),
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-vf",
+        _TONE_MAP,
+        "-f",
+        "rawvideo",
+        "-",
+    ]
+    try:
+        done = _run(args, timeout=_STILL_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning(
+            "Could not run ffmpeg to tone-map the %s still of %s, so it keeps "
+            "OpenCV's washed-out colours: %s",
+            transfer,
+            source,
+            exc,
+        )
+        return None
+    expected = width * height * 3
+    if done.returncode != 0 or len(done.stdout) != expected:
+        logger.warning(
+            "ffmpeg could not tone-map the %s still of %s at %.3f s (exit %s, "
+            "%d of %d bytes), so it keeps OpenCV's washed-out colours: %s",
+            transfer,
+            source,
+            seconds,
+            done.returncode,
+            len(done.stdout),
+            expected,
+            done.stderr[-2048:].decode("utf-8", "replace"),
+        )
+        return None
+    return np.frombuffer(done.stdout, np.uint8).reshape(height, width, 3).copy()

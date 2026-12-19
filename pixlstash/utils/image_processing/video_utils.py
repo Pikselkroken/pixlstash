@@ -423,15 +423,26 @@ class VideoUtils:
         first frame, then joins the pool on ``release()``; for one frame on a
         busy machine that made the read several times slower than a single
         thread, for the same pixels (#2844).
+
+        An HDR clip's frame (PQ or HLG) is tone-mapped by ffmpeg, at the time
+        OpenCV read it, because OpenCV's own conversion washes it out (#4208).
+        Without ffmpeg or its ``zscale`` filter it keeps OpenCV's colours, and
+        an SDR clip's frame is OpenCV's unchanged.
         """
+        # Imported here: ffmpeg_utils imports this module.
+        from pixlstash.utils.image_processing.ffmpeg_utils import tone_mapped_still
+
         cap = VideoUtils.open_capture(
             file_path, cv2.CAP_ANY, [cv2.CAP_PROP_N_THREADS, 1]
         )
         ret, frame = cap.read()
+        seconds = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
         cap.release()
-        if ret and frame is not None:
-            return frame
-        return None
+        if not ret or frame is None:
+            return None
+        height, width = frame.shape[:2]
+        toned = tone_mapped_still(file_path, seconds, width, height)
+        return frame if toned is None else toned
 
     @staticmethod
     def extract_video_frames(file_path: str, frame_indices=None) -> List[Image.Image]:
