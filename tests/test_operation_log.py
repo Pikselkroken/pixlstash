@@ -1390,6 +1390,67 @@ def test_a_share_token_cannot_favourite_a_picture(client, server):
     assert _favourite_ids(client, [picture_id]) == [picture_id]
 
 
+def test_an_undo_step_counts_the_pictures_that_changed(client, server):
+    """A picture the request named but left as it was is not in the count."""
+    a, b, c = (_upload(client) for _ in range(3))
+
+    for ids in ([a, b], [b, c]):
+        resp = client.post(
+            f"{API}/pictures/favourite", json={"picture_ids": ids, "favourite": True}
+        )
+        assert resp.status_code == 200, resp.text
+    latest = _operations(server, op_type="pictures.favourite")[0]
+    assert latest["summary"] == "Favourited 1 picture(s)"
+
+    for scores in ({str(a): 4}, {str(a): 2, str(b): 2}):
+        resp = client.post(
+            f"{API}/pictures/apply-scores",
+            json={"scores": scores, "only_unscored": True},
+        )
+        assert resp.status_code == 200, resp.text
+    latest = _operations(server, op_type="pictures.score")[0]
+    assert latest["summary"] == "Rated 1 picture(s)"
+
+    project_id = client.post(f"{API}/projects", json={"name": "counted"}).json()["id"]
+    for ids in ([a], [a, b]):
+        resp = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": ids, "project_id": project_id, "mode": "add"},
+        )
+        assert resp.status_code == 200, resp.text
+    latest = _operations(server, op_type="pictures.project")[0]
+    assert latest["summary"] == "Changed project membership (add) for 1 picture(s)"
+
+
+def test_a_stack_or_set_step_counts_the_pictures_that_changed(client, server):
+    """Stack siblings only renumbered, and pictures outside the stack, are not
+    counted. A set replace counts the members the set ends up with."""
+    stack_id, stacked = _make_stack(client, 3)
+    outsider = _upload(client)
+    resp = client.request(
+        "DELETE",
+        f"{API}/stacks/{stack_id}/members",
+        json={"picture_ids": [stacked[0], outsider]},
+    )
+    assert resp.status_code == 200, resp.text
+    latest = _operations(server, op_type="stacks.dissolve")[0]
+    assert latest["summary"] == "Unstacked 1 picture(s)"
+
+    resp = client.post(f"{API}/stacks", json={"picture_ids": [stacked[1], outsider]})
+    assert resp.status_code == 200, resp.text
+    latest = _operations(server, op_type="stacks.create")[0]
+    assert latest["summary"] == "Stacked 1 picture(s)"
+
+    created = client.post(f"{API}/picture_sets", json={"name": "replaced"})
+    set_id = created.json()["picture_set"]["id"]
+    resp = client.put(
+        f"{API}/picture_sets/{set_id}/members", json={"picture_ids": [stacked[1]]}
+    )
+    assert resp.status_code == 200, resp.text
+    latest = _operations(server, op_type="picture_sets.members.replace")[0]
+    assert latest["summary"] == "Replaced a set's members with 3 picture(s)"
+
+
 def test_undo_is_last_in_first_out(client, server):
     picture_id = _upload(client)
     client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "one"})

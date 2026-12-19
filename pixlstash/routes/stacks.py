@@ -1251,7 +1251,11 @@ def create_router(server) -> APIRouter:
             expand_stacks=True,
             # A merge moves the Scrapheap members of every stack it takes in.
             expand_stacks_include_deleted=True,
-            summary=f"Stacked {len(picture_ids)} picture(s)",
+            summary=operation_log_service.changed_pictures_summary(
+                lambda count: f"Stacked {count} picture(s)",
+                operation_log_service.FACET_STACK,
+                key="id",
+            ),
             **context,
         )
         _announce_membership_change(context, changed_ids)
@@ -1527,7 +1531,11 @@ def create_router(server) -> APIRouter:
             picture_ids=picture_ids,
             expand_stacks=True,
             expand_stacks_include_deleted=True,
-            summary=f"Unstacked {len(picture_ids)} picture(s)",
+            summary=operation_log_service.changed_pictures_summary(
+                lambda count: f"Unstacked {count} picture(s)",
+                operation_log_service.FACET_STACK,
+                key="id",
+            ),
             **context,
         )
         _announce_membership_change(context, changed_ids)
