@@ -3539,7 +3539,10 @@ watch(showStacks, (value) => {
 watch(open, (isOpen) => {
   pressSeenSinceOpen = false;
   pressCarriedIn = false;
-  if (!isOpen) {
+  if (isOpen) {
+    stopDroppingClosingClickTail();
+  } else {
+    startDroppingClosingClickTail();
     descriptionPanelRef.value?.cancelEditDescription();
     descriptionPanelRef.value?.resetCopyState();
     closeFallbackSaveDialog();
@@ -4583,6 +4586,40 @@ function pressMoved(event) {
 function notePressOrigin(event) {
   pressCarriedIn = !pressSeenSinceOpen && event.detail > 1;
   pressSeenSinceOpen = true;
+}
+
+// The way out, mirrored: the click that closes can be the first half of a
+// double-click (on the dark area, where a double-click means zoom). Its second
+// press, click and dblclick would land on the grid under the pointer: select
+// and open another picture, or press a tile's control. Until the next fresh
+// press, every mouse event counting more than one click is dropped.
+const CLOSING_CLICK_TAIL_EVENTS = [
+  "mousedown",
+  "mouseup",
+  "click",
+  "auxclick",
+  "dblclick",
+];
+
+function dropClosingClickTail(event) {
+  if (event.detail > 1) {
+    event.stopImmediatePropagation();
+    event.preventDefault();
+  } else if (event.type === "mousedown") {
+    stopDroppingClosingClickTail();
+  }
+}
+
+function startDroppingClosingClickTail() {
+  for (const type of CLOSING_CLICK_TAIL_EVENTS) {
+    window.addEventListener(type, dropClosingClickTail, true);
+  }
+}
+
+function stopDroppingClosingClickTail() {
+  for (const type of CLOSING_CLICK_TAIL_EVENTS) {
+    window.removeEventListener(type, dropClosingClickTail, true);
+  }
 }
 
 function handleBackdropClick() {
@@ -7490,6 +7527,7 @@ onUnmounted(() => {
   clearTimeout(fullscreenIdleTimer);
   document.removeEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.removeEventListener("pointerdown", handleLightboxPointerDown, true);
+  stopDroppingClosingClickTail();
   if (lightboxResizeObserver) {
     lightboxResizeObserver.disconnect();
     lightboxResizeObserver = null;

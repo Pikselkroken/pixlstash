@@ -809,6 +809,36 @@ describe("Lightbox exits - dark area and middle click", () => {
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
 
+  it("a double-click on the letterbox closes without reaching the grid", async () => {
+    const wrapper = await openLetterboxed();
+    // A grid tile under the pointer, outside the lightbox.
+    const tile = document.createElement("div");
+    document.body.appendChild(tile);
+    const reached = [];
+    for (const type of ["mousedown", "mouseup", "click", "dblclick"]) {
+      tile.addEventListener(type, (e) => reached.push(`${type}:${e.detail}`));
+    }
+    const fire = (type, detail) =>
+      tile.dispatchEvent(
+        new MouseEvent(type, { bubbles: true, cancelable: true, detail }),
+      );
+    try {
+      await clickAt(wrapper, { down: { x: 50, y: 300 } });
+      expect(wrapper.emitted("close")).toHaveLength(1);
+      await wrapper.setProps({ open: false });
+      // The rest of the double-click, now over the grid.
+      for (const type of ["mousedown", "mouseup", "click", "dblclick"]) {
+        fire(type, 2);
+      }
+      expect(reached).toEqual([]);
+      // A fresh press afterwards is the grid's again.
+      for (const type of ["mousedown", "mouseup", "click"]) fire(type, 1);
+      expect(reached).toEqual(["mousedown:1", "mouseup:1", "click:1"]);
+    } finally {
+      tile.remove();
+    }
+  });
+
   it("a press that moved (a pan or a drag) never closes", async () => {
     const wrapper = await openLetterboxed();
     await clickAt(wrapper, { down: { x: 400, y: 300 }, up: { x: 50, y: 300 } });
