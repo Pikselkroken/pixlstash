@@ -1009,6 +1009,71 @@ def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server
     assert _picture_memberships(server, picture_id) == (second, [second], [])
 
 
+def test_undo_of_a_face_move_leaves_it_unassigned_when_the_old_person_is_gone(
+    client, server
+):
+    """A face moved from A to B ends unassigned when A is deleted and the move undone.
+
+    Deleting A would have left the face on nobody, so that is what the undo
+    writes. Redo still puts it back on B.
+    """
+    picture_id = _upload(client)
+
+    def _add_face(session):
+        face = Face(picture_id=picture_id, frame_index=0, face_index=0)
+        session.add(face)
+        session.commit()
+        session.refresh(face)
+        return face.id
+
+    face_id = server.vault.db.run_task(_add_face)
+    old, new = (
+        client.post(f"{API}/characters", json={"name": name}).json()["character"]["id"]
+        for name in ("Old person", "New person")
+    )
+    for character_id in (old, new):
+        assigned = client.post(
+            f"{API}/characters/{character_id}/faces",
+            json={"face_assignments": [{"picture_id": picture_id, "face_id": face_id}]},
+        )
+        assert assigned.status_code == 200, assigned.text
+    assert client.delete(f"{API}/characters/{old}").status_code == 200
+
+    def _face_character(session):
+        return session.get(Face, face_id).character_id
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert server.vault.db.run_task(_face_character) is None
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert server.vault.db.run_task(_face_character) == new
+
+
+def test_restore_does_not_leave_a_picture_waiting_for_a_deleted_person(client, server):
+    """A recorded pending person who was deleted since is not written back.
+
+    Deleting a person clears every picture waiting for them, because SQLite
+    hands the id to the next person created. A restore must clear it too.
+    """
+    picture_id = _upload(client)
+    gone = client.post(f"{API}/characters", json={"name": "Gone soon"}).json()[
+        "character"
+    ]["id"]
+    assert client.delete(f"{API}/characters/{gone}").status_code == 200
+
+    def _restore_and_read(session):
+        # Read inside the session and roll back, so face extraction finishing on
+        # this upload cannot clear the field between the write and the read.
+        operation_log_service.apply_state_in_session(
+            session,
+            {str(picture_id): {operation_log_service.FACET_PENDING_CHARACTER_ID: gone}},
+        )
+        pending = session.get(Picture, picture_id).pending_character_id
+        session.rollback()
+        return pending
+
+    assert server.vault.db.run_task(_restore_and_read) is None
+
+
 def test_stacking_is_recorded_and_undone(client, server):
     """The stack facet: undo unstacks, redo re-stacks the same pictures."""
     ids = [_upload(client) for _ in range(2)]

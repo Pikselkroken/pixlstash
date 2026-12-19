@@ -1402,14 +1402,16 @@ def _apply_characters(session: Session, picture_id: int, assignments) -> None:
             )
             continue
         if character_id is not None and int(character_id) not in alive:
+            # Deleting the person left their faces on nobody, so that is what
+            # the face gets, not whoever it is on now.
             logger.warning(
                 "operation_log: person %s no longer exists; face %d of picture %d "
-                "is not put back on them",
+                "is left unassigned",
                 character_id,
                 face_id,
                 picture_id,
             )
-            continue
+            character_id = None
         face.character_id = int(character_id) if character_id is not None else None
         session.add(face)
 
@@ -2119,6 +2121,18 @@ def apply_state_in_session(
                     picture.project_id = int(value) if value is not None else None
                     session.add(picture)
                 elif facet == FACET_PENDING_CHARACTER_ID:
+                    # Deleting a person clears every picture waiting for them,
+                    # because the next person created gets the same id.
+                    if value is not None and not _alive_ids(
+                        session, Character, {int(value)}
+                    ):
+                        logger.warning(
+                            "operation_log: person %s no longer exists; picture "
+                            "%d is not left waiting for them",
+                            value,
+                            picture_id,
+                        )
+                        value = None
                     picture.pending_character_id = (
                         int(value) if value is not None else None
                     )
