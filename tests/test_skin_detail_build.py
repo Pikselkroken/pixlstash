@@ -177,11 +177,12 @@ def test_freckle_maps_shapes_and_fields(scene):
         scene["lab"], scene["ext"][G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP]
     )
     f = scene["fields"]
-    # A new layer starts at the Medium look measured on real faces.
-    medium = L.FRECKLE_PRESETS["medium"]
-    assert {k: f[k] for k in medium} == medium
-    # A new layer starts with the freckles' newer look: bigger, uneven and browner than a layer saved before.
-    assert (f["size"], f["uneven"], f["colour"]) == (0.4, 0.5, 0.6)
+    # A new layer starts at the Subtle look measured on real faces.
+    subtle = L.FRECKLE_PRESETS["subtle"]
+    assert {k: f[k] for k in subtle} == subtle
+    # A new layer starts with the freckles' newer look: bigger and browner than a layer saved before, and no
+    # clumping (it drew a repeating pattern of patches).
+    assert (f["size"], f["uneven"], f["colour"]) == (0.4, 0.0, 0.6)
     assert set(f["seeds"]) == {"nose", "face", "face_thin", "map_thin"}
     assert all(isinstance(v, int) and v >= 0 for v in f["seeds"].values())
     assert f["map"] == {"master_blur_map_px": 1.422}
@@ -270,9 +271,9 @@ def test_an_applied_map_changes_the_face_and_nothing_far_from_it(scene, tmp_path
     assert np.array_equal(out[far], img[far])
 
 
-def test_a_freckle_layer_lightens_the_skin_only_by_its_texture(scene, tmp_path):
-    # The map is high-passed; drawn whole, its lighter half was a crust of pale flecks between the freckles. Only
-    # the haze's skin texture may lighten, and only a little.
+def test_a_freckle_layer_never_lightens_the_skin(scene, tmp_path):
+    # The map is high-passed; drawn whole, its lighter half was a crust of pale flecks between the freckles. The
+    # haze's skin texture once lightened a little too; it read as grey grain and is gone, saved layers' included.
     def lightened(texture_l):
         out, _ = _applied(scene, tmp_path, amount=40.0, texture_l=texture_l)
         lab = [
@@ -282,9 +283,7 @@ def test_a_freckle_layer_lightens_the_skin_only_by_its_texture(scene, tmp_path):
         return lab[0] - lab[1]
 
     assert lightened(0.0).max() <= 1
-    textured = lightened(None)
-    # OpenCV's 8-bit L is L* x 2.55: at most about 2.5 L* lighter, on under 1 % of the picture.
-    assert 1 < textured.max() <= 6 and (textured > 1).mean() < 0.01
+    assert lightened(None).max() <= 1  # a layer saved with the texture draws none
 
 
 def test_a_freckle_layer_at_no_amount_leaves_the_skin_as_it_was(scene, tmp_path):

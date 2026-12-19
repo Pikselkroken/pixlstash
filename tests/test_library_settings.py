@@ -43,8 +43,10 @@ def clean(server):
     reset_owner_auth(server)
     library_settings_service.set_similarity_character(server.vault.db, None)
     with server.hub.transaction() as conn:
+        conn.execute("DELETE FROM user_tag_shortcut")
         conn.execute("DELETE FROM user_display_preference")
         conn.execute("DELETE FROM user_random_sort")
+        conn.execute("DELETE FROM user_reduced_motion")
     yield
 
 
@@ -403,6 +405,64 @@ class TestRequestBody:
         assert response.status_code == 422, response.text
 
 
+class TestTagShortcuts:
+    """The tags of the lightbox's Q and R keys, in their own hub table (#3898)."""
+
+    def test_neither_key_has_a_tag_by_default(self, server):
+        body = _owner(server).get(f"{API}/users/me/config").json()
+        assert body["tag_shortcuts"] == ["", ""]
+
+    def test_a_patch_round_trips_trimmed(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        response = client.patch(url, json={"tag_shortcuts": [" Portfolio ", "  "]})
+        assert response.status_code == 200, response.text
+        assert response.json()["updated"] is True
+        assert client.get(url).json()["tag_shortcuts"] == ["Portfolio", ""]
+
+        again = client.patch(url, json={"tag_shortcuts": ["Portfolio", ""]})
+        assert again.json()["updated"] is False
+
+        # A patch about something else leaves them alone; blanks clear them.
+        client.patch(url, json={"font_size": "large"})
+        assert client.get(url).json()["tag_shortcuts"] == ["Portfolio", ""]
+        client.patch(url, json={"tag_shortcuts": ["", ""]})
+        assert client.get(url).json()["tag_shortcuts"] == ["", ""]
+
+    @pytest.mark.parametrize(
+        "tags",
+        [
+            None,
+            "portfolio",
+            ["portfolio"],
+            ["a", "b", "c"],
+            ["a", 1],
+            ["a", None],
+            ["x" * 201, ""],
+            ["__tag", ""],
+            ["", " __tag:engine"],
+        ],
+    )
+    def test_anything_else_is_refused_and_saves_nothing(self, server, tags):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        client.patch(url, json={"tag_shortcuts": ["kept", ""]})
+        response = client.patch(url, json={"tag_shortcuts": tags, "font_size": "large"})
+        assert response.status_code == 400, response.text
+        body = client.get(url).json()
+        assert body["tag_shortcuts"] == ["kept", ""]
+        assert body["font_size"] == "medium"
+
+    def test_a_patch_refused_elsewhere_saves_no_tags(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        response = client.patch(
+            url, json={"tag_shortcuts": ["a", "b"], "no_such_setting": 1}
+        )
+        assert response.status_code == 400, response.text
+        assert client.get(url).json()["tag_shortcuts"] == ["", ""]
+
+
 class TestFontSize:
     """The font size is the owner's, kept in its own hub table."""
 
@@ -474,3 +534,35 @@ class TestRandomSortSeed:
         response = client.patch(url, json={"random_sort_seed": seed})
         assert response.status_code == 400, response.text
         assert client.get(url).json()["random_sort_seed"] == 7
+
+
+class TestReducedMotion:
+    """The Reduced motion switch, kept in its own hub table."""
+
+    def test_it_is_off_and_a_patch_round_trips(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        assert client.get(url).json()["reduced_motion"] is False
+
+        response = client.patch(url, json={"reduced_motion": True})
+        assert response.status_code == 200, response.text
+        assert response.json()["updated"] is True
+        assert client.get(url).json()["reduced_motion"] is True
+
+        # The same value again is not an update, and neither is another setting.
+        assert (
+            client.patch(url, json={"reduced_motion": True}).json()["updated"] is False
+        )
+        client.patch(url, json={"font_size": "large"})
+        assert client.get(url).json()["reduced_motion"] is True
+
+        client.patch(url, json={"reduced_motion": False})
+        assert client.get(url).json()["reduced_motion"] is False
+
+    @pytest.mark.parametrize("value", [None, 1, "true"])
+    def test_a_value_that_is_not_a_boolean_is_refused(self, server, value):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        response = client.patch(url, json={"reduced_motion": value})
+        assert response.status_code == 400, response.text
+        assert client.get(url).json()["reduced_motion"] is False

@@ -238,15 +238,17 @@ def open_unchanged(path: str, size: int, mtime_ns: int) -> BinaryIO:
     handle = open(
         path, "rb", opener=lambda name, flags: os.open(name, flags | _NONBLOCK)
     )
-    status = os.fstat(handle.fileno())
-    if not stat.S_ISREG(status.st_mode):
+    try:
+        status = os.fstat(handle.fileno())
+        if not stat.S_ISREG(status.st_mode):
+            raise shutil.SpecialFileError(f"{path} is not a regular file")
+        if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
+            raise OSError(f"{path} has changed since it was recorded")
+        if _NONBLOCK:
+            os.set_blocking(handle.fileno(), True)
+    except BaseException:
         handle.close()
-        raise shutil.SpecialFileError(f"{path} is not a regular file")
-    if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
-        handle.close()
-        raise OSError(f"{path} has changed since it was recorded")
-    if _NONBLOCK:
-        os.set_blocking(handle.fileno(), True)
+        raise
     return handle
 
 
@@ -260,9 +262,10 @@ def is_within(resolved: str, folder: str) -> bool:
 
 # O_PATH needs only search permission, so a folder on the way that can be
 # passed through but not listed (another user's 0711 home) does not stop a
-# walk. Where there is no O_PATH (macOS) each folder must be readable.
+# walk. macOS has no O_PATH, but from macOS 13 O_SEARCH asks for the same. On an
+# older macOS each folder must be readable.
 _WALK_FLAGS = (
-    getattr(os, "O_PATH", os.O_RDONLY)
+    getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
     | getattr(os, "O_DIRECTORY", 0)
     | getattr(os, "O_NOFOLLOW", 0)
 )

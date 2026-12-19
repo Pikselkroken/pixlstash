@@ -1099,6 +1099,18 @@ class TestRefusingRequestsMidSwap:
         finally:
             server.library_coordinator.state = SwitchState.READY
 
+    def test_nothing_is_refused_when_not_switching(self, server):
+        from types import SimpleNamespace
+
+        from pixlstash.authz.gate import AuthzGate
+        from pixlstash.authz.policy import AccessPolicy, RoutePolicy
+
+        AuthzGate._refuse_while_switching(
+            SimpleNamespace(_server=server),
+            SimpleNamespace(state=SimpleNamespace()),
+            RoutePolicy(AccessPolicy.OWNER_ONLY),
+        )
+
 
 def test_unrecoverable_post_retirement_failure_is_fatal_and_unavailable(
     tmp_path, monkeypatch
@@ -1163,18 +1175,6 @@ def test_unrecoverable_post_retirement_failure_is_fatal_and_unavailable(
         )
         assert response.status_code == 503
         assert "no verified open library" in response.text
-
-    def test_nothing_is_refused_when_not_switching(self, server):
-        from types import SimpleNamespace
-
-        from pixlstash.authz.gate import AuthzGate
-        from pixlstash.authz.policy import AccessPolicy, RoutePolicy
-
-        AuthzGate._refuse_while_switching(
-            SimpleNamespace(_server=server),
-            SimpleNamespace(state=SimpleNamespace()),
-            RoutePolicy(AccessPolicy.OWNER_ONLY),
-        )
 
 
 def test_a_switched_vault_is_built_like_a_started_one(server, tmp_path):

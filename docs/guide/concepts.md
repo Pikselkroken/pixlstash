@@ -137,8 +137,8 @@ that owns it, and opens that concept's matching task.
 | A Models workspace with sets and folders | Models › Model shelf | 2.0 |
 | The Lightbox on a second display | Browse & inspect › Lightbox on a second display | next |
 | Set tabs on your pictures | Sets & projects › Set tabs | next |
-| Detail face: redraw a face sharper | Edit a picture › Detail face | next |
-| Skin detail that stays in place on every picture (hidden for v2.1.0: `SKIN_DETAIL` is off) | Edit a picture › Skin detail | next |
+| Detail faces: redraw faces sharper | Edit a picture › Detail faces | next |
+| Skin detail that stays in place on every picture | Edit a picture › Skin detail | next |
 | Choose the workflows each edit menu offers | Workflows › Choose what each menu offers | next |
 | Filter by date | Filters & smart sets › Filter by date | next |
 | Search by colour | Search › Colour search | next |
@@ -455,12 +455,14 @@ Make a ComfyUI workflow of your own that PixlStash can run, edit pictures with a
 - **Goal:** Generate · **Workspace:** Workflows
 - **Needs:** none (a reference: what to build in ComfyUI needs nothing in the library)
 - **Startup:** no · **New:** no
-- **Search terms:** build, make a workflow, create a workflow, build a workflow, own workflow, custom workflow, my workflow, write a workflow, adapt, compatible, requirements, rules, nodes, node graph, ComfyUI, Load Image, Save Image, mask, alpha, inpaint workflow, inpainting workflow, outpaint workflow, outpainting workflow, Pad Image for Outpainting, Set Latent Noise Mask, VAE Encode, image to image, img2img, edit model, reference, sheet workflow, character sheet workflow, outfit sheet, location sheet, prop sheet, item sheet, Studio workflow, API format, export
+- **Search terms:** build, make a workflow, create a workflow, build a workflow, own workflow, custom workflow, my workflow, write a workflow, adapt, compatible, requirements, rules, nodes, node graph, ComfyUI, Load Image, Save Image, mask, alpha, inpaint workflow, inpainting workflow, outpaint workflow, outpainting workflow, Pad Image for Outpainting, Set Latent Noise Mask, VAE Encode, image to image, img2img, edit model, reference, sheet workflow, character sheet workflow, outfit sheet, location sheet, prop sheet, item sheet, Studio workflow, face detailer workflow, Clone & edit, API format, export
 - **Illustration:** a workflow's menu, with *Convert to Inpainting workflow* and *Convert to Outpainting workflow*.
 
 Every task is text alone: its steps are done in ComfyUI, so they ring nothing
 and get no figure. Each one states the rule the code applies, so a change to
-the rule changes the task:
+the rule changes the task. ComfyUI shows the same rules as live steps beside a
+workflow opened with *Clone & edit* (`pixlstash/services/operation_guide.py`,
+which names each operation's task in `GUIDE_TASKS`):
 
 - **What every workflow needs:** a save node, one positive prompt, `LoadImage`
   picture inputs (`services/workflow_io.py`); bypassed nodes are dropped.
@@ -474,6 +476,9 @@ the rule changes the task:
 - **Outpaint:** `ImagePadForOutpaint` reads `outpaint`; a run writes the sides
   and feathering into every pad fed straight from the loader's output 0
   (`routes/workflows._extend_pads`), else `extend_not_read`.
+- **Face detailer:** its nodes read as `inpaint`; only a file that says
+  `pixlstash_workflow_type: detailer` is one, which *Convert* and *Clone &
+  edit* on the Face detailer page write (`DECLARED_TYPE_KEY`).
 - **Character sheets / from a reference / outfit, location and prop:** the
   filters in `CharacterSheetStep.sortCards` and the checks in `checkCard`
   (a settable width and height, the model family from the shelf,
@@ -488,6 +493,7 @@ the rule changes the task:
 | Image to image | lightbox › *Edit*, with nothing marked | `frontend/src/components/views/LightboxEditPanel.vue` | none | none: text alone |
 | Inpaint | lightbox › *Edit* › *Mark where*, then an Inpaint workflow | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue`, `frontend/src/components/panels/WorkflowSelectionBar.vue` | none | none: text alone |
 | Outpaint (Extend) | lightbox › *Edit* › *Mark where* › *Extend* (X), then an Outpaint workflow | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue`, `frontend/src/components/panels/WorkflowSelectionBar.vue` | none | none: text alone (**unstable**) |
+| Face detailer | lightbox › *Edit* › *Quick changes* › *Detail faces* | `frontend/src/components/views/LightboxEditPanel.vue`, `frontend/src/components/panels/OperationWorkflowsPanel.vue` | none | none: text alone |
 | Character sheets | right-click a person › *Generate character sheets…* | `frontend/src/components/panels/SideBar.vue`, `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone |
 | Sheets from a reference picture | *Generate character sheets…* › *Draw from* › *Reference and text* | `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone |
 | Outfit, location and prop sheets | Studio › a person › *Wardrobe* › *New outfit…*; *Locations* or *Props* › *New sheets…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone (**unstable**) |
@@ -523,7 +529,7 @@ Crop, inpaint, extend, upscale, redraw a face or add skin detail without leaving
 
 - **Goal:** Edit · **Workspace:** Media (lightbox)
 - **Needs:** picture
-- **Startup:** yes (slide 4, Extend) · **New:** yes (Extend; Detail face; Skin detail)
+- **Startup:** yes (slide 4, Extend) · **New:** yes (Extend; Detail faces; Skin detail)
 - **Search terms:** edit, editing, editor, crop, cropping, trim, rotate, straighten, flip, inpaint, inpainting, fix, repair, retouch, touch up, remove object, erase, replace, fill, generative fill, mask, masking, brush, outpaint, outpainting, extend, expand, uncrop, zoom out, widen, bigger canvas, upscale, upscaling, enlarge, upsize, super resolution, enhance, increase resolution, filters, adjust, brightness, contrast, blur, sharpen, greyscale, grayscale, sepia, invert, effects, segment, segmentation, detect objects, object detection, open with, external editor, Photoshop, GIMP, Krita, detail face, face detailer, fix face, sharpen face, redraw face, skin, skin detail, freckles, moles, blemishes, camera filter, film grain, lens flare, chromatic aberration, saturation match, tone down colour
 - **Illustration:** the lightbox *Edit* tab with the *Mark where* tools and a selection on the picture.
 
@@ -534,7 +540,7 @@ Crop, inpaint, extend, upscale, redraw a face or add skin detail without leaving
 | Extend (outpaint) | lightbox › *Edit* › *Mark where* › *Extend* (X), then an Outpaint workflow (Qwen-Image 2.1 Outpaint and FLUX.1 Fill Outpaint are built in) | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue` | picture, outpaint workflow | a landscape's edges dragged outwards, the new border dashed (**unstable**) |
 | Make an Outpaint workflow | Workflows › right-click a workflow › *Convert to Outpainting workflow* | `frontend/src/components/panels/WorkflowSelectionBar.vue` | own workflow | the menu item on a workflow card (**unstable**) |
 | Upscale | lightbox › *Edit* › *Quick changes* › *Upscale…* | `frontend/src/components/views/Lightbox.vue` | picture | the upscale choice with the size before and after |
-| Detail face | lightbox › *Edit* › *Quick changes* › *Detail face*, click a face › *Detail face…* | `frontend/src/components/views/Lightbox.vue`, `frontend/src/components/io/RunDialog.vue` | face | the Detail face button in the Edit tab |
+| Detail faces | lightbox › *Edit* › *Quick changes* › *Detail faces*, click a face (Ctrl adds one, Shift picks up to it) › *Detail face…* | `frontend/src/components/views/Lightbox.vue`, `frontend/src/components/io/RunDialog.vue` | face | the Detail faces button in the Edit tab |
 | Skin detail | lightbox › *Edit* › *Skin detail* › a set or *New set…*, then *Add layer* (moles, freckles or blemishes; each layer has a visibility slider, an eye and *Edit*) | `frontend/src/components/skinDetail/SkinDetailSection.vue`, `frontend/src/components/skinDetail/SkinDetailLayerEditor.vue` | person with pictures | the Skin detail section in the Edit tab: a set with its freckle and blemish layers |
 | Filters | lightbox › *Edit* › *Quick changes* › *Filters…* (Camera Filter, Saturation Match and more) | `frontend/src/components/views/Lightbox.vue` | picture | a filter with its parameters and the result |
 | Segment | right-click › *Analyse* › *Segment* | `frontend/src/components/widgets/ImageGridContextMenu.vue` | picture | a picture with its detected objects boxed |
