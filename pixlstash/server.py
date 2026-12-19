@@ -41,6 +41,7 @@ from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ip
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
 from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin, _get_lan_ip
 from pixlstash.maintenance import MaintenanceMixin
+from pixlstash.mcp_server import record_desktop_window
 from pixlstash.openapi_custom import (
     API_DESCRIPTION,
     API_OPENAPI_TAGS,
@@ -1515,6 +1516,10 @@ class Server(
         # independent listener. This needs two bound sockets in one process,
         # which uvicorn.run() can't express, so it has its own launch path.
         if os.environ.get("PIXLSTASH_INSTALL_TYPE", "").strip().lower() == "electron":
+            # pixlstash-mcp, started by an agent on this computer, reads this
+            # to find the window; the configured port is bound only for remote
+            # access.
+            record_desktop_window(self._server_config_path, f"http://{host}:{port}")
             self._run_electron_listeners(version, host, port)
             return
 
