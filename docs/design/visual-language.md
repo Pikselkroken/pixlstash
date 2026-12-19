@@ -849,7 +849,10 @@ Motion is feedback. Durations and easings live in `design-tokens.css`:
 
 Nothing on a routine bulk action animates slower than `--dur-3`. **Respect
 `prefers-reduced-motion`** — the token file already enforces it globally; do not
-override it. And every expressive one-shot needs a reduced-motion fallback (a plain
+override it. The app has its own switch for it too (Settings › Appearance, Reduced
+motion): CSS needs nothing extra, because the build copies every rule under that media
+query, written on its own, behind `html[data-reduced-motion]` (`frontend/reducedMotionCss.js`), and JS motion
+asks `reducedMotion` in `utils/reducedMotion.js`. And every expressive one-shot needs a reduced-motion fallback (a plain
 fade, no travel) — the sticker land already models this (`rs-sticker-land` →
 `rs-sticker-fade`).
 
@@ -872,6 +875,15 @@ pattern, don't re-roll the numbers.
   Reference: `rs-sticker-fly` / `rs-sticker-land`. Travel on `--ease-standard`
   (or `--ease-decelerate` into rest) over `--dur-4`; land on `--ease-spring` for
   the overshoot. This is the model for the async-import chip-into-sidebar flight.
+- **Re-sort round the selection** — a new sort order in the grid, with a picture
+  selected. Reference: `useSortMotion.js`. The last-clicked picture keeps its height and
+  the others go where the order sends them: leaving over `--dur-3` on
+  `--ease-accelerate`, arriving over `--dur-4` on `--ease-decelerate`, crossing over
+  `--dur-4` on `--ease-standard`, nearest first, about 0.7 s in all. Over the routine
+  ceiling on purpose: shorter, the eye cannot follow the direction. It ends on two
+  **olive** beats of `--dur-attention` on the selection marker. Olive means selected;
+  the amber landing pulse means new. Reduced motion: a cross-fade, and the ring holds
+  still for one second.
 
 ---
 
@@ -1006,7 +1018,9 @@ These get skipped and that is exactly why a UI looks cheap.
   fading until hover, and the track stays transparent so it does not draw a second
   line next to an existing border. Reference: the four scroll regions of the image
   overlay sidebar (`.tag-list`, `.tag-drop-zone--predictions`, the Faces panel's
-  `.faces-panel__body`, and the description `textarea`).
+  `.faces-panel__body`, and the description `textarea`). The face list in the Run
+  popup (`.rund-faces`) takes the same grey bar in `on-surface`: a short list
+  beside the dialog's amber Run button.
 
 ---
 

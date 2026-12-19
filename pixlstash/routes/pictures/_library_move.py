@@ -248,6 +248,17 @@ def register_routes(router, server):
                         continue
                     try:
                         outcomes[row.id] = _copy_into(target, source, row)
+                    except FileNotFoundError as exc:
+                        # Expected: the file is gone, or lies outside this
+                        # library. The message names it; a traceback adds nothing.
+                        logger.warning(
+                            "Could not move picture %s (%s) to library %s: %s",
+                            row.id,
+                            row.file_path,
+                            library.name,
+                            exc,
+                        )
+                        outcomes[row.id] = "failed"
                     except Exception:
                         # Left where it is: nothing here is touched until the
                         # copy is committed there.

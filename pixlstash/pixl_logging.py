@@ -53,15 +53,27 @@ def _redact(text: str) -> str:
 
 
 def _redact_value(value):
-    """*value*, or its text with tokens blanked if that text carries one."""
-    try:
-        text = str(value)
-    except Exception:
-        # A value that cannot be printed may be why its record did not
-        # format; the handler meets that error again and reports it.
-        text = ""
-    redacted = _redact(text)
-    return value if redacted == text else redacted
+    """*value*, or its text with tokens blanked if its str or repr carries one.
+
+    The handler's report writes the arguments' repr, which can differ from
+    their str. A str is checked as it is, because each handler runs the
+    filter and its repr's closing quote would be taken into a token already
+    blanked, changing the value again.
+    """
+    if isinstance(value, str):
+        forms = (value,)
+    else:
+        try:
+            forms = (str(value), repr(value))
+        except Exception:
+            # A value that cannot be printed may be why its record did not
+            # format; the handler meets that error again and reports it.
+            forms = ()
+    for text in forms:
+        redacted = _redact(text)
+        if redacted != text:
+            return redacted
+    return value
 
 
 class RedactTokenFilter(logging_.Filter):
