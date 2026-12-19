@@ -502,18 +502,32 @@
           <details class="studio-group" open>
             <summary>What it is doing</summary>
             <div class="studio-group__body">
-              <AppInput v-model="draft.setting.weather" label="Weather" placeholder="heavy rain" @blur="save(['setting'])" />
-              <AppInput v-model="draft.setting.time" label="Time" placeholder="night" @blur="save(['setting'])" />
+              <AppInput
+                v-model="draft.setting.weather"
+                label="Weather"
+                placeholder="heavy rain"
+                @update:model-value="saveSoon(['setting'])"
+                @blur="save(['setting'])"
+              />
+              <AppInput
+                v-model="draft.setting.time"
+                label="Time"
+                placeholder="night"
+                @update:model-value="saveSoon(['setting'])"
+                @blur="save(['setting'])"
+              />
               <AppInput
                 v-model="draft.setting.happening"
                 label="Happening"
                 placeholder="a taxi pulling up, steam from a grate"
+                @update:model-value="saveSoon(['setting'])"
                 @blur="save(['setting'])"
               />
               <AppInput
                 v-model="draft.setting.light"
                 label="Light on the cast"
                 placeholder="pink neon from the left"
+                @update:model-value="saveSoon(['setting'])"
                 @blur="save(['setting'])"
               />
             </div>
