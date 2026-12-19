@@ -85,7 +85,8 @@ dependencies = [
     "sqlmodel>=0.0.45",  # UTCDateTime: every datetime column reads and writes aware UTC
     "alembic>=1.18.4",
     "cryptography>=50.0.0",
-    "passlib>=1.7.4",
+    # Ceiling: password hashing is tested with passlib 1.7.4 and bcrypt 3.2.2.
+    "passlib>=1.7.4,<1.8",
     "bcrypt>=3.2.2,<4.0.0",
     "nvidia-ml-py>=13.590.48",
     "piexif>=1.1.3",
