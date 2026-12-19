@@ -15,9 +15,11 @@ const createToken = vi.fn(async () => ({ token: "test-token" }));
 vi.mock("../../api/users", () => ({ createToken: (...a) => createToken(...a) }));
 
 import ShareDialog from "./ShareDialog.vue";
+import { isLoopbackHost } from "../../utils/serverLocation";
 
 const stubs = {
   AppDialog: { template: "<div><slot /><slot name='footer' /></div>" },
+  "v-icon": true,
   AppInput: true,
   AppButton: {
     emits: ["click"],
@@ -78,5 +80,51 @@ describe("the remove-metadata box", () => {
     expect(stripBox(wrapper).attributes("aria-checked")).toBe("false");
     expect(wrapper.text()).toMatch(/shared exactly as stored/);
     expect((await create(wrapper)).strip_metadata).toBe(false);
+  });
+});
+
+// A link built on 127.0.0.1 opens only on this computer (the desktop app's
+// case, with no public base URL set). It is still made, and the dialog says so.
+describe("the only-on-this-computer warning", () => {
+  const WARNING = "This link only works on this computer";
+  const publicUrlLink = (wrapper) =>
+    wrapper.findAll("button").find((b) => b.text() === "Public base URL");
+
+  it("shows on a loopback link with no public base URL, and opens the setting", async () => {
+    expect(isLoopbackHost(window.location.hostname)).toBe(true);
+    const wrapper = await dialog({ resourceFormat: "png" });
+    expect(wrapper.text()).not.toContain(WARNING);
+    await create(wrapper);
+
+    expect(wrapper.find(".share-dialog-url").text()).toMatch(
+      /^http:\/\/localhost(:\d+)?\/share\/test-token\.png$/,
+    );
+    expect(wrapper.text()).toContain(WARNING);
+    await publicUrlLink(wrapper).trigger("click");
+    expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual([false]);
+    expect(wrapper.emitted("open-settings")).toEqual([["privacy"]]);
+  });
+
+  it("does not show once a public base URL is set", async () => {
+    const wrapper = await dialog({
+      resourceFormat: "png",
+      publicUrl: "https://pics.example.com",
+    });
+    await create(wrapper);
+
+    expect(wrapper.find(".share-dialog-url").text()).toBe(
+      "https://pics.example.com/share/test-token.png",
+    );
+    expect(wrapper.text()).not.toContain(WARNING);
+    expect(publicUrlLink(wrapper)).toBeUndefined();
+  });
+
+  it("knows a loopback host from one other machines can reach", () => {
+    for (const host of ["localhost", "LOCALHOST", "127.0.0.1", "[::1]", "::1"]) {
+      expect(isLoopbackHost(host)).toBe(true);
+    }
+    for (const host of ["192.0.2.10", "pics.example.com", "", null]) {
+      expect(isLoopbackHost(host)).toBe(false);
+    }
   });
 });

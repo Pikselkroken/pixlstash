@@ -7839,6 +7839,7 @@ defineExpose({
     :embed-watermark="userPrefsStore.embedWatermark"
     :public-url="userPrefsStore.publicUrl"
     @update:embed-watermark="userPrefsStore.embedWatermark = $event"
+    @open-settings="openSettingsDialog"
   />
 
   <!-- ── Revoke all shares confirm dialog ──────────────────────── -->

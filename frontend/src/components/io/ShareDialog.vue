@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { createToken } from '../../api/users'
 import { patchUserConfig } from '../../api/config'
 import { API_BASE_URL } from "../../utils/apiClient";
+import { isLoopbackHost } from "../../utils/serverLocation";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
 import AppInput from "../widgets/AppInput.vue";
@@ -20,7 +21,12 @@ const props = defineProps({
   publicUrl: { type: String, default: '' },
 })
 
-const emit = defineEmits(['update:modelValue', 'update:embed-watermark', 'created'])
+const emit = defineEmits([
+  'update:modelValue',
+  'update:embed-watermark',
+  'created',
+  'open-settings',
+])
 
 // The last choice, remembered on this device. On until the owner unticks it:
 // shared copies leave without metadata by default too (#2417, #3143).
@@ -49,6 +55,26 @@ const token = ref('')
 const url = ref('')
 const copied = ref(false)
 const apiError = ref('')
+
+// With no public base URL the link is built on this page's own address. In the
+// desktop app that is 127.0.0.1, so the link opens only on this computer. The
+// link is still made: the owner may want it here, and a guessed LAN address
+// would be wrong as often as right. The dialog says so and points at the
+// setting that fixes it.
+const onlyWorksHere = computed(() => {
+  if (!url.value || props.publicUrl) return false
+  try {
+    return isLoopbackHost(new URL(url.value).hostname)
+  } catch (e) {
+    console.warn('Could not read the host of the share link:', url.value, e)
+    return false
+  }
+})
+
+function openSharingSettings() {
+  emit('update:modelValue', false)
+  emit('open-settings', 'privacy')
+}
 
 function reset() {
   expiresAt.value = null
@@ -256,6 +282,20 @@ async function copyUrl() {
           @click="copyUrl"
         />
       </div>
+      <p v-if="onlyWorksHere" class="share-dialog-warn" role="status">
+        <v-icon size="16" class="share-dialog-warn-icon"
+          >mdi-alert-outline</v-icon
+        >
+        <span>
+          This link only works on this computer. To share it with other people,
+          set a
+          <button
+            type="button"
+            class="share-dialog-link"
+            @click="openSharingSettings"
+          >Public base URL</button>.
+        </span>
+      </p>
     </template>
 
     <template #footer>
@@ -294,6 +334,26 @@ async function copyUrl() {
   word-break: break-all;
   opacity: 0.9;
   font-family: var(--font-mono);
+}
+.share-dialog-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-sm);
+  color: rgb(var(--v-theme-surface-warning));
+}
+.share-dialog-warn-icon {
+  flex: none;
+}
+.share-dialog-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
 }
 .share-dialog-error {
   margin: 0;
