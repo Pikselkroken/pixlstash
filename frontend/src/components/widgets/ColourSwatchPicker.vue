@@ -201,9 +201,13 @@ function tipText(swatch) {
   font-size: var(--text-xs);
   color: rgba(var(--v-theme-on-panel), var(--opacity-text-secondary));
 }
-/* Spread across the list's width, so the row reads as a ruler. */
+/* Spread across the list's width, so the row reads as a ruler. It wraps
+   when the list is narrower than twelve swatches, as the search field's list
+   is in a small window, so no swatch is drawn outside the list. Its widest
+   size is still one line, which the Filters menu sizes itself to. */
 .csp-row {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--space-3);
 }
