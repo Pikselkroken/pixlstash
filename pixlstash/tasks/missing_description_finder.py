@@ -15,10 +15,10 @@ from pixlstash.db_models import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
-from pixlstash.task_runner import TaskCancelledError
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.vram_utils import is_vram_oom
 
+from .base_task import TaskCancelledError
 from .description_task import DescriptionTask
 from .task_type import TaskType
 from .base_task_finder import BaseTaskFinder

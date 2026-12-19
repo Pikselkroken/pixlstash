@@ -22,6 +22,8 @@ costs milliseconds rather than the ~1.35 s a ``Server`` does.
 """
 
 import contextlib
+import subprocess
+import sys
 import threading
 import types
 
@@ -592,6 +594,19 @@ def test_a_batch_that_fails_during_a_sweep_is_not_handed_out_again():
     assert finder.find_task() is None, (
         "a batch that failed while a sweep read its candidates was handed out again"
     )
+
+
+def test_the_task_runner_imports_first_in_a_fresh_process():
+    """The runner imports ``pixlstash.tasks``, which imports the finder, so a
+    finder that imports from the runner finds it half loaded. The rest of
+    this file imports the tasks first, which hides the cycle."""
+    result = subprocess.run(
+        [sys.executable, "-c", "from pixlstash.task_runner import TaskRunner"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
 
 
 def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
