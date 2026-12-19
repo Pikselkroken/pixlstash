@@ -143,6 +143,25 @@ class TestPictureIsVideoImport:
         assert pic.is_video is True, "Video should have is_video=True"
         assert pic.format == "MP4"
 
+    def test_a_video_named_only_by_its_source_keeps_its_container(
+        self, tmp_path, monkeypatch
+    ):
+        """The staged and watch-folder imports pass no ``picture_uuid``, so the
+        source's name is all that says what the bytes are. A WebM stored as
+        ``.mp4`` is exported as one."""
+        monkeypatch.setattr(
+            "pixlstash.utils.image_processing.image_utils.cv2.VideoCapture",
+            _FakeVideoCapture,
+        )
+
+        pic = ImageUtils.create_picture_from_bytes(
+            image_root_path=str(tmp_path),
+            image_bytes=b"not-a-decodable-image",
+            original_file_name="Clip.WebM",
+        )
+
+        assert (pic.format, os.path.splitext(pic.file_path)[1]) == ("WEBM", ".webm")
+
     def test_a_picture_pillow_refuses_as_too_large_is_not_imported_as_a_video(
         self, tmp_path, png_pillow_refuses
     ):

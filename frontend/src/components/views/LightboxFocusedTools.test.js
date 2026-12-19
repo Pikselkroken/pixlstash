@@ -9,6 +9,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 
 import Lightbox from "./Lightbox.vue";
+import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
 
 enableAutoUnmount(afterEach);
 
@@ -73,7 +74,7 @@ const STUBS = {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function openMeasured() {
+async function openMeasured(stubs = {}) {
   const wrapper = mount(Lightbox, {
     props: {
       open: false,
@@ -87,7 +88,7 @@ async function openMeasured() {
       descriptionUpdate: { key: 0, pictureIds: [] },
       smartScoreUpdate: { key: 0, pictureIds: [] },
     },
-    global: { stubs: STUBS },
+    global: { stubs: { ...STUBS, ...stubs } },
     attachTo: document.body,
   });
   await wrapper.setProps({ open: true });
@@ -167,6 +168,44 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("X, Q and R under a comparison on the Edit tab (#3898)", () => {
+  it("do nothing: the tools are out of reach, so X must not delete", async () => {
+    const wrapper = await openMeasured();
+    press("e");
+    await flush();
+    wrapper.vm.compare = { resultId: "7", beforeSrc: "b.jpg", beforeId: "8" };
+    await flush();
+    expect(wrapper.vm.paintActive).toBe(true);
+    expect(wrapper.vm.compareShown).toBe(true);
+    for (const key of ["x", "q", "r"]) press(key);
+    expect(wrapper.emitted("delete-picture")).toBeUndefined();
+  });
+});
+
+describe("the Skin pane's Apply", () => {
+  it("has a foot outside the Edit tab's scroll area, only while Skin is chosen", async () => {
+    const wrapper = await openMeasured({
+      LightboxEditPanel: { template: "<div class='edit-pane'><slot name='skin' /></div>" },
+      SkinDetailSection: true,
+    });
+    wrapper.vm.sidebarTab = "edit";
+    await flush();
+    expect(wrapper.find(".lightbox-skin-foot").exists()).toBe(false);
+    wrapper.vm.editWhat = "skin";
+    await flush();
+    const foot = wrapper.get(".lightbox-skin-foot").element;
+    expect(foot.closest(".edit-pane")).toBe(null);
+    expect(wrapper.findComponent(SkinDetailSection).props("foot")).toBe(foot);
+
+    // Apply opens the comparison on Info, so the keyboard goes to the picture and not to nowhere.
+    const apply = foot.appendChild(document.createElement("button"));
+    apply.focus();
+    expect(document.activeElement).toBe(apply);
+    wrapper.vm.openCompare({ before: 1, after: 2 });
+    expect(document.activeElement).toBe(wrapper.vm.lightboxCanvasRef);
+  });
 });
 
 describe("the lightbox toolbar is navigation, filing and view", () => {
@@ -285,6 +324,44 @@ describe("boxes are drawn while asked about or switched on", () => {
     expect(wrapper.find(".lightbox-shell").classes()).not.toContain(
       "chrome-hidden",
     );
+  });
+
+  // The top bar's buttons too: Space on the focused zoom or full-screen button
+  // presses it, and only Space with focus on the picture hides the chrome.
+  it("leaves Space on a focused top-bar button to the button", async () => {
+    const wrapper = await openMeasured();
+    for (const selector of [".zoom-btn", ".lightbox-fullscreen-btn"]) {
+      const button = wrapper.find(`.lightbox-topbar ${selector}`).element;
+      button.focus({ focusVisible: true });
+      const event = press(" ", { target: button });
+      await flush();
+      expect(event.defaultPrevented, selector).toBe(false);
+      expect(wrapper.find(".lightbox-shell").classes()).not.toContain(
+        "chrome-hidden",
+      );
+    }
+    // With focus back on the page, Space still hides the chrome.
+    document.activeElement?.blur();
+    press(" ");
+    await flush();
+    expect(wrapper.find(".lightbox-shell").classes()).toContain("chrome-hidden");
+  });
+
+  // The lightbox stops every key from reaching the page's other listeners,
+  // but `?` is the app's: the shortcuts help opens over the lightbox too.
+  it("lets ? through to the app's help shortcut, and nothing else", async () => {
+    await openMeasured();
+    const later = vi.fn();
+    window.addEventListener("keydown", later);
+    try {
+      press("?", { shiftKey: true });
+      expect(later).toHaveBeenCalledTimes(1);
+      press("ArrowRight");
+      press("?", { ctrlKey: true });
+      expect(later).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", later);
+    }
   });
 
   it("lets a face's box go when the inspector shuts under the pointer", async () => {
@@ -595,6 +672,11 @@ describe("Extend's handles", () => {
     // The picture's right edge, which is where the frame starts, drawn at
     // Extend's fit (the stubbed rect does not move with it).
     const { scale } = wrapper.vm.extendFitted;
+    // Vue drops an event stamped no later than the listener was attached, and
+    // the lightbox's own capture listener stamps this one on its way down. So
+    // the layer, attached just now, needs the clock to have moved on.
+    const attachedBy = Date.now();
+    while (Date.now() <= attachedBy) await flush();
     layer.element.dispatchEvent(
       new MouseEvent("pointermove", {
         clientX: 800 * scale,
