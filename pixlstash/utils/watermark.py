@@ -5,6 +5,8 @@ from io import BytesIO
 
 from PIL import Image
 
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
+
 #: Why a token that must carry the watermark is refused a video: the mark is
 #: composited onto still images only, so a video would go out unmarked.
 VIDEO_WATERMARK_REFUSAL = (
@@ -82,7 +84,7 @@ def apply_watermark(pil_img: Image.Image, watermark_bytes: bytes) -> Image.Image
     a = a.point(lambda v: int(v * 0.80))
     wm = Image.merge("RGBA", (r, g, b, a))
 
-    base = pil_img.convert("RGBA")
+    base = eight_bit(pil_img).convert("RGBA")
     padding = 16
     x = max(0, base.width - target_w - padding)
     y = max(0, base.height - target_h - padding)

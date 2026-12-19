@@ -35,6 +35,7 @@ from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.insightface_model_utils import (
     DEFAULT_MODEL_PACK,
     ensure_model_pack_available,
@@ -648,7 +649,7 @@ def _skeleton(path: Path) -> dict:
     """RTMW's 17 COCO keypoints of the whole picture: name -> [x, y, score] in the picture's pixels, upright."""
     pose = _pose_model()
     with Image.open(path) as src:
-        im = exif_transposed(src).convert("RGB")
+        im = eight_bit(exif_transposed(src)).convert("RGB")
     kp, sc = pose(
         np.asarray(im)[:, :, ::-1].copy(), bboxes=[[0, 0, im.width, im.height]]
     )
@@ -676,7 +677,7 @@ def _read_reference(paths: dict[str, Path], skels: dict[str, dict]):
     hair, coat = None, None
     for key, path in paths.items():
         with Image.open(path) as src:
-            im = exif_transposed(src).convert("RGB")
+            im = eight_bit(exif_transposed(src)).convert("RGB")
         orig_w = im.width
         if max(im.size) > 1600:
             im = im.resize(

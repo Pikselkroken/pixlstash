@@ -22,6 +22,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 
 
 def picture_referenced_by_project(
@@ -169,7 +170,7 @@ def open_search_image(
             ),
         )
     try:
-        rgb = probe.convert("RGB")
+        rgb = eight_bit(probe).convert("RGB")
     except Exception as exc:
         _search_logger.warning(
             "similarity search: could not decode uploaded image %d (%s bytes): %s",
