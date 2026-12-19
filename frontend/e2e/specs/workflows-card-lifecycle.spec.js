@@ -213,7 +213,7 @@ test("Hide takes the card off the grid, and Show hidden brings it back to unhide
   await expect(workflows.row(id)).toHaveCount(0);
   expect((await listWorkflows(apiContext)).hidden).toBe(hidden + 1);
 
-  await page.getByRole("button", { name: /^(\d+ )?Filter$/ }).click();
+  await page.getByRole("button", { name: /^Filter(: \d+ filters? active)?$/ }).click();
   await page.locator('.fm-row[data-kind="showHidden"]').click();
   await page.getByTestId("wff-sub-showHidden").getByRole("radio", { name: "Show" }).click();
   await page.keyboard.press("Escape");

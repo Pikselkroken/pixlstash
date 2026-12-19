@@ -1442,6 +1442,27 @@ describe("the Sort split-button", () => {
     );
   });
 
+  it("keeps the sort in the trigger's name when the bar hides its value", async () => {
+    // Below 816px the bar hides the value span, and a labelled button's
+    // tooltip only describes it, so the name cannot come from the span.
+    const wrapper = await mountShelf([adapter()]);
+    useModelShelfStore().setView({ sortKey: "base_model", sortDirection: "asc" });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".bar-split-menu").attributes("aria-label")).toBe(
+      "Sort by base model",
+    );
+  });
+
+  it("counts one active filter in the singular on the Show button", async () => {
+    // The Show button is icon-only, so its tooltip is its name.
+    const wrapper = await mountShelf([adapter()]);
+    useModelShelfStore().setFilters({ baseModels: ["flux.1-dev"] });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".shelf-show-btn").attributes("aria-label")).toBe(
+      "Show: 1 filter active",
+    );
+  });
+
   it("claims a dialog rather than a menu, because the panel is not one", async () => {
     // `aria-haspopup="menu"` promises a role="menu" popup with roving arrow
     // keys. The .tbm panel is a div of grouped toggles and implements none of

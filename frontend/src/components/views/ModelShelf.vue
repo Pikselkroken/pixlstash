@@ -82,6 +82,7 @@
                 chevron
                 aria-haspopup="dialog"
                 :aria-expanded="sortMenuOpen"
+                :aria-label="`Sort by ${activeSort.label.toLowerCase()}`"
                 :tooltip="sortButtonTitle"
               >
                 <span class="bar-btn-value">{{ activeSort.label }}</span>
@@ -1388,6 +1389,7 @@ import {
   assignmentRing,
 } from "../../utils/modelShelf";
 import { isImeKey } from "../../utils/keyboard";
+import { plural } from "../../utils/lockedDelete";
 
 // Settings lives in App.vue's sidebar dialog, so the toolbar's Settings button
 // asks for it the way the duplicates queue does. The stats toggle needs no
@@ -4363,7 +4365,7 @@ const activeDirection = computed(() =>
 // `Show`, which is what this panel is called everywhere else in the product.
 const showButtonTitle = computed(() =>
   store.activeCount > 0
-    ? `Show: ${store.activeCount} filters active`
+    ? `Show: ${store.activeCount} ${plural(store.activeCount, "filter", "filters")} active`
     : "Show: what is listed",
 );
 

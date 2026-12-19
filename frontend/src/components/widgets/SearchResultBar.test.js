@@ -420,6 +420,26 @@ describe("SearchResultBar - the Esc keycap", () => {
   });
 });
 
+describe("SearchResultBar - names that survive the narrow pill", () => {
+  it("keeps both actions named when the ladder hides their labels", () => {
+    // A selection beside the search narrows the pill, and the ladder hides
+    // the Search everything (<=900px) and Clear search (<=680px) labels. A
+    // labelled button's tooltip only describes it, so the name lives in
+    // aria-label. jsdom applies no CSS, so the attribute is what is checked.
+    const wrapper = mountBar({
+      statusCount: 12,
+      statusLabel: "matches",
+      isAllPicturesActive: false,
+      ownsEscape: false,
+    });
+    const searchAll = wrapper.find(".search-all-label").element.closest("button");
+    expect(searchAll.getAttribute("aria-label")).toBe("Search everything");
+    const clear = wrapper.find(".clear-search-btn");
+    expect(clear.find(".clear-search-label").exists()).toBe(true);
+    expect(clear.attributes("aria-label")).toBe("Clear search");
+  });
+});
+
 describe("SearchResultBar - All / In text switch (#1197)", () => {
   const textSearch = (overrides = {}) => ({
     statusCount: 6,

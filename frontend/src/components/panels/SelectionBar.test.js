@@ -277,3 +277,15 @@ describe("SelectionBar - the verbs on the selection (#2160)", () => {
     expect(wrapper.emitted("selection-menu-open")).toEqual([[true]]);
   });
 });
+
+describe("SelectionBar - names that survive the narrow pill", () => {
+  it("keeps Clear impossible tags named when its label is hidden", () => {
+    // Below 1100px the ladder hides the label span, and a labelled button's
+    // tooltip only describes it, so the name has to live in aria-label.
+    // jsdom applies no CSS, so the attribute is what can be checked.
+    wrapper = mountBar({ impossibleSources: [{ tag: "smile" }] });
+    const button = wrapper.find(".clear-impossible-btn");
+    expect(button.find(".clear-impossible-label").exists()).toBe(true);
+    expect(button.attributes("aria-label")).toBe("Clear impossible tags");
+  });
+});

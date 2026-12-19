@@ -1072,6 +1072,7 @@
                   type="button"
                   class="stack-order-btn stack-order-btn--cover"
                   tabindex="-1"
+                  aria-label="Make cover"
                   @click="moveStackMember(img.id, 'cover')"
                 >
                   <Tooltip

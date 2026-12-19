@@ -469,8 +469,8 @@ test.describe("sort, filters and search", () => {
     // Wide enough that Sort stays in the bar (#2629, "a narrow bar" below).
     await page.setViewportSize(WIDE);
     await openGrid(page);
-    // Named "Filter", and "1 Filter" with its badge.
-    const filter = page.getByRole("button", { name: /^(\d+ )?Filter$/ });
+    // Named "Filter", and "Filter: 1 filter active" with its badge.
+    const filter = page.getByRole("button", { name: /^Filter(: \d+ filters? active)?$/ });
 
     await filter.click();
     await page.locator('.fm-row[data-kind="type"]').click();
@@ -480,7 +480,7 @@ test.describe("sort, filters and search", () => {
     await expect(
       strip(page).getByRole("button", { name: "Remove filter: Type Image to Image" }),
     ).toBeVisible();
-    await expect(filter).toHaveAccessibleName("1 Filter");
+    await expect(filter).toHaveAccessibleName("Filter: 1 filter active");
 
     // The server's flag: Show hidden reads the grid again with the hidden card.
     await filter.click();
@@ -520,7 +520,7 @@ test.describe("sort, filters and search", () => {
     await page.setViewportSize({ width: 1024, height: 800 });
     await openGrid(page);
     const bar = page.locator(".wfv-toolbar");
-    const filter = page.getByRole("button", { name: /^(\d+ )?Filter$/ });
+    const filter = page.getByRole("button", { name: /^Filter(: \d+ filters? active)?$/ });
 
     // Sort has left the bar for the ⋯, which stands in its place.
     await expect(page.getByRole("button", { name: /^Sort:/ })).toBeHidden();
@@ -534,7 +534,7 @@ test.describe("sort, filters and search", () => {
     await expect.poll(() => order(page)).toEqual([LANDSCAPE]);
     await expect(strip(page).getByRole("button", { name: /^Remove filter:/ })).toBeVisible();
     await expect(bar.locator(".filter-strip")).toHaveCount(0);
-    await expect(filter).toHaveAccessibleName("1 Filter");
+    await expect(filter).toHaveAccessibleName("Filter: 1 filter active");
     await filter.click();
     await page.locator(".wff-root").getByRole("button", { name: "Clear all" }).click();
     await page.keyboard.press("Escape");
