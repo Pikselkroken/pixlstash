@@ -1004,8 +1004,16 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
       // Fallback-wrapped: if the (moved) overlay fails to start, the user still
       // gets a running CPU app + the dialog instead of a dead backend.
       await startWithOverlayFallback(active);
+      // The start reloaded the window, so the Settings page awaiting this call
+      // is gone and cannot show the error.
+      if (moveError) {
+        dialog.showErrorBox('GPU acceleration move failed', (moveError as Error).message);
+      }
     } catch (relaunchErr) {
       if (!moveError) throw relaunchErr;
+      console.error(
+        `[overlay] backend did not start again after the failed move to ${targetRoot}: ${(relaunchErr as Error).message}`,
+      );
     }
   }
   if (moveError) throw moveError;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { posix, resolve, sep, win32 } from 'node:path';
+import { join, posix, resolve, sep, win32 } from 'node:path';
 import { computeDefaultBackendsRoot, normalizeBackendsRoot } from '../src/config';
 
 describe('computeDefaultBackendsRoot — where GPU overlays default to', () => {
@@ -69,6 +70,24 @@ describe('normalizeBackendsRoot — custom vs default persistence rule', () => {
     assert.equal(
       normalizeBackendsRoot('/Data/Backends', def, 'linux'),
       resolve('/Data/Backends'),
+    );
+  });
+});
+
+/**
+ * Source text: `main.ts` registers its handlers as a side effect of an Electron
+ * app boot and exposes no module boundary to import.
+ */
+describe('changeBackendsLocation reports a failed move', () => {
+  const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
+  const start = main.indexOf('async function changeBackendsLocation(');
+  const body = main.slice(start, main.indexOf('\n}\n', start));
+
+  it('shows the error itself once the restart has reloaded the window', () => {
+    assert.match(
+      body,
+      /await startWithOverlayFallback\(active\);\s*(?:\/\/.*\s*)*if \(moveError\) \{\s*dialog\.showErrorBox\(/,
+      'the restart replaces the Settings page awaiting the move, so it cannot show the error',
     );
   });
 });
