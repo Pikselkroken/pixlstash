@@ -1276,10 +1276,18 @@ describe("useUpdatesSocket: pictures were rated (#3826)", () => {
     expect(wsStore.wsRatingUpdate.key).toBe(2);
   });
 
-  it("stays put for background work, a delete and a change that names its field", () => {
+  // The MCP server, the CLI and a REST script send no client id, so their
+  // rating or heart arrives with no origin, as an external change.
+  it("signals the lightbox for a rating or heart a script made", () => {
     connect();
     const wsStore = useWsStore();
-    receive(rated({ origin_client_id: null }));
+    receive(rated({ origin_client_id: null, source: "external" }));
+    expect(wsStore.wsRatingUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+  });
+
+  it("stays put for a delete and a change that names its field", () => {
+    connect();
+    const wsStore = useWsStore();
     receive(rated({ change_kind: "removed" }));
     receive(rated({ fields: ["detections"] }));
     expect(wsStore.wsRatingUpdate.key).toBe(0);
