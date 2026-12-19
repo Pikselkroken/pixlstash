@@ -2411,12 +2411,20 @@ function onEscape(event) {
 
 function onKey(event) {
   if (event.defaultPrevented) return;
+  // A dialog open over the scene keeps its keys, Ctrl+Enter included, also
+  // when nothing in it has focus: Vuetify draws a scrim for every open dialog.
+  if (
+    event.target?.closest?.("[role=dialog]") ||
+    document.querySelector(".v-overlay--active .v-overlay__scrim")
+  ) {
+    return;
+  }
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     shoot("still");
     return;
   }
-  if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
+  if (event.target?.closest?.("input, textarea, [role=listbox]")) return;
   // With the menu open its keys are its own.
   if (takeMenu.value || moreViewsOpen.value) return;
   if ((event.key === "Delete" || event.key === "Backspace") && selectedTakes.value.length) {
