@@ -7,6 +7,7 @@ path. The second half puts files on a disk and a session over them - still no
 """
 
 import os
+import time
 import unicodedata
 
 import pytest
@@ -1716,6 +1717,38 @@ def test_the_task_finds_only_what_is_due(stamped):
     assert LayoutMoveTask.find_due_pictures(session, 10, due_at - 1) == []
     found = LayoutMoveTask.find_due_pictures(session, 10, due_at + 1)
     assert [picture.id for picture in found] == [stamped["picture_id"]]
+
+
+def test_a_move_that_did_not_land_is_offered_again_later(stamped, monkeypatch):
+    """A file sitting where the destination folder must go makes the rename
+    fail and the picture keeps its old folder. The check has to stay owed, or
+    the finder never offers the picture again and its folder stays untrue."""
+    from pixlstash.tasks.layout_move_finder import LayoutMoveFinder
+
+    session, root = stamped["session"], stamped["root"]
+    picture_id = stamped["picture_id"]
+    _swap_project(stamped)
+    blocker = os.path.join(root, "Client · Nordvik")
+    with open(blocker, "wb") as handle:
+        handle.write(b"not a folder")
+    clock = [_due(session, picture_id)]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    finder = LayoutMoveFinder(_StubVault(session, root))
+
+    task = finder.find_task()
+    task.run()
+    finder.on_task_complete(task, None)
+    assert finder.find_task() is None, "not again on the very next cycle"
+
+    os.remove(blocker)
+    clock[0] += 3600
+    task = finder.find_task()
+    assert task is not None, "the move that did not land is never tried again"
+    task.run()
+    session.expire_all()
+    assert session.get(Picture, picture_id).file_path == (
+        "Client · Nordvik/Mira/2026-08/0412.png"
+    )
 
 
 # ---------------------------------------------------------------------------
