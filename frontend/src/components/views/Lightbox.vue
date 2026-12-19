@@ -1091,7 +1091,6 @@
         :hidden="chromeHidden"
         :read-only="isReadOnly"
         :picked-ids="filmstripPicks"
-        :ratings="sidebarStore.filmstripRatings"
         :favouritable="!isReadOnly && favouritable"
         @select="selectImageByIndex"
         @pick="onFilmstripPick"
@@ -1102,7 +1101,6 @@
         @visible-range="onFilmstripRange"
         @point="onFilmstripPoint"
         @stack-move="(item, where) => moveStackMember(item.id, where)"
-        @toggle-ratings="sidebarStore.toggleFilmstripRatings()"
         @set-score="(item, n) => ratePicture(filmstripRow(item.id), n)"
         @toggle-favourite="(item) => favouritePicture(filmstripRow(item.id))"
       >
