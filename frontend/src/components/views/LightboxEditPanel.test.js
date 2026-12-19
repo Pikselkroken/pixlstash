@@ -127,6 +127,25 @@ beforeEach(async () => {
 });
 
 describe("the Edit tab", () => {
+  it("is drafting only while the box has focus and differs from the last run", async () => {
+    const wrapper = await mountPanel();
+    const box = wrapper.find(".edit-textarea");
+    document.body.append(wrapper.element);
+    box.element.focus();
+    expect(wrapper.vm.isDrafting()).toBe(false);
+    await box.setValue("make it night");
+    expect(wrapper.vm.isDrafting()).toBe(true);
+    // Run with Ctrl+Enter: the box keeps focus, but nothing new is in it.
+    await wrapper.vm.submit();
+    await flush();
+    expect(runWorkflowCard).toHaveBeenCalledOnce();
+    expect(wrapper.vm.isDrafting()).toBe(false);
+    await box.setValue("make it night, with rain");
+    expect(wrapper.vm.isDrafting()).toBe(true);
+    box.element.blur();
+    expect(wrapper.vm.isDrafting()).toBe(false);
+  });
+
   describe("a card dropped for nodes a known pack provides (#2054)", () => {
     const CROP = {
       id: "comfyui-inpaint-cropandstitch",

@@ -1630,6 +1630,10 @@ watch(
 defineExpose({
   submit,
   instruction: () => instruction.value,
+  // The box has the keyboard and holds something other than what last ran.
+  isDrafting: () =>
+    document.activeElement?.id === instructionFieldId &&
+    instruction.value.trim() !== (run.value?.instruction ?? ""),
   setInstruction: (text) => {
     instruction.value = text;
   },
