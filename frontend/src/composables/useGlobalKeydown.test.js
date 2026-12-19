@@ -225,6 +225,15 @@ describe("F1 is the Guide, ? is Keyboard shortcuts (#2825)", () => {
     lightbox.remove();
     expect(shortcuts.value).toBe(true);
   });
+
+  // F1 is help everywhere on Windows, and the title bar's Guide button sits
+  // beside the lightbox with "(F1)" in its tooltip.
+  it("F1 opens the Guide over the lightbox too", () => {
+    const lightbox = mountShelfMarker("lightbox");
+    press("F1", { ctrlKey: false });
+    lightbox.remove();
+    expect(openGuide).toHaveBeenCalledTimes(1);
+  });
 });
 
 // A key pressed in a dialog or a menu is that overlay's. Vuetify lets the keys

@@ -8,11 +8,14 @@ import {
   undoKeyHint,
 } from "../../utils/shortcutHints";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import { useLightboxWindowStore } from "../../stores/useLightboxWindowStore";
 import { canCopyFiles } from "../../utils/copyAsFiles";
 import AppDialog from "./AppDialog.vue";
 import KeyCap from "./KeyCap.vue";
 
 const userPrefs = useUserPrefsStore();
+// The detached Lightbox window (#3331) has no Guide, so F1 does nothing there.
+const lightboxWindow = useLightboxWindowStore();
 
 // The undo/redo chords differ per platform, so the table renders whatever the
 // hint helper reports rather than hard-coding Ctrl. Select-all differs the same
@@ -51,8 +54,8 @@ const open = computed(() => props.modelValue);
           <td>Open search (on Models and Workflows: filter by name)</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
-          <td><kbd>1</kbd> – <kbd class="kbd-or">5</kbd></td>
-          <td>Set star rating on hovered / selected image(s)</td>
+          <td><kbd>0</kbd> – <kbd class="kbd-or">5</kbd></td>
+          <td>Set star rating on hovered / selected image(s) (0 clears it)</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>H</kbd></td>
@@ -86,22 +89,6 @@ const open = computed(() => props.modelValue);
           </td>
           <td>Open image (change in Settings › Appearance › Mouse)</td>
         </tr>
-        <tr :class="{ 'shortcut-disabled': isReadOnly }">
-          <td>
-            <template v-for="key in undoKeyHintKeys" :key="key"
-              ><KeyCap :k="key" /></template
-            >
-          </td>
-          <td>Undo the last change</td>
-        </tr>
-        <tr :class="{ 'shortcut-disabled': isReadOnly }">
-          <td>
-            <template v-for="key in redoKeyHintKeys" :key="key"
-              ><KeyCap :k="key" /></template
-            >
-          </td>
-          <td>Redo the change you just undid</td>
-        </tr>
         <tr>
           <td><kbd>G</kbd></td>
           <td>Focus first visible image (start keyboard navigation)</td>
@@ -116,6 +103,13 @@ const open = computed(() => props.modelValue);
         <tr>
           <td><KeyCap k="Shift" /><kbd>Arrow</kbd></td>
           <td>Extend selection</td>
+        </tr>
+        <tr>
+          <td>
+            <KeyCap k="Shift" /><kbd>Page Up</kbd> /
+            <kbd class="kbd-or">Page Down</kbd>
+          </td>
+          <td>Extend selection by a screen</td>
         </tr>
         <tr>
           <td><KeyCap k="Ctrl" /><kbd>Arrow</kbd></td>
@@ -141,7 +135,7 @@ const open = computed(() => props.modelValue);
           <td>Open cursor image</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
-          <td><kbd>Delete</kbd></td>
+          <td><kbd>Delete</kbd> / <KeyCap k="Backspace" class="kbd-or" /></td>
           <td>Delete selected images</td>
         </tr>
         <tr>
@@ -186,6 +180,7 @@ const open = computed(() => props.modelValue);
         <tr>
           <td>
             <kbd>←</kbd> <kbd class="kbd-or">→</kbd>
+            {{ " " }}<kbd class="kbd-or">↑</kbd> <kbd class="kbd-or">↓</kbd>
             {{ " " }}<kbd class="kbd-or">A</kbd> <kbd class="kbd-or">D</kbd>
           </td>
           <td>Previous / next image</td>
@@ -242,7 +237,10 @@ const open = computed(() => props.modelValue);
           <td>Add to the set last added to</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
-          <td><kbd>Delete</kbd> / <kbd class="kbd-or">X</kbd></td>
+          <td>
+            <kbd>Delete</kbd> / <KeyCap k="Backspace" class="kbd-or" /> /
+            <kbd class="kbd-or">X</kbd>
+          </td>
           <td>Delete the picture (on the Edit tab, with ComfyUI, X is Extend)</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
@@ -250,8 +248,12 @@ const open = computed(() => props.modelValue);
           <td>Open the Edit tab (on it, with ComfyUI: Eraser)</td>
         </tr>
         <tr>
-          <td><KeyCap k="Ctrl" /><kbd>C</kbd></td>
-          <td>Copy the selected tags</td>
+          <td><KeyCap :k="stackModKey" /><kbd>S</kbd></td>
+          <td>Save the picture to your device</td>
+        </tr>
+        <tr>
+          <td><KeyCap :k="stackModKey" /><kbd>C</kbd></td>
+          <td>Copy the picture (with tags selected in Info: those tags)</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><KeyCap k="Ctrl" /><kbd>V</kbd></td>
@@ -260,6 +262,17 @@ const open = computed(() => props.modelValue);
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>[</kbd> / <kbd class="kbd-or">]</kbd></td>
           <td>Rotate 90° left / right (JPEG and PNG only)</td>
+        </tr>
+        <tr>
+          <td>
+            <KeyCap k="Shift" /><kbd>F10</kbd> /
+            <kbd class="kbd-or">Menu</kbd>
+          </td>
+          <td>Open the picture's menu</td>
+        </tr>
+        <tr :class="{ 'shortcut-disabled': isReadOnly }">
+          <td><KeyCap :k="stackModKey" /><KeyCap k="Enter" /></td>
+          <td>On the Edit tab, with ComfyUI: Run</td>
         </tr>
         <tr>
           <td>Hold <kbd>B</kbd></td>
@@ -297,14 +310,36 @@ const open = computed(() => props.modelValue);
           <td colspan="2" class="shortcuts-section">General</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
+          <td>
+            <template v-for="key in undoKeyHintKeys" :key="key"
+              ><KeyCap :k="key" /></template
+            >
+          </td>
+          <td>Undo the last change</td>
+        </tr>
+        <tr :class="{ 'shortcut-disabled': isReadOnly }">
+          <td>
+            <template v-for="key in redoKeyHintKeys" :key="key"
+              ><KeyCap :k="key" /></template
+            >
+          </td>
+          <td>Redo the change you just undid</td>
+        </tr>
+        <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>F2</kbd></td>
-          <td>Rename or edit the person or picture set on screen</td>
+          <td>
+            Rename or edit the person or picture set on screen (not in the
+            lightbox)
+          </td>
         </tr>
         <tr>
           <td><kbd>?</kbd></td>
           <td>Show / hide this dialog</td>
         </tr>
-        <tr :class="{ 'shortcut-disabled': isReadOnly }">
+        <tr
+          v-if="!lightboxWindow.isLightboxWindow"
+          :class="{ 'shortcut-disabled': isReadOnly }"
+        >
           <td><kbd>F1</kbd></td>
           <td>Open the Guide</td>
         </tr>

@@ -347,10 +347,14 @@ useGlobalKeydown({
   gridContainer,
   sidebarRef,
   shortcutsDialogOpen,
-  openGuide: () =>
-    isGuideView.value
-      ? guideViewRef.value?.focusSearch?.()
-      : router.push("/guide"),
+  // The detached Lightbox window (#3331) has no Guide: its title bar leaves
+  // the button out, and F1 must not turn the window into the Guide either.
+  openGuide: useLightboxWindowStore().isLightboxWindow
+    ? null
+    : () =>
+        isGuideView.value
+          ? guideViewRef.value?.focusSearch?.()
+          : router.push("/guide"),
 });
 useWindowFileImport({ sidebarRef });
 

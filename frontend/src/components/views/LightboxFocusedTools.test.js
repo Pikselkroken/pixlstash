@@ -364,6 +364,19 @@ describe("boxes are drawn while asked about or switched on", () => {
     }
   });
 
+  // F1 is the app's Guide, as the title bar's Guide button beside it says.
+  it("lets F1 through to the app's Guide shortcut", async () => {
+    await openMeasured();
+    const later = vi.fn();
+    window.addEventListener("keydown", later);
+    try {
+      press("F1");
+      expect(later).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", later);
+    }
+  });
+
   it("lets a face's box go when the inspector shuts under the pointer", async () => {
     const wrapper = await openMeasured();
     await wrapper.find(".rail-face").trigger("mouseenter");
