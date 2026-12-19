@@ -190,6 +190,14 @@ two ephemeral signals come from the launcher:
   GPU overlay), so the config's `default_device` can't request a device this runtime
   lacks. (The earlier shared-config + force-SSL-off approach is dropped.)
 
+`image_root` in this file is the library the first run chose, not the library open
+now: switching library in the app changes the hub's active library and leaves the
+file alone. So anything that needs the open library asks the running server.
+Settings → Open library folder reads `GET /api/v1/libraries` over the loopback
+session cookie and opens the active entry's `path`, or `importing_path` while a
+first import runs, the same rule the sidebar uses
+(`electron/src/backend/ActiveLibraryFolder.ts`).
+
 Dev (`PIXLSTASH_DESKTOP_DEV=1`) runs the checkout's interpreter against the same
 userData config as a packaged run. With no `server-config.json` it shows first-run
 setup, minus the compute step; it never reads or writes the GPU overlay state, which
