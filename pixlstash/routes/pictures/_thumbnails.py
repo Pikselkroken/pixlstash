@@ -1002,6 +1002,7 @@ def register_routes(router, server):
                     "width",
                     "height",
                     "display_width",
+                    "display_height",
                     "thumbnail_width",
                     "thumbnail_height",
                     "square_crop_x",
@@ -1156,6 +1157,10 @@ def register_routes(router, server):
                     "detections": detection_data,
                     "thumbnail_width": getattr(pic, "thumbnail_width", None),
                     "thumbnail_height": getattr(pic, "thumbnail_height", None),
+                    # The sweep fills a video's play size with its bitmap, so
+                    # the batch hands it to cards loaded before that.
+                    "display_width": getattr(pic, "display_width", None),
+                    "display_height": getattr(pic, "display_height", None),
                     "square_crop_x": getattr(pic, "square_crop_x", None),
                     "square_crop_y": getattr(pic, "square_crop_y", None),
                     "square_crop_side": getattr(pic, "square_crop_side", None),

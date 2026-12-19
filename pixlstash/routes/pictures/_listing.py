@@ -147,6 +147,14 @@ class GridPicture(BaseModel):
     id: int | None = Field(None, description="Picture id (primary key).")
     width: int | None = Field(None, description="Image width in pixels.")
     height: int | None = Field(None, description="Image height in pixels.")
+    display_width: int | None = Field(
+        None,
+        description="Width a video plays at, when its pixels are stored "
+        "stretched; null for a still.",
+    )
+    display_height: int | None = Field(
+        None, description="Height a video plays at; null for a still."
+    )
     format: str | None = Field(None, description="File format, e.g. PNG, JPEG, MP4.")
     score: int | None = Field(None, description="Manual star rating (0-5).")
     favourite: bool | None = Field(

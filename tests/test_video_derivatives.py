@@ -31,7 +31,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session
 
-from pixlstash.db_models import Face, Picture, ReferenceFolder, VideoCopy
+from pixlstash.db_models import Face, Picture, PictureStack, ReferenceFolder, VideoCopy
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
@@ -622,6 +622,54 @@ def test_a_stretched_clips_face_box_lands_where_its_thumbnail_shows_it(
     assert r.status_code == 200, r.text
     faces = r.json()[str(pic_id)]["faces"]
     assert [face["bbox"] for face in faces] == [[48, 0, 64, 64]]
+
+
+def test_every_grid_response_carries_a_stretched_clips_play_size(
+    server, owner, tmp_path
+):
+    """The grid, the filmstrip and an opened stack read a card's size from
+    these four responses; one that drops the play size shows the stored one."""
+    data = Path(_stretched_clip(str(tmp_path / "src.mp4"), "2/1")).read_bytes()
+    root = server.vault.image_root
+    clip = ImageUtils.create_picture_from_bytes(root, data)
+    other = ImageUtils.create_picture_from_bytes(root, data, picture_uuid="b.mp4")
+
+    def stack_them(session: Session):
+        stack = PictureStack()
+        session.add(stack)
+        session.flush()
+        for position, picture in enumerate((clip, other)):
+            picture.stack_id = stack.id
+            picture.stack_position = position
+            session.add(picture)
+        session.commit()
+        return stack.id, clip.id
+
+    stack_id, pic_id = server.vault.db.run_task(stack_them)
+    play = {"display_width": 128, "display_height": 32}
+
+    def size_of(row):
+        return {key: row.get(key) for key in play}
+
+    listed = owner.get(f"{API}/pictures", params={"id": pic_id, "fields": "grid"})
+    assert listed.status_code == 200, listed.text
+    assert [size_of(row) for row in listed.json()] == [play]
+
+    streamed = owner.get(
+        f"{API}/pictures/stream",
+        params={"id": pic_id, "fields": "grid", "grid_lite": "true"},
+    )
+    assert streamed.status_code == 200, streamed.text
+    assert [size_of(row) for row in streamed.json()["pictures"]] == [play]
+
+    members = owner.get(f"{API}/stacks/{stack_id}/pictures", params={"fields": "grid"})
+    assert members.status_code == 200, members.text
+    rows = {row["id"]: row for row in members.json()}
+    assert size_of(rows[pic_id]) == play
+
+    batch = owner.post(f"{API}/pictures/thumbnails", json={"ids": [pic_id]})
+    assert batch.status_code == 200, batch.text
+    assert size_of(batch.json()[str(pic_id)]) == play
 
 
 def test_storyboard_route_refuses_a_still(server, owner):

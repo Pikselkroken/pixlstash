@@ -8866,6 +8866,8 @@ const THUMBNAIL_BATCH_FIELDS = [
   "thumbnail",
   "thumbnail_width",
   "thumbnail_height",
+  "display_width",
+  "display_height",
   "square_crop_x",
   "square_crop_y",
   "square_crop_side",
@@ -8996,6 +8998,14 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
           }
           if (!Number.isNaN(thumbHeight) && thumbHeight > 0) {
             gridImg.thumbnail_height = thumbHeight;
+          }
+          // A video's play size is filled by the sweep that draws its
+          // bitmap, so a card listed before that learns it here.
+          const playWidth = Number(thumbObj.display_width);
+          const playHeight = Number(thumbObj.display_height);
+          if (playWidth > 0 && playHeight > 0) {
+            gridImg.display_width = playWidth;
+            gridImg.display_height = playHeight;
           }
           // Face-weighted square-crop rectangle (bitmap pixel space). Nullable
           // while a picture is still (re)processing - leave undefined so the

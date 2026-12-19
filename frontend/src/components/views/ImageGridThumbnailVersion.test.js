@@ -386,6 +386,34 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     wrapper.unmount();
   });
 
+  it("takes a stretched video's play size from the batch", async () => {
+    // The sweep fills a video's play size when it redraws the bitmap, after the
+    // listing that loaded the card. The batch is the response that arrives then.
+    apiPost.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/pictures/thumbnails")) {
+        return {
+          data: {
+            7: {
+              ...thumbnailsPayload()[7],
+              display_width: 640,
+              display_height: 240,
+            },
+          },
+        };
+      }
+      return { data: {} };
+    });
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    seedCard(wrapper, { format: "MP4", width: 320, height: 240 });
+
+    await wrapper.vm.fetchThumbnailsBatch(0, 1);
+
+    const card = wrapper.vm.allGridImages.find((img) => img.id === 7);
+    expect([card.display_width, card.display_height]).toEqual([640, 240]);
+    wrapper.unmount();
+  });
+
   it("does not re-fetch a range it has already loaded", async () => {
     // Applying the server URL changes `allGridImages`, and the range bookkeeping
     // must not read that as work still outstanding.
