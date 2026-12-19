@@ -18,7 +18,7 @@
 5. [Routes / HTTP API](#5-routes--http-api)
 6. [Database Models](#6-database-models)
 7. [Task System](#7-task-system) — incl. [VRAM arbitration](#vram-arbitration)
-8. [Image Plugins](#8-image-plugins) — incl. [8.1 Installing and checking plugins from the CLI](#81-installing-and-checking-plugins-from-the-cli-issue-958), [8.3 Skin detail: freckle, mole and blemish layers](#83-skin-detail-freckle-mole-and-blemish-layers)
+8. [Image Plugins](#8-image-plugins) — incl. [8.1 Installing and checking plugins from the CLI](#81-installing-and-checking-plugins-from-the-cli-issue-958), [8.3 Skin detail: freckle, mole and blemish layers](#83-skin-detail-freckle-mole-and-blemish-layers), [8.4 Installing plugins from Settings](#84-installing-plugins-from-settings-issue-3297)
 9. [Tagger Plugins](#9-tagger-plugins)
 10. [Services Layer](#10-services-layer)
 11. [Utility Modules](#11-utility-modules)
@@ -358,7 +358,7 @@ make ffmpeg fetch a URL or follow a playlist to other files.
 | [pixlstash/image_loading_dataset_prepper.py](../pixlstash/image_loading_dataset_prepper.py) | Dataset preparation utilities for offline training scripts. |
 | [pixlstash/cli.py](../pixlstash/cli.py) | CLI entry point (`pixlstash-cli`). Two verb groups: `libraries` (list/create/attach/detach/relocate/activate/backup/restore/prepare-legacy-identity/rename) and `plugins` (install/test/list/remove). Only the `libraries` group opens the hub — see §8.1. |
 | [pixlstash/mcp_server.py](../pixlstash/mcp_server.py) | MCP server (`pixlstash-mcp`, stdio). An HTTP client of a running server: every tool is a fixed request on an existing route, sent with the token in `PIXLSTASH_TOKEN`, so token scope is enforced by the auth middleware and the authz gate (§16), not here. No routes of its own. Read tools are `GET`s; `--allow-write` adds the workflow tools (list, graph export/import, preflight, run), all owner-only routes, so they need an `ALL` token. The export and import tools also write and read a JSON file on this machine: the handoff to ComfyUI's own MCP server, whose tools take workflows by path. It finds the server from `--url`, else `PIXLSTASH_URL`, else the `desktop-window.json` the desktop backend writes beside its `server-config.json` at each start (`Server.run`, naming the window's loopback address, which is served whether or not remote access binds the configured port), else the port and scheme in `server-config.json`. A discovered address is read again on each request, so it follows a desktop app that restarts on another port; an explicit one stays fixed. |
-| [pixlstash/plugin_install.py](../pixlstash/plugin_install.py) | Backs `pixlstash-cli plugins available/install/list/remove`. Classifies a plugin source with `ast` (never by importing it), resolves the destination, and copies it; also lists what the plugins repository publishes. See §8.1. |
+| [pixlstash/plugin_install.py](../pixlstash/plugin_install.py) | Backs `pixlstash-cli plugins available/install/list/remove`. Classifies a plugin source with `ast` (never by importing it), resolves the destination, and copies it; also lists what the plugins repository publishes. See §8.1; Settings › Plugins installs through it too (§8.4). |
 | [pixlstash/plugin_check.py](../pixlstash/plugin_check.py) | Backs `pixlstash-cli plugins test`. The one plugin verb that *does* import, through the server's own loader, and the only place the parameter schema is checked against what the UI renders. See §8.1. |
 
 ---
@@ -901,6 +901,9 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
 | GET    | /api/v1/pictures/{picture_id}/skin-detail/versions                            | characters      | The pictures in a stack made from the same original           |
 | GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
+| GET    | /api/v1/plugins/catalogue                                                     | plugins         | List the published plugins                                    |
+| GET    | /api/v1/plugins/install                                                       | plugins         | How the plugin install is going                               |
+| POST   | /api/v1/plugins/install                                                       | plugins         | Install a published plugin                                    |
 | GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
 | POST   | /api/v1/projects                                                              | projects        | Create a project                                              |
 | POST   | /api/v1/projects/membership                                                   | projects        | Batch project membership lookup                               |
@@ -2247,6 +2250,92 @@ combined, 0 pixels different.
   detailed face is the picture underneath and its freckles stay live. An output of another size is left as it is,
   and a failure is logged without failing the run. The client runs Detail face on the original of a result, so
   the face is detailed without its freckles.
+
+### 8.4 Installing plugins from Settings (issue #3297)
+
+Settings › Plugins lists the published catalogue and installs from it with one
+click. It is the CLI's `plugins install <name> --with-deps` behind three routes
+([pixlstash/routes/plugins.py](../pixlstash/routes/plugins.py)), run by
+[pixlstash/services/plugin_install_service.py](../pixlstash/services/plugin_install_service.py)
+on the same `plugin_install` steps. There is no second installer.
+
+- **Only a catalogue name reaches it.** `GET /plugins/catalogue` is
+  `plugin_install.catalogue()` at `main`. `POST /plugins/install` takes
+  `{name, skip_packages, accept}` with `extra="forbid"` and a name pattern, and
+  calls `plugin_install.fetch_published(name)`, the name-only half of
+  `materialise`: no host path, no zip, no URL, no ref. A name the repository
+  does not publish is refused there. Custom plugins stay with the CLI.
+- **pip's answer is always shown.** The service resolves the requirements
+  first (`resolve_requirements`, a dry run). If pip would install anything, the
+  install stops at `needs_confirmation` and writes nothing. A package that is
+  new by name counts too, because it can carry the same module as one PixlStash
+  uses (`opencv-python-headless` and `opencv-python` both ship `cv2`). It goes
+  ahead only when `accept` holds exactly the changes' `key`s, which are their
+  `pin`s, hash included, so agreeing to one resolution cannot be replayed onto
+  another. `skip_packages` installs the plugin alone. The CLI refuses to
+  replace an installed package without `--force-deps`; the pane asks.
+- **Packages first, then the plugin.** `install_requirements` installs exactly
+  that resolution before `install` copies the plugin, in the CLI too. A pip
+  failure therefore leaves no plugin behind, and the pane shows pip's last
+  error line and can try again. Both pip runs stop after
+  `plugin_install.PIP_TIMEOUT_S`, so one that hangs does not block every later
+  install.
+- **Background, one at a time, polled.** A daemon thread does the work, so pip
+  never blocks the event loop or the vault's writer. A second `POST` while one
+  runs is `409`. `GET /plugins/install` returns `status` (`idle`, `running`,
+  `needs_confirmation`, `done`, `failed`), `step`, the changes, pip's option
+  lines and `pending_restart`. The pane polls it about once a second. There is
+  no WebSocket event: the install is hub-level and `vault.notify` is bound to a
+  library, the same reason `POST /studio/figures/install` polls.
+- **Which kinds load without a restart.** An image filter loads at once:
+  `GET /pictures/plugins` calls `ImagePluginManager.reload()`, which rescans
+  the user folder. A captioning plugin needs a restart, because
+  `TaggerPluginManager` discovers user plugins at start-up only and its
+  `reload()` rebuilds the instances it already has. A replaced package also
+  needs one, since the old copy stays imported. `importlib.invalidate_caches()`
+  runs after new packages land. `pending_restart` names every plugin waiting
+  for a restart since the process started.
+- **pip runs without the server's `PIXLSTASH_*` variables.** Both pip calls in
+  `plugin_install` pass `env=child_process_env()`, because resolving a source
+  distribution runs its `setup.py` and the server's environment holds the
+  desktop session token.
+- **Where pip writes depends on the install mode.** In a pip or venv install
+  that the user can write to, pip installs into the interpreter that runs the
+  server, as before. The desktop app's bundled Python, a Docker image's
+  environment and any environment the server cannot write to take
+  `plugin_install.packages_dir()` instead:
+  `<user data>/plugin-packages/py<major>.<minor>`. Each install gets a new
+  numbered folder there: `pip install --no-deps --target` writes to a
+  `.installing-*` folder beside it, which is renamed into place when pip is
+  done, so nothing in use changes and a crash leaves no partial package. The
+  bundled runtime is
+  recognised by the `runtime.json` the desktop build writes beside `python/`,
+  so the desktop CLI, which has no `PIXLSTASH_INSTALL_TYPE`, takes the same
+  path as the server. That folder survives an app update and a recreated
+  container (it is in the `/home/pixlstash` volume). It is per Python version,
+  so a Python upgrade in the app starts it empty.
+  `plugin_install.activate_packages()` puts the numbered folders on `sys.path`
+  last, newest first, so the app's own packages always win and a newer version
+  wins over an older one.
+  `app.main` calls it before the server loads any plugin,
+  `install_requirements` calls it after an install, and
+  `ImagePluginManager.reload()` calls it because the CLI installs from another
+  process. Two consequences:
+  `resolve_requirements` puts the folders on the dry run's `PYTHONPATH` and on
+  `sys.path`, so pip and the `installed` versions see what earlier plugins
+  added there; and it refuses a plan that moves a package the app ships (one
+  not in those folders), because that copy would still win. A package an earlier
+  plugin put there can be replaced.
+- **Reinstalling is not offered.** The pane shows *Install* only for a plugin
+  that is not installed. If the list was out of date, `check_destination` raises
+  `AlreadyInstalled` and the service answers in the pane's words instead of
+  the CLI's `--force` hint.
+
+Authorization: the catalogue is `OWNER_ONLY`, like `GET /pictures/plugins`. Both
+install routes are `LOCAL_OWNER_ONLY`, as the accepted design settled (§16.3).
+The catalogue's `can_install` uses the gate's own locality predicate, so the
+pane's buttons match what the install route allows. Both GETs are on
+`READ_BLOCKED_GET_PATHS`.
 
 ---
 

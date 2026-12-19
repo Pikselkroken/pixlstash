@@ -1409,7 +1409,7 @@ def test_the_approved_resolution_is_the_one_installed(monkeypatch):
         commands.append(command)
         return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(plugin_install.subprocess, "run", fake_run)
+    monkeypatch.setattr(plugin_install, "_run_to_end", fake_run)
     plugin_install.install_requirements(
         [
             plugin_install.DependencyChange("something", "1.0"),

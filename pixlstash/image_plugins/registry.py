@@ -12,6 +12,7 @@ from platformdirs import user_data_dir
 
 from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.pixl_logging import get_logger
+from pixlstash.plugin_install import activate_packages
 from pixlstash.tagger_plugins.registry import _describe_failure
 
 logger = get_logger(__name__)
@@ -43,6 +44,9 @@ class ImagePluginManager:
 
     def reload(self) -> None:
         with self._lock:
+            # `pixlstash plugins install` runs in another process, so the
+            # packages it added are not on this one's sys.path yet.
+            activate_packages()
             self._plugins = {}
             self._errors = []
             # name -> (source, path) of the file that claimed it, so a later

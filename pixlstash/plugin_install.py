@@ -20,6 +20,7 @@ whoever can write to the plugin directory can already install a plugin by hand.
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 import os
 import re
@@ -27,20 +28,25 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
+import time
 import zipfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from importlib.metadata import PackageNotFoundError
+from importlib.metadata import PackageNotFoundError, distribution
 from importlib.metadata import version as metadata_version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Iterator
 from urllib.parse import urlparse
 
+import psutil
 import requests
 from platformdirs import user_data_dir
 
+from pixlstash.hub.cli_hint import running_in_docker
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.system_utils import child_process_env
 
 logger = get_logger(__name__)
 
@@ -90,9 +96,17 @@ DEFAULT_REF = "main"
 #: :attr:`DependencyChange.url`.
 _INDEX_HOSTS = frozenset({"files.pythonhosted.org", "pypi.org"})
 
+#: Seconds before a pip run is taken to hang. A torch replacement is over 2 GB.
+PIP_TIMEOUT_S = 3600
+_STAGING = ".installing-"
+
 
 class PluginError(Exception):
     """A refusal carrying a message written for the person at the terminal."""
+
+
+class AlreadyInstalled(PluginError):
+    """The plugin is installed already, and replacing it was not asked for."""
 
 
 @dataclass
@@ -136,6 +150,59 @@ def user_dir(kind: str) -> Path:
     Not created here; ``install`` makes it when it first writes something.
     """
     return Path(user_data_dir("pixlstash"), *_SUBDIRS[kind])
+
+
+def packages_dir() -> Path | None:
+    """Return the folder plugin packages go into, or None for this Python's own.
+
+    The desktop app's bundled Python cannot take them. A Linux AppImage is
+    read-only, a signed macOS app must not change, and a Windows update
+    replaces the install folder. pip pointed at it fails, breaks the app's
+    signature, or falls back to a per-user folder that every other Python on
+    the machine shares. A Docker image's environment is either read-only or
+    lost when the container is recreated. Those installs put the packages in
+    the user data folder instead, as :mod:`pixlstash.studio_figures.extra`
+    does. An environment the user can write to, such as a venv they installed
+    PixlStash into, keeps them as before.
+
+    The folder is per Python version, because a compiled package built for one
+    does not load in the next. Inside it every install has a numbered folder of
+    its own (:func:`_package_folders`).
+    """
+    bundled = (Path(sys.prefix).parent / "runtime.json").is_file()
+    writable = os.access(sysconfig.get_paths()["purelib"], os.W_OK)
+    if not bundled and writable and not running_in_docker():
+        return None
+    version = f"py{sys.version_info.major}.{sys.version_info.minor}"
+    return Path(user_data_dir("pixlstash"), "plugin-packages", version)
+
+
+def _package_folders() -> list[Path]:
+    """Return the finished installs in :func:`packages_dir`, newest first.
+
+    The newest comes first so that a package a later plugin needed in another
+    version is the one that imports.
+    """
+    root = packages_dir()
+    if root is None or not root.is_dir():
+        return []
+    finished = [path for path in root.iterdir() if path.name.isdigit()]
+    return sorted(finished, key=lambda path: int(path.name), reverse=True)
+
+
+def activate_packages() -> None:
+    """Put every :func:`_package_folders` on ``sys.path`` so plugins import from it.
+
+    Last, as :func:`pixlstash.studio_figures.extra.activate` does, so the app's
+    own packages always win. A plugin package therefore cannot replace one the
+    app ships, and :func:`resolve_requirements` refuses such a plan before
+    anything is installed.
+    """
+    folders = [str(folder) for folder in _package_folders()]
+    if all(folder in sys.path for folder in folders):
+        return
+    sys.path[:] = [entry for entry in sys.path if entry not in folders] + folders
+    importlib.invalidate_caches()
 
 
 def builtin_names(kind: str) -> set[str]:
@@ -608,6 +675,21 @@ def materialise(source: str, ref: str = DEFAULT_REF) -> Iterator[Path]:
             )
 
 
+@contextmanager
+def fetch_published(name: str, ref: str = DEFAULT_REF) -> Iterator[Path]:
+    """Yield the folder of the plugin the repository publishes as *name*.
+
+    The name-only half of :func:`materialise`, for a caller that must never
+    reach a file or folder on this machine: the GUI's install takes a name
+    from the catalogue and nothing else, so a path that happens to exist on
+    the server cannot be installed through it.
+    """
+    if not _NAME_RE.match(name):
+        raise PluginError(f"{name!r} is not a plugin name.")
+    with TemporaryDirectory(prefix="pixlstash-plugin-") as scratch:
+        yield _fetch_from_repository(name, ref, Path(scratch))
+
+
 # ----------------------------------------------------------------------
 # Planning and installing
 # ----------------------------------------------------------------------
@@ -713,8 +795,12 @@ def plan_install(root: Path, *, strict: bool = False) -> InstallPlan:
     )
 
 
-def install(plan: InstallPlan, *, force: bool = False) -> None:
-    """Copy the planned source into place, refusing to clobber by accident."""
+def check_destination(plan: InstallPlan, *, force: bool = False) -> list[Path]:
+    """Refuse an install that would clobber, and return what *force* replaces.
+
+    Separate from :func:`install` so a caller can ask before it installs the
+    plugin's packages, which come first.
+    """
     # Both shapes are checked, not just the one being written: a plugin that
     # used to be a folder and is now a single module (or the reverse) would
     # otherwise leave the old shape behind, and the registry would load both.
@@ -725,7 +811,9 @@ def install(plan: InstallPlan, *, force: bool = False) -> None:
     }
     existing = sorted(path for path in candidates if path.exists())
     if existing and not force:
-        raise PluginError(f"{existing[0]} already exists. Pass --force to replace it.")
+        raise AlreadyInstalled(
+            f"{existing[0]} already exists. Pass --force to replace it."
+        )
 
     # Reinstalling a plugin over itself is a plausible gesture - you edited the
     # installed file, or you tab-completed the path out of the plugin directory
@@ -740,6 +828,12 @@ def install(plan: InstallPlan, *, force: bool = False) -> None:
             f"{plan.source} is already the installed plugin. There is nothing "
             "to copy, and copying it over itself would destroy it."
         )
+    return existing
+
+
+def install(plan: InstallPlan, *, force: bool = False) -> None:
+    """Copy the planned source into place, refusing to clobber by accident."""
+    existing = check_destination(plan, force=force)
 
     plan.destination.parent.mkdir(parents=True, exist_ok=True)
     # Staged next to the destination and moved into place, so a copy that fails
@@ -894,6 +988,57 @@ class DependencyChange:
         return self.installed is not None and self.installed != self.version
 
 
+def _run_to_end(
+    command: list[str], *, timeout: float, **options
+) -> subprocess.CompletedProcess:
+    """Run *command*, ending it and every process it started if it is cut short.
+
+    ``subprocess.run`` ends only *command* itself. The build pip started would
+    go on, and on Windows ``run`` would then wait for it, because it still
+    holds pip's error pipe.
+    """
+    with subprocess.Popen(command, text=True, **options) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            # Listed first: once pip is gone they no longer show as its own.
+            tree = []
+            with suppress(psutil.NoSuchProcess):
+                tree = psutil.Process(process.pid).children(recursive=True)
+            process.kill()
+            for child in tree:
+                with suppress(psutil.NoSuchProcess):
+                    child.kill()
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def _run_pip(arguments: list[str], **options) -> subprocess.CompletedProcess:
+    """Run ``pip install`` with *arguments*, stopping it if it hangs."""
+    command = [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        # Its upgrade notice would be the last line, where the error is read.
+        "--disable-pip-version-check",
+        *arguments,
+    ]
+    try:
+        return _run_to_end(command, timeout=PIP_TIMEOUT_S, **options)
+    except subprocess.TimeoutExpired as exc:
+        raise PluginError(
+            f"pip did not finish within {PIP_TIMEOUT_S // 60} minutes and was "
+            "stopped. Check the network and try again."
+        ) from exc
+
+
+def _pip_detail(output: str | None) -> str:
+    """Return pip's last line, which names the error, ready to append."""
+    lines = (output or "").strip().splitlines()
+    return f": {lines[-1]}" if lines else ""
+
+
 def resolve_requirements(requirements: Path) -> list[DependencyChange]:
     """Return every package installing *requirements* would add or replace.
 
@@ -914,33 +1059,33 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
     plugin, and choosing one is theirs to do.
 
     Nothing here decides whether the answer is acceptable; it says what would
-    happen, and the caller shows it to the person who has to agree to it.
+    happen, and the caller shows it to the person who has to agree to it. The
+    one exception is a plan this install cannot carry out: with a
+    :func:`packages_dir`, a package the app itself ships cannot be replaced,
+    so that plan is refused here, before anything is installed.
     """
+    root = packages_dir()
+    env = child_process_env()
+    if root is not None:
+        # pip and `metadata_version` below must both see what plugins already
+        # installed there, or every one of those would read as new.
+        activate_packages()
+        env["PYTHONPATH"] = os.pathsep.join(
+            filter(None, [env.get("PYTHONPATH"), *map(str, _package_folders())])
+        )
     with TemporaryDirectory(prefix="pixlstash-deps-") as scratch:
         report = Path(scratch) / "report.json"
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--dry-run",
-                "--quiet",
-                "--report",
-                str(report),
-                "-r",
-                str(requirements),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
+        result = _run_pip(
+            ["--dry-run", "--quiet", "--report", str(report), "-r", str(requirements)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
         )
         if result.returncode != 0:
-            detail = (result.stderr or result.stdout).strip().splitlines()
             raise PluginError(
                 f"pip could not work out what {requirements.name} needs "
                 f"(exit {result.returncode})"
-                + (f": {detail[-1]}" if detail else "")
+                + _pip_detail(result.stderr or result.stdout)
                 + ". Nothing was installed."
             )
         try:
@@ -971,6 +1116,24 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
                 bool(entry.get("is_direct")),
             )
         )
+    if root is not None:
+        shipped = [
+            change
+            for change in changes
+            if change.moves
+            and not Path(distribution(change.name).locate_file(""))
+            .resolve()
+            .is_relative_to(root.resolve())
+        ]
+        if shipped:
+            raise PluginError(
+                "The plugin needs "
+                + ", ".join(f"{change.name} {change.version}" for change in shipped)
+                + ", but PixlStash ships "
+                + ", ".join(f"{change.name} {change.installed}" for change in shipped)
+                + " and cannot replace its own packages in this install. "
+                "Nothing was installed."
+            )
     return sorted(changes, key=lambda change: change.name.lower())
 
 
@@ -1139,27 +1302,69 @@ def install_requirements(changes: list[DependencyChange]) -> None:
     names its own URL, so there is nothing left for an index to answer, and
     passing it would break the fallback pin for a report without
     ``download_info``.
+
+    With a :func:`packages_dir` they go into a new numbered folder there,
+    installed beside it first and renamed into place when pip is done. Packages
+    already in use are never changed: ``pip install --target --upgrade`` into
+    one shared folder replaces whole top-level folders, so two packages that
+    share one (``google/``) would remove each other's files.
     """
     if not changes:
         return
     pins = [change.pin for change in changes]
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--no-deps",
-            *pins,
-        ],
-        check=False,
+    root = packages_dir()
+    if root is None:
+        _install_pins(pins, [])
+        return
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        _remove_abandoned(root)
+        with TemporaryDirectory(
+            prefix=_STAGING, dir=root, ignore_cleanup_errors=True
+        ) as staging:
+            site = Path(staging, "site")
+            _install_pins(pins, ["--target", str(site)])
+            newest = next(iter(_package_folders()), None)
+            number = 1 if newest is None else int(newest.name) + 1
+            site.replace(root / str(number))
+    except OSError as exc:
+        raise PluginError(f"could not install the packages in {root}: {exc}") from exc
+    activate_packages()
+
+
+def _install_pins(pins: list[str], options: list[str]) -> None:
+    """Have pip install exactly *pins*, or raise with what it said went wrong.
+
+    Only its errors are captured, so a terminal still shows the progress.
+    """
+    result = _run_pip(
+        ["--no-deps", *options, *pins],
+        stderr=subprocess.PIPE,
+        env=child_process_env(),
     )
     if result.returncode != 0:
-        raise PluginError(
-            f"pip failed installing {', '.join(pins)} (exit "
-            f"{result.returncode}). The plugin was installed; its "
-            "dependencies were not."
+        logger.warning(
+            "pip failed (exit %s) installing %s: %s",
+            result.returncode,
+            ", ".join(pins),
+            (result.stderr or "").strip()[-2000:],
         )
+        raise PluginError(
+            f"pip could not install the packages (exit {result.returncode})"
+            + _pip_detail(result.stderr)
+            + ". The plugin was not installed."
+        )
+
+
+def _remove_abandoned(root: Path) -> None:
+    """Delete staging folders of installs that were killed half way.
+
+    One older than pip's time limit cannot belong to a live install.
+    """
+    for staging in root.glob(f"{_STAGING}*"):
+        if time.time() - staging.stat().st_mtime > PIP_TIMEOUT_S:
+            shutil.rmtree(staging, ignore_errors=True)
+            logger.info("Removed an abandoned package install in %s", staging)
 
 
 # ----------------------------------------------------------------------
