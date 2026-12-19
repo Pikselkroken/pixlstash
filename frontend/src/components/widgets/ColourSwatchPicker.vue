@@ -285,4 +285,13 @@ function tipText(swatch) {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+/* High Contrast replaced every fill with Canvas, so the twelve swatches were
+   blank squares. A swatch is the colour it searches for and keeps it, its
+   check mark and picked ring with it. */
+@media (forced-colors: active) {
+  .csp-sample,
+  .csp-swatch {
+    forced-color-adjust: none;
+  }
+}
 </style>

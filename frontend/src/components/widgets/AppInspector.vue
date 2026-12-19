@@ -362,6 +362,19 @@ const emit = defineEmits(["update:modelValue", "update:bandValue", "close-band"]
   border-bottom-color: rgb(var(--v-theme-dark-surface-primary));
 }
 
+/* High Contrast draws the resting transparent underline and the selected
+   one both in the text colour, so every tab looked selected. The resting
+   underline is Canvas and the selected one Highlight, as a row's rail is. */
+@media (forced-colors: active) {
+  .inspector-tab {
+    border-bottom-color: Canvas;
+  }
+  .inspector-tab--active,
+  .inspector--lightbox .inspector-tab--active {
+    border-bottom-color: Highlight;
+  }
+}
+
 .inspector-body {
   display: flex;
   flex-direction: column;

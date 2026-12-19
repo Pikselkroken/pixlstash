@@ -6664,6 +6664,14 @@ void load();
   background: var(--active-bar);
 }
 
+/* High Contrast drops the wash and paints the bar's background Canvas, so
+   no face's tab looked open. A system colour is kept. */
+@media (forced-colors: active) {
+  .rund-tab[aria-selected="true"]::after {
+    background: Highlight;
+  }
+}
+
 .rund-tab[aria-selected="true"]:hover {
   background:
     linear-gradient(var(--hover-wash), var(--hover-wash)),

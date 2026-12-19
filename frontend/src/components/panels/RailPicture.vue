@@ -1082,6 +1082,13 @@ button.rail-face-edit:hover,
   outline: 2px solid rgb(var(--v-theme-on-surface));
   outline-offset: -2px;
 }
+/* High Contrast replaced every segment's fill with Canvas, so the bar was
+   empty. The fills are the picture's own colours and keep them. */
+@media (forced-colors: active) {
+  .rail-picture__colour {
+    forced-color-adjust: none;
+  }
+}
 .rail-picture__legend {
   display: flex;
   flex-wrap: wrap;

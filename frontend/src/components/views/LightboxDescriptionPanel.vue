@@ -925,6 +925,17 @@ defineExpose({
   border-bottom-color: rgb(var(--v-theme-dark-surface-primary));
 }
 
+/* High Contrast draws both underlines in the text colour: the resting one
+   turns Canvas and the selected one Highlight, as a row's rail does. */
+@media (forced-colors: active) {
+  .section-tab {
+    border-bottom-color: Canvas;
+  }
+  .section-tab[aria-selected="true"] {
+    border-bottom-color: Highlight;
+  }
+}
+
 /* Pending is not "not allowed": the spinner carries the state, so the label
    stays legible rather than taking the disabled fade (visual-language §11). */
 .section-tab:disabled {

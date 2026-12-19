@@ -2748,6 +2748,23 @@ function onZoomContextMenu() {
   font-weight: var(--weight-semibold);
 }
 
+/* High Contrast drops the wash and draws every edge in the text colour,
+   leaving only the weight to tell the picture on screen. The system's
+   selected pair, as Segmented does. */
+@media (forced-colors: active) {
+  .dc-zv .dc-zv-on {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+  /* The global focus outline is Highlight, drawn inside the box, so on this
+     fill it would vanish. HighlightText is the colour that reads on it. */
+  .dc-zv .dc-zv-on:focus-visible {
+    outline-color: HighlightText !important;
+  }
+}
+
 .dc-flag--zv {
   position: static;
 }
