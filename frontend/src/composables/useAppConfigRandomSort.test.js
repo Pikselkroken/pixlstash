@@ -24,6 +24,7 @@ import { useSortStore } from "../stores/useSortStore";
 const BASE = { telemetry_consent_prompted: true };
 
 beforeEach(() => {
+  window.history.replaceState(null, "", "/");
   setActivePinia(createPinia());
   vi.clearAllMocks();
 });
@@ -92,5 +93,24 @@ describe("the Random sort and the saved config", () => {
     sortStore.selectedDescending = !sortStore.selectedDescending;
     await nextTick();
     expect(saved().random_sort_seed).toBe(sortStore.randomSeed);
+  });
+
+  it("the detached Lightbox window keeps the main window's seed, and saves none", async () => {
+    // Display 2 (#3886): its `?listing=` set the sort before the config loads.
+    window.history.replaceState(null, "", "/?window=lightbox&pair=p");
+    const sortStore = useSortStore();
+    sortStore.selectedSort = "RANDOM";
+    sortStore.randomSeed = 4242;
+    await start({ sort: "DATE", descending: false, random_sort_seed: 77 });
+    expect(sortStore.selectedSort).toBe("RANDOM");
+    expect(sortStore.randomSeed).toBe(4242);
+    expect(sortStore.selectedDescending).toBe(true);
+
+    sortStore.reshuffleRandom();
+    sortStore.selectedSort = "NAME";
+    await nextTick();
+    for (const key of ["sort", "random_sort_seed", "descending"]) {
+      expect(saved()).not.toHaveProperty(key);
+    }
   });
 });
