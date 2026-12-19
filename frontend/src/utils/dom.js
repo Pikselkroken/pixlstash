@@ -195,6 +195,37 @@ export async function focusLater(selector, root = document) {
 }
 
 /**
+ * Focus a dropdown menu's body: its checked radio, else its first enabled
+ * field or button. Never the header's Clear, which sits above the body.
+ *
+ * @param {?ParentNode} menu - a `.tbm` panel.
+ */
+export function focusMenuBody(menu) {
+  const body = menu?.querySelector(".tbm-section");
+  const target =
+    body?.querySelector('[role="radio"][tabindex="0"]') ??
+    body?.querySelector("input:not([disabled]), button:not([disabled])");
+  target?.focus();
+}
+
+/**
+ * Keep focus in a menu after its header's Clear empties it.
+ *
+ * Clear disables itself once there is nothing left to clear, and a disabled
+ * button cannot hold focus, so the browser drops focus to <body> and a
+ * keyboard user is thrown out of the open menu. Focus moves to the menu's
+ * body instead, where the menu puts it when it opens.
+ *
+ * @param {HTMLElement} button - the Clear, usually `event.currentTarget`.
+ * @returns {Promise<void>}
+ */
+export async function keepFocusAfterClear(button) {
+  if (button !== document.activeElement) return;
+  await nextTick();
+  if (button.disabled) focusMenuBody(button.closest(".tbm"));
+}
+
+/**
  * Give focus back to a button when its `loading` settles, if it had focus when
  * the load began. Call from `setup`.
  *

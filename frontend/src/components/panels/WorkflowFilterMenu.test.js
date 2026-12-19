@@ -497,6 +497,28 @@ describe("the Workflows filter menu", () => {
     ]);
   });
 
+  it("names the one-star rating row in the singular", async () => {
+    const { wrapper } = await mountMenu();
+    const labels = (await optionLabels(wrapper, "minRating")).map(([l]) => l);
+    expect(labels).toContain("At least 1 star");
+    expect(labels).toContain("At least 2 stars");
+    expect(labels).not.toContain("At least 1 stars");
+  });
+
+  it("keeps focus in the menu when Clear all disables itself", async () => {
+    const { wrapper, store } = await mountMenu();
+    await pick(wrapper, "minRating", "At least 4 stars");
+    const clear = wrapper.find(".wff-root .tbm-ghost");
+    clear.element.focus();
+    await clear.trigger("click");
+    await flushPromises();
+    expect(store.filters.minRating).toBeNull();
+    expect(clear.attributes("disabled")).toBeDefined();
+    expect(document.activeElement).toBe(
+      wrapper.find(".wff-root .tbm-section input").element,
+    );
+  });
+
   it("moves through the root rows with the arrows and in and out with → and ←", async () => {
     const { wrapper, store } = await mountMenu();
     rootRow(wrapper, "source").element.focus();

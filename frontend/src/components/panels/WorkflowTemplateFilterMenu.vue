@@ -16,7 +16,10 @@
           class="tbm-ghost"
           type="button"
           :disabled="!store.activeFilterCount && !store.filters.showPartner"
-          @click="store.clearFilters()"
+          @click="
+            store.clearFilters();
+            keepFocusAfterClear($event.currentTarget);
+          "
         >
           Clear all
         </button>
@@ -82,7 +85,10 @@
             class="tbm-ghost"
             type="button"
             :disabled="!store.filters[sub].length"
-            @click="store.setFilters({ [sub]: [] })"
+            @click="
+              store.setFilters({ [sub]: [] });
+              keepFocusAfterClear($event.currentTarget);
+            "
           >
             Clear
           </button>
@@ -185,6 +191,7 @@ import NameFilterField from "../widgets/NameFilterField.vue";
 import OptionRows from "../widgets/OptionRows.vue";
 import PixlstashIcon from "../widgets/PixlstashIcon.vue";
 import { isImeKey } from "../../utils/keyboard";
+import { keepFocusAfterClear } from "../../utils/dom";
 
 const props = defineProps({
   // The v-menu keeps its content mounted, so a closed menu says so here and
