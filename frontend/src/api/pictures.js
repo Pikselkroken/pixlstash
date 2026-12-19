@@ -400,12 +400,15 @@ export async function getPictureMetadata(
  * @param {number|string} id
  * @param {Object} [options]
  * @param {AbortSignal} [options.signal] - cancels the read when aborted.
+ * @param {number} [options.sourceFaceId] - also gives each face its `likeness`
+ *   to this one, null where the two cannot be compared.
  * @returns {Promise<Array<Object>|Object>} the response body: either a bare
  *   array of faces or an object nesting them under `faces`, depending on
  *   server version.
  */
-export async function listPictureFaces(id, { signal } = {}) {
-  const url = `/pictures/${id}/faces`;
+export async function listPictureFaces(id, { signal, sourceFaceId } = {}) {
+  const query = sourceFaceId ? `?source_face_id=${sourceFaceId}` : "";
+  const url = `/pictures/${id}/faces${query}`;
   return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
@@ -736,6 +739,11 @@ export async function listPicturePlugins() {
 
 /**
  * Run a picture plugin over a set of pictures.
+ *
+ * No timeout: the run is one request, and a model plugin's first download or
+ * a large selection takes minutes. The server would finish and import the
+ * outputs after the client had already reported a failure.
+ *
  * @param {string} name - the plugin's name (URL-encoded here).
  * @param {Object} body - `picture_ids`, `parameters`, optional `captions`,
  *   and whether to `stack` the outputs with their sources.
@@ -745,6 +753,7 @@ export async function runPicturePlugin(name, body) {
   return unwrap(apiClient.post(
     `/pictures/plugins/${encodeURIComponent(name)}`,
     body,
+    { timeout: 0 },
   ));
 }
 

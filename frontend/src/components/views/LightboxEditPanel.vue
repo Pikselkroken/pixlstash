@@ -6,7 +6,21 @@
     <!-- No ComfyUI: nothing to run, but the picture can still be turned,
          cropped and filtered. -->
     <div v-if="!comfyuiConfigured" class="edit-scroll">
-      <slot name="quick-changes" />
+          <template v-if="paint">
+            <div class="section-label section-label--on-dark edit-sec">
+              <span>What</span>
+            </div>
+            <Segmented
+              :model-value="shownWhat"
+              full
+              aria-label="What"
+              data-testid="edit-what"
+              :options="whatOptions"
+              @update:model-value="(value) => emit('update:what', value)"
+            />
+          </template>
+      <slot v-if="shownWhat === 'change'" name="quick-changes" />
+      <slot v-if="shownWhat === 'skin'" name="skin" />
     </div>
     <div v-else-if="loading" class="edit-note">Reading your workflows…</div>
     <div v-else-if="loadError" class="edit-note">{{ loadError }}</div>
@@ -39,7 +53,23 @@
       >
         Open Workflows
       </AppButton>
-      <slot name="quick-changes" />
+      <div class="edit-scroll">
+          <template v-if="paint">
+            <div class="section-label section-label--on-dark edit-sec">
+              <span>What</span>
+            </div>
+            <Segmented
+              :model-value="shownWhat"
+              full
+              aria-label="What"
+              data-testid="edit-what"
+              :options="whatOptions"
+              @update:model-value="(value) => emit('update:what', value)"
+            />
+          </template>
+        <slot v-if="shownWhat === 'change'" name="quick-changes" />
+        <slot v-if="shownWhat === 'skin'" name="skin" />
+      </div>
     </div>
 
     <template v-else>
@@ -58,6 +88,11 @@
              changes. -->
         <template v-if="paint">
           <PaintToolbox :paint="paint" />
+          <!-- Where the What works: the selection, or the whole picture. -->
+          <p class="edit-note" data-testid="edit-scope">
+            <span class="edit-scope-label">Scope</span>
+            <span data-testid="edit-scope-value">{{ scopeText }}</span>
+          </p>
           <div
             v-if="hasSelection || hasExtension || extending"
             class="section-label section-label--on-dark edit-sec"
@@ -153,7 +188,8 @@
               />
               <output>{{ paint.extension.feather }} px</output>
             </label>
-            <p class="edit-note">
+            <!-- Also why Run waits, while nothing is extended yet. -->
+            <p id="edit-run-extend-why" class="edit-note">
               <template v-if="hasExtension"
                 >Becomes {{ paint.extendedSize.value.width }} ×
                 {{ paint.extendedSize.value.height }}.</template
@@ -190,6 +226,23 @@
           </template>
         </template>
 
+        <!-- What the scope gets: Change is the workflow and the prompt (Detail face among its quick changes);
+             Skin is the person's skin detail. -->
+          <template v-if="paint">
+            <div class="section-label section-label--on-dark edit-sec">
+              <span>What</span>
+            </div>
+            <Segmented
+              :model-value="shownWhat"
+              full
+              aria-label="What"
+              data-testid="edit-what"
+              :options="whatOptions"
+              @update:model-value="(value) => emit('update:what', value)"
+            />
+          </template>
+
+        <template v-if="shownWhat === 'change'">
         <template v-if="applyToIds.length > 1">
           <div class="section-label section-label--on-dark edit-sec">
             <span>Apply to</span>
@@ -371,6 +424,14 @@
             on the Workflows page.
           </template>
         </p>
+        <p
+          v-if="needsExtension && !extending"
+          id="edit-run-extend-why"
+          class="edit-note"
+        >
+          {{ chosenCard.type_label }} workflows need Extend. Choose it under
+          Mark where.
+        </p>
 
         <div class="section-label section-label--on-dark edit-sec">
           <label :for="instructionFieldId">{{ promptHelp.label }}</label>
@@ -464,10 +525,13 @@
             </div>
           </div>
         </template>
+        </template>
+
+        <slot v-if="shownWhat === 'skin'" name="skin" />
       </div>
 
       <div class="edit-foot">
-        <p v-if="submitError" class="edit-note" role="alert">
+        <p v-if="submitError && shownWhat === 'change'" class="edit-note" role="alert">
           {{ submitError }}
         </p>
         <!-- Crop finishes on its own button over the picture; a primary Run
@@ -478,13 +542,11 @@
           picture there, or press Crop again to stop.
         </p>
         <p v-else-if="facePicking" class="edit-note">
-          Picking a face. Click one on the picture and press Detail face…
-          there, or press Detail face here again to stop.
-        </p>
-        <p v-else-if="needsExtension" id="edit-run-extend-why" class="edit-note">
-          Drag an edge out to say where.
+          Picking faces. Click one on the picture and press Detail face…
+          there, or press Detail faces here again to stop.
         </p>
         <AppButton
+          v-if="shownWhat === 'change'"
           on-dark
           variant="primary"
           size="sm"
@@ -503,7 +565,7 @@
         </AppButton>
         <!-- Run's Ctrl+Enter is handled by the lightbox, so it works wherever
              focus is while this tab is on screen. -->
-        <div class="edit-foot-row">
+        <div v-if="shownWhat === 'change'" class="edit-foot-row">
           <label class="edit-check">
             <input v-model="stack" type="checkbox" />
             Stack with the original
@@ -628,6 +690,8 @@ const props = defineProps({
   paint: { type: Object, default: null },
   /** Detail face's pick mode is on: Run edit waits, as it does for Crop. */
   facePicking: { type: Boolean, default: false },
+  /** What the scope gets: "change" (the workflow and prompt) or "skin". */
+  what: { type: String, default: "change" },
   /** Every picture the grid's *Edit…* named, when it named several. */
   applyToIds: { type: Array, default: () => [] },
   /**
@@ -637,7 +701,7 @@ const props = defineProps({
   comfyuiConfigured: { type: Boolean, default: true },
 });
 
-const emit = defineEmits(["show-picture", "more-options", "running"]);
+const emit = defineEmits(["show-picture", "more-options", "running", "update:what"]);
 const router = useRouter();
 const operations = useWorkflowOperationsStore();
 /**
@@ -853,6 +917,25 @@ const miniPictureStyle = computed(() => {
 // *Apply to*: this picture, or every one the grid's *Edit…* named. A hand
 // selection belongs to its picture, so it holds the choice on this one.
 const applyTo = ref("all");
+const whatOptions = [
+  { id: "change", label: "Change" },
+  { id: "skin", label: "Skin" },
+];
+const shownWhat = computed(() => (props.what === "skin" ? "skin" : "change"));
+/** The Scope line: the selection's areas, or the whole picture. */
+const scopeText = computed(() => {
+  if (hasSelection.value) {
+    // A subtract or an intersect refines an area; it does not make one.
+    const areas = props.paint.steps.value.filter(
+      (step) =>
+        step.tool !== "invert" &&
+        step.mode !== "subtract" &&
+        step.mode !== "intersect",
+    ).length;
+    return `Selection · ${areas} ${areas === 1 ? "area" : "areas"}`;
+  }
+  return "Whole picture";
+});
 const applyToOptions = computed(() => [
   { id: "this", label: "This picture" },
   {
@@ -1553,6 +1636,10 @@ watch(
 defineExpose({
   submit,
   instruction: () => instruction.value,
+  // The box has the keyboard and holds something other than what last ran.
+  isDrafting: () =>
+    document.activeElement?.id === instructionFieldId &&
+    instruction.value.trim() !== (run.value?.instruction ?? ""),
   setInstruction: (text) => {
     instruction.value = text;
   },

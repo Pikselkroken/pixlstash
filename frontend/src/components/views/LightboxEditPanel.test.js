@@ -76,9 +76,10 @@ const checkedRow = (wrapper) =>
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function mountPanel(extra = {}) {
+async function mountPanel({ slots, ...extra } = {}) {
   const wrapper = mount(LightboxEditPanel, {
     props: { pictureId: 7, active: true, ...extra },
+    slots,
     global: {
       stubs: {
         // `emits`, or the native click falls through as a second one.
@@ -126,6 +127,25 @@ beforeEach(async () => {
 });
 
 describe("the Edit tab", () => {
+  it("is drafting only while the box has focus and differs from the last run", async () => {
+    const wrapper = await mountPanel();
+    const box = wrapper.find(".edit-textarea");
+    document.body.append(wrapper.element);
+    box.element.focus();
+    expect(wrapper.vm.isDrafting()).toBe(false);
+    await box.setValue("make it night");
+    expect(wrapper.vm.isDrafting()).toBe(true);
+    // Run with Ctrl+Enter: the box keeps focus, but nothing new is in it.
+    await wrapper.vm.submit();
+    await flush();
+    expect(runWorkflowCard).toHaveBeenCalledOnce();
+    expect(wrapper.vm.isDrafting()).toBe(false);
+    await box.setValue("make it night, with rain");
+    expect(wrapper.vm.isDrafting()).toBe(true);
+    box.element.blur();
+    expect(wrapper.vm.isDrafting()).toBe(false);
+  });
+
   describe("a card dropped for nodes a known pack provides (#2054)", () => {
     const CROP = {
       id: "comfyui-inpaint-cropandstitch",
@@ -1215,7 +1235,7 @@ describe("the Edit tab with the Paint tools", () => {
     expect(wrapper.find("button.run").text()).toBe("Run edit");
     expect(wrapper.text()).toContain("A hand selection stays on the picture");
     // The track says where the run goes: this picture, not the greyed-out all.
-    expect(wrapper.find("[role=radio][aria-checked=true]").text()).toBe("This picture");
+    expect(wrapper.find('[aria-label="Apply to"] [role=radio][aria-checked=true]').text()).toBe("This picture");
     await wrapper.find("button.run").trigger("click");
     await flush();
     expect(runWorkflowCard.mock.calls[0][0].picture_ids).toEqual([7]);
@@ -1275,17 +1295,30 @@ describe("the Edit tab with Extend", () => {
     // aria-disabled, so a keyboard reader can reach Run and hear why.
     expect(run().attributes("aria-disabled")).toBe("true");
     expect(run().attributes("disabled")).toBeUndefined();
-    const why = run().attributes("aria-describedby");
-    expect(wrapper.find(`#${why}`).text()).toBe("Drag an edge out to say where.");
-    expect(wrapper.text()).toContain("Drag an edge of the picture out, or type a side.");
+    // The Extend note says why; the foot does not say it again.
+    const why = () => wrapper.findAll(`#${run().attributes("aria-describedby")}`);
+    expect(why()).toHaveLength(1);
+    expect(why()[0].text()).toContain("Drag an edge of the picture out, or type a side.");
+    expect(wrapper.find(".edit-foot .edit-note").exists()).toBe(false);
     // Ctrl+Enter reaches `submit` past the button: held there too.
     await wrapper.vm.submit();
     expect(runWorkflowCard).not.toHaveBeenCalled();
     extendBy(paint, 128);
     await flush();
     expect(run().attributes("aria-disabled")).toBeUndefined();
-    expect(wrapper.text()).not.toContain("Drag an edge out to say where.");
+    expect(run().attributes("aria-describedby")).toBeUndefined();
     expect(wrapper.text()).toContain("Becomes 2128 × 1000.");
+    // The card chosen by hand with Extend not in hand: no edge to drag yet.
+    extendBy(paint, 0);
+    paint.extending.value = false;
+    await flush();
+    const widen = wrapper
+      .findAll("[role=menuitemradio]")
+      .find((row) => row.text().includes("Widen"));
+    await widen.trigger("click");
+    expect(run().attributes("aria-disabled")).toBe("true");
+    expect(why()).toHaveLength(1);
+    expect(why()[0].text()).toContain("Outpaint workflows need Extend.");
   });
 
   it("sends the extension with the run, and the next one starts on that card", async () => {
@@ -1425,5 +1458,64 @@ describe("the Edit tab holds the tools (lightbox design C)", () => {
     expect(listWorkflowCards).not.toHaveBeenCalled();
     expect(wrapper.find(".quick").exists()).toBe(true);
     expect(wrapper.text()).not.toContain("Run edit");
+  });
+});
+
+// What the scope gets: Change is the workflow and the prompt (with Detail face among its quick changes); Skin is
+// the pane the Lightbox fills.
+describe("the Edit tab's What and Scope", () => {
+  const SKIN = '<div class="pane-skin">Skin pane</div>';
+
+  it("Change is the default: the workflow's Run edit button and the scope of the whole picture", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint() });
+    expect(wrapper.get('[data-testid="edit-what"] [aria-checked=true]').text()).toBe("Change");
+    expect(wrapper.get('[data-testid="edit-scope-value"]').text()).toBe("Whole picture");
+    expect(wrapper.find("button.run").exists()).toBe(true);
+  });
+
+  it("the What is Change or Skin, and picking Skin asks the Lightbox for it through update:what", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint() });
+    const radios = wrapper.findAll('[data-testid="edit-what"] [role=radio]');
+    expect(radios.map((r) => r.text())).toEqual(["Change", "Skin"]);
+    await radios[1].trigger("click");
+    expect(wrapper.emitted("update:what")[0]).toEqual(["skin"]);
+  });
+
+  it("Skin shows only the Skin pane", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint(), what: "skin", slots: { skin: SKIN } });
+    expect(wrapper.find(".pane-skin").exists()).toBe(true);
+    expect(wrapper.find("button.run").exists()).toBe(false);
+  });
+
+  // The tools and the What track stay where they are: switching the What changes nothing above the track.
+  it("switching between Change and Skin leaves everything above the What track in place", async () => {
+    const above = (wrapper) => wrapper.html().split('data-testid="edit-what"')[0];
+    const wrapper = await mountPanel({ paint: fakePaint([RECT]), what: "change", slots: { skin: SKIN } });
+    const onChange = above(wrapper);
+    await wrapper.setProps({ what: "skin" });
+    expect(above(wrapper)).toBe(onChange);
+  });
+
+  // Without ComfyUI the What track is still there: Change never shows Skin, and Skin never shows Change.
+  it("without ComfyUI, Change shows no Skin, and Skin shows no Change", async () => {
+    const QUICK = '<div class="pane-quick">Quick changes</div>';
+    const wrapper = await mountPanel({
+      paint: fakePaint(),
+      comfyuiConfigured: false,
+      what: "change",
+      slots: { "quick-changes": QUICK, skin: SKIN },
+    });
+    expect(wrapper.find(".pane-quick").exists()).toBe(true);
+    expect(wrapper.find(".pane-skin").exists()).toBe(false);
+
+    await wrapper.setProps({ what: "skin" });
+    expect(wrapper.find(".pane-skin").exists()).toBe(true);
+    expect(wrapper.find(".pane-quick").exists()).toBe(false);
+  });
+
+  it("with a selection the scope counts its areas, and Undo stroke stays in every What", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint([RECT, RECT]), what: "skin", slots: { skin: SKIN } });
+    expect(wrapper.get('[data-testid="edit-scope-value"]').text()).toBe("Selection · 2 areas");
+    expect(wrapper.findAll("button").some((b) => b.text().includes("Undo stroke"))).toBe(true);
   });
 });

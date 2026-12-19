@@ -14,8 +14,6 @@
 // store's EMPTY_LIBRARY_CONCEPTS lists it. `startupTask` is the task a slide's
 // Try it starts; on an empty library a slide starts the concept's first task.
 
-import { SKIN_DETAIL } from "../utils/skinDetail";
-
 export const GOALS = [
   { id: "get-pictures-in", label: "Get pictures in" },
   { id: "find", label: "Find" },
@@ -66,10 +64,8 @@ export const NEEDS = {
 export const HEADLINES = [
   { id: "detach-lightbox", title: "The Lightbox on a second display", concept: "browse-inspect", task: "detach-lightbox", release: "next", unstable: false },
   { id: "set-tabs", title: "Set tabs on your pictures", concept: "sets-projects", task: "set-tabs", release: "next", unstable: false },
-  { id: "detail-face", title: "Detail face: redraw a face sharper", concept: "edit-picture", task: "detail-face", release: "next", unstable: false },
-  ...(SKIN_DETAIL
-    ? [{ id: "skin-detail", title: "Skin detail that stays in place on every picture", concept: "edit-picture", task: "skin-detail", release: "next", unstable: false }]
-    : []),
+  { id: "detail-face", title: "Detail faces: redraw faces sharper", concept: "edit-picture", task: "detail-face", release: "next", unstable: false },
+  { id: "skin-detail", title: "Skin detail that stays in place on every picture", concept: "edit-picture", task: "skin-detail", release: "next", unstable: false },
   { id: "workflow-operations", title: "Choose the workflows each edit menu offers", concept: "workflows", task: "operations", release: "next", unstable: false },
   { id: "date-filter", title: "Filter by date", concept: "filters-smart-sets", task: "filter-by-date", release: "next", unstable: false },
   { id: "search-by-colour", title: "Search by colour", concept: "search", task: "colour-search", release: "next", unstable: false },
@@ -357,7 +353,7 @@ export const CONCEPTS = [
         needs: ["picture"],
         unstable: false,
         steps: [
-          { target: '[data-guide="browse-inspect.zoom"]', say: "With a picture open in the lightbox, click the magnifier (or press Z) to snap to 100 %." },
+          { target: '[data-guide="browse-inspect.zoom"]', say: "With a picture open in the lightbox, click the magnifier (or press Z) to snap to 100 %. A small map shows where you are: click it, or press Z again, to see the whole picture." },
         ],
       },
       {
@@ -384,6 +380,7 @@ export const CONCEPTS = [
           { say: "Open the lightbox on one of two selected pictures, then use the strip along its bottom to move to the other." },
           { say: "Drag the strip to look along it without changing the picture." },
           { say: "Ctrl-click thumbs, or Shift-click to pick every thumb up to one, then right-click a picked thumb to delete, save, compare or stack them." },
+          { say: "Click the star under a thumb to rate that picture without opening it. The star button at the strip's left end hides or shows the ratings." },
         ],
       },
       {
@@ -1569,7 +1566,7 @@ export const CONCEPTS = [
       "Pad Image for Outpainting", "Set Latent Noise Mask", "VAE Encode", "image to image",
       "img2img", "edit model", "reference", "sheet workflow", "character sheet workflow",
       "outfit sheet", "location sheet", "prop sheet", "item sheet", "Studio workflow",
-      "API format", "export",
+      "face detailer workflow", "Clone & edit", "API format", "export",
     ],
     illustration: "a workflow's menu, with Convert to Inpainting workflow and Convert to Outpainting workflow.",
     tasks: [
@@ -1613,7 +1610,7 @@ export const CONCEPTS = [
           { say: "Load the picture with Load Image. PixlStash puts your marking in the picture's alpha channel, so Load Image's MASK output is the marked area: white is what changes." },
           { say: "Wire that MASK into Set Latent Noise Mask, VAE Encode (for Inpainting) or Inpaint Model Conditioning. Any one of these makes the card read as Inpaint." },
           { say: "If nothing reads the MASK, a run with something marked is refused rather than redraw the whole picture." },
-          { go: "/workflows", say: "Or right-click an image-to-image or edit workflow and choose Convert to Inpainting workflow: the copy crops round the marking and stitches the result back, with the Inpaint Crop and Stitch nodes." },
+          { go: "/workflows", say: "Or press Convert on the Inpaint page, under Operations in the sidebar, or right-click a workflow and choose Convert to Inpainting workflow: the copy crops round the marking and stitches the result back, with the Inpaint Crop and Stitch nodes." },
         ],
       },
       {
@@ -1627,7 +1624,22 @@ export const CONCEPTS = [
           { say: "Wire Load Image's image straight into Pad Image for Outpainting, with nothing between. A pad behind a resize gets the picture at another scale and is not used." },
           { say: "Leave the pad's sides at 0: a run from Extend writes how far you dragged each edge, and the feathering, into it." },
           { say: "Inpaint the padded picture through the pad's mask and save the result. The pad is what makes the card read as Outpaint, and Extend runs Outpaint workflows only." },
-          { go: "/workflows", say: "Or right-click a workflow and choose Convert to Outpainting workflow. It builds a FLUX.1 Fill outpainter with your workflow's prompt, offering the Fill model files to download if ComfyUI lacks them; a Qwen-Image 2.1 or FLUX.2 workflow gets its own edit model and a fixed instruction instead." },
+          { go: "/workflows", say: "Or press Convert on the Outpaint page, under Operations in the sidebar, or right-click a workflow and choose Convert to Outpainting workflow. It builds a FLUX.1 Fill outpainter with your workflow's prompt, offering the Fill model files to download if ComfyUI lacks them; a Qwen-Image 2.1 or FLUX.2 workflow gets its own edit model and a fixed instruction instead." },
+        ],
+      },
+      {
+        id: "face-detailer",
+        name: "Face detailer",
+        sentence: "A face detailer workflow redraws one face at full size and puts it back into the picture.",
+        entry: "lightbox › Edit › Quick changes › Detail faces",
+        needs: [],
+        unstable: false,
+        steps: [
+          { say: "Build it as an Inpaint workflow: the face's box arrives as your marking, in Load Image's MASK." },
+          { say: "Crop to the face with Inpaint Crop, redraw the crop, and put it back with Inpaint Stitch. The face is then drawn at full size, however small it is in the picture." },
+          { say: "Load a model the person's LoRA was trained on. Detail face adds that LoRA to the run itself." },
+          { go: "/workflows", say: "Start from Clone & edit on the Face detailer page, under Operations in the sidebar. Only a copy made there counts as a face detailer: its nodes alone read as Inpaint." },
+          { go: "/workflows", say: "Or press Convert on the same page. A workflow with the Impact Pack's FaceDetailer keeps its model, prompts and settings, and redraws the face you pick." },
         ],
       },
       {
@@ -1817,7 +1829,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/studio", target: '[data-testid^="studio-card-scene-"]', say: "Double-click a scene." },
           { target: '[data-testid="scene-shoot"]', say: "Click Shoot." },
-          { say: "To finish still takes, select them and choose Finish: match the people's colour to the room… from their menu. The result is filed beside the take it came from." },
+          { say: "To finish still takes, select them and choose Finish: match the people's colour to the room… from their menu. Pick Saturation match or Skin detail. The result is filed beside the take it came from." },
         ],
       },
     ],
@@ -1827,7 +1839,7 @@ export const CONCEPTS = [
   {
     id: "edit-picture",
     name: "Edit a picture",
-    summary: "Crop, inpaint, extend, upscale or redraw a face without leaving the lightbox.",
+    summary: "Crop, inpaint, extend, upscale, redraw a face or add skin detail without leaving the lightbox.",
     goal: "edit",
     workspaces: ["media"],
     needs: ["picture"],
@@ -1845,7 +1857,8 @@ export const CONCEPTS = [
       "adjust", "brightness", "contrast", "blur", "sharpen", "greyscale", "grayscale", "sepia",
       "invert", "effects", "segment", "segmentation", "detect objects", "object detection",
       "open with", "external editor", "Photoshop", "GIMP", "Krita", "detail face",
-      "face detailer", "fix face", "sharpen face", "redraw face", "camera filter", "film grain", "lens flare",
+      "face detailer", "fix face", "sharpen face", "redraw face", "skin", "skin detail",
+      "freckles", "moles", "blemishes", "camera filter", "film grain", "lens flare",
       "chromatic aberration", "saturation match", "tone down colour",
     ],
     illustration: "the lightbox *Edit* tab with the *Mark where* tools and a selection on the picture.",
@@ -1916,21 +1929,19 @@ export const CONCEPTS = [
       },
       {
         id: "detail-face",
-        name: "Detail face",
-        sentence: "Pick a face and redraw it sharper with that person's Z-Image or Krea 2 LoRA, keeping its expression, colour and surroundings.",
-        entry: "lightbox › Edit › Quick changes › Detail face, then click a face › Detail face…",
+        name: "Detail faces",
+        sentence: "Pick one or more faces and redraw each sharper with that person's Z-Image or Krea 2 LoRA, into one new picture. Each keeps its expression unless you type another.",
+        entry: "lightbox › Edit › Quick changes › Detail faces, then click a face › Detail face…",
         needs: ["face"],
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Click a person in the sidebar." },
           { target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click one of their pictures." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-testid="lightbox-detail-face"]', say: "Click Detail face, then click a face on the picture and press Detail face… in the bar over the picture." },
-          { say: "In the Run popup, set Redraw strength, and raise Edge blend if the edge of the redraw shows, then run it. Choose which face detailers it offers under Workflows › Operations › Face detailer." },
+          { target: '[data-testid="lightbox-detail-face"]', say: "Click Detail faces, then click a face on the picture. Ctrl-click adds another, and Shift-click picks every face up to it. Then press Detail face… in the bar over the picture." },
+          { say: "In the Run popup each face has its own tab. Type an Expression to change it, set Redraw strength, and raise Edge blend if the edge of the redraw shows, then run it. Choose which face detailers it offers under Workflows › Operations › Face detailer." },
         ],
       },
-      // Hidden while it is not ready (SKIN_DETAIL).
-      ...(SKIN_DETAIL ? [
       {
         id: "skin-detail",
         name: "Skin detail",
@@ -1949,7 +1960,6 @@ export const CONCEPTS = [
           { say: "Applying again starts from the original and replaces the earlier result, which goes to the Scrapheap. Layers already on the picture are left out, unless you tick Draw it again (or Draw them again)." },
         ],
       },
-      ] : []),
       {
         id: "filters",
         name: "Filters",

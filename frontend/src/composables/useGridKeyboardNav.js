@@ -16,6 +16,13 @@ import { bareDigit } from "../utils/shortcutKeys";
 import { hasNativeCopyContext } from "../utils/dom.js";
 import { canCopyFiles, copyPicturesAsFiles } from "../utils/copyAsFiles.js";
 
+/** The keys a menu moves between its rows and into and out of a submenu. */
+const MENU_ARROWS = ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"];
+/** A menu, wherever it is drawn: not every one is in a Vuetify overlay. */
+const MENU_SELECTOR = '[role="menu"], [role="menubar"]';
+/** A button that opens a menu; `true` is ARIA's older spelling of `menu`. */
+const MENU_TRIGGER_SELECTOR = '[aria-haspopup="menu"], [aria-haspopup="true"]';
+
 /**
  * Manages keyboard navigation and keyboard-driven actions for the image grid.
  *
@@ -286,6 +293,28 @@ export function useGridKeyboardNav(
     );
   }
 
+  /**
+   * Whether an arrow key belongs to a menu rather than to the grid cursor.
+   *
+   * Inside a menu the arrows move between its rows (`onMenuKeydown`, and a
+   * submenu's Left and Right). On a menu's trigger, Up and Down open the menu
+   * or step into it: `VMenu`'s activator does that, and it marks every
+   * activator `aria-haspopup="menu"`. The grid listens on the window, so it
+   * would also take the key and pull focus onto a tile while the menu stays
+   * open. Testing the attribute covers every trigger, open or closed.
+   */
+  function menuOwnsArrow(event) {
+    const target = event.target;
+    if (!(target instanceof Element)) return false;
+    if (MENU_ARROWS.includes(event.key) && target.closest(MENU_SELECTOR)) {
+      return true;
+    }
+    return (
+      (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+      target.closest(MENU_TRIGGER_SELECTOR) != null
+    );
+  }
+
   // Clear selection on ESC key
   function handleKeyDown(event) {
     const isEditableElement = (element) => {
@@ -320,6 +349,7 @@ export function useGridKeyboardNav(
     // Ctrl+A, arrows, Enter, T) must not fire on the grid behind it.
     if (reviewOverlayOpen?.value) return;
     if (toolbarSelectionMenuOpen?.value) return; // Ignore when selection menu is open
+    if (menuOwnsArrow(event)) return;
     // A key pressed while a dialog is open, or inside an open menu, is that
     // overlay's: the grid listens on the window, and a menu has no scrim.
     if (modalDialogOpen()) return;
