@@ -2916,6 +2916,15 @@ order the task decided it, `outcome` one of `new` / `duplicate` / `scrapheaped` 
 picture for the two match outcomes. `?outcomes_from=N` returns only the tail, so a poll costs what changed. A zip's
 entries share the zip's key; a cancelled run's unreached files have no entry.
 
+**Why staging refused a file.** The `POST .../staging/{id}/files` answer names each file it did not stage in
+`skipped[]` and, in the same order, gives `refused[]`: `{name, key, reason}` per file, `key` the form field sent
+with it. `reason` is `unsupported` (not a picture, video, caption or zip, or a zip with no picture or video in it),
+`empty` (no bytes), `unreadable` (a damaged zip, a zip none of whose pictures or videos could be staged, a caption
+or file the server could not read or store) or
+`cancelled` (the session stopped while a zip was unpacked). The arriving tiles show `empty` and `unreadable` as
+"Could not be read" and `unsupported` as "Not a supported format". `refused[]` is additive: `skipped[]` keeps its
+shape for older clients.
+
 **Captions pair within one folder.** A `.txt` caption tags only the picture with the same stem in the same folder,
 on both import paths. On the staging path each `file` part may also carry a `relpath` form field (same order): the
 path the file had in the drop, such as `/holiday/x.png`. The server reads only its folder, as a label for this

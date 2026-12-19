@@ -15,9 +15,10 @@
 //   duplicate   already in the library (`pictureId` names the match if known)
 //   scrapheaped matched a picture in the Scrapheap, which the import restores
 //               (`pictureId` names it)
-//   unsupported refused by name before upload, or by the server's staging
-//   failed      the browser or the server could not read it, or the server
-//               could not ingest it
+//   unsupported refused by name before upload, or by the server's staging as
+//               not a picture or video
+//   failed      the browser or the server could not read it (an empty file
+//               included), or the server could not ingest it
 //
 // A run cancelled while it is being checked (`stopping`) keeps what the server
 // already brought in; the files it never reached leave the group at landing.
@@ -158,21 +159,27 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
     if (run) run.bytesSent = bytes;
   }
 
-  /** The server refused these files at staging (empty, unreadable, bad zip). */
-  function markSkipped(runId, keys, files, skippedNames) {
+  /**
+   * The server refused these files at staging, each `{key, reason}`. The tile
+   * says the server's reason: an empty or unreadable file could not be read,
+   * anything else is not supported. A zip the session stopped unpacking is
+   * left to the cancel.
+   */
+  function markSkipped(runId, refused) {
     const run = runById(runId);
-    if (!run || !skippedNames?.length) return;
-    const pending = [...skippedNames];
-    files.forEach((file, index) => {
-      const at = pending.indexOf(file.name);
-      if (at < 0) return;
-      pending.splice(at, 1);
-      const tile = run.tiles.find((t) => t.key === keys[index]);
-      if (!tile || tile.state !== "uploading") return;
-      tile.state = "unsupported";
-      run.counts.unsupported += 1;
+    if (!run || !refused?.length) return;
+    const byKey = new Map(run.tiles.map((tile) => [tile.key, tile]));
+    for (const { key, reason } of refused) {
+      const tile = byKey.get(key);
+      if (!tile || tile.state !== "uploading" || reason === "cancelled") {
+        continue;
+      }
+      const state =
+        reason === "empty" || reason === "unreadable" ? "failed" : "unsupported";
+      tile.state = state;
+      run.counts[state] += 1;
       run.total = Math.max(0, run.total - 1);
-    });
+    }
   }
 
   /**
