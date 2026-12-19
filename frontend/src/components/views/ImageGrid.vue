@@ -69,6 +69,7 @@
       :allPicturesId="String(ALL_PICTURES_ID)"
       :comfyui-configured="filterStore.comfyuiConfigured"
       :filter-count-base-query="filterCountBaseQuery"
+      :likeness-search-active="likenessSearchActive"
       @expand-all-stacks="expandAllStacks"
       @collapse-all-stacks="collapseAllStacks"
       @open-duplicates="emit('open-duplicates')"
@@ -3497,6 +3498,10 @@ function getImageSortLabel(img) {
     typeof sortStore.selectedSort === "string" ? sortStore.selectedSort : "";
   if (isSearchMode && typeof img.likeness_score === "number")
     return `≈ ${img.likeness_score.toFixed(2)}`;
+  // A search by picture, face, person or set orders the grid by likeness, and
+  // its rows carry no score. A date or a rating from the sort would describe
+  // an order the grid is not in, so the pill stays hidden.
+  if (!isSearchMode && likenessSearchActive.value) return null;
   if (sort === "IMPORTED_AT" && img.imported_at)
     return formatCompactDatetime(img.imported_at);
   if (sort.includes("DATE") && img.created_at)
@@ -5411,13 +5416,26 @@ const showSelectionBar = computed(() => {
 });
 
 // ── The grid action pill's search half ──────────────────────────────────────
-const searchResultsActive = computed(
+// A search by picture, face, person or set is armed.
+const likenessSearchArmed = computed(
   () =>
-    Boolean(searchStore.searchQuery && searchStore.searchQuery.length > 0) ||
     reverseImageSearchPictureIds.value.length > 0 ||
     Boolean(faceLikenessSearchFaceId.value) ||
     Boolean(faceSearchCharacter.value) ||
     Boolean(setSuggestSet.value),
+);
+// The grid is in that search's likeness order and ignores the sort, as for a
+// text search. A saved likeness-groups sort still wins in the grid fetch, so
+// the grid then shows the groups and the sort stays free.
+const likenessSearchActive = computed(
+  () =>
+    sortStore.selectedSort !== LIKENESS_GROUPS_SORT_KEY &&
+    likenessSearchArmed.value,
+);
+const searchResultsActive = computed(
+  () =>
+    Boolean(searchStore.searchQuery && searchStore.searchQuery.length > 0) ||
+    likenessSearchArmed.value,
 );
 
 /**
