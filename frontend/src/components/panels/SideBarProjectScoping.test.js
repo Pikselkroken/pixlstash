@@ -720,6 +720,30 @@ describe("a project's move menus", () => {
     wrapper.unmount();
   });
 
+  it("fit the room on their side of a short window", () => {
+    // A 470px window and a + at 200-224: 246px below and 200 above, so it
+    // opens down, capped at 246 - 4 - 8 rather than its 420px.
+    const height = vi.spyOn(window, "innerHeight", "get").mockReturnValue(470);
+    const wrapper = mountSidebar();
+    const trigger = document.createElement("button");
+    trigger.getBoundingClientRect = () => ({ top: 200, bottom: 224, left: 40 });
+
+    wrapper.vm.openSetMoveMenu({ currentTarget: trigger });
+    expect(wrapper.vm.setMenuPos).toEqual({ top: "228px", left: "40px", maxHeight: "234px" });
+
+    // Lower down, 400-424: 46px below and 400 above, so it opens up.
+    trigger.getBoundingClientRect = () => ({ top: 400, bottom: 424, left: 40 });
+    wrapper.vm.openCharacterMoveMenu({ currentTarget: trigger });
+    expect(wrapper.vm.characterMenuPos).toEqual({
+      bottom: "74px",
+      left: "40px",
+      maxHeight: "388px",
+    });
+
+    height.mockRestore();
+    wrapper.unmount();
+  });
+
   it("open one at a time, so focus goes to the one just opened", () => {
     // Both are `.sidebar-move-menu`; left open together, `_focusMoveMenu`
     // focuses whichever teleported first rather than the one just opened.
