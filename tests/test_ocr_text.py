@@ -384,6 +384,33 @@ def test_search_finds_a_tag_typed_as_it_is_written(
     assert pictures["photo"] in {row["id"] for row in response.json()}
 
 
+@pytest.mark.parametrize(
+    "query", ["woman,beach", "woman;beach", "woman/beach", "woman, beach"]
+)
+def test_search_splits_words_joined_by_a_comma_semicolon_or_slash(
+    server, client, pictures, query
+):
+    """A comma, semicolon or slash between two words separates them.
+
+    Kept as one word, "woman,beach" is too far from both "woman" and "beach"
+    for the tag match to find a picture tagged with the two.
+    """
+
+    def add_tags(session: Session):
+        session.add_all(
+            Tag(picture_id=pictures["photo"], tag=tag)
+            for tag in ("woman", "beach", "sunset", "sand", "sea", "summer")
+        )
+        session.commit()
+
+    server.vault.db.run_task(add_tags)
+
+    response = client.get("/pictures/search", params={"query": query})
+
+    assert response.status_code == 200, response.text
+    assert pictures["photo"] in {row["id"] for row in response.json()}
+
+
 @pytest.fixture(scope="module")
 def engine():
     """The real CLIP and SBERT models, on the CPU."""

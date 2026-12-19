@@ -1,3 +1,4 @@
+import re
 import sys
 import unicodedata
 
@@ -61,6 +62,11 @@ class PictureMetadataResponse(BaseModel):
     score: Optional[int] = None
     likeness_score: Optional[float] = None
     text_match: bool = False
+
+
+# What separates two words of a search query for the tag match: whitespace,
+# and the commas, semicolons and slashes people type between words.
+_QUERY_WORD_SEPARATORS = re.compile(r"[\s,;/]+")
 
 
 def _trim_punctuation(token: str) -> str:
@@ -445,13 +451,17 @@ def find_pictures_by_text(
         ) from exc
 
     def find_by_text(session, query, offset, limit):
-        # Split on whitespace, as the tag match splits the tags, then trim the
-        # punctuation around each word. Split on punctuation, "x-ray" and
-        # "it's" no longer match their own tag and an emoji is no word at all;
-        # untrimmed, "cat," no longer matches "cat".
+        # Split on whitespace, as the tag match splits the tags, and on the
+        # separators between words ("woman,beach"), then trim the punctuation
+        # around each word. Split on all punctuation, "x-ray" and "it's" no
+        # longer match their own tag and an emoji is no word at all; untrimmed,
+        # "cat," no longer matches "cat".
         words = [
             word
-            for word in (_trim_punctuation(token) for token in query.lower().split())
+            for word in (
+                _trim_punctuation(token)
+                for token in _QUERY_WORD_SEPARATORS.split(query.lower())
+            )
             if word
         ]
         semantic_offset = 0 if sort_mech else offset
