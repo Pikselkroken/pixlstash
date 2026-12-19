@@ -583,6 +583,8 @@
             'compact-mode': gridStore.compactMode,
             'touch-select-mode': touchSelectMode,
             'image-grid--justified': isJustifiedMode,
+            'image-grid--sort-pending': sortPending,
+            'image-grid--sort-settled': sortSettled,
           },
         ]"
         :style="gridContainerStyle"
@@ -628,8 +630,11 @@
                 getPictureStackId(img) === hoveredStackId,
               'image-card-cursor': img.idx === cursorIdx,
               'image-card--ghost': isImageGhosted(img),
+              'image-card--sort-held':
+                sortHeldId !== null && String(img.id) === sortHeldId,
             },
           ]"
+          :data-picture-id="img.id"
           :ref="(element) => setImageCardRef(img.idx, element)"
           :role="img.id && !isImageGhosted(img) ? 'row' : 'presentation'"
           :tabindex="imageCardTabIndex(img)"
@@ -1253,6 +1258,8 @@
           ref="selectionBarRef"
           :selected-count="selectedImageIds.length"
           :selected-expanded-count="selectedExpandedCount"
+          :delete-count="selectedDeleteCount"
+          :export-count="selectedExportCount"
           :selected-face-count="selectedFaceIds.length"
           :selected-group-name="selectedGroupName"
           :selected-sort="sortStore.selectedSort"
@@ -1471,6 +1478,7 @@ import {
   startExport,
   startFolderExport,
   getExportStatus,
+  cancelExport,
   downloadExport,
   listPicturesByIds,
   rotatePictures,
@@ -1556,6 +1564,7 @@ import {
   getStackPositionValue,
   groupCardsByStackId,
   indexCardsById,
+  rawRows,
   selectNewestStackMember,
   shouldShowStackBadge,
 } from "../../utils/stack.js";
@@ -1570,6 +1579,7 @@ import { useGridDragDrop } from "../../composables/useGridDragDrop.js";
 import { useStackOrdering } from "../../composables/useStackOrdering.js";
 import { useGridFetch } from "../../composables/useGridFetch.js";
 import { useGridScoring } from "../../composables/useGridScoring.js";
+import { useSortMotion } from "../../composables/useSortMotion.js";
 import { useGridKeyboardNav } from "../../composables/useGridKeyboardNav.js";
 import { debounce } from "../../utils/utils";
 import {
@@ -2951,6 +2961,12 @@ watch(
   },
 );
 
+// Above this many pictures a descriptions_changed event refreshes no cards.
+// Cards show no description, so a bulk reset or a folder's sidecar read-in
+// would only cost one metadata read per card. The rail and the lightbox
+// re-read their own picture from the same event.
+const MAX_DESCRIPTION_CARD_REFRESH = 50;
+
 watch(
   () => wsStore.wsDescriptionUpdate,
   (payload) => {
@@ -2962,6 +2978,7 @@ watch(
       ? payload.pictureIds
       : [];
     if (!pictureIds.length) return;
+    if (pictureIds.length > MAX_DESCRIPTION_CARD_REFRESH) return;
     for (const id of pictureIds) {
       refreshGridImage(id);
     }
@@ -3137,7 +3154,9 @@ function getVideoThumbnailSrc(img) {
   // Using buildMediaUrl here would add ?v=pixel_sha, causing two concurrent
   // requests to different URLs for the same file - the browser aborts one,
   // leaving the lightbox's <video> element stuck loading.
-  return `${props.backendUrl}/pictures/${img.id}.${img.format.toLowerCase()}`;
+  return appendShareToken(
+    `${props.backendUrl}/pictures/${img.id}.${img.format.toLowerCase()}`,
+  );
 }
 
 // ============================================================
@@ -4356,6 +4375,23 @@ function showLibraryMoveNotice(library, counts) {
   noticeStore[message.level](message.body, { key: "pictures-move" });
 }
 
+/**
+ * Whether deleting this tile takes its whole stack: a collapsed stack's cover
+ * stands for every member. A loose picture, a stack opened in the grid or in
+ * `expandedStacks`, or a load that keeps every member as its own tile (the
+ * Random sort, #3822) takes the tile alone. The Scrapheap button's count asks
+ * the same question, so it names what the delete will take.
+ */
+function deleteTakesWholeStack(img, expandedStacks = null) {
+  const stackId = getPictureStackId(img);
+  return Boolean(
+    stackId &&
+      loadFoldsStacks.value &&
+      !expandedStackIds.value.has(stackId) &&
+      !expandedStacks?.has(stackId),
+  );
+}
+
 // `idsOverride` scopes the delete to an explicit picture list (the lightbox
 // passes the picture on screen). When set, the grid selection is neither read
 // for the target NOR mutated as a side effect - the lightbox owns its own
@@ -4386,11 +4422,7 @@ async function deleteSelected(
   // holds only leaders, so we refetch to bring the promoted leader/members back.
   let deletedExpandedStackLeader = false;
   if (!isScrapheapSelection) {
-    const imageById = new Map(
-      (allGridImages.value || [])
-        .filter((img) => img && img.id != null)
-        .map((img) => [String(img.id), img]),
-    );
+    const imageById = indexCardsById(rawRows(allGridImages.value));
 
     const resolved = new Set();
     const collapsedStackIds = new Set();
@@ -4398,14 +4430,7 @@ async function deleteSelected(
     for (const id of baseIds) {
       const img = imageById.get(String(id));
       const stackId = getPictureStackId(img);
-      if (
-        !stackId ||
-        // The load kept every member as its own tile (the Random sort, #3822),
-        // so no tile stands for a whole stack.
-        !loadFoldsStacks.value ||
-        expandedStackIds.value.has(stackId) ||
-        expandedStacks?.has(stackId)
-      ) {
+      if (!deleteTakesWholeStack(img, expandedStacks)) {
         // No stack, or stack is expanded: delete only this picture.
         resolved.add(id);
         if (stackId && getStackPositionValue(img) === 0) {
@@ -4587,7 +4612,8 @@ async function deleteSelected(
       preserveScrollOnNextFetch.value = true;
       debouncedFetchAllGridImages();
     }
-    emit("refresh-sidebar");
+    // Lightbox deletes ask once per run of them (`handleLightboxDelete`).
+    if (!lightboxDelete) emit("refresh-sidebar");
     if (moveTo) {
       showLibraryMoveNotice(moveTo, {
         movedCount: movedIds.size,
@@ -5757,6 +5783,34 @@ const selectedExpandedCount = computed(() => {
   }
   return total;
 });
+
+// What the Scrapheap button will take, counted the way deleteSelected resolves
+// the selection: a collapsed stack whole, any other tile alone. In the
+// Scrapheap the purge takes the selection as it is.
+const selectedDeleteCount = computed(() => {
+  const ids = selectedImageIds.value;
+  if (isScrapheapView.value) return ids.length;
+  const seenStacks = new Set();
+  let total = 0;
+  for (const id of ids) {
+    const img = gridCardById.value.get(String(id));
+    if (!deleteTakesWholeStack(img)) {
+      total += 1;
+      continue;
+    }
+    const stackId = getPictureStackId(img);
+    if (seenStacks.has(stackId)) continue;
+    seenStacks.add(stackId);
+    total += Math.max(1, getStackBadgeCount(img));
+  }
+  return total;
+});
+
+// What Export will write for the selection, both ways (countExportPictures):
+// the pill names it before the Export panel opens.
+const selectedExportCount = computed(() =>
+  countExportPictures(selectedPictures.value),
+);
 // How many distinct picture ids the grid holds, cached with the grid.
 const gridPictureIdCount = computed(() => {
   let count = 0;
@@ -6276,7 +6330,7 @@ function runDeferredGridRefreshAfterImport() {
   }
   pendingGridRefreshAfterImport.value = false;
   preserveScrollOnNextFetch.value = true;
-  debouncedFetchAllGridImages({ force: true });
+  debouncedFetchAllGridImages({ force: true, preserveScroll: true });
   fetchAllPicturesCount();
 }
 
@@ -6310,6 +6364,7 @@ const _stackOps = {
   collapseStackImages: null,
   mapGridImages: null,
   syncExpandAllStacksFromFetchedImages: null,
+  reloadStackMembers: null,
   refreshExpandedStacksAfterFetch: null,
 };
 const lastGridVersionRefreshAt = ref(Date.now());
@@ -6524,7 +6579,7 @@ const allGridImagesLength = computed(() => allGridImages.value?.length ?? 0);
 // pictures, unprobed videos) fall back to square so justified packing never
 // divides by zero.
 const gridAspectRatios = computed(() =>
-  (allGridImages.value || []).map(displayedAspectRatio),
+  rawRows(allGridImages.value).map(displayedAspectRatio),
 );
 
 const {
@@ -6540,6 +6595,7 @@ const {
   bottomSpacerHeight,
   updateRowHeightFromGrid,
   recalculateVisibleRange,
+  releaseSquareAnchor,
   onGridScroll,
   scrollCursorIntoView,
   isJustifiedMode,
@@ -6977,6 +7033,7 @@ function getGridFetchContextSummary(fetchKey) {
 }
 
 function onGridFetchStart(payload) {
+  sortMotion.release();
   const loadId = Number(payload?.loadId) || 0;
   const startedAtMs = getNowMs();
   const context = getGridFetchContextSummary(payload?.fetchKey);
@@ -7199,6 +7256,7 @@ const {
     mapGridImages: (images) => _stackOps.mapGridImages(images),
     syncExpandAllStacksFromFetchedImages: () =>
       _stackOps.syncExpandAllStacksFromFetchedImages(),
+    reloadStackMembers: (rows) => _stackOps.reloadStackMembers(rows),
     refreshExpandedStacksAfterFetch: () =>
       _stackOps.refreshExpandedStacksAfterFetch(),
     resetThumbnailState,
@@ -7226,23 +7284,22 @@ usePublishTransientProgress(() => ({
 // shows its size as the "of N".
 const filterCountBaseQuery = computed(() => buildFilterCountBaseQuery());
 
-// ── Character membership undo/redo must reconcile a character grid ───
-// The history endpoint changes the face metadata and the operation store updates
+// ── Membership undo/redo must reconcile a view scoped by it ───────────
+// The history endpoint changes the membership and the operation store updates
 // its history/receipt, but the resulting pictures_changed event carries this
 // tab's own origin and is deliberately suppressed by the realtime grid sync.
-// That leaves a character view showing pictures whose assignment was just
-// undone or redone until an unrelated full refresh. Subscribe to the completed
-// shared history action, as DuplicateQueue does for its domain state, and
-// re-read only when character membership can affect the active grid.
-const CHARACTER_MEMBERSHIP_HISTORY_ACTIONS = new Set([
+// That leaves a person, project or set view showing pictures whose membership
+// was just undone or redone, and missing the ones it put back, until an
+// unrelated full refresh. A stack change is the same in every view: the grid
+// folds each stack to its cover, so an undone stack keeps its members hidden
+// and a redone one leaves them loose. Subscribe to the completed shared
+// history action, as DuplicateQueue does for its domain state, and re-read
+// only when the undone membership can affect the active grid.
+const MEMBERSHIP_HISTORY_ACTIONS = new Set([
   "undo",
   "undoTo",
   "undoBatchById",
   "redo",
-]);
-const CHARACTER_MEMBERSHIP_OP_TYPES = new Set([
-  "characters.assign",
-  "characters.unassign",
 ]);
 
 const isCharacterScopedView = computed(() => {
@@ -7257,8 +7314,30 @@ const isCharacterScopedView = computed(() => {
   ].includes(key);
 });
 
+// Operation type -> whether the active grid is scoped by what it changes.
+// Adding pictures to a set that belongs to a project also puts them in that
+// project, so a set change can move pictures in a project view too. Stack
+// changes, including the duplicate-review verdicts that stack or unstack
+// pictures, fold or unfold cards in any view.
+const setOrProjectScopedView = () =>
+  hasSetSelection.value || isProjectScopedView.value;
+const anyView = () => true;
+const MEMBERSHIP_OP_SCOPES = {
+  "stacks.create": anyView,
+  "stacks.dissolve": anyView,
+  "dedup.stack": anyView,
+  "dedup.split_stack": anyView,
+  "dedup.reopen": anyView,
+  "characters.assign": () => isCharacterScopedView.value,
+  "characters.unassign": () => isCharacterScopedView.value,
+  "pictures.project": () => isProjectScopedView.value,
+  "picture_sets.members.add": setOrProjectScopedView,
+  "picture_sets.members.remove": setOrProjectScopedView,
+  "picture_sets.members.replace": setOrProjectScopedView,
+};
+
 /** Operations a history action is about to touch, before its stack moves. */
-function characterMembershipHistoryTargets(name, args) {
+function membershipHistoryTargets(name, args) {
   if (name === "undo") {
     const id = args?.[0]?.operationId;
     const target =
@@ -7284,22 +7363,18 @@ function characterMembershipHistoryTargets(name, args) {
 }
 
 operationStore.$onAction(({ name, args, after }) => {
-  if (!CHARACTER_MEMBERSHIP_HISTORY_ACTIONS.has(name)) return;
-  const targets = characterMembershipHistoryTargets(name, args);
-  if (
-    !targets.some((op) =>
-      CHARACTER_MEMBERSHIP_OP_TYPES.has(String(op?.op_type || "")),
-    )
-  ) {
-    return;
-  }
+  if (!MEMBERSHIP_HISTORY_ACTIONS.has(name)) return;
+  const scopes = membershipHistoryTargets(name, args)
+    .map((op) => MEMBERSHIP_OP_SCOPES[String(op?.op_type || "")])
+    .filter(Boolean);
+  if (!scopes.length) return;
 
   after(async (result) => {
     // History actions return null on failure; `undoTo` returns the number of
     // operations actually reverted, including a partial successful walk. A
     // failed undo or redo must leave the current grid untouched.
     const succeeded = name === "undoTo" ? Number(result) > 0 : result != null;
-    if (!succeeded || !isCharacterScopedView.value) return;
+    if (!succeeded || !scopes.some((inScope) => inScope())) return;
     if (lightboxOpen.value) {
       pendingLightboxGridRefresh.value = true;
       return;
@@ -7308,6 +7383,60 @@ operationStore.$onAction(({ name, args, after }) => {
     await fetchAllGridImages({ force: true });
   });
 });
+
+// The same suppressed echo leaves an undone or redone rating, heart or other
+// in-place change on the cards: nothing local applied it, so the cards keep the
+// value from before the undo. The store names the pictures the history action
+// changed in place; re-read those cards, as a change from another tab would be.
+// Above the realtime layer's per-card cap one refetch is cheaper, and under the
+// open lightbox the refresh waits for close, like the other grid changes.
+const MAX_HISTORY_CARD_REFRESHES = 50;
+
+// A card re-read changes a card's value but not its place. When the undone or
+// redone rating or heart decides the grid's order or which pictures it holds,
+// the picture has to move, leave or come back, so the grid is read again.
+function historyChangeMovesCards(change) {
+  const fields = new Set(Object.values(change?.ratingFields ?? {}).flat());
+  if (
+    fields.has("score") &&
+    (isScoreSortActive() ||
+      isSmartScoreSortActive() ||
+      isCharacterLikenessSortActive() ||
+      filterStore.minScoreFilter != null ||
+      filterStore.maxScoreFilter != null ||
+      filterStore.unscoredOnlyFilter ||
+      filterStore.smartScoreBucketFilter != null)
+  ) {
+    return true;
+  }
+  return fields.has("favourite") && filterStore.favouriteOnlyFilter;
+}
+
+watch(
+  () => operationStore.lastHistoryChange,
+  (change) => {
+    const ids = change?.ids ?? [];
+    if (!ids.length) return;
+    if (lightboxOpen.value) {
+      pendingLightboxGridRefresh.value = true;
+      return;
+    }
+    if (
+      ids.length > MAX_HISTORY_CARD_REFRESHES ||
+      historyChangeMovesCards(change)
+    ) {
+      preserveScrollOnNextFetch.value = true;
+      void fetchAllGridImages({ force: true });
+      return;
+    }
+    for (const id of ids) {
+      void refreshGridImage(id, {
+        force: true,
+        serverRating: change.ratingFields?.[String(id)] ?? [],
+      });
+    }
+  },
+);
 
 // ============================================================
 // STACK ORDERING + EXPAND / COLLAPSE + REORDER DRAG
@@ -7325,6 +7454,7 @@ const {
   getStackCardColor,
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
+  reloadStackMembers,
   refreshExpandedStacksAfterFetch,
   loadExpandedStacksInView,
   expandAllStacks,
@@ -7412,6 +7542,7 @@ _stackOps.collapseStackImages = collapseStackImages;
 _stackOps.mapGridImages = mapGridImages;
 _stackOps.syncExpandAllStacksFromFetchedImages =
   syncExpandAllStacksFromFetchedImages;
+_stackOps.reloadStackMembers = reloadStackMembers;
 _stackOps.refreshExpandedStacksAfterFetch = refreshExpandedStacksAfterFetch;
 
 const selectedGroupName = ref("");
@@ -7465,6 +7596,8 @@ const {
   handleGuestConsentAccepted,
   handleGuestConsentRejected,
   initGuestSession,
+  isScoreSortActive,
+  isCharacterLikenessSortActive,
   isSmartScoreSortActive,
   getGridSmartScoreValue,
   invalidateVisibleThumbnailRanges,
@@ -7585,26 +7718,86 @@ function invalidateThumbnailIndex(index) {
   );
 }
 
+// The newest read started for each card. Reads of one card can finish out of
+// order (two undos in a row each re-read it), so only the latest one may write.
+let cardRefreshSeq = 0;
+const latestCardRefresh = new Map();
+
+/**
+ * Re-read one card from the server and merge it into the grid.
+ *
+ * @param {number|string} imageId - the picture to re-read.
+ * @param {Object} [options]
+ * @param {boolean} [options.force] - bypass the picture-info cache.
+ * @param {boolean} [options.smartScore] - ask for the smart score too.
+ * @param {string[]} [options.serverRating] - when given, the only rating
+ *   fields (`score`, `favourite`) to take from the server: the ones an undo or
+ *   redo set. The card keeps its own value for the others, because a star or
+ *   heart given just before the read may not be saved yet.
+ */
 async function refreshGridImage(imageId, options = {}) {
   if (!imageId) return;
   const dId = getPictureId(imageId);
-  const idx = allGridImages.value.findIndex(
-    (img) => getPictureId(img?.id) === dId,
-  );
-  if (idx === -1) return;
+  const findCard = () =>
+    allGridImages.value.findIndex((img) => getPictureId(img?.id) === dId);
+  const startIdx = findCard();
+  if (startIdx === -1) return;
+  const seq = ++cardRefreshSeq;
+  latestCardRefresh.set(dId, seq);
+  // The card as the read found it, to tell a local edit made during the read
+  // (a star or a heart) from a value the read is meant to replace.
+  const before = { ...allGridImages.value[startIdx] };
   const latestInfo = await fetchImageInfo(imageId, {
     smartScore: options?.smartScore === true || isSmartScoreSortActive(),
     force: options?.force === true,
   });
+  if (latestCardRefresh.get(dId) !== seq) return;
+  latestCardRefresh.delete(dId);
+  // Find the card again: a refetch that landed during the read rebuilt the
+  // grid, so the old index may hold another picture, or this one may be gone.
+  const idx = findCard();
+  if (idx === -1) return;
   if (latestInfo && !Array.isArray(latestInfo)) {
     const current = allGridImages.value[idx] || {};
+    const merged = { ...current, ...latestInfo };
+    // A field changed on the card during the read is newer than the read.
+    for (const key of Object.keys(latestInfo)) {
+      if (key in current && current[key] !== before[key]) {
+        merged[key] = current[key];
+      }
+    }
+    if (Array.isArray(options.serverRating)) {
+      for (const key of ["score", "favourite"]) {
+        if (key in current && !options.serverRating.includes(key)) {
+          merged[key] = current[key];
+        }
+      }
+    }
     const nextImages = allGridImages.value.slice();
     nextImages[idx] = {
-      ...current,
-      ...latestInfo,
+      ...merged,
       idx: current.idx ?? idx,
     };
     allGridImages.value = nextImages;
+    // The fetched row too, as a rating or heart given here does: expanding or
+    // collapsing stacks rebuilds the cards from it, and would put the value
+    // from before an undo back on the card.
+    const rows = lastFetchedGridImages.value;
+    const rowIdx = Array.isArray(rows)
+      ? rows.findIndex((img) => getPictureId(img?.id) === dId)
+      : -1;
+    if (rowIdx !== -1) {
+      const row = rows[rowIdx];
+      const nextRow = { ...row };
+      for (const key of ["score", "favourite"]) {
+        if (key in latestInfo) nextRow[key] = merged[key];
+      }
+      if (nextRow.score !== row.score || nextRow.favourite !== row.favourite) {
+        const nextRows = rows.slice();
+        nextRows[rowIdx] = nextRow;
+        lastFetchedGridImages.value = nextRows;
+      }
+    }
   }
   if (sortStore.selectedSort === LIKENESS_GROUPS_SORT_KEY) {
     const stackIndex = getStackIndexFromItem(allGridImages.value[idx]);
@@ -7821,6 +8014,8 @@ function closeLightbox(returnToOrigin = true) {
   // Read before the lightbox goes: the picture it ended on, not the one it
   // was opened on.
   const lastShown = lightboxRef.value?.currentPicture?.() ?? null;
+  // Before anything below counts on the grid's rows or their places.
+  collapseEndedGhosts();
   lightboxOpen.value = false;
   lightboxImageId.value = null;
   lightboxInitialExpandedStackIds.value = [];
@@ -7892,7 +8087,7 @@ function closeLightbox(returnToOrigin = true) {
  */
 function selectAndRevealPicture(picture) {
   if (picture?.id == null) return;
-  const list = allGridImages.value || [];
+  const list = rawRows(allGridImages.value);
   let idx = list.findIndex((img) => String(img?.id) === String(picture.id));
   const stackId = getPictureStackId(picture);
   if (idx < 0 && stackId) {
@@ -7931,6 +8126,7 @@ function fetchThumbnailsForRangeNow(start, end, reason = "manual-now") {
 }
 
 function _resetGridState({ keepSelection = false } = {}) {
+  sortMotion.cancel();
   gridReady.value = false;
   emptyStateDelayPassed.value = false;
   resetThumbnailState();
@@ -7954,13 +8150,30 @@ function _resetGridState({ keepSelection = false } = {}) {
 // Random sort's seed.
 const SORT_ONLY_WATCH_INDICES = [10, 11, 12, 15];
 
+const sortMotion = useSortMotion(scrollWrapper, gridContainer);
+const { sortPending, sortHeldId, sortSettled } = sortMotion;
+// The pulse points at what the sort kept selected, so a new choice ends it.
+// While the order still loads, the new choice is the one that is kept.
+watch(selectedImageIds, () => {
+  if (sortSettled.value) sortMotion.cancel();
+  if (sortPending.value) sortHeldId.value = clickedSelectionId();
+});
+
+/** The selected picture last clicked, else the first selected one, or null. */
+function clickedSelectionId() {
+  const selected = selectedImageIds.value.map(String);
+  const clicked = String(lastSelectedImageId.value);
+  return selected.includes(clicked) ? clicked : (selected[0] ?? null);
+}
+
 /**
  * After a new sort (#3823): drop selected pictures the rebuilt grid does not
  * show, such as members of a stack the reset closed, so an action on the
- * selection never reaches a picture the user cannot see. Then bring the
- * chosen picture into view at its new place, with the keyboard cursor on it.
+ * selection never reaches a picture the user cannot see. Then put the keyboard
+ * cursor on the picture to follow, and answer with its grid index: the one
+ * last clicked, else the first selected one in the new order, else -1.
  */
-function followSelectionAfterSort({ reveal = true } = {}) {
+function keepShownSelectionAfterSort() {
   const shown = gridCardById.value;
   const kept = selectedImageIds.value.filter((id) => shown.has(String(id)));
   if (kept.length !== selectedImageIds.value.length) {
@@ -7972,21 +8185,104 @@ function followSelectionAfterSort({ reveal = true } = {}) {
   ) {
     lastSelectedImageId.value = null;
   }
-  if (!reveal || !kept.length) return;
-  // The picture last clicked, else the first selected one in the new order.
   const keptIds = new Set(kept.map(String));
-  const anchor = lastSelectedImageId.value;
+  const anchor = String(lastSelectedImageId.value);
   const idx = allGridImages.value.findIndex((img) =>
-    anchor != null
-      ? String(img?.id) === String(anchor)
+    keptIds.has(anchor)
+      ? String(img?.id) === anchor
       : keptIds.has(String(img?.id)),
   );
-  if (idx < 0) return;
-  cursorIdx.value = idx;
+  cursorIdx.value = idx < 0 ? null : idx;
+  return idx;
+}
+
+/** Bring the selection into view once a new order has loaded from empty. */
+function followSelectionAfterSort({ reveal = true } = {}) {
+  const idx = keepShownSelectionAfterSort();
+  if (!reveal || idx < 0) return;
   void nextTick(() => {
     scrollCursorIntoView(idx, { center: true });
     recalculateVisibleRange();
   });
+}
+
+/**
+ * Put the new order on screen round the picture the reader is on: at the
+ * height it had, or in the middle when it was out of sight. `apply` replaces
+ * the list. See `useSortMotion` for what is drawn on the way.
+ */
+async function swapInNewSort(apply) {
+  const wrapper = scrollWrapper.value;
+  if (!wrapper) {
+    // The grid closed while the order was loading.
+    apply();
+    return;
+  }
+  const before = sortMotion.cardsOnScreen();
+  const oldCards = gridCardById.value;
+  apply();
+  const idx = keepShownSelectionAfterSort();
+  const id = idx < 0 ? null : String(allGridImages.value[idx].id);
+  const seen = sortMotion.isSeen(before.get(id)) ? before.get(id).at : null;
+  const place = () => {
+    if (seen) {
+      releaseSquareAnchor();
+      wrapper.scrollTop = gridItemTopOffset(idx) - seen.y;
+    } else if (idx >= 0) {
+      scrollCursorIntoView(idx, { center: true });
+    } else {
+      wrapper.scrollTop = 0;
+    }
+    recalculateVisibleRange();
+  };
+  // Twice: the first is for the cards to render, and can be cut short by the
+  // height of the old list, the second is in the new one.
+  place();
+  // Now, not after the scroll debounce, so the cards that arrive have pictures.
+  fetchThumbnailsForRangeNow(
+    visibleStart.value,
+    visibleEnd.value,
+    "sort-visible",
+  );
+  await nextTick();
+  place();
+  await nextTick();
+  if (seen) {
+    // The rows start a few px below their offset. Measured, not assumed.
+    const now = sortMotion.cardsOnScreen().get(id);
+    if (now) wrapper.scrollTop += now.at.y - seen.y;
+  }
+  const newCards = gridCardById.value;
+  await sortMotion.play(before, {
+    heldId: seen ? id : null,
+    selected: new Set(selectedImageIds.value.map(String)),
+    oldIndex: (cardId) => oldCards.get(cardId)?.idx,
+    newIndex: (cardId) => newCards.get(cardId)?.idx,
+  });
+}
+
+/** A new sort with a selection on screen: the old grid stays until it loads. */
+function resortRoundSelection() {
+  // As a reset does: a new order starts with its stacks closed.
+  expandedStackIds.value = new Set();
+  expandedStackMembers.value = new Map();
+  expandedStackLoading.value = new Set();
+  let swapped = false;
+  const fetched = fetchAllGridImages({
+    force: true,
+    showProgress: true,
+    swapImages: (apply) => {
+      swapped = true;
+      swapInNewSort(apply).catch((e) => {
+        // The new order is in the grid; only its motion or place is wrong.
+        console.error("Could not move the grid to the new sort order:", e);
+        sortMotion.cancel();
+      });
+    },
+  });
+  // After the call: any load that starts releases a hold (`onGridFetchStart`).
+  sortMotion.hold(clickedSelectionId());
+  return fetched.then((result) => ({ result, swapped }));
 }
 
 watch(
@@ -8040,13 +8336,19 @@ watch(
     if (next[0] !== prev?.[0] || next[1] !== prev?.[1]) {
       dropSearchesForViewChange(next[0], next[1]);
     }
-    if (scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
     // A new sort mostly shows the same pictures in a new order, so the
     // selection stays, and the pictures it no longer shows drop out of it once
     // the grid is rebuilt (a "Similarity to" sort can show fewer). Anything
     // else here starts again with nothing selected.
     const sortOnly = changedOnlyAt(next, prev, SORT_ONLY_WATCH_INDICES);
-    _resetGridState({ keepSelection: sortOnly });
+    const roundSelection =
+      sortOnly &&
+      !lightboxOpen.value &&
+      selectedImageIds.value.some((id) => gridCardById.value.has(String(id)));
+    if (!roundSelection) {
+      if (scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
+      _resetGridState({ keepSelection: sortOnly });
+    }
     updateSelectedGroupName();
     // The counts read only the person, the sets and the project (indices 0-2,
     // 7 and 8); a set-overlap view's count is written by the grid fetch below.
@@ -8055,13 +8357,21 @@ watch(
     }
     debouncedFetchAllGridImages.cancel();
     const fetchKey = buildGridFetchKey();
-    const fetched = fetchAllGridImages({ force: true, showProgress: true });
+    const fetched = roundSelection
+      ? resortRoundSelection()
+      : fetchAllGridImages({ force: true, showProgress: true }).then(
+          (result) => ({ result, swapped: false }),
+        );
     if (sortOnly) {
-      fetched.then((result) => {
+      fetched.then(({ result, swapped }) => {
         // A newer view change owns the grid now, and it prunes or clears the
         // selection itself. Under the lightbox the rows wait until it closes,
         // and closing it selects the picture it ended on.
-        if (fetchKey !== buildGridFetchKey() || lightboxOpen.value) return;
+        if (fetchKey !== buildGridFetchKey()) return;
+        // The swap has placed the selection already (`swapInNewSort`).
+        if (swapped) return;
+        sortMotion.release();
+        if (lightboxOpen.value) return;
         // A failed load still prunes, to what it left on screen.
         if (result?.success || result?.error) {
           followSelectionAfterSort({ reveal: result.success === true });
@@ -9177,6 +9487,7 @@ function openLightboxSegmentDialog() {
 // and never queue auto-repeats or a second delete of the last visible picture.
 const pendingLightboxDeletes = new Set();
 let lightboxDeleteTail = Promise.resolve();
+let sidebarOwedForLightboxDeletes = false;
 
 async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
   const requested = options?.ids ?? (img?.id == null ? [] : [img.id]);
@@ -9222,12 +9533,17 @@ async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
       gesture,
     );
     if (!gesture.cancelled && removed.length) {
+      sidebarOwedForLightboxDeletes = true;
       leaveDeletedLightboxPictures(removed);
     }
   } finally {
     clearPreview?.();
     unregister();
     for (const id of ids) pendingLightboxDeletes.delete(String(id));
+    if (sidebarOwedForLightboxDeletes && !pendingLightboxDeletes.size) {
+      sidebarOwedForLightboxDeletes = false;
+      emit("refresh-sidebar");
+    }
     release();
   }
 }
@@ -9605,7 +9921,7 @@ watch(ghostedIdSet, (set) => {
 watch(allGridImages, () => {
   if (operationStore.ghostState !== GHOST_PENDING) return;
   const present = new Set(
-    (allGridImages.value || []).map((img) => String(getPictureId(img?.id))),
+    rawRows(allGridImages.value).map((img) => String(getPictureId(img?.id))),
   );
   const anyGone = operationStore.ghostPictureIds.some(
     (id) => !present.has(String(getPictureId(id))),
@@ -9613,15 +9929,36 @@ watch(allGridImages, () => {
   if (anyGone) operationStore.dropGhosts();
 });
 
-// The store hands back the ids whose window has closed.
+// The store hands back the ids whose window has closed. Behind an open
+// lightbox nobody sees the gap close, and each delete there ends the one
+// before it: rebuilding a large grid per delete held up the next one (#4156).
+// They are dropped together once the deletes pause, or as the lightbox closes.
+const LIGHTBOX_COLLAPSE_DELAY_MS = 1000;
+let ghostCollapseTimer = null;
+
+function collapseEndedGhosts() {
+  clearTimeout(ghostCollapseTimer);
+  ghostCollapseTimer = null;
+  const doomed = operationStore.takeCollapsingGhosts();
+  if (doomed.length) void collapseGhostedImages(doomed);
+}
+
 watch(
   () => operationStore.collapsingPictureIds,
   (ids) => {
     if (!ids || !ids.length) return;
-    const doomed = operationStore.takeCollapsingGhosts();
-    if (doomed.length) void collapseGhostedImages(doomed);
+    if (!lightboxOpen.value) {
+      collapseEndedGhosts();
+      return;
+    }
+    clearTimeout(ghostCollapseTimer);
+    ghostCollapseTimer = setTimeout(
+      collapseEndedGhosts,
+      LIGHTBOX_COLLAPSE_DELAY_MS,
+    );
   },
 );
+onUnmounted(() => clearTimeout(ghostCollapseTimer));
 
 /** Pixel top of a grid item, in whichever layout mode is active. */
 function gridItemTopOffset(index) {
@@ -9690,7 +10027,7 @@ async function collapseGhostedImages(ids) {
     const doomed = new Set(
       ids.map((id) => String(getPictureId(id))).filter((id) => id !== "null"),
     );
-    const list = allGridImages.value || [];
+    const list = rawRows(allGridImages.value);
     for (let i = 0; i < list.length; i += 1) {
       const pictureId = getPictureId(list[i]?.id);
       if (pictureId === null || doomed.has(String(pictureId))) continue;
@@ -9708,7 +10045,7 @@ async function collapseGhostedImages(ids) {
 
   if (anchorId === null || !wrapper) return;
   await nextTick();
-  const newIndex = (allGridImages.value || []).findIndex(
+  const newIndex = rawRows(allGridImages.value).findIndex(
     (img) => getPictureId(img?.id) === anchorId,
   );
   if (newIndex < 0) return;
@@ -9730,9 +10067,11 @@ function removeImagesById(imageIds) {
     imageIds.map((id) => getPictureId(id)).filter((id) => id !== null),
   );
   const removeId = (img) => dIds.has(getPictureId(img?.id));
-  allGridImages.value = allGridImages.value.filter((img) => !removeId(img));
+  allGridImages.value = rawRows(allGridImages.value).filter(
+    (img) => !removeId(img),
+  );
   if (Array.isArray(lastFetchedGridImages.value)) {
-    lastFetchedGridImages.value = lastFetchedGridImages.value.filter(
+    lastFetchedGridImages.value = rawRows(lastFetchedGridImages.value).filter(
       (img) => !removeId(img),
     );
   }
@@ -9758,7 +10097,8 @@ function removeImagesById(imageIds) {
 /**
  * How many pictures an export of *images* writes: `covers` counts a stack once,
  * as the server exports it by default; `all` counts every picture in it, by
- * its badge or by the members drawn, whichever is more.
+ * its badge or by the members drawn, whichever is more. The server folds only
+ * live stacks, so in the Scrapheap every binned picture counts on its own.
  */
 function countExportPictures(images) {
   const stacks = new Map();
@@ -9766,7 +10106,7 @@ function countExportPictures(images) {
   for (const img of images) {
     if (!img?.id) continue;
     const stackId = getPictureStackId(img);
-    if (stackId == null) {
+    if (stackId == null || isScrapheapView.value) {
       singles += 1;
       continue;
     }
@@ -9781,15 +10121,8 @@ function countExportPictures(images) {
 }
 
 function getExportCount() {
-  const selected = new Set(
-    selectedImageIds.value.map((id) => String(getPictureId(id))),
-  );
   return {
-    selectedCount: countExportPictures(
-      allGridImages.value.filter((img) =>
-        selected.has(String(getPictureId(img?.id))),
-      ),
-    ),
+    selectedCount: selectedExportCount.value,
     totalCount: countExportPictures(allGridImages.value),
   };
 }
@@ -9913,7 +10246,8 @@ async function exportCurrentViewToZip(options = {}) {
       throw new Error("Missing task_id from export response.");
     }
 
-    // No deadline: the server ends every export as completed or failed, and
+    // No deadline: the server ends every export as completed, failed or
+    // cancelled, and
     // answers 404 once it has lost the task. A large export can run well past
     // ten minutes. A status request with no answer is sent again, since the
     // export runs on without the connection, and Abort or closing the grid
@@ -9921,9 +10255,7 @@ async function exportCurrentViewToZip(options = {}) {
     let downloadUrl = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
-        exportProgress.status = "cancelled";
-        exportProgress.message = "Export cancelled.";
-        exportProgress.visible = false;
+        await endCancelledExport(taskId);
         return;
       }
       let statusBody;
@@ -9951,13 +10283,17 @@ async function exportCurrentViewToZip(options = {}) {
       if (status === "failed") {
         throw new Error("Export failed on server.");
       }
+      // A cancel sent from elsewhere by the same starter. Ending it here
+      // also drops the task on the server.
+      if (status === "cancelled") {
+        await endCancelledExport(taskId);
+        return;
+      }
       await sleep(1000);
     }
 
     if (exportProgress.cancelRequested) {
-      exportProgress.status = "cancelled";
-      exportProgress.message = "Export cancelled.";
-      exportProgress.visible = false;
+      await endCancelledExport(taskId);
       return;
     }
 
@@ -9992,6 +10328,49 @@ async function exportCurrentViewToZip(options = {}) {
 function abortExport() {
   if (!exportProgress.visible) return;
   exportProgress.cancelRequested = true;
+}
+
+/**
+ * End an export the person aborted, on the server as well as here. Without
+ * the cancel, the server built the whole ZIP, or wrote every picture into the
+ * folder and opened it, after the card had already said "cancelled".
+ *
+ * A folder export (one with a `destination`) says "stopped" only once the
+ * server has taken the cancel: otherwise it keeps writing into the person's
+ * folder. The server answers "completed" when every picture was already
+ * written, and then the export is reported as finished. A ZIP that was not
+ * stopped is only a file nobody downloads, which the server removes later,
+ * and a share token is never allowed to cancel, so that case stays quiet.
+ */
+async function endCancelledExport(taskId, { destination = null } = {}) {
+  exportProgress.status = "cancelled";
+  exportProgress.message = "Export cancelled.";
+  exportProgress.visible = false;
+  let answer;
+  try {
+    answer = await cancelExport(taskId);
+  } catch (err) {
+    console.warn("[EXPORT] The server did not take the cancel for", taskId, err);
+    if (destination) {
+      noticeStore.warning(
+        "Could not stop the export on the server. It may keep writing pictures into the folder.",
+        { key: "export-folder" },
+      );
+    }
+    return;
+  }
+  if (!destination) return;
+  if (answer?.status === "completed") {
+    noticeStore.info(
+      `The export finished before it could be stopped. The pictures are in ${destination}.`,
+      { key: "export-folder" },
+    );
+    return;
+  }
+  noticeStore.info(
+    "Export stopped. The pictures written so far stay in the folder.",
+    { key: "export-folder" },
+  );
 }
 
 // Local-owner counterpart to exportCurrentViewToZip (#291): writes straight
@@ -10063,9 +10442,7 @@ async function exportCurrentViewToFolder(options = {}) {
     let completedBody = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
-        exportProgress.status = "cancelled";
-        exportProgress.message = "Export cancelled.";
-        exportProgress.visible = false;
+        await endCancelledExport(taskId, { destination });
         return;
       }
       let statusBody;
@@ -10091,16 +10468,16 @@ async function exportCurrentViewToFolder(options = {}) {
       if (status === "failed") {
         throw new Error("Export failed on server.");
       }
+      // As in exportCurrentViewToZip.
+      if (status === "cancelled") {
+        await endCancelledExport(taskId, { destination });
+        return;
+      }
       await sleep(1000);
     }
 
-    if (exportProgress.cancelRequested) {
-      exportProgress.status = "cancelled";
-      exportProgress.message = "Export cancelled.";
-      exportProgress.visible = false;
-      return;
-    }
-
+    // An Abort that came while the last poll was answering "completed" is too
+    // late: every picture is written and the folder is open, so say so.
     const count = exportProgress.processed;
     // The folder the picker returned, not one read back off the status route:
     // that route is any_token (a share token polls its own ZIP export through
