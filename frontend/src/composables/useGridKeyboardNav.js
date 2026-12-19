@@ -205,6 +205,81 @@ export function useGridKeyboardNav(
   }
 
   /**
+   * Where Page Up or Page Down takes the cursor: one viewport of rows from it,
+   * on the nearest picture that is not a ghost. Plain and Shift paging share
+   * it, so a page is the same distance with or without a selection.
+   *
+   * @param {number} direction - 1 for Page Down, -1 for Page Up.
+   * @returns {number|null} null with no cursor, or when every picture that
+   *   way is a ghost (leave the cursor put).
+   */
+  function pageTargetIndex(direction) {
+    const total = allGridImages.value.length;
+    if (total === 0 || cursorIdx.value === null) return null;
+    const cols = Math.max(1, gridStore.columns || 1);
+    const packedLayout = activeJustifiedLayout();
+    let newIdx;
+    if (packedLayout) {
+      // Page by VISUAL rows: find the packed row one viewport height away
+      // from the cursor's row via the exact row offsets, then land on the
+      // nearest-center item of that row (rowsPerPage × cols is meaningless
+      // when items-per-row varies).
+      const viewportHeight = scrollWrapper.value?.clientHeight || 0;
+      const currentRow = rowOfIndex(packedLayout.rowStarts, cursorIdx.value);
+      let rowDelta;
+      if (viewportHeight > 0) {
+        const targetY =
+          packedLayout.rowOffsets[currentRow] + direction * viewportHeight;
+        const targetRow = rowAtOffset(
+          packedLayout.rowOffsets,
+          Math.max(0, targetY),
+        );
+        rowDelta = targetRow - currentRow;
+        // A viewport shorter than one row must still move.
+        if (rowDelta === 0) rowDelta = direction;
+      } else {
+        // No measurable viewport: same 5-row fallback as the square path.
+        rowDelta = direction * 5;
+      }
+      newIdx = verticalNeighborIndex(
+        packedLayout,
+        JUSTIFIED_ROW_GAP,
+        cursorIdx.value,
+        rowDelta,
+      );
+    } else {
+      const rowsPerPage = scrollWrapper.value
+        ? Math.max(
+            1,
+            Math.floor(scrollWrapper.value.clientHeight / rowHeight.value),
+          )
+        : 5;
+      const delta = rowsPerPage * cols;
+      newIdx =
+        direction > 0
+          ? Math.min(total - 1, cursorIdx.value + delta)
+          : Math.max(0, cursorIdx.value - delta);
+    }
+    return skipGhosts(newIdx, direction);
+  }
+
+  /**
+   * Whether a paging key is the grid's to move the cursor with: nothing is
+   * open over the grid, and focus is on a tile or on no control at all. With
+   * focus on a control elsewhere the grid only scrolls, and focus stays put.
+   */
+  function gridOwnsJumpKey(event) {
+    if (lightboxOpen.value || reviewOverlayOpen?.value) return false;
+    if (toolbarSelectionMenuOpen?.value || modalDialogOpen()) return false;
+    const target = event?.target;
+    if (!(target instanceof Node)) return false;
+    if (target === document.body || target === document.documentElement) {
+      return true;
+    }
+    return scrollWrapper.value?.contains(target) === true;
+  }
+
+  /**
    * Make cover / Move earlier / Move later on the cursor's picture, when it is
    * in an open stack. The cursor follows the picture to its new place.
    *
@@ -277,6 +352,24 @@ export function useGridKeyboardNav(
       // Only update if changed
       if (scrollWrapper.value.scrollTop !== newScrollTop) {
         scrollWrapper.value.scrollTop = newScrollTop;
+      }
+    }
+    // Plain PageUp/PageDown take the cursor along by the same page, so it
+    // stays on screen; the selection is left as it is. Shift+PageUp/PageDown
+    // move it in handleKeyDown, where they also extend the selection.
+    if (
+      (key === "PageUp" || key === "PageDown") &&
+      !event?.shiftKey &&
+      !event?.ctrlKey &&
+      !event?.metaKey &&
+      !event?.altKey &&
+      gridOwnsJumpKey(event)
+    ) {
+      const landed = pageTargetIndex(key === "PageDown" ? 1 : -1);
+      if (landed !== null) {
+        cursorIdx.value = landed;
+        scrollCursorIntoView(landed);
+        focusCursor(landed);
       }
     }
   }
@@ -471,56 +564,8 @@ export function useGridKeyboardNav(
     ) {
       // Shift+PageDown/Up: extend selection by a viewport's worth of rows
       event.preventDefault();
-      const total = allGridImages.value.length;
-      if (total === 0) return;
-      const cols = Math.max(1, gridStore.columns || 1);
-      const packedLayout = activeJustifiedLayout();
-      let newIdx;
-      if (packedLayout) {
-        // Page by VISUAL rows: find the packed row one viewport height away
-        // from the cursor's row via the exact row offsets, then land on the
-        // nearest-center item of that row (rowsPerPage × cols is meaningless
-        // when items-per-row varies).
-        const direction = event.key === "PageDown" ? 1 : -1;
-        const viewportHeight = scrollWrapper.value?.clientHeight || 0;
-        const currentRow = rowOfIndex(packedLayout.rowStarts, cursorIdx.value);
-        let rowDelta;
-        if (viewportHeight > 0) {
-          const targetY =
-            packedLayout.rowOffsets[currentRow] + direction * viewportHeight;
-          const targetRow = rowAtOffset(
-            packedLayout.rowOffsets,
-            Math.max(0, targetY),
-          );
-          rowDelta = targetRow - currentRow;
-          // A viewport shorter than one row must still move.
-          if (rowDelta === 0) rowDelta = direction;
-        } else {
-          // No measurable viewport: same 5-row fallback as the square path.
-          rowDelta = direction * 5;
-        }
-        newIdx = verticalNeighborIndex(
-          packedLayout,
-          JUSTIFIED_ROW_GAP,
-          cursorIdx.value,
-          rowDelta,
-        );
-      } else {
-        const rowsPerPage = scrollWrapper.value
-          ? Math.max(
-              1,
-              Math.floor(scrollWrapper.value.clientHeight / rowHeight.value),
-            )
-          : 5;
-        const delta = rowsPerPage * cols;
-        newIdx =
-          event.key === "PageDown"
-            ? Math.min(total - 1, cursorIdx.value + delta)
-            : Math.max(0, cursorIdx.value - delta);
-      }
-      const landed = skipGhosts(newIdx, event.key === "PageDown" ? 1 : -1);
-      if (landed === null) return;
-      newIdx = landed;
+      const newIdx = pageTargetIndex(event.key === "PageDown" ? 1 : -1);
+      if (newIdx === null) return;
       cursorIdx.value = newIdx;
       const anchorIndex =
         lastSelectedImageId != null

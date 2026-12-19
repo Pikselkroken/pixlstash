@@ -443,6 +443,59 @@ describe("useGridKeyboardNav - justified vertical navigation", () => {
     expect(deps.selectedImageIds.value).toEqual(["a", "b", "c", "d", "e", "f"]);
   });
 
+  // Plain paging used to scroll the grid and leave the cursor off screen, so
+  // the next arrow key jumped the view back to it.
+  it("plain PageDown/PageUp take the cursor a page along, selection untouched", () => {
+    const { onGlobalKeyPress, deps, focusCursor } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 0,
+      // Two 128px rows of four columns fit the 256px viewport.
+      scrollWrapper: { clientHeight: 256, scrollTop: 0, scrollHeight: 384 },
+    });
+    onGlobalKeyPress("PageDown", { target: document.body });
+    expect(deps.cursorIdx.value).toBe(8);
+    expect(focusCursor).toHaveBeenLastCalledWith(8);
+    onGlobalKeyPress("PageUp", { target: document.body });
+    expect(deps.cursorIdx.value).toBe(0);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+  });
+
+  it("plain PageDown pages the cursor by VISUAL rows when justified", () => {
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 0,
+      justified: JUSTIFIED_FIXTURE,
+      scrollWrapper: { clientHeight: 490, scrollTop: 0 },
+    });
+    onGlobalKeyPress("PageDown", { target: document.body });
+    expect(deps.cursorIdx.value).toBe(5);
+    expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+  });
+
+  it("plain PageDown only scrolls with focus on a control outside the grid", () => {
+    const button = document.createElement("button");
+    document.body.appendChild(button);
+    const wrapper = {
+      clientHeight: 256,
+      scrollTop: 0,
+      scrollHeight: 384,
+      contains: () => false,
+    };
+    try {
+      const { onGlobalKeyPress, deps, focusCursor } = makeNav({
+        images: NINE_IMAGES,
+        cursorIdx: 0,
+        scrollWrapper: wrapper,
+      });
+      onGlobalKeyPress("PageDown", { target: button });
+      expect(wrapper.scrollTop).toBe(128);
+      expect(deps.cursorIdx.value).toBe(0);
+      expect(focusCursor).not.toHaveBeenCalled();
+    } finally {
+      button.remove();
+    }
+  });
+
   it("square mode keeps the uniform index ± columns arithmetic", () => {
     const { handleKeyDown, deps } = makeNav({
       images: NINE_IMAGES,
