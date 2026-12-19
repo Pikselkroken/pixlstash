@@ -609,6 +609,11 @@ describe("Extend's handles", () => {
     // The picture's right edge, which is where the frame starts, drawn at
     // Extend's fit (the stubbed rect does not move with it).
     const { scale } = wrapper.vm.extendFitted;
+    // Vue drops an event stamped no later than the listener was attached, and
+    // the lightbox's own capture listener stamps this one on its way down. So
+    // the layer, attached just now, needs the clock to have moved on.
+    const attachedBy = Date.now();
+    while (Date.now() <= attachedBy) await flush();
     layer.element.dispatchEvent(
       new MouseEvent("pointermove", {
         clientX: 800 * scale,
