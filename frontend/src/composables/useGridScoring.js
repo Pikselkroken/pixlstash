@@ -786,10 +786,19 @@ export function useGridScoring({
 
     if (!entries.length) return;
 
-    await applyScoresByEntries(entries, {
-      updateSort: true,
-      emitRefreshSidebar: true,
-    });
+    try {
+      await applyScoresByEntries(entries, {
+        updateSort: true,
+        emitRefreshSidebar: true,
+      });
+    } catch (e) {
+      console.error("Failed to set scores", e);
+      // Nothing was stored, so no WS echo comes to consume the skip.
+      skipNextWsRefresh.value = false;
+      noticeStore.error(`Couldn't set those scores. ${errorDetail(e)}`, {
+        key: "score-set",
+      });
+    }
   }
 
   // FAVOURITES
