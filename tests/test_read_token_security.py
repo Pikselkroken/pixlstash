@@ -2378,6 +2378,63 @@ class TestResourceScopedReadTokenIsolation:
             with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
                 assert zf.namelist(), "the creator's export came back empty"
 
+    def test_only_the_starter_can_cancel_an_export(self, env):
+        """Abort on an export reaches only the export its sender started.
+
+        A share token cannot send the POST at all. The owner cancelling a
+        share token's export gets the unknown-id 404, and that export is
+        still there to download. The owner can cancel the owner's own.
+        """
+        api = env.server.api
+        status_path = f"{API}/pictures/export/status"
+        cancel = f"{API}/pictures/export/cancel/{{task_id}}"
+        assert_real_route(
+            api,
+            "POST",
+            cancel.format(task_id="x"),
+            template=f"{API}/pictures/export/cancel/{{task_id}}",
+        )
+        owner = env.owner_client
+        token_a = bearer_client(env.server, env.token_a)
+
+        def completed_export(client) -> str:
+            r = client.get(f"{API}/pictures/export")
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                sr = client.get(status_path, params={"task_id": task_id})
+                assert sr.status_code == 200, sr.text
+                if sr.json()["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert sr.json()["status"] == "completed", sr.json()
+            return task_id
+
+        owners = completed_export(owner)
+        tokens = completed_export(token_a)
+
+        for task_id in (owners, tokens):
+            r = token_a.post(cancel.format(task_id=task_id))
+            assert r.status_code == 403, r.text
+        unknown = owner.post(
+            cancel.format(task_id="00000000-0000-4000-8000-000000000000")
+        )
+        assert unknown.status_code == 404, unknown.text
+        r = owner.post(cancel.format(task_id=tokens))
+        assert (r.status_code, r.json()) == (unknown.status_code, unknown.json())
+
+        r = token_a.get(f"{API}/pictures/export/download/{tokens}")
+        assert r.status_code == 200, r.text
+        with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+            assert zf.namelist(), "the share token's export came back empty"
+
+        r = owner.post(cancel.format(task_id=owners))
+        assert r.status_code == 200, r.text
+        assert r.json() == {"status": "completed"}
+        r = owner.get(status_path, params={"task_id": owners})
+        assert r.status_code == 404, r.text
+
     def test_an_export_with_no_starter_is_refused_not_recorded(self, env, monkeypatch):
         """A request that names no starter cannot start an export.
 
