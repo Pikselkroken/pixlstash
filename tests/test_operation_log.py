@@ -26,6 +26,7 @@ Covers the three things the design rests on:
    redo and the undo state do not grow with the length of the history.
 """
 
+import asyncio
 import gc
 import io
 import json
@@ -1795,6 +1796,101 @@ def test_undo_refuses_to_change_the_members_of_a_set_locked_since(client, server
     lock(False)
     assert client.post(f"{API}/operations/undo").status_code == 200
     assert server.vault.db.run_task(members) == sorted([keep, removed])
+
+
+# ---------------------------------------------------------------------------
+# Live-update source of an edit
+# ---------------------------------------------------------------------------
+
+
+class _CaptureWS:
+    """An owner WebSocket stand-in that records the frames it is sent."""
+
+    def __init__(self):
+        self.received = []
+
+    async def send_json(self, payload):
+        self.received.append(payload)
+
+
+def _edit_frames(monkeypatch, client, server, headers):
+    """The wire frames an owner socket gets for a rating, a heart and a tag.
+
+    The vault's events are captured as the routes raise them, then sent
+    through the real broadcaster to one owner socket, so the result is the
+    frame another window reads, envelope included.
+    """
+    picture_id = _upload(client)
+    emitted: list[tuple] = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        # Only the route's own announcements: background rescores carry no
+        # ``change_kind`` and may land at any moment.
+        if isinstance(data, dict) and "change_kind" in data:
+            emitted.append((event_type, data))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+
+    rate = client.patch(
+        f"{API}/pictures/{picture_id}", json={"score": 4}, headers=headers
+    )
+    assert rate.status_code == 200, rate.text
+    heart = client.post(
+        f"{API}/pictures/favourite",
+        json={"picture_ids": [picture_id], "favourite": True},
+        headers=headers,
+    )
+    assert heart.status_code == 200, heart.text
+    tag = client.post(
+        f"{API}/pictures/{picture_id}/tags", json={"tag": "sunset"}, headers=headers
+    )
+    assert tag.status_code == 200, tag.text
+
+    ws = _CaptureWS()
+    with server._ws_clients_lock:
+        saved = list(server._ws_clients)
+        server._ws_clients = [{"ws": ws, "filters": {}, "owner": True}]
+    try:
+        for event_type, data in emitted:
+            if picture_id in (data.get("picture_ids") or []):
+                asyncio.run(server._broadcast_ws_event(event_type, data))
+    finally:
+        with server._ws_clients_lock:
+            server._ws_clients = saved
+    wire_types = {frame["type"] for frame in ws.received}
+    assert {"pictures_changed", "tags_changed"} <= wire_types, ws.received
+    return ws.received
+
+
+def test_an_edit_from_another_app_window_reaches_the_rest_as_ui(
+    monkeypatch, client, server
+):
+    """A rating, heart or tag set in a second window updates the others in place.
+
+    The app's frontend sends ``X-Client-Id`` on every change, so the frame
+    carries that window's id. The other windows only refresh the card in place
+    for ``source: "ui"``; ``"external"`` raises the "View changed externally"
+    pill and leaves the tile stale until Refresh.
+    """
+    frames = _edit_frames(
+        monkeypatch, client, server, {"X-Client-Id": "example-lightbox-window"}
+    )
+    for frame in frames:
+        assert frame["origin_client_id"] == "example-lightbox-window", frame
+        assert frame["source"] == "ui", frame
+
+
+def test_an_edit_from_outside_the_app_stays_external(monkeypatch, client, server):
+    """A client that is not the app's frontend sends no ``X-Client-Id``.
+
+    An API script, the MCP server or the ComfyUI node has no window to tell
+    apart, so its edits keep the external treatment.
+    """
+    for frame in _edit_frames(monkeypatch, client, server, {}):
+        assert frame["origin_client_id"] is None, frame
+        assert frame["source"] == "external", frame
 
 
 # ---------------------------------------------------------------------------
