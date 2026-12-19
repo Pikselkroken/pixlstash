@@ -7,7 +7,9 @@ result instead of being drawn over the old marks. See ``services/skin_detail_ser
 ``take_over_renders``).
 """
 
-from sqlmodel import Column, Field, ForeignKey, Integer
+from typing import Optional
+
+from sqlmodel import Column, Field, ForeignKey, Integer, Text
 
 from .library import LibraryScoped
 
@@ -32,6 +34,10 @@ class SkinDetailRender(LibraryScoped, table=True):
             index=True,
         )
     )
+    # The people spec the result was drawn with (the skin_detail plugin's ``people``: each person's set, strengths,
+    # hidden layers and body freckles), so the Edit tab shows the result's own skin detail and a change redraws it
+    # in place. NULL for a result made before it was kept.
+    people_json: Optional[str] = Field(sa_column=Column(Text, nullable=True))
 
 
 __all__ = ["SkinDetailRender"]

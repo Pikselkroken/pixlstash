@@ -27,7 +27,15 @@ import cv2
 import numpy as np
 
 from . import geometry as G
-from .colour import EPS, NoEdgesError, edge_sigma, lin64, srgb
+from .colour import (
+    EPS,
+    HairFinderError,
+    NoEdgesError,
+    NoSkinLightError,
+    edge_sigma,
+    lin64,
+    srgb,
+)
 from .layers import (
     BLEMISH_KINDS,
     BLEMISH_LIMITS,
@@ -44,6 +52,7 @@ from .layers import (
     hairline_row,
     keep_on_skin,
     fade_in_nostrils,
+    fade_on_brow_hair,
     NOT_SKIN_CLASSES,
     draw_moles,
     freckle_dials,
@@ -362,6 +371,11 @@ def _content_key(img, face):
     return h.hexdigest()
 
 
+def face_blur(img, face, rule):
+    """The face's blur (edge_sigma) in its region of img, as a freckle layer is drawn with it."""
+    return _measurer(img, face)(False, rule)
+
+
 def _measurer(img, face):
     """The face's blur (edge_sigma) in its region of img, for a rounded or truncated region and a rule; each
     measured once."""
@@ -465,7 +479,8 @@ def draw_face(
             cache.put(key, (out, cover, rec))
         drawn.append((kind, out, cover))
         records.append(dict(kind=kind, **rec))
-    return fade_in_nostrils(img, compose(img, drawn), face), records
+    out = fade_on_brow_hair(img, compose(img, drawn), face)
+    return fade_in_nostrils(img, out, face), records
 
 
 def _crop_box(face, shape):
@@ -561,6 +576,18 @@ def draw_face_cropped(img, face, stack, cache=None):
     return out, records
 
 
+def _skip_reason(exc):
+    """Why a face was left as it was, in fixed words. The reason is returned to the client, and the error's own text
+    can name server files (the parser's path, OpenCV's source), so that text goes to the log only."""
+    if isinstance(exc, NoEdgesError):
+        return "it shows no edges to measure its blur on."
+    if isinstance(exc, NoSkinLightError):
+        return "too little of its skin is visible to read the light on it."
+    if isinstance(exc, HairFinderError):
+        return "the hair finder could not be used. The server log says why."
+    return "it could not be measured. The server log says why."
+
+
 def apply(img, faces, stack, face_shape=None, cache=None):
     """The picture with the stack drawn on each face.
 
@@ -573,7 +600,7 @@ def apply(img, faces, stack, face_shape=None, cache=None):
 
     Returns:
         (picture, ApplyReport). A face that cannot be fitted or measured is left as it was, logged, and
-        listed in the report's ``skipped``.
+        listed in the report's ``skipped`` with a fixed reason (``_skip_reason``).
 
     Raises:
         ValueError: a layer or strength outside what was approved, or a freckle layer without its maps.
@@ -591,11 +618,13 @@ def apply(img, faces, stack, face_shape=None, cache=None):
         try:
             face = G.fit_face(f.lm68, f.lm106, face_shape)
             out, records = draw_face_cropped(out, face, stack, cache)
-        except (NoEdgesError, ValueError, np.linalg.LinAlgError, cv2.error) as exc:
+        except (ValueError, np.linalg.LinAlgError, cv2.error) as exc:
             logger.warning(
                 "Skin detail: face %s (bbox %s) left as it was: %s", f.ref, f.bbox, exc
             )
-            report.skipped.append(dict(ref=f.ref, bbox=f.bbox, reason=str(exc)))
+            report.skipped.append(
+                dict(ref=f.ref, bbox=f.bbox, reason=_skip_reason(exc))
+            )
             continue
         report.drawn.append(dict(ref=f.ref, records=records))
     return out, report
@@ -614,6 +643,7 @@ __all__ = [
     "ArrayCache",
     "FaceLandmarks",
     "StackEntry",
+    "face_blur",
     "apply",
     "check_layer",
     "check_strength",
