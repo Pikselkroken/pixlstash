@@ -2708,7 +2708,7 @@ The picture-event policy lives in [`useGridRealtimeSync.js`](../frontend/src/com
 2. **Foreign owner UI** (`source: "ui"`, different origin) → targeted op: `added` → insert at sorted position + highlight (a refetch of the view instead when more than 1,000 of the pictures are not on screen, since every id rides in one URL; the "New pictures" pill instead while search results show, since an insert cannot place a picture in a search's ranking); `updated` → `refreshGridImage`/reposition, gated by `pictureChangeAffectsView(fields)` (ignored when the changed fields don't affect the current view); `removed` → `removeImagesById`.
 3. **External** (`source: "external"`) →
    - `added` → the primary-coloured **"New pictures"** pill (never auto-inserts under the user);
-   - `removed` → removed **silently** in place (never leave a 404-clickable card);
+   - `removed` → removed **silently** in place (never leave a 404-clickable card); an open lightbox steps past the removed pictures too, for this and the foreign-UI `removed` alike;
    - `updated` with `pictureChangeAffectsView(fields) === true` (would reorder the grid) → the sibling **"Sort order changed externally — click to refresh"** pill, instead of reshuffling under the user;
    - `updated` with known fields that are **invisible** to the current sort/filter → **ignored** (e.g. a background `smart_score` recompute under a date sort) to avoid a per-card `/metadata` + thumbnail **refetch storm** for values that aren't even displayed.
 4. **Unrecognised shape** (e.g. a bulk sort/filter-defining change) → a rare, **logged** full-reload fallback.

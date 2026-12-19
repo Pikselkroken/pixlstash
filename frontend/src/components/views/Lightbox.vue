@@ -3900,15 +3900,26 @@ function previewDelete(ids) {
 }
 
 /**
- * Pictures deleted from here have left the view: drop them from the sequence
- * and step to the next one in the lightbox's order, or the previous one at the
- * end. A member of a stack opened here steps within its stack first.
+ * Pictures deleted from here, or removed elsewhere, have left the view: drop
+ * them from the sequence and step to the next one in the lightbox's order, or
+ * the previous one at the end. A member of a stack opened here steps within its
+ * stack first.
  *
- * @param {Array<number|string>} ids - every picture the delete removed.
+ * @param {Array<number|string>} ids - every picture the delete removed. A
+ *   removal made elsewhere can name pictures this sequence never held; those
+ *   are ignored, so an undo of them cannot send the lightbox to one.
  * @returns {boolean} false when nothing is left to show; the caller closes.
  */
 function removePictures(ids) {
-  const gone = new Set((ids ?? []).map(String));
+  const held = new Set(lightboxImages.value.map((item) => String(item?.id)));
+  held.add(String(image.value?.id ?? ""));
+  for (const entry of lightboxExpandedStackMembers.value.values()) {
+    for (const id of entry?.ids ?? []) held.add(String(id));
+    for (const member of entry?.images ?? []) held.add(String(member?.id));
+  }
+  const gone = new Set(
+    (ids ?? []).map(String).filter((id) => held.has(id)),
+  );
   if (!gone.size) return true;
   filmstripPicks.value = filmstripPicks.value.filter((id) => !gone.has(id));
   const currentId = String(image.value?.id ?? "");
@@ -3979,7 +3990,8 @@ watch(
   (restore) => {
     const entry = deletedHere[deletedHere.length - 1];
     if (!open.value || !entry) return;
-    if (!(restore?.ids ?? []).some((id) => entry.ids.has(String(id)))) return;
+    const restored = new Set((restore?.ids ?? []).map(String));
+    if (![...entry.ids].some((id) => restored.has(id))) return;
     deletedHere.pop();
     // The order from before the delete, with each picture that stayed as it
     // is now: a rating or heart given since then is kept.
@@ -4005,7 +4017,16 @@ watch(
       signatures.set(key, getLightboxStackSignature(key));
     }
     lightboxStackSignatures.value = signatures;
-    setLightboxImageById(entry.shownId);
+    // A removal made elsewhere can hand over several operations at once. An
+    // undo of one of them brings back only its own pictures: the rest leave
+    // again, with a snapshot of their own for their own undo.
+    const still = [...entry.ids].filter((id) => !restored.has(id));
+    setLightboxImageById(
+      restored.has(entry.shownId)
+        ? entry.shownId
+        : [...entry.ids].find((id) => restored.has(id)),
+    );
+    if (still.length) removePictures(still);
   },
 );
 

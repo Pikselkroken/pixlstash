@@ -154,7 +154,7 @@ function createSyncScheduler() {
 /**
  * @param {Object} deps
  * @param {() => string|null} deps.getMyClientId   Active tab's client id.
- * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, refreshSetIds, applyRotatedCards, refetchInPlace, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh.
+ * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, refreshSetIds, applyRotatedCards, refetchInPlace, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh, leaveDeletedLightboxPictures.
  * @param {Object} deps.wsStore                     useWsStore instance (pill ids + setters).
  * @param {(fields: string[]) => boolean} deps.pictureChangeAffectsView
  * @param {() => string} deps.getSelectedSort       Active sort key (e.g. "SMART_SCORE", "DATE_TAKEN").
@@ -285,6 +285,13 @@ export function useGridRealtimeSync(deps) {
     // contract) and the call is a harmless no-op there.
     if (hadRemove) {
       grid.removeImagesById?.(removed);
+      // The lightbox navigates its own frozen sequence, so a picture removed
+      // elsewhere stayed on screen as if it were still in the library, and
+      // took ratings, tags and descriptions without a word. Step past it the
+      // way a delete made in the lightbox does.
+      if (removed.length && isLightboxOpen()) {
+        grid.leaveDeletedLightboxPictures?.(removed);
+      }
     }
     if (added.length) {
       grid.insertGridImagesById?.(added);

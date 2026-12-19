@@ -323,6 +323,8 @@ export function useUpdatesSocket({
     isLightboxOpen: () => gridContainer.value?.isLightboxOpen?.() ?? false,
     markLightboxDeferredRefresh: () =>
       gridContainer.value?.markLightboxDeferredRefresh?.(),
+    leaveDeletedLightboxPictures: (ids) =>
+      gridContainer.value?.leaveDeletedLightboxPictures?.(ids),
   };
 
   function fullGridReload() {
