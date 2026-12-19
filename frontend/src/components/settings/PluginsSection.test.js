@@ -283,6 +283,7 @@ describe("PluginsSection", () => {
     await flushPromises();
     const panel = wrapper.find("[data-testid='plugin-confirm-sepia']");
     expect(panel.text()).toContain("Installs lib from outside PyPI");
+    expect(panel.text()).toContain("https://example.invalid/lib.whl");
     expect(panel.text()).toContain("--extra-index-url");
 
     await panel.find("[data-testid='plugin-confirm-skip']").trigger("click");

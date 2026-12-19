@@ -127,7 +127,7 @@
                         {{ change.installed ? `${change.installed} →` : "new" }}
                       </td>
                       <td class="num">{{ change.version }}</td>
-                      <td>{{ change.url ? "from outside PyPI" : "" }}</td>
+                      <td class="pl-changes__source">{{ change.url }}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -623,6 +623,10 @@ onBeforeUnmount(() => {
 .pl-changes__notable td {
   color: rgb(var(--v-theme-on-surface));
   font-weight: var(--weight-semibold);
+}
+
+.pl-changes__source {
+  overflow-wrap: anywhere;
 }
 
 .pl-restart {
