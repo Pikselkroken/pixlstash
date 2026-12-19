@@ -30,6 +30,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
 from pixlstash.services import model_mover
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
     exif_transposed,
@@ -730,13 +731,16 @@ class ImageUtils:
         try:
             # Opening reads only the header, where Pillow refuses a picture
             # past its pixel limit. OpenCV's own limit is far higher.
+            # OpenCV reads a CMYK picture with no colour management, so that
+            # one goes through Pillow and its own profile.
             with Image.open(file_path) as pil_img:
-                img = cv2.imread(file_path)
-                if img is not None:
-                    return img
+                if pil_img.mode != "CMYK":
+                    img = cv2.imread(file_path)
+                    if img is not None:
+                        return img
                 pil_img = exif_transposed(pil_img)
                 if pil_img.mode not in ("RGB", "L"):
-                    pil_img = pil_img.convert("RGB")
+                    pil_img = convert_for_display(pil_img, source=file_path)
                 rgb = np.array(pil_img)
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         except Image.DecompressionBombError as exc:
@@ -927,7 +931,7 @@ class ImageUtils:
             try:
                 with Image.open(file_path) as img:
                     img = exif_transposed(img)
-                    return np.array(img.convert("RGB"))
+                    return np.array(convert_for_display(img, source=file_path))
             except Image.DecompressionBombError:
                 raise
             except Exception as exc:
@@ -1077,7 +1081,7 @@ class ImageUtils:
                     None, tuple(_THUMBNAIL_REDUCING_GAP * s for s in raw_target)
                 )
             if pil_img.mode not in ("RGB", "L"):
-                pil_img = pil_img.convert("RGB")
+                pil_img = convert_for_display(pil_img)
             if pil_img.size != raw_target:
                 pil_img = pil_img.resize(
                     raw_target,
