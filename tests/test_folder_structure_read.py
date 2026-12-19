@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from pixlstash.server import Server
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
@@ -44,6 +45,7 @@ from pixlstash.services.folder_structure_service import (
     _LEVEL_VOTE_SHARE_PCT,
     _clears_share,
     _NON_TAG_KINDS,
+    _capture_day,
     _TAG_MAX_DISTINCT_NAMES,
     _TAG_MIN_PARENTS,
     _TAG_REPEAT_FACTOR,
@@ -1961,6 +1963,13 @@ def test_capture_day_needs_half_the_sample_dated():
         "dated": 5,
         "days": 1,
     }
+
+
+def test_a_scan_dated_only_when_digitized_has_a_capture_day():
+    exif = Image.Exif()
+    exif[306] = "2024:01:02 03:04:05"  # DateTime: when the file last changed
+    exif.get_ifd(0x8769)[36868] = "2015:06:01 10:00:00"  # DateTimeDigitized
+    assert _capture_day(exif) == "2015:06:01"
 
 
 def test_capture_day_is_circular_on_a_date_bucket_and_under_a_level_of_them():
