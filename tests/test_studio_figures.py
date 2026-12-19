@@ -2,6 +2,7 @@
 
 import subprocess
 import threading
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -285,6 +286,20 @@ def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_p
     assert shoot._face_reference(shoot.CastPlan("Ann", [a, b], [0, 0, 1, 1])) == b
     with pytest.raises(RuntimeError, match="No face was found in any of Ann"):
         shoot._face_reference(shoot.CastPlan("Ann", [a], [0, 0, 1, 1]))
+
+
+def test_a_picture_whose_exif_does_not_parse_is_framed_and_its_head_cut(
+    monkeypatch, tmp_path
+):
+    """The library imports such a picture as stored. Wrong if reading it as a
+    location or a reference picture raises."""
+    path = tmp_path / "damaged.png"
+    Image.new("RGB", (400, 300)).save(path, exif=b"XX*\x00\x08\x00\x00\x00")
+    app = SimpleNamespace(get=lambda bgr: [SimpleNamespace(bbox=[150, 100, 250, 200])])
+    monkeypatch.setattr(swap, "face_app", lambda: app)
+
+    assert shoot.frame_of(path, None).size == (400, 300)
+    assert swap.head_picture(path).size == (swap.HEAD_SIDE, swap.HEAD_SIDE)
 
 
 def test_an_acronym_keeps_its_capitals_in_the_words():

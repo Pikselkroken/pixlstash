@@ -52,6 +52,32 @@ describe('requireAccel', () => {
 });
 
 /**
+ * accel:install stops a backend running on the overlay it reinstalls. Source
+ * text, for the reason given on the next describe.
+ */
+describe('accel:install leaves a server running when the install fails', () => {
+  const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
+  const start = main.indexOf(`ipcMain.handle('accel:install'`);
+  const body = main.slice(start, main.indexOf('ipcMain.handle(', start + 1));
+
+  it('starts the backend again before it reports the error', () => {
+    assert.match(
+      body,
+      /try \{\s*await manager\.installOverlay\([^;]*\);\s*\} catch \((\w+)\) \{[\s\S]*?startWithOverlayFallback\(await activeOverlayAccel\(\)\);[\s\S]*?throw \1;/,
+      'an install that throws must not skip the relaunch, or the app is left with no server',
+    );
+  });
+
+  it('shows the error itself whether or not the restart succeeds', () => {
+    assert.match(
+      body,
+      /await startWithOverlayFallback\(await activeOverlayAccel\(\)\);\s*\} catch \(\w+\) \{[\s\S]*?\);\s*\}\s*(?:\/\/.*\s*)*dialog\.showErrorBox\(/,
+      'the restart replaces the Settings page awaiting the install, even when it then fails, so that page cannot show the error',
+    );
+  });
+});
+
+/**
  * Source-text assertions because `main.ts` registers its handlers as a side
  * effect of an Electron app boot and exposes no module boundary to import - the
  * same reason `setupFolderNameEscaping.test.ts` reads `setup.js` as text.

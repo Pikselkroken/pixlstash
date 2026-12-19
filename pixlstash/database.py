@@ -517,16 +517,31 @@ def _after_flush_smart_score_reset(session, flush_context) -> None:
                 session.expire(cached, ["smart_score"])
 
 
+def _before_flush_text_embedding_reset(session, flush_context, instances) -> None:
+    """Clear the text embedding of pictures whose description changed.
+
+    Search finds a description only through ``Picture.text_embedding``, and
+    ``MissingTextEmbeddingFinder`` embeds only rows where it is NULL. The
+    description is written by the picture route, undo and redo, caption
+    sidecars, the reference-folder scan and captioning, so the reset sits here
+    rather than at each writer.
+    """
+    for obj in session.dirty:
+        if isinstance(obj, Picture) and _attribute_changed(obj, "description"):
+            obj.text_embedding = None
+
+
 def _attach_session_hooks(session: Session) -> None:
     """Attach per-session before_flush / after_flush event listeners.
 
     Three pairs: the metadata-hash hooks, the v1.11 layout tracker, and the
-    face-box tracker. The writer thread runs every task inside a session with
-    these listeners, so any picture mutation (or tag/face mutation that affects
-    a picture) refreshes the ``metadata_hash`` column in the same transaction,
-    any change to a picture's project / set / person membership stamps it as
-    owing a layout check, and any change to its face boxes clears its smart
-    score.
+    face-box tracker, plus the text-embedding reset. The writer thread runs
+    every task inside a session with these listeners, so any picture mutation
+    (or tag/face mutation that affects a picture) refreshes the
+    ``metadata_hash`` column in the same transaction, any change to a picture's
+    project / set / person membership stamps it as owing a layout check, any
+    change to its face boxes clears its smart score, and any change to its
+    description clears its text embedding.
     """
     event.listen(session, "before_flush", _before_flush_hash_tracker)
     event.listen(session, "after_flush", _after_flush_hash_updater)
@@ -534,6 +549,7 @@ def _attach_session_hooks(session: Session) -> None:
     event.listen(session, "after_flush", _after_flush_layout_marker)
     event.listen(session, "before_flush", _before_flush_face_box_tracker)
     event.listen(session, "after_flush", _after_flush_smart_score_reset)
+    event.listen(session, "before_flush", _before_flush_text_embedding_reset)
 
 
 class _EngineRWLock:

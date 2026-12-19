@@ -7422,7 +7422,7 @@ describe("Detail face", () => {
       await flushPromises();
       return wrapper;
     }
-    const tabs = (wrapper) => wrapper.findAll(".rund-tab");
+    const tabs = (wrapper) => wrapper.findAll(".rund-face-row");
     const ranWith = () => runWorkflowCard.mock.calls.at(-1)[0];
     const denoiseOf = (face) => sentValue(face, "denoise").value;
 
@@ -7626,14 +7626,135 @@ describe("Detail face", () => {
 
     it("moves between the tabs with the arrow keys", async () => {
       const wrapper = await mountFaces();
-      const strip = wrapper.find(".rund-tabs");
+      const list = wrapper.find(".rund-faces");
       const selected = () =>
         tabs(wrapper).findIndex((tab) => tab.attributes("aria-selected") === "true");
-      await strip.trigger("keydown", { key: "ArrowLeft" });
-      expect(selected()).toBe(2);
-      await strip.trigger("keydown", { key: "ArrowRight" });
-      expect(selected()).toBe(0);
+      for (const [key, opened] of [
+        ["ArrowUp", 2],
+        ["ArrowDown", 0],
+        ["ArrowDown", 1],
+        ["ArrowLeft", 0],
+        ["ArrowRight", 1],
+        ["End", 2],
+        ["Home", 0],
+      ]) {
+        await list.trigger("keydown", { key });
+        expect([key, selected()]).toEqual([key, opened]);
+      }
       expect(tabs(wrapper).map((tab) => tab.attributes("tabindex"))).toEqual(["0", "-1", "-1"]);
+    });
+
+    it("says in a row which sliders the face changed", async () => {
+      const wrapper = await mountFaces();
+      const changes = () =>
+        tabs(wrapper).map((tab) =>
+          tab.findAll(".rund-face-changes > span").map((change) => change.text()),
+        );
+      expect(changes()).toEqual([[], [], []]);
+      await wrapper.find('[data-testid="rund-redraw"] input').setValue("0.9");
+      await tabs(wrapper)[1].trigger("click");
+      await wrapper.find('[data-testid="rund-blend"] input').setValue("0.2");
+      // 0.2 of the Courier's 100 px face.
+      expect(changes()).toEqual([["0.90"], ["20 px"], []]);
+    });
+
+    it("rings only the open face in olive, and lights the one pointed at", async () => {
+      const wrapper = await mountFaces();
+      const boxes = () => wrapper.findAll(".rund-task-pic .rund-task-box");
+      const other = () => boxes().map((b) => b.classes("rund-task-box--other"));
+      const pointed = () => boxes().map((b) => b.classes("rund-task-box--pointed"));
+      expect(other()).toEqual([false, true, true]);
+      await tabs(wrapper)[1].trigger("click");
+      expect(other()).toEqual([true, false, true]);
+      await tabs(wrapper)[2].trigger("mouseenter");
+      expect(pointed()).toEqual([false, false, true]);
+      await tabs(wrapper)[2].trigger("mouseleave");
+      expect(pointed()).toEqual([false, false, false]);
+      await boxes()[0].trigger("mouseenter");
+      expect(tabs(wrapper)[0].classes("rund-face-row--pointed")).toBe(true);
+    });
+
+    it("copies the two sliders to every face and nothing else, with an Undo", async () => {
+      const wrapper = await mountFaces();
+      const apply = () => wrapper.find('[data-testid="rund-both-apply"]');
+      const undo = () => wrapper.find('[data-testid="rund-both-undo"]');
+      const slide = (which, value) =>
+        wrapper.find(`[data-testid="rund-${which}"] input`).setValue(value);
+      // Two faces that differ before: the first (the form's own value), then
+      // the second, whose sliders are the ones copied.
+      await slide("redraw", "0.9");
+      wrapper.vm.openLoraRow.strength = 0.7;
+      await tabs(wrapper)[1].trigger("click");
+      await slide("redraw", "0.35");
+      await slide("blend", "0.2");
+      wrapper.vm.faceOwn[1].expression = "wide grin";
+      await flushPromises();
+      const sent = async () => {
+        await wrapper.vm.submit();
+        return ranWith().faces;
+      };
+      const before = await sent();
+      expect(before.map(denoiseOf)).toEqual([0.9, 0.35, redraw.value]);
+      expect(undo().exists()).toBe(false);
+      expect(apply().text()).toBe("Apply both to all 3 faces");
+
+      await apply().trigger("click");
+      await flushPromises();
+      expect(apply().text()).toBe("Both set on all 3 faces");
+      expect(apply().attributes("aria-disabled")).toBe("true");
+      const after = await sent();
+      expect(after.map(denoiseOf)).toEqual([0.35, 0.35, 0.35]);
+      // A fifth of each face's own 200, 100 and 100 px.
+      expect(after.map((face) => face.selection.refine.grow)).toEqual([40, 20, 20]);
+      for (const key of ["add_loras", "expression", "prompt"]) {
+        expect(after.map((face) => face[key])).toEqual(before.map((face) => face[key]));
+      }
+
+      await undo().trigger("click");
+      await flushPromises();
+      expect(await sent()).toEqual(before);
+      expect(undo().exists()).toBe(false);
+
+      // A slider moved since: Undo would take that back too, so it goes.
+      for (const [which, start] of [
+        ["redraw", "0.35"],
+        ["blend", "0.25"],
+      ]) {
+        await slide("redraw", start);
+        await apply().trigger("click");
+        expect(undo().exists()).toBe(true);
+        await slide(which, "0.15");
+        expect(undo().exists()).toBe(false);
+      }
+    });
+
+    it("forgets the Undo when another workflow is picked", async () => {
+      const OTHER = `manual:${"9".repeat(32)}`;
+      listWorkflowCards.mockResolvedValue({
+        cards: [KEY, OTHER].map((id) => ({
+          id,
+          name: id,
+          type: "detailer",
+          built_in: true,
+          models: [{ kind: "unet", name: "m", base_model_family: "zimage" }],
+        })),
+      });
+      const wrapper = await mountFaces();
+      await wrapper.find('[data-testid="rund-redraw"] input').setValue("0.35");
+      await wrapper.find('[data-testid="rund-both-apply"]').trigger("click");
+      const undo = () => wrapper.find('[data-testid="rund-both-undo"]').exists();
+      expect(undo()).toBe(true);
+      wrapper.vm.workflowId = OTHER;
+      await flushPromises();
+      expect(undo()).toBe(false);
+    });
+
+    it("offers nothing to copy while every face has the same two values", async () => {
+      const wrapper = await mountFaces();
+      const apply = wrapper.find('[data-testid="rund-both-apply"]');
+      expect(apply.text()).toBe("Both set on all 3 faces");
+      await apply.trigger("click");
+      expect(wrapper.find('[data-testid="rund-both-undo"]').exists()).toBe(false);
     });
 
     it("offers only a detailer every person's LoRA fits, or says there is none", async () => {
@@ -7672,6 +7793,7 @@ describe("Detail face", () => {
       const one = { ...threeFaces, faceDetail: { ...threeFaces.faceDetail, faces: faces.slice(0, 1) } };
       const wrapper = await mountFaces(one);
       expect(tabs(wrapper)).toHaveLength(0);
+      expect(wrapper.find('[data-testid="rund-both-apply"]').exists()).toBe(false);
       expect(wrapper.findComponent({ name: "AppDialog" }).attributes("size")).toBe("md");
       wrapper.vm.faceOwn[0].expression = "a frown";
       await wrapper.vm.submit();
