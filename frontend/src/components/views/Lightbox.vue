@@ -8607,17 +8607,84 @@ function extractFrame(target = null) {
   });
 }
 
+// The sound the person chose last goes to the next clip too. Clip to clip the
+// <video> is reused and keeps it, but a still picture or a refused clip
+// between them drops the element, and a new one starts unmuted at full volume.
+const videoSound = { muted: false, volume: 1 };
+function rememberVideoSound(event) {
+  videoSound.muted = event.target.muted;
+  videoSound.volume = event.target.volume;
+}
+function applyVideoSound(el) {
+  if (!el) return;
+  el.muted = videoSound.muted;
+  el.volume = videoSound.volume;
+}
+watch(videoRef, (el) => {
+  if (!el) return;
+  applyVideoSound(el);
+  el.addEventListener("volumechange", rememberVideoSound);
+  el.addEventListener("loadedmetadata", applyPendingVideo);
+});
+
 /**
  * What travels with the Lightbox between windows (#3331): the inspector's
- * tab and the Edit tab's typed instruction. A description being typed is not
- * here: the field drops its draft on blur, which clicking Detach or Attach
+ * tab, the Edit tab's typed instruction, the sound chosen for clips and, on a
+ * clip, where it was and whether it was playing. A description being typed is
+ * not here: the field drops its draft on blur, which clicking Detach or Attach
  * already is.
  */
 function handoffState() {
+  const el = videoRef.value;
   return {
     tab: chosenSidebarTab.value,
     instruction: editPanelRef.value?.instruction?.() ?? "",
+    sound: { ...videoSound },
+    ...(el &&
+      image.value && {
+        video: {
+          id: image.value.id,
+          time: el.currentTime,
+          playing: !el.paused && !el.ended,
+        },
+      }),
   };
+}
+
+// A clip handed over waits for its <video> to know its length, then seeks
+// and plays or pauses as it was. Stepping to another picture first, or
+// closing, drops it.
+let pendingVideo = null;
+watch(
+  () => image.value?.id,
+  (id) => {
+    if (pendingVideo && id != null && String(id) !== String(pendingVideo.id)) {
+      pendingVideo = null;
+    }
+  },
+);
+watch(open, (isOpen) => {
+  if (!isOpen) pendingVideo = null;
+});
+function applyPendingVideo() {
+  const el = videoRef.value;
+  const want = pendingVideo;
+  if (!el || !want || String(want.id) !== String(image.value?.id)) return;
+  if (el.readyState < HTMLMediaElement.HAVE_METADATA) return;
+  pendingVideo = null;
+  // The window may already show this clip, playing or elsewhere in it.
+  if (Number.isFinite(want.time) && want.time >= 0) el.currentTime = want.time;
+  if (!want.playing) {
+    el.pause();
+    return;
+  }
+  Promise.resolve(el.play()).catch((err) => {
+    // A window the person has not clicked in yet may not start sound.
+    console.warn(
+      `Could not resume picture ${want.id} after the move; it waits at ${want.time} s`,
+      err,
+    );
+  });
 }
 
 // The Edit tab may mount after the handoff lands (the picture still loading).
@@ -8631,6 +8698,17 @@ watch(editPanelRef, (panel) => {
 function restoreHandoff(state) {
   if (!state) return;
   if (state.tab) chosenSidebarTab.value = state.tab;
+  if (typeof state.sound?.muted === "boolean") {
+    videoSound.muted = state.sound.muted;
+  }
+  if (Number.isFinite(state.sound?.volume)) {
+    videoSound.volume = Math.min(1, Math.max(0, state.sound.volume));
+  }
+  applyVideoSound(videoRef.value);
+  if (state.video?.id != null) {
+    pendingVideo = state.video;
+    applyPendingVideo();
+  }
   pendingInstruction = state.instruction || "";
   if (editPanelRef.value && pendingInstruction) {
     editPanelRef.value.setInstruction(pendingInstruction);
