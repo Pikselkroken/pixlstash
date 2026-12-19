@@ -274,6 +274,54 @@ export function useWheelZoom(options = {}) {
     announceNow();
   }
 
+  /** The viewport's shorter side: what a box's size and place are told in. */
+  function room() {
+    return Math.min(container.value.width, container.value.height);
+  }
+
+  /**
+   * Show a box of the picture (natural px) with its longer side `fill` of the
+   * viewport's shorter one, never past `limit`, and its middle `x`, `y` from
+   * the viewport's, in the same unit. Clamped at the picture's edges, and
+   * announced at once, as a snap is.
+   *
+   * `drawn` is the picture's real size over the one `scale` names: below 1
+   * for a picture laid out at its own size in a larger viewport.
+   */
+  function zoomToBox(
+    { left, top, right, bottom },
+    { fill = 0.5, x = 0, y = 0, limit = 2, drawn = 1 } = {},
+  ) {
+    const side = Math.max(right - left, bottom - top);
+    if (scale.value === null || !(side > 0)) return;
+    scale.value = Math.max(
+      fitScale.value,
+      Math.min(
+        effectiveMaxScale.value,
+        Math.min(limit, (room() * fill) / side) / drawn,
+      ),
+    );
+    const real = scale.value * drawn;
+    offset.value = {
+      x: (natural.value.width / 2 - (left + right) / 2) * real + x * room(),
+      y: (natural.value.height / 2 - (top + bottom) / 2) * real + y * room(),
+    };
+    reclampOffset();
+    announceNow();
+  }
+
+  /** How a box is shown now, as the `fill`, `x` and `y` `zoomToBox` takes. */
+  function framingOf({ left, top, right, bottom }, { drawn = 1 } = {}) {
+    const real = scale.value * drawn;
+    const middle = (a, b, size, pan) =>
+      (((a + b) / 2 - size / 2) * real + pan) / room();
+    return {
+      fill: (Math.max(right - left, bottom - top) * real) / room(),
+      x: middle(left, right, natural.value.width, offset.value.x),
+      y: middle(top, bottom, natural.value.height, offset.value.y),
+    };
+  }
+
   /** The two snap stops as a toggle: at fit (within slack) → 100%; anywhere
    * else → fit. Centre-anchored unless an anchor (e.g. a double-click point)
    * is given. */
@@ -334,6 +382,8 @@ export function useWheelZoom(options = {}) {
     wheelZoom,
     snapTo,
     toggleSnap,
+    zoomToBox,
+    framingOf,
     panBy,
     reset,
   };
