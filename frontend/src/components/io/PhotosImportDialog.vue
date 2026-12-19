@@ -400,6 +400,14 @@ watch(dialogOpen, (isOpen) => {
   flex-shrink: 0;
 }
 
+/* High Contrast paints the selected tab's bar, a background, in Canvas, so
+   no tab looked selected. A system colour is kept. */
+@media (forced-colors: active) {
+  .photo-import-tabs :deep(.v-tab__slider) {
+    background: Highlight;
+  }
+}
+
 .google-photos-section-title {
   font-weight: 600;
 }

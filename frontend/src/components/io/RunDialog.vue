@@ -6864,6 +6864,14 @@ void load();
   background: var(--active-bar);
 }
 
+/* High Contrast drops the wash and paints the bar's background Canvas, so
+   no face's row looked open. A system colour is kept. */
+@media (forced-colors: active) {
+  .rund-face-row[aria-selected="true"]::after {
+    background: Highlight;
+  }
+}
+
 .rund-face-row--pointed[aria-selected="true"] {
   background:
     linear-gradient(var(--hover-wash), var(--hover-wash)),

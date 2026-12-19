@@ -943,13 +943,20 @@ These get skipped and that is exactly why a UI looks cheap.
 - **Windows High Contrast (`forced-colors: active`)** drops every `box-shadow`,
   replaces every background with Canvas and forces every border, transparent
   ones included, to the text colour. So a wash, an inset ring or a
-  `--focus-ring-inset` shows nothing there. A state carried by one of those gets
+  `--focus-ring-inset` shows nothing there. A colour swatch is content, as the
+  picture is, and keeps its fill with `forced-color-adjust: none` (the
+  `.colour-mark`, the Colours bar, the colour search's swatches). A state
+  carried by a wash, a ring or a border colour gets
   a `@media (forced-colors: active)` rule in **system colours only**: focus is
   the outline in `Highlight` (one global rule in `style.css`); a filled
-  selection (a segment, the current workspace) takes `Highlight` with
+  selection (a segment, the current workspace, the picture on screen in the
+  duplicate zoom) takes `Highlight` with
   `HighlightText` and `forced-color-adjust: none`, or the browser lays a Canvas
   plate behind the label, and its focus outline turns `HighlightText` so it
-  does not vanish on the fill; a row's rail rests at `Canvas` and turns `Highlight`
+  does not vanish on the fill; a selected tab's underline, or its bar where the
+  bar is a background, turns `Highlight`, and a resting underline turns `Canvas`
+  unless it lies on a box's border (the rail's Tags tabs, where `Canvas` would
+  cut the frame); a row's rail rests at `Canvas` and turns `Highlight`
   on `.active`; a selected tile gets a `--rail-w` `Highlight` ring inside it,
   and a focused selected tile adds a `CanvasText` ring just inside that one,
   because the raised selection layer covers the card's own focus outline.

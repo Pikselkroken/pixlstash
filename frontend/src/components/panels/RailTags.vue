@@ -2130,6 +2130,15 @@ defineExpose({
   border-bottom-color: var(--active-bar);
 }
 
+/* High Contrast draws both underlines in the text colour. The selected one
+   turns Highlight. The resting one stays: it lies on the box's top border,
+   and a Canvas one would cut a gap in the frame. */
+@media (forced-colors: active) {
+  .rail-tags__tab[aria-selected="true"] {
+    border-bottom-color: Highlight;
+  }
+}
+
 .rail-tags__tab:focus-visible {
   outline: var(--focus-width) solid var(--focus-stroke);
   outline-offset: var(--focus-offset);
