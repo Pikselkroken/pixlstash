@@ -7,13 +7,14 @@
 // is opt-in on both sides, so every other picker keeps a directory-only list.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 
 const browseFilesystem = vi.fn();
 const fetchFilesystemPlaces = vi.fn();
+const createFilesystemFolder = vi.fn();
 vi.mock("../../api/folders", () => ({
   browseFilesystem: (...args) => browseFilesystem(...args),
-  createFilesystemFolder: vi.fn(),
+  createFilesystemFolder: (...args) => createFilesystemFolder(...args),
   fetchFilesystemPlaces: (...args) => fetchFilesystemPlaces(...args),
 }));
 
@@ -159,6 +160,48 @@ describe("FolderBrowser plain-Enter accept", () => {
       .trigger("click");
     dialog.vm.$emit("accept");
     expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads"]);
+  });
+});
+
+describe("FolderBrowser new-folder focus", () => {
+  const newFolderButton = (wrapper) =>
+    wrapper.findAll("button").find((b) => b.text().includes("New folder"));
+
+  async function startNaming(wrapper) {
+    await newFolderButton(wrapper).trigger("click");
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    const input = wrapper.find(".browse-create-input input");
+    expect(document.activeElement).toBe(input.element);
+    return input;
+  }
+
+  it("gives focus back to New folder when the field closes", async () => {
+    // A keyboard user who creates or cancels a folder must not land on the
+    // page body: the field and its buttons go away with the name bar.
+    createFilesystemFolder.mockResolvedValue({ path: "/home/u/Downloads/new" });
+    const wrapper = await open({ allowCreateFolder: true });
+    wrapper.element.ownerDocument.body.appendChild(wrapper.element);
+
+    let input = await startNaming(wrapper);
+    await input.setValue("new");
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(createFilesystemFolder).toHaveBeenCalledWith("/home/u/Downloads/new");
+    expect(document.activeElement).toBe(newFolderButton(wrapper).element);
+
+    input = await startNaming(wrapper);
+    await input.trigger("keydown", { key: "Escape" });
+    await flushPromises();
+    expect(document.activeElement).toBe(newFolderButton(wrapper).element);
+
+    await startNaming(wrapper);
+    const cancel = wrapper.findAll("button").find((b) => b.text() === "Cancel");
+    cancel.element.focus();
+    await cancel.trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(newFolderButton(wrapper).element);
+
+    wrapper.unmount();
   });
 });
 
