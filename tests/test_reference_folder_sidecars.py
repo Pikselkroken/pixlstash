@@ -1576,6 +1576,37 @@ def test_a_description_written_while_an_edit_is_saved_is_kept(
     assert _picture_tags(server, pic_id) == ["cat"]
 
 
+def test_a_description_edit_with_repeated_tags_saves_both_at_once(server, tmp_path):
+    """A request that names a tag twice saves the tag once, with its
+    description, and an undo takes the whole request back in one step."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="A black cat."
+    )
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={
+            "description": "A tabby.",
+            "base_description": "A black cat.",
+            "tags": ["tabby", "striped", "tabby"],
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+    assert _picture_tags(server, pic_id) == ["striped", "tabby"]
+
+    resp = client.post("/operations/undo")
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A black cat."
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
 @pytest.mark.parametrize(
     ("stored", "base"),
     [

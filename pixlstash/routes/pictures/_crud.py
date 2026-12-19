@@ -1436,13 +1436,17 @@ def register_routes(router, server):
                     )
                 if not value:
                     continue
-                tag_values = [
-                    tag if isinstance(tag, str) else str(tag)
-                    for tag in value
-                    if tag is not None
-                ]
+                # A tag named twice is stored once, as adding one that is
+                # already there keeps it once.
+                tag_values = list(
+                    dict.fromkeys(
+                        tag if isinstance(tag, str) else str(tag)
+                        for tag in value
+                        if tag is not None
+                    )
+                )
                 if tag_values:
-                    # Written after the fields, so a refused base leaves them too.
+                    # Written with the fields, so a refused base leaves them too.
                     new_tag_values = tag_values
                     updated = True
                 continue
@@ -1464,21 +1468,22 @@ def register_routes(router, server):
                 picture_id: int,
                 fields: dict,
                 check_base: bool,
-                replaces_tags: bool,
-            ):
+                new_tags: list[str] | None,
+            ) -> tuple[Picture, list[str]]:
                 pic_db = session.get(Picture, picture_id)
                 if pic_db is None:
                     raise KeyError("Picture not found")
                 # description and score are label/curation data - frozen on a
                 # picture in a locked set. Project assignment and other org fields
                 # remain editable, so only guard when a locked-sensitive field is
-                # actually being written. The tags that follow are label data
-                # too: refuse here, before any field is written.
-                if replaces_tags or any(
-                    f in _LOCK_SENSITIVE_PATCH_FIELDS for f in fields
-                ):
+                # actually being written. Tags are label data too.
+                if any(f in _LOCK_SENSITIVE_PATCH_FIELDS for f in fields):
                     enforce_pictures_not_locked(
                         session, [picture_id], "edit a locked picture"
+                    )
+                elif new_tags is not None:
+                    enforce_pictures_not_locked(
+                        session, [picture_id], "replace tags on a locked picture"
                     )
                 if check_base and description_caption_content(
                     pic_db.description
@@ -1511,58 +1516,53 @@ def register_routes(router, server):
                         setattr(pic_db, field_name, field_value)
                     session.add(pic_db)
                 session.flush()
+                old_tags: list[str] = []
+                if new_tags is not None:
+                    old_tags = list(
+                        session.exec(
+                            select(Tag.tag).where(Tag.picture_id == picture_id)
+                        ).all()
+                    )
+                    with invalidate_on_anomaly_change(
+                        session, [picture_id], context="replace picture tags"
+                    ):
+                        session.exec(delete(Tag).where(Tag.picture_id == picture_id))
+                        session.add_all(
+                            [Tag(picture_id=picture_id, tag=t) for t in new_tags]
+                        )
+                        session.flush()
                 session.refresh(pic_db)
-                return pic_db
+                return pic_db, old_tags
 
+            # One request is one transaction and one undo step: the fields
+            # and the tags are written and recorded together.
+            if updated_fields:
+                op_type = "pictures.fields"
+                edited = sorted(
+                    [*updated_fields, *(["tags"] if new_tag_values else [])]
+                )
+                summary = "Edited " + ", ".join(edited) + " on the picture"
+            else:
+                op_type = "pictures.tags.replace"
+                summary = "Replaced the picture's tags"
             try:
-                pic, _operation = operation_log_service.run_recorded_metadata_task(
-                    server.vault,
-                    apply_picture_updates,
-                    picture_id,
-                    updated_fields,
-                    check_base,
-                    new_tag_values is not None,
-                    op_type="pictures.fields",
-                    picture_ids=[picture_id],
-                    summary="Edited "
-                    + ", ".join(sorted(updated_fields))
-                    + " on the picture",
-                    **operation_log_service.request_context(request),
+                (pic, old_tags), _operation = (
+                    operation_log_service.run_recorded_metadata_task(
+                        server.vault,
+                        apply_picture_updates,
+                        picture_id,
+                        updated_fields,
+                        check_base,
+                        new_tag_values,
+                        op_type=op_type,
+                        picture_ids=[picture_id],
+                        summary=summary,
+                        **operation_log_service.request_context(request),
+                    )
                 )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Picture not found")
             if new_tag_values is not None:
-
-                def _replace_tags(
-                    session: Session,
-                    pid: int,
-                    new_tags: list[str],
-                ) -> list[str]:
-                    # Tag replacement is label data - frozen on a locked pic.
-                    enforce_pictures_not_locked(
-                        session, [pid], "replace tags on a locked picture"
-                    )
-                    old_tags = session.exec(
-                        select(Tag.tag).where(Tag.picture_id == pid)
-                    ).all()
-                    with invalidate_on_anomaly_change(
-                        session, [pid], context="replace picture tags"
-                    ):
-                        session.exec(delete(Tag).where(Tag.picture_id == pid))
-                        session.add_all([Tag(picture_id=pid, tag=t) for t in new_tags])
-                        session.flush()
-                    return list(old_tags)
-
-                old_tags, _ = operation_log_service.run_recorded_metadata_task(
-                    server.vault,
-                    _replace_tags,
-                    picture_id,
-                    new_tag_values,
-                    op_type="pictures.tags.replace",
-                    picture_ids=[picture_id],
-                    summary="Replaced the picture's tags",
-                    **operation_log_service.request_context(request),
-                )
                 edited_tags = set(old_tags) ^ set(new_tag_values)
             server.vault.notify(EventType.CHANGED_PICTURES, announcement)
             if "description" in updated_fields:
