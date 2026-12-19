@@ -826,6 +826,37 @@ describe("Lightbox exits - dark area and middle click", () => {
     }
   });
 
+  it.each([
+    ["at fit, steps to the next picture", () => {}, true],
+    ["zoomed, is the pan and stays", () => press("z"), false],
+    ["drawing a box, stays", (w) => w.vm.beginDrawMode("face"), false],
+  ])("phone, a quick finger swipe %s", async (_n, setUp, steps) => {
+    const width = window.innerWidth;
+    window.innerWidth = 800;
+    try {
+      const wrapper = await openLetterboxed();
+      setUp(wrapper);
+      await wrapper.vm.$nextTick();
+      const before = wrapper.find(".lightbox-img").attributes("src");
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+      const canvas = wrapper.find(".lightbox-canvas").element;
+      const fire = (type, { x, y }) => {
+        const ev = new MouseEvent(type, { bubbles: true });
+        ev.touches = ev.changedTouches = [{ clientX: x, clientY: y }];
+        canvas.dispatchEvent(ev);
+      };
+      fire("touchstart", { x: 400, y: 300 });
+      fire("touchmove", { x: 300, y: 300 });
+      fire("touchend", { x: 300, y: 300 });
+      await flush();
+      const after = wrapper.find(".lightbox-img").attributes("src");
+      expect(after !== before).toBe(steps);
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+      window.innerWidth = width;
+    }
+  });
+
   it("closes from the letterbox with the chrome hidden too", async () => {
     const wrapper = await openLetterboxed();
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
