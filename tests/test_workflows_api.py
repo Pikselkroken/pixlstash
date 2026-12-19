@@ -30954,6 +30954,29 @@ def test_a_listed_name_of_dots_stays_one_segment_of_the_template_path():
     )
 
 
+def test_a_comfyui_that_never_answers_is_waited_out_once_for_both_template_lists(
+    monkeypatch,
+):
+    """Each list read here stalls until the other has been asked for too, as two
+    reads of an address that drops packets stall together. Asked one after the
+    other, the first waits out its whole timeout alone."""
+    both_asked = threading.Barrier(2)
+
+    def get(url, *, max_bytes, proxies=comfyui_templates.NO_PROXY):
+        try:
+            both_asked.wait(timeout=5)
+        except threading.BrokenBarrierError:
+            raise requests.ConnectTimeout("waited alone") from None
+        raise requests.ConnectTimeout("waited together")
+
+    monkeypatch.setattr(comfyui_templates, "_get", get)
+    with pytest.raises(comfyui_templates.TemplatesUnavailable) as raised:
+        comfyui_templates.read_listing("http://127.0.0.1:8188", refresh=True)
+    assert str(raised.value) == (
+        "templates/index.json: waited together; api/workflow_templates: waited together"
+    )
+
+
 def test_a_template_that_converts_is_an_ordinary_workflow(
     workflow_env, comfyui_templates_served
 ):
