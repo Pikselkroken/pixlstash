@@ -188,7 +188,8 @@
               />
               <output>{{ paint.extension.feather }} px</output>
             </label>
-            <p class="edit-note">
+            <!-- Also why Run waits, while nothing is extended yet. -->
+            <p id="edit-run-extend-why" class="edit-note">
               <template v-if="hasExtension"
                 >Becomes {{ paint.extendedSize.value.width }} ×
                 {{ paint.extendedSize.value.height }}.</template
@@ -423,6 +424,14 @@
             on the Workflows page.
           </template>
         </p>
+        <p
+          v-if="needsExtension && !extending"
+          id="edit-run-extend-why"
+          class="edit-note"
+        >
+          {{ chosenCard.type_label }} workflows need Extend. Choose it under
+          Mark where.
+        </p>
 
         <div class="section-label section-label--on-dark edit-sec">
           <label :for="instructionFieldId">{{ promptHelp.label }}</label>
@@ -533,11 +542,8 @@
           picture there, or press Crop again to stop.
         </p>
         <p v-else-if="facePicking" class="edit-note">
-          Picking a face. Click one on the picture and press Detail face…
-          there, or press Detail face here again to stop.
-        </p>
-        <p v-else-if="needsExtension" id="edit-run-extend-why" class="edit-note">
-          Drag an edge out to say where.
+          Picking faces. Click one on the picture and press Detail face…
+          there, or press Detail faces here again to stop.
         </p>
         <AppButton
           v-if="shownWhat === 'change'"
@@ -1630,6 +1636,10 @@ watch(
 defineExpose({
   submit,
   instruction: () => instruction.value,
+  // The box has the keyboard and holds something other than what last ran.
+  isDrafting: () =>
+    document.activeElement?.id === instructionFieldId &&
+    instruction.value.trim() !== (run.value?.instruction ?? ""),
   setInstruction: (text) => {
     instruction.value = text;
   },

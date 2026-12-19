@@ -31,7 +31,7 @@ import {
   getStack,
   listStackPictures,
   createStack,
-  setStackOrder,
+  setStackMemberPosition,
   removeStackMembers,
 } from "../api/stacks";
 import { useGridStore } from "../stores/useGridStore";
@@ -273,11 +273,9 @@ export function useStackOrdering(
       .map((item) => String(item.id));
   }
 
-  function getLocalStackMembers(stackId) {
+  function getLocalStackMembers(stackId, rows = lastFetchedGridImages.value) {
     if (!stackId) return [];
-    const source = Array.isArray(lastFetchedGridImages.value)
-      ? lastFetchedGridImages.value
-      : [];
+    const source = Array.isArray(rows) ? rows : [];
     if (!source.length) return [];
     // An open stack is laid out in its own order, cover first, under any sort:
     // the sort places the stack, the stack orders its members. That is the
@@ -626,12 +624,24 @@ export function useStackOrdering(
     updateVisibleThumbnails();
   }
 
-  async function ensureStackMembersLoaded(stackId, expectedCount = null) {
+  /**
+   * @param {string} stackId
+   * @param {number|null} [expectedCount] - the stack's size, when known.
+   * @param {Object} [options]
+   * @param {Array<Object>} [options.freshRows] - the rows a grid read has just
+   *   brought. Members held from before it are out of date, so they are taken
+   *   from these rows, or read again when the rows do not hold them all.
+   */
+  async function ensureStackMembersLoaded(
+    stackId,
+    expectedCount = null,
+    { freshRows = null } = {},
+  ) {
     if (!stackId) return false;
     const expected = Number(expectedCount ?? 0);
     const minExpected =
       Number.isFinite(expected) && expected > 0 ? expected : 0;
-    const localMembers = getLocalStackMembers(stackId);
+    const localMembers = getLocalStackMembers(stackId, freshRows ?? undefined);
     if (
       localMembers.length &&
       (minExpected <= 0 || localMembers.length >= minExpected)
@@ -639,13 +649,13 @@ export function useStackOrdering(
       cacheExpandedStackMembers(stackId, localMembers);
       return true;
     }
-    const existing = expandedStackMembers.value.get(stackId);
+    const existing = freshRows ? null : expandedStackMembers.value.get(stackId);
     if (existing && Array.isArray(existing.images) && existing.images.length) {
       if (minExpected <= 0 || existing.images.length >= minExpected) {
         return true;
       }
     }
-    const inFlight = expandedStackLoadPromises.get(stackId);
+    const inFlight = freshRows ? null : expandedStackLoadPromises.get(stackId);
     if (inFlight) {
       await inFlight;
       const afterWait = expandedStackMembers.value.get(stackId);
@@ -661,7 +671,19 @@ export function useStackOrdering(
       nextLoading.add(stackId);
       expandedStackLoading.value = nextLoading;
       try {
-        const picsData = await listStackPictures(stackId);
+        // A read made while a move is being saved can miss that move: wait for
+        // the save, and read again when another started meanwhile.
+        let picsData;
+        let save;
+        do {
+          save = latestOrderSave.get(stackId);
+          await save;
+          picsData = await listStackPictures(stackId);
+        } while (latestOrderSave.get(stackId) !== save);
+        // A newer read of the same stack writes the list, not this one.
+        if (expandedStackLoadPromises.get(stackId) !== loadPromise) {
+          return await expandedStackLoadPromises.get(stackId);
+        }
         const pics = Array.isArray(picsData) ? picsData : [];
         const ordered = sortStackMembers(pics)
           .filter((img) => img && img.id != null)
@@ -682,15 +704,51 @@ export function useStackOrdering(
         console.error("Failed to load stack members:", e);
         return false;
       } finally {
-        const cleared = new Set(expandedStackLoading.value);
-        cleared.delete(stackId);
-        expandedStackLoading.value = cleared;
-        expandedStackLoadPromises.delete(stackId);
+        if (expandedStackLoadPromises.get(stackId) === loadPromise) {
+          const cleared = new Set(expandedStackLoading.value);
+          cleared.delete(stackId);
+          expandedStackLoading.value = cleared;
+          expandedStackLoadPromises.delete(stackId);
+        }
       }
     })();
 
     expandedStackLoadPromises.set(stackId, loadPromise);
     return await loadPromise;
+  }
+
+  /**
+   * Replace the member lists held from before a grid read (#4015). Runs before
+   * the new rows go on screen, so they are laid out once, in the new order.
+   *
+   * Only the open stacks on screen are read now. Every other list is dropped: a
+   * stack is read again when it is scrolled to or opened.
+   *
+   * @param {Array<Object>} freshRows - the rows the read brought.
+   */
+  async function reloadStackMembers(freshRows) {
+    const stillThere = new Set((freshRows ?? []).map(getPictureStackId));
+    const onScreen = new Map();
+    for (const img of allGridImages.value.slice(
+      visibleStart.value,
+      visibleEnd.value,
+    )) {
+      const stackId = getPictureStackId(img);
+      if (expandedStackIds.value.has(stackId) && stillThere.has(stackId)) {
+        onScreen.set(
+          stackId,
+          Math.max(onScreen.get(stackId) || 0, getStackBadgeCount(img)),
+        );
+      }
+    }
+    expandedStackMembers.value = new Map(
+      [...expandedStackMembers.value].filter(([id]) => onScreen.has(id)),
+    );
+    await Promise.all(
+      [...onScreen].map(([stackId, count]) =>
+        ensureStackMembersLoaded(stackId, count, { freshRows }),
+      ),
+    );
   }
 
   async function refreshExpandedStacksAfterFetch() {
@@ -1136,33 +1194,58 @@ export function useStackOrdering(
     lastFetchedGridImages.value = nextFetched;
   }
 
-  // The latest save per stack. A failed save only puts its previous order back
-  // when nothing newer was sent: a later move was made on top of this one, and
-  // its own save is what decides the stack's order now.
+  // The latest save per stack, as its promise. A failed save only puts its
+  // previous order back when nothing newer was sent: a later move was made on
+  // top of this one, and its own save is what decides the stack's order now.
   const latestOrderSave = new Map();
 
-  async function persistStackOrder(stackId, orderedIds, previousIds) {
-    if (!stackId || !orderedIds.length) return;
-    const token = (latestOrderSave.get(stackId) || 0) + 1;
-    latestOrderSave.set(stackId, token);
+  /**
+   * Save one picture's new place. Only that picture is sent, so a screen that
+   * shows an old order cannot write the rest of it back (#4015). The answer is
+   * the order the server holds: when it is not the one on screen, the screen
+   * was out of date and the grid is read again.
+   */
+  function persistStackMove(stackId, pictureId, orderedIds, previousIds) {
+    const isLatest = () => latestOrderSave.get(stackId) === save;
+    const save = saveStackMove(
+      stackId,
+      pictureId,
+      orderedIds,
+      previousIds,
+      isLatest,
+    );
+    latestOrderSave.set(stackId, save);
+  }
+
+  async function saveStackMove(
+    stackId,
+    pictureId,
+    orderedIds,
+    previousIds,
+    isLatest,
+  ) {
     try {
-      await setStackOrder(
+      const saved = await setStackMemberPosition(
         stackId,
-        orderedIds.map((id) => Number(id)).filter(Number.isFinite),
+        Number(pictureId),
+        orderedIds.indexOf(String(pictureId)),
       );
+      const savedIds = saved?.picture_ids;
+      if (
+        isLatest() &&
+        Array.isArray(savedIds) &&
+        // Scrapheap members follow the live ones.
+        !arraysEqualByString(savedIds.slice(0, orderedIds.length), orderedIds)
+      ) {
+        refetchAfterStackWrite();
+      }
     } catch (err) {
       console.error(`Failed to save the order of stack ${stackId}`, err);
       noticeStore.error(
         `Couldn't save the stack order. ${errorDetail(err) || err?.message || "The previous order was restored."}`,
         { key: "stack-order-save" },
       );
-      if (
-        latestOrderSave.get(stackId) === token &&
-        Array.isArray(previousIds) &&
-        previousIds.length
-      ) {
-        applyStackOrderLocal(stackId, previousIds);
-      }
+      if (isLatest()) applyStackOrderLocal(stackId, previousIds);
     }
   }
 
@@ -1213,7 +1296,7 @@ export function useStackOrdering(
     nextIds.splice(insertIndex, 0, moved);
 
     applyStackOrderLocal(stackId, nextIds);
-    void persistStackOrder(stackId, nextIds, currentIds);
+    persistStackMove(stackId, sourceId, nextIds, currentIds);
   }
 
   // ── Make cover / Move earlier / Move later ────────────────────────────────
@@ -1285,7 +1368,7 @@ export function useStackOrdering(
     const nextIds = moveStackMemberInOrder(currentIds, pictureId, where);
     if (!nextIds) return false;
     applyStackOrderLocal(place.stackId, nextIds);
-    void persistStackOrder(place.stackId, nextIds, currentIds);
+    persistStackMove(place.stackId, pictureId, nextIds, currentIds);
     return true;
   }
 
@@ -1730,6 +1813,7 @@ export function useStackOrdering(
     isStackExpandedForImage,
     // Stack expand / collapse
     rebuildGridImagesFromLastFetch,
+    reloadStackMembers,
     refreshExpandedStacksAfterFetch,
     loadExpandedStacksInView,
     expandAllStacks,
