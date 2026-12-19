@@ -1,6 +1,8 @@
 import os
 import argparse
+import faulthandler
 import logging
+import signal
 import sys
 import json
 import getpass
@@ -655,6 +657,18 @@ def _configure_logging(server_config: dict) -> None:
     setup_logging(log_file=log_file, log_level=log_level)
 
 
+def _enable_crash_tracebacks() -> None:
+    """Write every thread's Python stack to stderr on a fatal signal.
+
+    stderr rather than the log file: faulthandler keeps the file descriptor it
+    is given, and log rotation closes the file behind it. On POSIX, SIGUSR1
+    prints the stacks of a server that stopped answering without stopping it.
+    """
+    faulthandler.enable()
+    if hasattr(signal, "SIGUSR1"):
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+
+
 def main():
     _boot_t0 = time.perf_counter()
     force_utf8_streams()
@@ -679,6 +693,7 @@ def main():
     _prepare_startup_permissions(args.server_config, server_config)
 
     _configure_logging(server_config)
+    _enable_crash_tracebacks()
     if gpu_select.NOTE is not None:
         logger.log(*gpu_select.NOTE)
 

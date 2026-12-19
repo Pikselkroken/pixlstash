@@ -171,6 +171,9 @@ def start_app(monkeypatch):
     monkeypatch.setattr(app, "Server", _ServerAtConstruction)
     monkeypatch.setattr(app, "setup_logging", lambda **_kwargs: None)
     monkeypatch.setattr(app, "_prepare_startup_permissions", lambda *_args: None)
+    # Arming it here would point this process's fatal-signal handler at
+    # pytest's capture file for the rest of the run.
+    monkeypatch.setattr(app, "_enable_crash_tracebacks", lambda: None)
 
     def start(config_path, *, terminal=False):
         monkeypatch.setattr(sys, "argv", ["pixlstash", "--server-config", config_path])

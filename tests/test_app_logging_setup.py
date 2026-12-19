@@ -5,6 +5,10 @@ the log as well: ``docker logs`` and the desktop app's server log read stdout.
 """
 
 import logging
+import os
+import subprocess
+import sys
+import textwrap
 import threading
 
 import pytest
@@ -142,6 +146,50 @@ def test_an_exception_escaping_a_thread_reaches_the_log_file(tmp_path, root_logg
     logged = log_file.read_text(encoding="utf-8")
     assert "Unhandled exception in thread test-crashing-worker" in logged
     assert "RuntimeError: test-thread-failure" in logged
+
+
+def test_faulthandler_is_armed_before_the_server_is_built(tmp_path):
+    """A fault inside torch, ONNX Runtime or OpenCV ends the process without a
+    Python exception, so only faulthandler can print where each thread was.
+    It must be armed before the server is built, which starts the workers.
+
+    Runs ``app.main`` in its own interpreter: arming faulthandler in this one
+    would point pytest's fatal-signal handler at the capture file."""
+    script = textwrap.dedent(
+        """
+        import faulthandler
+        import sys
+
+        from pixlstash import app
+
+        class StopAtServer(app.Server):
+            def __init__(self, *args, **kwargs):
+                print(f"faulthandler-armed={faulthandler.is_enabled()}")
+                raise SystemExit(0)
+
+        app.Server = StopAtServer
+        app._prepare_startup_permissions = lambda *args: None
+        sys.argv = ["pixlstash", "--server-config", sys.argv[1]]
+        app.main()
+        """
+    )
+    # Either variable arms faulthandler at interpreter start-up on its own.
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("PYTHONFAULTHANDLER", "PYTHONDEVMODE")
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path / "server-config.json")],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "faulthandler-armed=True" in result.stdout
 
 
 def test_uvicorns_errors_reach_the_log_file_and_its_access_log_does_not(
