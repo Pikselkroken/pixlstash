@@ -1388,11 +1388,13 @@ def test_a_tag_with_capitals_removed_in_pixlstash_stays_removed_over_a_changed_t
     folder_id = _make_folder(server, folder_dir, sync_tags=True)
     img = _make_image(folder_dir, "cat.png")
     pic_id = _index_picture(server, folder_id, img, tags=["long_hair"])
+    # A typed tag is stored lower case, so "Tabby" is "tabby" in PixlStash
+    # while the file below spells it "Tabby".
     resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "Tabby"})
     assert resp.status_code == 200, resp.text
-    tag_id = next(t["id"] for t in resp.json()["tags"] if t["tag"] == "Tabby")
+    tag_id = next(t["id"] for t in resp.json()["tags"] if t["tag"] == "tabby")
     tags_path = os.path.splitext(img)[0] + "_tags.txt"
-    assert _read(tags_path) == "long_hair, Tabby"
+    assert _read(tags_path) == "long_hair, tabby"
     written = _picture(server, pic_id).tags_file_mtime
     _write(tags_path, "long_hair, Tabby, dog")
     os.utime(tags_path, (written + 50, written + 50))

@@ -1,7 +1,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import (
@@ -44,6 +44,7 @@ from pixlstash.services.impossible_tag_clear_service import (
     clear_impossible_tags,
     restore_cleared_tags,
 )
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.services.tag_group_service import tag_picture_counts
 
 logger = get_logger(__name__)
@@ -158,7 +159,22 @@ class BulkAddTagRequest(BaseModel):
     """Add one tag to every selected picture that lacks it."""
 
     picture_ids: list[int] = Field(..., description="The selected picture ids.")
-    tag: str = Field(..., min_length=1, description="The exact tag to add.")
+    tag: str = Field(
+        ...,
+        min_length=1,
+        description="The tag to add. It is stored in the normal form of normalise_tag.",
+    )
+
+    @field_validator("tag")
+    @classmethod
+    def _normal_form(cls, value: str) -> str:
+        # The handler refuses a sentinel by its raw spelling, so pass it through.
+        if is_tag_sentinel(value):
+            return value
+        tag = normalise_tag(value)
+        if not tag:
+            raise ValueError("Tag is required")
+        return tag
 
 
 class BulkAddTagResponse(BaseModel):
@@ -225,6 +241,11 @@ def _sync_sidecar(server, pic_id: int, edited_tags: list[str]) -> list[dict]:
     return sync_picture_sidecar(server, pic_id, edited_tags=edited_tags)
 
 
+def _same_tag(stored: str, tag: str) -> bool:
+    """Whether a stored tag is the normalised ``tag``, in any older spelling."""
+    return not is_tag_sentinel(stored) and normalise_tag(stored) == tag
+
+
 def _sync_sidecars(server, picture_ids: list[int], tag: str) -> None:
     """Write the sidecar of each picture a bulk add or remove changed; log, never raise."""
     for pid in picture_ids:
@@ -255,7 +276,9 @@ def create_router(server) -> APIRouter:
                 pic_id = int(id)
             except (TypeError, ValueError):
                 raise HTTPException(status_code=400, detail="Invalid picture id")
-            tag = payload.get("tag")
+            # A typed tag is stored in the form every other tag has, so two
+            # tags that read the same are one tag (see normalise_tag).
+            tag = normalise_tag(payload.get("tag"))
             if not tag:
                 raise HTTPException(status_code=400, detail="Tag is required")
 
@@ -272,7 +295,7 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(status_code=404, detail="Picture not found")
             pic = pic_list[0]
 
-            existing = next((t for t in pic.tags if t.tag == tag), None)
+            existing = next((t for t in pic.tags if _same_tag(t.tag, tag)), None)
             if existing is None:
 
                 def update_picture(session, pic_id, tag):
@@ -302,7 +325,7 @@ def create_router(server) -> APIRouter:
                     ):
                         if sentinel is not None:
                             session.delete(sentinel)
-                        if not any(t.tag == tag for t in pic.tags):
+                        if not any(_same_tag(t.tag, tag) for t in pic.tags):
                             pic.tags.append(Tag(tag=tag, picture_id=pic_id))
                         session.add(pic)
                         # Manually applying an anomaly tag is a human POS decision.

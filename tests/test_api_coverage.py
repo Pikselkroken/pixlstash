@@ -505,7 +505,7 @@ def test_filter_pictures_by_tag():
         pic_id = _upload_picture(client, "Bad1.png")
         _upload_picture(client, "Bad2.png")
 
-        unique_tag = "unique_filter_test_tag"
+        unique_tag = "uniquefiltertesttag"
         resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": unique_tag})
         assert resp.status_code == 200
 

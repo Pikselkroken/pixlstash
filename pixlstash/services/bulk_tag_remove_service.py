@@ -22,10 +22,12 @@ from pixlstash.db_models import (
     TAG_SENTINEL_LIKE_PATTERN,
     Picture,
     Tag,
+    is_tag_sentinel,
 )
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.service.label_ledger import (
     NEG,
     POS,
@@ -123,9 +125,23 @@ def remove_tag_in_session(
 def pictures_lacking(
     session: Session, picture_ids: Iterable[int], tag: str
 ) -> list[int]:
-    """The ids among *picture_ids* of pictures that exist and lack *tag*, locked ones included."""
+    """The ids among *picture_ids* of pictures that exist and lack *tag*, locked ones included.
+
+    A picture has the tag when it holds any spelling that normalises to the same
+    tag, such as "UPPERx" stored before typed tags were normalised.
+    """
     scope = scope_id_subquery(session, picture_ids, name="_pixlstash_bulk_tag_ids")
-    carrying = select(Tag.picture_id).where(Tag.picture_id.in_(scope), Tag.tag == tag)
+    wanted = normalise_tag(tag)
+    spellings = {tag} | {
+        stored
+        for stored in session.exec(
+            select(Tag.tag).where(Tag.picture_id.in_(scope)).distinct()
+        ).all()
+        if not is_tag_sentinel(stored) and normalise_tag(stored) == wanted
+    }
+    carrying = select(Tag.picture_id).where(
+        Tag.picture_id.in_(scope), Tag.tag.in_(spellings)
+    )
     return sorted(
         int(pid)
         for pid in session.exec(

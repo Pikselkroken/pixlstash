@@ -3112,7 +3112,8 @@ def test_undo_of_a_reject_leaves_a_later_tagger_prediction_alone(client, server)
 # ---------------------------------------------------------------------------
 
 # Outside the anomaly vocabulary, so no human-ledger row protects it.
-CONTENT_TAG = "character_x"
+# Written in the normal form the tag route stores (see normalise_tag).
+CONTENT_TAG = "character x"
 
 
 def _tagger_write(server, picture_id, model_tags):
@@ -3494,6 +3495,79 @@ def test_bulk_tag_add_is_one_undo_step_over_the_whole_selection(client, server):
         json={"picture_ids": lacking, "tag": "__tag"},
     )
     assert refused.status_code == 400, refused.text
+
+
+def test_a_typed_tag_is_stored_the_way_it_reads(client, server):
+    """Two tags that look the same are one tag, in the form the tagger gives."""
+    picture_id = _upload(client)
+    url = f"{API}/pictures/{picture_id}/tags"
+    for typed in [
+        "caf\u00e9norm",  # NFC
+        "cafe\u0301norm",  # NFD: the same word
+        "  spaced    inner   ",
+        "zero\u200bwidth",
+        "UPPERx",
+        "upperx",
+        "long_hair",
+    ]:
+        resp = client.post(url, json={"tag": typed})
+        assert resp.status_code == 200, (typed, resp.text)
+    assert _tags(server, picture_id) == [
+        "caf\u00e9norm",
+        "long hair",
+        "spaced inner",
+        "upperx",
+        "zerowidth",
+    ]
+    listed = [row["tag"] for row in client.get(f"{API}/tags").json()]
+    assert listed.count("caf\u00e9norm") == 1
+    assert "cafe\u0301norm" not in listed
+
+    # Nothing is left once the invisible character goes: refused as empty is.
+    for typed in ["", "   ", "\u200b\ufeff"]:
+        refused = client.post(url, json={"tag": typed})
+        assert refused.status_code == 400, (typed, refused.text)
+        assert refused.json()["detail"] == "Tag is required"
+
+
+def test_a_typed_tag_matches_an_older_spelling_on_the_picture(client, server):
+    """A tag stored before normalising is the picture's tag: no second chip."""
+    picture_id = _upload(client)
+
+    def seed(session):
+        session.add(Tag(picture_id=picture_id, tag="LegacyCase"))
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    before = len(_operations(server))
+    resp = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "legacycase"})
+    assert resp.status_code == 200, resp.text
+    assert _tags(server, picture_id) == ["LegacyCase"]
+    assert len(_operations(server)) == before
+
+
+def test_bulk_add_and_tag_replace_store_the_normal_form(client, server):
+    a, b = _upload(client), _upload(client)
+    resp = client.post(
+        f"{API}/pictures/tags/bulk_add",
+        json={"picture_ids": [a, b], "tag": "  Night_Sky\u200b "},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["count"] == 2
+    for pid in (a, b):
+        assert _tags(server, pid) == ["night sky"]
+    refused = client.post(
+        f"{API}/pictures/tags/bulk_add",
+        json={"picture_ids": [a], "tag": "\u200b"},
+    )
+    assert refused.status_code == 422, refused.text
+
+    resp = client.patch(
+        f"{API}/pictures/{a}",
+        json={"tags": ["cafe\u0301", "caf\u00e9", " Long_Hair ", "\u200b"]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert _tags(server, a) == ["caf\u00e9", "long hair"]
 
 
 def test_tag_summary_counts_past_the_bulk_fetch_cap(client, server):

@@ -1633,6 +1633,59 @@ def test_committing_the_same_folder_twice_is_idempotent(owner_env):
     assert len(tags) == 1, f"the second commit must not duplicate the tag: {tags}"
 
 
+def test_a_folder_tag_is_stored_the_way_it_reads(owner_env):
+    """A folder name becomes a tag in the form a typed tag has.
+
+    A macOS folder name is NFD, so "Café" there must be the same tag as an NFC
+    "café"; "Raw_Shots" is the tagger's "raw shots", and a picture that already
+    holds an older spelling of it does not gain a second one.
+    """
+    from pixlstash.db_models.picture import Picture
+    from pixlstash.db_models.tag import Tag
+    from pixlstash.services.folder_structure_commit_service import (
+        Assignment,
+        CommitResult,
+        _link_pictures,
+    )
+    from sqlmodel import select
+
+    server = owner_env["server"]
+    image_root = server.vault.image_root
+
+    def scenario(session):
+        fresh = Picture(file_path="norm-tags/Raw_Shots/Cafe\u0301/a.jpg")
+        legacy = Picture(file_path="norm-tags/Raw_Shots/Cafe\u0301/b.jpg")
+        session.add_all([fresh, legacy])
+        session.flush()
+        session.add(Tag(picture_id=legacy.id, tag="Raw Shots"))
+        session.flush()
+        result = CommitResult()
+        _link_pictures(
+            session,
+            [fresh, legacy],
+            [
+                Assignment(relative_path="Raw_Shots", kind="tag"),
+                Assignment(relative_path="Raw_Shots/Cafe\u0301", kind="tag"),
+            ],
+            os.path.join(image_root, "norm-tags"),
+            image_root,
+            result,
+        )
+        session.commit()
+
+        def tags(pic):
+            return set(
+                session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()
+            )
+
+        return tags(fresh), tags(legacy), result.tags_created
+
+    fresh_tags, legacy_tags, created = server.vault.db.run_task(scenario)
+    assert fresh_tags == {"raw shots", "caf\u00e9"}
+    assert legacy_tags == {"Raw Shots", "caf\u00e9"}
+    assert created == 2
+
+
 def test_the_commit_holds_a_library_lease_for_its_whole_run(owner_env, monkeypatch):
     """The commit thread re-reads `server.vault` at every step and used to hold
     no lease, so `LibraryGenerationCoordinator.begin_switch` saw zero readers

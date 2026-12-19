@@ -191,6 +191,24 @@ def test_a_locked_picture_does_not_gain_the_tag_and_is_reported():
         assert _tags(s, frozen) == {"portrait"}
 
 
+def test_a_picture_holding_an_older_spelling_of_the_tag_does_not_gain_it_again():
+    with _session() as s:
+        # Stored before typed tags were normalised.
+        legacy = _add(s, 1, ["UPPERx", "café"])
+        fresh = _add(s, 2, ["portrait"])
+        s.commit()
+
+        touched, _ = add_tag_in_session(s, [legacy, fresh], "upperx")
+        s.commit()
+        assert touched == [fresh]
+        assert _tags(s, legacy) == {"UPPERx", "café"}
+
+        touched, _ = add_tag_in_session(s, [legacy, fresh], "café")
+        s.commit()
+        assert touched == [fresh]
+        assert _tags(s, fresh) == {"portrait", "upperx", "café"}
+
+
 def test_adding_a_penalised_tag_records_a_pos_and_recomputes_the_uncertainty():
     with _session() as s:
         pid = _add(s, 1, ["portrait"])

@@ -74,7 +74,7 @@ from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
-from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL, is_tag_sentinel
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.library_settings_service import seed_caption_suffixes
 from pixlstash.services.project_membership_service import (
@@ -85,6 +85,7 @@ from pixlstash.services.set_lock_service import (
     drop_locked_set_ids,
     locked_picture_ids,
 )
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.service.label_ledger import POS, record_human_labels
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -1279,9 +1280,12 @@ def _link_pictures(
                 select(PictureSetMember).where(PictureSetMember.picture_id.in_(batch))
             ).all()
         )
+        # Compared in normal form, so a tag stored before folder tags were
+        # normalised still counts as the picture's tag.
         existing_tags.update(
-            (row.picture_id, row.tag)
+            (row.picture_id, normalise_tag(row.tag))
             for row in session.exec(select(Tag).where(Tag.picture_id.in_(batch))).all()
+            if not is_tag_sentinel(row.tag)
         )
 
     tag_created: set[str] = set()
@@ -1299,7 +1303,13 @@ def _link_pictures(
         set_id = get_set(set_a, project_id) if set_a else None
         tag_names = []
         for tag_a in tag_as:
-            tag_name = os.path.basename(tag_a.relative_path) or tag_a.relative_path
+            # A folder name is typed by a person, so it gets the normal form a
+            # typed tag gets: a macOS NFD "Café" is the same tag as an NFC one.
+            tag_name = normalise_tag(
+                os.path.basename(tag_a.relative_path) or tag_a.relative_path
+            )
+            if not tag_name:
+                continue
             tag_names.append(tag_name)
             if tag_name not in tag_created:
                 tag_created.add(tag_name)

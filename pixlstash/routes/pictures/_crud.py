@@ -26,6 +26,7 @@ from pixlstash.db_models import (
     PictureProjectMember,
     Project,
     Tag,
+    is_tag_sentinel,
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
@@ -37,6 +38,7 @@ from pixlstash.services.set_lock_service import (
     locked_picture_ids,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.stacking import move_to_stack_front, normalize_stack_positions
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.utils.field_allowlist import (
@@ -1415,11 +1417,25 @@ def register_routes(router, server):
                     )
                 if not value:
                     continue
-                tag_values = [
+                # Each tag in the normal form a typed tag has (see
+                # normalise_tag), so spellings that read the same become one
+                # tag. A value that is empty once normalised is dropped. The
+                # pending-retag sentinel is bookkeeping and keeps its spelling.
+                raw_values = [
                     tag if isinstance(tag, str) else str(tag)
                     for tag in value
                     if tag is not None
                 ]
+                tag_values = list(
+                    dict.fromkeys(
+                        tag
+                        for tag in (
+                            raw if is_tag_sentinel(raw) else normalise_tag(raw)
+                            for raw in raw_values
+                        )
+                        if tag
+                    )
+                )
                 if tag_values:
                     pic_id = pic.id
 
