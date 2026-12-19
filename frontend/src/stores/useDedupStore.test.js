@@ -595,6 +595,62 @@ describe("useDedupStore - paging", () => {
   });
 });
 
+describe("useDedupStore - reloading the window in place", () => {
+  /** A server holding `rows`, served by offset and limit. */
+  function serveRows(rows) {
+    listGroups.mockImplementation(async ({ offset = 0, limit }) => ({
+      groups: rows.slice(offset, offset + limit),
+      total: rows.length,
+      offset,
+      limit,
+      scan: { status: "complete", scanned_pictures: 10, total_pictures: 10 },
+    }));
+  }
+
+  // An undo can take rows out of the list being shown (a bulk verdict undone
+  // at the tail of Decided). The anchor from before the undo is then past the
+  // end, and its page is empty while rows remain.
+  it("re-reads around the new last row when the anchor is past the end", async () => {
+    const rows = Array.from({ length: 250 }, (_, i) => group(`g${i + 1}`));
+    serveRows(rows);
+    const store = useDedupStore();
+    await store.loadPolicy();
+    await store.loadFirstPage();
+
+    serveRows(rows.slice(0, 40));
+    listGroups.mockClear();
+    await store.reloadWindowAround(230);
+
+    // The first read is the anchored one, the second is around row 40.
+    expect(listGroups.mock.calls.map(([args]) => args.offset)).toEqual([
+      230 - QUEUE_PAGE_SIZE,
+      39 - QUEUE_PAGE_SIZE,
+    ]);
+    expect(store.total).toBe(40);
+    expect(store.windowStart).toBe(39 - QUEUE_PAGE_SIZE);
+    expect(store.groups.at(-1).signature).toBe("g40");
+    expect(store.focusIndex).toBe(39);
+    expect(store.error).toBe(null);
+  });
+
+  it("starts the window at 0 when no row is left", async () => {
+    const rows = Array.from({ length: 250 }, (_, i) => group(`g${i + 1}`));
+    serveRows(rows);
+    const store = useDedupStore();
+    await store.loadPolicy();
+    await store.loadFirstPage();
+
+    serveRows([]);
+    listGroups.mockClear();
+    await store.reloadWindowAround(230);
+
+    expect(listGroups).toHaveBeenCalledTimes(1);
+    expect(store.groups).toEqual([]);
+    expect(store.windowStart).toBe(0);
+    expect(store.focusIndex).toBe(-1);
+  });
+});
+
 describe("useDedupStore - the focus", () => {
   it("clamps the focus to the list", async () => {
     servePage([group("g1"), group("g2")], { total: 2 });

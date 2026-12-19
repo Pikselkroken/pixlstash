@@ -1546,12 +1546,11 @@ export const useDedupStore = defineStore("dedup", () => {
       Number(bounds.value?.max_page_size) || QUEUE_PAGE_SIZE,
     );
     const before = Math.min(WINDOW_RELOAD_CONTEXT, pageSize - 1);
-    const requestedIndex = Math.max(0, Math.floor(Number(anchorIndex) || 0));
-    const offset = Math.max(0, requestedIndex - before);
+    let requestedIndex = Math.max(0, Math.floor(Number(anchorIndex) || 0));
+    let offset = Math.max(0, requestedIndex - before);
     const selectedBefore = new Set(selectedSignatures.value);
-
-    try {
-      const data = await listGroups({
+    const readWindow = () =>
+      listGroups({
         ...policyArgs.value,
         scopeType: scopeType.value,
         scopeId: scopeId.value,
@@ -1560,7 +1559,30 @@ export const useDedupStore = defineStore("dedup", () => {
         offset,
         limit: pageSize,
       });
+
+    try {
+      let data = await readWindow();
       if (epoch !== windowEpoch) return;
+
+      // The anchor is from before the change. An undo that took many rows out
+      // (a bulk verdict undone at the tail of Decided) can leave it past the
+      // end, and that page is empty while rows remain. Re-read once around
+      // the last row of the total the server just returned. With no rows at
+      // all the window starts at 0, so nothing backfills from past the end.
+      const firstPage = Array.isArray(data?.groups) ? data.groups : [];
+      if (!firstPage.length && offset > 0) {
+        const serverTotal = Math.max(0, Math.floor(Number(data?.total) || 0));
+        console.info(
+          `[dedup] anchored reload at index ${requestedIndex} (offset ${offset})` +
+            ` came back empty; the server holds ${serverTotal} rows`,
+        );
+        requestedIndex = Math.min(requestedIndex, Math.max(0, serverTotal - 1));
+        offset = Math.max(0, requestedIndex - before);
+        if (serverTotal > 0) {
+          data = await readWindow();
+          if (epoch !== windowEpoch) return;
+        }
+      }
 
       adoptVerdictCounts(data);
       groups.value = Array.isArray(data?.groups) ? data.groups : [];

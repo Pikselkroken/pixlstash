@@ -8879,7 +8879,10 @@ reloads the list. A redo reloads the first page (`invalidateScopeCounts` +
 reloads in place (`reloadStackUndoInPlace`: `reloadWindowAround` the row on
 screen, then `refreshCounts`), so an undo of a stack, Keep separate,
 Reopen, Split stack or Unstack keeps the queue's place instead of going back
-to row 1. Focus goes to the group the undo brought back, found by the pictures
+to row 1. An undo that took rows out can leave the anchor past the end; its
+empty page is re-read once around the last row of the server's new total, so
+the page never reads as empty while rows remain. Focus goes to the group the
+undo brought back, found by the pictures
 it touched, and the queue's polite live region says "Group restored" with its
 position. If none came back and the focused group is gone too, the cursor
 stays at the same index. On the
