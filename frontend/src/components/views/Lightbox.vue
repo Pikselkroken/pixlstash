@@ -3987,6 +3987,7 @@ function previewDelete(ids) {
 function removePictures(ids) {
   const gone = new Set((ids ?? []).map(String));
   if (!gone.size) return true;
+  if (compare.value?.versions?.some((v) => gone.has(v.id))) compare.value = null;
   filmstripPicks.value = filmstripPicks.value.filter((id) => !gone.has(id));
   const currentId = String(image.value?.id ?? "");
   // The reader may have stepped on while the delete was in flight: then the
@@ -4434,7 +4435,8 @@ function handleKeydown(e) {
     // time, never a repeat in the Scrapheap).
     if (!isReadOnly.value && image.value?.id != null) {
       e.preventDefault();
-      deleteSelectedHere(e.repeat);
+      // Between versions only the trays' button moves a picture.
+      if (!versionsShown.value) deleteSelectedHere(e.repeat);
     }
   } else if ((e.key === "z" || e.key === "Z") && !e.ctrlKey && !e.metaKey) {
     // Modifier-blind `z` would make Ctrl+Z and Ctrl+Shift+Z (which reports
@@ -4801,7 +4803,7 @@ function pressSortingKey(key) {
   } else if (paintActive.value) {
     return;
   } else if (key === "x") {
-    emit("delete-picture", image.value, { repeat: false });
+    if (!versionsShown.value) emit("delete-picture", image.value, { repeat: false });
   } else if (tagsEditable.value) {
     pressTagKey(key === "q" ? 0 : 1);
   }
@@ -6468,6 +6470,14 @@ function leaveCompare(side) {
 // `compare.going` the ids on their way to the Scrapheap: nothing moves until
 // the trays' button, and every other way out keeps them all.
 const versionsShown = computed(() => compareShown.value && !!compare.value.versions);
+
+// Left by an arrow key: the comparison is over, and nothing its trays held goes.
+watch(
+  () => String(image.value?.id ?? ""),
+  (id) => {
+    if (compare.value?.versions && id !== String(compare.value.resultId)) compare.value = null;
+  },
+);
 
 // The filmstrip is drawn anew after the trays: it starts on the picture now on screen.
 watch(versionsShown, (shown) => {

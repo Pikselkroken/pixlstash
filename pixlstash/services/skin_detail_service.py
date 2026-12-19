@@ -1078,7 +1078,7 @@ def record_renders(
 def versions_view(server, picture_id: int) -> dict[str, Any]:
     """``{original_id, stack_id, versions}``: the pictures in *picture_id*'s stack made from the same original, the original
     first and then the results in the order they were made. Each is ``{picture_id, strengths}``, the strengths it
-    was drawn at by layer id, without hidden layers. No versions for a picture outside a stack; a picture in the
+    was drawn at by layer id, without hidden layers, or None when they were not kept. No versions for a picture outside a stack; a picture in the
     Scrapheap is not listed."""
 
     def fetch(session: Session):
@@ -1113,9 +1113,13 @@ def versions_view(server, picture_id: int) -> dict[str, Any]:
     return studio_db.run_read(server.vault, fetch)
 
 
-def _drawn_at(picture_id: int, people_json: Optional[str]) -> dict[str, float]:
-    """The strength of each layer a kept people spec draws, by layer id; empty when none was kept."""
-    people = _kept_people(picture_id, people_json) or {}
+def _drawn_at(
+    picture_id: int, people_json: Optional[str]
+) -> Optional[dict[str, float]]:
+    """The strength of each layer a kept people spec draws, by layer id; None when no spec was kept."""
+    people = _kept_people(picture_id, people_json)
+    if people is None:
+        return None
     return {
         str(layer_id): value
         for entry in people.values()

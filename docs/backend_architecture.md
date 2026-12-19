@@ -2225,7 +2225,7 @@ combined, 0 pixels different.
 - **Versions** (`versions_view`, `GET /pictures/{picture_id}/skin-detail/versions`, picture-scoped): the pictures in
   the picture's stack made from the same original, as `{original_id, stack_id, versions: [{picture_id, strengths}]}`.
   The original comes first (left out when it is in the Scrapheap), then the results in the order they were made.
-  `strengths` is what each was drawn at by layer id, without hidden layers, for the Lightbox to name them by. A
+  `strengths` is what each was drawn at by layer id, without hidden layers (null when no spec was kept), for the Lightbox to name them by. A
   picture outside a stack has none, and a resource-scoped token is told of none: the stack may hold pictures outside
   its scope.
 - **Body freckles** (`skin_detail/paint.py`, `skin_detail_paint`, migration 0170: PK `picture_id` and

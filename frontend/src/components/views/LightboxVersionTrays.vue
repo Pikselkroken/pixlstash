@@ -182,8 +182,9 @@ async function change(next, pressedId = null) {
   const was = new Map(tiles().map((el) => [el.dataset.version, el.getBoundingClientRect().left]));
   emit("update:going", next);
   await nextTick();
+  if (!root.value) return;
   const style = getComputedStyle(root.value);
-  const duration = cssDurationMs(style, "--dur-2");
+  const duration = cssDurationMs(style, "--dur-2", 200);
   const easing = style.getPropertyValue("--ease-standard").trim() || "ease";
   const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
   for (const el of tiles()) {
@@ -397,7 +398,7 @@ body:has(.version-trays) .shortcuts-fab {
 }
 
 .version-tray-empty {
-  max-width: 150px;
+  max-width: 152px;
   margin: auto;
 }
 
