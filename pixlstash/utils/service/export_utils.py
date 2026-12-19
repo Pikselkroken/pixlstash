@@ -1802,9 +1802,11 @@ class ExportUtils:
             # status route then says so rather than offer an empty ZIP.
             export_tasks[task_id]["empty"] = not zip_file.namelist()
 
-            export_tasks[task_id]["status"] = "completed"
+            # The paths go first: a status poll may act on the task, even
+            # remove it, as soon as it reads completed.
             export_tasks[task_id]["file_path"] = zip_path
             export_tasks[task_id]["private_dir"] = temp_export_dir
+            export_tasks[task_id]["status"] = "completed"
         except Exception as exc:
             export_tasks[task_id]["status"] = "failed"
             if temp_export_dir is not None:
@@ -1891,8 +1893,9 @@ class ExportUtils:
                     destination,
                 )
 
-            export_tasks[task_id]["status"] = "completed"
+            # Set before the status: the first completed poll removes the task.
             export_tasks[task_id]["opened"] = opened
+            export_tasks[task_id]["status"] = "completed"
         except Exception as exc:
             export_tasks[task_id]["status"] = "failed"
             logger.error(f"Export task {task_id} failed: {exc}")
