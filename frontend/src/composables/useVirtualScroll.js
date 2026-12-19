@@ -200,16 +200,24 @@ export function useVirtualScroll(
   // The browser can clamp scrollTop before a resize reaches the grid. A
   // narrower window is laid out with the old column count first, and in a short
   // view that layout ends above the viewport's bottom, so scrollTop drops (to 0
-  // at worst). So the anchor is the top picture of the last range read from
-  // scrollTop under these columns, and when the browser has no card left to
-  // keep, the grid puts that picture's row back at the top itself.
+  // at worst). Then the anchor is the top picture of the last range read from
+  // scrollTop, and after the re-render the grid puts that picture's row back at
+  // the top itself: the browser has no card left to keep there.
   let layoutCols = Math.max(1, gridStore.columns || 1);
   let anchorIndex = null;
   let anchorReleaseTimer = null;
-  // The hold found scrollTop at 0: the browser's clamp, not a jump to the top.
-  let anchorClampedToTop = false;
-  // { index, cols } of the last range computed from scrollTop.
+  // The hold began at the browser's clamp, not at a jump the grid made.
+  let anchorClamped = false;
+  // { index, cols, length } of the last range computed from scrollTop.
   let topPicture = null;
+
+  // scrollTop sits at the end of the content, above the row of the picture at
+  // `index`. A view reset leaves it at 0 above content still to come.
+  function clampedAbove(el, index) {
+    const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+    const rowTop = Math.floor(index / layoutCols) * rowHeight.value;
+    return atEnd && el.scrollTop < rowTop;
+  }
 
   function holdSquareAnchor() {
     const el = scrollWrapper.value;
@@ -218,19 +226,27 @@ export function useVirtualScroll(
     // A drag across monitors resizes many times: keep the first anchor, taken
     // while scrollTop still matched the geometry.
     if (anchorIndex === null) {
-      const index =
-        topPicture?.cols === layoutCols
+      // Only under the same columns and list: a new view is no clamp.
+      const top =
+        topPicture?.cols === layoutCols &&
+        topPicture.length === allGridImagesLength.value
           ? topPicture.index
-          : Math.floor(el.scrollTop / rowHeight.value) * layoutCols;
+          : null;
+      anchorClamped = top !== null && clampedAbove(el, top);
+      const index = anchorClamped
+        ? top
+        : Math.floor(el.scrollTop / rowHeight.value) * layoutCols;
       // The top row: nothing to hold.
       if (!(index > 0)) return;
       anchorIndex = index;
+    } else if (clampedAbove(el, anchorIndex)) {
+      anchorClamped = true;
     }
-    anchorClampedToTop = !(el.scrollTop > 0);
     clearTimeout(anchorReleaseTimer);
     anchorReleaseTimer = setTimeout(() => {
       anchorReleaseTimer = null;
       anchorIndex = null;
+      anchorClamped = false;
       recalculateVisibleRange();
     }, ANCHOR_HOLD_MS);
   }
@@ -241,22 +257,21 @@ export function useVirtualScroll(
     clearTimeout(anchorReleaseTimer);
     anchorReleaseTimer = null;
     anchorIndex = null;
-    anchorClampedToTop = false;
+    anchorClamped = false;
   }
   // Silent outside a component, where the unit tests build it.
   onScopeDispose(releaseSquareAnchor, true);
 
-  // After the re-render. The browser's anchoring keeps the held row near the
-  // top, unless scrollTop was clamped first: then only this moves it back.
+  // After the re-render, for a hold that began at a clamp. Any other hold
+  // leaves scrollTop to the browser's anchoring.
   function restoreSquareAnchor() {
     const el = scrollWrapper.value;
+    if (!anchorClamped || isJustifiedMode.value) return;
+    anchorClamped = false;
     if (anchorIndex === null || !el || !(rowHeight.value > 0)) return;
     const last = Math.max(0, allGridImagesLength.value - 1);
-    const top =
+    el.scrollTop =
       Math.floor(Math.min(anchorIndex, last) / layoutCols) * rowHeight.value;
-    if (Math.abs(el.scrollTop - top) < rowHeight.value) return;
-    el.scrollTop = top;
-    anchorClampedToTop = !(el.scrollTop > 0);
   }
 
   function updateRowHeightFromGrid() {
@@ -346,9 +361,9 @@ export function useVirtualScroll(
     const cardHeight = rowHeight.value;
     const scrollTop = el.scrollTop;
     const cols = gridStore.columns;
-    // scrollTop 0 is a reset to the top of a view, unless the hold found it
-    // there.
-    if (anchorIndex !== null && scrollTop === 0 && !anchorClampedToTop) {
+    // scrollTop 0 is a reset to the top of a view, unless the hold began at
+    // the browser's clamp.
+    if (anchorIndex !== null && scrollTop === 0 && !anchorClamped) {
       releaseSquareAnchor();
     }
     if (anchorIndex !== null) {
@@ -360,7 +375,11 @@ export function useVirtualScroll(
     }
     const firstVisibleRow = scrollTop / cardHeight;
     const lastVisibleRow = (scrollTop + el.clientHeight - 1) / cardHeight;
-    topPicture = { index: Math.floor(firstVisibleRow) * cols, cols };
+    topPicture = {
+      index: Math.floor(firstVisibleRow) * cols,
+      cols,
+      length: allGridImagesLength.value,
+    };
     return {
       start: Math.floor(firstVisibleRow) * cols,
       end: Math.ceil(lastVisibleRow) * cols,
