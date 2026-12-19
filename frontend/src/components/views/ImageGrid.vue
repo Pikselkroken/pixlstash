@@ -1107,7 +1107,6 @@
               <div
                 v-if="isThumbnailReady(img.id) && img.thumbnail"
                 class="thumbnail-top-right-badges"
-                :style="{ '--star-size': `${badgeIconSizes.star}px` }"
               >
                 <StarRatingOverlay
                   v-if="gridStore.showStars || (!isReadOnly && !isScrapheapView)"
@@ -1880,6 +1879,9 @@ const badgeCssVars = computed(() => {
   return {
     "--badge-font-size": `${fontSize}em`,
     "--badge-padding": `${paddingV}px ${paddingH}px`,
+    // On the grid, not the score strip alone: the set tabs start below the
+    // strip at its lowest (ImageGrid.css).
+    "--star-size": `${badgeIconSizes.value.star}px`,
   };
 });
 

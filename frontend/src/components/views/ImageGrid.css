@@ -1325,6 +1325,21 @@
   }
 }
 
+/* A stack's set tabs start below the strip at its lowest, dropped below the
+   stack tab, so on a narrow tile the strip never lies over the first set tab.
+   The set tabs are not in the strip's container, so they cannot ask how wide
+   the tile is: they sit this low on every stacked tile. The sum is the
+   column's top, the drop, the strip (its star and padding) and a gap; at the
+   smallest star it is the 40px the set tabs start at on any tile. SetTabs has
+   two roots (its shelf is teleported), so this scope's id is not on it and
+   the rule must reach it with :deep(). */
+.thumbnail-top-left-badges:has(> .sbadge) ~ :deep(.set-tabs) {
+  top: calc(
+    var(--space-1) + var(--badge-size) + var(--space-2) + var(--star-size) + 2 *
+      var(--space-1) + var(--space-2)
+  );
+}
+
 /* Hover-only, except a favourite's strip, which stays drawn at rest. The
    opacity lives on the children, not the container, so one column can hold
    both kinds. */

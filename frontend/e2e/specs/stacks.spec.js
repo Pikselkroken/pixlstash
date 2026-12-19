@@ -26,6 +26,59 @@ test.describe('stacks', () => {
     await expect(expandedCards).toHaveCount(0)
   })
 
+  /**
+   * Hover each of the first few `cards` and list every tab on them, the stack
+   * tab and each set tab, that the score strip lies over or takes a click
+   * from. A press is tried at the middle and just inside the top and bottom
+   * edges: a strip over one edge of a tab still takes that part of it.
+   */
+  async function tabsUnderStrip(page, cards) {
+    const found = []
+    const count = Math.min(await cards.count(), 4)
+    for (let i = 0; i < count; i += 1) {
+      const card = cards.nth(i)
+      await card.scrollIntoViewIfNeeded()
+      const box = await card.boundingBox()
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      const strip = card.locator('.thumbnail-top-right-badges > .star-overlay')
+      await expect
+        .poll(() => strip.evaluate((el) => getComputedStyle(el).opacity))
+        .toBe('1')
+      found.push(
+        ...(await card.evaluate((el) => {
+          const s = el
+            .querySelector('.thumbnail-top-right-badges > .star-overlay')
+            .getBoundingClientRect()
+          const tabs = el.querySelectorAll(
+            '[data-testid="stack-badge"], .set-tabs > .set-tab',
+          )
+          return [...tabs]
+            .map((tab) => {
+              const a = tab.getBoundingClientRect()
+              const apart =
+                a.right <= s.left || s.right <= a.left ||
+                a.bottom <= s.top || s.bottom <= a.top
+              const x = a.left + a.width / 2
+              const pressable = [a.top + 1, a.top + a.height / 2, a.bottom - 1].every(
+                (y) => tab.contains(document.elementFromPoint(x, y)),
+              )
+              return {
+                apart,
+                pressable,
+                tab: tab.dataset.testid,
+                label: tab.textContent.trim(),
+                tabBox: [Math.round(a.top), Math.round(a.bottom)],
+                stripBox: [Math.round(s.top), Math.round(s.bottom)],
+                tile: Math.round(el.getBoundingClientRect().width),
+              }
+            })
+            .filter((hit) => !hit.apart || !hit.pressable)
+        })),
+      )
+    }
+    return found
+  }
+
   // The score strip shows while the pointer is on the tile, so it is there
   // when the pointer reaches the stack tab. On a narrow tile it must sit clear
   // of the tab: under it, a click meant to open the stack rated the cover.
@@ -37,69 +90,84 @@ test.describe('stacks', () => {
   }) => {
     test.setTimeout(120_000)
     const tabs = page.locator('.image-card [data-testid="stack-badge"]')
-
-    /** Hover each of the first few tabbed tiles and say where the strip hits. */
-    async function overlaps() {
-      const found = []
-      const count = Math.min(await tabs.count(), 4)
-      for (let i = 0; i < count; i += 1) {
-        const tab = tabs.nth(i)
-        await tab.scrollIntoViewIfNeeded()
-        const box = await tab.evaluate((el) => {
-          const r = el.closest('.image-card').getBoundingClientRect()
-          return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
-        })
-        await page.mouse.move(box.x, box.y)
-        await expect
-          .poll(() =>
-            tab.evaluate(
-              (el) =>
-                getComputedStyle(
-                  el
-                    .closest('.image-card')
-                    .querySelector('.thumbnail-top-right-badges > .star-overlay'),
-                ).opacity,
-            ),
-          )
-          .toBe('1')
-        const hit = await tab.evaluate((el) => {
-          const a = el.getBoundingClientRect()
-          const s = el
-            .closest('.image-card')
-            .querySelector('.thumbnail-top-right-badges > .star-overlay')
-            .getBoundingClientRect()
-          const apart =
-            a.right <= s.left || s.right <= a.left ||
-            a.bottom <= s.top || s.bottom <= a.top
-          const under = document.elementFromPoint(
-            a.left + a.width / 2,
-            a.top + a.height / 2,
-          )
-          return {
-            apart,
-            pressable: el.contains(under),
-            label: el.textContent.trim(),
-            tile: Math.round(el.closest('.image-card').getBoundingClientRect().width),
-          }
-        })
-        if (!hit.apart || !hit.pressable) found.push(hit)
-      }
-      return found
-    }
+    const cards = page.locator('.image-card:has([data-testid="stack-badge"])')
 
     for (const width of [1280, 1024, 800]) {
       await page.setViewportSize({ width, height: 720 })
       await grid.goto()
       await expect(tabs.first()).toBeVisible()
-      expect(await overlaps(), `closed stacks at ${width}px`).toEqual([])
+      expect(await tabsUnderStrip(page, cards), `closed stacks at ${width}px`).toEqual([])
 
       await grid.openViewMenu()
       await grid.expandAllStacksButton.click()
       await expect(page.locator('.image-card-stack-expanded').first()).toBeVisible()
       await page.keyboard.press('Escape')
-      expect(await overlaps(), `open stacks at ${width}px`).toEqual([])
+      expect(await tabsUnderStrip(page, cards), `open stacks at ${width}px`).toEqual([])
       await grid.openViewMenu()
       await grid.collapseAllStacksButton.click()
+    }
+  })
+
+  // Below a stack tab the strip comes down to where a set's tabs start on the
+  // right edge. At the largest size its stars are near their biggest, so it
+  // reaches furthest down there. Checked on a stack in a set, on a narrow
+  // window, at the largest size.
+  test('the score strip never covers a set tab on a narrow stacked tile', async ({
+    page,
+    grid,
+    apiContext,
+  }) => {
+    test.setTimeout(120_000)
+    const settings = { thumbnail_size_level: 6, thumbnail_mode: 'square', compact_mode: false }
+    const read = await apiContext.get('/api/v1/users/me/config')
+    expect(read.ok(), await read.text()).toBe(true)
+    const config = await read.json()
+    const previous = Object.fromEntries(Object.keys(settings).map((k) => [k, config[k]]))
+    let setId = null
+    try {
+      const patched = await apiContext.patch('/api/v1/users/me/config', { data: settings })
+      expect(patched.ok(), await patched.text()).toBe(true)
+      await page.setViewportSize({ width: 520, height: 720 })
+      await grid.goto()
+      const stacked = page.locator('.image-card:has([data-testid="stack-badge"])')
+      await expect(stacked.first()).toBeVisible()
+      const coverSrc = await stacked.first().locator('.thumbnail-img').getAttribute('src')
+      const cover = Number(coverSrc.match(/\/thumbnails\/(\d+)\./)[1])
+
+      const created = await apiContext.post('/api/v1/picture_sets', {
+        data: { name: `e2e-stack-in-set-${Date.now().toString(36)}` },
+      })
+      expect(created.ok(), await created.text()).toBe(true)
+      setId = (await created.json()).picture_set.id
+      const joined = await apiContext.post(`/api/v1/picture_sets/${setId}/members`, {
+        data: { picture_ids: [cover] },
+      })
+      expect(joined.ok(), await joined.text()).toBe(true)
+
+      const both = page.locator(
+        '.image-card:has([data-testid="stack-badge"]):has([data-testid="set-tab"])',
+      )
+      for (const width of [520, 420]) {
+        await page.setViewportSize({ width, height: 720 })
+        await grid.goto()
+        await expect(both.first()).toBeVisible()
+        expect(await tabsUnderStrip(page, both), `closed stack at ${width}px`).toEqual([])
+
+        await grid.openViewMenu()
+        await grid.expandAllStacksButton.click()
+        await expect(page.locator('.image-card-stack-expanded').first()).toBeVisible()
+        await page.keyboard.press('Escape')
+        expect(await tabsUnderStrip(page, both), `open stack at ${width}px`).toEqual([])
+        await grid.openViewMenu()
+        await grid.collapseAllStacksButton.click()
+      }
+    } finally {
+      if (setId != null) {
+        const gone = await apiContext.delete(`/api/v1/picture_sets/${setId}`)
+        expect(gone.ok(), await gone.text()).toBe(true)
+      }
+      const restored = await apiContext.patch('/api/v1/users/me/config', { data: previous })
+      expect(restored.ok(), await restored.text()).toBe(true)
     }
   })
 
