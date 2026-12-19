@@ -1439,7 +1439,7 @@ def test_a_stack_or_set_step_counts_the_pictures_that_changed(client, server):
     resp = client.post(f"{API}/stacks", json={"picture_ids": [stacked[1], outsider]})
     assert resp.status_code == 200, resp.text
     latest = _operations(server, op_type="stacks.create")[0]
-    assert latest["summary"] == "Stacked 1 picture(s)"
+    assert latest["summary"] == "Stacked 1 picture"
 
     created = client.post(f"{API}/picture_sets", json={"name": "replaced"})
     set_id = created.json()["picture_set"]["id"]
@@ -1449,6 +1449,20 @@ def test_a_stack_or_set_step_counts_the_pictures_that_changed(client, server):
     assert resp.status_code == 200, resp.text
     latest = _operations(server, op_type="picture_sets.members.replace")[0]
     assert latest["summary"] == "Replaced a set's members with 3 picture(s)"
+
+
+def test_a_stack_merge_counts_its_scrapheap_pictures_apart(client, server):
+    """A merge that moves a stack's Scrapheap member counts the pictures the grid
+    shows, and names the rest: the Scrapheap keeps them out of view."""
+    _keeper_id, keeper = _make_stack(client, 2)
+    _taken_id, taken = _make_stack(client, 3)
+    resp = client.request("DELETE", f"{API}/pictures", json={"picture_ids": [taken[2]]})
+    assert resp.status_code == 200, resp.text
+
+    resp = client.post(f"{API}/stacks", json={"picture_ids": [keeper[0], taken[0]]})
+    assert resp.status_code == 200, resp.text
+    latest = _operations(server, op_type="stacks.create")[0]
+    assert latest["summary"] == "Stacked 2 pictures (1 more in the Scrapheap)"
 
 
 def test_undo_is_last_in_first_out(client, server):

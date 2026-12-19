@@ -1078,6 +1078,10 @@ def create_router(server) -> APIRouter:
             _compute_smart_score_map(request, sort_ids) if sort_ids else {}
         )
 
+        # Filled by the change, read by the summary: the moved pictures that are
+        # in the Scrapheap, taken from the rows the merge loads anyway.
+        scrapheap_ids: set[int] = set()
+
         def create_or_assign_stack(
             session: Session,
             picture_ids: list[int],
@@ -1095,6 +1099,7 @@ def create_router(server) -> APIRouter:
                     status_code=404,
                     detail=f"Pictures not found: {missing}",
                 )
+            scrapheap_ids.update(pic.id for pic in pictures if pic.deleted)
 
             # Stacks are set-membership-atomic, so stacking these pictures would
             # add each of them to every set any of them belongs to. Refuse up
@@ -1150,6 +1155,9 @@ def create_router(server) -> APIRouter:
                     orphan_members = session.exec(
                         select(Picture).where(Picture.stack_id == orphan_stack_id)
                     ).all()
+                    scrapheap_ids.update(
+                        member.id for member in orphan_members if member.deleted
+                    )
                     orphan_max = max(
                         (
                             m.stack_position
@@ -1252,9 +1260,10 @@ def create_router(server) -> APIRouter:
             # A merge moves the Scrapheap members of every stack it takes in.
             expand_stacks_include_deleted=True,
             summary=operation_log_service.changed_pictures_summary(
-                lambda count: f"Stacked {count} picture(s)",
+                lambda count: f"Stacked {count} picture{'' if count == 1 else 's'}",
                 operation_log_service.FACET_STACK,
                 key="id",
+                scrapheap_ids=scrapheap_ids,
             ),
             **context,
         )

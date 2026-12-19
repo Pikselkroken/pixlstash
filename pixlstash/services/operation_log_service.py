@@ -519,7 +519,10 @@ SummarySpec = Union[str, Callable[[dict, dict], Optional[str]], None]
 
 
 def changed_pictures_summary(
-    sentence: Callable[[int], str], *facets: str, key: Optional[str] = None
+    sentence: Callable[[int], str],
+    *facets: str,
+    key: Optional[str] = None,
+    scrapheap_ids: Optional[Iterable[int]] = None,
 ) -> Callable[[dict, dict], Optional[str]]:
     """Build a summary that counts the pictures whose *facets* changed.
 
@@ -533,6 +536,10 @@ def changed_pictures_summary(
         key: For a dict facet, count only a change of this key. ``"id"`` on the
             stack facet counts the pictures that joined or left a stack, not the
             members a merge only renumbered.
+        scrapheap_ids: The changed pictures that are in the Scrapheap, read
+            when the summary is built, so the mutation can fill it from the rows
+            it loads. They are left out of the count, as the grid leaves them
+            out, and named after it: ``(1 more in the Scrapheap)``.
 
     Returns:
         A :data:`SummarySpec` builder. It returns ``None`` when none of the
@@ -540,7 +547,9 @@ def changed_pictures_summary(
     """
 
     def build(before: dict, after: dict) -> Optional[str]:
+        hidden = {str(int(picture_id)) for picture_id in scrapheap_ids or ()}
         count = 0
+        scrapheaped = 0
         for picture_id, new in after.items():
             old = before.get(picture_id) or {}
             for facet in facets:
@@ -550,9 +559,16 @@ def changed_pictures_summary(
                     new[facet] or {}
                 ).get(key):
                     continue
-                count += 1
+                if picture_id in hidden:
+                    scrapheaped += 1
+                else:
+                    count += 1
                 break
-        return sentence(count) if count else None
+        if not count and not scrapheaped:
+            return None
+        if scrapheaped:
+            return f"{sentence(count)} ({scrapheaped} more in the Scrapheap)"
+        return sentence(count)
 
     return build
 
