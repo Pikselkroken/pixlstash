@@ -210,6 +210,13 @@ describe("Lightbox stack chip", () => {
     wrapper.find(".lightbox-stack-chip-text").text().replace(/\s+/g, " ");
   const step = (wrapper, i) =>
     wrapper.findAll(".lightbox-stack-chip-step")[i].trigger("click");
+  const place = (wrapper) => wrapper.find(".lightbox-position").text();
+  const topbarArrows = (wrapper) =>
+    wrapper
+      .findAll(".lightbox-topbar button")
+      .filter((button) =>
+        /^(Previous|Next) \(/.test(button.attributes("aria-label") ?? ""),
+      );
 
   it("steps through a folded stack, wrapping at either end", async () => {
     const wrapper = await openLightboxOn(2, STACK);
@@ -272,15 +279,19 @@ describe("Lightbox stack chip", () => {
     const wrapper = await openLightboxOn(1, STACK);
     await arrow("ArrowRight");
     expect(activeId(wrapper)).toBe(2);
+    expect(place(wrapper)).toBe("2 of 3");
     // Into the stack with the chip: unfolded to show the member.
     await step(wrapper, 1);
     await flush();
     expect(activeId(wrapper)).toBe(3);
     expect(strip(wrapper).props("offsets")).toHaveLength(5);
+    // Counted as → walks it: still one place, the folded stack's.
+    expect(place(wrapper)).toBe("2 of 3");
     // → leaves the stack rather than walking it, and folds it again.
     await arrow("ArrowRight");
     expect(activeId(wrapper)).toBe(9);
     expect(strip(wrapper).props("offsets")).toHaveLength(3);
+    expect(place(wrapper)).toBe("3 of 3");
     // ← comes back in at the cover.
     await arrow("ArrowLeft");
     expect(activeId(wrapper)).toBe(2);
@@ -298,6 +309,12 @@ describe("Lightbox stack chip", () => {
     await step(wrapper, 1);
     await flush();
     expect(activeId(wrapper)).toBe(3);
+    // One place, so the toolbar arrows are off as well.
+    expect(place(wrapper)).toBe("1 of 1");
+    expect(topbarArrows(wrapper)).toHaveLength(2);
+    for (const button of topbarArrows(wrapper)) {
+      expect(button.attributes("disabled")).toBeDefined();
+    }
     await arrow("ArrowLeft");
     expect(activeId(wrapper)).toBe(3);
     await arrow("ArrowRight");

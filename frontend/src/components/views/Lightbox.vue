@@ -5151,15 +5151,34 @@ const filmstripCurrentIndex = computed(() =>
 );
 
 // "5 of 111" in the toolbar: the order ← and → walk, which counts a stack
-// opened here member by member. The walk wraps, so one picture is all it
-// takes to have nowhere to go.
-const positionLabel = computed(() => {
-  const idx = filmstripCurrentIndex.value;
-  const total = filmstripImages.value.length;
-  if (!(idx >= 0) || !total) return "";
-  return `${(idx + 1).toLocaleString()} of ${total.toLocaleString()}`;
+// opened here member by member. A stack unfolded only to show a member is
+// still folded to ← and → (`pictureStepTarget`), so it counts once, and each
+// of its members reads the place of the folded stack. The set of those
+// stacks is not reactive, but each change to it also replaces
+// `lightboxExpandedStackIds`, which rebuilds the strip read here.
+const stepPlace = computed(() => {
+  const sorted = filmstripImages.value;
+  const current = filmstripCurrentIndex.value;
+  let place = 0;
+  let total = 0;
+  let previousFolded = null;
+  for (let idx = 0; idx < sorted.length; idx += 1) {
+    const stackId = getPictureStackId(sorted[idx]);
+    const folded =
+      stackId && lightboxAutoExpandedStackIds.has(stackId) ? stackId : null;
+    if (!folded || folded !== previousFolded) total += 1;
+    if (idx === current) place = total;
+    previousFolded = folded;
+  }
+  return { place, total };
 });
-const canStep = computed(() => filmstripImages.value.length > 1);
+const positionLabel = computed(() => {
+  const { place, total } = stepPlace.value;
+  if (!place || !total) return "";
+  return `${place.toLocaleString()} of ${total.toLocaleString()}`;
+});
+// The walk wraps, so one place is all it takes to have nowhere to go.
+const canStep = computed(() => stepPlace.value.total > 1);
 
 function revealInFilmstrip() {
   // Once per tick (an open also moves the picture), and after the render so

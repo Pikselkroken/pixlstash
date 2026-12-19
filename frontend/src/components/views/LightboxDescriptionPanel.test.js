@@ -352,6 +352,26 @@ describe("LightboxDescriptionPanel - Description and Text tabs (#1197)", () => {
     expect(w.emitted("select-word")).toEqual([[1, true]]);
   });
 
+  it("counts an emoji or a flag as one character, while typing too", async () => {
+    // 13 characters on screen, 19 UTF-16 units.
+    const w = mountPanel({
+      image: { id: 7, description: "a \u{1F44D}\u{1F3FD} harbour \u{1F1F8}\u{1F1EA}" },
+    });
+    const count = () => w.find(".section-head__count").text();
+    expect(count()).toBe("13");
+    const area = w.find("textarea");
+    await area.trigger("focus");
+    await area.setValue("\u{1F468}\u200D\u{1F469}\u200D\u{1F467} at sea");
+    expect(count()).toBe("8");
+    // The Text tab counts its words the same way.
+    await w.setProps({
+      textState: "read",
+      textLines: [[word("CAF\u00C9"), word("\u{1F35E}")]],
+      activeTab: "text",
+    });
+    expect(count()).toBe("6");
+  });
+
   it("with nothing selected the strip is the hint", () => {
     const w = mountPanel({
       textState: "read",
