@@ -272,6 +272,26 @@ describe("Lightbox removal of pictures it does not hold", () => {
     expect(order()).toEqual([1, 2, 3]);
     expect(wrapper.vm.currentPicture().id).toBe(2);
   });
+
+  // Two deletes made elsewhere can arrive as one removal; undoing one of them
+  // must not bring back the other, which is still in the Scrapheap.
+  it("an undo of one of two removals arriving together brings back only its own", async () => {
+    const wrapper = await openOn(1, [1, 2, 3, 4].map((id) => ({ id, tags: [] })));
+    const order = () => strip(wrapper).props("items").map((item) => item.id);
+    wrapper.vm.removePictures([2, 3]);
+    await flush();
+    expect(order()).toEqual([1, 4]);
+
+    useOperationStore().lastRestore = { ids: [3] };
+    await flush();
+    expect(order()).toEqual([1, 3, 4]);
+    expect(wrapper.vm.currentPicture().id).toBe(3);
+
+    useOperationStore().lastRestore = { ids: [2] };
+    await flush();
+    expect(order()).toEqual([1, 2, 3, 4]);
+    expect(wrapper.vm.currentPicture().id).toBe(2);
+  });
 });
 
 describe("rapid filmstrip deletes", () => {

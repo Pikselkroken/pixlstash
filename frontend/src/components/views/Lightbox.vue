@@ -3990,7 +3990,8 @@ watch(
   (restore) => {
     const entry = deletedHere[deletedHere.length - 1];
     if (!open.value || !entry) return;
-    if (!(restore?.ids ?? []).some((id) => entry.ids.has(String(id)))) return;
+    const restored = new Set((restore?.ids ?? []).map(String));
+    if (![...entry.ids].some((id) => restored.has(id))) return;
     deletedHere.pop();
     // The order from before the delete, with each picture that stayed as it
     // is now: a rating or heart given since then is kept.
@@ -4016,7 +4017,16 @@ watch(
       signatures.set(key, getLightboxStackSignature(key));
     }
     lightboxStackSignatures.value = signatures;
-    setLightboxImageById(entry.shownId);
+    // A removal made elsewhere can hand over several operations at once. An
+    // undo of one of them brings back only its own pictures: the rest leave
+    // again, with a snapshot of their own for their own undo.
+    const still = [...entry.ids].filter((id) => !restored.has(id));
+    setLightboxImageById(
+      restored.has(entry.shownId)
+        ? entry.shownId
+        : [...entry.ids].find((id) => restored.has(id)),
+    );
+    if (still.length) removePictures(still);
   },
 );
 
