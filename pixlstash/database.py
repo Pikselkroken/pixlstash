@@ -56,6 +56,7 @@ from pixlstash.db_models import PictureProjectMember, PictureSetMember
 from pixlstash.db_models import LibrarySettings, ReferenceFolder  # noqa: F401
 from pixlstash.db_models.picture_move import CHECK_DEBOUNCE_S
 from pixlstash.db_models.picture_move import PictureMove  # noqa: F401
+from pixlstash.db_models.tag import description_caption_content
 
 
 # ---------------------------------------------------------------------------
@@ -780,9 +781,10 @@ def levenshtein_with_id(concatenated_tags, query, picture_id):
     return _levenshtein_internal(concatenated_tags, query, picture_id)
 
 
-# The most a text-in-picture match adds to a search score (#1197). A match is
-# worth about as much as a good caption match, never enough on its own to lift a
-# picture over one that matches in both.
+# The most a text-in-picture match, or a match of the words in a picture's
+# description, adds to a search score (#1197). A match is worth about as much
+# as a good caption match, never enough on its own to lift a picture over one
+# that matches in both.
 OCR_TEXT_MATCH_WEIGHT = 0.35
 
 # The least each search signal reaches when a picture answers the query: the
@@ -872,6 +874,30 @@ def ocr_text_match(ocr_text, query) -> float:
         for term in terms
     )
     return 1.0 if matched else 0.0
+
+
+def description_text_match(description, query) -> float:
+    """SQLite scalar: 1.0 when every query term is a word of the description.
+
+    The caption embedding finds a description by its meaning, and misses a
+    single word that does not carry it ("savanna" in a caption about a lion).
+    Words must match exactly here: a captioner writes a description, so there
+    are no misread letters to forgive, and "bench" must not answer "beach".
+
+    Args:
+        description: ``Picture.description``; NULL, empty or a pending-caption
+            sentinel never matches.
+        query: The search text.
+
+    Returns:
+        1.0 on a match, else 0.0.
+    """
+    text = description_caption_content(description).lower()
+    terms = ocr_query_terms(query)
+    if not text or not terms or not all(term in text for term in terms):
+        return 0.0
+    tokens = set(re.findall(r"\w+", text))
+    return 1.0 if all(term in tokens for term in terms) else 0.0
 
 
 def character_face_likeness(candidate_blob: bytes, refs_blob: bytes) -> float:
@@ -979,6 +1005,7 @@ def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None
     dbapi_conn.create_function("cosine_similarity", 2, ImageUtils.cosine_similarity)
     dbapi_conn.create_function("character_face_likeness", 2, character_face_likeness)
     dbapi_conn.create_function("ocr_text_match", 2, ocr_text_match)
+    dbapi_conn.create_function("description_text_match", 2, description_text_match)
 
     cursor = dbapi_conn.cursor()
     if wal:

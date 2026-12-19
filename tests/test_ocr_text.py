@@ -14,12 +14,14 @@ from sqlmodel import Session, delete, select, text
 from pixlstash.database import (
     OCR_TEXT_MATCH_WEIGHT,
     SEARCH_MATCH_FLOORS,
+    description_text_match,
     ocr_query_terms,
     ocr_text_match,
     ocr_word_matches,
 )
 from pixlstash.db_models import Picture, Tag
 from pixlstash.db_models.quality import Quality
+from pixlstash.db_models.tag import make_description_sentinel
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.server import Server
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS
@@ -102,6 +104,21 @@ def test_every_query_word_must_appear():
     assert ocr_text_match(MENU, "espresso coffee") == 1.0
     assert ocr_text_match(None, "coffee") == 0.0
     assert ocr_text_match("", "coffee") == 0.0
+
+
+def test_a_description_matches_on_its_exact_words():
+    caption = "A male lion lying on dry grass in the savanna."
+    assert description_text_match(caption, "savanna") == 1.0
+    assert description_text_match(caption, "lion on the grass") == 1.0
+    assert description_text_match(caption, "lion beach") == 0.0
+    # No edits: a caption has no misread letters to forgive.
+    assert description_text_match("A bench in a park.", "beach") == 0.0
+    assert description_text_match(caption, "savannas") == 0.0
+    assert (
+        description_text_match(make_description_sentinel("joycaption"), "joycaption")
+        == 0.0
+    )
+    assert description_text_match(None, "lion") == 0.0
 
 
 @pytest.mark.parametrize("query", MUST_NOT_MATCH)
@@ -467,6 +484,10 @@ def described(server, pictures, engine, monkeypatch):
         ("clementine", {"clementine"}),
         # By its tag: the prompt takes the text cosine from 0.39 to 0.13.
         ("graffiti", {"clementine"}),
+        # By one word of the caption that its embedding does not carry.
+        ("savanna", {"lion"}),
+        ("fins", {"whale"}),
+        ("leaning", {"clementine"}),
         ("blorptastic wuzzle", set()),
         ("submarine", set()),
     ],
