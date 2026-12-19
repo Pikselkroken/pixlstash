@@ -1315,6 +1315,16 @@
   pointer-events: none;
 }
 
+/* The short strip is 2em and 26px wide. On a tile too narrow for it beside
+   the widest stack tab (an open stack's "12 / 15", 71px), it drops below the
+   tab, so the tab stays the thing under the pointer: the strip shows on hover,
+   so it is drawn as the pointer reaches the tab. */
+@container score-strip (max-width: calc(2em + 97px)) {
+  .thumbnail-top-left-badges:has(> .sbadge) ~ .thumbnail-top-right-badges > .star-overlay {
+    margin-top: calc(var(--badge-size) + var(--space-2));
+  }
+}
+
 /* Hover-only, except a favourite's strip, which stays drawn at rest. The
    opacity lives on the children, not the container, so one column can hold
    both kinds. */

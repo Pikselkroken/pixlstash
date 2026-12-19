@@ -220,10 +220,11 @@ function cycleRating() {
 /* The container is the tile's width. Below the room the full row needs beside
    the stack count in the other corner, the strip says the score as "3★". The
    host sets the container's em to the star size, so the threshold is in stars:
-   five stars and the heart are 6em, and the hairline, the pill padding, a
-   two-digit stack count and the gap to it are the 64px. Named, so a host that
-   passes `shortens` without declaring the container keeps the full row. */
-@container score-strip (max-width: calc(6em + 64px)) {
+   five stars and the heart are 6em, and the hairline, the pill padding, the
+   widest stack tab (an open stack's two-digit place, "12 / 15") and the gap to
+   it are the 88px. Named, so a host that passes `shortens` without declaring
+   the container keeps the full row. */
+@container score-strip (max-width: calc(6em + 88px)) {
   .star-overlay__full {
     display: none;
   }

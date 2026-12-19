@@ -26,6 +26,83 @@ test.describe('stacks', () => {
     await expect(expandedCards).toHaveCount(0)
   })
 
+  // The score strip shows while the pointer is on the tile, so it is there
+  // when the pointer reaches the stack tab. On a narrow tile it must sit clear
+  // of the tab: under it, a click meant to open the stack rated the cover.
+  // Checked on closed stacks ("3") and on open ones, whose tab is wider
+  // ("1 / 3").
+  test('the score strip never covers the stack tab on a narrow tile', async ({
+    page,
+    grid,
+  }) => {
+    test.setTimeout(120_000)
+    const tabs = page.locator('.image-card [data-testid="stack-badge"]')
+
+    /** Hover each of the first few tabbed tiles and say where the strip hits. */
+    async function overlaps() {
+      const found = []
+      const count = Math.min(await tabs.count(), 4)
+      for (let i = 0; i < count; i += 1) {
+        const tab = tabs.nth(i)
+        await tab.scrollIntoViewIfNeeded()
+        const box = await tab.evaluate((el) => {
+          const r = el.closest('.image-card').getBoundingClientRect()
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+        })
+        await page.mouse.move(box.x, box.y)
+        await expect
+          .poll(() =>
+            tab.evaluate(
+              (el) =>
+                getComputedStyle(
+                  el
+                    .closest('.image-card')
+                    .querySelector('.thumbnail-top-right-badges > .star-overlay'),
+                ).opacity,
+            ),
+          )
+          .toBe('1')
+        const hit = await tab.evaluate((el) => {
+          const a = el.getBoundingClientRect()
+          const s = el
+            .closest('.image-card')
+            .querySelector('.thumbnail-top-right-badges > .star-overlay')
+            .getBoundingClientRect()
+          const apart =
+            a.right <= s.left || s.right <= a.left ||
+            a.bottom <= s.top || s.bottom <= a.top
+          const under = document.elementFromPoint(
+            a.left + a.width / 2,
+            a.top + a.height / 2,
+          )
+          return {
+            apart,
+            pressable: el.contains(under),
+            label: el.textContent.trim(),
+            tile: Math.round(el.closest('.image-card').getBoundingClientRect().width),
+          }
+        })
+        if (!hit.apart || !hit.pressable) found.push(hit)
+      }
+      return found
+    }
+
+    for (const width of [1280, 1024, 800]) {
+      await page.setViewportSize({ width, height: 720 })
+      await grid.goto()
+      await expect(tabs.first()).toBeVisible()
+      expect(await overlaps(), `closed stacks at ${width}px`).toEqual([])
+
+      await grid.openViewMenu()
+      await grid.expandAllStacksButton.click()
+      await expect(page.locator('.image-card-stack-expanded').first()).toBeVisible()
+      await page.keyboard.press('Escape')
+      expect(await overlaps(), `open stacks at ${width}px`).toEqual([])
+      await grid.openViewMenu()
+      await grid.collapseAllStacksButton.click()
+    }
+  })
+
   test.describe('editing a stack', () => {
     let stackId = null
     let members = []
