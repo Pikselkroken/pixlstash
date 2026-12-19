@@ -1183,6 +1183,32 @@ describe("useOperationStore - ghost tiles", () => {
     expect(store.collapsingPictureIds).toEqual([]);
   });
 
+  it("un-ghosts a picture that a restore outside undo brings back", () => {
+    const store = useOperationStore();
+    store.markGhosted([1, 2]);
+    raiseMoveReceipt(store);
+
+    // Importing picture 1's file again takes it out of the Scrapheap. The
+    // server says so with a `restored` event, not with an undo response.
+    store.onPictureEvent({
+      type: "pictures_changed",
+      picture_ids: [1],
+      origin_client_id: MY_CLIENT,
+      change_kind: "restored",
+    });
+    expect(store.ghostPictureIds).toEqual([2]);
+
+    // The restore's own receipt then takes the pill's slot. Only the picture
+    // still in the Scrapheap leaves the grid.
+    store.showReceipt(
+      store.buildReceipt(
+        op({ id: 100, op_type: "pictures.scrapheap.restore" }),
+        "did",
+      ),
+    );
+    expect(store.takeCollapsingGhosts()).toEqual([2]);
+  });
+
   it("re-ghosts on redo, so the offer is symmetric", async () => {
     const store = await primed([
       op({ id: 10, op_type: MOVE, status: "undone" }),

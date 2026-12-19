@@ -1074,6 +1074,12 @@ export const useOperationStore = defineStore("operation", () => {
    */
   function onPictureEvent(payload) {
     if (isReadOnly.value || !payload) return Promise.resolve();
+    // A picture can leave the Scrapheap without an undo: an import of its file
+    // again, or Restore in another tab. Its tile must stop being a ghost, or
+    // the end of the move's window takes a live picture out of the grid.
+    if (payload.change_kind === "restored") {
+      unghostPictures(payload.picture_ids);
+    }
     const mine =
       payload.origin_client_id && payload.origin_client_id === myClientId();
     // Any own-origin event in the window makes the whole window narratable:
