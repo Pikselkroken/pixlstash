@@ -223,6 +223,7 @@
           class="clear-impossible-btn"
           shape="round"
           icon="tag-off-outline"
+          aria-label="Clear impossible tags"
           :loading="clearingImpossible"
           :tooltip="`Strip the impossible tags from the ${selectedCount} selected picture(s)`"
           @click="$emit('clear-impossible-tags')"

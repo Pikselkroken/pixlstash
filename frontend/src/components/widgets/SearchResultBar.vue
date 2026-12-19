@@ -227,10 +227,14 @@
     </template>
 
     <div class="search-result-actions">
+      <!-- The ladder hides the labels of Search everything (≤900px) and Clear
+           search (≤680px), so each keeps its name in aria-label: the tooltip
+           only describes a labelled button. -->
       <AppBarButton
         v-if="showSearchAll"
         shape="round"
         icon="magnify-expand"
+        aria-label="Search everything"
         tooltip="Search everything, not just this category"
         @click="$emit('search-all')"
       >
@@ -266,6 +270,7 @@
         class="clear-search-btn"
         shape="round"
         icon="magnify-close"
+        aria-label="Clear search"
         :tooltip="clearTitle"
         :aria-keyshortcuts="ownsEscape ? 'Escape' : undefined"
         @click="$emit('clear')"

@@ -1506,7 +1506,10 @@ describe("the browse toolbar when narrow", () => {
     expect(filter().attributes("aria-label")).toBe("Filter");
     useWorkflowsStore().setFilters({ type: "upscale" });
     await flush();
-    expect(filter().attributes("aria-label")).toBe("1 Filter");
+    expect(filter().attributes("aria-label")).toBe("Filter: 1 filter active");
+    useWorkflowsStore().setFilters({ ghosts: true });
+    await flush();
+    expect(filter().attributes("aria-label")).toBe("Filter: 2 filters active");
     // The word is its own element, which is what the last rung hides.
     expect(filter().find(".wfv-filter-label").text()).toBe("Filter");
   });
