@@ -36,6 +36,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.routes.reference_folders import _validate_sidecar_suffix
+from pixlstash.routes.pictures import _crud as crud_routes
 from pixlstash.server import Server
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
 from pixlstash.tasks import TaskType, reference_folder_scan_task
@@ -1537,6 +1538,40 @@ def test_a_description_edit_started_from_an_older_description_is_refused(
         "message": "This description changed after you started editing.",
         "description": "A black cat.",
     }
+    assert _picture(server, pic_id).description == "A black cat."
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
+def test_a_description_written_while_an_edit_is_saved_is_kept(
+    server, tmp_path, monkeypatch
+):
+    """A caption committed after the route first read the picture, and before
+    it writes, is compared in the write's own transaction: the edit is refused
+    with the caption, and the caption stays."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["cat"])
+
+    def _caption_lands(srv, picture_id):
+        def _write(session: Session):
+            session.get(Picture, picture_id).description = "A black cat."
+            session.commit()
+
+        srv.vault.db.run_task(_write)
+        return False
+
+    monkeypatch.setattr(crud_routes, "read_in_outside_description", _caption_lands)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": "", "tags": ["tabby"]},
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "description_changed"
+    assert resp.json()["detail"]["description"] == "A black cat."
     assert _picture(server, pic_id).description == "A black cat."
     assert _picture_tags(server, pic_id) == ["cat"]
 

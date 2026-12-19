@@ -1340,8 +1340,8 @@ def register_routes(router, server):
             "`base_description`, the description the editor started from, is "
             'refused with 409 and detail `{code: "description_changed", '
             "message, description}` when the stored description is no longer "
-            "that one; NULL, an empty string and a pending caption all count "
-            "as no description."
+            "that one, compared in the transaction that writes it; NULL, an "
+            "empty string and a pending caption all count as no description."
         ),
         response_model=PicturePatchResponse,
     )
@@ -1396,33 +1396,10 @@ def register_routes(router, server):
             # The grid's rail holds the description apart from the card and
             # re-reads it on a description event, not on pictures_changed.
             server.vault.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
-        if "description" in params and has_base:
-            current = pic.description
-            if read_in:
-                current = server.vault.db.run_task(
-                    lambda session: session.get(Picture, picture_id).description
-                )
-            if description_caption_content(current) != description_caption_content(
-                base_description
-            ):
-                logger.info(
-                    "Picture %s: refused a description edit started from %.80r; "
-                    "the description is now %.80r",
-                    picture_id,
-                    base_description,
-                    current,
-                )
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "code": "description_changed",
-                        "message": (
-                            "This description changed after you started editing."
-                        ),
-                        "description": current,
-                    },
-                )
-        if read_in:
+        # A base is compared in the write's own transaction, with the text
+        # just read in too, so a client that sends one gets one 409 for it.
+        check_base = has_base and "description" in params
+        if read_in and not check_base:
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -1438,6 +1415,7 @@ def register_routes(router, server):
         updated = False
         edited_tags: set[str] = set()
         updated_fields = {}
+        new_tag_values: list[str] | None = None
         for key, value in params.items():
             # Validate the key against the mapped CLASS, not the instance:
             # hasattr(pic, "tags") lazy-loads the tags relationship, which raises
@@ -1464,65 +1442,63 @@ def register_routes(router, server):
                     if tag is not None
                 ]
                 if tag_values:
-                    pic_id = pic.id
-
-                    def _replace_tags(
-                        session: Session,
-                        pid: int,
-                        new_tags: list[str],
-                    ) -> list[str]:
-                        # Tag replacement is label data - frozen on a locked pic.
-                        enforce_pictures_not_locked(
-                            session, [pid], "replace tags on a locked picture"
-                        )
-                        old_tags = session.exec(
-                            select(Tag.tag).where(Tag.picture_id == pid)
-                        ).all()
-                        with invalidate_on_anomaly_change(
-                            session, [pid], context="replace picture tags"
-                        ):
-                            session.exec(delete(Tag).where(Tag.picture_id == pid))
-                            session.add_all(
-                                [Tag(picture_id=pid, tag=t) for t in new_tags]
-                            )
-                            session.flush()
-                        return list(old_tags)
-
-                    old_tags, _ = operation_log_service.run_recorded_metadata_task(
-                        server.vault,
-                        _replace_tags,
-                        pic_id,
-                        tag_values,
-                        op_type="pictures.tags.replace",
-                        picture_ids=[pic_id],
-                        summary="Replaced the picture's tags",
-                        **operation_log_service.request_context(request),
-                    )
+                    # Written after the fields, so a refused base leaves them too.
+                    new_tag_values = tag_values
                     updated = True
-                    edited_tags = set(old_tags) ^ set(tag_values)
                 continue
             if key == "score":
                 try:
                     value = int(value)
                 except Exception:
                     value = None
-            if getattr(pic, key) != value:
+            # With a base the description always reaches the write, whose
+            # transaction compares the base with the row as it is then.
+            if getattr(pic, key) != value or (key == "description" and check_base):
                 updated_fields[key] = value
                 updated = True
 
         if updated:
 
-            def apply_picture_updates(session: Session, picture_id: int, fields: dict):
+            def apply_picture_updates(
+                session: Session,
+                picture_id: int,
+                fields: dict,
+                check_base: bool,
+                replaces_tags: bool,
+            ):
                 pic_db = session.get(Picture, picture_id)
                 if pic_db is None:
                     raise KeyError("Picture not found")
                 # description and score are label/curation data - frozen on a
                 # picture in a locked set. Project assignment and other org fields
                 # remain editable, so only guard when a locked-sensitive field is
-                # actually being written.
-                if any(f in _LOCK_SENSITIVE_PATCH_FIELDS for f in fields):
+                # actually being written. The tags that follow are label data
+                # too: refuse here, before any field is written.
+                if replaces_tags or any(
+                    f in _LOCK_SENSITIVE_PATCH_FIELDS for f in fields
+                ):
                     enforce_pictures_not_locked(
                         session, [picture_id], "edit a locked picture"
+                    )
+                if check_base and description_caption_content(
+                    pic_db.description
+                ) != description_caption_content(base_description):
+                    logger.info(
+                        "Picture %s: refused a description edit started from "
+                        "%.80r; the description is now %.80r",
+                        picture_id,
+                        base_description,
+                        pic_db.description,
+                    )
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "description_changed",
+                            "message": (
+                                "This description changed after you started editing."
+                            ),
+                            "description": pic_db.description,
+                        },
                     )
                 # A rating resets smart scores, in this transaction, only when
                 # it moved the scorer's anchor lists (#2875).
@@ -1544,6 +1520,8 @@ def register_routes(router, server):
                     apply_picture_updates,
                     picture_id,
                     updated_fields,
+                    check_base,
+                    new_tag_values is not None,
                     op_type="pictures.fields",
                     picture_ids=[picture_id],
                     summary="Edited "
@@ -1553,6 +1531,39 @@ def register_routes(router, server):
                 )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Picture not found")
+            if new_tag_values is not None:
+
+                def _replace_tags(
+                    session: Session,
+                    pid: int,
+                    new_tags: list[str],
+                ) -> list[str]:
+                    # Tag replacement is label data - frozen on a locked pic.
+                    enforce_pictures_not_locked(
+                        session, [pid], "replace tags on a locked picture"
+                    )
+                    old_tags = session.exec(
+                        select(Tag.tag).where(Tag.picture_id == pid)
+                    ).all()
+                    with invalidate_on_anomaly_change(
+                        session, [pid], context="replace picture tags"
+                    ):
+                        session.exec(delete(Tag).where(Tag.picture_id == pid))
+                        session.add_all([Tag(picture_id=pid, tag=t) for t in new_tags])
+                        session.flush()
+                    return list(old_tags)
+
+                old_tags, _ = operation_log_service.run_recorded_metadata_task(
+                    server.vault,
+                    _replace_tags,
+                    picture_id,
+                    new_tag_values,
+                    op_type="pictures.tags.replace",
+                    picture_ids=[picture_id],
+                    summary="Replaced the picture's tags",
+                    **operation_log_service.request_context(request),
+                )
+                edited_tags = set(old_tags) ^ set(new_tag_values)
             server.vault.notify(EventType.CHANGED_PICTURES, announcement)
             if "description" in updated_fields:
                 server.vault.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
