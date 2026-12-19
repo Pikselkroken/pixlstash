@@ -258,8 +258,9 @@ function onTileClick(index) {
   seekTo(timeOf(index));
 }
 
+// Whole seconds counted down, as the lightbox's own player shows them.
 function clock(seconds) {
-  const total = Math.max(0, Math.round(seconds));
+  const total = Math.max(0, Math.floor(seconds));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 </script>

@@ -69,6 +69,21 @@ describe("RailPicture's Properties", () => {
     expect(value(video, "Runtime", { videoDuration: 65 })).toBe("1:05");
   });
 
+  it("counts a video's runtime down to whole seconds, as the player does", () => {
+    const video = { id: 1, format: "mp4" };
+    expect(value(video, "Runtime", { videoDuration: 3.5 })).toBe("0:03");
+    expect(value(video, "Runtime", { videoDuration: 4.5 })).toBe("0:04");
+    expect(value(video, "Runtime", { videoDuration: 59.9 })).toBe("0:59");
+  });
+
+  it("shows a clip under a second as 0:00, and no row for an unknown length", () => {
+    const video = { id: 1, format: "mp4" };
+    expect(value(video, "Runtime", { videoDuration: 0.04 })).toBe("0:00");
+    expect(value(video, "Runtime", { videoDuration: null })).toBeUndefined();
+    expect(value(video, "Runtime", { videoDuration: Number.NaN })).toBeUndefined();
+    expect(value({ ...video, duration: 0 }, "Runtime")).toBeUndefined();
+  });
+
   it("shows a one-frame video's count, but not an unknown one", () => {
     expect(value({ id: 1, format: "mp4", frame_count: 1 }, "Frames")).toBe("1");
     expect(value({ id: 1, format: "mp4", frame_count: null }, "Frames")).toBeUndefined();

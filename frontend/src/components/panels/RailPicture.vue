@@ -632,9 +632,12 @@ function aspectRatio(width, height) {
   return `${Math.round(width / d)}:${Math.round(height / d)}`;
 }
 
+// Whole seconds counted down, as the lightbox's own player shows them, so
+// both read the same; a clip under a second is "0:00", never no row.
 function formatRuntime(seconds) {
-  const total = Math.round(Number(seconds));
-  if (!Number.isFinite(total) || total <= 0) return "";
+  const length = Number(seconds);
+  if (!Number.isFinite(length) || length <= 0) return "";
+  const total = Math.floor(length);
   const pad = (n) => String(n).padStart(2, "0");
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
