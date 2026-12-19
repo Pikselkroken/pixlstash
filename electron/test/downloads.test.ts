@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { uniqueDownloadPath } from '../src/downloads';
+import { downloadOutcome, uniqueDownloadPath } from '../src/downloads';
 
 const DIR = join('/home', 'user', 'Downloads');
 
@@ -41,5 +41,23 @@ describe('automatic download destination', () => {
       uniqueDownloadPath(DIR, 'holiday.jpg', () => true),
       join(DIR, 'holiday (1000).jpg'),
     );
+  });
+});
+
+describe('what the window is told when a download ends', () => {
+  it('names the saved file, not its folder, for a finished download', () => {
+    assert.deepEqual(downloadOutcome('completed', join(DIR, 'Holiday (1).zip')), {
+      state: 'completed',
+      filename: 'Holiday (1).zip',
+    });
+  });
+
+  it('reports an interrupted or cancelled download as failed', () => {
+    for (const state of ['interrupted', 'cancelled']) {
+      assert.deepEqual(downloadOutcome(state, join(DIR, 'Holiday.zip')), {
+        state: 'failed',
+        filename: 'Holiday.zip',
+      });
+    }
   });
 });

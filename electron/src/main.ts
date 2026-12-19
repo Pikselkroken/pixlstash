@@ -23,7 +23,7 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetector';
 import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
-import { uniqueDownloadPath } from './downloads';
+import { downloadOutcome, uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
 import {
@@ -1727,7 +1727,7 @@ function registerPermissionPolicy(): void {
 }
 
 function registerDownloadHandling(): void {
-  session.defaultSession.on('will-download', (_event, item) => {
+  session.defaultSession.on('will-download', (_event, item, webContents) => {
     const dir = downloadsDir();
     // Without a directory we leave the item untouched: Electron then shows its
     // dialog, which is the old behavior but still lets the user keep the file.
@@ -1739,6 +1739,11 @@ function registerDownloadHandling(): void {
       if (state !== 'completed') {
         console.warn(`[download] ${state} while saving ${savePath}`);
       }
+      // Nothing else says where the file went: the save asked no question and
+      // the window has no download bar. The window that started it puts up a
+      // notice naming the file, or saying the download failed.
+      if (webContents.isDestroyed()) return;
+      webContents.send('download:done', downloadOutcome(state, savePath));
     });
   });
 }
