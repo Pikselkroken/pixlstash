@@ -1,0 +1,137 @@
+"""Read every frame of an animated GIF, WebP or PNG, and write frames back.
+
+An export at a reduced size and an image plugin both re-encode an animated
+picture frame by frame. They share these two steps, so the frame timings, the
+loop count and the transparency come out the same way from both.
+"""
+
+from io import BytesIO
+from typing import Any
+
+from PIL import Image, ImageSequence, PngImagePlugin
+
+from pixlstash.utils.image_processing.orientation import exif_transposed
+
+# The formats Pillow writes every frame of. Any other multi-frame file (a
+# phone's MPO JPEG, a multi-page TIFF) is a still to its callers.
+ANIMATED_FORMATS = frozenset({"GIF", "WEBP", "PNG"})
+
+# The palette index an animated GIF keeps for a transparent pixel.
+GIF_CLEAR_INDEX = 255
+
+
+def animation_frames(
+    img: Image.Image, scale: float = 1.0, *, upright: bool = False
+) -> tuple[list[Image.Image], list[int]]:
+    """Every frame of animated *img*, scaled by *scale*, and its duration.
+
+    Pillow hands each frame over whole (earlier frames already drawn in), so
+    each is resized as a picture of its own. All frames share one mode, RGBA
+    when any of them has a transparent pixel and RGB otherwise, as the PNG and
+    WebP writers give every frame the first one's.
+
+    Args:
+        img: An open animated image.
+        scale: A resolution factor below 1.0 shrinks every frame; 1.0 keeps
+            the size.
+        upright: Turn every frame by the file's EXIF orientation, as the
+            loader turns a still. False keeps the frames as stored.
+
+    Returns:
+        ``(frames, durations)``: the frames in order, and each one's display
+        time in milliseconds (0 where the file gives none).
+    """
+    frames = []
+    durations = []
+    for frame in ImageSequence.Iterator(img):
+        rgba = (exif_transposed(frame) if upright else frame).convert("RGBA")
+        # After the decode: the WebP reader sets a frame's duration then.
+        durations.append(frame.info.get("duration", 0))
+        if scale < 1.0:
+            rgba = rgba.resize(
+                (max(1, int(rgba.width * scale)), max(1, int(rgba.height * scale))),
+                resample=Image.LANCZOS,
+            )
+        frames.append(rgba)
+    return _one_mode(frames), durations
+
+
+def save_animation(
+    buffer: BytesIO,
+    frames: list[Image.Image],
+    durations: list[int],
+    fmt: str,
+    *,
+    loop: int | None = None,
+    poster: bool = False,
+    save_kwargs: dict[str, Any] | None = None,
+) -> None:
+    """Write *frames* to *buffer* as one animated picture in *fmt*.
+
+    Args:
+        buffer: Where the encoded file goes.
+        frames: Whole frames in order, as :func:`animation_frames` gives them.
+        durations: Each frame's display time in milliseconds.
+        fmt: ``"GIF"``, ``"WEBP"`` or ``"PNG"``.
+        loop: The source's loop count, or ``None`` when it gives none.
+        poster: True for an APNG that opens on a still shown only where
+            animation is not played: its first frame, which has no place in
+            the timing.
+        save_kwargs: Other options for Pillow's writer.
+    """
+    frames = _one_mode(frames)
+    kwargs = dict(save_kwargs or {})
+    kwargs.update(
+        save_all=True,
+        append_images=frames[1:],
+        duration=durations[1:] if poster else durations,
+    )
+    if fmt == "PNG":
+        # Each frame is already the whole picture, so it replaces the one
+        # before: blending it over that again, as the source's own blend and
+        # disposal would, changes a translucent frame.
+        kwargs.update(
+            default_image=poster,
+            blend=PngImagePlugin.Blend.OP_SOURCE,
+            disposal=PngImagePlugin.Disposal.OP_NONE,
+        )
+    if loop is not None:
+        kwargs["loop"] = loop
+    if fmt == "GIF" and frames[0].mode == "RGBA":
+        # Each frame is the whole picture, so clear the last one before
+        # drawing it: a pixel that turns transparent must not keep showing the
+        # frame before. Clearing needs a transparent index from the first
+        # frame on, even an opaque first frame, and palette optimisation would
+        # drop it there as unused.
+        frames = [_gif_frame(frame) for frame in frames]
+        kwargs.update(
+            append_images=frames[1:],
+            disposal=2,
+            transparency=GIF_CLEAR_INDEX,
+            optimize=False,
+        )
+    frames[0].save(buffer, format=fmt, **kwargs)
+
+
+def _one_mode(frames: list[Image.Image]) -> list[Image.Image]:
+    """*frames* all RGBA if any has a transparent pixel, else all RGB."""
+    rgba = [frame.convert("RGBA") for frame in frames]
+    if any(frame.getchannel("A").getextrema()[0] < 255 for frame in rgba):
+        return rgba
+    return [frame.convert("RGB") for frame in frames]
+
+
+def _gif_frame(frame: Image.Image) -> Image.Image:
+    """An RGBA frame as a GIF palette frame with a transparent index.
+
+    GIF transparency is one bit: a pixel under half opacity becomes
+    :data:`GIF_CLEAR_INDEX`, and the other 255 indices hold the frame's
+    colours.
+    """
+    paletted = frame.convert("RGB").quantize(colors=GIF_CLEAR_INDEX)
+    palette = paletted.getpalette() or []
+    paletted.putpalette(palette + [0] * (768 - len(palette)))
+    clear = frame.getchannel("A").point(lambda a: 255 if a < 128 else 0, "1")
+    paletted.paste(GIF_CLEAR_INDEX, mask=clear)
+    paletted.info["transparency"] = GIF_CLEAR_INDEX
+    return paletted
