@@ -899,7 +899,7 @@ Public guest scoring and shared-link endpoints.
 | PUT    | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Save a person's body freckles on a picture                    |
 | DELETE | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Delete a person's body freckles on a picture                  |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
-| POST   | /api/v1/pictures/{picture_id}/skin-detail/redraw                              | characters      | Draw a skin-detail result again, in place, from its original  |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/versions                            | characters      | The pictures in a stack made from the same original           |
 | GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
 | GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
 | POST   | /api/v1/projects                                                              | projects        | Create a project                                              |
@@ -2206,38 +2206,33 @@ combined, 0 pixels different.
   the picture. `_stack` leaves those out, for the plugin and the preview alike, unless the person's choice has
   `reapply: true`. A run that leaves every layer out returns the picture unchanged, so no new picture is made.
   The preview answers `X-Skin-Detail-Applied`, the named people's applied layer ids, comma-separated.
-- **A run draws on the original and replaces its earlier result** (`skin_detail_render`, migration 0167, PK
+- **A run draws on the original and keeps every earlier result** (`skin_detail_render`, migration 0167, PK
   `picture_id`, `original_id` indexed, both foreign keys to `picture` with CASCADE and the 0155 triggers;
   `db_models/skin_detail_render.py`). `POST /pictures/plugins/skin_detail` swaps each picture id for its original
   (`originals_of`: the picture a result was drawn on, unless that picture is in the Scrapheap) before the scope
-  guard, so the guard checks the picture that is read. After the run, `take_over_renders` records each new output
-  against its original and returns the original's other results that are not in the Scrapheap, and the route moves
-  them there with `scrapheap_pictures` (one undoable move, locked sets skipped) and answers them as
-  `replaced_picture_ids`. Nothing is replaced when the run left the original unchanged, or when its output is an
-  existing picture that is not one of that original's results; a scoped token's run keeps an earlier result outside
-  its scope. So a layer hidden or changed since the result was made is gone from, or changed on, the new result,
-  instead of being drawn over the old marks. Only the plugin run is redirected: the preview and the face map draw
+  guard, so the guard checks the picture that is read. After the run, `record_renders` records each new output
+  against its original. So a layer hidden or changed since a result was made is gone from, or changed on, the new
+  result, instead of being drawn over the old marks. Nothing is moved to the Scrapheap by a run: only the person
+  decides which versions go. Only the plugin run is redirected: the preview and the face map draw
   the picture in their path, and the client sends them the original. `GET /pictures/{picture_id}/skin-detail/original`
   (picture-scoped) answers `{original_id, format, people}`, all null for a picture that is not a result; the id goes
   through `narrow_cross_object_ids`, so a token that cannot see the original reads null. The new result copies the
-  original's sets and projects like any plugin output; what the user changed on the earlier result stays with it
-  in the Scrapheap. A run with `replace: false` (Apply as a new picture, to keep another copy) records its result
-  and replaces nothing.
-- **A result stays live.** `take_over_renders` keeps the run's `people` parameter with each result
-  (`skin_detail_render.people_json`, migration 0170, nullable), and `original` answers it (never to a resource-scoped token), so the Edit tab shows
-  the result's own sets, hidden layers and body freckles. `POST /pictures/{picture_id}/skin-detail/redraw` (owner only;
-  `redraw_result`) draws a result again from its original with the request's people and writes over the result's
-  own file (the same picture id, the same path and format, through a temporary file and `os.replace`), its
-  thumbnail and crop, its `pixel_sha` (the full sha, the perceptual hash and the colour shares are cleared for their
-  finders), its `skin_detail_applied` rows and its kept people, and announces `updated` with `fields: ["pixels"]`.
-  An empty `people` gives back the original's pixels. A result in a locked set is refused (423), a reference-folder
-  result or one of another format is refused (422) with "apply as a new picture instead". Its tags, scores and
-  embeddings are not recomputed: the change is skin marks on the same picture.
+  original's sets and projects like any plugin output.
+- **A result's file never changes.** `record_renders` keeps the run's `people` parameter with each result
+  (`skin_detail_render.people_json`, migration 0170, nullable), and `original` answers it (never to a resource-scoped
+  token), so the Edit tab shows the result's own sets, hidden layers and body freckles. A change there is a preview
+  drawn on the original until Apply makes another picture.
+- **Versions** (`versions_view`, `GET /pictures/{picture_id}/skin-detail/versions`, picture-scoped): the pictures in
+  the picture's stack made from the same original, as `{original_id, stack_id, versions: [{picture_id, strengths}]}`.
+  The original comes first (left out when it is in the Scrapheap), then the results in the order they were made.
+  `strengths` is what each was drawn at by layer id, without hidden layers, for the Lightbox to name them by. A
+  picture outside a stack has none, and a resource-scoped token is told of none: the stack may hold pictures outside
+  its scope.
 - **Body freckles** (`skin_detail/paint.py`, `skin_detail_paint`, migration 0170: PK `picture_id` and
   `character_id`, `layer_id` SET NULL, the 0155 triggers). The body has no landmarks, so its freckles belong to one
   picture: a person's area on it is a Mark where selection (`selection_json`, the `services/edit_selection.py`
   document), saved with `PUT`/`GET`/`DELETE /pictures/{picture_id}/skin-detail/paint[/{character_id}]` against the
-  original. A people entry's `paint: {layer_id, selection}` fills it on a preview, a run or a redraw
+  original. A people entry's `paint: {layer_id, selection}` fills it on a preview or a run
   (`draw_people` after the person's set, `_painted`): the selection's mask (`render_mask`) times `body_skin` (the
   face skin's colour range: its lightness span, widened by `BODY_SHADE_MARGIN` below for shade and
   `BODY_LIGHT_MARGIN` above, and at each lightness the hue the face has there, within `BODY_HUE_D2`), filled at
@@ -2249,7 +2244,7 @@ combined, 0 pixels different.
 - **Detail face, then the skin detail again.** A workflow run's `skin_detail` (the people spec, JSON) is handed
   to `_process_comfyui_outputs`, which calls `then_on_outputs` once a kept run's pictures are imported: each
   output of the source's size gets the source's face rows (`_copy_source_faces`; the outputs' own faces are not
-  found yet) and a skin-detail result over it, through the plugin and `take_over_renders(replace=False)`, so the
+  found yet) and a skin-detail result over it, through the plugin and `record_renders`, so the
   detailed face is the picture underneath and its freckles stay live. An output of another size is left as it is,
   and a failure is logged without failing the run. The client runs Detail face on the original of a result, so
   the face is detailed without its freckles.

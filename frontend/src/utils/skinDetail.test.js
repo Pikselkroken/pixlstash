@@ -9,6 +9,7 @@ import {
   peopleParam,
   setColour,
   strengthRange,
+  versionNames,
 } from "./skinDetail";
 
 const layers = [
@@ -82,5 +83,29 @@ describe("skin detail helpers", () => {
   it("changedLayerIds lists only the strengths that differ from saved", () => {
     expect(changedLayerIds({ 7: 0.5, 8: 0.8 }, { 7: 0.5, 8: 0.6 })).toEqual([8]);
     expect(changedLayerIds({ 7: 0.5 }, { 7: 0.5 })).toEqual([]);
+  });
+});
+
+describe("versionNames", () => {
+  const version = (picture_id, strengths = {}) => ({ picture_id, strengths });
+  const named = (...versions) => [...versionNames([version(1), ...versions], 1).values()];
+
+  it("names results by the strength of the one layer that sets them apart", () => {
+    expect(named(version(2, { 7: 0.4, 8: 1 }), version(3, { 7: 0.55, 8: 1 }))).toEqual(["Original", "0.40", "0.55"]);
+    expect(named(version(2, { 7: 0.4 }), version(3))).toEqual(["Original", "0.40", "None"]);
+    expect(named(version(2, { 7: 0.4 }))).toEqual(["Original", "0.40"]);
+  });
+
+  it("numbers them when a strength would not tell them apart", () => {
+    const tries = ["Original", "Try 1", "Try 2"];
+    // Two layers differ; the same strengths with other settings; two that print the same.
+    expect(named(version(2, { 7: 0.4, 8: 1 }), version(3, { 7: 0.5, 8: 0.9 }))).toEqual(tries);
+    expect(named(version(2, { 7: 0.4 }), version(3, { 7: 0.4 }))).toEqual(tries);
+    expect(named(version(2, { 7: 0.401 }), version(3, { 7: 0.402 }))).toEqual(tries);
+    expect(named(version(2), version(3))).toEqual(tries);
+  });
+
+  it("has no Original when the original is gone", () => {
+    expect([...versionNames([version(2, { 7: 0.4 }), version(3, { 7: 0.5 })], 1).values()]).toEqual(["0.40", "0.50"]);
   });
 });

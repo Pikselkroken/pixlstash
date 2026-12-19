@@ -9,6 +9,7 @@ import { apiClient } from "../utils/apiClient";
 import {
   copySkinLayer,
   deleteSkinSet,
+  getSkinDetailVersions,
   previewSkinDetail,
   patchSkinSet,
   createSkinSet,
@@ -94,5 +95,12 @@ describe("api/skinDetail", () => {
       headers: { "x-skin-detail-applied": "" },
     });
     expect((await previewSkinDetail(42, {})).applied).toEqual([]);
+  });
+
+  it("getSkinDetailVersions reads the versions of a picture", async () => {
+    const answer = { original_id: 41, stack_id: 5, versions: [{ picture_id: 41, strengths: {} }] };
+    apiClient.get.mockResolvedValue({ data: answer });
+    expect(await getSkinDetailVersions(42)).toEqual(answer);
+    expect(apiClient.get).toHaveBeenCalledWith("/pictures/42/skin-detail/versions");
   });
 });
