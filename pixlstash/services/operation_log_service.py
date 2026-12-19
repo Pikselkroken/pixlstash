@@ -58,7 +58,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Union
 
 from fastapi import HTTPException
-from sqlalchemy import case, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy import event as sa_event
 from sqlmodel import Session, select
 
@@ -203,6 +203,19 @@ PURGED_STATUS_CODE = 410
 
 # How many operations the API will ever return in one page.
 MAX_LIST_LIMIT = 500
+
+# The op types that send pictures to the Scrapheap. Their rows can also name
+# pictures that stayed (a renumbered stack sibling, a kept cover), so the
+# pictures lost are read from the recorded change, not from ``target_ids``.
+SCRAPHEAPING_OP_TYPES = (
+    OP_SCRAPHEAP_MOVE,
+    OP_STACK_KEEP_COVER_ONLY,
+    OP_STACK_KEEP_RECIPES_ONLY,
+)
+
+# How many pictures the undo notice can show, and the score that counts as high.
+NOTICE_PREVIEW_LIMIT = 7
+HIGH_SCORE = 4
 
 # Facet -> the event this facet's restoration should announce. CHANGED_PICTURES
 # is the catch-all the grid listens to; the tag/character events additionally
@@ -2827,6 +2840,79 @@ def get_operation(vault: "Vault", operation_id: int) -> Optional[dict]:
         return serialize(operation, include_state=True) if operation else None
 
     return vault.db.run_task(_fetch)
+
+
+def operation_pictures_in_session(
+    session: Session, operation_id: int
+) -> Optional[dict]:
+    """Count and rank the pictures one undo step touched, over its whole batch.
+
+    One gesture can be several rows (a large delete is sent in requests of
+    1,000), so reading one row would understate it. The pictures come back with
+    the ones a person would miss most first: favourites, then the highest score.
+
+    Args:
+        session: Active read session.
+        operation_id: Any row of the step.
+
+    Returns:
+        ``picture_count``, ``favourite_count``, ``high_score_count`` and the
+        first :data:`NOTICE_PREVIEW_LIMIT` ``picture_ids``; ``None`` when there
+        is no such operation.
+    """
+    operation = session.get(Operation, operation_id)
+    if operation is None:
+        return None
+    rows = select(
+        Operation.target_ids,
+        # The state payload is only parsed where it decides the count.
+        case(
+            (Operation.op_type.in_(SCRAPHEAPING_OP_TYPES), Operation.after_state),
+            else_=None,
+        ),
+    ).where(Operation.target_type == TARGET_PICTURE)
+    if operation.batch_id:
+        rows = rows.where(Operation.batch_id == operation.batch_id).where(
+            Operation.status == operation.status
+        )
+    else:
+        rows = rows.where(Operation.id == operation.id)
+
+    ids: set[int] = set()
+    for target_ids, after_state in session.exec(rows).all():
+        if after_state is None:
+            ids.update(int(pid) for pid in _loads(target_ids, []))
+        else:
+            ids.update(lifecycle_split(_loads(after_state, {}))[0])
+
+    scope = Picture.id.in_(scope_id_subquery(session, ids))
+    favourites, high_scores = session.exec(
+        select(
+            func.count().filter(Picture.favourite.is_(True)),
+            func.count().filter(Picture.score >= HIGH_SCORE),
+        ).where(scope)
+    ).one()
+    first = session.exec(
+        select(Picture.id)
+        .where(scope)
+        .order_by(
+            Picture.favourite.desc(),
+            func.coalesce(Picture.score, 0).desc(),
+            Picture.id.desc(),
+        )
+        .limit(NOTICE_PREVIEW_LIMIT)
+    ).all()
+    return {
+        "picture_count": len(ids),
+        "favourite_count": favourites,
+        "high_score_count": high_scores,
+        "picture_ids": list(first),
+    }
+
+
+def operation_pictures(vault: "Vault", operation_id: int) -> Optional[dict]:
+    """Vault wrapper for :func:`operation_pictures_in_session`."""
+    return vault.db.run_immediate_read_task(operation_pictures_in_session, operation_id)
 
 
 def _finish(
