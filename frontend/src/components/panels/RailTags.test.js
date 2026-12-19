@@ -59,6 +59,7 @@ import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useOperationStore } from "../../stores/useOperationStore";
+import { useWsStore } from "../../stores/useWsStore";
 
 enableAutoUnmount(afterEach);
 
@@ -339,6 +340,20 @@ describe("one picture's tags", () => {
     expect(chip(wrapper, "photo").find(".tip").attributes("data-text")).toBe(
       "Added by hand",
     );
+  });
+
+  it("show an undo of this window's own tag edit", async () => {
+    const wrapper = await mountTags([5]);
+    expect(chip(wrapper, "desk").exists()).toBe(true);
+    // Ctrl+Z took "desk" off again. The undo carries this window's origin,
+    // and nothing in the rail re-reads for it but the socket's signal.
+    bulkFetchTags.mockResolvedValue([
+      { id: 5, tags: [{ id: 52, tag: "photo" }, { id: 53, tag: "mine" }] },
+    ]);
+    useWsStore().wsTagUpdate = { key: 1, pictureIds: [5], external: false };
+    await new Promise((r) => setTimeout(r, 260));
+    await flush();
+    expect(chip(wrapper, "desk").exists()).toBe(false);
   });
 
   it("take T on a locked picture, so the next T still works", async () => {
