@@ -276,6 +276,7 @@
           <textarea
             ref="descriptionEditorRef"
             v-model="descriptionDraft"
+            aria-label="Description"
             :readonly="!isEditingDescription || readOnly"
             @focus="onFieldFocus"
             @click="!readOnly && startEditDescription()"

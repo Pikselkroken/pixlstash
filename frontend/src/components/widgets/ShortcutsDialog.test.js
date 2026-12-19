@@ -38,6 +38,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// Heading navigation jumps between the table's sections: each one is a heading
+// inside its cell, so the table keeps its rows of cells around it.
+describe("ShortcutsDialog: the section titles", () => {
+  it("are headings inside the table's cells", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+    const wrapper = mount(ShortcutsDialog, {
+      props: { modelValue: true },
+      global: { plugins: [createPinia()], stubs: { AppDialog: AppDialogStub } },
+    });
+    const headings = wrapper.findAll('[role="heading"]');
+    expect(headings.map((h) => h.text())).toEqual([
+      "Grid view",
+      "Lightbox",
+      "General",
+    ]);
+    for (const heading of headings) {
+      expect(heading.attributes("aria-level")).toBe("3");
+      const cell = heading.element.closest("td");
+      expect(cell?.getAttribute("role")).toBeNull();
+      expect(cell?.colSpan).toBe(2);
+    }
+  });
+});
+
 describe("ShortcutsDialog: the stack reorder keys", () => {
   it("spells the modifier ⌘ on Apple platforms", () => {
     expect(stackRows("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)")).toEqual([
