@@ -20,6 +20,8 @@ import { ref } from "vue";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
+import { useOperationStore } from "../../stores/useOperationStore.js";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -297,6 +299,42 @@ describe("ImageGrid - rotate in place", () => {
         String(u ?? "").includes("/pictures/thumbnails"),
       ),
     ).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it("tells the user when the server rotated nothing", async () => {
+    // No operation is recorded when no file changed, so no receipt arrives to
+    // carry the skip. The grid says so in a notice instead, and arms nothing
+    // that a later rotate's receipt would wrongly pick up.
+    apiPost.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/pictures/rotate")) {
+        return {
+          data: {
+            rotated_picture_ids: [],
+            unsupported_picture_ids: [],
+            skipped_picture_ids: [42],
+          },
+        };
+      }
+      return { data: {} };
+    });
+    const wrapper = mountGrid();
+    await wrapper.vm.$nextTick();
+    seedCard(wrapper);
+    const noteSpy = vi.spyOn(useOperationStore(), "noteNextReceipt");
+
+    await wrapper.vm.rotateSelectedPictures("cw");
+
+    const warnings = useNoticeStore().notices.filter(
+      (n) => n.level === "warning",
+    );
+    expect(warnings.map((n) => n.text)).toEqual([
+      expect.stringMatching(/^Nothing was rotated/),
+    ]);
+    expect(noteSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringMatching(/\S/),
+    );
     wrapper.unmount();
   });
 

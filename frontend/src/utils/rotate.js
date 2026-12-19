@@ -125,9 +125,14 @@ export function rotateMenuLabel(direction, count) {
  * disjoint: `unsupported_picture_ids` is a file this rotate will not write (a
  * format whose orientation tag cannot be spliced, or a reference-folder
  * original), which the Filters route can still serve; `skipped_picture_ids` is
- * a picture that was not there to turn, which is a different problem with a
- * different fix. A LOCKED selection reaches neither bucket - the endpoint
- * refuses the whole request, which surfaces as an error rather than a note.
+ * a picture that was not there to turn or whose file could not be written (a
+ * read-only file, say), which is a different problem with a different fix. A
+ * LOCKED selection reaches neither bucket - the endpoint refuses the whole
+ * request, which surfaces as an error rather than a note.
+ *
+ * Only for a rotate that turned something: the server records no operation
+ * when nothing changed, so there is no receipt to carry the sentence. That case
+ * is {@link rotateNothingTurnedNotice}'s.
  *
  * @param {Object|null} result - the endpoint's response body.
  * @returns {string} `""` when everything asked for was rotated.
@@ -145,7 +150,26 @@ export function rotateSkipNote(result) {
     );
   }
   if (skipped) {
-    parts.push(`${skipped} skipped (no longer in the library)`);
+    parts.push(
+      `${skipped} could not be turned ` +
+        `(missing, or ${skipped === 1 ? "its file" : "their files"} ` +
+        `could not be written)`,
+    );
   }
   return `${parts.join("; ")}.`;
+}
+
+/**
+ * The notice for a rotate that turned nothing at all.
+ *
+ * The server records no operation when no file changed, so no receipt arrives.
+ * A note armed for one would wait and land on the next rotate's pill, which
+ * describes other pictures. So this goes out as a notice of its own.
+ *
+ * @param {Object|null} result - the endpoint's response body.
+ * @returns {string} e.g. `"Nothing was rotated: 1 could not be turned (...)."`
+ */
+export function rotateNothingTurnedNotice(result) {
+  const why = rotateSkipNote(result);
+  return why ? `Nothing was rotated: ${why}` : "Nothing was rotated.";
 }

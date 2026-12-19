@@ -25,6 +25,8 @@ import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { createVuetify } from "vuetify";
 import { VMenu } from "vuetify/components";
+import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useOperationStore } from "../../stores/useOperationStore";
 
 // Statically imported for the same reason LightboxUndo.test.js gives:
 // `vi.mock` is hoisted anyway, and a lazy import only moves the cost of
@@ -588,5 +590,36 @@ describe("Lightbox - the picture on screen after a rotate", () => {
     await flush();
 
     expect(wrapper.emitted("lightbox-change")).toBeUndefined();
+  });
+
+  it("tells the user when the server rotated nothing", async () => {
+    // A read-only file lands in the skipped bucket. The server records no
+    // operation then, so no receipt comes to carry a second sentence: without
+    // a notice of its own the click looks like it was never heard.
+    postMock.mockImplementation(async () => ({
+      data: {
+        rotated_picture_ids: [],
+        unsupported_picture_ids: [],
+        skipped_picture_ids: [7],
+      },
+    }));
+    const wrapper = await openLightbox();
+    const noteSpy = vi.spyOn(useOperationStore(), "noteNextReceipt");
+    press("]");
+    await flush();
+    await flush();
+
+    const warnings = useNoticeStore().notices.filter(
+      (n) => n.level === "warning",
+    );
+    expect(warnings.map((n) => n.text)).toEqual([
+      expect.stringMatching(/^Nothing was rotated/),
+    ]);
+    // Nothing is left armed for the next rotate's receipt to pick up.
+    expect(noteSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringMatching(/\S/),
+    );
+    wrapper.unmount();
   });
 });
