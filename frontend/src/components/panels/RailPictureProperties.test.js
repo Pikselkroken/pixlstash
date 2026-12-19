@@ -5,6 +5,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { readFileSync } from "node:fs";
 
 // Properties starts folded; these tests read its rows, so the remembered
 // state opens it before the component's module reads it.
@@ -49,6 +50,28 @@ function rows(image, props = {}) {
 const value = (image, label, props) =>
   rows(image, props).find((r) => r.label === label)?.value;
 
+/** The declarations of one rule in RailPicture's own stylesheet. */
+function styleRule(selector) {
+  const source = readFileSync(
+    `${process.cwd()}/src/components/panels/RailPicture.vue`,
+    "utf8",
+  );
+  const css = source
+    .slice(source.indexOf("<style"))
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const body = css
+    .split("}")
+    .find((block) => block.split("{")[0].trim().split(/\s*,\s*/).includes(selector))
+    ?.split("{")[1];
+  expect(body, selector).toBeTruthy();
+  return Object.fromEntries(
+    body
+      .split(";")
+      .map((d) => d.split(":").map((part) => part.trim()))
+      .filter(([k, v]) => k && v),
+  );
+}
+
 describe("RailPicture's Properties", () => {
   it("names the picture's id first", () => {
     const list = rows({ id: 4217, width: 10, height: 20, file_path: "/home/me/a.png" });
@@ -59,6 +82,21 @@ describe("RailPicture's Properties", () => {
 
   it("has no id row without an id", () => {
     expect(rows({ width: 10, height: 20 }).map((r) => r.label)).not.toContain("ID");
+  });
+
+  it("shows a file name's spaces as they are, with or without its folder", () => {
+    // HTML folds two spaces into one, but an export writes both, so the rail
+    // has to show both. A stored path gives the row its folder button.
+    const name = "beach  day.png";
+    for (const file_path of ["/home/me/a.png", ""]) {
+      setActivePinia(createPinia());
+      const wrapper = mount(RailPicture, {
+        props: { pictureId: 1, image: { id: 1, original_file_name: name, file_path } },
+        global: { stubs: STUBS },
+      });
+      expect(wrapper.find(".rail-picture__name").element.textContent).toBe(name);
+    }
+    expect(styleRule(".rail-picture__name")["white-space"]).toBe("pre-wrap");
   });
 
   it("shows a video's frame count and runtime", () => {
