@@ -992,11 +992,12 @@ useViewStore().startRouteSync(route, { watch });
 // A navigation retires the live undo receipt (owner decision, 2026-07-29): the
 // pill narrates something that happened on the view being left, and a receipt
 // carried into the next view reads as a fresh event there. Ctrl+Z keeps working
-// regardless - the receipt is narration, not the undo affordance itself.
+// regardless - the receipt is narration, not the undo affordance itself. A red
+// one stays (#3858): it waits for an answer, wherever the reader goes.
 watch(
   () => route.fullPath,
   (next, prev) => {
-    if (prev !== undefined && next !== prev) operationStore.dismissReceipt();
+    if (prev !== undefined && next !== prev) operationStore.leaveView();
   },
 );
 

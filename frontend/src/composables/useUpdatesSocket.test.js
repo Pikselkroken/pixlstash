@@ -89,6 +89,7 @@ import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useOperationStore } from "../stores/useOperationStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useReviewSessionsStore } from "../stores/useReviewSessionsStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
 import { useMovesStore } from "../stores/useMovesStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
@@ -175,6 +176,7 @@ function stubResyncReads() {
   return {
     operations: vi.spyOn(useOperationStore(), "refresh").mockResolvedValue(),
     inbox: vi.spyOn(useInboxStore(), "refreshSoon").mockReturnValue(),
+    reviews: vi.spyOn(useReviewSessionsStore(), "refreshSoon").mockReturnValue(),
     importFolders: vi
       .spyOn(useImportFoldersStore(), "refreshSoon")
       .mockReturnValue(),
@@ -325,6 +327,30 @@ describe("useUpdatesSocket: the Inbox counts follow arrivals and filings", () =>
   it("stays out of a read-only session", async () => {
     const { useInboxStore } = await import("../stores/useInboxStore");
     const refreshSoon = vi.spyOn(useInboxStore(), "refreshSoon");
+    isReadOnly.value = true;
+    connect();
+    receive({ type: "picture_imported", picture_ids: [7] });
+    expect(refreshSoon).not.toHaveBeenCalled();
+  });
+});
+
+describe("useUpdatesSocket: an open review's staleness follows imports", () => {
+  it("re-reads the open reviews on an import, and not on an edit", () => {
+    const refreshSoon = vi
+      .spyOn(useReviewSessionsStore(), "refreshSoon")
+      .mockReturnValue();
+    connect();
+    receive({ type: "pictures_changed", change_kind: "updated", picture_ids: [7] });
+    receive({ type: "tags_changed", picture_ids: [7] });
+    expect(refreshSoon).not.toHaveBeenCalled();
+    receive({ type: "picture_imported", picture_ids: [7] });
+    expect(refreshSoon).toHaveBeenCalledOnce();
+  });
+
+  it("stays out of a read-only session", () => {
+    const refreshSoon = vi
+      .spyOn(useReviewSessionsStore(), "refreshSoon")
+      .mockReturnValue();
     isReadOnly.value = true;
     connect();
     receive({ type: "picture_imported", picture_ids: [7] });
@@ -488,6 +514,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(reads.operations).toHaveBeenCalledWith({ narrate: false });
     expect(reads.inbox).toHaveBeenCalledOnce();
     expect(reads.importFolders).toHaveBeenCalledOnce();
+    expect(reads.reviews).toHaveBeenCalledOnce();
     expect(reads.workflows).toHaveBeenCalledWith({ reason: "recipes" });
     expect(reads.snapshots).toHaveBeenCalledOnce();
     expect(reads.snapshotStatus).toHaveBeenCalledOnce();
@@ -1193,6 +1220,18 @@ describe("useUpdatesSocket: pictures were stacked elsewhere (#3773)", () => {
     expect(wsStore.wsStackUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
   });
 
+  it("signals the lightbox for a reorder in another window (#4015)", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(
+      stacked({
+        origin_client_id: "the-other-window",
+        fields: ["stack_position"],
+      }),
+    );
+    expect(wsStore.wsStackUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+  });
+
   it("stays put for this window's own stack, folded where it was made", () => {
     connect();
     const wsStore = useWsStore();
@@ -1214,6 +1253,36 @@ describe("useUpdatesSocket: pictures were stacked elsewhere (#3773)", () => {
       stacked({ origin_client_id: "the-other-window", fields: ["stack_count"] }),
     );
     expect(wsStore.wsStackUpdate.key).toBe(0);
+  });
+});
+
+// The wire that carries a rating, a heart or the undo of one to the open
+// lightbox, whose filmstrip shows them from a frozen snapshot (#3826).
+describe("useUpdatesSocket: pictures were rated (#3826)", () => {
+  const rated = (extra) => ({
+    type: "pictures_changed",
+    change_kind: "updated",
+    picture_ids: [5, 9],
+    origin_client_id: "some-tab",
+    ...extra,
+  });
+
+  it("signals the lightbox, also for this window's own undo", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(rated());
+    expect(wsStore.wsRatingUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+    receive(rated({ origin_client_id: wsStore.clientId, source: "ui" }));
+    expect(wsStore.wsRatingUpdate.key).toBe(2);
+  });
+
+  it("stays put for background work, a delete and a change that names its field", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(rated({ origin_client_id: null }));
+    receive(rated({ change_kind: "removed" }));
+    receive(rated({ fields: ["detections"] }));
+    expect(wsStore.wsRatingUpdate.key).toBe(0);
   });
 });
 

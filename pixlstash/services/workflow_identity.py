@@ -652,10 +652,7 @@ def special_groups(document: dict) -> tuple[str, ...]:
     if intermediate_saves(nodes):
         present.add(INTERMEDIATE_SAVE)
     # A graph that runs SeedVR2 upscales, beside whatever else it samples.
-    if any(
-        SEEDVR2_CLASS_RE.match(node.class_type) and "Load" not in node.class_type
-        for node in nodes.values()
-    ):
+    if seedvr2_upscalers(nodes):
         present.add(UPSCALE)
     return tuple(group for group in SPECIAL_GROUPS if group in present)
 
@@ -1232,6 +1229,19 @@ def _v4_strip(nodes: dict[str, ReducedNode]) -> dict[str, ReducedNode]:
     return _strip(nodes, {PLUMBING}, groups=groups)
 
 
+def seedvr2_upscalers(nodes: dict[str, ReducedNode]) -> set[str]:
+    """The SeedVR2 nodes of a reduced graph that run it, its loaders left out.
+
+    Any one gives the graph the :data:`UPSCALE` stage, whatever else it
+    samples; :func:`node_groups` does not group them.
+    """
+    return {
+        node_id
+        for node_id, node in nodes.items()
+        if SEEDVR2_CLASS_RE.match(node.class_type) and "Load" not in node.class_type
+    }
+
+
 def intermediate_saves(nodes: dict[str, ReducedNode]) -> set[str]:
     """The nodes of a reduced graph, raw or stored, in its intermediate-save stage.
 
@@ -1381,6 +1391,19 @@ def workflow_type(document: dict) -> Optional[str]:
     return reduced_workflow_type(_reduce(document))
 
 
+# What makes a graph read as outpaint, and as inpaint: the node that pads the
+# picture, and the three that take a mask into the sampling.
+OUTPAINT_PAD = "ImagePadForOutpaint"
+MASK_NODES = frozenset(
+    {"VAEEncodeForInpaint", "InpaintModelConditioning", "SetLatentNoiseMask"}
+)
+
+
+def saves_video(class_type: str) -> bool:
+    """Whether a node of this class writes a video or an animation."""
+    return bool(_VIDEO_OUTPUT_RE.search(class_type))
+
+
 def reduced_workflow_type(nodes: dict[str, ReducedNode]) -> Optional[str]:
     """:func:`workflow_type` of an already reduced graph, raw or stored.
 
@@ -1389,15 +1412,11 @@ def reduced_workflow_type(nodes: dict[str, ReducedNode]) -> Optional[str]:
     document would.
     """
     classes = {node.class_type for node in nodes.values()}
-    if any(_VIDEO_OUTPUT_RE.search(cls) for cls in classes):
+    if any(saves_video(cls) for cls in classes):
         return "video"
-    if "ImagePadForOutpaint" in classes:
+    if OUTPAINT_PAD in classes:
         return "outpaint"
-    if classes & {
-        "VAEEncodeForInpaint",
-        "InpaintModelConditioning",
-        "SetLatentNoiseMask",
-    }:
+    if classes & MASK_NODES:
         return "inpaint"
     has_picture_input = any(is_picture_loader(cls) for cls in classes)
     if has_picture_input and _samples_only_seedvr2(nodes):
@@ -1410,7 +1429,7 @@ def reduced_workflow_type(nodes: dict[str, ReducedNode]) -> Optional[str]:
     ):
         return "upscale"
     if any(
-        node.class_type == "VAEEncode" and _fed_by_picture(node_id, nodes)
+        node.class_type == "VAEEncode" and fed_by_picture(node_id, nodes)
         for node_id, node in nodes.items()
     ):
         return "img2img"
@@ -1472,23 +1491,10 @@ def reference_input_count(nodes: dict[str, ReducedNode]) -> int:
     """
     if reduced_workflow_type(nodes) not in ("txt2img", "img2img"):
         return 0
-    starts = [
-        source
-        for node in nodes.values()
-        if _SAMPLER_CLASS_RE.search(node.class_type)
-        for name, source, _slot in node.inputs
-        if name == "latent_image"
-    ]
-    if not starts or not all(_starts_empty(source, nodes) for source in starts):
+    starts = [source for _sampler, source in sampler_starts(nodes)]
+    if not starts or not all(starts_empty(source, nodes) for source in starts):
         return 0
-    seen, stack = (
-        set(),
-        [
-            node_id
-            for node_id, node in nodes.items()
-            if _REFERENCE_INPUT_RE.search(node.class_type)
-        ],
-    )
+    seen, stack = set(), reference_nodes(nodes)
     while stack:
         current = stack.pop()
         if current in seen or current not in nodes:
@@ -1498,7 +1504,27 @@ def reference_input_count(nodes: dict[str, ReducedNode]) -> int:
     return sum(is_picture_loader(nodes[node_id].class_type) for node_id in seen)
 
 
-def _starts_empty(node_id: str, nodes: dict[str, ReducedNode]) -> bool:
+def reference_nodes(nodes: dict[str, ReducedNode]) -> list[str]:
+    """The nodes an edit model takes the picture it is to keep through."""
+    return [
+        node_id
+        for node_id, node in nodes.items()
+        if _REFERENCE_INPUT_RE.search(node.class_type)
+    ]
+
+
+def sampler_starts(nodes: dict[str, ReducedNode]) -> list[tuple[str, str]]:
+    """``(sampler, the node its latent_image comes from)`` for every sampler."""
+    return [
+        (node_id, source)
+        for node_id, node in nodes.items()
+        if _SAMPLER_CLASS_RE.search(node.class_type)
+        for name, source, _slot in node.inputs
+        if name == "latent_image"
+    ]
+
+
+def starts_empty(node_id: str, nodes: dict[str, ReducedNode]) -> bool:
     """Whether the latent *node_id* makes comes from an empty one and no picture.
 
     An empty latent ends the walk, so one sized from the picture
@@ -1572,7 +1598,7 @@ def match_type(workflow_type: Optional[str], class_types) -> Optional[str]:
     )
 
 
-def _fed_by_picture(node_id: str, nodes: dict[str, ReducedNode]) -> bool:
+def fed_by_picture(node_id: str, nodes: dict[str, ReducedNode]) -> bool:
     seen, stack = set(), [node_id]
     while stack:
         current = stack.pop()

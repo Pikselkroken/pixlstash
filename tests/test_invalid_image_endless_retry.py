@@ -538,6 +538,8 @@ class _NoCaptionWorkflow:
     takes the task's batch-wide branch instead.
     """
 
+    tagger_settings = {"active_description_plugin": "florence2"}
+
     def __init__(self, per_picture: bool):
         self._per_picture = per_picture
 
@@ -1011,6 +1013,28 @@ def test_the_failed_read_counts_keep_to_the_registry_cap():
     assert retried == [True] * registry.TRANSIENT_MISS_LIMIT
 
 
+def test_a_shortage_of_file_handles_is_warned_about_once(caplog):
+    """During a handle leak every read of every picture fails this way, pass
+    after pass: one warning for the shortage, and one more for the next."""
+    registry = UnprocessableImageRegistry()
+    out_of_handles = OSError(errno.EMFILE, "Too many open files")
+    caplog.set_level(logging.WARNING, logger=UnprocessableImageRegistry.__module__)
+
+    def warnings():
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+
+    retried = [
+        registry.retry_after_read_error(pid, f"{pid}.png", out_of_handles)
+        for pid in (1, 2, 1)
+    ]
+    assert retried == [True, True, True]
+    assert len(warnings()) == 1 and "1.png" in warnings()[0]
+
+    registry.read_succeeded(3)
+    registry.retry_after_read_error(2, "2.png", out_of_handles)
+    assert len(warnings()) == 2 and "2.png" in warnings()[1]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
 @pytest.mark.parametrize("name", ["a.png", "a.gif"])
 def test_the_embedding_stage_holds_a_named_pipe_without_reading_it(tmp_path, name):
@@ -1376,6 +1400,70 @@ def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
         assert progress[TaskType.TAGGER.value]["remaining"] == 1
         assert progress[TaskType.TAG_PREDICTION_BACKFILL.value]["remaining"] == 1
         assert progress[TaskType.TEXT_EMBEDDING.value]["remaining"] == 1
+
+
+def _await_a_prompt_match(session, picture_id):
+    picture = session.get(Picture, picture_id)
+    picture.comfyui_positive_prompt = "a dog"
+    picture.image_embedding = b"\x00"
+
+
+def _come_due_for_a_layout_check(session, picture_id):
+    session.get(Picture, picture_id).layout_check_due_at = 1.0
+
+
+def _await_a_source_face_match(session, picture_id):
+    session.get(Picture, picture_id).source_picture_id = picture_id
+    session.add(Face(picture_id=picture_id, face_index=0, features=b"\x00"))
+
+
+def _carry_a_face_from_another_pack(session, picture_id):
+    session.add(
+        Face(picture_id=picture_id, face_index=0, features=b"\x00", model_pack="other")
+    )
+
+
+# Rows counted with their finder's own selection, with what a picture needs to
+# be that finder's work (None: a seeded picture already is).
+_FINDER_COUNTED_ROWS = [
+    pytest.param(TaskType.PIXEL_SHA, None, id="pixel-sha"),
+    pytest.param(TaskType.PROMPT_MATCH, _await_a_prompt_match, id="prompt-match"),
+    pytest.param(TaskType.LAYOUT_MOVE, _come_due_for_a_layout_check, id="layout-move"),
+    pytest.param(
+        TaskType.SOURCE_FACE_LIKENESS,
+        _await_a_source_face_match,
+        id="source-face-likeness",
+    ),
+    pytest.param(
+        TaskType.FACE_MODEL_REFRESH,
+        _carry_a_face_from_another_pack,
+        id="face-model-refresh",
+    ),
+]
+
+
+@pytest.mark.parametrize("task_type, make_work", _FINDER_COUNTED_ROWS)
+def test_a_row_counts_what_its_finder_has_left(tmp_path, task_type, make_work):
+    """A row with nothing left reads finished, so while its finder still has
+    the free picture of these two, one of two is left."""
+    with Vault(image_root=str(tmp_path / "library")) as vault:
+        held = _seed_picture(vault, str(tmp_path / "held.jpg"))
+        free = _seed_picture(vault, str(tmp_path / "free.jpg"))
+        if make_work is not None:
+
+            def _make_work(session):
+                make_work(session, held)
+                make_work(session, free)
+                session.commit()
+
+            vault.db.run_task(_make_work)
+        vault.db.unprocessable_images.mark_unreachable(
+            held, str(tmp_path / "unmounted" / "held.jpg")
+        )
+
+        row = vault._build_worker_progress_snapshot()[task_type.value]
+
+        assert (row["current"], row["total"], row["remaining"]) == (1, 2, 1)
 
 
 def test_a_held_picture_does_not_keep_the_backfill_from_draining(tmp_path):

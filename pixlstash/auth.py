@@ -172,6 +172,8 @@ COMFYUI_SCOPE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/v1/workflows/{workflow_id}/graph"),
         ("GET", "/api/v1/workflows/{workflow_id}/people"),
         ("POST", "/api/v1/comfyui/workflows/convert"),
+        # The guide beside the graph: what the canvas still lacks.
+        ("POST", "/api/v1/workflow-operations/{operation}/steps"),
         # The loader and search nodes.
         ("GET", "/api/v1/pictures/search"),
         ("GET", "/api/v1/pictures/{id}/metadata"),
@@ -211,6 +213,9 @@ def comfyui_scope_admits(method: str, path: str) -> bool:
 READ_SAFE_POST_PATHS: frozenset[str] = frozenset(
     {
         "/api/v1/pictures/thumbnails",
+        # The GET export with its ids in the body; the export scope-filters
+        # them.
+        "/api/v1/pictures/export",
         # Bulk tag lookup - POST only because it carries an id list; the handler
         # is a pure SELECT and scope-filters its ids (see tags.bulk_fetch_tags).
         "/api/v1/pictures/tags/bulk_fetch",
@@ -529,9 +534,15 @@ def get_real_client_ip(request: Request, trusted_proxies: list[str]) -> str:
 # (e.g. a bogus ``X-Forwarded-For`` hop) fails closed (CSO review, finding 3).
 _TESTCLIENT_HOST = "testclient"
 
+_LOCAL_USE_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
+
 
 def is_local_ip(ip: str) -> bool:
     """Return True if *ip* is a loopback or RFC 1918 private address.
+
+    ``ipaddress`` counts the 6to4, Teredo and local-use NAT64 blocks as private,
+    but each can carry a client from anywhere. A 6to4 address is judged by the
+    IPv4 address it carries; Teredo and local-use NAT64 addresses are not local.
 
     A non-parseable host fails closed (returns ``False``), except the in-process
     ``TestClient`` sentinel (:data:`_TESTCLIENT_HOST`), which stays local so the
@@ -539,9 +550,14 @@ def is_local_ip(ip: str) -> bool:
     """
     try:
         addr = ipaddress.ip_address(ip)
-        return addr.is_loopback or addr.is_private
     except ValueError:
         return ip == _TESTCLIENT_HOST
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.teredo is not None or addr in _LOCAL_USE_NAT64:
+            return False
+        if addr.sixtofour is not None:
+            addr = addr.sixtofour
+    return addr.is_loopback or addr.is_private
 
 
 # Tailscale addresses an owner's own devices out of the CGNAT / shared-address
@@ -4204,6 +4220,10 @@ class AuthService:
                         status_code=403, content={"detail": COMFYUI_SCOPE_REFUSAL}
                     )
             elif token_scope is not None:
+                # The path the router matches on, as for the ComfyUI key above.
+                # Starlette's route patterns end in ``$``, which also matches
+                # before one trailing newline, so ``/x\n`` runs the route ``/x``.
+                routed_path = request.scope["path"].removesuffix("\n")
                 if token_scope.scope != "READ":
                     # ``READ`` is the only scope ``create_token`` will mint that
                     # reaches here, so anything else is a misconfigured row or a
@@ -4223,7 +4243,7 @@ class AuthService:
                 if token_scope.scope not in WRITE_ENABLED_SCOPES:
                     if (
                         request.method not in ("GET", "HEAD", "OPTIONS")
-                        and request.url.path not in READ_SAFE_POST_PATHS
+                        and routed_path not in READ_SAFE_POST_PATHS
                     ):
                         return JSONResponse(
                             status_code=403,
@@ -4233,8 +4253,8 @@ class AuthService:
                 # token, write-enabled or not: the restriction is about what a
                 # narrow credential may *see*, not about what it may change.
                 if request.method == "GET" and (
-                    request.url.path in READ_BLOCKED_GET_PATHS
-                    or request.url.path.startswith(READ_BLOCKED_GET_PREFIXES)
+                    routed_path in READ_BLOCKED_GET_PATHS
+                    or routed_path.startswith(READ_BLOCKED_GET_PREFIXES)
                 ):
                     return JSONResponse(
                         status_code=403,
