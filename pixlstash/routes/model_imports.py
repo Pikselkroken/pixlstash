@@ -647,7 +647,11 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=400, detail="No such sample.")
         if not os.path.isfile(sample_path):
             raise HTTPException(status_code=404, detail="No such sample.")
-        return FileResponse(sample_path, media_type=media_type)
+        return FileResponse(
+            sample_path,
+            media_type=media_type,
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
 
     def _samples_location(model_id: int) -> Optional[dict]:
         """The first present copy of a model whose samples directory is there.
@@ -783,7 +787,11 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=400, detail="No such sample.")
         if not os.path.isfile(sample_path):
             raise HTTPException(status_code=404, detail="No such sample.")
-        return FileResponse(sample_path, media_type=media_type)
+        return FileResponse(
+            sample_path,
+            media_type=media_type,
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
 
     @router.post(
         "/model-imports",

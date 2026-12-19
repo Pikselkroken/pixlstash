@@ -16,7 +16,6 @@ import { watch } from "vue";
 import Lightbox from "./Lightbox.vue";
 import LightboxFilmstrip from "./LightboxFilmstrip.vue";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
-import { useSidebarStore } from "../../stores/useSidebarStore";
 import { isReadOnly } from "../../utils/apiClient";
 import { COVER, COVER_OUTLINE } from "../../utils/iconPaths";
 
@@ -61,16 +60,16 @@ afterEach(() => {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("the lane under a thumb", () => {
-  function mountStrip(items, props = {}, stubs = {}) {
+  function mountStrip(items, props = {}, slots = {}, stubs = {}) {
     return mount(LightboxFilmstrip, {
       props: {
         items: items.map((item, index) => ({ index, rating: 0, ...item })),
         offsets: items.map((_, i) => i * 100),
         widths: items.map(() => 98),
-        ratings: true,
         favouritable: true,
         ...props,
       },
+      slots,
       global: {
         stubs: {
           "transition-group": false,
@@ -249,10 +248,7 @@ describe("the lane under a thumb", () => {
     expect(strip.emitted("select")).toBeUndefined();
   });
 
-  it("draws nothing when it is off, and no hearts where there are none", () => {
-    const off = mountStrip([{ id: 7, rating: 3 }], { ratings: false });
-    expect(off.find(".filmstrip-lane").exists()).toBe(false);
-    expect(off.find(".lightbox-rail--ratings").exists()).toBe(false);
+  it("has no hearts where there are none", () => {
     const guest = mountStrip([{ id: 7, rating: 3 }], { favouritable: false });
     expect(guest.find(".filmstrip-rate").exists()).toBe(true);
     expect(guest.find(".filmstrip-fav").exists()).toBe(false);
@@ -281,7 +277,7 @@ describe("the lane under a thumb", () => {
 
   it("rates and hearts from the keyboard, and gives the focus back", async () => {
     // The row's own stars as real buttons, as the Enter key needs them.
-    const strip = mountStrip([{ id: 7 }, { id: 5, rating: 3 }], {}, {
+    const strip = mountStrip([{ id: 7 }, { id: 5, rating: 3 }], {}, {}, {
       StarRatingOverlay: {
         name: "StarRatingOverlay",
         emits: ["set-score"],
@@ -313,7 +309,7 @@ describe("the lane under a thumb", () => {
   });
 
   it("gives the focus back to the star when Escape shuts the row", async () => {
-    const strip = mountStrip([{ id: 7 }], {}, {
+    const strip = mountStrip([{ id: 7 }], {}, {}, {
       StarRatingOverlay: {
         name: "StarRatingOverlay",
         template: `<span><button type="button" data-n="1">1</button></span>`,
@@ -342,7 +338,6 @@ describe("the lane under a thumb", () => {
         items: [{ id: 5, index: 0, rating: 2 }],
         offsets: [0],
         widths: [98],
-        ratings: true,
       },
       global: {
         plugins: [createVuetify({ components: { VIcon } })],
@@ -385,6 +380,13 @@ describe("the lane under a thumb", () => {
     await flush();
     expect(strip.emitted("set-score")[1][1]).toBe(2);
     expect(document.activeElement).toBe(rate);
+  });
+
+  it("has nothing left of the pictures but a video's band switch", () => {
+    const strip = mountStrip([{ id: 7 }]);
+    expect(strip.find(".filmstrip-lead").exists()).toBe(false);
+    const video = mountStrip([{ id: 7 }], {}, { lead: "<i class='band'></i>" });
+    expect(video.find(".filmstrip-lead .band").exists()).toBe(true);
   });
 
   it("names the cover in the stack bar, where pressing it does nothing", async () => {
@@ -432,8 +434,8 @@ describe("rating a neighbour from the lightbox's filmstrip", () => {
           },
           LightboxFilmstrip: {
             name: "LightboxFilmstrip",
-            props: ["items", "ratings", "favouritable"],
-            emits: ["select", "set-score", "toggle-favourite", "toggle-ratings"],
+            props: ["items", "favouritable"],
+            emits: ["select", "set-score", "toggle-favourite"],
             methods: { reveal() {} },
             template: "<div></div>",
           },
@@ -638,15 +640,5 @@ describe("rating a neighbour from the lightbox's filmstrip", () => {
     strip(wrapper).vm.$emit("select", 1);
     await flush();
     expect(rail(wrapper).props("score")).toBe(1);
-  });
-
-  it("is on at first, and remembers being switched off", async () => {
-    const wrapper = await openOn(1, PAIR());
-    expect(strip(wrapper).props("ratings")).toBe(true);
-    strip(wrapper).vm.$emit("toggle-ratings");
-    await flush();
-    expect(strip(wrapper).props("ratings")).toBe(false);
-    setActivePinia(createPinia());
-    expect(useSidebarStore().filmstripRatings).toBe(false);
   });
 });
