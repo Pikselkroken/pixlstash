@@ -139,6 +139,15 @@ def _n(value: int) -> str:
     return f"{value:,}"
 
 
+def _all_or_almost(part: int, whole: int) -> str:
+    """Say "all" when ``part`` is the whole of ``whole``, else "almost all".
+
+    The clear rows fire above :data:`MOSTLY`, so they cover both 55 of 55 and
+    53 of 55. "Almost all" on 55 of 55 reads as a miscount.
+    """
+    return "all" if part >= whole else "almost all"
+
+
 class _LibraryFacts:
     """Everything the checks read, gathered in one pass over the database.
 
@@ -286,20 +295,23 @@ class _LibraryFacts:
 # ---------------------------------------------------------------------------
 
 
-def _no_folders(facts: "_LibraryFacts", finding_id: str) -> Optional[dict]:
-    """The folder-shaped checks' shared "there is no folder tree here" answer.
+def _no_folders(facts: "_LibraryFacts") -> Optional[dict]:
+    """The one row that stands in for both folder checks when there is no tree.
 
     A library made entirely of pictures copied into the vault has no folder
     names to read, so both folder checks are vacuously clear - and saying
-    "none of your 0 folders" instead would be a number nobody can act on. An
-    EMPTY library has neither, so it gets its own wording: "all 0 pictures live
-    in the vault" is true and reads as a bug.
+    "none of your 0 folders" instead would be a number nobody can act on. The
+    answer is the same for both checks, so :func:`build_insights_in_session`
+    shows it once, under the first folder check's id. Shown twice, it was two
+    identical cards and the screen's summary counted both. An EMPTY library has
+    neither, so it gets its own wording: "all 0 pictures live in the vault" is
+    true and reads as a bug.
     """
     if facts.by_folder:
         return None
     if not facts.total:
         return _finding(
-            finding_id,
+            "unsorted_pile",
             state="clear",
             title="There is nothing here to read yet",
             evidence=(
@@ -309,7 +321,7 @@ def _no_folders(facts: "_LibraryFacts", finding_id: str) -> Optional[dict]:
             ),
         )
     return _finding(
-        finding_id,
+        "unsorted_pile",
         state="clear",
         title="PixlStash is not reading any folder names yet",
         evidence=(
@@ -325,12 +337,9 @@ def _check_unsorted_pile(facts: _LibraryFacts) -> dict:
     """The largest folder whose pictures carry no set and nobody's name.
 
     "Assigned" is `Picture.build_unassigned_conditions`' definition, not one of
-    this module's own - see `_LibraryFacts`.
+    this module's own - see `_LibraryFacts`. Only called when there is a
+    folder tree; see :func:`_no_folders`.
     """
-    vacuous = _no_folders(facts, "unsorted_pile")
-    if vacuous is not None:
-        return vacuous
-
     piles = [
         (folder, [p for p in ids if p in facts.unassigned])
         for folder, ids in facts.by_folder.items()
@@ -453,11 +462,8 @@ def _check_overlapping_folders(facts: _LibraryFacts) -> dict:
     Grouped on the tier-1 key rather than on a scan's results, so the finding
     is true on a library nobody has swept yet - and it is the same identity the
     duplicate queue would find, so the button opens onto the same pictures.
+    Only called when there is a folder tree; see :func:`_no_folders`.
     """
-    vacuous = _no_folders(facts, "overlapping_folders")
-    if vacuous is not None:
-        return vacuous
-
     folders_by_key: dict[str, set[str]] = defaultdict(set)
     for pic_id, folder in facts.folder_of.items():
         key = facts.content_key.get(pic_id)
@@ -534,7 +540,10 @@ def _check_overlapping_folders(facts: _LibraryFacts) -> dict:
         title=(
             f"Every picture in {small_name} is also in {big_name}"
             if count >= smaller
-            else (f"{round(share * 100)}% of {small_name} is also in {big_name}")
+            # Capped at 99: 199 of 200 rounds to "100%", which says every one.
+            else (
+                f"{min(99, round(share * 100))}% of {small_name} is also in {big_name}"
+            )
         ),
         evidence=(
             f"{_n(count)} of the {_n(smaller)} pictures in {small_name} are the same "
@@ -556,7 +565,8 @@ def _check_uncaptioned(facts: _LibraryFacts) -> dict:
             title="Your library is described",
             evidence=(
                 f"{_n(captioned)} of {_n(facts.total)} pictures carry a caption, so "
-                "searching by description reaches almost all of them."
+                "searching by description reaches "
+                f"{_all_or_almost(captioned, facts.total)} of them."
             ),
         )
 
@@ -565,7 +575,8 @@ def _check_uncaptioned(facts: _LibraryFacts) -> dict:
         top_folder, top_count = facts.captioned_by_folder.most_common(1)[0]
         if captioned and top_count >= captioned * MOSTLY:
             where = (
-                f" The {_n(captioned)} that do are almost all under "
+                f" The {_n(captioned)} that do are "
+                f"{_all_or_almost(top_count, captioned)} under "
                 f"{facts.label(top_folder)}."
             )
     return _finding(
@@ -652,7 +663,8 @@ def _check_untagged(facts: _LibraryFacts) -> dict:
             title="Your library is tagged",
             evidence=(
                 f"{_n(tagged)} of {_n(facts.total)} pictures carry at least one tag, "
-                "so filtering by what is in the picture reaches almost all of them."
+                "so filtering by what is in the picture reaches "
+                f"{_all_or_almost(tagged, facts.total)} of them."
             ),
         )
     return _finding(
@@ -673,9 +685,11 @@ def _check_untagged(facts: _LibraryFacts) -> dict:
     )
 
 
-_CHECKS = (
+_FOLDER_CHECKS = (
     _check_unsorted_pile,
     _check_overlapping_folders,
+)
+_CHECKS = (
     _check_uncaptioned,
     _check_unnamed_faces,
     _check_untagged,
@@ -699,7 +713,10 @@ def build_insights_in_session(session: Session) -> dict:
     """
     facts = _LibraryFacts(session)
 
-    findings = [check(facts) for check in _CHECKS]
+    # With no folder tree the folder checks share one answer, so it is one row.
+    no_folders = _no_folders(facts)
+    findings = [no_folders] if no_folders else [c(facts) for c in _FOLDER_CHECKS]
+    findings += [check(facts) for check in _CHECKS]
     findings.sort(key=lambda f: 0 if f["state"] == "todo" else 1)
 
     logger.info(

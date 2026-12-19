@@ -4558,6 +4558,10 @@ Each finding:
    filter it out: a screen where every row is a complaint reads as a nag, and a
    check that vanishes when it passes cannot be trusted when it fires. The
    client picks the glyph from `id`, so a reworded finding keeps its icon.
+   One exception: a library with no folder tree gives the two folder checks
+   the same answer, so they share one row under `unsorted_pile` and there is
+   no `overlapping_folders` row. Two identical cards made the screen's lede
+   count one finding twice.
 2. **`action` is passed through untouched.** The client must not re-derive the
    path or the kind — the folder the evidence counted is the folder the tool
    opens on, and rewriting is where the two get to disagree.
