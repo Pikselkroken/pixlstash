@@ -393,6 +393,7 @@
                     playsinline
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
+                    @loadstart="watchVideoOrigin"
                     @loadedmetadata="updateLightboxDims"
                     @loadeddata="releaseHolds"
                     @error="handleVideoError"
@@ -1100,7 +1101,8 @@
         <template v-if="band !== 'pictures'" #clip>
           <VideoStoryboard
             :src="storyboardSrc"
-            :duration="videoMeta.duration"
+            :length="image?.duration_seconds ?? null"
+            :origin="videoOrigin"
             :media="videoRef"
             :waveform="waveform"
             :clip-length="videoCopy?.duration_seconds ?? null"
@@ -5420,6 +5422,12 @@ const videoRef = ref(null);
 const lightboxCanvasRef = ref(null);
 const mediaInnerRef = ref(null);
 const videoMeta = ref({ duration: null });
+// The time of the video's first frame on its own timeline: 0 for most clips,
+// later for a stream that starts after 0 s, which the browser keeps (a seek to
+// t shows the frame stamped t). The storyboard's tiles count from it. Null
+// until the loaded clip shows its first frame.
+const videoOrigin = ref(null);
+let videoOriginLoad = 0;
 const videoError = ref(null); // set to MediaError when browser can't play the video
 
 // On a video the filmstrip's band shows the clip's frames instead (#2147),
@@ -5733,6 +5741,24 @@ function releaseFrameHold() {
 function releaseHolds() {
   releaseVideoHold();
   releaseFrameHold();
+}
+// Each load of the <video> (a new picture, a copy, a reopen) reads its first
+// shown frame's time. Nothing seeks the video before then, so that frame is
+// the clip's first. Neither `currentTime` at load (0) nor `seekable` (from 0)
+// says where the stream starts.
+function watchVideoOrigin(event) {
+  const el = event.target;
+  const load = ++videoOriginLoad;
+  videoOrigin.value = null;
+  if (typeof el.requestVideoFrameCallback !== "function") {
+    console.warn(
+      "This browser cannot report a video frame's time; the storyboard shows the clip's frames but does not seek",
+    );
+    return;
+  }
+  el.requestVideoFrameCallback((_now, frame) => {
+    if (load === videoOriginLoad) videoOrigin.value = frame.mediaTime;
+  });
 }
 function captureVideoFrame(el) {
   if (!el || el.readyState < 2 || !el.videoWidth || !el.videoHeight) {
@@ -7472,13 +7498,20 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
     // The picture's own BYTES, where the server is unconditionally
     // authoritative and this component never holds an optimistic value. The
     // local-wins default above is right for everything the lightbox can edit and
-    // wrong for these: `frame_count` goes stale on an in-place edit, and
-    // `orientation` is what `mediaVersion` builds the cache-buster from, so
+    // wrong for these: `frame_count` and `duration_seconds` go stale on an
+    // in-place edit, and `orientation` is what `mediaVersion` builds the
+    // cache-buster from, so
     // keeping a stale copy leaves `fullImageSrc` pointing at the file the
     // `<img>` has already decoded. An in-place rotate moves it
     // and nothing else, which is exactly the case a local-wins merge would
     // swallow whole.
-    for (const field of ["pixel_sha", "orientation", "frame_count", "file_path"]) {
+    for (const field of [
+      "pixel_sha",
+      "orientation",
+      "frame_count",
+      "duration_seconds",
+      "file_path",
+    ]) {
       if (data[field] !== undefined && data[field] !== null) {
         merged[field] = data[field];
       }

@@ -57,8 +57,8 @@
       aria-label="Position in the clip"
       aria-valuemin="0"
       :aria-valuemax="Math.round(axis)"
-      :aria-valuenow="Math.round(currentTime)"
-      :aria-valuetext="clock(currentTime)"
+      :aria-valuenow="Math.round(elapsed)"
+      :aria-valuetext="clock(elapsed)"
       :aria-disabled="seekable ? undefined : 'true'"
       :tabindex="seekable ? 0 : -1"
       @click.stop="onLaneClick"
@@ -109,7 +109,8 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
-// The backend's STORYBOARD_FRAMES: tile i is i / (FRAMES - 1) of the clip.
+// The backend's STORYBOARD_FRAMES: tile i is the frame on screen at
+// i / (FRAMES - 1) of the clip's length, counted from its first frame.
 const FRAMES = 11;
 // The waveform's 512 peaks, drawn as this many bars (each the loudest of its
 // share), as the design draws them.
@@ -118,9 +119,15 @@ const BARS = 128;
 const props = defineProps({
   // pictureStoryboardUrl(id, { version }).
   src: { type: String, required: true },
-  // The video's length in seconds; null until it plays (or when it cannot),
-  // and then the tiles show frames but do not seek.
-  duration: { type: Number, default: null },
+  // The clip's length in seconds as the server spaced the tiles over it (the
+  // picture's `duration_seconds`), or null. The browser's own duration is not
+  // used: it can be short of the clip's end until the clip has played.
+  length: { type: Number, default: null },
+  // The time, on the video's own timeline, of its first frame: 0 for most
+  // clips, later for a stream that starts after 0 s. Null until the video has
+  // shown a frame (or when it cannot), and then the tiles show frames but do
+  // not seek.
+  origin: { type: Number, default: null },
   // The lightbox's <video>, or null while there is none. The strip follows
   // its time itself, so playback re-renders only the strip.
   media: { type: Object, default: null },
@@ -184,29 +191,36 @@ const spriteStyle = computed(() =>
     : null,
 );
 
-const seekable = computed(() => props.duration > 0);
+const seekable = computed(
+  () => props.length > 0 && Number.isFinite(props.origin),
+);
 
+// Seconds into the clip, from its first frame: what the labels, the slider
+// and the playhead show.
 function timeOf(index) {
-  return (props.duration * index) / (FRAMES - 1);
+  return (props.length * index) / (FRAMES - 1);
 }
+const elapsed = computed(() =>
+  Math.max(0, currentTime.value - (seekable.value ? props.origin : 0)),
+);
 
 const currentIndex = computed(() => {
   if (!seekable.value) return null;
-  const at = Math.round((currentTime.value / props.duration) * (FRAMES - 1));
+  const at = Math.round((elapsed.value / props.length) * (FRAMES - 1));
   return Math.min(FRAMES - 1, Math.max(0, at));
 });
 
 // 0..1 along the axis that runs from the first tile's centre to the last's.
 const playhead = computed(() => {
   if (!seekable.value) return null;
-  return Math.min(1, Math.max(0, currentTime.value / props.duration));
+  return Math.min(1, elapsed.value / props.length);
 });
 
 // The lane's axis is the video's length; the audio may be shorter, and then
-// its peaks span only its share of the lane. Until the video reports its
-// length the audio's stands in, so the band does not grow a beat late.
+// its peaks span only its share of the lane. Until the length is known the
+// audio's stands in, so the band does not grow a beat late.
 const axis = computed(
-  () => props.duration || props.clipLength || props.waveform?.duration || 0,
+  () => props.length || props.clipLength || props.waveform?.duration || 0,
 );
 const span = computed(() =>
   Math.min(1, (props.waveform?.duration || 0) / axis.value),
@@ -224,16 +238,18 @@ const bars = computed(() => {
 });
 
 // The <video> is the lightbox's; seeking it is what the strip is for.
+// `seconds` is into the clip; the video's own time adds its first frame's.
 function seekTo(seconds) {
   const video = props.media;
   if (!seekable.value || !video) return;
-  video.currentTime = Math.min(props.duration, Math.max(0, seconds));
+  video.currentTime =
+    props.origin + Math.min(props.length, Math.max(0, seconds));
 }
 
 function onLaneClick(event) {
   const rect = event.currentTarget.getBoundingClientRect();
   if (!rect.width) return;
-  seekTo(((event.clientX - rect.left) / rect.width) * props.duration);
+  seekTo(((event.clientX - rect.left) / rect.width) * props.length);
 }
 
 // A second a press; Home and End jump to the ends. Handled keys stop here, so
@@ -251,7 +267,7 @@ function onLaneKeydown(event) {
   if (!step || !seekable.value) return;
   event.preventDefault();
   event.stopPropagation();
-  seekTo(step(props.media?.currentTime || 0));
+  seekTo(step((props.media?.currentTime || 0) - props.origin));
 }
 
 function onTileClick(index) {
