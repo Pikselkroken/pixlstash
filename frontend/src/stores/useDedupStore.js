@@ -252,6 +252,9 @@ const IDLE_SCAN = Object.freeze({
 /** Scan statuses that mean work is still happening. */
 const RUNNING_STATUSES = new Set(["pending", "running"]);
 
+// Coalesces a burst of `picture_imported` events (one per file) into one scan.
+const IMPORT_RESCAN_DEBOUNCE_MS = 1500;
+
 /**
  * Cache key for a scope's count.
  *
@@ -1525,13 +1528,17 @@ export const useDedupStore = defineStore("dedup", () => {
    * @param {number} anchorIndex - absolute row currently at the viewport edge.
    * @param {Object} [options]
    * @param {string|null} [options.focusSignature] - focused group before reload.
+   * @param {boolean} [options.quiet] - keep the list on screen while the
+   *   window is re-read. `loading` swaps the list for a status line, and the
+   *   list that comes back starts at the top, so a reload nobody asked for
+   *   would lose the reviewer's scroll place.
    * @returns {Promise<void>}
    */
   async function reloadWindowAround(
     anchorIndex,
-    { focusSignature = null } = {},
+    { focusSignature = null, quiet = false } = {},
   ) {
-    loading.value = true;
+    if (!quiet) loading.value = true;
     error.value = null;
     windowEpoch += 1;
     const epoch = windowEpoch;
@@ -2303,6 +2310,69 @@ export const useDedupStore = defineStore("dedup", () => {
     return { action: "ignored", reason: `change-kind-${changeKind ?? "none"}` };
   }
 
+  // Whether the Duplicates view is on screen. The store outlives the view, so
+  // the view says when it arrives and leaves: an import rescans the queue only
+  // while someone is looking at it.
+  let queueOnScreen = false;
+  let importRescanTimer = null;
+  // The scan an import queued behind a running one, so leaving drops it.
+  let importDeferredScan = null;
+
+  function cancelImportRescan() {
+    if (importRescanTimer) {
+      clearTimeout(importRescanTimer);
+      importRescanTimer = null;
+    }
+    if (importDeferredScan && deferredScanRequest === importDeferredScan) {
+      deferredScanRequest = null;
+    }
+    importDeferredScan = null;
+  }
+
+  onScopeDispose(cancelImportRescan);
+
+  /**
+   * Record whether the Duplicates view is mounted.
+   *
+   * @param {boolean} onScreen
+   */
+  function setQueueOnScreen(onScreen) {
+    queueOnScreen = Boolean(onScreen);
+    if (!queueOnScreen) cancelImportRescan();
+  }
+
+  /**
+   * Rescan after pictures were imported while the queue is open.
+   *
+   * Exact groups exist only once a scan has found them, and the queue scans
+   * only when it opens. Without this an exact copy imported while the queue
+   * was open stayed out of it until the queue was closed and opened again.
+   * A burst of imports becomes one scan. A scan that is already running may
+   * have read the library before the new pictures arrived, so one more scan
+   * follows it.
+   *
+   * @returns {{action: string, reason: string}} the DECISION, for tests and
+   *   logging; callers ignore it.
+   */
+  function onPicturesImported() {
+    if (!queueOnScreen) return { action: "ignored", reason: "off-screen" };
+    if (!windowLoaded) return { action: "ignored", reason: "never-loaded" };
+    cancelImportRescan();
+    importRescanTimer = setTimeout(() => {
+      importRescanTimer = null;
+      if (!queueOnScreen) return;
+      const request = currentScanRequest();
+      if (isScanning.value) {
+        deferScanUntilCurrentCompletes(request);
+        importDeferredScan = deferredScanRequest;
+        startScanPoll();
+        return;
+      }
+      void triggerScan(request);
+    }, IMPORT_RESCAN_DEBOUNCE_MS);
+    return { action: "rescan", reason: "imported" };
+  }
+
   /**
    * Re-read the loaded window after the live stream was down, whose events a
    * reconnect does not replay. Focus stays on its group if the group is still
@@ -2314,6 +2384,7 @@ export const useDedupStore = defineStore("dedup", () => {
     if (!groups.value.length) return refillIfEmpty("resync");
     void reloadWindowAround(focusIndex.value, {
       focusSignature: focusedGroup.value?.signature ?? null,
+      quiet: true,
     });
     return { action: "reload", reason: "resync" };
   }
@@ -2958,8 +3029,15 @@ export const useDedupStore = defineStore("dedup", () => {
         const wasScanning = isScanning.value;
         await refreshCounts();
         if (generation !== scanPollGeneration) return;
-        if (!groups.value.length || (wasScanning && !isScanning.value)) {
+        if (!groups.value.length) {
           await loadFirstPage();
+        } else if (wasScanning && !isScanning.value) {
+          // Keep the reviewer on their group: a rescan after an import can
+          // finish in the middle of a triage.
+          await reloadWindowAround(focusIndex.value, {
+            focusSignature: focusedGroup.value?.signature ?? null,
+            quiet: true,
+          });
         }
         if (generation !== scanPollGeneration) return;
         if (!isScanning.value) {
@@ -3553,6 +3631,7 @@ export const useDedupStore = defineStore("dedup", () => {
   function reset() {
     stopScanPoll();
     cancelEndChase();
+    cancelImportRescan();
     windowEpoch += 1;
     pageInFlight = null;
     prevInFlight = null;
@@ -3713,6 +3792,8 @@ export const useDedupStore = defineStore("dedup", () => {
     focusPrev,
     removeGroup,
     applyPictureEvent,
+    onPicturesImported,
+    setQueueOnScreen,
     resync,
     // per-group choices
     coverChoices,
