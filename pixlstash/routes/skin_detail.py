@@ -55,7 +55,7 @@ from pixlstash.skin_detail.layers import (
 logger = get_logger(__name__)
 
 KINDS = Literal["freckles", "moles", "blemishes"]
-# The most people one preview or redraw names: far past any picture's faces, a cap on the work a request asks for.
+# The most people one preview names: far past any picture's faces, a cap on the work a request asks for.
 MAX_PEOPLE = 32
 # A set's colour is an index into the frontend's palette, which cycles like projects'. The cap only keeps the
 # number inside what the database stores.
@@ -218,10 +218,15 @@ class PaintListOut(BaseModel):
     paint: list[PaintOut]
 
 
-class RedrawOut(BaseModel):
+class VersionOut(BaseModel):
     picture_id: int
-    drawn: int
-    skipped: list[str]
+    strengths: dict[str, float]
+
+
+class VersionsOut(BaseModel):
+    original_id: Optional[int]
+    stack_id: Optional[int]
+    versions: list[VersionOut]
 
 
 class PreviewBody(BaseModel):
@@ -863,7 +868,7 @@ def create_router(server) -> APIRouter:
         return Response(status_code=204)
 
     def _spec_of(body: PreviewBody) -> dict:
-        """draw_people's spec for a preview or a redraw. A blemish count is placed as a save would place it: away
+        """draw_people's spec for a preview. A blemish count is placed as a save would place it: away
         from the person's moles."""
         spec = {}
         for key, choice in body.people.items():
@@ -887,24 +892,6 @@ def create_router(server) -> APIRouter:
                     lambda session, cid=int(key): S.person_moles(session, cid),
                 )
         return spec
-
-    @router.post(
-        "/pictures/{picture_id}/skin-detail/redraw",
-        summary="Draw a skin-detail result again, in place, from its original",
-        responses=_answers(RedrawOut),
-    )
-    def redraw(picture_id: int, body: PreviewBody):
-        try:
-            return S.redraw_result(
-                server,
-                picture_id,
-                _spec_of(body),
-                people=body.model_dump(mode="json", exclude_unset=True).get("people"),
-            )
-        except LookupError as exc:
-            raise _not_found(str(exc)) from exc
-        except ValueError as exc:
-            raise _unprocessable(exc) from exc
 
     @router.post(
         "/pictures/{picture_id}/skin-detail/preview",
@@ -1009,6 +996,18 @@ def create_router(server) -> APIRouter:
         if answer["original_id"] is None:
             answer["format"] = None
         return answer
+
+    @router.get(
+        "/pictures/{picture_id}/skin-detail/versions",
+        summary="The pictures in a stack made from the same original",
+        responses=_answers(VersionsOut),
+    )
+    def versions(request: Request, picture_id: int):
+        if is_resource_scoped_request(request):
+            # The stack's other pictures may be outside the token's scope, and choosing between versions is the
+            # owner's work.
+            return {"original_id": None, "stack_id": None, "versions": []}
+        return S.versions_view(server, picture_id)
 
     # ---- body freckles: a marked area of one picture -----------------------------------------------------
 

@@ -2457,7 +2457,7 @@ the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
 | DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
 | POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?, edges?, paler?, sizes_mm?, darkness?, colours?}` (freckles), `{moles: [{u, v, d_mm}]}` (moles) or `{count?, light_angle?}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
 | GET | `/pictures/{picture_id}/skin-detail/original` | `{original_id, format, people}`: the picture a skin-detail result was drawn on and the `people` it was drawn with (null for a result made before they were kept); all null for any other picture, `original_id` null to a token that cannot see the original, and `people` null to any resource-scoped token |
-| POST | `/pictures/{picture_id}/skin-detail/redraw` | `{picture_id, drawn, skipped}`. Body as the preview's. Draws a result again from its original and writes over the result's own file: the same picture, announced as `updated` with `fields: ["pixels"]`. `people: {}` gives back the original's pixels. 404 for a picture that is not a result, 423 in a locked set, 422 for a reference-folder result. Owner only |
+| GET | `/pictures/{picture_id}/skin-detail/versions` | `{original_id, stack_id, versions: [{picture_id, strengths: {"<layer_id>": number}}]}`: the pictures in its stack made from the same original, the original first, then the results in the order they were made. Empty for a picture outside a stack and for a resource-scoped token |
 | GET | `/pictures/{picture_id}/skin-detail/paint` | `{paint: [{character_id, layer_id, selection, hidden}]}`: each person's body freckles on the picture. `selection` is the Mark where document (`{version, steps, refine}`); `layer_id` is null once that layer is deleted. A resource-scoped token gets `[]` |
 | PUT | `/pictures/{picture_id}/skin-detail/paint/{character_id}` | The entry. Body `{layer_id, selection, hidden?}`; the layer must be that person's freckle layer (404 another person's, 422 another kind). Owner only |
 | DELETE | `/pictures/{picture_id}/skin-detail/paint/{character_id}` | 204, or 404 when the person has none there. Owner only |
@@ -2477,15 +2477,8 @@ preview's `X-Skin-Detail-Applied` header lists the named people's layer ids
 already on the picture (comma-separated, empty for none).
 
 **A run draws on the original.** `POST /pictures/plugins/skin_detail` swaps a
-skin-detail result for the picture it was drawn on before it runs, and the new
-result replaces the original's earlier results: they go to the Scrapheap (one
-undoable move), named in the answer's `replaced_picture_ids`. An open
-lightbox drops those from its stack after it has moved to the new result, or
-declined to (`ImageGrid.runPluginWithParameters` → `Lightbox.removePictures`,
-which records the drop like a delete made there, so an undo puts it back). A
-scrapheaped result keeps its `stack_id`, but no stack read lists or counts it:
-`GET /stacks/{id}` and `GET /pictures/{id}/stack` name live members only, as
-`GET /stacks/{id}/pictures` does. The preview and
+skin-detail result for the picture it was drawn on before it runs. The earlier
+results stay: nothing goes to the Scrapheap by itself. The preview and
 the face map draw the picture in their path, so the client asks
 `…/skin-detail/original` first and sends them the original.
 
@@ -2494,17 +2487,21 @@ parameter, so a preview and a saved "Apply" draw the same pixels. A person with
 no face on the picture is ignored.
 
 **Body freckles** are a person's entry's `paint: {layer_id, selection, hidden?}`
-in the preview, the plugin's `people` and a redraw: the selection is filled on
+in the preview and the plugin's `people`: the selection is filled on
 the picture's skin of the face's colour, in that freckle layer's look, unless
 `hidden` (kept in the spec, so a result keeps its area while it is hidden). The
-client saves the area with the original (`…/skin-detail/paint`). A preview or
-redraw names at most 32 people; the plugin's `people` text is at most 1,000,000
+client saves the area with the original (`…/skin-detail/paint`). A preview
+names at most 32 people; the plugin's `people` text is at most 1,000,000
 characters.
 
-**Results are live.** The plugin run keeps its `people` with each result. On a
-result the Edit tab reads them from `…/original` and sends each change to
-`…/redraw`, which updates that picture in place. `"replace": false` in the
-plugin run body (Apply as a new picture) keeps the earlier results.
+**A result's file never changes.** The plugin run keeps its `people` with each
+result. On a result the Edit tab reads them from `…/original` and draws each
+change as a preview of the original; Apply makes a new picture.
+
+**Comparing versions.** When the two pictures of a Lightbox comparison are both
+in `…/skin-detail/versions`, it lists them all in two trays (frontend §8, *Skin
+detail*). The trays' button sends the ones going in one `DELETE /pictures`, so one
+Undo brings them all back.
 
 **Detail face, then the skin detail.** A workflow run's `skin_detail` (the
 people spec as JSON text) makes the server draw it on each output of the
