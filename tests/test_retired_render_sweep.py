@@ -109,7 +109,10 @@ def test_the_sweep_runs_once_per_library_and_records_it(tmp_path):
     assert sweep("lib-1") == 1
     assert not os.path.exists(first)
     with open(config_path) as fh:
-        assert json.load(fh) == {"port": 9999, RETIRED_RENDER_SWEEP_KEY: ["lib-1"]}
+        assert json.load(fh) == {
+            "port": 9999,
+            RETIRED_RENDER_SWEEP_KEY: [f"lib-1:{RETIRED_RENDER_SUFFIXES[0]}"],
+        }
 
     # Recorded, so a second open does not walk the library again.
     again = _touch(root / "a_watermarked-v2.png")
@@ -117,4 +120,34 @@ def test_the_sweep_runs_once_per_library_and_records_it(tmp_path):
     assert os.path.exists(again)
     # Another library has its own sweep.
     assert sweep("lib-2") == 1
-    assert config[RETIRED_RENDER_SWEEP_KEY] == ["lib-1", "lib-2"]
+    assert config[RETIRED_RENDER_SWEEP_KEY] == [
+        f"lib-1:{RETIRED_RENDER_SUFFIXES[0]}",
+        f"lib-2:{RETIRED_RENDER_SUFFIXES[0]}",
+    ]
+
+
+def test_a_library_swept_before_a_name_was_retired_is_swept_again(tmp_path):
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(Picture(file_path="a.png"))
+        session.commit()
+    root = tmp_path / "library"
+    _touch(root / "a.png")
+    # Swept by a build that did not retire the newest name yet: the plain id
+    # an older build writes, and an id with an older newest name.
+    config = {RETIRED_RENDER_SWEEP_KEY: ["lib-1", "lib-1:_older", "lib-2"]}
+    newest = _touch(root / f"a{RETIRED_RENDER_SUFFIXES[0]}.png")
+
+    removed = sweep_retired_renders_once(
+        _Db(engine), str(root), "lib-1", config, str(tmp_path / "config.json")
+    )
+
+    assert removed == 1
+    assert not os.path.exists(newest)
+    assert config[RETIRED_RENDER_SWEEP_KEY] == [
+        "lib-2",
+        f"lib-1:{RETIRED_RENDER_SUFFIXES[0]}",
+    ]
