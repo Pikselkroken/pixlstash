@@ -24,6 +24,7 @@ from collections.abc import Collection
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
 from pixlstash.utils.path_utils import (
@@ -44,6 +45,9 @@ SIDECAR_TYPE_DESCRIPTION = "description"
 # no explicit suffix configured and no existing convention to inherit.
 DEFAULT_TAGS_SUFFIX = "_tags.txt"
 DEFAULT_DESCRIPTION_SUFFIX = "_description.txt"
+
+# What an earlier read put in a caption for each byte it could not decode.
+REPLACEMENT_CHARACTER = "\ufffd"
 
 # Known suffixes probed (in priority order) when a folder has no suffix
 # configured for the given type.  ``.txt`` is last for both because it is
@@ -447,17 +451,24 @@ def read_caption_text(path: str, folder: str, *, resolved: bool = False) -> str 
     leads outside *folder*, the folder being read, or into a restricted system
     directory *folder* is not in. *resolved*: *folder* is already resolved.
     """
+    raw = _read_caption_bytes(path, folder, resolved=resolved)
+    return None if raw is None else _decode_caption(raw, path)
+
+
+def _read_caption_bytes(
+    path: str, folder: str, *, resolved: bool = False
+) -> bytes | None:
+    """The bytes of a caption file, by the rules of `read_caption_text`."""
     if _out_of_bounds(path, folder, resolved=resolved):
         return None
     try:
         # Checked on the handle as well, so a link swapped in since the check
         # above is not read through.
         with open_within(path, _bound(folder, resolved)) as handle:
-            raw = handle.read()
+            return handle.read()
     except OSError as exc:
         logger.warning("Could not read sidecar %s: %s", path, exc)
         return None
-    return _decode_caption(raw, path)
 
 
 def _decode_caption(raw: bytes, path: str, *, final: bool = True) -> str:
@@ -499,6 +510,132 @@ def parse_caption_tags(raw_text: str) -> list[str]:
             seen.add(normalised)
             result.append(normalised)
     return result
+
+
+def _decode_misfit(exc: UnicodeError) -> tuple[str, int]:
+    """Decode the bytes UTF-8 refused as Windows-1252, else as Latin-1."""
+    if not isinstance(exc, UnicodeDecodeError):
+        raise exc
+    misfit = exc.object[exc.start : exc.end]
+    try:
+        return misfit.decode("cp1252"), exc.end
+    except UnicodeDecodeError:
+        return misfit.decode("latin-1"), exc.end
+
+
+codecs.register_error("pixlstash-misfit", _decode_misfit)
+
+
+def _misread_caption(
+    path: str, folder: str, pattern: bytes
+) -> tuple[str, list[tuple[str, str]]] | None:
+    """Caption file *path* as an older build read it, and what it got wrong.
+
+    Captions used to be decoded as UTF-8 with U+FFFD for each byte that did not
+    fit. Only those bytes are decoded again here: a character the old read got
+    right in the same file is not read as Windows-1252.
+
+    Args:
+        path: The caption file.
+        folder: The folder it is in, as for `read_caption_text`.
+        pattern: What one piece of the caption is. It must end at ASCII bytes
+            only, so that it never splits a character.
+
+    Returns:
+        ``(text, pieces)``, *pieces* being ``(as misread, as written)`` for
+        each damaged piece in file order, or ``None`` when the file could not
+        be read.
+    """
+    raw = _read_caption_bytes(path, folder)
+    if raw is None:
+        return None
+    raw = raw.removeprefix(codecs.BOM_UTF8)
+    text = raw.decode("utf-8", errors="replace")
+    pieces = [
+        (piece.decode("utf-8", errors="replace"), written)
+        for piece in re.findall(pattern, raw)
+        if (written := piece.decode("utf-8", errors="pixlstash-misfit"))
+        != piece.decode("utf-8", errors="replace")
+    ]
+    return text.replace("\r\n", "\n").replace("\r", "\n"), pieces
+
+
+def restore_misread_tags(
+    tags: list[str], path: str, folder: str
+) -> tuple[list[str], bool] | None:
+    """*tags* with the characters an earlier read of tags file *path* lost.
+
+    Only a tag holding U+FFFD that the file accounts for is changed, so tags
+    added or removed since stay that way. Two tags the read turned into one
+    both come back.
+
+    Returns:
+        ``(tags, edited)``, *edited* telling whether *tags* were changed since
+        the file was read, or ``None`` when there is nothing to restore.
+    """
+    if not any(REPLACEMENT_CHARACTER in tag for tag in tags):
+        return None
+    misread = _misread_caption(path, folder, rb"[^,\r\n]+")
+    if misread is None:
+        return None
+    text, pieces = misread
+    written: dict[str, list[str]] = {}
+    for old, new in pieces:
+        # A piece that is only a no-break space is no tag.
+        written.setdefault(normalise_tag(old), []).extend(parse_caption_tags(new))
+    # Keyed by the normalised tag: the owner may have added the right one since.
+    restored = {normalise_tag(t): t for t in tags if normalise_tag(t) not in written}
+    if len(restored) == len({normalise_tag(t) for t in tags}):
+        return None
+    for tag in tags:
+        for new in written.get(normalise_tag(tag), []):
+            restored.setdefault(new, new)
+    edited = {normalise_tag(t) for t in tags} != set(parse_caption_tags(text))
+    return list(restored.values()), edited
+
+
+def restore_misread_description(
+    description: str, path: str, folder: str
+) -> tuple[str, bool] | None:
+    """*description* with the characters an earlier read of *path* lost.
+
+    Works word by word, so an edit made since stays. A damaged word that
+    stands for several different words of the file is left as it is, unless
+    the damaged words are still exactly the file's, in its order.
+
+    Returns:
+        ``(description, edited)`` as `restore_misread_tags` does.
+    """
+    if REPLACEMENT_CHARACTER not in description:
+        return None
+    word = r"(?:[0-9A-Za-z]|[^\x00-\x7f])+"
+    misread = _misread_caption(path, folder, word.encode())
+    if misread is None:
+        return None
+    text, pieces = misread
+    damaged = [w for w in re.findall(word, description) if REPLACEMENT_CHARACTER in w]
+    if damaged == [old for old, _ in pieces]:
+        in_order = iter([new for _, new in pieces])
+
+        def written(old: str) -> str:
+            return next(in_order)
+    else:
+        candidates: dict[str, set[str]] = {}
+        for old, new in pieces:
+            candidates.setdefault(old, set()).add(new)
+
+        def written(old: str) -> str:
+            news = candidates.get(old, ())
+            return next(iter(news)) if len(news) == 1 else old
+
+    restored = re.sub(
+        word,
+        lambda m: written(m[0]) if REPLACEMENT_CHARACTER in m[0] else m[0],
+        description,
+    )
+    if restored == description:
+        return None
+    return restored, description.strip() != text.strip()
 
 
 def read_tags_sidecar(path: str, folder: str) -> list[str]:
@@ -626,7 +763,7 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
             raw = fh.read()
         if _decode_caption(raw, path) == content:
             return get_sidecar_mtime(path)
-        if "\ufffd" in content:
+        if REPLACEMENT_CHARACTER in content:
             try:
                 raw.decode("utf-8")
             except UnicodeDecodeError:
@@ -652,7 +789,7 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(content)
-            os.replace(tmp_path, path)
+            replace_file(tmp_path, path)
         except Exception:
             try:
                 os.unlink(tmp_path)

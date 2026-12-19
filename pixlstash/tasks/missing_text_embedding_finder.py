@@ -12,7 +12,7 @@ from pixlstash.db_models import (
     TAG_SENTINEL_LIKE_PATTERN,
     Tag,
 )
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import BaseDeferringFinder, SimpleMissingFinder
