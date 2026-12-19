@@ -8,8 +8,9 @@ from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlmodel import select
 
-from pixlstash.db_models import Picture, Tag
+from pixlstash.db_models import Operation, Picture, Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
@@ -258,7 +259,7 @@ def ledger():
     ``live`` carries a human POS, a human NEG, a propagated POS and an unreviewed
     row; ``scrapped`` carries a human NEG and is on the Scrapheap. Nothing below
     writes to them, except the confirm in the end-to-end test, which uses its own
-    tag. The Reset tags tests upload pictures of their own.
+    tag. The Reset tags and undo tests upload pictures of their own.
     """
     temp_dir, client, server = _setup()
     try:
@@ -477,3 +478,80 @@ def test_reset_tags_removes_the_taggers_tags_and_older_ones(ledger):
     _reset_tags(client, pic_id)
 
     assert not {"rt-model", "rt-older"} & _tag_names(client, pic_id)
+
+
+def _tag_sources(server, pic_id):
+    def read(session):
+        rows = session.exec(select(Tag).where(Tag.picture_id == pic_id)).all()
+        return {row.tag: row.source for row in rows}
+
+    return server.vault.db.run_task(read)
+
+
+def test_undoing_a_confirm_gives_the_tag_back_to_the_tagger(ledger):
+    client, server, _live, _scrapped = ledger
+    pic_id = _upload_named(client, "TaggerTest3.png")
+
+    def seed(session):
+        session.add(Tag(picture_id=pic_id, tag="rt-undone", source="model"))
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    _seed_prediction(server, pic_id, "rt-undone")
+    resp = client.post(f"/pictures/{pic_id}/tag_predictions/rt-undone/confirm")
+    assert resp.status_code == 200, resp.text
+    assert _tag_sources(server, pic_id)["rt-undone"] == "human"
+
+    assert client.post("/api/v1/operations/undo", json={}).status_code == 200
+    assert _tag_sources(server, pic_id)["rt-undone"] == "model"
+    assert client.post("/api/v1/operations/redo", json={}).status_code == 200
+    assert _tag_sources(server, pic_id)["rt-undone"] == "human"
+
+    # Undone again, the confirm no longer protects the tag from Reset.
+    assert client.post("/api/v1/operations/undo", json={}).status_code == 200
+    _reset_tags(client, pic_id)
+    assert "rt-undone" not in _tag_names(client, pic_id)
+
+
+def test_undoing_a_removal_gives_a_typed_tag_back_as_the_persons(ledger):
+    client, server, _live, _scrapped = ledger
+    pic_id = _upload_named(client, "TaggerTest4.png")
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "rt-removed"})
+    assert resp.status_code == 200, resp.text
+    (tag_id,) = [t["id"] for t in resp.json()["tags"] if t["tag"] == "rt-removed"]
+    resp = client.delete(f"/pictures/{pic_id}/tags/{tag_id}")
+    assert resp.status_code == 200, resp.text
+    assert "rt-removed" not in _tag_sources(server, pic_id)
+
+    assert client.post("/api/v1/operations/undo", json={}).status_code == 200
+
+    assert _tag_sources(server, pic_id)["rt-removed"] == "human"
+
+
+def test_undoing_an_older_removal_puts_the_tag_back_with_no_source(ledger):
+    client, server, _live, _scrapped = ledger
+    pic_id = _upload_named(client, "TaggerTest5.png")
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "rt-older-op"})
+    assert resp.status_code == 200, resp.text
+    (tag_id,) = [t["id"] for t in resp.json()["tags"] if t["tag"] == "rt-older-op"]
+    resp = client.delete(f"/pictures/{pic_id}/tags/{tag_id}")
+    assert resp.status_code == 200, resp.text
+
+    # An operation recorded before the source was: its state has no sources.
+    def strip_sources(session):
+        operation = session.exec(
+            select(Operation).order_by(Operation.id.desc())
+        ).first()
+        for column in ("before_state", "after_state"):
+            state = json.loads(getattr(operation, column))
+            for facets in state.values():
+                facets.pop("tag_sources", None)
+            setattr(operation, column, json.dumps(state))
+        session.add(operation)
+        session.commit()
+
+    server.vault.db.run_task(strip_sources)
+
+    assert client.post("/api/v1/operations/undo", json={}).status_code == 200
+
+    assert _tag_sources(server, pic_id)["rt-older-op"] is None

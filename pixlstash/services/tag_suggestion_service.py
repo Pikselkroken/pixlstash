@@ -275,7 +275,9 @@ def _apply_writeback(session: Session, suggestion: TagSuggestion) -> None:
         present = False
     else:
         raise ValueError(f"Unknown suggestion direction: {suggestion.direction!r}")
-    _set_tag(session, suggestion.picture_id, suggestion.tag, present)
+    _set_tag(
+        session, suggestion.picture_id, suggestion.tag, present, suggestion=suggestion
+    )
 
 
 def accept_suggestion(
@@ -457,7 +459,13 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
             select(Tag).where(Tag.picture_id == pic_id, Tag.tag == tag_value)
         ).first()
         if suggestion.direction == "remove" and existing is None:
-            session.add(Tag(picture_id=pic_id, tag=tag_value))
+            session.add(
+                Tag(
+                    picture_id=pic_id,
+                    tag=tag_value,
+                    source=suggestion.removed_tag_source,
+                )
+            )
         elif suggestion.direction == "add" and existing is not None:
             session.delete(existing)
         clear_human_label(session, pic_id, tag_value)
@@ -471,7 +479,13 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
         if suggestion.direction == "remove" and existing is not None:
             session.delete(existing)
         elif suggestion.direction == "add" and existing is None:
-            session.add(Tag(picture_id=twin_id, tag=tag_value))
+            session.add(
+                Tag(
+                    picture_id=twin_id,
+                    tag=tag_value,
+                    source=suggestion.removed_tag_source,
+                )
+            )
         clear_human_label(session, twin_id, tag_value)
         session.flush()
         recompute_anomaly_tag_uncertainty(session, twin_id)
@@ -488,7 +502,9 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
             if suggestion.direction == "remove"
             else suggestion.picture_id
         )
-        _set_tag(session, tagged_id, tag_value, True, record=False)
+        _set_tag(
+            session, tagged_id, tag_value, True, record=False, suggestion=suggestion
+        )
         _set_tag(session, untagged_id, tag_value, False, record=False)
         clear_human_label(session, tagged_id, tag_value)
         clear_human_label(session, untagged_id, tag_value)
@@ -508,6 +524,7 @@ def _reverse_review(session: Session, suggestion: TagSuggestion) -> None:
         suggestion.prior_status = None
         suggestion.prior_reviewed_at = None
         return
+    suggestion.removed_tag_source = None
     suggestion.status = "PENDING"
     suggestion.reviewed_at = None
 
@@ -625,6 +642,7 @@ def _set_tag(
     present: bool,
     *,
     record: bool = True,
+    suggestion: TagSuggestion | None = None,
 ) -> None:
     """Force a picture's tag to ``present`` (add, clearing the sentinel, or delete).
 
@@ -632,6 +650,9 @@ def _set_tag(
     default for a forward human decision), also writes the human POS/NEG to the label
     ledger - ``present`` ⇒ POS, absent ⇒ NEG - so accepting/resolving a suggestion is
     durable supervision. Undo paths pass ``record=False`` and clear the ledger instead.
+
+    When ``suggestion`` is given, a forward delete keeps the removed row's source on
+    it, and an undo that puts the tag back restores that source.
     """
     existing = session.exec(
         select(Tag).where(Tag.picture_id == picture_id, Tag.tag == tag_value)
@@ -640,14 +661,18 @@ def _set_tag(
         for t in session.exec(select(Tag).where(Tag.picture_id == picture_id)).all():
             if is_tag_sentinel(t.tag):
                 session.delete(t)
-        # An undo puts the tag back without knowing who first added it.
-        source = TAG_SOURCE_HUMAN if record else None
+        if record:
+            source = TAG_SOURCE_HUMAN
+        else:
+            source = suggestion.removed_tag_source if suggestion is not None else None
         session.add(Tag(picture_id=picture_id, tag=tag_value, source=source))
     elif present and record:
         # Confirming a tag the tagger already wrote makes it the person's.
         existing.source = TAG_SOURCE_HUMAN
         session.add(existing)
     elif not present and existing is not None:
+        if record and suggestion is not None:
+            suggestion.removed_tag_source = existing.source
         session.delete(existing)
     if record:
         record_human_label(session, picture_id, tag_value, POS if present else NEG)
@@ -668,10 +693,10 @@ def _resolve(session: Session, suggestion: TagSuggestion, corner: str) -> None:
         _set_tag(session, untagged_id, suggestion.tag, True)
         suggestion.status = "TWIN_FIXED" if d == "remove" else "ACCEPTED"
     elif corner == "neither":
-        _set_tag(session, tagged_id, suggestion.tag, False)
+        _set_tag(session, tagged_id, suggestion.tag, False, suggestion=suggestion)
         suggestion.status = "ACCEPTED" if d == "remove" else "TWIN_FIXED"
     elif corner == "rightonly":
-        _set_tag(session, tagged_id, suggestion.tag, False)
+        _set_tag(session, tagged_id, suggestion.tag, False, suggestion=suggestion)
         _set_tag(session, untagged_id, suggestion.tag, True)
         suggestion.status = "SWAPPED"
     suggestion.reviewed_at = datetime.now(timezone.utc)
@@ -958,7 +983,13 @@ def fix_twin_suggestion(
             registry=vault.interactive_rescore_registry,
             origin_client_id=origin_client_id,
         ):
-            _set_tag(session, twin_id, suggestion.tag, suggestion.direction == "remove")
+            _set_tag(
+                session,
+                twin_id,
+                suggestion.tag,
+                suggestion.direction == "remove",
+                suggestion=suggestion,
+            )
         suggestion.status = "TWIN_FIXED"
         suggestion.reviewed_at = datetime.now(timezone.utc)
         result = {
@@ -1015,7 +1046,7 @@ def swap_suggestion(
             registry=vault.interactive_rescore_registry,
             origin_client_id=origin_client_id,
         ):
-            _set_tag(session, tagged_id, suggestion.tag, False)
+            _set_tag(session, tagged_id, suggestion.tag, False, suggestion=suggestion)
             _set_tag(session, untagged_id, suggestion.tag, True)
         suggestion.status = "SWAPPED"
         suggestion.reviewed_at = datetime.now(timezone.utc)

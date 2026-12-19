@@ -2986,12 +2986,12 @@ def test_0165_clears_every_stored_metadata_hash():
 
 
 def test_0175_adds_tag_source_to_a_populated_vault():
-    """The column arrives with every existing tag as NULL (no backfill), the
-    downgrade drops it, and a re-run is a no-op."""
+    """The columns arrive with every existing tag as NULL (no backfill), the
+    downgrade drops them, and a re-run is a no-op."""
     previous = "0170_add_skin_detail_paint"
 
-    def present_columns(conn):
-        return {row[1] for row in conn.execute("PRAGMA table_info(tag)")}
+    def present_columns(conn, table="tag"):
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
@@ -3002,6 +3002,7 @@ def test_0175_adds_tag_source_to_a_populated_vault():
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert "source" not in present_columns(conn)
+            assert "removed_tag_source" not in present_columns(conn, "tag_suggestion")
             insert_minimal_row(conn, "picture", id=1, file_path="tagged.png")
             insert_minimal_row(conn, "tag", picture_id=1, tag="typed")
             conn.commit()
@@ -3012,6 +3013,7 @@ def test_0175_adds_tag_source_to_a_populated_vault():
             assert conn.execute("SELECT tag, source FROM tag").fetchall() == [
                 ("typed", None)
             ]
+            assert "removed_tag_source" in present_columns(conn, "tag_suggestion")
             conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
             conn.commit()
         again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)

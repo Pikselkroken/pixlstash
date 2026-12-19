@@ -628,9 +628,12 @@ def test_tag_add_records_one_undoable_operation_with_provenance(client, server):
     # The recorded state is the RAW tag list, sentinel included: adding the
     # first real tag also consumes the importer's pending-retag sentinel, and
     # undo must put that back or the picture silently leaves the retag queue.
+    # Who added each tag rides along, so undo and redo put it back too.
     detail = client.get(f"{API}/operations/{operation['id']}").json()
-    assert detail["before"] == {str(picture_id): {"tags": ["__tag"]}}
-    assert detail["after"] == {str(picture_id): {"tags": ["sunset"]}}
+    assert detail["before"] == {str(picture_id): {"tags": ["__tag"], "tag_sources": {}}}
+    assert detail["after"] == {
+        str(picture_id): {"tags": ["sunset"], "tag_sources": {"sunset": "human"}}
+    }
 
 
 def test_no_op_mutation_records_nothing(client, server):
@@ -2797,9 +2800,13 @@ def test_confirm_is_recorded_and_undo_removes_the_tag_row_it_created(client, ser
     assert confirmed["status"] == "CONFIRMED"
     assert confirmed["label_state"] == "POS"
 
-    # Both facets moved, so both are recorded and both come back.
+    # Every facet that moved is recorded and comes back.
     detail = client.get(f"{API}/operations/{operations[0]['id']}").json()
-    assert set(detail["before"][str(picture_id)]) == {"tags", "tag_predictions"}
+    assert set(detail["before"][str(picture_id)]) == {
+        "tags",
+        "tag_sources",
+        "tag_predictions",
+    }
 
     assert client.post(f"{API}/operations/undo").status_code == 200
     assert _tags(server, picture_id) == []

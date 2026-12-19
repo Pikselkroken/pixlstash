@@ -9,6 +9,10 @@ No backfill: nothing records who wrote an existing row, so every row already
 in the library stays NULL, and Reset removes it as it did before. An older
 build ignores the column and its new rows land as NULL.
 
+Also adds tag_suggestion.removed_tag_source: the source of the tag row a
+review decision deleted, so reopening the decision puts the row back as it
+was. NULL on every existing suggestion, whose reopen keeps working as before.
+
 Schema-only and additive.
 
 Revision ID: 0175_add_tag_source
@@ -30,22 +34,30 @@ depends_on: Union[str, Sequence[str], None] = None
 __all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
 
 
+# (table, column) pairs this migration adds, all nullable strings.
+_COLUMNS = (("tag", "source"), ("tag_suggestion", "removed_tag_source"))
+
+
 def upgrade() -> None:
     bind = op.get_bind()
     inspector = sa.inspect(bind)
-    if "tag" not in inspector.get_table_names():
-        # Partial databases used by migration tests carry no tag table.
-        return
-    existing_cols = {col["name"] for col in inspector.get_columns("tag")}
-    if "source" not in existing_cols:
-        op.add_column("tag", sa.Column("source", sa.String(), nullable=True))
+    tables = set(inspector.get_table_names())
+    for table, column in _COLUMNS:
+        if table not in tables:
+            # Partial databases used by migration tests lack some tables.
+            continue
+        existing_cols = {col["name"] for col in inspector.get_columns(table)}
+        if column not in existing_cols:
+            op.add_column(table, sa.Column(column, sa.String(), nullable=True))
 
 
 def downgrade() -> None:
     bind = op.get_bind()
     inspector = sa.inspect(bind)
-    if "tag" not in inspector.get_table_names():
-        return
-    existing_cols = {col["name"] for col in inspector.get_columns("tag")}
-    if "source" in existing_cols:
-        op.drop_column("tag", "source")
+    tables = set(inspector.get_table_names())
+    for table, column in _COLUMNS:
+        if table not in tables:
+            continue
+        existing_cols = {col["name"] for col in inspector.get_columns(table)}
+        if column in existing_cols:
+            op.drop_column(table, column)
