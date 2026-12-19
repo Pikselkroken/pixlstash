@@ -88,6 +88,9 @@ from pixlstash.services.layout_move_service import (
     restore_location,
     rollback_applied_moves,
 )
+from pixlstash.services.project_membership_service import (
+    picture_fallback_project_id,
+)
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     enforce_set_not_locked,
@@ -2087,6 +2090,10 @@ def apply_state_in_session(
                     picture_id,
                 )
                 continue
+            # Set when the recorded main project was deleted since. The picture
+            # then falls back as a project delete does, once this loop has
+            # restored its memberships.
+            main_project_gone = False
             for facet, value in (facets or {}).items():
                 if facet == FACET_DESCRIPTION:
                     picture.description = value
@@ -2103,10 +2110,11 @@ def apply_state_in_session(
                     ):
                         logger.warning(
                             "operation_log: project %s no longer exists; picture "
-                            "%d keeps its current main project",
+                            "%d falls back to a project it is still in, or none",
                             value,
                             picture_id,
                         )
+                        main_project_gone = True
                         continue
                     picture.project_id = int(value) if value is not None else None
                     session.add(picture)
@@ -2225,6 +2233,10 @@ def apply_state_in_session(
                         facet,
                         picture_id,
                     )
+            if main_project_gone:
+                session.flush()
+                picture.project_id = picture_fallback_project_id(session, picture_id)
+                session.add(picture)
             touched.append(picture_id)
         if label_ids:
             # Derived data, re-derived from what was just written (never restored

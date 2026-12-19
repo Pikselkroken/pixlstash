@@ -982,6 +982,33 @@ def test_undo_and_redo_skip_a_person_deleted_since(client, server):
     assert face.character_id is None
 
 
+def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server):
+    """The main project falls back as a project delete does.
+
+    The picture is in P1, is added to P2 (its main project becomes P2), and P1
+    is deleted. Undoing the add takes it out of P2 and cannot put back P1, so
+    it is left in no project and must have no main project either.
+    """
+    picture_id = _upload(client)
+    first = client.post(f"{API}/projects", json={"name": "First"}).json()["id"]
+    second = client.post(f"{API}/projects", json={"name": "Second"}).json()["id"]
+    for project_id in (first, second):
+        added = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+        )
+        assert added.status_code == 200, added.text
+    assert _picture_memberships(server, picture_id) == (second, [first, second], [])
+    assert client.delete(f"{API}/projects/{first}").status_code == 200
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+    redone = client.post(f"{API}/operations/redo")
+    assert redone.status_code == 200, redone.text
+    assert _picture_memberships(server, picture_id) == (second, [second], [])
+
+
 def test_stacking_is_recorded_and_undone(client, server):
     """The stack facet: undo unstacks, redo re-stacks the same pictures."""
     ids = [_upload(client) for _ in range(2)]
