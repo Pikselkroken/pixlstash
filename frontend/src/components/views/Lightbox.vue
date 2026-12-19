@@ -396,6 +396,12 @@
                     @loadedmetadata="updateLightboxDims"
                     @loadeddata="releaseHolds"
                     @error="handleVideoError"
+                    @focusin="takeKeysFromVideoControls"
+                    @play="takeKeysFromVideoControls"
+                    @pause="takeKeysFromVideoControls"
+                    @seeking="takeKeysFromVideoControls"
+                    @volumechange="takeKeysFromVideoControls"
+                    @ratechange="takeKeysFromVideoControls"
                   ></video>
                   <!-- One box for every way a refused clip goes (#2807): a
                        copy being made, a copy offered, or no copy at all. -->
@@ -4269,6 +4275,16 @@ function handleKeydown(e) {
     }
   }
 
+  // Space on a focused clip is the clip's own play and pause. Toggling the
+  // chrome as well made one press do two things.
+  if (
+    (e.key === " " || e.key === "Spacebar") &&
+    !(e.ctrlKey || e.metaKey || e.altKey) &&
+    e.target?.closest?.("video")
+  ) {
+    return;
+  }
+
   // With the chrome hidden, Space and Escape only bring it back and the arrows
   // step without it. Every other key is a hotkey: the chrome comes back first,
   // then the key does its job below (T, E, S, a digit...). A key held with
@@ -7226,6 +7242,28 @@ function handleVideoError(event) {
   if (code === 4 && !videoCopy.value) void askForCopy(false);
 }
 
+// A mouse click on the clip's own controls (play, the seek bar, volume) leaves
+// focus on that control, inside the browser's part of the <video>. Keys pressed
+// there never reach the page, so Escape did not close the lightbox and the
+// arrows moved the seek bar. Each click moves focus back to the <video> itself:
+// keys reach handleKeydown again, and Space on the clip still plays it. Focus
+// that came by Tab stays on the control, so keyboard seeking still works.
+let videoFocusCameByTab = false;
+
+function noteTabFocus(event) {
+  if (event.key === "Tab") videoFocusCameByTab = true;
+}
+
+function notePointerFocus() {
+  videoFocusCameByTab = false;
+}
+
+function takeKeysFromVideoControls(event) {
+  const video = event.currentTarget;
+  if (videoFocusCameByTab || document.activeElement !== video) return;
+  video.focus({ preventScroll: true });
+}
+
 // ── The map of a zoomed picture (#3880) ────────────────────────────────────
 // What is on the stage, which is not always `image`: stepping keeps the
 // outgoing picture up until the next one is ready, and a delete shows the next
@@ -7461,6 +7499,8 @@ onMounted(() => {
   document.addEventListener("fullscreenchange", onFullscreenChange);
   document.addEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.addEventListener("pointerdown", handleLightboxPointerDown, true);
+  window.addEventListener("keydown", noteTabFocus, true);
+  window.addEventListener("pointerdown", notePointerFocus, true);
   // Mounted hooks run once App.vue's tree is in the document, so the host is
   // findable here and not during setup.
   lightboxHost.value = document.getElementById(LIGHTBOX_HOST_ID);
@@ -7484,6 +7524,8 @@ onUnmounted(() => {
   clearTimeout(fullscreenIdleTimer);
   document.removeEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.removeEventListener("pointerdown", handleLightboxPointerDown, true);
+  window.removeEventListener("keydown", noteTabFocus, true);
+  window.removeEventListener("pointerdown", notePointerFocus, true);
   if (lightboxResizeObserver) {
     lightboxResizeObserver.disconnect();
     lightboxResizeObserver = null;

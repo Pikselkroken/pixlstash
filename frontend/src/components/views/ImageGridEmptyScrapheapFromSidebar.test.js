@@ -24,6 +24,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
 import { ref, nextTick } from "vue";
 
 const apiGet = vi.fn();
@@ -75,8 +76,8 @@ vi.mock("vuetify/components", async () => {
 vi.mock("vue-router", () => ({
   useRoute: () => ({ query: {}, params: {}, path: "/", name: "grid" }),
   useRouter: () => ({
-    push: vi.fn(),
-    replace: vi.fn(),
+    push: vi.fn(() => Promise.resolve()),
+    replace: vi.fn(() => Promise.resolve()),
     currentRoute: ref({ query: {} }),
   }),
 }));
@@ -150,6 +151,67 @@ beforeEach(() => {
   apiDelete.mockReset();
   apiGet.mockResolvedValue({ data: { pictures: [], count: 0, total: 0 } });
   apiPost.mockResolvedValue({ data: {} });
+});
+
+// A restore the server refuses leaves the pictures in the Scrapheap, so their
+// tiles, the selection and the lightbox stay, and the error is shown.
+describe("a failed restore from the Scrapheap", () => {
+  function restoreCalls() {
+    return apiPost.mock.calls.filter(([url]) =>
+      String(url ?? "").includes("/pictures/scrapheap/restore"),
+    );
+  }
+
+  function errorKeys() {
+    return useNoticeStore().notices.map((n) => n.key);
+  }
+
+  /** Mount the heap with two cards and a restore that fails, run `check`, clean up. */
+  async function withFailingRestore(check) {
+    const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+      wrapper.vm.allGridImages = [
+        { id: 1, idx: 0 },
+        { id: 2, idx: 1 },
+      ];
+      apiPost.mockRejectedValue(new Error("Internal Server Error"));
+      await check(wrapper);
+    } finally {
+      consoleError.mockRestore();
+      wrapper.unmount();
+    }
+  }
+
+  it("keeps the tile and the lightbox when Restore in the lightbox fails", () =>
+    withFailingRestore(async (wrapper) => {
+      wrapper.vm.lightboxOpen = true;
+      wrapper.vm.lightboxCtxImage = { id: 2 };
+
+      await wrapper.vm.handleLightboxScrapheapRestore();
+
+      expect(restoreCalls()).toHaveLength(1);
+      expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]);
+      expect(wrapper.vm.lightboxOpen).toBe(true);
+      expect(errorKeys()).toContain("scrapheap-restore-lightbox");
+    }));
+
+  it("keeps the tiles and the selection when restoring a selection fails", () =>
+    withFailingRestore(async (wrapper) => {
+      wrapper.vm.selectedImageIds = [2];
+
+      await wrapper.vm.removeFromGroup();
+      await vi.waitFor(() =>
+        expect(errorKeys()).toContain("scrapheap-restore-selection"),
+      );
+
+      expect(restoreCalls()).toHaveLength(1);
+      expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]);
+      expect(wrapper.vm.selectedImageIds).toEqual([2]);
+    }));
 });
 
 describe('sidebar "Empty Scrapheap" opens the delete-forever confirm', () => {

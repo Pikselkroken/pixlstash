@@ -3705,15 +3705,10 @@ async function removeFromGroup() {
       clearFaceSelection();
       return;
     }
+    // A failed restore keeps the tiles and the selection, so the pictures
+    // stay where the person can try again.
     restoreScrapheap(pictureIds)
-      .catch((err) => {
-        console.error("Failed to restore pictures from the scrapheap", err);
-        noticeStore.error(
-          `Couldn't restore those pictures. ${errorDetail(err)}`,
-          { key: "scrapheap-restore-selection" },
-        );
-      })
-      .finally(() => {
+      .then(() => {
         allGridImages.value = allGridImages.value.filter(
           (img) => !pictureIds.includes(img.id),
         );
@@ -3726,6 +3721,13 @@ async function removeFromGroup() {
           emit("refresh-sidebar");
         });
         updateVisibleThumbnails();
+      })
+      .catch((err) => {
+        console.error("Failed to restore pictures from the scrapheap", err);
+        noticeStore.error(
+          `Couldn't restore those pictures. ${errorDetail(err)}`,
+          { key: "scrapheap-restore-selection" },
+        );
       });
     return;
   }
@@ -9521,6 +9523,8 @@ async function handleLightboxScrapheapRestore() {
     noticeStore.error(`Couldn't restore that picture. ${errorDetail(err)}`, {
       key: "scrapheap-restore-lightbox",
     });
+    // The picture is still in the scrapheap: keep its tile and the lightbox.
+    return;
   }
   removeImagesById([id]);
   closeLightbox(false);
