@@ -49,6 +49,7 @@ from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import paint as P
 from pixlstash.skin_detail import skin_map as SM
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.skin_detail.layers import (
     BLEMISH_LIMITS,
@@ -529,7 +530,7 @@ def _character_hairline(path, sources):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(temp, "x", encoding="utf-8") as saved:
                 saved.write(str(row))
-            os.replace(temp, path)
+            replace_file(temp, path)
         except OSError as exc:
             logger.warning("Skin detail: cannot save hairline %s: %s", path, exc)
             with suppress(OSError):
@@ -1183,7 +1184,7 @@ def redraw_result(
     try:
         with open(tmp, "wb") as fh:
             fh.write(data)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except OSError:
         with suppress(OSError):
             os.remove(tmp)

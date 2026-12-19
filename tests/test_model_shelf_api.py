@@ -5795,6 +5795,7 @@ def test_a_sample_inside_the_registered_root_is_served(shelf_env, import_folders
     r = _sample(shelf_env, import_folders, "Clementine", "sample_000000500_0.png")
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "image/png"
+    assert r.headers["x-content-type-options"] == "nosniff"
     assert r.content.startswith(b"\x89PNG")
 
 
@@ -6054,6 +6055,7 @@ def test_an_import_leaves_the_samples_and_an_earlier_copy_is_still_served(
     )
     assert served.status_code == 200, served.text
     assert served.headers["content-type"] == "image/jpeg"
+    assert served.headers["x-content-type-options"] == "nosniff"
     assert served.content == b"\xff\xd8\xff500-1"
 
 
@@ -9069,6 +9071,7 @@ def test_setting_an_icon_surfaces_it_on_the_list(shelf_env):
     served = shelf_env.owner.get(f"{API}/model-icons/{digest}")
     assert served.status_code == 200, served.text
     assert served.headers["content-type"] == "image/png"
+    assert served.headers["x-content-type-options"] == "nosniff"
     assert served.content == _PNG
 
     shelf_env.owner.post(f"{API}/models/icons/clear", json={"ids": [alice]})
@@ -9783,9 +9786,9 @@ def test_the_download_serves_the_bytes_the_named_hash_stands_for(shelf_env, tmp_
 def test_the_bytes_are_served_as_an_attachment_and_never_as_a_document(
     shelf_env, tmp_path
 ):
-    """Nothing in this app sets X-Content-Type-Options, so a served file is
-    sniffable. `attachment` is what keeps these bytes from being rendered as a
-    document on our own origin."""
+    """`attachment` is what keeps these bytes from being rendered as a document
+    on our own origin, and nosniff keeps a browser from guessing another type
+    for them."""
     folder = tmp_path / "disp"
     folder.mkdir()
     write_adapter(folder / "alice.safetensors")
@@ -9795,6 +9798,7 @@ def test_the_bytes_are_served_as_an_attachment_and_never_as_a_document(
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "application/octet-stream"
     assert r.headers["content-disposition"].startswith("attachment")
+    assert r.headers["x-content-type-options"] == "nosniff"
 
 
 def test_a_hash_the_shelf_has_never_seen_is_404(shelf_env):

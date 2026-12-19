@@ -256,6 +256,63 @@ describe("the Random sort (#3822)", () => {
   });
 });
 
+describe("the Scrapheap button's count", () => {
+  // The pill names how many pictures Scrapheap takes. A collapsed stack's
+  // cover stands for the whole stack, an opened one's tiles for themselves.
+  it("names as many pictures as the delete sends", async () => {
+    await prepareGrid();
+    const grid = wrapper.vm.$.setupState;
+    const pictures = [
+      { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+      { id: 3, stack_id: null, tags: [] },
+    ];
+    wrapper.vm.allGridImages = pictures;
+    grid.lastFetchedGridImages = pictures;
+    wrapper.vm.selectedImageIds = [1];
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url).endsWith("/stacks/7") ? { id: 7, picture_ids: [1, 2] } : [],
+      }),
+    );
+
+    expect(grid.selectedDeleteCount).toBe(2);
+    await wrapper.vm.deleteSelected();
+    expect(apiDelete.mock.calls.at(-1)[1].data.picture_ids).toHaveLength(2);
+
+    // The same stack opened in the grid: its cover tile is one picture.
+    const opened = [
+      { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+      { id: 2, stack_id: 7, stack_position: 1, stack_count: 2, tags: [] },
+    ];
+    wrapper.vm.allGridImages = opened;
+    grid.lastFetchedGridImages = opened;
+    grid.expandedStackIds = new Set(["7"]);
+    wrapper.vm.selectedImageIds = [1];
+
+    expect(grid.selectedDeleteCount).toBe(1);
+    await wrapper.vm.deleteSelected();
+    expect(apiDelete.mock.calls.at(-1)[1].data.picture_ids).toEqual([1]);
+  });
+
+  // Export folds a live stack to its cover, but the server exports every
+  // binned picture on its own, so two from one stack in the Scrapheap are two.
+  it("counts Export by the stack in the library and by the picture in the Scrapheap", async () => {
+    await prepareGrid();
+    const grid = wrapper.vm.$.setupState;
+    const opened = [
+      { id: 1, stack_id: 7, stack_position: 0, tags: [] },
+      { id: 2, stack_id: 7, stack_position: 1, tags: [] },
+    ];
+    wrapper.vm.allGridImages = opened;
+    grid.lastFetchedGridImages = opened;
+    wrapper.vm.selectedImageIds = [1, 2];
+    expect(grid.selectedExportCount).toEqual({ covers: 1, all: 2 });
+
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    expect(grid.selectedExportCount).toEqual({ covers: 2, all: 2 });
+  });
+});
+
 describe("rapid lightbox deletes", () => {
   it("previews distinct gestures immediately and commits them in order", async () => {
     await prepareGrid();
