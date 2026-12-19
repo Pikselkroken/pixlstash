@@ -474,6 +474,17 @@ class WatchFolderImportTask(BaseTask):
                         delete_paths.append(
                             (file_path, folder, (opened.st_dev, opened.st_ino))
                         )
+                except ValueError as exc:
+                    # The file's content: not a picture, past the pixel limit or
+                    # a video with no readable frame. Reading it again gives the
+                    # same answer, so the finder keeps its signature and offers
+                    # it again only once the file changes or the server restarts.
+                    logger.warning(
+                        "Not importing watched file %s: %s (tried again when the "
+                        "file changes)",
+                        file_path,
+                        exc,
+                    )
                 except Exception as exc:
                     logger.warning(
                         "Failed to import watched file %s: %s (will retry on next scan)",

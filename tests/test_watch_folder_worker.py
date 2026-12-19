@@ -478,8 +478,8 @@ def test_watch_folder_waits_for_a_file_to_finish_being_written():
 
     The file is short by only its last few bytes, which keeps it decodable.
     That is precisely the case the duplicate check cannot catch, because a
-    truncated file that fails to decode is already handled as a transient
-    failure and retried.
+    truncated file that fails to decode is not imported, and is offered again
+    once the rest of it arrives and changes its stat signature.
 
     The finder's own quiet-window rule is pinned separately, without a server,
     by ``test_claim_if_settled_requires_a_wall_clock_quiet_window``.
@@ -999,6 +999,35 @@ def test_a_file_whose_import_fails_after_its_copy_is_written_leaves_no_copy(
         assert not os.path.exists(copy), "a copy with no row was left"
         thumbnail = ImageUtils.get_thumbnail_path(db.image_root, written[0])
         assert not os.path.exists(thumbnail), "its thumbnail was left"
+
+
+def test_a_watched_file_that_is_not_a_picture_waits_until_it_changes(
+    tmp_path, monkeypatch
+):
+    """Reading a file that is not a picture again gives the same answer, and
+    each try reads, hashes and copies the whole file. Wrong if a later scan
+    offers it again while it is unchanged, or does not once it changes."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    broken = watch / "broken.png"
+    broken.write_bytes(b"not a picture")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+
+        finder._find_task_from_db(rows)
+        assert finder._find_task_from_db(rows) is None, "the file was offered again"
+
+        Image.new("RGB", (8, 8), color=(200, 0, 0)).save(broken)
+        finder._find_task_from_db(rows)
+        changed = finder._find_task_from_db(rows)
+        assert changed is not None, "the file was not offered once it changed"
 
 
 def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
