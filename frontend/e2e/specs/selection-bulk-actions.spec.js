@@ -170,7 +170,10 @@ test.describe('bulk actions on a selection (#2324)', () => {
     const menu = page.locator('.ate-menu.open')
     await menu.getByRole('option', { name: target.name }).click()
     // One notice for one action: the receipt says it, the menu row ticks.
-    await expect(page.locator('.receipt')).toContainText(`Added 3 pictures to ${target.name}`)
+    // The receipt shows the count apart from the sentence.
+    const receipt = page.locator('.receipt')
+    await expect(receipt.locator('.r-text')).toHaveText(`Added to ${target.name}`)
+    await expect(receipt.locator('.r-count')).toHaveText(/^\s*3\s*pictures\s*$/)
     await expect(menu.getByRole('option', { name: target.name })).toHaveAttribute('aria-selected', 'true')
     await expect(menu.locator('.ate-status')).toHaveCount(0)
 
