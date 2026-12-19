@@ -87,8 +87,10 @@ AI_TOOLKIT_CONFIG_KEYS = (
 )
 
 
-# Bounds (in pixels) for the draggable, non-docked sidebar width.
-SIDEBAR_WIDTH_MIN = 220
+# Bounds (in pixels) for the draggable, non-docked sidebar width. They are the
+# drag handle's range in frontend/src/composables/useSidebarWidth.js, so a width
+# the person can drag to is the width that comes back after a reload.
+SIDEBAR_WIDTH_MIN = 140
 SIDEBAR_WIDTH_MAX = 300
 
 
