@@ -778,8 +778,12 @@ def plan_install(root: Path, *, strict: bool = False) -> InstallPlan:
     )
 
 
-def install(plan: InstallPlan, *, force: bool = False) -> None:
-    """Copy the planned source into place, refusing to clobber by accident."""
+def check_destination(plan: InstallPlan, *, force: bool = False) -> list[Path]:
+    """Refuse an install that would clobber, and return what *force* replaces.
+
+    Separate from :func:`install` so a caller can ask before it installs the
+    plugin's packages, which come first.
+    """
     # Both shapes are checked, not just the one being written: a plugin that
     # used to be a folder and is now a single module (or the reverse) would
     # otherwise leave the old shape behind, and the registry would load both.
@@ -807,6 +811,12 @@ def install(plan: InstallPlan, *, force: bool = False) -> None:
             f"{plan.source} is already the installed plugin. There is nothing "
             "to copy, and copying it over itself would destroy it."
         )
+    return existing
+
+
+def install(plan: InstallPlan, *, force: bool = False) -> None:
+    """Copy the planned source into place, refusing to clobber by accident."""
+    existing = check_destination(plan, force=force)
 
     plan.destination.parent.mkdir(parents=True, exist_ok=True)
     # Staged next to the destination and moved into place, so a copy that fails
@@ -968,6 +978,8 @@ def _run_pip(arguments: list[str], **options) -> subprocess.CompletedProcess:
         "-m",
         "pip",
         "install",
+        # Its upgrade notice would be the last line, where the error is read.
+        "--disable-pip-version-check",
         *arguments,
     ]
     try:
@@ -979,6 +991,12 @@ def _run_pip(arguments: list[str], **options) -> subprocess.CompletedProcess:
             f"pip did not finish within {PIP_TIMEOUT_S // 60} minutes and was "
             "stopped. Check the network and try again."
         ) from exc
+
+
+def _pip_detail(output: str | None) -> str:
+    """Return pip's last line, which names the error, ready to append."""
+    lines = (output or "").strip().splitlines()
+    return f": {lines[-1]}" if lines else ""
 
 
 def resolve_requirements(requirements: Path) -> list[DependencyChange]:
@@ -1023,11 +1041,10 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
             env=env,
         )
         if result.returncode != 0:
-            detail = (result.stderr or result.stdout).strip().splitlines()
             raise PluginError(
                 f"pip could not work out what {requirements.name} needs "
                 f"(exit {result.returncode})"
-                + (f": {detail[-1]}" if detail else "")
+                + _pip_detail(result.stderr or result.stdout)
                 + ". Nothing was installed."
             )
         try:
@@ -1253,12 +1270,20 @@ def install_requirements(changes: list[DependencyChange]) -> None:
     pins = [change.pin for change in changes]
     folder = packages_dir()
     target = [] if folder is None else ["--target", str(folder), "--upgrade"]
-    result = _run_pip(["--no-deps", *target, *pins], env=child_process_env())
+    result = _run_pip(
+        ["--no-deps", *target, *pins], stderr=subprocess.PIPE, env=child_process_env()
+    )
     if result.returncode != 0:
+        logger.warning(
+            "pip failed (exit %s) installing %s: %s",
+            result.returncode,
+            ", ".join(pins),
+            (result.stderr or "").strip()[-2000:],
+        )
         raise PluginError(
-            f"pip failed installing {', '.join(pins)} (exit "
-            f"{result.returncode}). The plugin was installed; its "
-            "dependencies were not."
+            f"pip could not install the packages (exit {result.returncode})"
+            + _pip_detail(result.stderr)
+            + ". The plugin was not installed."
         )
     if folder is not None:
         _drop_replaced_metadata(folder, changes)

@@ -2278,10 +2278,12 @@ on the same `plugin_install` steps. There is no second installer.
   uses (`opencv-python-headless` and `opencv-python` both ship `cv2`). It goes
   ahead only when `accept` holds exactly the changes' `key`s, which are their
   `pin`s, hash included, so agreeing to one resolution cannot be replayed onto
-  another. Then it copies the plugin (`install`) and installs exactly that
-  resolution (`install_requirements`). `skip_packages` installs the plugin alone. The CLI refuses to
+  another. `skip_packages` installs the plugin alone. The CLI refuses to
   replace an installed package without `--force-deps`; the pane asks.
-- **pip cannot hang an install for good.** Both pip runs stop after
+- **Packages first, then the plugin.** `install_requirements` installs exactly
+  that resolution before `install` copies the plugin, in the CLI too. A pip
+  failure therefore leaves no plugin behind, and the pane shows pip's last
+  error line and can try again. Both pip runs stop after
   `plugin_install.PIP_TIMEOUT_S`, so one that hangs does not block every later
   install.
 - **Background, one at a time, polled.** A daemon thread does the work, so pip
@@ -2326,7 +2328,7 @@ on the same `plugin_install` steps. There is no second installer.
   plugin put in the folder can be replaced; `--upgrade` swaps its files and
   `_drop_replaced_metadata` removes the old `*.dist-info` that pip leaves.
 - **Reinstalling is not offered.** The pane shows *Install* only for a plugin
-  that is not installed. If the list was out of date, `install` raises
+  that is not installed. If the list was out of date, `check_destination` raises
   `AlreadyInstalled` and the service answers in the pane's words instead of
   the CLI's `--force` hint.
 

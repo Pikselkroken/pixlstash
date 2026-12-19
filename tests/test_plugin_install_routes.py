@@ -368,21 +368,27 @@ def test_a_new_package_waits_for_agreement(env, tmp_path, sandbox):
     assert "--no-deps" in sandbox["calls"][-1][0]
 
 
-def test_a_failed_package_install_keeps_the_plugin(env, tmp_path, sandbox, monkeypatch):
+def test_a_failed_package_install_can_be_retried(env, tmp_path, sandbox, monkeypatch):
     sandbox["report"] = [("tinylib", "1.0")]
     fake_run = plugin_install.subprocess.run
 
     def failing_install(command, **kwargs):
         result = fake_run(command, **kwargs)
         if "--no-deps" in command:
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr="")
+            return subprocess.CompletedProcess(
+                command, 1, stderr="Collecting tinylib\nERROR: No space left\n"
+            )
         return result
 
-    monkeypatch.setattr(plugin_install.subprocess, "run", failing_install)
-    status = _agree(env["owner"])
+    with monkeypatch.context() as broken:
+        broken.setattr(plugin_install.subprocess, "run", failing_install)
+        status = _agree(env["owner"])
     assert status["status"] == "failed", status
-    assert status["plugin_installed"] is True
-    assert "dependencies were not" in status["message"]
+    assert status["plugin_installed"] is False
+    assert "ERROR: No space left" in status["message"]
+    assert not _installed(tmp_path, "image-plugins", "sepia")
+
+    assert _agree(env["owner"])["status"] == "done"
     assert _installed(tmp_path, "image-plugins", "sepia")
 
 

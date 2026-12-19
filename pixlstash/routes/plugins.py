@@ -115,10 +115,7 @@ class PluginInstallStatus(BaseModel):
     packages_skipped: bool = False
     plugin_installed: bool = Field(
         default=False,
-        description=(
-            "The plugin's files are in place. True on a `failed` install whose "
-            "packages could not be installed."
-        ),
+        description="The plugin's files are in place.",
     )
     restart_required: bool = False
     pending_restart: list[str] = Field(

@@ -2533,6 +2533,8 @@ restart_required, pending_restart: [display name...]}`.
   `needs_confirmation`, with nothing written. The client shows the `changes`
   and sends the same `name` again with every `key` in `accept` (or
   `skip_packages: true`). A resolution that changed in between stops again.
+- **`failed`** means the plugin was not installed, so the same request can be
+  sent again.
 - **`can_install`** is the install route's own locality test. When it is false
   the pane shows why instead of the buttons; the install routes would answer
   403.

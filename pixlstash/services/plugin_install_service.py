@@ -4,7 +4,7 @@ The GUI's half of ``pixlstash-cli plugins install <name> --with-deps``, built
 on the same :mod:`pixlstash.plugin_install` steps rather than a second
 installer: fetch the named plugin from the plugins repository at ``main``,
 check it without importing it, ask pip what its requirements would change,
-copy it into place, then install exactly that resolution.
+install exactly that resolution, then copy the plugin into place.
 
 Only a name reaches this module. There is no path, URL or ref, so nothing
 outside the reviewed repository can be installed from the GUI; custom plugins
@@ -16,6 +16,9 @@ caller sends back the exact set it was shown. A package that is new by name is
 shown too: it can carry the same module as one PixlStash uses, as
 ``opencv-python-headless`` does. The CLI refuses to replace an installed
 package without ``--force-deps``; here the owner is asked instead.
+
+**Packages go in before the plugin.** A failed package install leaves no plugin
+behind, so the pane still offers *Install*.
 
 One install runs at a time, in a background thread, so pip never blocks the
 event loop or the vault's writer. The caller polls :func:`status`.
@@ -156,9 +159,8 @@ def _install(name: str, skip_packages: bool, accept: frozenset[str]) -> None:
                 )
                 return
 
-        _set(step="installing_plugin")
         try:
-            plugin_install.install(plan)
+            plugin_install.check_destination(plan)
         except plugin_install.AlreadyInstalled as exc:
             # The message tells a terminal user to pass --force; this page has
             # no such option, and the list it showed was out of date.
@@ -166,26 +168,20 @@ def _install(name: str, skip_packages: bool, accept: frozenset[str]) -> None:
                 f"{plan.display_name} is already installed. Check again to "
                 "update the list."
             ) from exc
-        _set(plugin_installed=True)
-        logger.info("Installed plugin %s to %s", plan.name, plan.destination)
         message: Optional[str] = None
         if changes:
             _set(step="installing_packages")
-            try:
-                plugin_install.install_requirements(changes)
-            except plugin_install.PluginError as exc:
-                # The plugin is in place and stays: say so, do not undo it.
-                logger.warning(
-                    "Plugin %s installed without its packages: %s", name, exc
-                )
-                _set(status=FAILED, step=None, message=str(exc))
-                return
+            plugin_install.install_requirements(changes)
             # New packages land in folders the import system has already
             # listed; without this an image filter that imports one could fail
             # until the next restart.
             importlib.invalidate_caches()
         elif plan.requirements and skip_packages:
             message = "Installed without its packages."
+        _set(step="installing_plugin")
+        plugin_install.install(plan)
+        _set(plugin_installed=True)
+        logger.info("Installed plugin %s to %s", plan.name, plan.destination)
 
     # Image filters are rescanned each time the list is read, so a new one
     # loads straight away. Captioning plugins are found at start-up only, and
