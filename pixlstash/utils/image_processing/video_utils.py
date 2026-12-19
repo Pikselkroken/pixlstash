@@ -7,7 +7,7 @@ import os
 import struct
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import numpy as np
 from PIL import Image
@@ -566,7 +566,10 @@ class VideoUtils:
 
     @staticmethod
     def frames_by_number(
-        cap: cv2.VideoCapture, file_path: str, frame_numbers
+        cap: cv2.VideoCapture,
+        file_path: str,
+        frame_numbers,
+        transform: Optional[Callable[[np.ndarray], np.ndarray]] = None,
     ) -> List[tuple]:
         """Frame ``n`` of the clip for each of *frame_numbers*, as
         ``(n, BGR array)`` in the order given, or ``[]`` when not even the
@@ -591,8 +594,19 @@ class VideoUtils:
         readable last frame, no other frame can be placed, so only frame 0
         is given, with a warning. A frame that cannot be read is left out
         with a warning.
+
+        *transform*, when given, is applied to each frame as soon as it is
+        read, before the next one is, and its result is the frame given. A
+        caller that shrinks the frames so keeps none at full size while the
+        next is read.
         """
-        start = VideoUtils.first_frame_and_time(cap, file_path)
+
+        def transformed(found: Optional[tuple]) -> Optional[tuple]:
+            if found is None or transform is None:
+                return found
+            return transform(found[0]), found[1]
+
+        start = transformed(VideoUtils.first_frame_and_time(cap, file_path))
         if start is None:
             return []
         first_frame, first_ms = start
@@ -610,7 +624,7 @@ class VideoUtils:
                 fps,
             )
             return frames
-        end = VideoUtils.frame_at(cap, first_ms + total * 1000.0 / fps)
+        end = transformed(VideoUtils.frame_at(cap, first_ms + total * 1000.0 / fps))
         if end is None:
             logger.warning(
                 "Could not read the last frame of %s (near %.0f ms); only its "
@@ -624,7 +638,9 @@ class VideoUtils:
         for n in later:
             offset = span * min(n, total - 1) / (total - 1)
             found = (
-                end if n >= total - 1 else VideoUtils.frame_at(cap, first_ms + offset)
+                end
+                if n >= total - 1
+                else transformed(VideoUtils.frame_at(cap, first_ms + offset))
             )
             if found is None:
                 logger.warning(

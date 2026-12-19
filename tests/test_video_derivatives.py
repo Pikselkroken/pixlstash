@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -501,6 +502,44 @@ def test_a_variable_rate_clip_is_searched_for_faces_at_its_frames_times(tmp_path
         assert [n for n, _ in sampled] == numbers
         for (n, frame), shown in zip(sampled, expected):
             assert abs(float(frame.mean()) - _shade(shown)) < 4, (n, shown)
+
+
+class _Tracked(np.ndarray):
+    """A frame as read from the clip, which a weak reference can follow."""
+
+
+def test_face_extraction_shrinks_each_sampled_frame_before_reading_the_next(
+    tmp_path, monkeypatch
+):
+    """An 8K clip's full-size frames are about 100 MB each, so extraction
+    must not collect them all and shrink them afterwards: when a frame is
+    read, no full-size frame read before it is still held."""
+    clip = _write_clip(str(tmp_path / "wide.mp4"), 30, size=(1024, 64))
+    full_size: list = []
+    held_at_read: list = []
+
+    def tracking(read):
+        def wrapper(*args):
+            held_at_read.append(sum(ref() is not None for ref in full_size))
+            found = read(*args)
+            if found is None:
+                return None
+            frame = found[0].view(_Tracked)
+            full_size.append(weakref.ref(frame))
+            return (frame, *found[1:])
+
+        return staticmethod(wrapper)
+
+    for name in ("first_frame_and_time", "frame_at"):
+        monkeypatch.setattr(VideoUtils, name, tracking(getattr(VideoUtils, name)))
+
+    frames, inv_scale = FaceExtractionTask._read_video_frames(clip)
+
+    assert [n for n, _ in frames] == [0, 10, 20]
+    assert [frame.shape[:2] for _, frame in frames] == [(32, 512)] * 3
+    assert inv_scale == 2.0
+    assert len(held_at_read) >= 4, "the last frame and every sample are read"
+    assert held_at_read == [0] * len(held_at_read)
 
 
 @pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))

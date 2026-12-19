@@ -6,7 +6,7 @@ import time
 import warnings
 import weakref
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import List
+from typing import Callable, List
 
 import cv2
 import numpy as np
@@ -651,9 +651,13 @@ class FaceExtractionTask(BaseTask):
         return ext in cls._VIDEO_EXTS or VideoUtils.is_animated_gif(file_path)
 
     @staticmethod
-    def _sampled_video_frames(file_path: str) -> list[tuple[int, np.ndarray]]:
+    def _sampled_video_frames(
+        file_path: str,
+        transform: Callable[[np.ndarray], np.ndarray] | None = None,
+    ) -> list[tuple[int, np.ndarray]]:
         """The frames faces are searched for in, as ``(frame_index, bgr)``
-        pairs at the clip's own size.
+        pairs at the clip's own size, or as *transform* returns each one
+        (``VideoUtils.frames_by_number``).
 
         Frame 0 plus every ``max(1, frame_count // 3)``-th frame after it.
         Frame ``n`` is the frame on screen ``n / (frame_count - 1)`` of the
@@ -674,7 +678,7 @@ class FaceExtractionTask(BaseTask):
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
             step = max(1, frame_count // 3)
             frames = VideoUtils.frames_by_number(
-                cap, file_path, [0, *range(step, frame_count, step)]
+                cap, file_path, [0, *range(step, frame_count, step)], transform
             )
         finally:
             cap.release()
@@ -689,20 +693,25 @@ class FaceExtractionTask(BaseTask):
         """Return ``(frames, inv_scale)`` - the frames face detection samples.
 
         ``frames`` is the ``_sampled_video_frames`` pairs, each reduced so its
-        longest side is at most ``INFERENCE_MAX_SIDE`` (as stills are);
-        ``inv_scale`` maps a reduced-frame coordinate back to source pixels and
-        is one number per clip because every frame shares the clip's size.
+        longest side is at most ``INFERENCE_MAX_SIDE`` (as stills are) as
+        soon as it is read, so an 8K clip's samples are not all held at full
+        size at once; ``inv_scale`` maps a reduced-frame coordinate
+        back to source pixels and is one number per clip because every frame
+        shares the clip's size.
         """
-        frames: list[tuple[int, np.ndarray]] = []
         inv_scale = 1.0
-        for frame_index, frame in FaceExtractionTask._sampled_video_frames(file_path):
+
+        def reduced(frame: np.ndarray) -> np.ndarray:
+            nonlocal inv_scale
             h, w = frame.shape[:2]
-            if max(h, w) > FaceExtractionTask.INFERENCE_MAX_SIDE:
-                scale = FaceExtractionTask.INFERENCE_MAX_SIDE / float(max(h, w))
-                new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
-                inv_scale = w / float(new_w)
-                frame = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
-            frames.append((frame_index, frame))
+            if max(h, w) <= FaceExtractionTask.INFERENCE_MAX_SIDE:
+                return frame
+            scale = FaceExtractionTask.INFERENCE_MAX_SIDE / float(max(h, w))
+            new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
+            inv_scale = w / float(new_w)
+            return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+        frames = FaceExtractionTask._sampled_video_frames(file_path, reduced)
         return frames, inv_scale
 
     def _extract_features(
