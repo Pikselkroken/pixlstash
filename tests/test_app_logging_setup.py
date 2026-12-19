@@ -284,6 +284,20 @@ def test_a_log_call_whose_arguments_do_not_fit_is_reported_not_raised(
     log.info("%(url)s and %(other)s", {"url": url})
     log.info(url + " %s and %s", "one")
 
+    class Picture:
+        """Prints without the URL; its repr, which the report writes, has it."""
+
+        def __str__(self):
+            return "picture"
+
+        def __repr__(self):
+            return f"<picture {url}>"
+
+    log.info("%s and %s", Picture())
+
     err = capsys.readouterr().err
     assert "--- Logging error ---" in err
     assert "test-secret-token" not in err
+    # Both handlers run the filter and write a report; each quotes the value
+    # the first one blanked.
+    assert err.count("Arguments: ('<picture /api/v1/pictures?token=<redacted>") == 2

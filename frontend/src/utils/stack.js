@@ -1,13 +1,32 @@
 /**
  * Pure utility functions for working with image stack data.
- * These functions operate only on plain image/stack objects and have no
- * dependency on Vue reactive state or component props.
+ * These functions operate on image/stack objects, plain or reactive, and hold
+ * no state of their own.
  */
+import { toRaw } from "vue";
 
 export function getPictureStackId(img) {
   const stackId = img?.stack_id ?? img?.stackId ?? null;
   if (stackId == null) return null;
   return String(stackId);
+}
+
+/**
+ * A list of pictures as plain rows, for a pass over a whole library. Reading
+ * each row through its reactive proxy makes the pass depend on several things
+ * per picture, which takes seconds on a large library (#3662, #4156). This
+ * depends on the list alone: it fires when a row is added, removed or replaced.
+ * `includes` reads every slot and, unlike `map`, makes no proxy per row.
+ *
+ * Not for a field written in place on a row (`score`, `favourite`, `set_ids`,
+ * `idx`) where a later write has to be noticed.
+ * @param {Array<Object>} images
+ * @returns {Array<Object>}
+ */
+export function rawRows(images) {
+  if (!Array.isArray(images)) return [];
+  images.includes(undefined);
+  return toRaw(images).map(toRaw);
 }
 
 /**
@@ -19,7 +38,8 @@ export function getPictureStackId(img) {
 export function indexCardsById(images) {
   const byId = new Map();
   for (const img of images || []) {
-    if (img?.id != null) byId.set(String(img.id), img);
+    const id = toRaw(img)?.id;
+    if (id != null) byId.set(String(id), img);
   }
   return byId;
 }
@@ -33,8 +53,9 @@ export function indexCardsById(images) {
 export function groupCardsByStackId(images) {
   const byStack = new Map();
   for (const img of images || []) {
-    if (img?.id == null) continue;
-    const stackId = getPictureStackId(img);
+    const row = toRaw(img);
+    if (row?.id == null) continue;
+    const stackId = getPictureStackId(row);
     if (!stackId) continue;
     const held = byStack.get(stackId);
     if (held) held.push(img);
