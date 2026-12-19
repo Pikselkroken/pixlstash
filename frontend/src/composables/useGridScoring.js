@@ -66,8 +66,10 @@ export function useGridScoring({
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
   const noticeStore = useNoticeStore();
-  // Picture id -> the latest score press on it still waiting for the server.
-  const latestScorePress = new Map();
+  // Picture id -> { token, saved }: the latest score press on it still waiting
+  // for the server, and the score last known to be stored, which a refusal
+  // puts back.
+  const pendingScorePress = new Map();
 
   // SCORING
   // ============================================================
@@ -652,7 +654,8 @@ export function useGridScoring({
     // Drawn before the server answers, as a heart is, so a second press on a
     // slow link toggles from the stars on screen. Each picture remembers its
     // latest press: only that one's answer writes or puts back its stars, so
-    // an earlier answer that comes back late changes nothing.
+    // an earlier answer that comes back late changes nothing. What a refusal
+    // puts back is the last stored score, not an earlier press still waiting.
     const token = {};
     const before = new Map();
     for (const img of [
@@ -663,12 +666,19 @@ export function useGridScoring({
         before.set(String(img.id), img.score);
       }
     }
-    for (const key of scoreMap.keys()) latestScorePress.set(key, token);
+    for (const key of scoreMap.keys()) {
+      const waiting = pendingScorePress.get(key);
+      pendingScorePress.set(key, {
+        token,
+        saved: waiting ? waiting.saved : before.get(key),
+      });
+    }
+    const owns = (key) => pendingScorePress.get(key)?.token === token;
     const ownRows = (valueOf) => (key, img) =>
-      latestScorePress.get(key) === token ? valueOf(key) : img.score;
+      owns(key) ? valueOf(key) : img.score;
     const release = () => {
       for (const key of scoreMap.keys()) {
-        if (latestScorePress.get(key) === token) latestScorePress.delete(key);
+        if (owns(key)) pendingScorePress.delete(key);
       }
     };
     mark((key) => scoreMap.get(key));
@@ -676,10 +686,16 @@ export function useGridScoring({
     try {
       await applyScores(scoresPayload);
     } catch (e) {
-      mark(ownRows((key) => before.get(key)));
+      mark(ownRows((key) => pendingScorePress.get(key).saved));
       release();
       throw e;
     }
+    // Stored now, so a later press that is refused comes back to this score.
+    for (const key of scoreMap.keys()) {
+      const waiting = pendingScorePress.get(key);
+      if (waiting) waiting.saved = scoreMap.get(key);
+    }
+    const latest = [...scoreMap.keys()].every(owns);
     // Again after the wait: a refetch that landed meanwhile may hold the old
     // score.
     mark(ownRows((key) => scoreMap.get(key)));
@@ -743,6 +759,7 @@ export function useGridScoring({
     if (emitRefreshSidebar) {
       emit("refresh-sidebar");
     }
+    return latest;
   }
 
   // Resolves false when the score was not stored, so a caller holding its own
@@ -762,12 +779,13 @@ export function useGridScoring({
       // Suppress the WS-driven gridVersion reload that the score apply triggers;
       // the score update is already applied locally by applyScoresByEntries.
       skipNextWsRefresh.value = true;
-      await applyScoresByEntries([[String(imageId), newScore]], {
+      // False when a later press is still waiting: that one moves the card.
+      const latest = await applyScoresByEntries([[String(imageId), newScore]], {
         updateSort: false,
         emitRefreshSidebar: false,
       });
 
-      if (isScoreSortActive()) {
+      if (latest && isScoreSortActive()) {
         if (lightboxOpen.value) {
           // Reordering the grid while the lightbox is open would break the
           // filmstrip. Defer the reposition until the lightbox closes.

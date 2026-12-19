@@ -4,6 +4,7 @@ import { setActivePinia, createPinia } from "pinia";
 
 import { useGridScoring } from "./useGridScoring.js";
 import { applyScores } from "../api/pictures";
+import { useSortStore } from "../stores/useSortStore.js";
 
 vi.mock("../api/pictures", () => ({
   applyScores: vi.fn(() => Promise.resolve()),
@@ -142,6 +143,47 @@ describe("rating from the grid", () => {
     h.scoring.applyScore(h.card(1), 4);
     first.reject(new Error("refused"));
     expect(await a).toBe(false);
+    expect(h.card(1).score).toBe(4);
+  });
+
+  it("puts back the stored score when two waiting presses are both refused", async () => {
+    const h = makeHarness();
+    const first = holdNextApply();
+    const second = holdNextApply();
+    const a = h.scoring.applyScore(h.card(1), 2);
+    const b = h.scoring.applyScore(h.card(1), 4);
+    first.reject(new Error("refused"));
+    second.reject(new Error("refused"));
+    await Promise.all([a, b]);
+    expect(h.card(1).score).toBe(0);
+    expect(h.fetched(1).score).toBe(0);
+  });
+
+  it("puts back an earlier press once it was stored", async () => {
+    const h = makeHarness();
+    const first = holdNextApply();
+    const second = holdNextApply();
+    const a = h.scoring.applyScore(h.card(1), 2);
+    const b = h.scoring.applyScore(h.card(1), 4);
+    first.resolve();
+    await a;
+    second.reject(new Error("refused"));
+    await b;
+    expect(h.card(1).score).toBe(2);
+  });
+
+  it("does not move a card by an earlier answer under the score sort", async () => {
+    const h = makeHarness();
+    useSortStore().selectedSort = "SCORE";
+    const first = holdNextApply();
+    const second = holdNextApply();
+    const a = h.scoring.applyScore(h.card(1), 2);
+    const b = h.scoring.applyScore(h.card(1), 4);
+    first.resolve();
+    await a;
+    expect(h.card(1).score).toBe(4);
+    second.resolve();
+    await b;
     expect(h.card(1).score).toBe(4);
   });
 
