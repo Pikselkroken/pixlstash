@@ -1761,6 +1761,37 @@ function close() {
   border-color: var(--focus-stroke);
   box-shadow: var(--focus-glow);
 }
+/* High Contrast drops the track's gradient and paints the handle Canvas, so
+   nothing showed where the cut was. The track keeps a gradient in system
+   colours, Canvas below the cut and Highlight above it, and the handle is
+   Highlight. The handle would inherit the track's opt-out, so it opts back
+   in. */
+@media (forced-colors: active) {
+  .fc-slider::-webkit-slider-runnable-track {
+    forced-color-adjust: none;
+    background: linear-gradient(
+      90deg,
+      Canvas var(--fc-cut),
+      Highlight var(--fc-cut)
+    );
+  }
+  .fc-slider::-moz-range-track {
+    forced-color-adjust: none;
+    background: linear-gradient(
+      90deg,
+      Canvas var(--fc-cut),
+      Highlight var(--fc-cut)
+    );
+  }
+  .fc-slider::-webkit-slider-thumb {
+    forced-color-adjust: auto;
+    background: Highlight;
+  }
+  .fc-slider::-moz-range-thumb {
+    forced-color-adjust: auto;
+    background: Highlight;
+  }
+}
 .fc-rim {
   display: flex;
   flex-wrap: wrap;
