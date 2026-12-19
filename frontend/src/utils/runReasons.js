@@ -469,6 +469,12 @@ export function readReason(reason) {
         String(reason.message || "").trim() ||
           "This workflow does not use a mask, so it would change the whole picture.",
       );
+    case "faces_not_chained":
+      // Several faces on a detailer that cannot run once per face.
+      return read(
+        String(reason.message || "").trim() ||
+          "This workflow cannot do several faces. Pick one face, or another face detailer.",
+      );
     case "extend_not_read":
       // The Edit tab's extension on a workflow with no pad the open picture
       // feeds: refused rather than run without extending anything.

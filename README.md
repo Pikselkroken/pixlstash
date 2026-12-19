@@ -512,7 +512,7 @@ Edit the file and restart the server to apply changes.
 | `require_local_for_write` | `true` | When `true`, full login (username/password and ALL-scope tokens) is only permitted from local network addresses (RFC 1918 / loopback). READ-only share tokens are always accepted from any IP. Set to `false` to allow full login from any IP. |
 | `trusted_proxies` | `[]` | List of proxy IP addresses whose `X-Forwarded-For` header should be trusted for real-client-IP detection. See [Sharing and remote access](#sharing-and-remote-access) below. |
 
-At startup the server detects its own LAN IP and automatically allows it on any port. This means the Vite dev server works over LAN (`http://<lan-ip>:5173` → `http://<lan-ip>:9537`) without any extra configuration, as long as network access is enabled via `host`.
+At startup the server detects its own LAN IP and automatically allows it on any port. This means the Vite dev server works over LAN (`http://<lan-ip>:5173` → `http://<lan-ip>:9537`) without any extra configuration, as long as network access is enabled via `host` and the dev server is started with `npm run dev -- --host` (it listens on localhost only by default).
 
 Use `cors_origins` only if you need to allow origins on a different machine entirely.
 
@@ -557,6 +557,12 @@ Example:
 > **Warning:** Only add addresses you control to `trusted_proxies`. Trusting an
 > untrusted address allows that host to spoof any client IP, bypassing the local
 > network restriction entirely.
+
+Emptying or restoring the Scrapheap and restoring a snapshot answer only when
+the work is done, which can take minutes. Set the proxy's read timeout to allow
+for that (nginx's `proxy_read_timeout` defaults to 60 seconds). If the proxy
+gives up first, the browser shows an error but the server still finishes the
+work; refresh the page to see the result.
 
 ### SSL / HTTPS
 
