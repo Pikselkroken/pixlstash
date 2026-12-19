@@ -34,16 +34,16 @@ of that last rule is a stale box beside the new unnamed one when the turned
 face did not match; the owner reassigns it.
 
 A pack refresh treats a video's later frames (``frame_index > 0``) the same
-way for the first two rules: the index match needs the boxes to overlap, and
-a face that names a person and matches nothing is kept. Those frames used to
-be read by OpenCV frame-number seeks, which on a clip whose frame rate varies
-land on another frame than the time-based read of today, so a stored
-``frame_index`` may name a different picture of the scene. The kept face's
-old embedding belongs to the old pack and cannot sit beside the new pack's,
-so it is dropped: the face stays as a box with its person, like a hand-drawn
-one, and the stale-pack finder does not select the picture again. Frame 0 is
-the first frame under both reads, so a still and a clip's first frame are
-matched as before.
+way for the first two rules when their faces were stored before frames were
+read by time: the index match needs the boxes to overlap, and a face that
+names a person and matches nothing is kept. Those frames were read by OpenCV
+frame-number seeks, which on a clip whose frame rate varies land on another
+frame than the time-based read of today, so a stored ``frame_index`` may name
+a different picture of the scene. The kept face's old embedding belongs to
+the old pack and cannot sit beside the new pack's, so it is dropped: the face
+stays as a box with its person, like a hand-drawn one, and the stale-pack
+finder does not select the picture again. Frame 0 is the first frame under
+both reads, so a still and a clip's first frame are matched as before.
 
 Overlapping boxes do not prove the frame is the same, though: another person
 can sit where the named one sat. So each later frame is also read the old
@@ -51,6 +51,14 @@ way, and on a frame where the two reads differ a face that names a person is
 not matched by index or box at all, by a pack refresh or a redetect. It is
 kept apart as above, and only a redetect's embedding match, which finds the
 same person, can still move it.
+
+All of this concerns only faces stored before frames were read by time. A
+face read by time carries ``Face.frame_sampler`` and is matched as a still's
+faces are. The old read runs only for a clip that still holds a named,
+unstamped face with an embedding on a later frame. A face the refresh matches
+or adds is stamped. After a pack refresh a clip no longer needs the check. A
+named face a redetect could not place stays unstamped on its old frame, so its
+clip keeps the check until that face is placed.
 """
 
 from __future__ import annotations
@@ -61,16 +69,17 @@ import threading
 import cv2
 import numpy as np
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import select
+from sqlmodel import col, select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models.face import Face
+from pixlstash.db_models.face import FRAME_SAMPLER_BY_TIME, Face
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
+from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
 
@@ -125,6 +134,13 @@ def _embedding_similarity(a, b) -> float:
     return float(np.dot(va, vb)) / denom
 
 
+def _read_by_frame_number(face: Face) -> bool:
+    """True for a face on a video's later frame stored before frames were read
+    by time, whose ``frame_index`` may name another frame than the one read now.
+    """
+    return face.frame_index > 0 and face.frame_sampler != FRAME_SAMPLER_BY_TIME
+
+
 class FaceModelRefreshTask(BaseTask):
     """Re-compute face embeddings for a batch of pictures and update in place.
 
@@ -174,6 +190,11 @@ class FaceModelRefreshTask(BaseTask):
         # Per picture, the later video frames whose old frame-number read is
         # another frame than today's (``_frames_read_elsewhere``).
         self._moved_frames: dict[int, set[int]] = {}
+        # Pictures with a named face found before frames were read by time
+        # (``_pictures_with_legacy_named_faces``): only these need that check.
+        self._legacy_named: set[int] = set()
+        # Pictures whose frames were read by time, so their faces are stamped.
+        self._time_sampled: set[int] = set()
         self._insightface_app = None
         self._cpu_spillover_enabled = False
         self._stop_event = threading.Event()
@@ -245,7 +266,11 @@ class FaceModelRefreshTask(BaseTask):
             # reduction), so bboxes are already in original-pixel space:
             # inv_scale == 1.0.
             frames = FaceExtractionTask._sampled_video_frames(file_path)
-            self._moved_frames[pic.id] = self._frames_read_elsewhere(file_path, frames)
+            self._time_sampled.add(pic.id)
+            if pic.id in self._legacy_named:
+                self._moved_frames[pic.id] = self._frames_read_elsewhere(
+                    file_path, frames
+                )
             for frame_index, frame in frames:
                 units.append((frame_index, frame, 1.0))
             if not units:
@@ -340,6 +365,9 @@ class FaceModelRefreshTask(BaseTask):
                     frame_index=frame_index,
                     features=features_bytes,
                     model_pack=model_pack,
+                    frame_sampler=(
+                        FRAME_SAMPLER_BY_TIME if pic.id in self._time_sampled else None
+                    ),
                 )
             )
         return faces
@@ -501,6 +529,10 @@ class FaceModelRefreshTask(BaseTask):
         # re-embedding sweep (CLAUDE.md throughput/batching practice). The crops
         # are normalised to a fixed recogniser input size, so mixed source-image
         # sizes batch cleanly.
+        self._legacy_named = self._db.run_immediate_read_task(
+            self._pictures_with_legacy_named_faces,
+            [pic.id for pic in self._pictures if pic.id is not None],
+        )
         new_faces_by_picture = self._detect_batch(self._pictures)
 
         # Collect (picture_id, Future) for each dispatched write so we can block
@@ -562,6 +594,33 @@ class FaceModelRefreshTask(BaseTask):
         }
 
     @staticmethod
+    def _pictures_with_legacy_named_faces(session, picture_ids: list[int]) -> set[int]:
+        """The pictures among *picture_ids* holding a face that names a person,
+        carries an embedding and sits on a later video frame read before frames
+        were read by time (``Face.frame_sampler`` NULL).
+
+        Only such a face can have been found on another frame than the one read
+        now (``_frames_read_elsewhere``). A face without an embedding is never
+        matched, so it needs no check.
+        """
+        found: set[int] = set()
+        for chunk in chunked(picture_ids):
+            found.update(
+                session.exec(
+                    select(Face.picture_id)
+                    .where(
+                        col(Face.picture_id).in_(chunk),
+                        Face.frame_index > 0,
+                        col(Face.character_id).is_not(None),
+                        col(Face.features).is_not(None),
+                        col(Face.frame_sampler).is_(None),
+                    )
+                    .distinct()
+                ).all()
+            )
+        return found
+
+    @staticmethod
     def _match_existing(
         existing: list[Face],
         new_faces: list[Face],
@@ -573,16 +632,22 @@ class FaceModelRefreshTask(BaseTask):
         Returns ``(pairs, unmatched_new, unmatched_existing)`` where ``pairs`` is a
         list of ``(existing_face, new_face)``. Matching is by
         ``(frame_index, face_index)`` first, then by bbox IoU for the leftovers.
-        With ``redetect``, or on a video's later frames, the index match also
-        needs the boxes to overlap. With ``redetect`` the last leftovers are
-        matched by embedding similarity within the same frame and pack. A face
+        With ``redetect``, or on a video's later frame stored before frames were
+        read by time, the index match also needs the boxes to overlap. With
+        ``redetect`` the last leftovers are matched by embedding similarity
+        within the same frame and pack. A face
         that names a person on one of *moved_frames*, read as another frame
         before, is matched by embedding only: an overlapping box there may be
-        another person's.
+        another person's. A face read by time (``Face.frame_sampler``) was
+        found on the frame read now, so *moved_frames* do not concern it.
         """
 
         def placed(ef: Face) -> bool:
-            return ef.character_id is None or ef.frame_index not in moved_frames
+            return (
+                ef.character_id is None
+                or ef.frame_sampler == FRAME_SAMPLER_BY_TIME
+                or ef.frame_index not in moved_frames
+            )
 
         existing_by_key = {(f.frame_index, f.face_index): f for f in existing}
         pairs: list[tuple[Face, Face]] = []
@@ -597,7 +662,7 @@ class FaceModelRefreshTask(BaseTask):
                 and id(ef) not in matched_existing
                 and placed(ef)
                 and (
-                    not (redetect or nf.frame_index > 0)
+                    not (redetect or _read_by_frame_number(ef))
                     or _bbox_iou(ef.bbox, nf.bbox) >= _IOU_MATCH_THRESHOLD
                 )
             ):
@@ -712,8 +777,10 @@ class FaceModelRefreshTask(BaseTask):
         A pack refresh keeps such a face too when it is on a video's later
         frame, without its old pack's embedding (``_faces_to_keep``).
         *moved_frames* are the video frames read as another frame before
-        (``_frames_read_elsewhere``): a face there that names a person is not
-        matched by position (``_match_existing``).
+        (``_frames_read_elsewhere``): a face there that names a person and was
+        stored before frames were read by time is not matched by position
+        (``_match_existing``). A matched row takes the detection's
+        ``frame_sampler``, so it is matched as usual next time.
 
         Manual annotations - a human-drawn bbox with no embedding
         (``features IS NULL``) - are NOT managed by this pack-refresh sweep: there
@@ -833,6 +900,7 @@ class FaceModelRefreshTask(BaseTask):
             ef.detail_bbox = nf.detail_bbox
             ef.frame_index = nf.frame_index
             ef.face_index = nf.face_index
+            ef.frame_sampler = nf.frame_sampler
             session.add(ef)
 
         # Flush deletes/updates before inserting new rows so the unique
@@ -859,15 +927,18 @@ class FaceModelRefreshTask(BaseTask):
         differently.
 
         A redetect keeps every face that names a person, as it is. A pack
-        refresh keeps one only on a video's later frame (``frame_index > 0``),
-        where the old frame-number seeks may have read another frame than
-        today's time-based read, and drops its embedding: it came from the old
+        refresh keeps one only on a video's later frame stored before frames
+        were read by time (``_read_by_frame_number``), where the old
+        frame-number seeks may have read another frame than today's
+        time-based read, and drops its embedding: it came from the old
         pack, and left in place it would keep the picture stale for the
         finder forever.
         """
         if redetect:
             return cls._keep_assigned(faces, picture_id)
-        kept = cls._keep_assigned([f for f in faces if f.frame_index > 0], picture_id)
+        kept = cls._keep_assigned(
+            [f for f in faces if _read_by_frame_number(f)], picture_id
+        )
         for f in kept:
             logger.info(
                 "FaceModelRefreshTask: face %s on frame %s of picture %s keeps "

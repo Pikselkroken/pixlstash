@@ -20,6 +20,9 @@ if TYPE_CHECKING:
     from .picture import Picture
     from .character import Character
 
+# ``Face.frame_sampler`` of a video face whose frame was read by time.
+FRAME_SAMPLER_BY_TIME = 1
+
 
 class Face(LibraryScoped, table=True):
     id: int = Field(default=None, primary_key=True)
@@ -52,6 +55,14 @@ class Face(LibraryScoped, table=True):
     # column existed; backfilled to "buffalo_l" by the Alembic migration.
     model_pack: Optional[str] = Field(
         sa_column=Column("model_pack", String, default=None)
+    )
+    # How this video face's ``frame_index`` was read: FRAME_SAMPLER_BY_TIME
+    # when the frame was taken by time (``VideoUtils.frames_by_number``). NULL
+    # on a still, and on a video face stored before that, when frame ``n``
+    # was an OpenCV frame-number seek, which on a clip whose frame rate varies
+    # lands on another frame (``FaceModelRefreshTask``).
+    frame_sampler: Optional[int] = Field(
+        sa_column=Column("frame_sampler", Integer, default=None, nullable=True)
     )
 
     # Relationships

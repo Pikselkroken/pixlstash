@@ -16,7 +16,7 @@ from sqlalchemy.orm.attributes import NO_VALUE
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models.face import Face
+from pixlstash.db_models.face import FRAME_SAMPLER_BY_TIME, Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.inference.engine import InferenceEngine
@@ -985,6 +985,7 @@ class FaceExtractionTask(BaseTask):
                                     frame_index=frame_index,
                                     features=features_bytes,
                                     model_pack=model_pack,
+                                    frame_sampler=FRAME_SAMPLER_BY_TIME,
                                 )
                             )
                     if first_frame is not None and first_bboxes:

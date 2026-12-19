@@ -508,7 +508,8 @@ def test_a_variable_rate_clip_is_searched_for_faces_at_its_frames_times(tmp_path
 def test_a_refresh_knows_which_frames_were_read_as_another_frame(tmp_path, kind):
     """Faces stored before frames were read by time were found on the frame
     an OpenCV frame-number seek gave. On a clip with a fixed rate that is the
-    same frame; on a phone clip frame 10 is another moment."""
+    same frame; on a phone clip frame 10 is another moment. The old read
+    runs only for a clip that still has such a named face."""
     if kind == "even":
         clip = _write_clip(str(tmp_path / "even.mp4"), 30)
     else:
@@ -518,6 +519,11 @@ def test_a_refresh_knows_which_frames_were_read_as_another_frame(tmp_path, kind)
     )
     picture = SimpleNamespace(id=1, file_path=os.path.basename(clip))
 
+    assert [n for n, _, _ in refresh._load_detection_units(picture)] == [0, 10, 20]
+    assert refresh._time_sampled == {1}
+    assert 1 not in refresh._moved_frames
+
+    refresh._legacy_named = {1}
     assert [n for n, _, _ in refresh._load_detection_units(picture)] == [0, 10, 20]
     moved = refresh._moved_frames[1]
     if kind == "even":

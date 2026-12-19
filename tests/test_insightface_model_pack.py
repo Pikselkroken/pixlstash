@@ -18,7 +18,7 @@ from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
 from pixlstash.db_models.character import Character
-from pixlstash.db_models.face import Face
+from pixlstash.db_models.face import FRAME_SAMPLER_BY_TIME, Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.event_types import EventType
 from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
@@ -1404,6 +1404,7 @@ def test_a_named_face_moves_by_position_only_on_the_same_frame(
         bbox=[12, 12, 32, 32],
         features=_unit(1),
         model_pack=pack,
+        frame_sampler=FRAME_SAMPLER_BY_TIME,
     )
 
     with Session(engine) as session:
@@ -1411,11 +1412,151 @@ def test_a_named_face_moves_by_position_only_on_the_same_frame(
             session, pic_id, [stranger], pack, redetect, {10} if moved else set()
         )
 
-    faces = {tuple(f.bbox): f.character_id for f in _faces(engine, pic_id)}
+    faces = {
+        tuple(f.bbox): (f.character_id, f.frame_sampler) for f in _faces(engine, pic_id)
+    }
     if moved:
-        assert faces == {(10, 10, 30, 30): char_id, (12, 12, 32, 32): None}
+        # The kept face is still the one found on the old read.
+        assert faces == {
+            (10, 10, 30, 30): (char_id, None),
+            (12, 12, 32, 32): (None, FRAME_SAMPLER_BY_TIME),
+        }
     else:
-        assert faces == {(12, 12, 32, 32): char_id}
+        assert faces == {(12, 12, 32, 32): (char_id, FRAME_SAMPLER_BY_TIME)}
+
+
+def test_a_named_face_read_by_time_is_refreshed_in_place_on_a_phone_clip(tmp_path):
+    """A face stored since frames were read by time was found on the frame
+    read now, so a pack refresh re-embeds it in place even where the old
+    frame-number read gives another frame: it keeps its person and gets the
+    new embedding, with no second, unnamed row beside it."""
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        char = Character(name="Alice")
+        pic = Picture(file_path="clip.mp4")
+        session.add(char)
+        session.add(pic)
+        session.commit()
+        face = Face(
+            picture_id=pic.id,
+            frame_index=10,
+            face_index=0,
+            bbox=[10, 10, 30, 30],
+            features=_unit(0),
+            model_pack="buffalo_l",
+            character_id=char.id,
+            frame_sampler=FRAME_SAMPLER_BY_TIME,
+        )
+        session.add(face)
+        session.commit()
+        pic_id, char_id, face_id = pic.id, char.id, face.id
+    found = Face(
+        picture_id=pic_id,
+        frame_index=10,
+        face_index=0,
+        bbox=[10, 10, 30, 30],
+        features=_unit(1),
+        model_pack="auraface",
+        frame_sampler=FRAME_SAMPLER_BY_TIME,
+    )
+
+    with Session(engine) as session:
+        FaceModelRefreshTask._refresh_picture_faces(
+            session, pic_id, [found], "auraface", False, {10}
+        )
+
+    assert [
+        (f.id, f.character_id, f.features, f.model_pack, f.frame_sampler)
+        for f in _faces(engine, pic_id)
+    ] == [(face_id, char_id, _unit(1), "auraface", FRAME_SAMPLER_BY_TIME)]
+
+
+@pytest.mark.parametrize("frame_index", [0, 10], ids=["still", "clip read by time"])
+def test_a_face_read_by_time_is_matched_as_a_still_face_is(tmp_path, frame_index):
+    """A pack refresh pairs a still's face with the detection of the same
+    index even where the box shifted. A clip's later frame read by time is
+    the frame read now, so its named face is paired the same way: it keeps
+    its person and gets the new embedding, with no unnamed row beside it."""
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        char = Character(name="Alice")
+        pic = Picture(file_path="clip.mp4")
+        session.add_all([char, pic])
+        session.commit()
+        face = Face(
+            picture_id=pic.id,
+            frame_index=frame_index,
+            face_index=0,
+            bbox=[10, 10, 30, 30],
+            features=_unit(0),
+            model_pack="buffalo_l",
+            character_id=char.id,
+            frame_sampler=FRAME_SAMPLER_BY_TIME if frame_index else None,
+        )
+        session.add(face)
+        session.commit()
+        pic_id, char_id, face_id = pic.id, char.id, face.id
+    found = Face(
+        picture_id=pic_id,
+        frame_index=frame_index,
+        face_index=0,
+        bbox=[25, 25, 45, 45],
+        features=_unit(1),
+        model_pack="auraface",
+        frame_sampler=FRAME_SAMPLER_BY_TIME if frame_index else None,
+    )
+
+    with Session(engine) as session:
+        FaceModelRefreshTask._refresh_picture_faces(
+            session, pic_id, [found], "auraface", False, set()
+        )
+
+    assert [
+        (f.id, f.character_id, f.bbox, f.features, f.model_pack)
+        for f in _faces(engine, pic_id)
+    ] == [(face_id, char_id, [25, 25, 45, 45], _unit(1), "auraface")]
+
+
+def test_only_clips_with_a_named_face_read_by_frame_number_get_the_old_read(
+    tmp_path,
+):
+    """The old frame-number read runs only for a clip with a named, embedded
+    face on a later frame that was stored before frames were read by time."""
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        char = Character(name="Alice")
+        pics = {
+            name: Picture(file_path=f"{name}.mp4")
+            for name in ("legacy", "by_time", "unnamed", "first", "manual")
+        }
+        session.add_all([char, *pics.values()])
+        session.commit()
+        rows = {
+            "legacy": (10, char.id, _unit(0), None),
+            "by_time": (10, char.id, _unit(0), FRAME_SAMPLER_BY_TIME),
+            "unnamed": (10, None, _unit(0), None),
+            "first": (0, char.id, _unit(0), None),
+            "manual": (10, char.id, None, None),
+        }
+        for name, (frame, person, features, sampler) in rows.items():
+            session.add(
+                Face(
+                    picture_id=pics[name].id,
+                    frame_index=frame,
+                    face_index=0,
+                    bbox=[10, 10, 30, 30],
+                    features=features,
+                    model_pack="buffalo_l",
+                    character_id=person,
+                    frame_sampler=sampler,
+                )
+            )
+        session.commit()
+        ids = {name: pic.id for name, pic in pics.items()}
+
+        assert FaceModelRefreshTask._pictures_with_legacy_named_faces(
+            session, list(ids.values())
+        ) == {ids["legacy"]}
 
 
 def test_a_redetect_still_finds_the_named_person_on_a_frame_read_elsewhere(
