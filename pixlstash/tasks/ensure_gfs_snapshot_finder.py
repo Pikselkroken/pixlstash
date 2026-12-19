@@ -16,6 +16,7 @@ MONTHLY rather than three near-identical snapshots. Retention
 count independently (7 daily / 4 weekly / 12 monthly).
 """
 
+import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
@@ -23,6 +24,7 @@ from sqlmodel import select
 
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
+from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 
 if TYPE_CHECKING:
@@ -32,6 +34,11 @@ logger = get_logger(__name__)
 
 # How often (seconds) to re-check whether a snapshot tier is due.
 _CHECK_INTERVAL_S: float = 300.0  # 5 minutes
+
+# How long a failed snapshot pauses the schedule. A failure records no
+# snapshot, so its tier stays due; the usual causes (a full disk, a folder that
+# cannot be written) outlast one check, and every attempt copies the database.
+RETRY_AFTER_FAILURE_S: float = 3600.0
 
 # Automatic (GFS-tiered) snapshot kinds.
 _AUTO_KINDS: tuple[str, ...] = ("DAILY", "WEEKLY", "MONTHLY")
@@ -56,6 +63,7 @@ class EnsureGfsSnapshotFinder(BaseTaskFinder):
         """
         super().__init__()
         self._vault = vault
+        self._paused_until = 0.0
 
     def finder_name(self) -> str:
         return "EnsureGfsSnapshotFinder"
@@ -65,6 +73,8 @@ class EnsureGfsSnapshotFinder(BaseTaskFinder):
 
     def find_task(self):
         if not self._vault.daily_snapshots_enabled:
+            return None
+        if time.monotonic() < self._paused_until:
             return None
         if not self._due(_CHECK_INTERVAL_S):
             return None
@@ -88,6 +98,22 @@ class EnsureGfsSnapshotFinder(BaseTaskFinder):
         from pixlstash.tasks.ensure_gfs_snapshot_task import EnsureGfsSnapshotTask
 
         return EnsureGfsSnapshotTask(self._vault, kind)
+
+    def on_task_complete(self, task, error) -> None:
+        """Pause the schedule after a snapshot that ran and failed.
+
+        A cancelled task never ran, so it does not pause the schedule.
+        """
+        super().on_task_complete(task, error)
+        if error is None or isinstance(error, TaskCancelledError):
+            return
+        self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
+        logger.warning(
+            "EnsureGfsSnapshotFinder: the automatic snapshot failed (%s); "
+            "trying again in %d s.",
+            error,
+            RETRY_AFTER_FAILURE_S,
+        )
 
     @staticmethod
     def _due_kind(now: datetime, auto_snapshots: list) -> Optional[str]:
