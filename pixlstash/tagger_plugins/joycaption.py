@@ -954,8 +954,9 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = []
                 continue
             try:
-                image = Image.open(path_str).convert("RGB")
-                image = _resize_to_max_dim(image, max_dim=512)
+                image = Image.open(path_str)
+                image.draft("RGB", (512, 512))
+                image = _resize_to_max_dim(image.convert("RGB"), max_dim=512)
                 batch_paths.append(path_str)
                 batch_images.append(image)
                 if len(batch_paths) >= tag_batch_size:
@@ -1007,8 +1008,9 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = None
                 continue
             try:
-                image = Image.open(path_str).convert("RGB")
-                image = _resize_to_max_dim(image, max_dim=640)
+                image = Image.open(path_str)
+                image.draft("RGB", (640, 640))
+                image = _resize_to_max_dim(image.convert("RGB"), max_dim=640)
                 caption = self.service.generate_caption(image, desc_prompt, parameters)
                 logger.debug(
                     "[JoyCaption] Described %s → %s",

@@ -1,5 +1,6 @@
 """Tests for TaggerPluginManager and first-party plugin schemas."""
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -8,7 +9,7 @@ from PIL import Image
 from pixlstash.db_models.tag_prediction import feeds_anomaly_score
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
-from pixlstash.tagger_plugins import florence2
+from pixlstash.tagger_plugins import florence2, joycaption
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
@@ -442,3 +443,67 @@ def test_tag_scores_and_the_tagger_plugin_turn_a_picture_upright(sideways_photo)
     plugin.tag_images([sideways_photo], {})
 
     assert seen == [(20, 40), (20, 40)]
+
+
+def test_the_captioners_decode_a_large_jpeg_at_a_reduced_scale(tmp_path, monkeypatch):
+    """Florence-2 and JoyCaption shrink a picture to 512 or 640 pixels before
+    the model reads it, so a large JPEG is decoded at a reduced scale rather
+    than at full size first."""
+    path = str(tmp_path / "large.jpg")
+    Image.new("RGB", (2560, 1920), "white").save(path, quality=90)
+    decoded = []
+    for module in (florence2, joycaption):
+
+        def resize(image, max_dim, _resize=module._resize_to_max_dim):
+            decoded.append(image.size)
+            return _resize(image, max_dim)
+
+        monkeypatch.setattr(module, "_resize_to_max_dim", resize)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._model = object()
+    florence._infer_single = lambda image: "caption"
+    describer = joycaption.JoyCaptionPlugin()
+    describer._service = SimpleNamespace(
+        generate_caption=lambda image, *_args: "caption",
+        generate_captions_batch=lambda images, *_args: ["tag"] * len(images),
+    )
+
+    # With no processor the batch falls back to one picture at a time, so a
+    # set: a full-size decode on either path still shows.
+    def sizes(call):
+        decoded.clear()
+        call()
+        return set(decoded)
+
+    assert [
+        sizes(lambda: florence.generate_caption(path)),
+        sizes(lambda: florence.generate_captions_batch([path])),
+        sizes(lambda: describer.tag_images([path], {})),
+        sizes(lambda: describer.generate_descriptions([path], {})),
+    ] == [{(1280, 960)}] * 4
+
+
+def test_florence_loads_a_caption_batch_side_by_side(tmp_path, monkeypatch):
+    """Florence-2 loads a caption batch's pictures on a small pool, so the
+    worker waits for the slowest picture rather than for all of them in turn.
+    Two pictures meet at the barrier only if they are loaded at once."""
+    paths = [str(tmp_path / name) for name in ("a.jpg", "b.jpg")]
+    for path in paths:
+        Image.new("RGB", (64, 48), "white").save(path)
+    together = threading.Barrier(2, timeout=5)
+    met = []
+
+    def resize(image, max_dim, _resize=florence2._resize_to_max_dim):
+        if len(met) < 2:
+            together.wait()
+            met.append(image.size)
+        return _resize(image, max_dim)
+
+    monkeypatch.setattr(florence2, "_resize_to_max_dim", resize)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._model = object()
+    florence._infer_single = lambda image: "caption"
+
+    florence.generate_captions_batch(paths)
+
+    assert met == [(64, 48), (64, 48)]

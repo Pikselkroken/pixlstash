@@ -7,6 +7,7 @@ import re
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Callable, Optional
 
 from PIL import Image
@@ -31,6 +32,7 @@ logger = get_logger(__name__)
 
 FLORENCE_BATCH_SIZE_GPU = 32
 FLORENCE_BATCH_SIZE_CPU = 2
+FLORENCE_DECODE_THREADS = 4  # Threads a caption batch loads its pictures on
 FLORENCE_BASE_VRAM_MB = 900  # Florence-2-base model footprint (fp16 on GPU)
 FLORENCE_LARGE_FT_VRAM_MB = 2600  # Florence-2-large-ft footprint (0.77B, fp16 on GPU)
 FLORENCE_PER_IMAGE_VRAM_MB = 40  # Activation scratch per image in a GPU mini-batch
@@ -375,8 +377,9 @@ class Florence2Service:
                         logger.debug("Florence-2 caption (frame %d): %s", idx, caption)
                         break
             else:
-                image = Image.open(image_path).convert("RGB")
-                image = _resize_to_max_dim(image, max_dim=640)
+                image = Image.open(image_path)
+                image.draft("RGB", (640, 640))
+                image = _resize_to_max_dim(image.convert("RGB"), max_dim=640)
                 caption = self._infer_single(image)
                 if caption:
                     logger.debug("Florence-2 caption: %s", caption)
@@ -422,25 +425,36 @@ class Florence2Service:
             logger.error("Florence-2 model is not initialised")
             return {}
 
-        try:
-            valid_items = []
-            for image_path in image_paths:
-                if stop_event and stop_event.is_set():
-                    logger.debug(
-                        "Florence-2 generate captions batch stop-event reached, ending early"
-                    )
-                    return {}
-                try:
-                    image = Image.open(image_path).convert("RGB")
-                    image = _resize_to_max_dim(image, max_dim=640)
-                    valid_items.append((image_path, image))
-                except Exception as image_error:
-                    logger.error(
-                        "Florence-2 failed to load image for batch %s: %s",
-                        image_path,
-                        image_error,
-                    )
+        def load(image_path):
+            if stop_event and stop_event.is_set():
+                return None
+            try:
+                image = Image.open(image_path)
+                image.draft("RGB", (640, 640))
+                return _resize_to_max_dim(image.convert("RGB"), max_dim=640)
+            except Exception as image_error:
+                logger.error(
+                    "Florence-2 failed to load image for batch %s: %s",
+                    image_path,
+                    image_error,
+                )
+                return None
 
+        try:
+            # Pillow releases the GIL while it decodes and resizes, so the
+            # pictures load side by side.
+            with ThreadPoolExecutor(max_workers=FLORENCE_DECODE_THREADS) as pool:
+                loaded = list(pool.map(load, image_paths))
+            if stop_event and stop_event.is_set():
+                logger.debug(
+                    "Florence-2 generate captions batch stop-event reached, ending early"
+                )
+                return {}
+            valid_items = [
+                (image_path, image)
+                for image_path, image in zip(image_paths, loaded)
+                if image is not None
+            ]
             if not valid_items:
                 return {}
 
