@@ -71,7 +71,7 @@ describe("filterChips", () => {
     s.comfyuiModelFilter = ["flux1-dev.safetensors", "sdxl.ckpt"];
     s.sharedOnlyFilter = true;
     expect(chipText(s)).toEqual([
-      "Problem no character",
+      "Problem no person",
       "Problem in no set",
       "Sharing shared",
       "Score 3–4",

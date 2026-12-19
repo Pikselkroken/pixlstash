@@ -75,7 +75,7 @@ const createdShareResource = ref(null);
 // The route and the reveal wording for each kind of resource a share covers.
 const SHARE_RESOURCES = {
   picture_set: { route: "set", label: "picture set" },
-  character: { route: "character", label: "character" },
+  character: { route: "character", label: "person" },
   project: { route: "project", label: "project" },
 };
 
@@ -550,7 +550,7 @@ watch(
                   <template v-else-if="token.resource_type === 'character'">
                     <v-icon size="11">mdi-account-outline</v-icon>
                     {{
-                      token.resource_name ?? `Character #${token.resource_id}`
+                      token.resource_name ?? `Person #${token.resource_id}`
                     }}
                   </template>
                   <template v-else-if="token.resource_type === 'picture_set'">

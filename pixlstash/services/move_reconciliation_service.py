@@ -690,7 +690,10 @@ def apply_reviews(vault: "Vault", review_ids: list[int], **request_context) -> d
         op_type=OP_EXTERNAL_MOVE_RECONCILE,
         picture_ids=[],
         resolve_picture_ids=lambda session: _resolve_review_picture_ids(session, ids),
-        summary=f"Reconciled {len(ids)} move(s) made outside PixlStash",
+        summary=(
+            f"Reconciled {len(ids)} {'move' if len(ids) == 1 else 'moves'} "
+            "made outside PixlStash"
+        ),
         **request_context,
     )
     if skipped:

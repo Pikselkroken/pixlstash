@@ -2425,7 +2425,8 @@ def create_router(server) -> APIRouter:
             picture_ids=picture_ids,
             resolve_picture_ids=_current_members,
             expand_stacks=True,
-            summary=f"Replaced a set's members with {len(picture_ids)} picture(s)",
+            summary="Replaced a set's members with "
+            f"{operation_log_service.pictures_phrase(len(picture_ids))}",
             **operation_log_service.request_context(request),
         )
         if result is None:

@@ -245,7 +245,7 @@ import { colourEntry } from "../../utils/colourSwatches";
 import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
-  // "No character" and "In no set" only exist in All Pictures.
+  // "No person" and "In no set" only exist in All Pictures.
   allPicturesView: { type: Boolean, default: true },
   // The grid's view with no filters, pre-encoded (buildFilterCountBaseQuery),
   // for a swatch's "N at ≥10%"; null during a search, which has no count.
@@ -453,7 +453,7 @@ function problemEntries() {
   if (props.allPicturesView && !filters.noCharacterFilter) {
     out.push({
       key: "problem:no_character",
-      label: "No character",
+      label: "No person",
       field: "noCharacterFilter",
     });
   }

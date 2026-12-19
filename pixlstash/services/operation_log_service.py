@@ -558,7 +558,8 @@ def lifecycle_split(state: dict[str, dict]) -> tuple[list[int], list[int]]:
     return sorted(scrapheaped), sorted(restored)
 
 
-def _pictures(count: int) -> str:
+def pictures_phrase(count: int) -> str:
+    """Say ``1 picture`` or ``5 pictures``, for a summary a person reads."""
     return f"{count} picture" if count == 1 else f"{count} pictures"
 
 
@@ -572,7 +573,7 @@ def scrapheap_move_summary(before: dict, after: dict) -> Optional[str]:
     moved, _restored = lifecycle_split(after)
     if not moved:
         return None
-    return f"Moved {_pictures(len(moved))} to the Scrapheap"
+    return f"Moved {pictures_phrase(len(moved))} to the Scrapheap"
 
 
 def scrapheap_restore_summary(before: dict, after: dict) -> Optional[str]:
@@ -580,7 +581,7 @@ def scrapheap_restore_summary(before: dict, after: dict) -> Optional[str]:
     _moved, restored = lifecycle_split(after)
     if not restored:
         return None
-    return f"Restored {_pictures(len(restored))} from the Scrapheap"
+    return f"Restored {pictures_phrase(len(restored))} from the Scrapheap"
 
 
 def keep_cover_only_summary(stack_count: int, moved_count: int) -> str:
@@ -601,7 +602,9 @@ def keep_cover_only_summary(stack_count: int, moved_count: int) -> str:
         moved_count: Pictures actually soft-deleted to the Scrapheap.
     """
     stacks = f"{stack_count} stack" if stack_count == 1 else f"{stack_count} stacks"
-    return f"Kept the cover of {stacks} · {_pictures(moved_count)} to the Scrapheap"
+    return (
+        f"Kept the cover of {stacks} · {pictures_phrase(moved_count)} to the Scrapheap"
+    )
 
 
 def keep_recipes_only_summary(stack_count: int, moved_count: int) -> str:
@@ -610,7 +613,7 @@ def keep_recipes_only_summary(stack_count: int, moved_count: int) -> str:
     Same construction and the same rules as :func:`keep_cover_only_summary`.
     """
     stacks = f"{stack_count} stack" if stack_count == 1 else f"{stack_count} stacks"
-    return f"Kept recipes only for {stacks} · {_pictures(moved_count)} to the Scrapheap"
+    return f"Kept recipes only for {stacks} · {pictures_phrase(moved_count)} to the Scrapheap"
 
 
 def request_context(request, *, fallback_batch_id: Optional[str] = None) -> dict:

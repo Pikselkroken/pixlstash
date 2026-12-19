@@ -38,6 +38,8 @@ vi.mock("../../api/projects", () => ({
 
 import AddToEntityControl from "./AddToEntityControl.vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
+import { bulkAddPicturesToSet } from "../../api/pictureSets";
+import { addCharacterFaces } from "../../api/characters";
 
 const PEOPLE = [
   { id: 7, name: "Wren" },
@@ -139,6 +141,58 @@ describe("the pinned person block", () => {
       .find((b) => b.text() === "New set…");
     await create.trigger("click");
     expect(wrapper.emitted("create")).toEqual([[{ characterId: null, name: "" }]]);
+    wrapper.unmount();
+  });
+});
+
+// The server records each write, and the action receipt narrates it with Undo.
+// The control's own "Added to …" line was a second notice for the same action.
+describe("one notice for one write", () => {
+  function row(wrapper, name) {
+    return wrapper
+      .findAll('[role="option"]')
+      .find((o) => o.find(".ate-item-name").text() === name);
+  }
+
+  it("adds to a set without a line of its own, and ticks the row", async () => {
+    bulkAddPicturesToSet.mockResolvedValueOnce({ added: 2 });
+    const wrapper = await openPicker();
+    await row(wrapper, "Rainy neon streets").trigger("click");
+    await flushPromises();
+
+    expect(bulkAddPicturesToSet).toHaveBeenCalledWith(2, ["10", "11"]);
+    expect(row(wrapper, "Rainy neon streets").attributes("aria-selected")).toBe(
+      "true",
+    );
+    expect(wrapper.find(".ate-status").exists()).toBe(false);
+    expect(wrapper.find(".ate-shortcut-status").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("still says so when the pictures were in the set already", async () => {
+    bulkAddPicturesToSet.mockResolvedValueOnce({ added: 0 });
+    const wrapper = await openPicker();
+    await row(wrapper, "Rainy neon streets").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".ate-status").text()).toBe("Already in set");
+    wrapper.unmount();
+  });
+
+  it("assigns to a person without a line of its own", async () => {
+    addCharacterFaces.mockResolvedValueOnce({});
+    const wrapper = mount(AddToEntityControl, {
+      props: { type: "character", subjectIds: ["10"], backendUrl: "http://x" },
+      global: { stubs: { "v-icon": true, Tooltip: true, teleport: true } },
+      attachTo: document.body,
+    });
+    await wrapper.find(".ate-btn").trigger("click");
+    await flushPromises();
+    await row(wrapper, "Wren").trigger("click");
+    await flushPromises();
+
+    expect(addCharacterFaces).toHaveBeenCalledWith(7, ["10"]);
+    expect(wrapper.find(".ate-status").exists()).toBe(false);
     wrapper.unmount();
   });
 });

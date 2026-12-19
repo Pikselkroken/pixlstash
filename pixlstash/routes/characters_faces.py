@@ -443,7 +443,7 @@ def create_router(server) -> APIRouter:
                     [*(face_ids or []), *assignment_face_ids]
                 ),
                 expand_stacks=True,
-                summary="Assigned pictures to a character",
+                summary="Assigned pictures to a person",
                 **operation_log_service.request_context(request),
             )
         )
@@ -549,7 +549,7 @@ def create_router(server) -> APIRouter:
                 op_type="characters.unassign",
                 picture_ids=picture_ids,
                 resolve_picture_ids=_picture_ids_for_faces(face_ids),
-                summary="Unassigned pictures from a character",
+                summary="Unassigned pictures from a person",
                 **operation_log_service.request_context(request),
             )
         )

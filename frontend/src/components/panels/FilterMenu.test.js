@@ -237,14 +237,14 @@ describe("FilterMenu", () => {
     expect(store.tagFilter).toEqual(["hat"]);
   });
 
-  it("gives Problems no footer in All Pictures, and says why No character is off elsewhere", async () => {
+  it("gives Problems no footer in All Pictures, and says why No person is off elsewhere", async () => {
     const wrapper = await mountMenu();
     await openKind(wrapper, "Problems");
     expect(wrapper.find(".fm-sub .tbm-footer").exists()).toBe(false);
 
     await wrapper.setProps({ allPicturesView: false });
     expect(wrapper.find(".fm-sub .tbm-footer").text()).toBe(
-      "No character and In no set work in All Pictures.",
+      "No person and In no set work in All Pictures.",
     );
   });
 

@@ -2872,7 +2872,8 @@ def create_router(server) -> APIRouter:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"{len(blocked)} file(s) cannot be an adapter: {filename!r} {reason}."
+                f"{len(blocked)} {'file' if len(blocked) == 1 else 'files'} cannot be "
+                f"an adapter: {filename!r} {reason}."
             ),
         )
 

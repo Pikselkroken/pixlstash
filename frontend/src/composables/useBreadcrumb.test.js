@@ -177,7 +177,7 @@ describe("the routes that carry no project crumb are untouched", () => {
     // trail on every cold load into a person view. Pinned so that widening the
     // rule is a decision someone makes on purpose.
     expect(labels(trailFor({ name: "character", params: { id: "7" } }))).toEqual(
-      ["Global", "Character 7"],
+      ["Global", "Person 7"],
     );
     expect(labels(trailFor({ name: "set", params: { id: "9" } }))).toEqual([
       "Global",

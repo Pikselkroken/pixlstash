@@ -266,12 +266,12 @@ function scopeLabel(s) {
   }
   if (scope.character_id != null && scope.character_id !== "") {
     if (String(scope.character_id) === "UNASSIGNED") {
-      parts.push("Character: Unassigned");
+      parts.push("Person: Unassigned");
     } else {
       const c = store.characters.find(
         (x) => String(x.id) === String(scope.character_id),
       );
-      parts.push(`Character: ${c?.name ?? scope.character_id}`);
+      parts.push(`Person: ${c?.name ?? scope.character_id}`);
     }
   }
   return parts.length ? parts.join(" · ") : "Whole library";

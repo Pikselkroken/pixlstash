@@ -752,8 +752,13 @@ def register_routes(router, server):
                         for index, reason in list(failed_errors.items())[:5]
                     )
                     raise RuntimeError(
-                        f"None of the {len(uploaded_files)} file(s) could be "
-                        f"imported: {reasons}"
+                        (
+                            "The file could not be imported"
+                            if len(uploaded_files) == 1
+                            else f"None of the {len(uploaded_files)} files "
+                            "could be imported"
+                        )
+                        + f": {reasons}"
                     )
 
                 # Duplicates are instantly "processed" - credit them now so that

@@ -177,7 +177,7 @@ function without(list, value) {
  * The chips for the store's current filters, in strip order.
  *
  * @param {object} store the filter store
- * @param {{ allPicturesView?: boolean }} [view] "No character" and "In no
+ * @param {{ allPicturesView?: boolean }} [view] "No person" and "In no
  *   set" only exist in All Pictures, so a stale flag elsewhere is not shown
  *   as a filter.
  * @returns {Array<{ key: string, kind: string, value: string, term: ?string, swatch?: object, remove: Function }>}
@@ -281,7 +281,7 @@ export function filterChips(store, { allPicturesView = true } = {}) {
   }
 
   if (allPicturesView && store.noCharacterFilter) {
-    push("problem:no_character", "Problem", "no character", () => {
+    push("problem:no_character", "Problem", "no person", () => {
       store.noCharacterFilter = false;
     });
   }
