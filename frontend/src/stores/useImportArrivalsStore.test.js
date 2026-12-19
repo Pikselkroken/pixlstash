@@ -90,6 +90,37 @@ describe("useImportArrivalsStore (#2512)", () => {
     expect(run.stage).toBe("landed");
   });
 
+  it("keeps the reason a file failed on its tile", () => {
+    const store = useImportArrivalsStore();
+    const [song, broken, ok] = store.begin("r1", [
+      file("song.mkv"),
+      file("broken.png"),
+      file("ok.png"),
+    ]);
+    store.markChecking("r1");
+
+    store.applyOutcomes("r1", [
+      { key: song, outcome: "failed", picture_id: null, reason: "sound_only" },
+      {
+        key: broken,
+        outcome: "failed",
+        picture_id: null,
+        reason: "unreadable",
+      },
+      { key: ok, outcome: "new", picture_id: null, reason: null },
+    ]);
+
+    const run = store.runs[0];
+    const byName = Object.fromEntries(run.tiles.map((t) => [t.name, t]));
+    expect(byName["song.mkv"]).toMatchObject({
+      state: "failed",
+      reason: "sound_only",
+    });
+    expect(byName["broken.png"].reason).toBe("unreadable");
+    expect(byName["ok.png"].reason).toBeUndefined();
+    expect(run.counts.failed).toBe(2);
+  });
+
   it("turns a file the server skipped at staging into a not-supported tile", () => {
     const store = useImportArrivalsStore();
     const files = [file("ok.png"), file("bad.png")];

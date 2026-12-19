@@ -57,6 +57,7 @@ from pixlstash.db_models.character import Character
 from pixlstash.db_models.picture_set import PictureSet
 from pixlstash.db_models.project import Project
 from pixlstash.services.set_lock_service import locked_set_ids
+from pixlstash.utils.image_processing.image_utils import SoundOnlyError
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -90,9 +91,11 @@ _RELPATH_MAX_LEN = 4096
 
 # Why the one-shot import left a file out, chosen by what the file raised: the
 # reader raises ``ValueError`` for content it cannot decode as a picture or a
-# video, and a failed write or read raises ``OSError``. The exception's own
-# text can name a server path, so it goes to the server log instead.
+# video (``SoundOnlyError`` for a video with sound but no picture), and a
+# failed write or read raises ``OSError``. The exception's own text can name a
+# server path, so it goes to the server log instead.
 FILE_UNREADABLE_REASON = "Not a picture or video this library can read."
+SOUND_ONLY_REASON = "The file has sound but no picture."
 FILE_NOT_WRITTEN_REASON = "The file could not be written to the library."
 
 
@@ -202,6 +205,8 @@ def _reap_staging_sessions(server, now_ms: Optional[int] = None) -> None:
 
 def _file_failure_reason(exc: OSError | ValueError) -> str:
     """The sentence an import status gives for a file that raised *exc*."""
+    if isinstance(exc, SoundOnlyError):
+        return SOUND_ONLY_REASON
     if isinstance(exc, ValueError):
         return FILE_UNREADABLE_REASON
     return FILE_NOT_WRITTEN_REASON
@@ -333,6 +338,11 @@ class StagingOutcome(BaseModel):
     """The picture a duplicate or scrapheaped file matched, when known. A
     scrapheaped match is restored by the import."""
 
+    reason: Optional[Literal["unreadable", "sound_only"]] = None
+    """Why a ``failed`` file was not imported: ``sound_only`` for a video file
+    with sound but no picture, ``unreadable`` for anything else the import
+    could not read or write. ``None`` for every other outcome."""
+
 
 class StagingStatusResponse(BaseModel):
     """Progress/status for a staging session and its background import."""
@@ -380,13 +390,14 @@ class StagingStatusResponse(BaseModel):
     outcomes: list[StagingOutcome] = []
     """Per-file outcomes the import has decided so far, in the order it decided
     them, starting at the ``outcomes_from`` the caller asked for. Each is
-    ``{"key", "outcome", "picture_id"}``: ``key`` is the ``key`` form field the
+    ``{"key", "outcome", "picture_id", "reason"}``: ``key`` is the ``key`` form field the
     file was streamed with (``None`` when the client sent none; every entry
     extracted from one zip shares the zip's key), ``outcome`` is one of
     ``new`` (imported when the run commits), ``duplicate``, ``scrapheaped`` or
     ``failed``, and ``picture_id`` names the picture a duplicate or scrapheaped
     file matched (``None`` for a repeat inside the same batch, whose twin is
-    not inserted yet). Files a cancelled run never reached have no entry. This
+    not inserted yet), and ``reason`` says why a ``failed`` file was not
+    imported. Files a cancelled run never reached have no entry. This
     is what lets the grid mark each arriving tile as it is checked instead of
     reporting one total at the end (#2512)."""
 

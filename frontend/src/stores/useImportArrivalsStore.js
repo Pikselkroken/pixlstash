@@ -231,13 +231,15 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
 
   /**
    * Apply the server's per-file outcomes. A zip's entries all carry the zip's
-   * key, so its one tile settles on the best thing that happened inside it.
+   * key, so its one tile settles on the best thing that happened inside it. A
+   * failed file's `reason` (such as `sound_only`) stays on its tile, so the
+   * tile can say why.
    */
   function applyOutcomes(runId, outcomes) {
     const run = runById(runId);
     if (!run || !outcomes?.length) return;
     const byKey = new Map(run.tiles.map((tile) => [tile.key, tile]));
-    for (const { key, outcome, picture_id: pictureId } of outcomes) {
+    for (const { key, outcome, picture_id: pictureId, reason } of outcomes) {
       if (outcome === "new") run.counts.added += 1;
       else if (outcome === "duplicate") run.counts.duplicate += 1;
       else if (outcome === "scrapheaped") run.counts.scrapheaped += 1;
@@ -246,6 +248,7 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
       if (!tile || tile.state === "new") continue;
       tile.state = outcome === "failed" ? "failed" : outcome;
       tile.pictureId = pictureId ?? null;
+      if (outcome === "failed" && reason) tile.reason = reason;
     }
   }
 

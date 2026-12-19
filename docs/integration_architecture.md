@@ -2909,10 +2909,17 @@ so no summary line can overstate what happened):
 | `GET /pictures/import/staging/{id}/status` | the same four plus `cancelled_count`, and live per-file `outcomes[]` (below) |
 
 **Per-file outcomes on the staging path (#2512).** Each `file` part of `POST .../staging/{id}/files` may carry a
-`key` form field (same order); the status then returns `outcomes[]`, `{key, outcome, picture_id}` per file in the
-order the task decided it, `outcome` one of `new` / `duplicate` / `scrapheaped` / `failed`, `picture_id` the matched
-picture for the two match outcomes. `?outcomes_from=N` returns only the tail, so a poll costs what changed. A zip's
-entries share the zip's key; a cancelled run's unreached files have no entry.
+`key` form field (same order); the status then returns `outcomes[]`, `{key, outcome, picture_id, reason}` per file
+in the order the task decided it, `outcome` one of `new` / `duplicate` / `scrapheaped` / `failed`, `picture_id` the
+matched picture for the two match outcomes. `?outcomes_from=N` returns only the tail, so a poll costs what changed. A
+zip's entries share the zip's key; a cancelled run's unreached files have no entry.
+
+Every `failed` outcome says why in `reason`; every other outcome has `reason: null`. `sound_only` is a video file
+with sound but no picture (OpenCV read no frame and ffmpeg lists an audio stream and no video stream); `unreadable`
+is anything else the task could not hash, read or write. The arriving tile shows "Sound but no picture" or "Could not
+be read". The one-shot path gives the same split in `results[].error`: "The file has sound but no picture." Without
+ffmpeg a sound-only file is `unreadable`, because nothing else names the missing picture. The field is additive: an
+older client ignores it and shows "Could not be read".
 
 **Captions pair within one folder.** A `.txt` caption tags only the picture with the same stem in the same folder,
 on both import paths. On the staging path each `file` part may also carry a `relpath` form field (same order): the

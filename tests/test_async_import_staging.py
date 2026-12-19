@@ -18,6 +18,7 @@ import io
 import logging
 import os
 import queue
+import subprocess
 import tempfile
 import threading
 import time
@@ -39,8 +40,8 @@ from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
 from pixlstash.utils import atomic_write
-from pixlstash.utils.image_processing import image_utils
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing import ffmpeg_utils, image_utils
+from pixlstash.utils.image_processing.image_utils import ImageUtils, SoundOnlyError
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import upload_pictures_and_wait, wait_for_import_task
 
@@ -56,6 +57,21 @@ def _png_bytes(color=(100, 149, 237)) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _sound_only_bytes(tmp_path, name: str) -> bytes:
+    """A 1 s tone in a video container, with no video stream, made by ffmpeg."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, (
+        "No ffmpeg found: this test needs one to make a file with sound and no "
+        "picture. Put ffmpeg on PATH or set PIXLSTASH_FFMPEG to its absolute path."
+    )
+    path = tmp_path / name
+    subprocess.run(
+        [exe, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=1", str(path)],
+        check=True,
+    )
+    return path.read_bytes()
 
 
 def _make_set(srv, name="drop-set") -> int:
@@ -405,8 +421,8 @@ def test_staging_import_dedupes_identical_files(owner_server):
     assert status["imported_count"] == 1, status
     assert status["duplicate_count"] == 1, status
     assert status["outcomes"] == [
-        {"key": "tile-a", "outcome": "new", "picture_id": None},
-        {"key": "tile-b", "outcome": "duplicate", "picture_id": None},
+        {"key": "tile-a", "outcome": "new", "picture_id": None, "reason": None},
+        {"key": "tile-b", "outcome": "duplicate", "picture_id": None, "reason": None},
     ], status
 
     # The caller asks only for what it has not seen yet.
@@ -432,11 +448,99 @@ def test_staging_import_dedupes_identical_files(owner_server):
     assert r.status_code == 200, r.text
     status = _wait_for_stage(client, again_id, target=("completed",))
     assert status["outcomes"] == [
-        {"key": "tile-c", "outcome": "duplicate", "picture_id": picture_id},
+        {
+            "key": "tile-c",
+            "outcome": "duplicate",
+            "picture_id": picture_id,
+            "reason": None,
+        },
     ], status
 
     imported = _srv.vault.db.run_task(lambda s: s.query(Picture).count())
     assert imported == 1
+
+
+def test_a_staged_file_that_fails_says_why(owner_server, tmp_path):
+    """Each failed file's outcome names its reason, so its tile can say it: a
+    video file with sound but no picture says so, and other unreadable files
+    say they could not be read."""
+    srv, client = owner_server
+    names = ["song.mkv", "song.mp4", "song.webm"]
+    files = [(name, _sound_only_bytes(tmp_path, name)) for name in names]
+    files += [("broken.png", b"not a picture"), ("good.png", _png_bytes())]
+
+    r = client.post(f"{API}/pictures/import/staging", json={})
+    staging_id = r.json()["staging_id"]
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[
+            ("file", (name, data, "application/octet-stream")) for name, data in files
+        ],
+        data={"key": [name for name, _ in files]},
+    )
+    assert r.json()["staged"] == 5, r.text
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+
+    status = _wait_for_stage(client, staging_id, target=("completed",))
+    reasons = {o["key"]: (o["outcome"], o["reason"]) for o in status["outcomes"]}
+    assert reasons == {
+        "song.mkv": ("failed", "sound_only"),
+        "song.mp4": ("failed", "sound_only"),
+        "song.webm": ("failed", "sound_only"),
+        "broken.png": ("failed", "unreadable"),
+        "good.png": ("new", None),
+    }, status
+    assert (status["imported_count"], status["failed_count"]) == (1, 4), status
+    assert len(srv.vault.db.run_task(lambda s: s.exec(select(Picture.id)).all())) == 1
+
+
+def test_a_staged_file_that_cannot_be_hashed_says_it_could_not_be_read(
+    owner_server, monkeypatch
+):
+    """A file the import cannot even hash fails as unreadable, not without a
+    reason."""
+    _srv, client = owner_server
+
+    def held(path):
+        raise OSError(errno.EACCES, "held by another program", path)
+
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", staticmethod(held))
+    r = client.post(f"{API}/pictures/import/staging", json={})
+    staging_id = r.json()["staging_id"]
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("held.png", _png_bytes(), "image/png"))],
+        data={"key": ["tile-held"]},
+    )
+    assert r.json()["staged"] == 1, r.text
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+
+    status = _wait_for_stage(client, staging_id, target=("completed", "failed"))
+    assert status["outcomes"] == [
+        {
+            "key": "tile-held",
+            "outcome": "failed",
+            "picture_id": None,
+            "reason": "unreadable",
+        }
+    ], status
+
+
+def test_without_ffmpeg_a_sound_only_file_is_only_unreadable(tmp_path, monkeypatch):
+    """With no ffmpeg to ask, a video with no frame keeps the general reason,
+    because nothing says the file has sound and no picture."""
+    staged = tmp_path / "song.mkv"
+    staged.write_bytes(_sound_only_bytes(tmp_path, "made.mkv"))
+    monkeypatch.setattr(ffmpeg_utils, "ffmpeg_executable", lambda: None)
+    library = tmp_path / "library"
+    library.mkdir()
+
+    with pytest.raises(ValueError) as raised:
+        ImageUtils.create_picture_from_file(str(library), str(staged))
+
+    assert not isinstance(raised.value, SoundOnlyError)
 
 
 def test_staging_files_rejects_unsupported_extension(owner_server):
@@ -1382,6 +1486,17 @@ def test_direct_import_of_only_unreadable_files_fails_and_says_why(owner_server)
 
     assert status["status"] == "failed", status
     assert f"broken.png: {import_routes.FILE_UNREADABLE_REASON}" in status["error"]
+
+
+def test_direct_import_of_a_file_with_sound_but_no_picture_says_so(
+    owner_server, tmp_path
+):
+    """The one-shot import gives the same reason as the staged one."""
+    _srv, client = owner_server
+    status = _direct_import(client, {"song.mp4": _sound_only_bytes(tmp_path, "s.mp4")})
+
+    assert status["status"] == "failed", status
+    assert f"song.mp4: {import_routes.SOUND_ONLY_REASON}" in status["error"]
 
 
 def test_direct_import_counts_a_repeated_unreadable_file_once(owner_server, caplog):

@@ -273,3 +273,37 @@ describe("ArrivingTiles upload note", () => {
     }
   });
 });
+
+describe("ArrivingTiles failed reason", () => {
+  it("says a file with sound but no picture has no picture", async () => {
+    const store = useImportArrivalsStore();
+    const keys = store.begin("r1", [
+      new File(["x"], "song.mkv"),
+      new File(["y"], "broken.png"),
+    ]);
+    store.markChecking("r1");
+    store.applyOutcomes("r1", [
+      {
+        key: keys[0],
+        outcome: "failed",
+        picture_id: null,
+        reason: "sound_only",
+      },
+      {
+        key: keys[1],
+        outcome: "failed",
+        picture_id: null,
+        reason: "unreadable",
+      },
+    ]);
+    await mountTiles();
+
+    const [song, broken] = wrapper.findAll('[data-arriving-state="failed"]');
+    expect(song.text()).toContain("Sound but no picture");
+    expect(song.text()).not.toContain("Could not be read");
+    expect(song.find("[aria-label]").attributes("aria-label")).toBe(
+      "song.mkv: sound but no picture",
+    );
+    expect(broken.text()).toContain("Could not be read");
+  });
+});
