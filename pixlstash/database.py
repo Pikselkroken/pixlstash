@@ -41,7 +41,7 @@ from pixlstash.trusted_sqlite import TrustedSQLiteLocationError, create_private_
 from pixlstash.upgrade_notice import UpgradeNotice
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
-from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK
+from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.sqlite_uri import sqlite_url
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 
@@ -467,11 +467,12 @@ def _after_flush_layout_marker(session, flush_context) -> None:
     with session.no_autoflush:
         # Core UPDATE against the Table for the same reason the hash hook uses
         # one: it must not re-enter the ORM flush cycle that called it.
-        session.execute(
-            sa_update(Picture.__table__)
-            .where(Picture.__table__.c.id.in_(sorted(dirty_pids)))
-            .values(layout_check_due_at=due_at)
-        )
+        for chunk in chunked(sorted(dirty_pids)):
+            session.execute(
+                sa_update(Picture.__table__)
+                .where(Picture.__table__.c.id.in_(chunk))
+                .values(layout_check_due_at=due_at)
+            )
         for pid in dirty_pids:
             cached = session.identity_map.get((Picture, (pid,)))
             if cached is not None:
@@ -507,12 +508,13 @@ def _after_flush_smart_score_reset(session, flush_context) -> None:
     with session.no_autoflush:
         # Core UPDATE, as in the hooks above, so the flush cycle is not re-entered.
         table = Picture.__table__
-        session.execute(
-            sa_update(table)
-            .where(table.c.id.in_(sorted(dirty_pids)))
-            .where(table.c.smart_score.is_not(None))
-            .values(smart_score=None)
-        )
+        for chunk in chunked(sorted(dirty_pids)):
+            session.execute(
+                sa_update(table)
+                .where(table.c.id.in_(chunk))
+                .where(table.c.smart_score.is_not(None))
+                .values(smart_score=None)
+            )
         for pid in dirty_pids:
             cached = session.identity_map.get(identity_key(Picture, pid))
             if cached is not None:
