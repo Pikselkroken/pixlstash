@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Picture, Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
@@ -257,7 +257,8 @@ def ledger():
 
     ``live`` carries a human POS, a human NEG, a propagated POS and an unreviewed
     row; ``scrapped`` carries a human NEG and is on the Scrapheap. Nothing below
-    writes, except the confirm in the end-to-end test, which uses its own tag.
+    writes to them, except the confirm in the end-to-end test, which uses its own
+    tag. The Reset tags tests upload pictures of their own.
     """
     temp_dir, client, server = _setup()
     try:
@@ -423,3 +424,56 @@ def test_labels_refuses_a_read_token_and_not_the_owner(ledger):
     )
     assert scoped.get(f"/api/v1/pictures/{_live}/tag_predictions").status_code == 200
     assert scoped.get(LABELS).status_code == 403
+
+
+def _tag_names(client, pic_id):
+    resp = client.get(f"/pictures/{pic_id}/tags")
+    assert resp.status_code == 200, resp.text
+    return {t["tag"] for t in resp.json().get("tags", [])}
+
+
+def _reset_tags(client, pic_id):
+    # The bulk form queues no per-picture tagging pass, and the tagger's finder
+    # is detached here, so nothing writes tags back before the read.
+    resp = client.post("/pictures/reset_tags", json={"picture_ids": [pic_id]})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["count"] == 1
+
+
+def test_reset_tags_keeps_the_tags_a_person_added(ledger):
+    client, server, _live, _scrapped = ledger
+    pic_id = _upload_named(client, "TaggerTest.png")
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "rt-typed"})
+    assert resp.status_code == 200, resp.text
+
+    # The tagger wrote the tag first; the person then confirmed its prediction.
+    def seed(session):
+        session.add(Tag(picture_id=pic_id, tag="rt-confirmed", source="model"))
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    _seed_prediction(server, pic_id, "rt-confirmed")
+    resp = client.post(f"/pictures/{pic_id}/tag_predictions/rt-confirmed/confirm")
+    assert resp.status_code == 200, resp.text
+
+    _reset_tags(client, pic_id)
+
+    assert {"rt-typed", "rt-confirmed"} <= _tag_names(client, pic_id)
+
+
+def test_reset_tags_removes_the_taggers_tags_and_older_ones(ledger):
+    client, server, _live, _scrapped = ledger
+    pic_id = _upload_named(client, "TaggerTest2.png")
+
+    def seed(session):
+        session.add(Tag(picture_id=pic_id, tag="rt-model", source="model"))
+        # NULL: a tag from before the source was recorded, or a sidecar's.
+        session.add(Tag(picture_id=pic_id, tag="rt-older", source=None))
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    assert {"rt-model", "rt-older"} <= _tag_names(client, pic_id)
+
+    _reset_tags(client, pic_id)
+
+    assert not {"rt-model", "rt-older"} & _tag_names(client, pic_id)

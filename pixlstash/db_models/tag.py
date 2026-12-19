@@ -58,6 +58,13 @@ TAG_ENGINE_SENTINEL_PREFIX = "__tag:"
 TAG_SENTINEL_LIKE_PATTERN = r"\_\_tag%"
 TAG_SENTINEL_ESCAPE_CHAR = "\\"
 
+# Who put a tag on a picture (``Tag.source``). Reset tags removes the tagger's
+# rows and the rows of unknown origin, and keeps the ones a person added.
+# NULL means unknown: a row written before migration 0175, a sidecar or caption
+# file's tag, and a tag that undo or redo put back.
+TAG_SOURCE_MODEL = "model"
+TAG_SOURCE_HUMAN = "human"
+
 
 def make_tag_sentinel(engine_name: str | None = None) -> str:
     """Return the sentinel tag value for the given engine.
@@ -164,6 +171,8 @@ class Tag(LibraryScoped, table=True):
         )
     )
     tag: str = Field(index=True)
+    # TAG_SOURCE_MODEL, TAG_SOURCE_HUMAN, or NULL when the origin is unknown.
+    source: Optional[str] = Field(default=None, nullable=True)
 
     __table_args__ = (UniqueConstraint("picture_id", "tag"),)
 

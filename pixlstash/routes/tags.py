@@ -9,6 +9,7 @@ from pixlstash.db_models import (
     Tag,
     TAG_SENTINEL_LIKE_PATTERN,
     TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SOURCE_HUMAN,
     is_tag_sentinel,
 )
 from pixlstash.event_types import EventType
@@ -303,7 +304,9 @@ def create_router(server) -> APIRouter:
                         if sentinel is not None:
                             session.delete(sentinel)
                         if not any(t.tag == tag for t in pic.tags):
-                            pic.tags.append(Tag(tag=tag, picture_id=pic_id))
+                            pic.tags.append(
+                                Tag(tag=tag, picture_id=pic_id, source=TAG_SOURCE_HUMAN)
+                            )
                         session.add(pic)
                         # Manually applying an anomaly tag is a human POS decision.
                         record_human_label_if_relevant(session, pic_id, tag, POS)

@@ -26,6 +26,7 @@ from pixlstash.db_models import (
     PictureProjectMember,
     Project,
     Tag,
+    TAG_SOURCE_HUMAN,
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
@@ -1432,18 +1433,29 @@ def register_routes(router, server):
                         enforce_pictures_not_locked(
                             session, [pid], "replace tags on a locked picture"
                         )
-                        old_tags = session.exec(
-                            select(Tag.tag).where(Tag.picture_id == pid)
-                        ).all()
+                        old_sources = dict(
+                            session.exec(
+                                select(Tag.tag, Tag.source).where(Tag.picture_id == pid)
+                            ).all()
+                        )
                         with invalidate_on_anomaly_change(
                             session, [pid], context="replace picture tags"
                         ):
                             session.exec(delete(Tag).where(Tag.picture_id == pid))
+                            # A tag the list keeps keeps its source; a new one
+                            # is the person's.
                             session.add_all(
-                                [Tag(picture_id=pid, tag=t) for t in new_tags]
+                                [
+                                    Tag(
+                                        picture_id=pid,
+                                        tag=t,
+                                        source=old_sources.get(t, TAG_SOURCE_HUMAN),
+                                    )
+                                    for t in new_tags
+                                ]
                             )
                             session.flush()
-                        return list(old_tags)
+                        return list(old_sources)
 
                     old_tags, _ = operation_log_service.run_recorded_metadata_task(
                         server.vault,

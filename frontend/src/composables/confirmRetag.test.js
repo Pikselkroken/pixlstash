@@ -15,10 +15,15 @@ beforeEach(() => {
 afterEach(() => unregisterConfirmHost());
 
 describe("confirmRetag", () => {
-  it("warns that hand-added tags go too, pluralised for a selection", async () => {
+  it("says which tags go and which stay, pluralised for a selection", async () => {
     const one = confirmRetag(1);
     expect(activeConfirm.value.options.title).toBe("Retag this picture?");
-    expect(activeConfirm.value.options.message).toContain("added by hand");
+    expect(activeConfirm.value.options.message).toContain(
+      "Tags you add or confirm yourself are kept",
+    );
+    expect(activeConfirm.value.options.message).toContain(
+      "from before this version",
+    );
     resolveConfirm(false);
     await expect(one).resolves.toBe(false);
 

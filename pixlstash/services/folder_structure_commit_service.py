@@ -74,7 +74,7 @@ from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
-from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL, TAG_SOURCE_HUMAN
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.library_settings_service import seed_caption_suffixes
 from pixlstash.services.project_membership_service import (
@@ -1362,7 +1362,9 @@ def _link_pictures(
                 if (pic.id, tag_name) in existing_tags:
                     continue
                 existing_tags.add((pic.id, tag_name))
-                session.add(Tag(picture_id=pic.id, tag=tag_name))
+                session.add(
+                    Tag(picture_id=pic.id, tag=tag_name, source=TAG_SOURCE_HUMAN)
+                )
             session.add(pic)
 
 

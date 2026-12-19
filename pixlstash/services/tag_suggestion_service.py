@@ -24,7 +24,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, Tag
-from pixlstash.db_models.tag import is_tag_sentinel
+from pixlstash.db_models.tag import TAG_SOURCE_HUMAN, is_tag_sentinel
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.pixl_logging import get_logger
@@ -640,7 +640,13 @@ def _set_tag(
         for t in session.exec(select(Tag).where(Tag.picture_id == picture_id)).all():
             if is_tag_sentinel(t.tag):
                 session.delete(t)
-        session.add(Tag(picture_id=picture_id, tag=tag_value))
+        # An undo puts the tag back without knowing who first added it.
+        source = TAG_SOURCE_HUMAN if record else None
+        session.add(Tag(picture_id=picture_id, tag=tag_value, source=source))
+    elif present and record:
+        # Confirming a tag the tagger already wrote makes it the person's.
+        existing.source = TAG_SOURCE_HUMAN
+        session.add(existing)
     elif not present and existing is not None:
         session.delete(existing)
     if record:

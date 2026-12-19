@@ -466,6 +466,8 @@ List, create, update, delete characters; fetch reference picture set; list pictu
 ### `tags.py` / `tag_predictions.py`
 Add/remove user tags; bulk clear; confirm or reject model-predicted tags (`TagPrediction` → `Tag`).
 
+**Who added a tag (`Tag.source`, migration `0175_add_tag_source`).** A nullable column: `"model"` for a tag the tagger wrote, `"human"` for one a person added (`POST /pictures/{id}/tags`, the bulk add, the `PATCH` tag list, an accepted tag suggestion, folder names accepted as tags) or confirmed (confirming a prediction sets `"human"` on the tagger's existing row). NULL means unknown: every row from before the migration (no backfill), a sidecar or caption file's tag, and a tag that undo or redo put back (the operation log stores tag names only). Reset tags (`reset_pictures_tags`, the Retag gesture) deletes the `"model"` and NULL rows and keeps the `"human"` ones; the tagger then writes `"human"` again for a tag with a human POS ledger row. The field is not in the API: tag lists stay `{id, tag}`. Tests: `tests/test_tag_predictions_api.py`.
+
 **The label ledger in bulk (#2675).** `GET /tag_predictions/labels` pages through every `TagPrediction` row carrying a POS or NEG verdict (`tag_prediction_service.list_labels`), so a tool that trains or evaluates a tagger reads the verdicts from the library instead of keeping its own copy. It filters on `tag`, `label_source` (default `human`), `label_state` and `labeled_since`, leaves out pictures on the Scrapheap, and orders by prediction id. `OWNER_ONLY`, and on `READ_BLOCKED_GET_PATHS`. Read-only. Contract: `docs/integration_architecture.md` §2.8. Tests: `tests/test_tag_predictions_api.py`.
 
 ### `projects.py`, `picture_sets.py`, `stacks.py`

@@ -1,7 +1,9 @@
 import { useConfirm } from "./useConfirm";
 
-// Retag deletes every tag on a picture, hand-added ones included (owner
-// decision, #1357), so every retag gesture asks first.
+// Retag deletes the tags the tagger wrote and the ones of unknown origin
+// (caption files, tags from before tag sources were recorded). Tags a person
+// added or confirmed stay. Older hand-added tags still go, so every retag
+// gesture asks first.
 // ponytail: dismissal lives in localStorage, so it is per browser and has no
 // "reset warnings" control; move it to user config if one is ever built.
 const HIDE_KEY = "pixlstash:hideRetagWarning";
@@ -33,7 +35,7 @@ export function confirmRetag(count) {
   const many = count !== 1;
   return useConfirm().confirm({
     title: many ? `Retag ${count} pictures?` : "Retag this picture?",
-    message: `This removes all of ${many ? "their" : "its"} tags, including ones you added by hand, and tags ${many ? "them" : "it"} again.`,
+    message: `This removes the tags PixlStash gave ${many ? "them" : "it"} and tags ${many ? "them" : "it"} again. Tags you add or confirm yourself are kept. Tags from caption files, and tags from before this version, are removed too.`,
     confirmLabel: "Retag",
     danger: true,
     onDontShowAgain: hide,

@@ -20,6 +20,7 @@ from sqlmodel import Session, delete, select
 from pixlstash.db_models import (
     TAG_SENTINEL_ESCAPE_CHAR,
     TAG_SENTINEL_LIKE_PATTERN,
+    TAG_SOURCE_HUMAN,
     Picture,
     Tag,
 )
@@ -190,7 +191,9 @@ def add_tag_in_session(
                 ),
             )
         )
-        session.add_all(Tag(picture_id=pid, tag=tag) for pid in touched)
+        session.add_all(
+            Tag(picture_id=pid, tag=tag, source=TAG_SOURCE_HUMAN) for pid in touched
+        )
         # A content tag is labelled only where the tagger already predicted it.
         if is_anomaly_label(tag):
             labelled = touched

@@ -106,7 +106,7 @@ from pixlstash.db_models.dedup import (
 )
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.operation import STATUS_APPLIED, Operation
-from pixlstash.db_models.tag import Tag, is_tag_sentinel
+from pixlstash.db_models.tag import TAG_SOURCE_HUMAN, Tag, is_tag_sentinel
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
@@ -413,15 +413,22 @@ def apply_metadata_union_in_session(
 
     # --- Tags: every member gains every real tag any member carries ---
     tag_rows = session.exec(
-        select(Tag.picture_id, Tag.tag).where(Tag.picture_id.in_(picture_ids))
+        select(Tag.picture_id, Tag.tag, Tag.source).where(
+            Tag.picture_id.in_(picture_ids)
+        )
     ).all()
     tags_by_picture: dict[int, set[str]] = {pid: set() for pid in picture_ids}
     union: set[str] = set()
-    for picture_id, tag in tag_rows:
+    # A copied tag keeps its source, so Reset treats every copy alike. If one
+    # member's copy is the person's, so is each new copy.
+    source_of: dict[str, str | None] = {}
+    for picture_id, tag, source in tag_rows:
         if is_tag_sentinel(tag):
             continue
         tags_by_picture.setdefault(int(picture_id), set()).add(str(tag))
         union.add(str(tag))
+        if source_of.get(str(tag)) != TAG_SOURCE_HUMAN:
+            source_of[str(tag)] = source
     tags_added = 0
     # A copied flaw tag lets the scorer charge that member's prediction for it.
     with invalidate_on_anomaly_change(
@@ -433,7 +440,7 @@ def apply_metadata_union_in_session(
     ):
         for picture_id in picture_ids:
             for tag in sorted(union - tags_by_picture.get(picture_id, set())):
-                session.add(Tag(picture_id=picture_id, tag=tag))
+                session.add(Tag(picture_id=picture_id, tag=tag, source=source_of[tag]))
                 tags_added += 1
 
     # --- Score: lift every member to the highest rating in the group ---

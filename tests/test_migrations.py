@@ -2983,3 +2983,36 @@ def test_0165_clears_every_stored_metadata_hash():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             stored = conn.execute("SELECT metadata_hash FROM picture").fetchall()
         assert stored == [(None,)]
+
+
+def test_0175_adds_tag_source_to_a_populated_vault():
+    """The column arrives with every existing tag as NULL (no backfill), the
+    downgrade drops it, and a re-run is a no-op."""
+    previous = "0170_add_skin_detail_paint"
+
+    def present_columns(conn):
+        return {row[1] for row in conn.execute("PRAGMA table_info(tag)")}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert "source" not in present_columns(conn)
+            insert_minimal_row(conn, "picture", id=1, file_path="tagged.png")
+            insert_minimal_row(conn, "tag", picture_id=1, tag="typed")
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute("SELECT tag, source FROM tag").fetchall() == [
+                ("typed", None)
+            ]
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr
