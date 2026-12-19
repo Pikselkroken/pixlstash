@@ -154,7 +154,8 @@
           >
             <v-icon size="16" class="stf-row-icon">mdi-text-search</v-icon>
             <span class="stf-row-label"
-              >Search descriptions and text for “{{ query }}”</span
+              >Search descriptions and text for
+              {{ quoteQuery(query, "“", "”") }}</span
             >
             <span class="stf-row-keys"><KeyCap k="Enter" /></span>
           </div>
@@ -243,6 +244,7 @@ import {
 } from "../../composables/useFilterCounts";
 import { colourEntry } from "../../utils/colourSwatches";
 import { isImeKey } from "../../utils/keyboard";
+import { quoteQuery } from "../../utils/quoteQuery";
 
 const props = defineProps({
   // "No character" and "In no set" only exist in All Pictures.

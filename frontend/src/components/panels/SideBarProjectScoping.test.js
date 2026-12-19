@@ -700,6 +700,18 @@ describe("Find in library (#2448)", () => {
     expect(wrapper.vm.findQuery).toBe("");
     wrapper.unmount();
   });
+
+  it("quotes a quoted phrase once", async () => {
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    await wrapper.find('[data-testid="sidebar-find"]').setValue('"red apple"');
+    // The shallow mount stubs the Search pictures button, which quotes the
+    // words through the same call.
+    expect(wrapper.find(".sidebar-find-none p").text()).toBe(
+      "No project, person or set is called “red apple”.",
+    );
+    wrapper.unmount();
+  });
 });
 
 describe("a project's move menus", () => {

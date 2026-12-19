@@ -150,6 +150,7 @@ import {
   useViewStore,
 } from "../../stores/useViewStore";
 import { isImeKey } from "../../utils/keyboard";
+import { quoteQuery } from "../../utils/quoteQuery";
 
 // Publishes id → name maps for the ImageGrid breadcrumb. The sidebar is the
 // authoritative name source (it fetches these lists); see useEntityNamesStore.
@@ -5674,9 +5675,13 @@ defineExpose({
             <kbd class="sidebar-kbd kbd-or">Esc</kbd> clears
           </div>
           <div v-else-if="isFinding" class="sidebar-find-none" aria-live="polite">
-            <p>No project, person or set is called “{{ findQuery.trim() }}”.</p>
+            <p>
+              No project, person or set is called
+              {{ quoteQuery(findQuery, "“", "”") }}.
+            </p>
             <AppButton icon-left="magnify" @click="searchPicturesForFind"
-              >Search pictures for “{{ findQuery.trim() }}”</AppButton
+              >Search pictures for
+              {{ quoteQuery(findQuery, "“", "”") }}</AppButton
             >
           </div>
           <div

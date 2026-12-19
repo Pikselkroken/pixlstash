@@ -521,6 +521,15 @@ offers nothing, and the library-empty screen waits too. A failed fetch
 that refetches; the library-empty screen still shows then, because its claim
 rests on the summary count, not on the grid.
 
+A text search that found nothing names the search instead: *No pictures match
+"red apple"*, with "Try other words, or clear the search." under it. It names
+the filters too ("… with the current filters", and the clearing-filters line)
+only while the filter strip shows one (`filterStripVisible`), so the card never
+sends anyone looking for a filter that is not on. Every label that shows the
+query back in quotes (this card, the search pill, the search field's words row
+and the sidebar's Find) goes through `utils/quoteQuery.js`, which takes off a
+pair the person typed for a phrase, so the quotes are never doubled.
+
 The third, `totalAllPicturesCount === 0`, is **the first screen of every
 install**, and it gets `LibraryEmptyState.vue`. It used to read *"No pictures in
 the database. Add pictures by dragging them here."* Two things were wrong with

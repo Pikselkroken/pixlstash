@@ -1426,6 +1426,7 @@ import EmptyScrapHeap from "../widgets/EmptyScrapHeap.vue";
 import { inboxEmptyState, useInboxStore } from "../../stores/useInboxStore";
 import FilterStrip from "../panels/FilterStrip.vue";
 import { filterChips } from "../../utils/filterChips";
+import { quoteQuery } from "../../utils/quoteQuery";
 import Toolbar from "../panels/Toolbar.vue";
 import SelectionBar from "../panels/SelectionBar.vue";
 import GridActionPill from "../panels/GridActionPill.vue";
@@ -5447,7 +5448,7 @@ const searchStatus = computed(() => {
     return { count: n, label: n === 1 ? "match" : "matches" };
   }
   const query = (searchStore.searchQuery || "").trim();
-  const forQuery = query ? ` for "${query}"` : "";
+  const forQuery = query ? ` for ${quoteQuery(query)}` : "";
   // A failed fetch left nothing to count, so "No matches" or "0 similar faces"
   // would describe results nobody has seen. The empty-state card gives the
   // reason and the retry; the pill only says the search did not run.
@@ -8732,6 +8733,15 @@ const emptyStateTitle = computed(() => {
   if (isScrapheapView.value) {
     return "No pictures in the scrap heap";
   }
+  // A text search that found nothing names the search. It names the filters
+  // only when the filter strip shows one, since "the current filters" with
+  // none on sent people looking for a filter to clear.
+  if (searchStore.isSearchActive) {
+    const what = quoteQuery(searchStore.searchQuery);
+    return filterStripVisible.value
+      ? `No pictures match ${what} with the current filters`
+      : `No pictures match ${what}`;
+  }
   if (inboxEmpty.value) return inboxEmpty.value.title;
   // The `totalAllPicturesCount === 0` arm is what `LibraryEmptyState` now
   // answers; this branch is only reached for a view that has its own empty
@@ -8747,6 +8757,9 @@ const emptyStateSubtitle = computed(() => {
   }
   if (isScrapheapView.value) {
     return "Are all your pictures that good?";
+  }
+  if (searchStore.isSearchActive && !filterStripVisible.value) {
+    return "Try other words, or clear the search.";
   }
   if (inboxEmpty.value) return inboxEmpty.value.subtitle;
   return "Try clearing filters, adjusting your search, or switching sets.";
