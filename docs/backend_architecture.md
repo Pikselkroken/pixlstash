@@ -5495,7 +5495,7 @@ The engine is built in `VaultDatabase.__init__` and rebuilt by the restore path 
 
 | Setting | Value | Where | Why |
 |---|---|---|---|
-| Pool | `QueuePool size=5, max_overflow=10, pool_timeout=30` | SQLAlchemy default (not overridden) | Up to **15** concurrent connections, shared by the Starlette threadpool (handlers are plain `def`), the WorkPlanner finders, the TaskRunner workers and the writer thread. |
+| Pool | `QueuePool size=5, max_overflow=10, pool_timeout=30` | `SQLITE_POOL_SIZE`, `SQLITE_POOL_MAX_OVERFLOW` (SQLAlchemy's defaults, named); `pool_timeout` default | Up to **15** concurrent connections, shared by the Starlette threadpool (handlers are plain `def`), the WorkPlanner finders, the TaskRunner workers and the writer thread. `run_immediate_read_task` holds at most **14** of them (`VaultDatabase._read_slots`); a read past that waits up to `pool_timeout`, then raises SQLAlchemy's `TimeoutError`. The writer thread is the pool's only other user, so slow reads never make a write wait for a connection. |
 | `connect_args={"timeout": …}` | `SQLITE_BUSY_TIMEOUT_S = 30` | `create_engine` | sqlite3 turns this into `PRAGMA busy_timeout`. Its 5 s default is shorter than a background task's write transaction, so readers hit "database is locked" instead of waiting. |
 | `journal_mode` | `WAL` | `init_database` | Readers do not block the single writer. |
 | `synchronous` | `NORMAL` | `init_database` | Safe with WAL; avoids an fsync per commit. |
