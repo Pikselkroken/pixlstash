@@ -138,10 +138,10 @@ describe("inserting new pictures into the fetched rows", () => {
 
     await scoring.insertGridImagesById([10, 11, 12, 13, 14, 15]);
 
-    // A tie goes after the rows already holding that date, and after the
-    // arrivals before it; nothing passes the out-of-place row 4.
+    // A tie goes where the server puts it, by id in the sort's direction, so
+    // the newer pictures come first; nothing passes the out-of-place row 4.
     expect(lastFetchedGridImages.value.map((img) => img.id)).toEqual([
-      14, 11, 1, 15, 2, 3, 4, 10, 12, 5, 13,
+      14, 11, 1, 15, 12, 10, 2, 3, 4, 5, 13,
     ]);
     expect(triggerNewImageHighlight).toHaveBeenCalledWith([
       "10",
@@ -151,6 +151,78 @@ describe("inserting new pictures into the fetched rows", () => {
       "14",
       "15",
     ]);
+  });
+
+  // The server sorts by the sort's own column, puts a missing value (NULL)
+  // first ascending and last descending, and breaks ties by id in the same
+  // direction. A new import has no score yet.
+  it("puts an unrated picture where the server does under a score sort", async () => {
+    for (const [descending, rows, expected] of [
+      [
+        true,
+        [
+          { id: 5, score: 3 },
+          { id: 4, score: null },
+          { id: 3, score: null },
+        ],
+        [5, 9, 4, 3],
+      ],
+      [
+        false,
+        [
+          { id: 3, score: null },
+          { id: 4, score: null },
+          { id: 5, score: 3 },
+        ],
+        [3, 4, 9, 5],
+      ],
+    ]) {
+      const { scoring, lastFetchedGridImages } = mountScoring(
+        rows,
+        "SCORE",
+        descending,
+      );
+      listPicturesByIds.mockResolvedValueOnce([{ id: 9, score: null }]);
+
+      await scoring.insertGridImagesById([9]);
+
+      expect(lastFetchedGridImages.value.map((img) => img.id)).toEqual(
+        expected,
+      );
+    }
+  });
+
+  it("puts a picture by its pixel count under an image size sort", async () => {
+    const rows = [
+      { id: 1, width: 2000, height: 2000, score: null },
+      { id: 2, width: 1000, height: 1000, score: null },
+    ];
+    const { scoring, lastFetchedGridImages } = mountScoring(
+      rows,
+      "IMAGE_SIZE",
+      true,
+    );
+    listPicturesByIds.mockResolvedValueOnce([
+      { id: 9, width: 480, height: 360, score: null },
+    ]);
+
+    await scoring.insertGridImagesById([9]);
+
+    expect(lastFetchedGridImages.value.map((img) => img.id)).toEqual([1, 2, 9]);
+  });
+
+  it("moves a rated card among its equals by id, as the server does", async () => {
+    const rows = [
+      { id: 7, score: 3 },
+      { id: 2, score: 3 },
+      { id: 5, score: 1 },
+    ];
+    const { scoring, allGridImages } = mountScoring(rows, "SCORE", true);
+    allGridImages.value = rows.map((img, idx) => ({ ...img, idx }));
+
+    await scoring.applyScore(allGridImages.value[2], 3);
+
+    expect(allGridImages.value.map((img) => img.id)).toEqual([7, 5, 2]);
   });
 
   it("reads each row on screen a bounded number of times, however many arrive", async () => {
