@@ -60,6 +60,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.path_utils import lexically_within, path_is_within, real_path
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
@@ -405,6 +406,63 @@ def test_canonical_path_folds_case_where_the_filesystem_does(tmp_path, monkeypat
     monkeypatch.setattr(reference_folder_validator, "os", _CaseFoldingOs())
 
     assert canonical_path(str(real)) == canonical_path(shouted)
+
+
+class _WindowsOs:
+    r"""``os`` with Windows' path rules, for the validator module alone.
+
+    Swapped in for the module's own ``os`` name, for the reason
+    :class:`_CaseFoldingOs` gives. ``ntpath.realpath`` resolves nothing on
+    POSIX, so a ``\\?\`` prefix the caller wrote reaches the comparison as
+    Windows' ``realpath`` leaves it.
+    """
+
+    path = ntpath
+    sep = "\\"
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+@pytest.fixture
+def windows_validator(monkeypatch):
+    """The validator on Windows path rules, with the Windows blocklist."""
+    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: reference_folder_validator._WINDOWS_BLOCKLIST,
+    )
+
+
+@pytest.mark.parametrize(
+    "path", ["\\\\?\\C:\\Windows\\System32", "//?/c:/program files/App"]
+)
+def test_the_windows_blocklist_refuses_a_system_folder_behind_a_namespace_prefix(
+    path, windows_validator
+):
+    r"""Wrong if ``\\?\C:\Windows`` passes: it names ``C:\Windows``, and the
+    route behind the check goes on to list, scan or write there."""
+    assert validate_reference_folder_path(path) is not None
+
+
+def test_the_windows_blocklist_accepts_an_ordinary_folder_behind_a_namespace_prefix(
+    windows_validator,
+):
+    """The prefix is not itself a refusal."""
+    assert validate_reference_folder_path("\\\\?\\C:\\Pictures") is None
+
+
+def test_canonical_path_reads_a_namespace_prefix_as_the_folder_it_names(
+    windows_validator,
+):
+    r"""Wrong if ``\\?\C:\Photos`` and ``C:\Photos`` compare unequal: a second
+    reference folder over the same files, or one inside the data folder, is
+    then accepted as free."""
+    assert canonical_path("\\\\?\\C:\\Photos") == canonical_path("C:\\Photos")
+    assert canonical_path("\\\\?\\UNC\\nas\\photos") == canonical_path(
+        "\\\\nas\\photos"
+    )
 
 
 # ---------------------------------------------------------------------------

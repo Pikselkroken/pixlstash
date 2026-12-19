@@ -100,6 +100,21 @@ def _get_blocklist() -> frozenset[str]:
     return _LINUX_BLOCKLIST
 
 
+def _without_namespace_prefix(norm: str) -> str:
+    r"""*norm*, a case-folded path, without a Windows ``\\?\`` or ``\\.\`` prefix.
+
+    ``realpath`` keeps a ``\\?\`` prefix the caller wrote, so a string
+    comparison would read ``\\?\C:\Windows`` as a folder other than
+    ``C:\Windows``. A share's ``\\?\UNC\`` becomes the ``\\`` it stands for. A
+    resolved POSIX path starts with ``/`` and is returned as it is.
+    """
+    if norm.startswith("\\\\?\\unc\\"):
+        return "\\\\" + norm[len("\\\\?\\unc\\") :]
+    if norm.startswith(("\\\\?\\", "\\\\.\\")):
+        return norm[len("\\\\?\\") :]
+    return norm
+
+
 def validate_reference_folder_path(path: str) -> str | None:
     """Validate a proposed reference folder path.
 
@@ -125,7 +140,9 @@ def validate_reference_folder_path(path: str) -> str | None:
     # of them came to be missing it. `realpath` never raises: an unmounted or
     # not-yet-created path resolves as far as it exists, which keeps the Docker
     # pending-mount callers working.
-    norm = os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    norm = _without_namespace_prefix(
+        os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    )
 
     for allowed in (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA):
         allowed_norm = os.path.normcase(os.path.normpath(allowed))
@@ -200,11 +217,7 @@ def whole_disk_refusal(
         if norm in {pathmod.normcase(c) for c in _CONTAINER_ROOTS}:
             return _CONTAINER_REFUSAL
         return None
-    # `normcase` has lowered the prefix too.
-    if norm.startswith("\\\\?\\unc\\"):
-        norm = "\\\\" + norm[len("\\\\?\\unc\\") :]
-    elif norm.startswith(("\\\\?\\", "\\\\.\\")):
-        norm = norm[len("\\\\?\\") :]
+    norm = _without_namespace_prefix(norm)
     # Windows drops trailing dots and spaces from a name: `Users.` is `Users`.
     norm = "\\".join(part.rstrip(". ") or part for part in norm.split("\\"))
     drive, tail = ntpath.splitdrive(norm)
@@ -278,13 +291,16 @@ def canonical_path(path: str) -> str:
     registered root - the overlap this function exists to catch, reached by
     spelling instead of by symlink. It is identity on POSIX, so the gate cannot
     see the difference, which is exactly why it is applied unconditionally
-    rather than per-platform.
+    rather than per-platform. A Windows ``\\\\?\\`` prefix is dropped for the
+    same reason: ``\\\\?\\C:\\Photos`` is ``C:\\Photos`` spelled another way.
 
     Comparison only. The value is never stored or shown: a row keeps the real
     case so the scan walks the directory the owner named, and every refusal
     message quotes the caller's own spelling.
     """
-    return os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    return _without_namespace_prefix(
+        os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    )
 
 
 def data_folder_conflict_detail(
