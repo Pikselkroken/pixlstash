@@ -18,6 +18,7 @@ import stat
 import sys
 import tempfile
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -33,10 +34,12 @@ from pixlstash.db_models import (
     ReferenceFolder,
     Tag,
 )
+from pixlstash.event_types import EventType
 from pixlstash.routes.reference_folders import _validate_sidecar_suffix
 from pixlstash.server import Server
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
-from pixlstash.tasks import TaskType
+from pixlstash.tasks import TaskType, reference_folder_scan_task
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils import caption_file_utils, reference_folder_validator
@@ -644,6 +647,24 @@ def _picture(server, pic_id):
     return server.vault.db.run_task(lambda s: s.get(Picture, pic_id))
 
 
+def _announced_descriptions(server, monkeypatch):
+    """The picture ids of each descriptions_changed event sent from now on.
+
+    The grid's rail and an open lightbox re-read a picture's description on
+    that event.
+    """
+    announced: list = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if event_type == EventType.CHANGED_DESCRIPTIONS:
+            announced.append(data["picture_ids"])
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    return announced
+
+
 def _set_picture_sidecars(server, pic_id, *, tags_file=None, description_file=None):
     def _update(session: Session):
         pic = session.get(Picture, pic_id)
@@ -961,6 +982,220 @@ def test_a_tag_edit_keeps_the_accents_of_a_cp1252_tags_file(server, tmp_path):
         assert fh.read() == "café, crème brûlée, dog, cat".encode("utf-8")
 
 
+def _misread(server, tmp_path, *, tags=None, description=None, sync=True):
+    """A picture with Windows-1252 sidecars an older build read as UTF-8.
+
+    *tags* and *description* are ``(in the file, in the library)`` pairs.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=sync, sync_descriptions=sync)
+    img = _make_image(folder_dir, "cake.png")
+    pic_id = _index_picture(
+        server,
+        folder_id,
+        img,
+        tags=_split(tags[1]) if tags else [],
+        description=description[1] if description else None,
+    )
+    paths = {}
+    for kind, pair in (("tags", tags), ("description", description)):
+        if pair:
+            paths[kind] = Path(os.path.splitext(img)[0] + f"_{kind}.txt")
+            paths[kind].write_bytes(pair[0].encode("cp1252"))
+            os.utime(paths[kind], (1_700_000_000, 1_700_000_000))
+    _set_picture_sidecars(
+        server,
+        pic_id,
+        tags_file=str(paths["tags"]) if tags else None,
+        description_file=str(paths["description"]) if description else None,
+    )
+    return SimpleNamespace(
+        pic_id=pic_id,
+        scan=lambda: _run_scan(server, folder_id, folder_dir),
+        **paths,
+    )
+
+
+@pytest.mark.parametrize("sync", [True, False])
+def test_scan_restores_captions_an_older_build_misread(server, tmp_path, sync):
+    """The characters come back, and a file nobody edited is not touched."""
+    cake = _misread(
+        server,
+        tmp_path,
+        tags=("Café, dog", "caf\ufffd, dog"),
+        description=("Crème brûlée.\r\nThé", "Cr\ufffdme br\ufffdl\ufffde.\nTh\ufffd"),
+        sync=sync,
+    )
+    result = cake.scan()
+    assert result["caption_updated_picture_ids"] == [cake.pic_id]
+    # What the rail and an open lightbox re-read the description on.
+    assert result["description_updated_picture_ids"] == [cake.pic_id]
+    assert _picture_tags(server, cake.pic_id) == ["café", "dog"]
+    assert _picture(server, cake.pic_id).description == "Crème brûlée.\nThé"
+    assert cake.tags.read_bytes() == "Café, dog".encode("cp1252")
+    assert cake.description.read_bytes() == "Crème brûlée.\r\nThé".encode("cp1252")
+    assert cake.scan()["caption_updated_picture_ids"] == []
+
+
+def test_restored_captions_keep_edits_and_reach_their_files(server, tmp_path):
+    """Edits made while the captions were damaged stay and are written out."""
+    cake = _misread(
+        server,
+        tmp_path,
+        tags=("café, crème, dog", "caf\ufffd, cr\ufffdme, cat"),
+        description=("Un café noir", "Un caf\ufffd, tout noir"),
+    )
+    cake.scan()
+    assert _picture_tags(server, cake.pic_id) == ["café", "cat", "crème"]
+    assert sorted(_split(cake.tags.read_text("utf-8"))) == ["café", "cat", "crème"]
+    assert _picture(server, cake.pic_id).description == "Un café, tout noir"
+    assert cake.description.read_text("utf-8") == "Un café, tout noir"
+    # The scan knows its own write: nothing is left to read in.
+    assert cake.scan()["caption_updated_picture_ids"] == []
+
+
+def test_restored_tags_of_an_unsynced_folder_do_not_reach_the_file(server, tmp_path):
+    cake = _misread(server, tmp_path, tags=("café, dog", "caf\ufffd, cat"), sync=False)
+    cake.scan()
+    assert _picture_tags(server, cake.pic_id) == ["café", "cat"]
+    assert cake.tags.read_bytes() == "café, dog".encode("cp1252")
+
+
+def test_an_edit_committed_while_a_scan_restores_captions_is_kept(
+    server, tmp_path, monkeypatch
+):
+    """A caption changed after the scan read it is left for the next scan."""
+    cake = _misread(
+        server,
+        tmp_path,
+        tags=("café", "caf\ufffd"),
+        description=("Thé", "Th\ufffd"),
+        sync=False,
+    )
+
+    def edit_after(restore, edit):
+        def wrapper(*args):
+            result = restore(*args)
+            server.vault.db.run_task(edit)
+            return result
+
+        return wrapper
+
+    def add_tag(session: Session):
+        session.add(Tag(picture_id=cake.pic_id, tag="cat"))
+        session.commit()
+
+    def describe(session: Session):
+        session.get(Picture, cake.pic_id).description = "Th\ufffd vert"
+        session.commit()
+
+    for name, edit in (
+        ("restore_misread_tags", add_tag),
+        ("restore_misread_description", describe),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                reference_folder_scan_task,
+                name,
+                edit_after(getattr(caption_file_utils, name), edit),
+            )
+            assert cake.scan()["caption_updated_picture_ids"] == []
+
+    cake.scan()
+    assert _picture_tags(server, cake.pic_id) == ["café", "cat"]
+    assert _picture(server, cake.pic_id).description == "Thé vert"
+
+
+def test_a_locked_picture_keeps_its_misread_captions(server, tmp_path):
+    cake = _misread(
+        server,
+        tmp_path,
+        tags=("café, dog", "caf\ufffd, cat"),
+        description=("Thé", "Th\ufffd noir"),
+    )
+    _lock_picture(server, cake.pic_id)
+    cake.scan()
+    assert _picture_tags(server, cake.pic_id) == ["caf\ufffd", "cat"]
+    assert _picture(server, cake.pic_id).description == "Th\ufffd noir"
+    assert cake.tags.read_bytes() == "café, dog".encode("cp1252")
+
+
+@pytest.mark.parametrize(
+    ("raw", "tags", "expected"),
+    [
+        pytest.param(
+            "thé, thè".encode("cp1252"),
+            ["th\ufffd"],
+            (["thé", "thè"], False),
+            id="two tags the old read made one",
+        ),
+        pytest.param(
+            "thé".encode("cp1252"),
+            ["th\ufffd", "Thé"],
+            (["Thé"], True),
+            id="the right tag was typed in since",
+        ),
+        pytest.param(
+            b"\xef\xbb\xbfth\xe9, \x81",
+            ["th\ufffd"],
+            (["thé"], True),
+            id="a byte order mark, and a byte Windows-1252 lacks",
+        ),
+        pytest.param(
+            b"caf\xc3\xa9, \xf6l",
+            ["café", "\ufffdl"],
+            (["café", "öl"], False),
+            id="a tag in UTF-8 in the same file",
+        ),
+        pytest.param(
+            b"caf\xe9, \xa0, cat",
+            ["caf\ufffd", "\ufffd", "cat"],
+            (["cat", "café"], False),
+            id="a no-break space is no tag",
+        ),
+        pytest.param(
+            "th\ufffd".encode(), ["th\ufffd"], None, id="the file holds U+FFFD itself"
+        ),
+        pytest.param(
+            "dog, é".encode("cp1252"),
+            ["th\ufffd", "dog"],
+            None,
+            id="not a tag of the file",
+        ),
+    ],
+)
+def test_restore_misread_tags(tmp_path, raw, tags, expected):
+    path = tmp_path / "cat_tags.txt"
+    path.write_bytes(raw)
+    assert (
+        caption_file_utils.restore_misread_tags(tags, str(path), str(tmp_path))
+        == expected
+    )
+
+
+def test_restore_misread_description_keeps_a_character_read_right(tmp_path):
+    """UTF-8 and Windows-1252 in one word: only the damaged byte is changed."""
+    path = tmp_path / "cat_description.txt"
+    path.write_bytes("a 😀".encode() + b"\xe9t\xe9")
+    assert caption_file_utils.restore_misread_description(
+        "a 😀\ufffdt\ufffd", str(path), str(tmp_path)
+    ) == ("a 😀été", False)
+
+
+def test_restore_misread_description_leaves_a_word_it_cannot_tell(tmp_path):
+    path = tmp_path / "cat_description.txt"
+    path.write_bytes("thé ou thè, café".encode("cp1252"))
+
+    def restore(text):
+        return caption_file_utils.restore_misread_description(
+            text, str(path), str(tmp_path)
+        )
+
+    assert restore("th\ufffd ou th\ufffd, caf\ufffd") == ("thé ou thè, café", False)
+    assert restore("caf\ufffd, th\ufffd") == ("café, th\ufffd", True)
+    assert restore("th\ufffd") is None
+
+
 def _changed_outside(server, folder_id, folder_dir, tags, description):
     """A picture whose sidecars were read in and then edited outside PixlStash.
 
@@ -1192,11 +1427,13 @@ def test_a_locked_picture_keeps_its_tags_when_its_tags_file_changed_outside(
 
 
 def test_a_description_edit_reads_in_a_description_file_changed_outside(
-    server, tmp_path, caplog
+    server, tmp_path, caplog, monkeypatch
 ):
     """A description edit over a file edited outside is refused once, with the file read in.
 
-    Saving again replaces the file, and the next scan keeps that text.
+    Saving again replaces the file, and the next scan keeps that text. The
+    read-in and the save each announce a description change: the grid's rail
+    re-reads a picture's description only on that event.
     """
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
@@ -1204,10 +1441,12 @@ def test_a_description_edit_reads_in_a_description_file_changed_outside(
     pic_id, paths = _changed_outside(
         server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
     )
+    announced = _announced_descriptions(server, monkeypatch)
 
     with caplog.at_level(logging.INFO, logger="pixlstash.utils.service.caption_utils"):
         resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
     assert resp.status_code == 409, resp.text
+    assert announced == [[pic_id]]
     assert _picture(server, pic_id).description == "A black cat."
     assert (
         f"Picture {pic_id}: read in description file {paths['description']} "
@@ -1217,6 +1456,7 @@ def test_a_description_edit_reads_in_a_description_file_changed_outside(
 
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
     assert resp.status_code == 200, resp.text
+    assert announced == [[pic_id], [pic_id]]
     assert _read(paths["description"]) == "A tabby."
     _run_scan(server, folder_id, folder_dir)
     assert _picture(server, pic_id).description == "A tabby."
@@ -1480,6 +1720,29 @@ def test_repointing_a_mapped_folder_rewrites_its_picture_paths(
     pic = _picture(server, pic_id)
     assert pic.file_path == os.path.join(new_dir, "cat.png")
     assert pic.tags_file == os.path.join(new_dir, "cat_tags.txt")
+
+
+def test_a_scan_that_reads_in_a_description_file_announces_it(
+    server, tmp_path, monkeypatch
+):
+    """A description file edited outside is read in by the scan, and announced."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, _paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
+    )
+    announced = _announced_descriptions(server, monkeypatch)
+
+    result = _run_scan(server, folder_id, folder_dir)
+    server.vault._on_task_completed(
+        SimpleNamespace(
+            type="ReferenceFolderScanTask", status=TaskStatus.COMPLETED, result=result
+        ),
+        None,
+    )
+
+    assert _picture(server, pic_id).description == "A black cat."
+    assert announced == [[pic_id]]
 
 
 def test_a_locked_picture_keeps_its_description_when_its_file_changed_outside(
@@ -2688,7 +2951,7 @@ def test_relocate_reference_folder_preserves_relative_paths_and_hash(server, tmp
 
 
 def test_metadata_export_and_import_tags_and_descriptions_by_subfolder(
-    server, tmp_path
+    server, tmp_path, monkeypatch
 ):
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
@@ -2725,6 +2988,7 @@ def test_metadata_export_and_import_tags_and_descriptions_by_subfolder(
 
     _write(os.path.join(sub_dir, "in_tags.txt"), "changed, tags")
     _write(os.path.join(sub_dir, "in_description.txt"), "Changed description.")
+    announced = _announced_descriptions(server, monkeypatch)
     import_resp = client.post(
         f"/reference-folders/{folder_id}/metadata/import",
         json={"scope_path": sub_dir, "types": ["tags", "descriptions"]},
@@ -2732,4 +2996,5 @@ def test_metadata_export_and_import_tags_and_descriptions_by_subfolder(
     assert import_resp.status_code == 200
     assert _picture_tags(server, in_pic_id) == ["changed", "tags"]
     assert _picture(server, in_pic_id).description == "Changed description."
+    assert announced == [[in_pic_id]]
     assert _picture_tags(server, out_pic_id) == ["outside"]
