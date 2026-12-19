@@ -44,10 +44,16 @@ const MODELS_RAIL_KEY = "pixlstash:modelsRailOpen";
 // details beside it, so it defaults OPEN and is then however they left it.
 const LIGHTBOX_RAIL_KEY = "pixlstash:lightboxRailOpen";
 
+// The stars and hearts under the lightbox's filmstrip (#3826).
+const FILMSTRIP_RATINGS_KEY = "pixlstash:filmstripRatings";
+
 // The Tags view's Reviews inspector (Open | Archived | Stickers). It is about
 // the screen rather than a selection, so it defaults OPEN and is then however
 // the reader left it.
 const REVIEWS_RAIL_KEY = "pixlstash:reviewsRailOpen";
+
+// The lightbox's map of a zoomed picture, folded to a small button.
+const ZOOM_MAP_COLLAPSED_KEY = "pixlstash:zoomMapCollapsed";
 
 // Width: full sidebar vs. narrow icon dock. Set in Settings → Appearance.
 const SIDEBAR_DOCKED_KEY = "pixlstash:sidebarDocked";
@@ -65,7 +71,9 @@ export const useSidebarStore = defineStore("sidebar", () => {
   const workflowInspectorOpen = ref(loadFlag(WORKFLOW_INSPECTOR_KEY, true));
   const modelsRailOpen = ref(loadFlag(MODELS_RAIL_KEY, false));
   const lightboxRailOpen = ref(loadFlag(LIGHTBOX_RAIL_KEY, true));
+  const filmstripRatings = ref(loadFlag(FILMSTRIP_RATINGS_KEY, true));
   const reviewsRailOpen = ref(loadFlag(REVIEWS_RAIL_KEY, true));
+  const zoomMapCollapsed = ref(loadFlag(ZOOM_MAP_COLLAPSED_KEY, false));
   // Bumped by whichever screen owns a selection-describing inspector when its
   // selection changes to something NEW. The closed-inspector edge tab and the
   // rail toggle's glyph both play their one-shot nudge on it. A counter, like
@@ -142,9 +150,19 @@ export const useSidebarStore = defineStore("sidebar", () => {
     saveFlag(LIGHTBOX_RAIL_KEY, lightboxRailOpen.value);
   }
 
+  function toggleFilmstripRatings() {
+    filmstripRatings.value = !filmstripRatings.value;
+    saveFlag(FILMSTRIP_RATINGS_KEY, filmstripRatings.value);
+  }
+
   function toggleReviewsRail() {
     reviewsRailOpen.value = !reviewsRailOpen.value;
     saveFlag(REVIEWS_RAIL_KEY, reviewsRailOpen.value);
+  }
+
+  function toggleZoomMap() {
+    zoomMapCollapsed.value = !zoomMapCollapsed.value;
+    saveFlag(ZOOM_MAP_COLLAPSED_KEY, zoomMapCollapsed.value);
   }
 
   // A deep link's "show me": opened, not persisted. Opening the rail to answer
@@ -216,7 +234,9 @@ export const useSidebarStore = defineStore("sidebar", () => {
     workflowInspectorOpen,
     modelsRailOpen,
     lightboxRailOpen,
+    filmstripRatings,
     reviewsRailOpen,
+    zoomMapCollapsed,
     inspectorNudge,
     tasksPillRequest,
     countsRevision,
@@ -234,7 +254,9 @@ export const useSidebarStore = defineStore("sidebar", () => {
     setModelsRailOpen,
     toggleModelsRail,
     toggleLightboxRail,
+    toggleFilmstripRatings,
     toggleReviewsRail,
+    toggleZoomMap,
     showTasksTab,
     noteCountsChanged,
     showCardInInspector,
