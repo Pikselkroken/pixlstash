@@ -91,6 +91,12 @@ _PARAM_RE = re.compile(r'\s*(\w[\w \-/]{0,62}):\s*("(?:\\.|[^\\"])+"|[^,]*)(?:,|
 # ``<lora:name:weight>``; ``lyco`` is the LyCORIS extension's spelling of it.
 _EXTRA_NETWORK_RE = re.compile(r"<(lora|lyco):([^:>]+)((?::[^>]*)?)>", re.IGNORECASE)
 
+# What a removed tag leaves behind: commas with nothing between them, a space
+# before a comma, and a run of spaces. Tidied for reading only (`readable_prompt`).
+_EMPTY_ITEMS_RE = re.compile(r",(?:\s*,)+")
+_SPACE_BEFORE_COMMA_RE = re.compile(r"[ \t]+,")
+_SPACE_RUN_RE = re.compile(r"[ \t]{2,}")
+
 # `name [hash]`, how A1111 writes a refiner or a hires checkpoint.
 _NAME_WITH_HASH_RE = re.compile(r"^(.*?)\s*\[([0-9a-fA-F]+)\]$")
 
@@ -374,6 +380,24 @@ def reduce_a1111(metadata: Optional[dict]) -> Optional[A1111Recipe]:
         nodes["hires"] = _node("A1111HiresFix", widgets, assets, {"samples": "sampler"})
 
     return A1111Recipe(nodes=nodes, seed=_integer_text(fields.get("Seed")))
+
+
+def readable_prompt(text: Optional[str]) -> Optional[str]:
+    """A reduced prompt as a person reads it, or ``None`` if nothing is left.
+
+    :func:`reduce_a1111` removes each ``<lora:...>`` tag and leaves the commas
+    around it, so ``portrait, <lora:detail:0.75>, sharp`` reads
+    ``portrait, , sharp``. This drops the empty items and the stray spaces.
+
+    For display only. The reduced text is an instance widget, so changing it
+    in the reduction would move every A1111 picture to a new instance hash.
+    """
+    if not text:
+        return None
+    text = _EMPTY_ITEMS_RE.sub(",", text)
+    text = _SPACE_BEFORE_COMMA_RE.sub(",", text)
+    text = _SPACE_RUN_RE.sub(" ", text)
+    return text.strip(" \t\r\n,") or None
 
 
 def _integer_text(value: Optional[str]) -> Optional[str]:
