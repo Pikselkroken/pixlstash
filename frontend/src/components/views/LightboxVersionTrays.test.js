@@ -87,6 +87,25 @@ describe("LightboxVersionTrays", () => {
     expect(wrapper.emitted("tidy")).toBeUndefined();
   });
 
+  it("measures every tile before the focus, which may scroll the trays", async () => {
+    const wrapper = mountTrays();
+    const order = [];
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function () {
+      if (this.classList.contains("version-tile")) order.push(this.dataset.version);
+      return { left: 0 };
+    });
+    const focus = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(() => order.push("focus"));
+    try {
+      await button(wrapper, "Remove Original").trigger("click");
+      await flushPromises();
+    } finally {
+      rect.mockRestore();
+      focus.mockRestore();
+    }
+    // Where they stood, then where they stand, then the focus.
+    expect(order).toEqual(["1", "2", "3", "2", "3", "1", "focus"]);
+  });
+
   it("the quick ways keep After alone or the two compared, and say when the original goes", async () => {
     const wrapper = mountTrays();
     await button(wrapper, "Keep only 0.55").trigger("click");
@@ -224,6 +243,46 @@ describe("Lightbox - comparing versions", () => {
     expect(shown(wrapper)).toBe("3");
     expect(trays(wrapper).props()).toMatchObject({ beforeId: "2", afterId: "3" });
     expect(wrapper.get(".paint-compare-before").attributes("src")).toContain("/2.png");
+  });
+
+  it("shows the version picked last, whichever loads first", async () => {
+    const wrapper = await compareTwo();
+    const loads = {};
+    const had = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "decode");
+    Object.defineProperty(HTMLImageElement.prototype, "decode", {
+      configurable: true,
+      value() {
+        return new Promise((done) => (loads[/\/(\d+)\.png/.exec(this.src)[1]] = done));
+      },
+    });
+    const pick = (id, side) => trays(wrapper).vm.$emit("show", id, side);
+    const sides = () => {
+      const { beforeId, afterId } = trays(wrapper).props();
+      return [beforeId, afterId];
+    };
+    try {
+      pick("2", "after");
+      pick("1", "after");
+      loads[2]();
+      await flushPromises();
+      expect(sides()).toEqual(["3", "4"]);
+      // The other side changes while this one loads: both picks count.
+      pick("2", "before");
+      loads[1]();
+      await flushPromises();
+      expect(sides()).toEqual(["2", "1"]);
+      expect(shown(wrapper)).toBe("1");
+      // Back to the one on screen before another has loaded: it stays.
+      pick("4", "after");
+      pick("1", "after");
+      loads[4]();
+      await flushPromises();
+      expect(sides()).toEqual(["2", "1"]);
+      expect(shown(wrapper)).toBe("1");
+    } finally {
+      if (had) Object.defineProperty(HTMLImageElement.prototype, "decode", had);
+      else delete HTMLImageElement.prototype.decode;
+    }
   });
 
   it("Esc keeps them all, whatever tray they are in", async () => {

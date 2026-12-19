@@ -188,7 +188,6 @@ async function change(next, pressedId = null) {
   const easing = style.getPropertyValue("--ease-standard").trim() || "ease";
   const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
   for (const el of tiles()) {
-    if (el.dataset.version === pressedId) el.querySelector(".version-move")?.focus();
     const by = was.get(el.dataset.version) - el.getBoundingClientRect().left;
     if (by && !calm) {
       el.animate?.([{ transform: `translateX(${by}px)` }, { transform: "none" }], {
@@ -197,6 +196,9 @@ async function change(next, pressedId = null) {
       });
     }
   }
+  // Last: the focus may scroll the trays, and every tile is measured by now.
+  const pressed = pressedId && tiles().find((el) => el.dataset.version === pressedId);
+  if (pressed) pressed.querySelector(".version-move")?.focus();
 }
 </script>
 

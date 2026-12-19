@@ -6524,35 +6524,41 @@ async function readCompareVersions(opened) {
   compare.value = { ...opened, versions, going: [] };
 }
 
+/** The newest pick for each side, counted: an older one still loading gives way to it. */
+const newestPick = { before: 0, after: 0 };
+
 /** Puts a version on one side. The one already there, when it is the other side's, trades places with it. */
 async function showVersion(id, side) {
-  const current = compare.value;
-  if (!current?.versions || compareSideId(side) === id) return;
-  const other = side === "before" ? current.resultId : current.beforeId;
-  const [beforeId, resultId] =
-    other === id
-      ? [current.resultId, current.beforeId]
-      : side === "before"
-        ? [id, current.resultId]
-        : [current.beforeId, id];
-  const rowOf = (versionId) => current.versions.find((v) => v.id === versionId).row;
+  const pick = ++newestPick[side];
+  const versions = compare.value?.versions;
+  if (!versions || compareSideId(side) === id) return;
+  const rowOf = (versionId) => versions.find((v) => v.id === versionId).row;
+  // Read anew after the wait below: the other side may have got another version meanwhile.
+  const sides = () => {
+    const { beforeId, resultId } = compare.value;
+    if (id === (side === "before" ? resultId : beforeId)) return [resultId, beforeId];
+    return side === "before" ? [id, resultId] : [beforeId, id];
+  };
   // Decoded first, so the picture on screen goes straight from one version to the next.
-  if (resultId !== current.resultId) {
+  const [, loadId] = sides();
+  if (loadId !== compare.value.resultId) {
     const next = new Image();
-    next.src = buildFullImageSrc(rowOf(resultId));
+    next.src = buildFullImageSrc(rowOf(loadId));
     await next.decode?.().catch((err) =>
-      console.warn(`Could not load version ${resultId} ahead of showing it:`, err),
+      console.warn(`Could not load version ${loadId} ahead of showing it:`, err),
     );
-    if (compare.value !== current) return;
-    slotRowIn(rowOf(resultId), current.resultId);
+    if (compare.value?.versions !== versions || pick !== newestPick[side]) return;
   }
+  const shownId = compare.value.resultId;
+  const [beforeId, resultId] = sides();
+  if (resultId !== shownId) slotRowIn(rowOf(resultId), shownId);
   compare.value = {
-    ...current,
+    ...compare.value,
     beforeId,
     resultId,
     beforeSrc: buildFullImageSrc(rowOf(beforeId)),
   };
-  if (resultId !== current.resultId) setLightboxImageById(resultId);
+  if (resultId !== shownId) setLightboxImageById(resultId);
 }
 
 /** A version picked from a name's menu: the keyboard goes back to the name. */
