@@ -68,7 +68,10 @@ logger = get_logger(__name__)
 # bytes) from serving stale forever, which the previous header-less heuristic
 # caching allowed. `private` stops shared proxies caching access-controlled
 # thumbnails. FileResponse still emits ETag/Last-Modified for cheap 304s.
-_THUMBNAIL_CACHE_HEADERS = {"Cache-Control": "private, max-age=3600, must-revalidate"}
+_THUMBNAIL_CACHE_HEADERS = {
+    "Cache-Control": "private, max-age=3600, must-revalidate",
+    "X-Content-Type-Options": "nosniff",
+}
 
 
 # Dedicated, bounded pool for on-the-fly thumbnail generation (full-resolution

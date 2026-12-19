@@ -1610,6 +1610,45 @@ def test_nothing_is_stamped_in_a_library_with_no_layout(stamped):
     assert _due(session, stamped["picture_id"]) is None
 
 
+def test_a_flush_changing_more_pictures_than_sqlite_binds_stamps_them_all(stamped):
+    """One flush can change more pictures than SQLite binds values in one statement.
+
+    A smart set whose rule matches that many pictures adds every membership in
+    one flush. The tracker counts project and set memberships alike, so project
+    memberships stand in here. 32766 is SQLite's default cap, which the Python
+    bundled with the desktop app is built with; Debian's SQLite raises it, so
+    the test sets it.
+    """
+    import sqlite3
+
+    from sqlalchemy import func, insert
+
+    session = stamped["session"]
+    cap = 32766
+    session.connection().connection.driver_connection.setlimit(
+        sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, cap
+    )
+    session.connection().execute(
+        insert(Picture.__table__),
+        [
+            {"file_path": f"bulk/{i}.png", "original_file_name": f"{i}.png"}
+            for i in range(cap)
+        ],
+    )
+    session.add_all(
+        PictureProjectMember(picture_id=pid, project_id=stamped["other_project_id"])
+        for pid in session.exec(select(Picture.id)).all()
+    )
+    session.commit()
+
+    unstamped = session.exec(
+        select(func.count())
+        .select_from(Picture)
+        .where(Picture.layout_check_due_at.is_(None))
+    ).one()
+    assert unstamped == 0
+
+
 def test_a_person_landing_on_a_picture_stamps_it(stamped):
     """How an unfiled drop-to-person import leaves ``Unassigned`` on its own."""
     session = stamped["session"]

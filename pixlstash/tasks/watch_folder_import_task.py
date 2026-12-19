@@ -13,6 +13,7 @@ except ImportError:  # POSIX
     msvcrt = None
 
 from pixlstash.database import DBPriority
+from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
@@ -386,6 +387,33 @@ class WatchFolderImportTask(BaseTask):
                         "as picture %s",
                         file_path,
                         existing.id,
+                    )
+                    self._processed_count += 1
+                    continue
+
+                def in_deleted_file_log(session: Session, hash_value: str) -> bool:
+                    # The finder remembers the files it handed over only while the
+                    # server runs, so the ledger is what keeps a kept source of a
+                    # picture deleted forever out after a restart. The missing-file
+                    # purge writes the ledger too, for a picture whose file went
+                    # missing.
+                    deleted = session.exec(
+                        select(DeletedFileLog.id).where(
+                            DeletedFileLog.pixel_sha == hash_value
+                        )
+                    ).first()
+                    return deleted is not None
+
+                # A folder that deletes after import removes each file it takes,
+                # so a file there is one put in on purpose, and it is imported.
+                if not bool(
+                    candidate.get("delete_after_import", False)
+                ) and self._db.run_task(in_deleted_file_log, pixel_sha):
+                    logger.info(
+                        "Not importing watched file %s: its sampled hash matches "
+                        "a picture removed from the library, either deleted "
+                        "forever or dropped when its file went missing",
+                        file_path,
                     )
                     self._processed_count += 1
                     continue
