@@ -929,6 +929,9 @@ const noticeStore = useNoticeStore();
 // made in setup, so Pinia removes it when the view unmounts.
 
 const UNDO_REDO_ACTIONS = new Set(["undo", "redo", "undoTo", "undoBatchById"]);
+// Every dedup undo (stack, keep separate, reopen, split, unstack) reconciles
+// in place, on the queue, the Decided flip and the Mixed page alike. A
+// first-page reload sent the cursor to group 1 and lost the reviewer's place.
 const STACK_UNDO_ACTIONS = new Set(["undo", "undoTo", "undoBatchById"]);
 
 /**
@@ -967,9 +970,11 @@ function opsUndoActionTouches(name, args) {
 function stackUndoViewportSnapshot(touched) {
   const list = listEl.value;
   const top = Number(list?.scrollTop) || 0;
+  // The Mixed page unmounts the queue's list, so there is no scroll position
+  // to read. The hidden queue's cursor is the place to keep instead.
   const topIndex = Math.max(
     store.windowStart,
-    Math.floor(top / rowPitchPx.value),
+    list ? Math.floor(top / rowPitchPx.value) : store.focusIndex,
   );
   const anchor = store.groups[topIndex - store.windowStart] ?? null;
   return {
@@ -978,6 +983,7 @@ function stackUndoViewportSnapshot(touched) {
     anchorSignature: anchor?.signature ?? null,
     anchorOffset: top - topIndex * rowPitchPx.value,
     focusSignature: store.focusedGroup?.signature ?? null,
+    focusIndex: store.focusIndex,
     signatures: new Set(store.groups.map((group) => group.signature)),
     targetIds: new Set(
       touched
@@ -994,16 +1000,46 @@ function undoActionSucceeded(name, result) {
 }
 
 /**
- * Reconcile a restored stack verdict without losing the reviewer's place.
+ * Reconcile an undone dedup operation without losing the reviewer's place.
  * The store preserves the row/focus signatures; this final DOM pass preserves
  * the anchor's intra-row offset and applies `nearest` semantics to the returned
  * group, so it visibly pops back into its old context.
+ *
+ * The cursor moves to the returned group and the live region says so. When no
+ * group returned to this list (the undo took one away, or the group is outside
+ * the current lens), the cursor stays at the index it had, not at group 1.
  */
 async function reloadStackUndoInPlace(snapshot) {
   store.invalidateScopeCounts();
   await store.reloadWindowAround(snapshot.topIndex, {
     focusSignature: snapshot.focusSignature,
   });
+
+  const returned = store.groups
+    .map((group, local) => ({
+      group,
+      index: store.windowStart + local,
+    }))
+    .filter(({ group }) => {
+      if (snapshot.signatures.has(group.signature)) return false;
+      if (!snapshot.targetIds.size) return true;
+      return (group.candidates ?? []).some((candidate) =>
+        snapshot.targetIds.has(String(candidateId(candidate))),
+      );
+    })
+    .sort(
+      (a, b) =>
+        Math.abs(a.index - snapshot.topIndex) -
+        Math.abs(b.index - snapshot.topIndex),
+    );
+  const restored = returned[0];
+  if (restored) {
+    store.setFocus(restored.index);
+  } else if (
+    !store.groups.some((group) => group.signature === snapshot.focusSignature)
+  ) {
+    store.setFocus(snapshot.focusIndex);
+  }
   await nextTick();
 
   const list = listEl.value;
@@ -1031,24 +1067,6 @@ async function reloadStackUndoInPlace(snapshot) {
   onListScroll();
   await nextTick();
 
-  const returned = store.groups
-    .map((group, local) => ({
-      group,
-      index: store.windowStart + local,
-    }))
-    .filter(({ group }) => {
-      if (snapshot.signatures.has(group.signature)) return false;
-      if (!snapshot.targetIds.size) return true;
-      return (group.candidates ?? []).some((candidate) =>
-        snapshot.targetIds.has(String(candidateId(candidate))),
-      );
-    })
-    .sort(
-      (a, b) =>
-        Math.abs(a.index - snapshot.topIndex) -
-        Math.abs(b.index - snapshot.topIndex),
-    );
-  const restored = returned[0];
   if (restored) {
     const top = restored.index * rowPitchPx.value;
     const bottom = top + rowPitchPx.value;
@@ -1057,6 +1075,10 @@ async function reloadStackUndoInPlace(snapshot) {
       list.scrollTop = bottom - list.clientHeight;
     }
     onListScroll();
+    // Written after the focus watcher has run, which announces the bare
+    // position and would otherwise replace this sentence.
+    const n = restored.group.candidates?.length ?? 0;
+    announcement.value = `Group restored. Group ${restored.index + 1} of ${totalRows.value}, ${n} pictures.`;
   }
   store.refreshCounts();
 }
@@ -1067,12 +1089,7 @@ operationStore.$onAction(({ name, args, after }) => {
   if (!touched.some((op) => String(op?.op_type || "").startsWith("dedup."))) {
     return;
   }
-  const preserveStackUndo =
-    STACK_UNDO_ACTIONS.has(name) &&
-    !store.showingDecided &&
-    !store.showingMixed &&
-    touched.some((op) => op?.op_type === "dedup.stack");
-  const snapshot = preserveStackUndo
+  const snapshot = STACK_UNDO_ACTIONS.has(name)
     ? stackUndoViewportSnapshot(touched)
     : null;
   after(async (result) => {

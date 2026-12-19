@@ -1264,7 +1264,7 @@ describe("DuplicateQueue - undo puts the queue back", () => {
     wrapper.unmount();
   });
 
-  it("restores a stacked group inside the virtual window without losing the viewport or focus", async () => {
+  it("restores a stacked group inside the virtual window, keeps the viewport and focuses the group", async () => {
     const first = Array.from({ length: 200 }, (_, i) => group(`g${i + 1}`));
     const { wrapper, store } = await mountQueue(first, { total: 240 });
     const list = wrapper.find(".qlist");
@@ -1317,13 +1317,154 @@ describe("DuplicateQueue - undo puts the queue back", () => {
       limit: 200,
     });
     expect(store.windowStart).toBe(150);
-    expect(store.focusedGroup.signature).toBe("g175");
+    // The cursor lands on the group that came back, and says so.
+    expect(store.focusedGroup.signature).toBe("g99-restored");
+    expect(wrapper.find('[data-testid="dedup-announcement"]').text()).toBe(
+      "Group restored. Group 175 of 241, 2 pictures.",
+    );
     expect(store.isSelected("g174")).toBe(true);
     expect(store.isSelected("g175")).toBe(true);
     expect(list.element.scrollTop).toBe(170 * PITCH + 7);
     expect(
       wrapper.find('[data-testid="dedup-group-g99-restored"]').exists(),
     ).toBe(true);
+    wrapper.unmount();
+  });
+
+  // Every other dedup undo reconciles the same way. Each one used to reload
+  // the first page and leave the cursor on group 1, far from where the
+  // reviewer was working.
+  async function mountDeepQueue() {
+    const first = Array.from({ length: 200 }, (_, i) => group(`g${i + 1}`));
+    const mounted = await mountQueue(first, { total: 240 });
+    const list = mounted.wrapper.find(".qlist");
+    Object.defineProperty(list.element, "clientHeight", {
+      configurable: true,
+      value: 6 * PITCH,
+    });
+    mounted.store.setFocus(174);
+    await flushPromises();
+    list.element.scrollTop = 170 * PITCH + 7;
+    list.element.dispatchEvent(new window.Event("scroll"));
+    return { ...mounted, list };
+  }
+
+  /** The anchored window the server returns, optionally with one group back. */
+  function windowFrom(offset, rows, total) {
+    listGroups.mockClear();
+    listGroups.mockResolvedValue({
+      groups: rows,
+      total,
+      offset,
+      limit: 200,
+      scan: { status: "complete", scanned_pictures: 1, total_pictures: 1 },
+    });
+  }
+
+  const RESTORING_UNDOS = [
+    ["dedup.keep_separate", "Keep separate"],
+    ["dedup.split_stack", "Split stack"],
+  ];
+
+  for (const [opType, label] of RESTORING_UNDOS) {
+    it(`undo of ${label} keeps the queue's place and focuses the restored group`, async () => {
+      const { wrapper, store, list } = await mountDeepQueue();
+      __operationStoreMock.nextUndo = {
+        id: 11,
+        op_type: opType,
+        batch_id: "b2",
+        target_ids: [9900, 9901],
+      };
+      windowFrom(
+        150,
+        [
+          ...Array.from({ length: 24 }, (_, i) => group(`g${151 + i}`)),
+          group("g99-restored"),
+          ...Array.from({ length: 66 }, (_, i) => group(`g${175 + i}`)),
+        ],
+        241,
+      );
+
+      await runUndoAction("undo");
+      await flushPromises();
+      await wrapper.vm.$nextTick();
+
+      expect(listGroups).toHaveBeenCalledTimes(1);
+      expect(listGroups.mock.calls[0][0].offset).toBe(150);
+      expect(store.focusedGroup.signature).toBe("g99-restored");
+      expect(store.focusIndex).toBe(174);
+      expect(list.element.scrollTop).toBe(170 * PITCH + 7);
+      expect(wrapper.find('[data-testid="dedup-announcement"]').text()).toBe(
+        "Group restored. Group 175 of 241, 2 pictures.",
+      );
+      wrapper.unmount();
+    });
+  }
+
+  // Undoing a Clear decision sends the group back to Decided, so nothing
+  // returns to the queue. The cursor stays at the same index, not group 1.
+  it("undo of Reopen keeps the cursor at the same index when its group leaves the queue", async () => {
+    const { wrapper, store } = await mountDeepQueue();
+    expect(store.focusedGroup.signature).toBe("g175");
+    __operationStoreMock.nextUndo = {
+      id: 12,
+      op_type: "dedup.reopen",
+      batch_id: "b3",
+      target_ids: [17500, 17501],
+    };
+    windowFrom(
+      150,
+      [
+        ...Array.from({ length: 24 }, (_, i) => group(`g${151 + i}`)),
+        ...Array.from({ length: 65 }, (_, i) => group(`g${176 + i}`)),
+      ],
+      239,
+    );
+
+    await runUndoAction("undo");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    expect(listGroups).toHaveBeenCalledTimes(1);
+    expect(listGroups.mock.calls[0][0].offset).toBe(150);
+    expect(store.focusIndex).toBe(174);
+    expect(store.focusedGroup.signature).toBe("g176");
+    wrapper.unmount();
+  });
+
+  // Unstack is undone from the Mixed stacks page, where the queue's list is
+  // not mounted. The hidden queue keeps its place for the way back.
+  it("undo of Unstack on the Mixed stacks page keeps the hidden queue's place", async () => {
+    const { wrapper, store } = await mountDeepQueue();
+    listMixedStacks.mockResolvedValue(mixedPage([]));
+    await store.showMixedStacks();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".qlist").exists()).toBe(false);
+    __operationStoreMock.nextUndo = {
+      id: 13,
+      op_type: "dedup.unstack",
+      batch_id: "b4",
+      target_ids: [9900, 9901],
+    };
+    windowFrom(
+      154,
+      [
+        ...Array.from({ length: 20 }, (_, i) => group(`g${155 + i}`)),
+        group("g99-restored"),
+        ...Array.from({ length: 66 }, (_, i) => group(`g${175 + i}`)),
+      ],
+      241,
+    );
+
+    await runUndoAction("undo");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    expect(listGroups).toHaveBeenCalledTimes(1);
+    expect(listGroups.mock.calls[0][0].offset).toBe(154);
+    expect(store.focusedGroup.signature).toBe("g99-restored");
+    expect(store.focusIndex).toBe(174);
+    expect(store.showingMixed).toBe(true);
     wrapper.unmount();
   });
 

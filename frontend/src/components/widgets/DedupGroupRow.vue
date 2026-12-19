@@ -46,7 +46,9 @@
         :data-testid="lane.label ? `dedup-lane-${lane.key}` : undefined"
       >
         <div v-if="lane.label" class="glh section-label" aria-hidden="true">
-          <v-icon size="12">{{ lane.icon }}</v-icon>{{ lane.label }}
+          <v-icon size="12">{{ lane.icon }}</v-icon><span class="glh-text">{{
+            lane.label
+          }}</span>
         </div>
         <div
           v-if="lane.ghost"
@@ -167,7 +169,7 @@
         {{ bulk ? `Clear ${selectionCount} decisions` : "Clear decision" }}
       </AppButton>
     </div>
-    <div v-else class="gact">
+    <div v-else class="gact gact--choose">
       <!-- The two verdict buttons carry what the verdict COSTS, because neither
            one asks for a confirmation: stacking never deletes a file, and
            keeping separate is remembered for good. A user meeting the queue for
@@ -185,6 +187,9 @@
         :tabindex="focused ? 0 : -1"
         :disabled="busy || readOnly || noLegalStack"
         aria-keyshortcuts="Enter S"
+        :aria-label="
+          bulk ? `Stack ${selectionCount} groups` : verdictLabel.full
+        "
         :key-hint="showsVerdictKeys ? 'enter' : ''"
         :tooltip="
           noLegalStack
@@ -222,6 +227,7 @@
         :tabindex="focused ? 0 : -1"
         :disabled="busy || readOnly"
         aria-keyshortcuts="K"
+        :aria-label="bulk ? `Keep ${selectionCount} separate` : 'Keep separate'"
         :key-hint="showsVerdictKeys ? 'k' : ''"
         :tooltip="
           bulk
@@ -238,6 +244,8 @@
         data-testid="dedup-compare"
         :key-hint="focused ? 'c' : ''"
         :tabindex="focused ? 0 : -1"
+        :aria-label="`Compare all ${units.length}`"
+        :tooltip="`Open all ${units.length} side by side to compare them.`"
         @click.stop="emit('compare')"
       >
         Compare all {{ units.length }}
@@ -1110,10 +1118,11 @@ function onDblClick(event) {
   display: grid;
   /* Three columns - info | pictures | verdicts - per the owner's layout call
      (2026-07-29): the row reads left to right as "what this is, what's in it,
-     what to do about it". minmax(0, 1fr) on the middle is what makes the
-     picture strip scroll horizontally INSIDE its cell (one scrollbar per row)
-     instead of blowing the row wide, and no column ever wraps under another. */
-  grid-template-columns: minmax(150px, 190px) minmax(0, 1fr) auto;
+     what to do about it". The middle track's minimum is the lanes' floor
+     (.glanes), not their content, which is what makes the picture strip
+     scroll horizontally INSIDE its cell (one scrollbar per row) instead of
+     blowing the row wide. No column ever wraps under another. */
+  grid-template-columns: minmax(150px, 190px) minmax(auto, 1fr) auto;
   align-items: center;
   gap: var(--space-3) var(--space-5);
   /* Tight vertically, comfortable horizontally. The row's height is spent on
@@ -1300,17 +1309,26 @@ function onDblClick(event) {
    "Stays separate" sits beside it with a transparent border and the same
    vertical padding, so both lanes are one height and every row keeps the
    uniform pitch the queue samples its scroll spacers from. Both lanes shrink
-   and their strips scroll inside them. */
+   and their strips scroll inside them, down to a 96px floor each: wide
+   enough for the "move here" target's text and a slice of a picture to click.
+   The floor is reserved in the grid's middle track, so a squeezed row takes
+   the room from the info column first and never draws the buttons over a
+   lane (#4169). */
 .glanes {
   display: flex;
   align-items: stretch;
   gap: var(--space-5);
-  min-width: 0;
+  min-width: calc(2 * 96px + var(--space-5));
+}
+
+/* A decided row has one strip. */
+.glanes--plain {
+  min-width: 96px;
 }
 
 .glane {
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: 96px;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -1348,7 +1366,17 @@ function onDblClick(event) {
   align-items: center;
   gap: var(--space-2);
   height: var(--badge-size);
+  min-width: 0;
   white-space: nowrap;
+}
+
+/* A heading wider than its lane ends in an ellipsis inside the lane rather
+   than running under the next one. The lane's own name carries the full text
+   to assistive tech; the heading is aria-hidden. */
+.glh-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Olive marks the mark, never the label (style.css). */
@@ -1364,6 +1392,7 @@ function onDblClick(event) {
 .gghost {
   flex: 0 0 auto;
   width: 120px;
+  max-width: 100%;
   margin-top: var(--space-2);
   display: flex;
   align-items: center;
@@ -1442,6 +1471,45 @@ function onDblClick(event) {
 
   .gsl--short {
     display: inline;
+  }
+}
+
+/* ── The narrow row (#4169) ────────────────────────────────────────────────
+   The desktop app's smallest window with the inspector open leaves a row of
+   about 420px. Labelled buttons took half of it and left the lanes a few
+   pixels each. Below 600px the row stays three columns (owner call,
+   2026-07-29) and its height stays content-driven, but:
+
+   - the choice buttons go icon-only. Each keeps its full verb as its
+     accessible name and its tooltip, and the key chips go with the labels
+     (aria-keyshortcuts still names the keys);
+   - the info column gives back everything above its 150px floor: the lanes'
+     minimum is the row less that floor, one button and the two column gaps,
+     so the grid has nothing left to grow the info column with. On that
+     narrowest row this is about 200px: the two 96px lane floors and the
+     tighter gap between them.
+
+   A decided row keeps its labels: its column is as wide as the verdict text
+   above the Clear button, so an icon-only button would win it nothing. */
+@container grow (max-width: 600px) {
+  .gact--choose > button {
+    justify-content: center;
+    width: var(--control-h);
+    padding-inline: 0;
+  }
+
+  .gact--choose :deep(.app-btn__label),
+  .gact--choose :deep(.app-btn__keys) {
+    display: none;
+  }
+
+  .glanes {
+    gap: var(--space-3);
+    min-width: calc(100cqi - 150px - var(--control-h) - 2 * var(--space-5));
+  }
+
+  .glanes--plain {
+    min-width: 96px;
   }
 }
 </style>

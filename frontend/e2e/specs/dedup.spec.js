@@ -254,6 +254,93 @@ test.describe.serial('duplicates queue (§21)', () => {
     }
   })
 
+  // #4169: at the desktop app's minimum window (1024 px) with the inspector
+  // open, a row is about 450 px wide. The button column kept its labels, the
+  // middle column fell to about 15 px, and the "Stays separate" lane reached
+  // 2 px with its heading drawn past it. Container queries and layout only
+  // exist in a real browser, so this is the one place the 600 px step can be
+  // proved.
+  test('a row keeps both lanes in view at the minimum window with the inspector open', async ({
+    duplicates,
+  }) => {
+    const page = duplicates.page
+    await page.setViewportSize({ width: 1024, height: 900 })
+    await duplicates.goto()
+    const rail = page.locator('.dq-toolbar .tb-stats-btn')
+    const wasOpen = (await rail.getAttribute('aria-pressed')) === 'true'
+    if (!wasOpen) await rail.click()
+    await expect(rail).toHaveAttribute('aria-pressed', 'true')
+
+    try {
+      // A real picture in each lane, not the "move here" placeholder. The
+      // queue may still reload under the test (the scan it queued on open),
+      // which puts the picture back, so the move is retried until it holds.
+      const separate = duplicates.focusedRow.locator(
+        '[data-testid="dedup-lane-out"] .gthumb',
+      )
+      await expect(async () => {
+        if ((await separate.count()) === 0) await duplicates.pressKey('x')
+        await expect(separate).toHaveCount(1, { timeout: 2_000 })
+      }).toPass()
+      const fit = await duplicates.focusedRow.evaluate((row) => {
+        const box = (el) => el.getBoundingClientRect()
+        const lanes = ['in', 'out'].map((key) => {
+          const lane = row.querySelector(`[data-testid="dedup-lane-${key}"]`)
+          const l = box(lane)
+          const h = box(lane.querySelector('.glh'))
+          const strip = box(lane.querySelector('.gstrip'))
+          // What a click in the middle of the lane's visible strip lands on.
+          const hit = document.elementFromPoint(
+            (Math.max(strip.left, l.left) + Math.min(strip.right, l.right)) / 2,
+            (strip.top + strip.bottom) / 2,
+          )
+          return {
+            width: Math.round(l.width),
+            headInside: h.left >= l.left - 0.5 && h.right <= l.right + 0.5,
+            hitsPicture: Boolean(hit?.closest('.gthumb')),
+          }
+        })
+        const r = box(row)
+        const buttons = [...row.querySelectorAll('.gact > button')].map((b) => ({
+          width: Math.round(box(b).width),
+          inside: box(b).right <= r.right + 0.5,
+          name: b.getAttribute('aria-label'),
+        }))
+        const info = box(row.querySelector('.ginfo')).width
+        return {
+          row: Math.round(row.clientWidth),
+          overflow: Math.round(row.scrollWidth - row.clientWidth),
+          info: Math.round(info),
+          lanes,
+          buttons,
+        }
+      })
+
+      // The case only means something on a row the narrow step applies to.
+      expect(fit.row, 'the row is not at its narrow width').toBeLessThan(600)
+      expect(fit.overflow, 'the row spills sideways').toBeLessThanOrEqual(1)
+      expect(fit.info, 'the info column is above its floor').toBeLessThanOrEqual(150)
+      for (const [i, lane] of fit.lanes.entries()) {
+        expect(lane.width, `lane ${i} is under its floor`).toBeGreaterThanOrEqual(96)
+        // Inside its own lane, so the two headings cannot overlap.
+        expect(lane.headInside, `lane ${i} heading leaves its lane`).toBe(true)
+        expect(lane.hitsPicture, `lane ${i} picture cannot be clicked`).toBe(true)
+      }
+      expect(fit.buttons.map((b) => b.name)).toEqual([
+        'Stack 2',
+        'Keep separate',
+        'Compare all 3',
+      ])
+      for (const b of fit.buttons) {
+        // Icon-only: one control height square, and still on the row.
+        expect(b.width, `${b.name} is not icon-only`).toBe(28)
+        expect(b.inside, `${b.name} is off the row`).toBe(true)
+      }
+    } finally {
+      if (!wasOpen) await rail.click()
+    }
+  })
+
   test('Enter stacks the focused group, auto-advances and moves the badge', async ({
     duplicates,
     apiContext,

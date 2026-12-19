@@ -8633,6 +8633,21 @@ Three rules from the design are load-bearing and are easy to break by accident:
   The Decided page keeps one unframed strip. Every lane strip reserves the
   cursor rail's room and both lanes share one padding, so rows stay one pitch
   (`LANE_CHROME_PX` in the estimate).
+- **A narrow row keeps its three columns** (#4169). The row is a grid of
+  info (150 to 190px), lanes and buttons, and no column wraps under another
+  (owner call, 2026-07-29), so the row's height stays content-driven and one
+  pitch. The lanes' track reserves a floor instead of shrinking to its
+  content: each lane keeps 96px (`.glane`), and `.glanes` reserves two lanes
+  and their gap (one strip on the Decided page). A lane heading that does not
+  fit ends in an ellipsis inside its lane. Below a 600px row
+  (`@container grow`, after the 880 and 720px steps that shorten the Stack
+  label), the undecided row's three buttons go icon-only. Each keeps its
+  full verb as its accessible name and its tooltip, the key chips are hidden
+  (`aria-keyshortcuts` stays), and the info column gives back everything
+  above its 150px floor. At the desktop app's 1024px minimum with the
+  inspector open a row is about 450px: about 105 and 96px per lane, each
+  strip scrolling sideways. The Decided row keeps its labelled buttons.
+  `e2e/specs/dedup.spec.js` measures this in a real browser.
 - **`X` acts on the member cursor, not the cover.** `useDedupStore` keeps a
   per-group `cursorChoices` beside the cover: `cursorIdFor` answers it (the
   cover until one is set), `setCursor` moves it. A digit, a tile click, a move
@@ -8859,8 +8874,17 @@ ladder has to keep. Undo/redo run through the shared
 `useOperationStore` and its receipt exactly as everywhere else; the queue's
 one addition is a Pinia `$onAction` subscription on that store which, after an
 `undo`/`redo`/`undoTo`/`undoBatchById` that touched a `dedup.*` operation,
-reloads the list (`invalidateScopeCounts` + `loadFirstPage` + `refreshCounts`,
-the same sequence as `reopen()`). That hook exists because the backend's
+reloads the list. A redo reloads the first page (`invalidateScopeCounts` +
+`loadFirstPage` + `refreshCounts`, the same sequence as `reopen()`). An undo
+reloads in place (`reloadStackUndoInPlace`: `reloadWindowAround` the row on
+screen, then `refreshCounts`), so an undo of a stack, Keep separate,
+Reopen, Split stack or Unstack keeps the queue's place instead of going back
+to row 1. Focus goes to the group the undo brought back, found by the pictures
+it touched, and the queue's polite live region says "Group restored" with its
+position. If none came back and the focused group is gone too, the cursor
+stays at the same index. On the
+Mixed stacks page the hidden queue is reloaded the same way, without the
+announcement. That hook exists because the backend's
 post-restore hook reopens the verdict and returns the group to the unresolved
 queue, but the undo's own WebSocket echo is own-origin and suppressed like any
 other, and only the counts refresh via the sidebar path — without the
@@ -8952,7 +8976,7 @@ transient info notice), and the operation store's own-origin/high-water
 guards make the later WS echo idempotent — one receipt per gesture, tested in
 `useOperationStore.test.js`. The queue's `$onAction dedup.*` watcher covers
 undo-reload for both verdict types, and for BOTH sides of the flip: its
-`loadFirstPage` carries `decided: showingDecided`, so an undo taken on the
+reload carries `decided: showingDecided`, so an undo taken on the
 Decided screen removes the group from Decided (it is back in the queue) and a
 redo returns it there, counts reconciling on the same pass; a group whose
 lens no longer matches after the reopen simply reloads to an honest empty
