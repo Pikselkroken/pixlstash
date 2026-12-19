@@ -277,6 +277,8 @@ This is explicitly the exception the import policy in `CLAUDE.md` allows ("to re
 
 The first import of the ML stack at a model entry point (`load_sentence_transformer`, `ClipService`, Florence-2, JoyCaption) and in the tagger plugin loader runs under `MODEL_CONSTRUCTION_LOCK`, through `utils/model_utils.locked_ml_import()` where only the import needs it: `accelerate`'s modules import each other, and two threads importing them at once hand one thread a half-initialised module. `transformers` imports a model's code, and `accelerate` with it, at `from transformers import <ModelClass>`, so that statement is the one inside the block. The image plugin loader does not take the lock: the built-in image plugins import no ML library, and holding it would keep the plugin routes waiting behind a model download.
 
+No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_first` and `load_sentence_transformer` try a `local_files_only=True` build first, under the lock. On a miss they fetch the repo with `huggingface_hub.snapshot_download`, without the lock, then take it again only to build from the cache. So another load waits for a build from local files, never for a download. The fetch skips weight formats a PyTorch load never reads (TensorFlow, Flax, Rust, ONNX, OpenVINO, TFLite, Core ML), and `*.bin` when the repo has safetensors. The lock is reentrant, so a caller must not wrap these helpers in `locked_ml_import()`: the outer hold would stay through the download. Import inside the block, then call the helper after it, as `studio_figures/room.py` and `figures.py` do. CLIP, the PixlStash tagger and WD14 fetch their weights on their own paths, not through these helpers. `ModelLifecycleManager` keeps one init lock for tagging (WD14, the PixlStash tagger) and another for captioning (Florence-2), because Florence-2's first load includes its download and a tagger load must not wait for it.
+
 `utils/vram_utils.empty_cuda_cache()` is the shared cache-flush helper and deliberately asks `loaded_module("torch")` instead of importing: if torch was never imported, the process cannot hold CUDA allocations, so there is nothing to free and importing torch to learn that would cost seconds on every teardown.
 
 Code that wants an ML package only if something else already loaded it asks `utils/model_utils.loaded_module(name)`, not `sys.modules`: while another thread is still importing torch, its `sys.modules` entry is the half-built module, and `loaded_module` answers None for it.
@@ -480,7 +482,7 @@ Standard CRUD; set/stack membership management; stack reordering.
 - **The owner's own edits win** (the workflow-set pattern, #1972). The refresh only adds `smart_auto` rows and only removes `smart_auto` rows the rule no longer matches; a row written any other way (a drag, an import into the set, a run's or a plugin's output, stack propagation, an undo) is the owner's and stays. A hand removal (`DELETE …/members/{id}`, or a `PUT` that drops it) is kept in `smart.removed`, which the rule does not put back; a hand add takes the picture out of it again and makes the row the owner's even if the rule had put it in (`claim_rows_in_session`). A `PUT` keeps the flag of every row it keeps, and a restore copies it (a snapshot from before the column restores owner rows). The set list reports `smart.custom` (any owner row or removal); `PATCH {"smart_reset": true}` (*Reset to automatic*) deletes the owner's rows, empties `removed` and refreshes. It is a no-op on an ordinary set, every row of which is the owner's; a locked smart set refuses it (423) like any other edit.
 - **A locked set is a snapshot**: the refresh skips it, so locking freezes the members it had (an eval or training set). Unlocking refreshes it at once.
 - **One refresh at a time**, whoever starts it: a module lock in `refresh_smart_sets` makes the create and `PATCH` routes' refresh wait for a background pass (the routes are sync, so it waits in a worker thread). A refresh of named sets none of which is an unlocked smart set returns before the lock, so editing an ordinary set never waits.
-- **Refreshing.** On create, after every `PATCH` of the set and after `DELETE /projects/{id}` of a project it was in, synchronously; otherwise `SmartSetRefresher` (built in `Server.__init__`, fed from `handle_vault_event`, so it follows a library switch) runs `refresh_smart_sets` after picture, tag, face, character, quality, restore and switch events, at most once per `REFRESH_WINDOW_S` (2 s, a fixed window so steady background work still refreshes). A refresh that changed anything sends `CHANGED_PICTURES` with `source: "smart_set"`, which the refresher ignores, so it cannot wake itself; instead one refresh re-runs every set while a pass still changes something, up to `MAX_PASSES` (3), so a rule naming another smart set (`set_id`) follows it, and sets naming each other cannot loop. Each pass re-evaluates every unlocked smart set with an unbounded ids-only listing; that cost is unmeasured on a large library with many smart sets. One set's failure is logged and the rest still run. Undo of a membership change on a smart set is honoured as an owner row; a rule refresh is not itself an operation-log entry.
+- **Refreshing.** On create, after every `PATCH` of the set and after `DELETE /projects/{id}` of a project it was in, synchronously; otherwise `SmartSetRefresher` (built in `Server.__init__`, fed from `handle_vault_event`, so it follows a library switch) runs `refresh_smart_sets` after picture, tag, face, character, quality, restore and switch events, at most once per `REFRESH_WINDOW_S` (2 s, a fixed window so steady background work still refreshes). A refresh that changed anything sends `CHANGED_PICTURES` with `source: "smart_set"` (and, when a route ran it, the request's `origin_client_id`, passed explicitly because the refresh runs off the request thread), which the refresher ignores, so it cannot wake itself; instead one refresh re-runs every set while a pass still changes something, up to `MAX_PASSES` (3), so a rule naming another smart set (`set_id`) follows it, and sets naming each other cannot loop. Each pass re-evaluates every unlocked smart set with an unbounded ids-only listing; that cost is unmeasured on a large library with many smart sets. One set's failure is logged and the rest still run. Undo of a membership change on a smart set is honoured as an owner row; a rule refresh is not itself an operation-log entry.
 - **A stored rule the listing now refuses** (saved before a check in `normalise_filter` was added) fails every refresh, so the set stops changing. The refresher logs it once per library and set and keeps the listing's reason in memory (`refusal_reason`) while the set holds that rule. The set list reports it as `smart.refused`, and the set's sidebar tooltip and editor line show it. Before this process's first refresh of the set, `refusal_reason` checks the rule with `normalise_filter`, so a refused rule shows from the first read after a start.
 - `narrow_project_fields` nulls `smart` for a scoped caller: the rule names other sets, people and tags.
 
@@ -565,9 +567,11 @@ List and import workflow files; read the workflow a picture carries. Running one
 
 **Save fixed workflow (`POST /workflows/{workflow_id}/fixed-copy`).** Writes a copy of the card's base graph (`_card_source`, as `duplicate` does) with the repairs a run on this ComfyUI makes: the owner's model fixes (`_apply_model_fixes`), same-model renames (`apply_model_swap`), `_swap_missing_loras` (every core LoRA loader whose file this ComfyUI lacks and whose digest the shelf names becomes the digest loader) and `replace_missing_text_nodes` / `replace_missing_seed_nodes`. **Not** the LoRA bypass, since a saved copy without a LoRA would lose it for every later run, and nothing of a run's own form (prompt, values, `loras`, `add_loras`). 409 when nothing changes, 503 without ComfyUI's node list. The response lists the changes as sentences.
 
-**Convert to Inpainting workflow (`POST /workflows/{workflow_id}/inpaint-copy`, #2446).** Resolves the card's base graph as `duplicate` does, rewrites it with `convert_to_inpaint` (`services/inpaint_conversion.py`) and stores the result through `_store_copy` as a new manual workflow named `<stem> (inpaint)`; the original is not touched. The transform is pure and deterministic, read from classes and edges alone: one picture loader, one sampler (`KSampler`, `KSamplerAdvanced`, or `SamplerCustomAdvanced` through its guider's `model`), and a `VAEDecode` of it reaching a save. It adds `InpaintCropImproved` on the loader, moves **every edge that carried the picture** (directly or through `ImageScale*`) onto the crop, so img2img encoders and edit-model reference inputs are one case with no per-model table, starts the sampler from `SetLatentNoiseMask` over the crop's latent (an empty latent becomes a `VAEEncode` of the crop, reusing one already there, with `denoise` set to 1), puts `DifferentialDiffusion` on the sampler's model and `InpaintStitchImproved` after the decode, and drops sizing nodes left with nothing to feed. The crop's target size is the graph's own (an `ImageScaleToTotalPixels`' megapixels, an `ImageScale*`'s literal size, else the empty latent's), 1024 x 1024 when it says none. A 422 carrying `InpaintConversionRefused.reason` answers a graph already typed inpaint, outpaint, video or upscale; one with no picture loader, several, or one that is not `LoadImage` / `LoadImageOutput` / `PixlStashPictureLoader` (the crop needs the IMAGE on output 0 and the MASK on 1); one with no sampler, several sampler passes, or a sampler other than the three; a latent that is neither an encode of the picture nor an empty latent; no decode reaching a save; and a graph that does not read. The copy is stored with origin `duplicate`: `workflow_document.origin` is a CHECK list, so a new value would mean rebuilding the table, and `from_workflow_id` already records where it came from.
+**Convert to Inpainting workflow (`POST /workflows/{workflow_id}/inpaint-copy`, #2446).** Resolves the card's base graph as `duplicate` does, rewrites it with `convert_to_inpaint` (`services/inpaint_conversion.py`) and stores the result through `_store_copy` as a new manual workflow named `<stem> (inpaint)`; the original is not touched. The transform is pure and deterministic, read from classes and edges alone: one picture loader, one sampler (`KSampler`, `KSamplerAdvanced`, or `SamplerCustomAdvanced` through its guider's `model`), and a `VAEDecode` of it reaching a save. It adds `InpaintCropImproved` on the loader, moves **every edge that carried the picture** (directly or through `ImageScale*`) onto the crop, so img2img encoders and edit-model reference inputs are one case with no per-model table, starts the sampler from `SetLatentNoiseMask` over the crop's latent (an empty latent becomes a `VAEEncode` of the crop, reusing one already there, with `denoise` set to 1), puts `DifferentialDiffusion` on the sampler's model and `InpaintStitchImproved` after the decode, and drops sizing nodes left with nothing to feed. The crop's target size is the graph's own (an `ImageScaleToTotalPixels`' megapixels, an `ImageScale*`'s literal size, else the empty latent's), 1024 x 1024 when it says none. No workflow is refused for the kind it is: one that inpaints already is copied as it is (a face detailer is one, since only its file says otherwise), and the type is read again **after** the change, so a copy a video saver or an outpaint pad would keep another kind is refused then. A 422 carrying `InpaintConversionRefused.reason` answers a graph whose mask something else already reads; one with no picture loader, several, or one that is not `LoadImage` / `LoadImageOutput` / `PixlStashPictureLoader` (the crop needs the IMAGE on output 0 and the MASK on 1); one with no sampler, several sampler passes, or a sampler other than the three; a latent that is neither an encode of the picture nor an empty latent; no decode reaching a save; and a graph that does not read. The copy is stored with origin `duplicate`: `workflow_document.origin` is a CHECK list, so a new value would mean rebuilding the table, and `from_workflow_id` already records where it came from.
 
-**Convert to Outpainting workflow (`POST /workflows/{workflow_id}/outpaint-copy`, #2812).** Does not rewrite the source graph: `convert_to_outpaint` (`services/outpaint_conversion.py`) builds a fixed graph of its own: a Qwen Image 2.1 or FLUX.2 source (`edit_family`: a `TextEncodeQwenImage21`/`QwenImage21Cache` node, or a CLIP loader of type `flux2`; never the latent class, which MOSS-Image shares) gets `edit_outpaint_graph` on that family's edit model, any other the FLUX.1 Fill [dev] graph carrying over only the source's one positive prompt, when it is a literal; the type refusals (inpaint, outpaint, video, upscale) still apply, worded for outpainting. The graph: `LoadImage` → `ImagePadForOutpaint` at the picture's own size (every side 0, `feathering` 40 until a run writes them) → `ImageScaleToTotalPixels` of the padded canvas to `FILL_MEGAPIXELS` (2.0, steps of 16) → `InpaintModelConditioning` (noise mask on; it scales the pad's MASK to the pixels itself) under `DifferentialDiffusion`, `FluxGuidance` 30, `KSampler` cfg 1 euler/normal 24 steps denoise 1 → `VAEDecode` → `ImageScale` back to the padded size (`GetImageSize` of the pad) → `ImageCompositeMasked` over the padded original through the pad's MASK, so the original's pixels are kept at full resolution → `SaveImage` prefixed `Outpaint-`. **Why not the source's own edit graph** (#2551, closed): Klein, Kontext and Qwen Edit sampled at the workflow's own size redraw the whole canvas at their own framing, so with the original pasted back the head came out too big for the body, and without it the original was redrawn. A Fill model extends at the scale of what is there, so pasting back is correct; the edit-model outpainters below keep the framing only because they sample the padded canvas at exactly its own size. **A machine without the Fill model** is refused at run time with `missing_models`, never given a substitute: the four files (`flux1-fill-dev.safetensors`, `clip_l.safetensors`, `t5xxl_fp16.safetensors`, `ae.safetensors`) are those of ComfyUI's Flux Fill templates, so `model_downloads.download_source` offers each from the committed template list (the Fill model from Comfy-Org's ungated copy, 22 GB). **The edit-model outpainters** (#2812's Klein and Qwen probes) load the model files of the built-in `FLUX.2 Klein 9B Inpaint.json` / `Qwen-Image 2.1 Inpaint.json`, read from those files, so a machine without them is refused as a run of those built-ins is; that refusal is not tested for the copies. They prompt with the fixed instruction `EDIT_PROMPT`: the pad's new area is painted white (`ThresholdMask` of the pad's MASK → `MaskToImage` → `ImageCompositeMasked`; red bled a cast), scaled to 2 MP in steps of 32, and that canvas is both the only reference and the size sampled at (Klein: `VAEEncode` → `ReferenceLatent` and the sampler's latent at full denoise, `Flux2Scheduler` 4 steps sized from the canvas; Qwen: `TextEncodeQwenImage21` `resolution` 0 and its own latent, `KSampler` 25 steps euler/simple, `SplitImageWithAlpha` after the RGBA decode). No noise mask: Klein's four steps left a rectangle at the seam. The edit redraws the whole canvas, so the same scale-back and paste-back as the Fill graph keep the original. The probes cropped and stitched with Inpaint Crop & Stitch; the core paste-back replaces it because a one-sided pad would have cropped the original out of the reference. A run's `extend` writes the sides (`_apply_extension` in `routes/workflows.py`, which looks only at pads fed directly by the open picture's loader and refuses with `extend_not_read` otherwise); `Extension.past_cap` (`services/edit_selection.py`) refuses a side past `MAX_EXTEND_FACTOR` (3) times the picture on its axis a side past `MAX_PAD_SIDE` (16384, ComfyUI's pad limit), or a canvas past `MAX_EXTENDED_PIXELS` (64 MP): the model samples a 2 MP copy, but the pad and the paste-back hold the full-size canvas as float pixels. **The built-ins** `FLUX.1 Fill Outpaint.json` and `Qwen-Image 2.1 Outpaint.json` are `fill_outpaint_graph()` (empty prompt) and `edit_outpaint_graph(QWEN_IMAGE_21)` written out, and `test_the_outpaint_built_ins_are_the_graphs_conversion_builds` keeps each equal to its generator, so regenerate the file when a generator changes. There is no Klein built-in: on #2812's portrait the Klein graph kept the framing on 1 seed of 4 (the rest redrew the body larger, or with a prompt asking it to keep the scale left the white pad), against Qwen's 3 of 3.
+**Convert to a face detailer (`POST /workflows/{workflow_id}/face-detailer-copy`).** `convert_to_face_detailer` (`services/face_detailer_conversion.py`) makes a workflow Detail face can run, which sends one picture with the face's box as its mask. A graph with an Impact Pack detailer (`FaceDetailer`, `FaceDetailerPipe`, the `DetailerForEach*` family, `SEGSDetailer`, `MaskDetailerPipe`) finds faces itself, so the copy is a new graph around what that node draws with: its model, VAE, prompts (its plain `wildcard` text is the positive prompt when it has one) and sampler settings go to a `KSampler` between `InpaintCropImproved` on the sent mask and `InpaintStitchImproved`. The crop keeps the graph's own crop factor and the size `guide_size`, `guide_size_for` and `max_size` give. The detector, the pass that drew the first picture and whatever came after the detailer are dropped, so the result has the size of the picture sent. The pack's pipes are read through, and each wire out of a `From…Pipe` is pointed at what went in, or the pipe would count as a second model source and no LoRA could be inserted. Of several detailers the one whose detector file says "face" is used. `inpaint_model` becomes `InpaintModelConditioning`. The copy's denoise is declared as the *Redraw strength* row, which the route seeds (`seed_declared_parameters`). Not carried over: `detailer_hook`, `cycle`, an SDXL refiner and the detector's thresholds. A 422 answers two face passes, a scheduler only the pack has, a wildcard text in the pack's syntax, and a model or prompt that reads another picture or another pass. A graph with no detailer node goes through `convert_to_inpaint`. Either result is held to the steps ComfyUI shows for a face detailer (`operation_guide`), so an inpaint graph that takes its mask from a detector is refused rather than copied as one that ignores the box.
+
+**Convert to Outpainting workflow (`POST /workflows/{workflow_id}/outpaint-copy`, #2812).** Does not rewrite the source graph: `convert_to_outpaint` (`services/outpaint_conversion.py`) builds a fixed graph of its own: a Qwen Image 2.1 or FLUX.2 source (`edit_family`: a `TextEncodeQwenImage21`/`QwenImage21Cache` node, or a CLIP loader of type `flux2`; never the latent class, which MOSS-Image shares) gets `edit_outpaint_graph` on that family's edit model, any other the FLUX.1 Fill [dev] graph carrying over only the source's one positive prompt, when it is a literal. What kind of workflow the source is does not matter, since the copy is a new graph: a video workflow's copy makes a still. The graph: `LoadImage` → `ImagePadForOutpaint` at the picture's own size (every side 0, `feathering` 40 until a run writes them) → `ImageScaleToTotalPixels` of the padded canvas to `FILL_MEGAPIXELS` (2.0, steps of 16) → `InpaintModelConditioning` (noise mask on; it scales the pad's MASK to the pixels itself) under `DifferentialDiffusion`, `FluxGuidance` 30, `KSampler` cfg 1 euler/normal 24 steps denoise 1 → `VAEDecode` → `ImageScale` back to the padded size (`GetImageSize` of the pad) → `ImageCompositeMasked` over the padded original through the pad's MASK, so the original's pixels are kept at full resolution → `SaveImage` prefixed `Outpaint-`. **Why not the source's own edit graph** (#2551, closed): Klein, Kontext and Qwen Edit sampled at the workflow's own size redraw the whole canvas at their own framing, so with the original pasted back the head came out too big for the body, and without it the original was redrawn. A Fill model extends at the scale of what is there, so pasting back is correct; the edit-model outpainters below keep the framing only because they sample the padded canvas at exactly its own size. **A machine without the Fill model** is refused at run time with `missing_models`, never given a substitute: the four files (`flux1-fill-dev.safetensors`, `clip_l.safetensors`, `t5xxl_fp16.safetensors`, `ae.safetensors`) are those of ComfyUI's Flux Fill templates, so `model_downloads.download_source` offers each from the committed template list (the Fill model from Comfy-Org's ungated copy, 22 GB). **The edit-model outpainters** (#2812's Klein and Qwen probes) load the model files of the built-in `FLUX.2 Klein 9B Inpaint.json` / `Qwen-Image 2.1 Inpaint.json`, read from those files, so a machine without them is refused as a run of those built-ins is; that refusal is not tested for the copies. They prompt with the fixed instruction `EDIT_PROMPT`: the pad's new area is painted white (`ThresholdMask` of the pad's MASK → `MaskToImage` → `ImageCompositeMasked`; red bled a cast), scaled to 2 MP in steps of 32, and that canvas is both the only reference and the size sampled at (Klein: `VAEEncode` → `ReferenceLatent` and the sampler's latent at full denoise, `Flux2Scheduler` 4 steps sized from the canvas; Qwen: `TextEncodeQwenImage21` `resolution` 0 and its own latent, `KSampler` 25 steps euler/simple, `SplitImageWithAlpha` after the RGBA decode). No noise mask: Klein's four steps left a rectangle at the seam. The edit redraws the whole canvas, so the same scale-back and paste-back as the Fill graph keep the original. The probes cropped and stitched with Inpaint Crop & Stitch; the core paste-back replaces it because a one-sided pad would have cropped the original out of the reference. A run's `extend` writes the sides (`_apply_extension` in `routes/workflows.py`, which looks only at pads fed directly by the open picture's loader and refuses with `extend_not_read` otherwise); `Extension.past_cap` (`services/edit_selection.py`) refuses a side past `MAX_EXTEND_FACTOR` (3) times the picture on its axis a side past `MAX_PAD_SIDE` (16384, ComfyUI's pad limit), or a canvas past `MAX_EXTENDED_PIXELS` (64 MP): the model samples a 2 MP copy, but the pad and the paste-back hold the full-size canvas as float pixels. **The built-ins** `FLUX.1 Fill Outpaint.json` and `Qwen-Image 2.1 Outpaint.json` are `fill_outpaint_graph()` (empty prompt) and `edit_outpaint_graph(QWEN_IMAGE_21)` written out, and `test_the_outpaint_built_ins_are_the_graphs_conversion_builds` keeps each equal to its generator, so regenerate the file when a generator changes. There is no Klein built-in: on #2812's portrait the Klein graph kept the framing on 1 seed of 4 (the rest redrew the body larger, or with a prompt asking it to keep the scale left the white pad), against Qwen's 3 of 3.
 **Two chunks, one of them executable.** A ComfyUI-generated PNG embeds *both* a `workflow` chunk (the UI node graph, for reopening in the editor) and a `prompt` chunk (the resolved API-format graph the server actually executed). Only the `prompt` chunk is submittable to `POST /prompt`.
 
 **A video carries the same two, in its container.** ComfyUI's `SaveVideo` and `SaveWEBM` write a `prompt` and a `workflow` tag; VideoHelperSuite writes both inside one JSON `comment`. `VideoUtils.extract_embedded_metadata` (`utils/image_processing/video_utils.py`) reads the tags off an MP4/MOV `moov` box or a WebM/Matroska `Tags` element without touching the media data, lower-cases the names and unpacks the comment, and `ImageUtils.extract_embedded_metadata` answers for a video file with those two tags alone, as `{"comfyui": {"prompt", "workflow"}}`: a container tag is named by whoever wrote the file, so none is let into the dict's own `png` / `exif` namespace. Both finders below already read that block, so a video is read, extracted and filed by the code a PNG is, with no video branch of its own. Any other container (AVI) answers `{}`.
@@ -619,6 +623,7 @@ Stack placement for these graphs therefore does **not** come from `build_stack_f
 | Interrupted (`execution_interrupted`, which ComfyUI files under status `error`) | the same; `_extract_history_status_and_error` answers `interrupted` | `Interrupted at <node>` | true |
 | Taken off the queue before its turn, or ComfyUI restarted (in neither `/queue` nor `/history`) | `_wait_for_comfyui_outputs`, at the next queue check | `ComfyUI no longer has this run: ...` | true |
 | ComfyUI stopped answering | `_fetch_comfyui_history` | `ComfyUI stopped answering before the run finished` (the exception's `detail`, never `502: ...`) | false |
+| A face of several failed (`RunRequest.faces`) | `_process_comfyui_outputs`, off `face_nodes` | `Face 2 of 3: <the node's failure>`, and that the faces done before it are kept as a new picture, whose id is in the outcome's `picture_ids`. An interrupted run keeps none | false |
 | Finished, nothing to import | `_process_comfyui_outputs` | what ComfyUI dropped at validation (`rejected`), else `ComfyUI finished without outputs.` | false |
 | Refused at validation (`POST /prompt` answers 400) | `_submit_comfyui_prompt`, before any prompt id exists | no event: the run route answers 502 with `format_prompt_rejection`'s sentence, or, when earlier runs of the batch were queued, `status: "partial"` with it in `error` | - |
 | The library was switched away before the outputs were imported | `_process_comfyui_outputs` | no event (the tabs are on another library): only the kept outcome, `The library changed before this run's outputs were imported` | false |
@@ -808,6 +813,7 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/operations/undo                                                       | operations      | Undo the newest reversible operation                          |
 | GET    | /api/v1/operations/undo-state                                                 | operations      | What undo and redo would do next                              |
 | GET    | /api/v1/operations/{operation_id}                                             | operations      | Get one operation including its before/after state            |
+| GET    | /api/v1/operations/{operation_id}/pictures                                    | operations      | Count and preview the pictures one undo step touched          |
 | POST   | /api/v1/operations/{operation_id}/undo                                        | operations      | Undo one specific operation (and its batch)                   |
 | GET    | /api/v1/picture_sets                                                          | picture_sets    | List picture sets                                             |
 | POST   | /api/v1/picture_sets                                                          | picture_sets    | Create picture set                                            |
@@ -887,7 +893,11 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/pictures/{id}/text/read                                               | pictures        | Read the text in a picture again                              |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/face-map                            | characters      | Map points between a picture and a person's face map          |
 | GET    | /api/v1/pictures/{picture_id}/skin-detail/original                            | characters      | The picture a skin-detail result was drawn on                 |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/paint                               | characters      | The body freckles on a picture, per person                    |
+| PUT    | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Save a person's body freckles on a picture                    |
+| DELETE | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Delete a person's body freckles on a picture                  |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
+| POST   | /api/v1/pictures/{picture_id}/skin-detail/redraw                              | characters      | Draw a skin-detail result again, in place, from its original  |
 | GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
 | GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
 | POST   | /api/v1/projects                                                              | projects        | Create a project                                              |
@@ -1009,6 +1019,7 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/training/sample-prompts                                               |                 | Default sample prompts for a training run                     |
 | GET    | /api/v1/workflow-operations                                                   | workflows       | Which workflows each operation lists                          |
 | PUT    | /api/v1/workflow-operations/{operation}                                       | workflows       | Choose which workflows an operation lists                     |
+| POST   | /api/v1/workflow-operations/{operation}/steps                                 | workflows       | What a graph still lacks for an operation                     |
 | GET    | /api/v1/workflows                                                             | workflows       | The Workflows grid                                            |
 | POST   | /api/v1/workflows/run                                                         | workflows       | Run a workflow                                                |
 | POST   | /api/v1/workflows/run/opening                                                 | workflows       | Hold a run for ComfyUI to open                                |
@@ -1030,6 +1041,7 @@ Public guest scoring and shared-link endpoints.
 | PUT    | /api/v1/workflows/{workflow_id}/defaults                                      | workflows       | Set a workflow's parameter defaults                           |
 | POST   | /api/v1/workflows/{workflow_id}/duplicate                                     | workflows       | Duplicate a workflow                                          |
 | GET    | /api/v1/workflows/{workflow_id}/export                                        | workflows       | Export a workflow                                             |
+| POST   | /api/v1/workflows/{workflow_id}/face-detailer-copy                            | workflows       | Convert a workflow to a face detailer                         |
 | POST   | /api/v1/workflows/{workflow_id}/fixed-copy                                    | workflows       | Save a workflow with this ComfyUI's repairs applied           |
 | GET    | /api/v1/workflows/{workflow_id}/form-inputs                                   | workflows       | The inputs of a workflow a parameter can be made of           |
 | GET    | /api/v1/workflows/{workflow_id}/graph                                         | workflows       | A workflow's runnable graph                                   |
@@ -1448,6 +1460,8 @@ Long-running work threads the event downward as a `stop_event`: `DescriptionTask
 
 The write path has to tell the two apart. Blanking a description is how a picture the model genuinely cannot caption stops being retried for ever — `MissingDescriptionFinder` selects only `NULL` or a `__description::` sentinel, so an empty string is a permanent, silent exclusion. A cancel says nothing about the pictures it skipped, so `DescriptionTask` persists nothing for them and the finder picks them up on the next sweep; a real failure still clears.
 
+**A picture that moved is not a failure either.** The layout engine files a new picture seconds after its import, often while a stage still holds the old path. `hold_if_unreachable`, which every stage asks before it stores "nothing here", also answers `True` for a file that is missing because PixlStash moved it (`VaultDatabase.picture_moved_from`, wired by the `Vault` with its image root: the row names another path, or the move journal names this one). The stage writes nothing, the picture is not held, and the next sweep reads it at the new path.
+
 **A description is written only over the one the batch read.** `DescriptionTask` keeps the description each picture was handed with, and its write on the writer thread skips a picture whose row no longer holds it. A batch can run for minutes on a slow model, and a person's caption edit or request for another engine's caption is a write on the same writer thread, so it is either already in the row when the batch compares or lands after the batch's write. The comparison is made inside the write: a check made before queuing it would miss an edit queued between the two.
 
 **A raising finder costs only its own turn.** The planner catches per finder, not per cycle, so one failing `find_task()` is logged and skipped while the rest of the sweep continues; only shutdown abandons a cycle.
@@ -1467,12 +1481,12 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `TAGGER` | GPU | `MissingTagFinder` | All enabled tag plugins (union) |
 | `TAG_PREDICTION_BACKFILL` | GPU | `MissingTagPredictionFinder` | Recover `tag_prediction` rows for pictures with tags but no predictions (runs the PixlStash tagger for raw scores only; never re-tags). Gated on the PixlStash tagger being active; depends on `FACE_EXTRACTION` + `TAGGER` so live work runs first. |
 | `DESCRIPTION` | GPU | `MissingDescriptionFinder` | Image caption generation |
-| `TEXT_EMBEDDING` | GPU | `MissingTextEmbeddingFinder` | SentenceTransformer on captions |
+| `TEXT_EMBEDDING` | GPU | `MissingTextEmbeddingFinder` | SentenceTransformer on captions. Search finds a description only through this embedding, so a flush that changes a picture's description empties it (`database._before_flush_text_embedding_reset`) and the finder embeds the new text. The task stores an embedding only if the description is still the one it encoded. |
 | `IMAGE_EMBEDDING` | GPU | `MissingImageEmbeddingFinder` | CLIP image embedding |
 | `LIKENESS` | GPU | `MissingLikenessFinder` | Pairwise CLIP similarity |
 | `LIKENESS_PARAMETERS` | CPU | `MissingLikenessParametersFinder` | Per-character similarity params |
 | `SMART_SCORE` | GPU | `MissingSmartScoreFinder` | Anchor-based heuristic score. Takes a full `Vault` (not just `database`) so it can resolve the tagger's per-label acceptance thresholds for the anomaly penalty, and is therefore registered in `vault.py` rather than `WorkPlanner.work_finders()` — same reason as `GFS_SNAPSHOT` and `TAG_HEALTH_AUTO_REBUILD`. |
-| `TEXT_SCORE` | CPU | `MissingTextScoreFinder` | MSER-based text-in-image score |
+| `TEXT_SCORE` | CPU | `MissingTextScoreFinder` | How likely a picture is a page of text (`Quality._calculate_text_score`): the geometric mean of background uniformity and the count of letter-sized blobs after Otsu binarisation. A blob counts as a letter by the larger side of its box, at least 4 px and 0.3 % of the short side, not by its ink, so thin sharp letters on a large page or screenshot count. `OCR` reads what scores above `OCR_MIN_TEXT_SCORE`. |
 | `PROMPT_MATCH` | GPU | `MissingPromptMatchFinder` | Whether a picture with a prompt looks like it at all (§26); text side of CLIP only, the image embedding is the stored one |
 | `OCR` | GPU | `MissingOcrFinder` | Reads the text in pictures with `text_score >= OCR_MIN_TEXT_SCORE` (0.01 — the scorer's hard gates do the selecting, returning exactly 0.0 for 98% of a library, so the constant only has to clear zero) into `Picture.ocr_text` / `ocr_words` (#1197). Florence-2 `<OCR_WITH_REGION>` via `InferenceEngine.read_text`, sharing the captioning model; it boxes lines, and each word gets the share of its line's box its characters take. Run on the picture as displayed (EXIF applied), so boxes are fractions of the displayed picture. `""` marks read-with-nothing, and a picture whose file could not be opened; a picture on an unplugged drive is held instead (`hold_if_unreachable`), and the finder and the progress count leave it out until the drive is back; a batch the reader returns nothing for fails the task and writes nothing, so a model that is not loaded or ran out of memory leaves the pictures for a later sweep. Reading is not tied to the captioning switch: `read_text` loads Florence-2 itself, so a library with captioning off or still captioning is read all the same, and the GPU queue plus `TaskPriority.LOW` keep a background read behind captioning. A failed task defers its pictures for the session (the `MissingCheckpointHashFinder` pattern), so a reader that cannot load is not handed the same batch every cycle. The probe reads `ix_picture_ocr_unread` (`ocr_text, deleted, text_score WHERE ocr_text IS NULL`), most text first so a batch holds pages of similar length. The VRAM gate is charged captioning's estimate times the three beams reading decodes with, and an out-of-memory error is re-raised to the runner's retry instead of falling back to CPU. Pictures are read at 1024 px on the long side, so body text on a large screenshot or photographed page can be too small to survive: such a picture is stored as read with nothing found and is not retried. `depends_on=[TEXT_SCORE]` only: the planner holds a finder until every finder it depends on reports no work left, so depending on `DESCRIPTION` as well meant no picture was read until the whole library was captioned. `POST /pictures/{id}/text/read` submits an URGENT task directly and keeps the stored text until that read succeeds; a rotate (`apply_orientation`) clears them too. Completion emits `pictures_changed` with `fields: ["ocr_text"]`. |
 | `COLOUR_SHARES` | CPU | `MissingColourSharesFinder` | Computes `picture.colour_shares` (#2151): twelve swatch shares that add to 100, each pixel of the stored thumbnail counted toward its nearest swatch centre in CIELAB (`pixlstash/utils/image_processing/colour_shares.py`). Probe `ix_picture_colour_shares_missing`; an unreadable thumbnail leaves the row NULL and the picture in the unprocessable-image registry (#585), pinned to that file, so it is skipped until the file changes or the server restarts and a passing read failure is never stored. Writes only rows still NULL, announces nothing. |
@@ -1891,6 +1905,16 @@ carried in the 4-tuples `_load_input_images` returns and threaded into the save.
 | BMP, TIFF | nothing | — |
 | video source, or bytes a plugin already encoded | nothing — returned untouched | early return |
 
+**A transparent output is saved as an RGBA PNG, whatever the source's format.**
+An image with alpha (`Image.has_transparency_data`: `RGBA`, `LA`, `P` with a
+`transparency` entry, and so on) would lose it in the flatten to RGB that every
+other output goes through, and a JPEG source would then give a JPEG. This is
+what lets a background-removal plugin (#2150) return a cut-out. It carries the
+source's PNG text chunks as any PNG output does. A JPEG or WebP source's EXIF
+is not written into it. Thumbnails flatten the alpha (`render_thumbnail`
+converts to RGB), so the grid shows whatever RGB the plugin left under the
+transparent pixels. The lightbox shows the PNG itself.
+
 **Dropped on purpose**, because a plugin may legitimately change geometry
 (`scaling` upscales, `rotate` swaps the axes) and a carried-over measurement
 would then be false:
@@ -1930,7 +1954,7 @@ combined, 0 pixels different.
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
   when the defaults change (the tests change five stored numbers and see the picture change; `check_layer` refuses a rule not shaped like this version's). `freckles`: a float16 CIELAB
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
-  seeded program freckles for the `amount` (0-40, adding a second pass above 1.10 and, by the centre rule, a second pool above 1.96, sized for 40; a layer saved before the measured entry sizes it for 4.0, `LEGACY_AMOUNT_TOP`) and `nose` (0-2) dials, `size` (-0.60 to 1, default 0.40, negative values shrink all program freckles; a layer with `sizes_mm` ignores it), the 0-1 `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness), `colour` (0-2.5: warmer, more saturated freckles and map), `edges` (0-1, default 0.5: smooth and soft-edged through today's look to frayed and crisp, `layers.edge_look` between `EDGE_ENDS`) and `paler` (0-1, default 0: a program freckle's depth times its size over the layer's middle size to the power -paler, `layers.paler_depth`; real freckles measured darker when larger, so 0) dials. A layer saved without `edges` or `paler` draws them at 0.5 and 0. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials`, `centre` and `hairline` numbers into it (`pin_freckle_rule`; a preview of changed dials pins them the same way, so it shows what the save draws). `moles`: up to 3 moles, each
+  seeded program freckles for the `amount` (0-80, adding a second pass above 1.10 and, by the centre rule, a second pool above 1.96, sized for 80 (the top was 40, too few for Full); a layer saved before the measured entry sizes it for 4.0, `LEGACY_AMOUNT_TOP`) and `nose` (0-2) dials, `size` (-0.60 to 1, default 0.40, negative values shrink all program freckles; a layer with `sizes_mm` ignores it), the 0-1 `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness), `colour` (0-2.5: warmer, more saturated freckles and map), `edges` (0-1, default 0.5: smooth and soft-edged through today's look to frayed and crisp, `layers.edge_look` between `EDGE_ENDS`) and `paler` (0-1, default 0: a program freckle's depth times its size over the layer's middle size to the power -paler, `layers.paler_depth`; real freckles measured darker when larger, so 0) dials. A layer saved without `edges` or `paler` draws them at 0.5 and 0. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials`, `centre` and `hairline` numbers into it (`pin_freckle_rule`; a preview of changed dials pins them the same way, so it shows what the save draws). `moles`: up to 3 moles, each
   face-map (u, v) and size in mm. `blemishes`: up to 40 records (faded / red / healed, each with a seed).
   `size_scale` multiplies the diameter after seeded variation, from 1 (also for older layers) to 1.75.
   `build.place_blemishes` places them on `skin_map.skin_mask()`, which trims the 8 mm band along the face
@@ -1958,7 +1982,7 @@ combined, 0 pixels different.
   (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
   log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
   shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
-  take Medium's Size 0.3-3.5 mm, Darkness 0.018-0.1 and Colour 0.3-1.0 (Colour now reaches 2.5, and its warm end's
+  take Subtle's Size 0.31-1.15 mm, Darkness 0.0115-0.127 and Colour 0.47-1.8 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
   The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
   lip, is its own part (`underside`). It once fell in the nostrils' cut-out, so neither the map nor the program
@@ -1968,23 +1992,69 @@ combined, 0 pixels different.
   round it (L* under `NOSTRIL_FADE` dark..light of a grey closing wider than a nostril). A broad shadow or a crease,
   only a little darker, keeps the layer, and where no opening shows nothing is spared. Measured again with only the openings masked it holds 0.41 of a face's mean density; the nose
   dial's share is `layers.UNDERSIDE_SHARE` (0.32 of the outer cheek), a code value saved layers take too.
-  Four presets, `layers.FRECKLE_PRESETS` (Subtle, Mild, Medium, Full-on), are slider values fitted so the layer
-  measures like four sharp photos (Amount 2, 22, 20 and 40; Subtle is mostly the stored map's own freckles, which
-  draw whole from Amount 0.24). Their darkness is fitted
-  relative to each picture's own skin: from the skin's median lightness (the top-hat's baseline rests on the
-  texture's light bumps, so a textured photo's freckles read darker than they look), above the higher of the two
-  pictures' noise thresholds, with the render scaled to the photo's px/mm. Medium is the default of
-  a new layer. `GET .../skin-detail` gives them in `limits.freckle_presets`; the editor shows them as buttons with
+  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full), are drawn from a photo of intense freckles.
+  Full was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
+  a freckle's colour as well as its darkening: the study's detector saw darkening only and missed the faint orange
+  freckles, so presets fitted to its numbers came out dark and colourless. The fit matched sizes, strength and how
+  much strength varies; the sizes and darkness were then set by eye. Medium is the same look at Amount 12; Subtle
+  is halfway from the earlier Subtle to Medium. None clumps (Uneven 0): the clumping drew a repeating pattern of
+  patches. Subtle is the default of a new layer. `GET .../skin-detail` gives them in
+  `limits.freckle_presets`; the editor shows them as buttons with
   Custom, which any slider move selects. Nothing about a preset is stored on the layer.
 - **Heavily freckled faces get a haze and bunch** (the freckle rule's `haze` and `bunch` entries). The haze
   (`layers.haze_drop`) is a mottle of 1.5 mm blobs and 0.4 mm specks that only darkens, weighted by the measured
   density, tinted at the colour dial's value `haze.colour`, and grown in proportion to Amount (full at the top).
-  Under it a 0.8 mm noise gives the skin texture, lighter and darker by an L* sd of `texture_l` at the top amount:
-  our pictures' skin had about half the texture of real skin's median. The bunch entry drops the minimum gap
+  Its drop is `HAZE_STRENGTH` (0.5) of its rule's, a code value saved layers take too, and full at Amount
+  `HAZE_FULL_AMOUNT` (40), whatever the slider's top. It reaches as far as the stored map does
+  (`skin_map.extension_weight`: the mesh's skin, then a fade over the
+  grown rings) and fades at the hairline as the map's dots do; it once stopped at the mesh's skin, halfway up a
+  high forehead, and left a line there. Under the chin the reach fades evenly from the jaw to nothing at `CHIN_REACH` x
+  `MAP_H` (`skin_map.chin_taper`, blended in over `CHIN_BLEND` x `MAP_H` of rows), where the jaw's shadow hides
+  it: the sides' fade ended a third of the way down the neck in a few picture px, a line, and faded over the
+  whole neck its fine texture still showed. Freckles on the neck and body are a separate feature. The stored maps were made with the old
+  reach (`skin_map.map_weight`, which `build.generate` still uses, so maps stay byte for byte); `draw_freckles`
+  lays the taper over them as they are drawn. Its noise is made once per seed (`_haze_fields`).
+  The skin texture under it (a 0.8 mm noise of L* sd `texture_l`; our pictures' skin had about half real skin's)
+  is no longer drawn (`HAZE_TEXTURE` 0, saved layers too): its lighter flecks read as a grey grain over the freckles. The bunch entry drops the minimum gap
   between program freckles (`min_gap_mm`; the old 2.5 mm gap spaced them more evenly than random and halved the
   dense parts' share of the measured density) and sets the uneven dial's clumping field (`cluster`, `cluster_mm`),
   divided by its own mean over `spread_mm` so freckles bunch within a few mm without leaving the measured density.
+  The field covers the padded map, so clumps carry on past the mesh, and is made once per seed and setting.
   A layer saved without either entry draws as before it; changing it pins both (`pin_freckle_rule`).
+- **Face freckles land on all the face's skin** (`layers.face_ground`): every part and the rest of the skin. The
+  upper eyelids, between brow and eye, belong to no part; freckles stopped at the parts' edges there, a bare band
+  under the brows and a hard line round the eyes. The measured density decides how many land where.
+- **Freckles are not cut away round the mesh's brows** (`skin_map.FRECKLE_CUT`, `freckle_skin`): the mesh's brow
+  outline is wider than a real brow and sits off it, and freckles stopped in a bare band about 3 mm round the
+  brows. The face freckles' ground, the haze and the outer freckles' reach (`map_weight(FRECKLE_CUT)`) now cut
+  only the eyes and lips; the face parser keeps freckles off the brow hair itself. Moles and blemishes keep the
+  full cut (`skin_mask()`), and so does `build.generate`, so stored maps stay byte for byte.
+- **Freckles carry on under the brows** (`layers.fade_on_brow_hair`, `BROW_FADE`): the face parser's brow classes
+  are no longer in `NOT_SKIN_CLASSES`. Over each brow (its mesh outline widened by `pad` x the face's width) a
+  pixel keeps the layer's change by its L* against the skin's round the brow (a grey closing over `span` x the
+  face's width): a hair, much darker, keeps the picture (widened by a px, as hairs are 1-3 px wide), and the skin
+  between the hairs takes the freckles. On 11283 at Full the skin between the hairs darkens 2.6 L* (0 before),
+  the hairs 0.
+- **Below Full, freckles appear in a plain random order** (`layers._reveal_order`). The pool is scattered by the
+  measured density; a weighted reveal order counted it again, so below the pool's end sparse parts got about the
+  density squared (the nose wings 0.13 of the face's mean at Medium against the measured 0.41, the lower nose bare).
+  A layer saved before the measured entry keeps the weighted order its centre rule was tuned with. The underside
+  of the nose is set to its measured 0.41 of the face's mean (`NOSE_DENSITY`; the density's smooth fit gave 0.35),
+  blended into its neighbours over `NOSE_DENSITY_BLEND` map px.
+- **A program freckle's size and darkness are log-normal** (`layers._size_at`, `_depth_at`), as real freckles' are
+  (a photo of intense freckles: log-normal above the detector's cut, KS 0.033 for strength; a normal does not fit):
+  many small, faint ones and a few larger, stronger ones. The slider ends are the 5th and 95th percentiles; a few
+  freckles are darker than the top Darkness end (none past the slider's top), and sizes are drawn only up to the
+  top Size end (`SIZE_TOP_SHARE`), as the few past it read as splats. A layer saved before the measured entry draws
+  evenly between the ends, as it did. The rule's stored `size_t` skew is no longer read.
+- **Program freckles are stamped in batches** (`layers._stamp_many`). Their ellipses are worked out for all of
+  them at once (`_picture_ellipses`), then each batch of one window size gets its coverage, outline, blur (a
+  matrix product, cv2's 4-sigma kernel) and mottle as arrays; only the writes into the picture go one at a time.
+  A pixel is subsampled only within half a pixel's diagonal of the outline: the rest are whole or empty, so the
+  coverage is the same as testing every subsample. Fray and mottle are cut from cached periodic noise tiles, one
+  per radius step of 2^(1/4) (`_noise_tile`), at an offset from each freckle's seed. Each freckle's look is one row
+  of draws (`freckle_looks`), so a longer list keeps a shorter one's looks. A Full redraw of a 1792 x 2688
+  picture went from about 7 s to 2 s.
 - **A freckle's colour levels off as it darkens** (`layers.COLOUR_KNEE_L`, code, so saved layers change too).
   `colour.apply_drop(knee=...)` moves a* and b* by the tint per unit of knee x (1 - exp(dL* / knee)) instead of
   dL*. Real freckles (34 photos, against the skin next to them) gain chroma at about 0.56 per unit of darkening
@@ -2007,11 +2077,17 @@ combined, 0 pixels different.
   still gets its own hair mask. Without a usable reference the renderer falls back to the picture's
   measurement and leaves the character measurement open for a later attempt.
   The program
-  forehead part stops at map row 150, about a third of the way up a high forehead, which drew a line there. Now
-  `upper_marks` adds program freckles above it on the grown rings (drawn by `upper_darkness` through the rigid mesh
-  grown by the same rings), at the forehead part's own density. The seeded positions and outlines cover
-  the full extension so the detected row can only hide marks. Every freckle (map dot and program freckle) is then
-  kept with `fade_share`: 1 below halfway from the brows to the hairline, a half cosine to 0 at it. No freckle is
+  freckles' parts stop at the mesh's skin (the forehead's at map row 150, about a third of the way up a high
+  forehead), which drew a line there. `outer_marks` adds program freckles everywhere the stored map reaches past
+  the mesh's skin (above the forehead, at the temples, along the jaw and under the chin), placed by the face's own
+  `_scatter` on the padded map (sizes, depths, gap and clumping) at the face marks' density per unit of the
+  measured weight, tapered by `skin_map.extension_weight` as the map is. They are the front of one pool as large as
+  the amount dial's top gives, cached per seed and dials, so raising Amount never moves or restyles one.
+  `outer_darkness` draws them through the grown mesh's triangle under each (a cached raster, `_ext_tri_id`). The
+  seeded positions and outlines cover the full extension so the detected row can only hide marks. Every freckle (map dot and program freckle) is then
+  kept with `fade_share`: 1 below `HAIRLINE_FADE_START` (0.9) of the way from the brows to the hairline, a
+  half cosine to 0 at it. It started halfway, which thinned the whole upper forehead; it is code, so saved layers
+  change too (the stored `fade_start` is no longer read). No freckle is
   drawn on hair: the whole layer is multiplied by `hair_clear` (0 on hair, feathered outside it). The hairline is
   `hairline_row`: per central map column the lowest row of hair above the brows, median over the columns. The hair
   comes from `skin_detail/face_parser.py`: facexlib's BiSeNet face parser (CelebAMask-HQ, classes 17 hair and 18
@@ -2023,7 +2099,7 @@ combined, 0 pixels different.
   is scaled, both ways, so a large face costs no more memory than its picture. `apply.parse_hair` imports the parser (and torch) only
   when a layer has the entry. The hair is measured on the whole picture (the parser's square is larger than the
   crop) and cached like the blur. When neither a saved nor a local hairline is available, the renderer skips
-  the fade and upper freckles and still keeps hair clear. In the original parser checks on 7 library faces, the hairline is within 1 map row of the
+  the fade, draws every outer freckle and still keeps hair clear. In the original parser checks on 7 library faces, the hairline is within 1 map row of the
   research parser's; at the hair 1-4 % of the lower forehead's density is left; darkened pixels on hair go from
   2,600-204,000 a face to none. A layer saved before either entry draws byte for byte as before (the same 7 faces at
   amounts 0.47 and 1.5).
@@ -2140,10 +2216,41 @@ combined, 0 pixels different.
   its scope. So a layer hidden or changed since the result was made is gone from, or changed on, the new result,
   instead of being drawn over the old marks. Only the plugin run is redirected: the preview and the face map draw
   the picture in their path, and the client sends them the original. `GET /pictures/{picture_id}/skin-detail/original`
-  (picture-scoped) answers `{original_id, format}`, both null for a picture that is not a result; the id goes
+  (picture-scoped) answers `{original_id, format, people}`, all null for a picture that is not a result; the id goes
   through `narrow_cross_object_ids`, so a token that cannot see the original reads null. The new result copies the
   original's sets and projects like any plugin output; what the user changed on the earlier result stays with it
-  in the Scrapheap.
+  in the Scrapheap. A run with `replace: false` (Apply as a new picture, to keep another copy) records its result
+  and replaces nothing.
+- **A result stays live.** `take_over_renders` keeps the run's `people` parameter with each result
+  (`skin_detail_render.people_json`, migration 0170, nullable), and `original` answers it (never to a resource-scoped token), so the Edit tab shows
+  the result's own sets, hidden layers and body freckles. `POST /pictures/{picture_id}/skin-detail/redraw` (owner only;
+  `redraw_result`) draws a result again from its original with the request's people and writes over the result's
+  own file (the same picture id, the same path and format, through a temporary file and `os.replace`), its
+  thumbnail and crop, its `pixel_sha` (the full sha, the perceptual hash and the colour shares are cleared for their
+  finders), its `skin_detail_applied` rows and its kept people, and announces `updated` with `fields: ["pixels"]`.
+  An empty `people` gives back the original's pixels. A result in a locked set is refused (423), a reference-folder
+  result or one of another format is refused (422) with "apply as a new picture instead". Its tags, scores and
+  embeddings are not recomputed: the change is skin marks on the same picture.
+- **Body freckles** (`skin_detail/paint.py`, `skin_detail_paint`, migration 0170: PK `picture_id` and
+  `character_id`, `layer_id` SET NULL, the 0155 triggers). The body has no landmarks, so its freckles belong to one
+  picture: a person's area on it is a Mark where selection (`selection_json`, the `services/edit_selection.py`
+  document), saved with `PUT`/`GET`/`DELETE /pictures/{picture_id}/skin-detail/paint[/{character_id}]` against the
+  original. A people entry's `paint: {layer_id, selection}` fills it on a preview, a run or a redraw
+  (`draw_people` after the person's set, `_painted`): the selection's mask (`render_mask`) times `body_skin` (the
+  face skin's colour range: its lightness span, widened by `BODY_SHADE_MARGIN` below for shade and
+  `BODY_LIGHT_MARGIN` above, and at each lightness the hue the face has there, within `BODY_HUE_D2`), filled at
+  the layer's own program freckles per cm² of the face (`PAINT_DENSITY`), drawn flat with the layer's sizes,
+  darkness, colours, edges and the set's strength, blurred to the face. The freckles come from a pool per
+  `POOL_TILE` tile of the picture as large as the Amount slider's top gives, of which the layer's Amount takes the
+  front: marking more area or raising the Amount adds freckles and never moves one. The body has no sliders of
+  its own, so it cannot drift from the face.
+- **Detail face, then the skin detail again.** A workflow run's `skin_detail` (the people spec, JSON) is handed
+  to `_process_comfyui_outputs`, which calls `then_on_outputs` once a kept run's pictures are imported: each
+  output of the source's size gets the source's face rows (`_copy_source_faces`; the outputs' own faces are not
+  found yet) and a skin-detail result over it, through the plugin and `take_over_renders(replace=False)`, so the
+  detailed face is the picture underneath and its freckles stay live. An output of another size is left as it is,
+  and a failure is logged without failing the run. The client runs Detail face on the original of a result, so
+  the face is detailed without its freckles.
 
 ---
 
@@ -2505,10 +2612,11 @@ Modules in [pixlstash/services/](../pixlstash/services/) contain business logic 
 | [utils/service/picture_stats.py](../pixlstash/utils/service/picture_stats.py) | Aggregation queries for `GET /pictures/stats`; accepts a `PictureStatsParams` dataclass and returns the stats dict; used by `routes/pictures/_misc.py`. Lives under `utils/service/`, not `services/`. Includes `score_agreement` (see below) |
 | [services/config_service.py](../pixlstash/services/config_service.py) | Hardware monitoring (CPU, RAM, GPU via `psutil` / `pynvml`) and import-folder path resolution; extracted from `routes/config.py` |
 | [services/picture_service.py](../pixlstash/services/picture_service.py) | DB-layer helpers for single-picture reads from route handlers; accept a `Database` (`vault.db`) and delegate session management to it |
-| [services/display_preferences.py](../pixlstash/services/display_preferences.py) | The app's font size (`small`, `medium`, `large`), served in `GET`/`PATCH /users/me/config` as `font_size`. A hub table, not a `user` column: `user_display_preference`, per user, like `hidden_tags`. It replaced the tag chip size of #2139, whose `user_tag_preference` table an older hub still holds unread. It also keeps the Random sort's seed (#3822), `random_sort_seed`, in `user_random_sort`: a row means the sort is Random. |
+| [services/display_preferences.py](../pixlstash/services/display_preferences.py) | The app's font size (`small`, `medium`, `large`), served in `GET`/`PATCH /users/me/config` as `font_size`. A hub table, not a `user` column: `user_display_preference`, per user, like `hidden_tags`. It replaced the tag chip size of #2139, whose `user_tag_preference` table an older hub still holds unread. It also keeps the Random sort's seed (#3822), `random_sort_seed`, in `user_random_sort`: a row means the sort is Random. `reduced_motion` (the Reduced motion switch) is a row in `user_reduced_motion`. |
 | [services/search_query_service.py](../pixlstash/services/search_query_service.py) | DB-layer helpers for face-search and likeness-search queries; same `Database`-delegating pattern as `picture_service.py` |
 | [services/edit_selection.py](../pixlstash/services/edit_selection.py) | **A selection on a picture, as JSON, and the one rasteriser for it** (the lightbox Edit tab's Paint tools). `Selection` is `{version: 1, steps, refine}`: steps are `rect` / `ellipse` (`box`), `lasso` (`points`), `brush` (`points`, `radius`; the eraser is a brush with `mode: "subtract"`), `wand` (`point`, `tolerance`, a fixed-range 4-connected colour flood) and `invert`, each combined `new` / `add` / `subtract` / `intersect`. Geometry is fractions of the picture (a brush radius of its shorter side), so the same steps land on a resized copy; refine values are pixels and run in order fill holes (a closing with a disc of the size, which fills every gap and hole the disc cannot fit in), grow or shrink, feather. `render_mask` serves both `POST /pictures/{id}/mask` (the preview) and a run's `selection` (`write_masked_picture`, the mask in the alpha channel), so the preview is the mask the workflow gets. Pictures are read EXIF-rotated, as the browser shows them. A segmenter's named pick is meant to join as one more step kind (`{"tool": "segment", "label": "scarf"}`), and a saved edit is this document plus the request that used it. |
 | [services/plugin_service.py](../pixlstash/services/plugin_service.py) | Plugin listing and async orchestration for `POST /pictures/plugins/{name}`; emits `PLUGIN_PROGRESS` WebSocket events; used by `routes/pictures/_misc.py` |
+| [services/tag_shortcuts.py](../pixlstash/services/tag_shortcuts.py) | The tags the lightbox's Q and R keys switch (#3898), served in `GET`/`PATCH /users/me/config` as `tag_shortcuts`: two strings, blank for a key with none. A hub table, `user_tag_shortcut`, for the same reason as the font size. Any other shape, a tag over 200 characters or a pending-retag marker is refused with a 400 |
 | [services/share_service.py](../pixlstash/services/share_service.py) | Validates picture share tokens (`UserToken`), resolves shared pictures, and returns the correct watermark bytes (custom or default) |
 | [services/stack_membership.py](../pixlstash/services/stack_membership.py) | Stack-atomic project & set membership helpers — keeps every member of a stack sharing the same project (`PictureProjectMember` / `Picture.project_id`) and set (`PictureSetMember`) membership |
 | [services/set_lock_service.py](../pixlstash/services/set_lock_service.py) | Single source of truth for picture-set lock enforcement: a `PictureSet` with `locked=True` is a hard whole-set freeze (set-level and member-level protections). Stacks are guarded in **both** directions: `enforce_stack_membership_not_locked` refuses a picture *joining* a stack a locked set touches, `enforce_stack_detach_not_locked` refuses one *leaving* it, and `locked_sets_freezing_stacks` is the read-side prediction computed over the same member rows |
@@ -3259,6 +3367,23 @@ an id: one that names nothing today is kept, and the client drops it from the
 menu. Which workflows fit an operation is the client's rule
 (integration §2.3c).
 
+`POST /workflow-operations/{operation}/steps` (`owner_only`, and on the ComfyUI
+link key's list) answers what a graph still lacks for the operation, the guide
+ComfyUI shows beside a workflow opened with *Clone & edit*. It stores nothing.
+The steps are `services/operation_guide.py`, pure functions over the same
+reads that type a workflow (`MASK_NODES`, `OUTPAINT_PAD`, `starts_empty`,
+`reference_input_count`), so ComfyUI ticks a step by the rule the page applies.
+If every step is done and the graph still reads as another kind, a step says
+so. `tests/test_inpaint_conversion.py` holds every built-in, and each made over
+by the four converters, to that. `guide_path` is null when the request came in
+on the desktop window's own port, which nothing may link to.
+
+A face detailer is one because its file says so (`pixlstash_workflow_type`),
+and only while its graph reads as inpaint (`workflow_card_reads`). No graph
+ComfyUI saves can carry that key, so `PUT /workflows/{workflow_id}/graph` keeps
+the stored one, and `POST …/duplicate` with `operation: face_detailer` and
+`POST …/face-detailer-copy` write it.
+
 #### Workflows and recipes: the two layers, and the cards beneath them
 
 **The owner sees two nouns, and only two** (#1620). A **workflow** is the graph
@@ -3789,9 +3914,11 @@ back, and its upsert clears `dismissed`. A built-in deleted before this kept
 no row and is listed once more. **A built-in a release renames** is moved,
 not filed again: `BUILTIN_RENAMES` (old file name to new) re-keys its origin row
 (`_rename_builtin`), and renames the copy when its name still says the old stem.
-**A built-in a release retires** (`BUILTIN_RETIRED`) is hidden once, if the
-owner never edited it, and its row is re-keyed `retired:<name>` so a copy the
-owner shows again stays shown (`_retire_builtin`). Both run first in
+**A built-in a release retires** (`BUILTIN_RETIRED`) is hidden once, in every
+library, if the owner never edited it, and its row is re-keyed
+`retired-everywhere:<name>` so a copy the owner shows again stays shown
+(`_retire_builtin`). A row under the older `retired:<name>` was hidden only in
+the library open at start-up, so it is retired once more. Both run first in
 `list_builtin_workflows`, under `INBOX_LOCK`. **A release that changes a built-in's file updates
 the copy the owner never edited** (`refresh_builtin_workflow`, from the same
 start-up pass, for each live one): the origin row's `content_hash` is the file
@@ -3830,12 +3957,17 @@ changes the file does not re-seed. The Z-Image Face Detailer declares *Keep
 lowered eyes* and its redraw strength this way, and so does the Krea 2 Face
 Detailer (the same chain on Krea 2 Turbo, its Qwen3-VL encoder and the Qwen
 VAE, 8 steps, redraw strength 0.6, without Z-Image's Canny control net). Both
-declare `"pixlstash_workflow_type": "detailer"`, the card type Detail face
+declare `"pixlstash_workflow_type": "detailer"`, the card type Detail faces
 lists them by. Its `StringConcatenate`
 puts the run's prompt (`string_a`) before the expression its describer reads
 off the crop, and `prompt_text_target` writes a typed prompt into `string_a`
-rather than cutting the joined text. Its mask is the run's `selection`: the
-Edit tab's Detail face tool sends a face's box from
+rather than cutting the joined text. `pixlstash_expression_input` names the
+input a typed expression goes in (`{node, input}`): `set_expression` writes the
+words there and drops the describer and whatever only it read, so its vision
+model is neither loaded nor judged missing. `resolve_source` sanitises every
+`pixlstash_` key out of the graph, so it hands both of these on as
+`Source.hints`, and `_plan` puts them back while the words are placed. Its mask is the run's `selection`:
+the Edit tab's Detail faces tool sends a face's box from
 `POST /pictures/{id}/faces/detail-boxes` (a POST because it can queue GPU
 work and write), which answers each stored face's box widened without
 the 64 px round-up (`services.face_detail_boxes`); the stored box is 2.7 to
@@ -6668,7 +6800,7 @@ A token cannot move the rule either: `project_id` also chooses which project's s
 
 Four rules sit beside the registry and the gate. Each is a property of a token or a request, not of a route's `AccessPolicy`.
 
-- **Similarity sources are checked like the object they name.** A face search or likeness search ranks candidates against an embedding read from a source the caller names: `source_picture_id`, `source_picture_ids`, `source_face_id`, `source_set_id`, and `reference_character_id` on `GET /pictures`. `SIMILARITY_SOURCE_QUERY_PARAMS` (in `authz/membership.py`) lists the picture, face and set spellings, and `enforce_similarity_source_scope` runs from `AuthzGate._enforce_policy`, after the set filter, for a resource-scoped token. A picture or face source uses the picture rule, a set source the set rule. A face that does not exist gets the same 403 as one outside the grant, so the refusal does not say whether an id exists. An owner and an unscoped token are never checked. The gate reads query parameters only; the three search routes take their sources in the query string. **Character sources are not checked by this chokepoint.** `source_character_id` and `reference_character_id` let a scoped token rank its own candidates against a character's reference faces, outside its grant, and the existing share-link tests expect that to keep working. Whether a scoped token may do so at all is an owner decision, not a gate rule; see the open item below.
+- **Similarity sources are checked like the object they name.** A face search or likeness search ranks candidates against an embedding read from a source the caller names: `source_picture_id`, `source_picture_ids`, `source_face_id`, `source_set_id`, and `reference_character_id` on `GET /pictures`. `SIMILARITY_SOURCE_QUERY_PARAMS` (in `authz/membership.py`) lists the picture, face and set spellings, and `enforce_similarity_source_scope` runs from `AuthzGate._enforce_policy`, after the set filter, for a resource-scoped token. A picture or face source uses the picture rule, a set source the set rule. A face that does not exist gets the same 403 as one outside the grant, so the refusal does not say whether an id exists. An owner and an unscoped token are never checked. The gate reads query parameters only; the three search routes take their sources in the query string, and so does `GET /pictures/{id}/faces`, whose `source_face_id` scores the picture's faces against one other face. **Character sources are not checked by this chokepoint.** `source_character_id` and `reference_character_id` let a scoped token rank its own candidates against a character's reference faces, outside its grant, and the existing share-link tests expect that to keep working. Whether a scoped token may do so at all is an owner decision, not a gate rule; see the open item below.
 - **A cross-object id is shown to a scoped token only when its object is in scope.** A payload about an in-scope object can name another one: a picture's `source_picture_id`, `pending_character_id` and `reference_folder_id`, a character's `reference_picture_set_id` and `thumbnail_picture_id`, a face's `character_id`. `narrow_cross_object_ids` (`utils/service/filter_helpers.py`) keeps such an id for a resource-scoped token only when the object it names is in the token's scope, by the same visibility the list routes use (`fetch_scope_allowed_picture_ids`, `_set_ids`, `_character_ids`), and answers `null` otherwise; a reference folder is never in a scoped token's scope. The fields and the kind each names are `PICTURE_CROSS_OBJECT_FIELDS`, `CHARACTER_CROSS_OBJECT_FIELDS` and `FACE_CROSS_OBJECT_FIELDS` in `utils/field_allowlist.py`. Every serialised picture row passes through it inside `narrow_picture_project_ids`, and `GET /pictures` and `/pictures/stream` call it beside `_narrow_stack_fields`; the character detail, by-name and list routes, the by-name readers, `GET /pictures/{id}/faces`, the faces in `POST /pictures/thumbnails` (whose character name goes with the id) and the keys of `POST /characters/membership` call it directly. The owner and unscoped tokens read every real value, with no query. A nested object is checked by its `id` and withheld whole: `GET /picture_sets` shows a set's `reference_character` (`PICTURE_SET_CROSS_OBJECT_FIELDS`) only when that character is in scope, and then narrows its own cross-object ids and project. A scope read that answers `None` for a scoped token withholds the id and logs an error. Not covered: `run_workflow_id` (workflow ids are disclosed to a picture's scope on purpose by the recipe route) and `library_id` (the vault's own column, naming no object a token could be outside of).
 - **Similarity uploads are capped on their size, their count and their decoded pixels.** `SEARCH_UPLOAD_MAX_FILES` and `SEARCH_UPLOAD_MAX_BYTES` bound the file count and each file's bytes; `SEARCH_UPLOAD_MAX_PIXELS` bounds one image's decoded pixels and `SEARCH_UPLOAD_MAX_TOTAL_PIXELS` the request's total (`routes/_helpers.py`). The pixel count is read from the image header by `open_search_image` before anything is decoded, because a small PNG can inflate to gigabytes, and detection holds every decoded image for the whole request. Those caps apply to `POST /pictures/face-search`, `POST /pictures/likeness-search` and `POST /characters/likeness-search`, the three READ-reachable routes that hold uploads in memory. `SearchUploadLengthMiddleware` refuses a POST to them with no `Content-Length` or with a `Transfer-Encoding`, whose chunks frame the body whatever length is declared (411), or with a `Content-Length` above the file count times the per-file cap plus framing allowance (413), before Starlette parses the multipart body. The server-wide body limit (the request edge, below) leaves these three routes to this cap. Detection is batched across the request's images, so the cap is a budget rather than a per-file stream.
 - **The request edge.** Password login is counted per source address. `AuthService.login` keeps failures and lockouts in `_login_failures`, keyed by the real client address (`_login_source`). A failure is counted under the lock from the stored value, so concurrent failures from one source each add one, and five lock that address for 60 seconds. When the lockout ends the address gets one more check: a success clears its count, a failure arms another 60 seconds, so one source is held to one attempt a minute. The table is capped at `_MAX_LOGIN_SOURCES`, oldest first. A process-wide floor sits beside it: `_LOGIN_FLOOR_FAILURES` (30) failures from any sources within `_LOGIN_FLOOR_WINDOW_SECONDS` (600) pause password login for every source for `_LOGIN_FLOOR_PAUSE_SECONDS` (60). It is counted under the same lock. One source cannot reach it alone: its lockout holds it to about fifteen failures in ten minutes. The floor is the one place a LAN client can hold the owner's password login closed, for the pause; the owner accepts that trade. With the floor, rotated sources can still sustain about 30 password guesses a minute process-wide (30 failures, then the 60-second pause); that is the floor's design ceiling. Each source also has at most `_LOGIN_SOURCE_FAILURES` password checks in flight plus recorded failures, so a burst from one source cannot overshoot its lockout. The rate limiter (`utils/rate_limiter.py`) buckets by source address, with password login (any path ending `/login`) in a bucket of its own, so public-asset and share traffic cannot spend the owner's login allowance. Its bucket table is capped at `_MAX_TRACKED_BUCKETS` with least-recently-used eviction. Uvicorn rewrites a client address from `X-Forwarded-For` only for the peers in `forwarded_allow_ips`, which `auth.uvicorn_forwarded_allow_ips` builds from `trusted_proxies` with both loopback peers kept (`127.0.0.1`, as uvicorn's default has it, and `::1`, so a same-machine proxy over IPv6 does not make every client read as local), so the transport and `get_real_client_ip` trust the same hops. Locality is still decided by address: a request from the loopback peer, or from a private address, counts as local. A session cookie is marked `Secure` whenever the login was answered over TLS, whatever `cookie_secure` says. The remote listener logs a warning when it is enabled over plain HTTP. `RequestBodyLimit` (`routes/_helpers.py`) refuses a request body over `REQUEST_BODY_MAX_BYTES` (128 MiB) with 413. A request that declares a longer `Content-Length` is refused before its route runs, so no route acts on a body it could not read. Any other body goes through Starlette's `RequestBodyLimitMiddleware`, which counts the bytes as the route reads them, so a chunked body with no `Content-Length` is stopped too; it holds `/login` and the read-safe POSTs a share link makes. The limit sits above the largest bodies the app sends: two 32 MiB workflow documents (a ComfyUI import or convert) and a whole selection's ids. A POST to the two import routes or to the three similarity uploads is left out. The import routes are owner-only uploads of files up to 20 GB each; their per-file cap is checked after Starlette has written each part to a temporary file, so it does not bound the request. The similarity uploads keep the cap above. A project attachment (`POST /projects/{project_id}/attachments`) may be as large as `max_attachment_size_mb` allows plus 1 MiB of multipart framing, when that is more than the limit; `projects.max_attachment_bytes` reads the setting for both the route and the limit.
@@ -7309,6 +7441,8 @@ A rating goes through `invalidate_on_anchor_change` (`utils/service/smart_score_
 
 Metadata mutation sites call `operation_log_service.run_recorded_metadata_task(vault, work_fn, *args, op_type=…, picture_ids=…, **request_context(request))` **instead of** `vault.db.run_task(work_fn, *args)`. That wrapper runs capture → mutation → capture → record inside **one** queued DB task, so the `Operation` row and the change it describes commit against the same serialised writer; a separate before-read on the caller's thread would leave a window for another write to land between the snapshot and the mutation and be silently attributed to this operation. Pass `expand_stacks=True` when the mutation is stack-atomic, or undo would restore the clicked picture and leave its stack siblings behind. Pass `resolve_picture_ids=` — a `(session) -> ids` callable run on the mutation's own session just before the write — when the handler's targets are not knowable from the request alone (a request addressed by *face* id; a replace-all that evicts members it was never told about); without it the operation records a half-change undo could not fully reverse. A mutation that changed nothing records nothing.
 
+**Renumbered stack members are rebuilt, not stored (#3910).** Moving the cover of a 50-picture stack to the Scrapheap renumbers the other 49, and storing each of those renumbers made the row about 25 times larger than the change itself. `_slim_stack_renumbers` (in `record_operation_in_session`) leaves out an entry whose only change is its position within the same stack, but only after `_restore_rebuilds_stack` has replayed the slimmed state in both directions and reproduced every captured member's position exactly; otherwise the stack keeps every entry. `target_ids` still names every renumbered picture, because the dedup verdict correlation matches operations by membership. When a stack is slimmed, each kept stack value that joins or leaves it names it in a `resequence` key (`STACK_RESEQUENCE`), and the replay check counts a stack as rebuildable only if such a kept entry exists. On replay, `apply_state_in_session` calls `_resequence_stacks` only for the stacks named under that key: the pictures the state wrote are inserted at their recorded positions, in ascending `(position, id)` order, into the current order of the members it did not write, and `normalize_stack_positions` renumbers the result. Its locked-set guard also checks every current member of those stacks before anything is written, because the rebuild renumbers members the row does not name. A stack value without the key is written back exactly as stored, gaps and unset positions included. That covers rows recorded before this change, stacks whose positions had gaps or unset values (the replay check fails there and the recorder keeps every entry), and any stack the recorder did not slim. Only for a slimmed stack does undo keep a reorder the log does not hold (one made by an older build), because its renumbers were not recorded; a stack stored in full gets its stored positions back, as before. An older build reads only `id`, `name` and `position` from a stack value and ignores the key. An older build restores only the stored pictures, so after a downgrade an undo of a slimmed row can leave two members on one position until the stack is next normalized; the order survives and the schema is unchanged.
+
 ### `batch_id` — one bulk action, one Undo
 
 `batch_id` groups several rows into one user-visible action. Undoing any member reverts the whole batch (newest first), so a partially-undone bulk action cannot exist, and `POST /operations/batches/{batch_id}/undo` is the single-call revert behind a bulk report ("Collapsed 2,700 groups — Undo"). The column is present from the first migration deliberately: retrofitting a grouping key onto a log that already holds rows is exactly the pain the additive-only rule exists to prevent.
@@ -7316,6 +7450,8 @@ Metadata mutation sites call `operation_log_service.run_recorded_metadata_task(v
 **A batch takes new rows only while it is the newest undoable unit.** Undo takes a batch only when it is whole at the top of the applied history (`_enforce_latest_undo_unit`), and a gesture sent as several requests shares one id, so another change recorded between two of them would leave neither the batch nor that change undoable. The recorder therefore refuses an undoable row whose batch already has applied rows below a newer change, with a **409** before anything is written (`enforce_batch_is_latest`); the earlier requests stay one undo step. Undo pressed while a gesture is still sending reverts the rows recorded so far; the batch then has no applied rows, so the rest is accepted as a new undo step under the same id and nothing is lost. Callers that would otherwise catch that refusal and carry on, or would have changed files by then, check up front: the bulk auto-stack before its first group (a dry run is not checked), the move to another library before it copies anything, and a layout migration pass and `move_to_match` before they rename a file.
 
 **The background layout move counts as another change.** `LayoutMoveTask` records an undoable row with no batch (`source="system"`). Under a project, set or person layout, a membership change stamps its pictures, and once `CHECK_DEBOUNCE_S` (5 s) has passed with no further change to them the task may move them. A long batched action (a tag fan-out, Auto-stack, a move to another library) started within about 5 s of such a change can have that move recorded between two of its requests, so its next request is refused with the same 409 although the person made no other change. System rows are not left out of the check, because the batch would then be split around the move's row and Undo would refuse both.
+
+**The undo notice counts a batch, not a row (#3858).** A delete of 1,284 pictures is sent in requests of 1,000, so its newest row says 284. `GET /operations/{operation_id}/pictures` adds up the rows sharing the `batch_id` (and the status), each picture once, and returns the count, how many are favourites, how many are scored 4 or 5, and the seven ids to show: favourites first, then the highest score. For the op types that send pictures to the Scrapheap (`SCRAPHEAPING_OP_TYPES`) it counts only the pictures whose recorded change is the move, because those rows also name stack siblings that stayed.
 
 ### Append-only, and what "status" means
 
@@ -7333,7 +7469,7 @@ A locked picture set is a hard freeze on its members' label data and on its memb
 
 ### Endpoints and authorization
 
-`GET /operations`, `GET /operations/undo-state`, `GET /operations/{operation_id}`, `POST /operations/undo`, `POST /operations/redo`, `POST /operations/{operation_id}/undo`, `POST /operations/batches/{batch_id}/undo` — all declared **`OWNER_ONLY`** in `ROUTE_POLICIES` (§16.1). The log enumerates every change to the whole library and undo writes metadata back onto arbitrary pictures across the vault, so no resource-scoped grant can bound either. The handlers carry **no** authorization code; the gate is the sole enforcement.
+`GET /operations`, `GET /operations/undo-state`, `GET /operations/{operation_id}`, `GET /operations/{operation_id}/pictures`, `POST /operations/undo`, `POST /operations/redo`, `POST /operations/{operation_id}/undo`, `POST /operations/batches/{batch_id}/undo` — all declared **`OWNER_ONLY`** in `ROUTE_POLICIES` (§16.1). The log enumerates every change to the whole library and undo writes metadata back onto arbitrary pictures across the vault, so no resource-scoped grant can bound either. The handlers carry **no** authorization code; the gate is the sole enforcement.
 
 ### 21.1 The Scrapheap is undoable; a permanent delete is not
 
@@ -7350,7 +7486,7 @@ The two are symmetric on purpose: without the restore side, undoing a restore wo
 
 Summaries are built from the **recorded diff**, not from the request — `summary` accepts a `(before_delta, after_delta) -> str | None` builder (`SummarySpec`) evaluated inside `record_operation_in_session` once the real extent of the change is known. A bulk move silently skips pictures frozen by a locked set, and "restore everything" never names an id at all, so counting the request would produce a toast that lies.
 
-Both sites pass `expand_stacks=True, expand_stacks_include_deleted=True`. `normalize_stack_positions` renumbers **every** member of an affected stack, soft-deleted ones included, and the default stack expansion excludes deleted members — without the flag those renumbers would be unsnapshotted changes that undo could not reverse. The restore site additionally uses `resolve_picture_ids=` because an absent `picture_ids` means "the entire Scrapheap": the targets are only knowable on the mutation's own session.
+Both sites pass `expand_stacks=True, expand_stacks_include_deleted=True`. `normalize_stack_positions` renumbers **every** member of an affected stack, soft-deleted ones included, and the default stack expansion excludes deleted members. The snapshot must cover the whole stack, deleted members included, so the recorder can check that the restore rebuilds each renumber it leaves out (§21, "Renumbered stack members are rebuilt, not stored"); the row then stores only the moved pictures. The restore site additionally uses `resolve_picture_ids=` because an absent `picture_ids` means "the entire Scrapheap": the targets are only knowable on the mutation's own session.
 
 **Permanent deletes are not recorded and are not undoable.** `DELETE /pictures/scrapheap` (purge / Empty Scrapheap) and the `ScrapheapRetentionPurgeTask` destroy the row and the file; there is nothing an undo could put back, so they append no operation row at all. They keep their own irreversibility guard, the `confirm_token` minted by `POST /pictures/scrapheap/delete-preview`.
 
@@ -7370,6 +7506,8 @@ Both sites pass `expand_stacks=True, expand_stacks_include_deleted=True`. `norma
 The value is gated by `WsBroadcasterMixin.CHANGE_KINDS` (`pixlstash/ws/broadcaster.py`). That gate **drops** an unrecognised kind rather than raising, so a new value added at an emit site but not to the tuple fails *silently* and the SPA falls back to `"updated"` — the exact 404-ghost-card failure above. The frontend mirror is `resolveChangeKind` in `frontend/src/composables/useGridRealtimeSync.js`; the two allowlists are one contract and must move together.
 
 **A lifecycle move also changes the stacks it touched, and the survivors are invisible to all of the above** (added 2026-08-02). A card renders its stack's LIVE member count as its badge, so moving four members of a five-member stack changes what the fifth should draw. That fifth picture is not moved, has no facet diff, and therefore never reaches `picture_ids` at all: undoing a "Keep cover only" whose metadata union happened to be a no-op restored four copies and announced **nothing** about the cover, which went on rendering "stack of 1". `_restore` resolves them in its own session, after `delete_emptied_stacks` so a dissolved stack contributes no phantom survivor (`_stack_siblings_in_session`), and hands them to `_emit` as `lifecycle["stack_siblings"]`; `_emit` gives them one `updated` announcement carrying `fields: ["stack_count"]`. It is **additive**: the blanket no-`fields` `updated` still goes out for everything in `picture_ids`, so a facet change that may affect any view keeps its conservative treatment. `stack_count` is the field name because it is the derived, listing-only value the SPA re-reads (`_enrich_stack_counts`, `fields=grid`); it is absent from `GET /pictures/{id}/metadata`, so the client's per-card metadata refresh cannot repair a badge. The rule is general to any lifecycle move, not specific to keep-cover-only. Both directions are pinned in `tests/test_ws_broadcaster.py` and `tests/test_keep_cover_only.py`.
+
+**A restore leaves every stack it changed with a cover, and announces it without an origin (#4015).** A recorded position is only right for the members the stack had when it was recorded. Pictures added or reordered since can leave no live member at position 0, which hides the whole stack from the grid, or two members on one position. So `_restore` ends with `_settle_restored_stacks`, which runs `normalize_stack_positions` over each stack it moved pictures onto, off or within that has either fault (`_repair_stack_order`); a stack with neither keeps its positions exactly as recorded, gaps included. `delete_emptied_stacks` does the same for a vacated stack that still has members, which covers the dedup clear too. When a stack facet was restored, `_emit` sends one more `updated` event over those pictures and the live members of their stacks, with `fields: ["stack_count", "stack_id"]` and `origin_client_id: null`. The missing origin is deliberate: the tab that pressed Undo has not applied the change to its own grid, so it must re-read it like any other tab. `PATCH /stacks/{id}/order` and `PATCH /stacks/{id}/members/{picture_id}` are recorded as `stacks.reorder`, so an undo steps back through cover changes in order.
 
 No new routes and no migration: the existing undo/redo endpoints carry all of it, and `operation` is generic over `op_type`.
 
@@ -8344,7 +8482,10 @@ Every verdict — stack **and** keep-separate — records **exactly one**
   span two units again, after which the clear needs no picture mutation and
   succeeds (records nothing, `batch_id: null`). A keep-separate clear is
   likewise picture-neutral and unrecorded. Every clear path emits the standard
-  `pictures_changed` announcement over the affected members.
+  `pictures_changed` announcement over the affected members. Because the
+  verdict's row may leave out members it only renumbered, the clear captures
+  every current member of the stacks the recorded state names, and the
+  announcement includes the siblings the restore renumbered back.
 - **A verdict is always recorded under a `batch_id`**, minted server-side
   (`srv-…`, §21.3) when the caller supplies none. The batch id is what ties the
   `Operation` row back to its `DedupVerdict` row (keep-separate rows store it
@@ -11716,12 +11857,21 @@ stage is refused rather than half taken out. Then:
 All or nothing: the work is done on a copy and written back only when every
 node of the stage went. A node that cannot go (a FaceDetailer whose MASK or
 DETAILER_PIPE is read, a class this ComfyUI does not know, a pixel-space hires
-fix, a graph that loops) raises `LookupError`
+fix, a SeedVR2 node feeding a sampler, a graph that loops) raises `LookupError`
 naming it, which the run reports as `stage_not_skippable: {stage, message}`.
+Only a sampler some output reads counts here: ComfyUI never runs the others.
 It blocks the card, `allow_unchecked` included, and **never falls back to a
 full run**: the owner asked for a run without the stage. With ComfyUI
 unreachable a graph holding the stage is refused the same way; one without it
 has nothing to skip.
+
+**SeedVR2 goes with the upscale stage.** `node_groups` leaves SeedVR2 out
+(#1939), so for `upscale` `bypass_stage` also takes the SeedVR2 nodes
+`special_groups` shows the stage for; their loaders go in the prune. The
+SeedVR2 pack's `SeedVR2VideoUpscaler` is bypassed onto its `image`. A SeedVR2
+node that feeds a sampler is refused, never left alone as an input step: in
+ComfyUI's own SeedVR2 pass that sampler is the upscale, and a SeedVR2 node left
+in would keep upscaling while the card shows the stage switched off.
 
 #### Adding an upscale (#1868)
 
@@ -11838,6 +11988,33 @@ repair is a registry entry plus its `RunGroup` field. Three ship:
   equivalent that makes the same picture.
 - **A repaired run lands on its own card**, for the reason a bypassed one does:
   deleting a node changes the topology.
+
+#### A run of several faces
+
+A face detailer redraws one face. `RunRequest.faces` runs it once per face in
+**one ComfyUI prompt** (`services/face_passes.py`), so the run log, the VRAM
+lease, the stop and the import see one run. `_plan_faces` plans each face as
+the run it would be alone (`_plan` on a copy of the request with that face's
+selection, LoRA, values, prompt and expression, all on one `object_info`
+read), and answers one group holding every face's reasons. `_submit_every`
+uploads each face's masked picture, fills each graph, and `chain` joins them:
+
+- Pass *k* reads its mask from its own upload and its picture from what pass
+  *k - 1* would have saved. The faces are found once, on the original: a redraw
+  does not move them.
+- Its nodes are named `face<k>-<id>`, which is how `pass_of` tells the face a
+  run is on (`live_runs`' label). Nodes alike in class and inputs, the model
+  loaders, are one node.
+- Only the last pass keeps its `SaveImage`. The others end in a `PreviewImage`,
+  a temp file nothing collects, unless a later face fails: then the newest one
+  is imported in the run's place.
+- A pass takes only the nodes its saved picture is made from, so no other
+  output is written once per face.
+- `count` times the faces is held to `MAX_RUNS_PER_REQUEST`.
+- A graph without exactly one `SaveImage`, or whose saved picture does not come
+  from the one it is fed, is refused (`faces_not_chained`).
+- The pictures are filed on the workflow that ran, automatic ones included: the
+  joined graph reduces to a workflow nobody has.
 
 #### A run without the blank picture
 
@@ -14653,8 +14830,9 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
     latent and an empty one (Qwen-Image 2.1's template) is wired to the empty
     one; either way `denoise` becomes 1.0, and a `SaveImageAdvanced` becomes a
     `SaveImage`, the saver PixlStash collects from. Anything else is a 422 with the
-    reason (no picture read, more than one pass, already sized, or a start it
-    has no canvas class for).
+    reason (no reference read, more than one pass, or a start it
+    has no canvas class for). One already sized is copied onto the sheet's
+    canvas, not refused.
   - `sheet_prompt(reference=True)` names "the same {subject} as in the
     reference picture" ahead of the description in every photo, the boxes
     unchanged; `layout="prose"` returns the summary sentence instead of the

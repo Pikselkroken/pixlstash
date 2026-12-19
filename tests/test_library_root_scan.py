@@ -842,6 +842,7 @@ def test_unsupported_file_row_is_kept_until_file_is_deleted(server):
     # protected while the file is actually still present. Keep another supported
     # file so the empty-library safeguard is not what preserves the stale row.
     os.remove(legacy_path)
+    _settle_root(root)
     _run_root_scan(server)
 
     assert _managed(server, "odd/photo.mpo") == []

@@ -56,7 +56,12 @@
               <v-icon size="16">mdi-dots-vertical</v-icon>
             </button>
           </template>
-          <div class="ctx-menu" role="menu">
+          <div
+            class="ctx-menu"
+            role="menu"
+            tabindex="-1"
+            @keydown="onMenuKeydown"
+          >
             <!-- No "Continue" for the review already on screen. -->
             <button
               v-if="!isSessionShown(s.id)"
@@ -189,6 +194,7 @@ import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useConfirm } from "../../composables/useConfirm";
 import { isReadOnly } from "../../utils/apiClient";
+import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import AppInspector from "../widgets/AppInspector.vue";
 import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";

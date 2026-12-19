@@ -969,6 +969,24 @@ def register_routes(router, server):
                     "change_kind": "updated",
                 },
             )
+        if covers_changed:
+            # The stacks' order moved too. The new cover may not be on a tab's
+            # grid at all, so the refresh of single cards above cannot show it.
+            context = operation_log_service.request_context(request)
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": sorted(
+                        c[key]
+                        for c in covers_changed
+                        for key in ("picture_id", "previous_cover_id")
+                    ),
+                    "origin_client_id": context["origin_client_id"],
+                    "change_kind": "updated",
+                    "fields": ["stack_position"],
+                    "source": context["source"],
+                },
+            )
 
         return {
             "status": "success",
