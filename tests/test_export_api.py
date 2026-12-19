@@ -535,6 +535,50 @@ def test_a_face_export_cuts_a_photo_stored_on_its_side_as_shown(tmp_path):
         assert crop.convert("RGB").getpixel((20, 20)) == (255, 0, 0)
 
 
+def test_a_face_export_counts_only_the_crops_it_writes(tmp_path):
+    """The "no face" marker and a face found on a later frame are not cut
+    out, so they do not count as exported: the folder export's "Exported N
+    pictures" notice reads this count."""
+    Image.new("RGB", (80, 80), "blue").save(tmp_path / "one.png")
+    members = {}
+
+    class Sink:
+        def writestr(self, arcname, data):
+            members[arcname] = data
+
+    params = {
+        "export_type_d": Picture.ExportType.FACE,
+        "caption_mode_d": "none",
+        "include_character_name_enabled": False,
+        "scale_factor": 1.0,
+    }
+    faces = [
+        SimpleNamespace(id=1, face_index=-1, frame_index=0, bbox=None),
+        SimpleNamespace(id=2, face_index=0, frame_index=1, bbox=[0, 0, 40, 40]),
+        SimpleNamespace(id=3, face_index=1, frame_index=0, bbox=[0, 0, 40, 40]),
+    ]
+    tasks = {"t": {"processed": 0}}
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            library_picture_path=lambda stored: str(tmp_path / stored)
+        )
+    )
+    ExportUtils._write_export_pictures(
+        Sink(),
+        server,
+        "t",
+        tasks,
+        [SimpleNamespace(id=7, file_path="one.png")],
+        params,
+        {7: faces},
+        {},
+        {},
+    )
+
+    assert list(members) == ["image_00001_face_002.png"]
+    assert tasks["t"]["processed"] == 1
+
+
 def _export_at_half_size(folder, name):
     """Run one stored picture through the export at Half size; its zip bytes."""
     members = {}

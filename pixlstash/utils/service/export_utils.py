@@ -363,7 +363,14 @@ class ExportUtils:
     def _export_features_to_zip(
         img, base_name, features, tags_by_feature, feature_type, zip_file, scale=1.0
     ):
-        """Export face/hand crops and tags to a zip file."""
+        """Export face/hand crops and tags to a zip file.
+
+        Returns:
+            int: The number of crops written. The "no face" marker row, a row
+            with no box and a face found on a later frame are skipped, so this
+            can be fewer than ``len(features)``.
+        """
+        written = 0
         for feature in features:
             index = getattr(feature, f"{feature_type}_index", 0)
             if index < 0 or not feature.bbox:
@@ -388,6 +395,8 @@ class ExportUtils:
                     f"{base_name}_{feature_type}_{(index + 1):03d}.txt",
                     ", ".join(tags) + "\n",
                 )
+            written += 1
+        return written
 
     @staticmethod
     def _write_image_to_zip(
@@ -1343,16 +1352,17 @@ class ExportUtils:
                                         face.bbox = ImageUtils.clamp_bbox(
                                             face.bbox, img.width, img.height
                                         )
-                                ExportUtils._export_features_to_zip(
-                                    img,
-                                    base_name,
-                                    faces,
-                                    face_tags_by_face,
-                                    "face",
-                                    sink,
-                                    scale=scale_factor,
+                                export_tasks[task_id]["processed"] += (
+                                    ExportUtils._export_features_to_zip(
+                                        img,
+                                        base_name,
+                                        faces,
+                                        face_tags_by_face,
+                                        "face",
+                                        sink,
+                                        scale=scale_factor,
+                                    )
                                 )
-                                export_tasks[task_id]["processed"] += len(faces)
                     except Exception as exc:
                         logger.warning(
                             "Failed to export features for %s (%s).",
