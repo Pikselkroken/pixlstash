@@ -76,16 +76,24 @@ const openDialogs = [];
 let stopBackHandler = null;
 
 function startBackHandler(router) {
+  const history = router.options.history;
   let fromHistory = false;
-  const stopListening = router.options.history.listen(() => {
+  let delta = 0;
+  const stopListening = history.listen((_to, _from, info) => {
     fromHistory = true;
+    delta = info.delta;
   });
-  const removeGuard = router.beforeResolve(() => {
+  const removeGuard = router.beforeResolve((to) => {
     const isBack = fromHistory;
     fromHistory = false;
     const top = openDialogs.at(-1);
     if (!isBack || !top) return true;
     if (top.isTop()) top.back();
+    // The router puts the address back after a refused Back, but not when the
+    // entry's path redirects (an old /training-runs, kept in the tab across an
+    // upgrade that made it a redirect): it follows that as a new navigation.
+    // Put it back here as the router does for any other entry.
+    if (to.redirectedFrom) history.go(delta ? -delta : -1, false);
     return false;
   });
   // An earlier guard that refused the navigation skipped this one; the next

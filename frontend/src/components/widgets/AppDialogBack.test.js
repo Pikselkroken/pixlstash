@@ -42,6 +42,8 @@ async function mountPage({ persistent = false } = {}) {
       { path: "/", component: Page },
       { path: "/scrapheap", component: Page },
       { path: "/guide", component: Page },
+      { path: "/models/runs", component: Page },
+      { path: "/training-runs", redirect: "/models/runs" },
     ],
   });
   router.push("/");
@@ -175,6 +177,29 @@ describe("Back with a dialog open", () => {
       expect(wrapper.vm.outer).toBe(true);
     },
   );
+
+  // The router follows an entry whose path redirects as a new navigation, and
+  // puts no address back when that is refused. An older build wrote such an
+  // entry when the path was still a page: its state names that path, as it does
+  // after the tab reloads across the upgrade.
+  it("puts the address back when the entry Back lands on now redirects", async () => {
+    const { wrapper, router } = await mountPage();
+    await router.push("/guide");
+    window.history.replaceState(
+      { ...window.history.state, current: "/training-runs" },
+      "",
+      "/training-runs",
+    );
+    await router.push("/scrapheap");
+    wrapper.vm.outer = true;
+    await until(() => document.querySelector(".v-overlay--active"), "Settings");
+
+    await back(router);
+
+    expect(router.currentRoute.value.fullPath).toBe("/scrapheap");
+    expect(window.location.pathname).toBe("/scrapheap");
+    expect(wrapper.vm.outer).toBe(false);
+  });
 
   it("keeps the page and a persistent dialog open", async () => {
     const { wrapper, router } = await mountPage({ persistent: true });
