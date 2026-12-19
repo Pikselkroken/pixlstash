@@ -86,10 +86,10 @@ const canRedo = computed(
 
 /** What one Ctrl+Z would take back right now, for the tooltip. */
 const undoLabel = computed(() =>
-  store.nextUndo ? summarizeOperation(store.nextUndo) : "Nothing to undo",
+  store.nextUndo ? store.stepLabel(store.nextUndo) : "Nothing to undo",
 );
 const redoLabel = computed(() =>
-  store.nextRedo ? summarizeOperation(store.nextRedo) : "Nothing to redo",
+  store.nextRedo ? store.stepLabel(store.nextRedo) : "Nothing to redo",
 );
 
 // The undo target can quietly become another tab's action: an external
