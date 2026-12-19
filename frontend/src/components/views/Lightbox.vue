@@ -393,7 +393,7 @@
                     playsinline
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
-                    @loadedmetadata="updateLightboxDims"
+                    @loadedmetadata="handleVideoMetadata"
                     @loadeddata="releaseHolds"
                     @error="handleVideoError"
                   ></video>
@@ -7221,9 +7221,31 @@ function handleVideoError(event) {
   // MEDIA_ERR_SRC_NOT_SUPPORTED (code 4) is the most common - browser doesn't
   // support the container/codec (e.g. Firefox + .mov/ProRes).
   console.warn(`Video load error (code ${code}): ${msg}`);
+  refuseVideo(err ?? { code, message: msg });
+}
+
+// A browser with no decoder for the clip's picture (ProRes in Chromium, HEVC
+// without a system decoder) but one for its sound does not refuse the file: it
+// plays the sound under a 0 x 0 picture. The library knows the clip has a
+// picture, so this is the same refusal as MEDIA_ERR_SRC_NOT_SUPPORTED.
+function handleVideoMetadata(event) {
+  const video = event.target;
+  const known = image.value;
+  if (video?.videoWidth === 0 && video?.videoHeight === 0 && known?.width > 0) {
+    console.warn(
+      `Video ${known.id} (${video.currentSrc || video.src}) loaded without its ` +
+        `${known.width}x${known.height} picture: the browser cannot decode it`,
+    );
+    refuseVideo({ code: 4, message: "No decoder for the video's picture" });
+    return;
+  }
+  updateLightboxDims();
+}
+
+function refuseVideo(err) {
   releaseHolds();
-  videoError.value = err ?? { code, message: msg };
-  if (code === 4 && !videoCopy.value) void askForCopy(false);
+  videoError.value = err;
+  if (err.code === 4 && !videoCopy.value) void askForCopy(false);
 }
 
 // ── The map of a zoomed picture (#3880) ────────────────────────────────────
