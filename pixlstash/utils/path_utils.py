@@ -262,9 +262,10 @@ def is_within(resolved: str, folder: str) -> bool:
 
 # O_PATH needs only search permission, so a folder on the way that can be
 # passed through but not listed (another user's 0711 home) does not stop a
-# walk. Where there is no O_PATH (macOS) each folder must be readable.
+# walk. macOS has no O_PATH, but from macOS 13 O_SEARCH asks for the same. On an
+# older macOS each folder must be readable.
 _WALK_FLAGS = (
-    getattr(os, "O_PATH", os.O_RDONLY)
+    getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
     | getattr(os, "O_DIRECTORY", 0)
     | getattr(os, "O_NOFOLLOW", 0)
 )

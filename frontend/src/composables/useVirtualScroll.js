@@ -19,6 +19,14 @@ const VIEW_WINDOW = 100;
 // with each resize of a drag.
 const ANCHOR_HOLD_MS = 150;
 
+/** Whether an animation draws the card away from where it is laid out. */
+function isTravelling(card) {
+  const animations = card.getAnimations?.() ?? [];
+  return animations.some((animation) =>
+    animation.effect?.getKeyframes().some((frame) => "transform" in frame),
+  );
+}
+
 /**
  * Manages viewport geometry, row height, and scroll position for the virtual
  * scrolling image grid.
@@ -170,6 +178,9 @@ export function useVirtualScroll(
     const cards = gridContainer.value?.querySelectorAll?.(".image-card");
     const cols = Math.max(1, gridStore.columns || 1);
     if (!cards || cards.length <= cols) return 0;
+    // A card on its way to its place in a new sort order is not where its row
+    // is, nor is the drawn copy of one that left (useSortMotion.js).
+    if (isTravelling(cards[0]) || isTravelling(cards[cols])) return 0;
     const pitch =
       cards[cols].getBoundingClientRect().top -
       cards[0].getBoundingClientRect().top;
@@ -533,6 +544,7 @@ export function useVirtualScroll(
     getGridColumnWidth,
     updateRowHeightFromGrid,
     recalculateVisibleRange,
+    releaseSquareAnchor,
     onGridScroll,
     scrollCursorIntoView,
     // Justified-mode additions (null / false when thumbnailMode is 'square').
