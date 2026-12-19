@@ -11899,7 +11899,9 @@ checked before anything is uploaded), stacked on its picture
 (`_tag_for_stack`, the result becomes the stack's top) and queued through
 `_queue_run`, the run route's own lease, run log and dispatch, so it is
 followed and listed like any run. `POST /workflows/upscale/preflight` answers
-each picture's size and whether its own embedded graph upscaled it already.
+each picture's size as shown (`picture_shapes`: an EXIF quarter turn swaps it,
+as `LoadImage` turns the picture upright) and whether its own embedded graph
+upscaled it already.
 
 #### The repair registry: judge, repair, judge again (#1463)
 

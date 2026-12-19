@@ -4,6 +4,7 @@ import { useNoticeStore } from '../stores/useNoticeStore'
 import {
   buildMediaUrl,
   displayedAspectRatio,
+  displayedSize,
   dropEffectFor,
   extractSupportedImportFilesFromDataTransfer,
   importRelativePath,
@@ -240,6 +241,25 @@ describe('displayedAspectRatio', () => {
   it('falls back to square rather than dividing by zero', () => {
     expect(displayedAspectRatio(null)).toBe(1)
     expect(displayedAspectRatio({ width: 0, height: 0 })).toBe(1)
+  })
+})
+
+describe('displayedSize', () => {
+  // The grid's hover badge and the Properties row read the size from here.
+  it('swaps the raw size for a quarter turn, except on a TIFF', () => {
+    expect(displayedSize({ width: 4000, height: 3000, orientation: 6 })).toEqual({
+      width: 3000,
+      height: 4000,
+    })
+    expect(displayedSize({ width: 4000, height: 3000, orientation: 3 })).toEqual({
+      width: 4000,
+      height: 3000,
+    })
+    expect(
+      displayedSize({ width: 3000, height: 4000, orientation: 8, format: 'tif' }),
+    ).toEqual({ width: 3000, height: 4000 })
+    expect(displayedSize({ width: 0, height: 10 })).toBeNull()
+    expect(displayedSize(null)).toBeNull()
   })
 })
 

@@ -2,8 +2,9 @@ import { computed, onScopeDispose, ref, watch } from "vue";
 import { defineStore } from "pinia";
 
 import { addTemplates, listTemplates } from "../api/comfyui";
-import { onSessionReset } from "../utils/apiClient";
+import { isReadOnly, onSessionReset } from "../utils/apiClient";
 import { errorMessage } from "../utils/apiError";
+import { useFilterStore } from "./useFilterStore";
 
 /**
  * The Workflows view's Templates tab (#2000): what the owner's ComfyUI serves,
@@ -429,6 +430,24 @@ export const useWorkflowTemplatesStore = defineStore("workflowTemplates", () => 
       : 0,
   );
 
+  const filterStore = useFilterStore();
+  // No address saved, once the config says so. A shared view cannot read the
+  // owner's config, so it never reads as unset.
+  const notSetUp = computed(
+    () =>
+      filterStore.comfyuiConfigRead &&
+      !filterStore.comfyuiConfigured &&
+      !isReadOnly.value,
+  );
+  // With an address saved and nothing answering there, the list is the copy
+  // PixlStash ships, shown the same way; only an empty one is the unreachable
+  // state. With none saved, the not-set-up state stands in for any list, and
+  // so do the view's filter chips and count: they would be about a list that
+  // is not on screen.
+  const listed = computed(
+    () => !notSetUp.value && (reachable.value || templates.value.length > 0),
+  );
+
   /** Models reached the shelf: a list already read re-reads what is present. */
   function onModelsArrived() {
     return loaded.value ? fetchTemplates({ reread: true }) : undefined;
@@ -686,6 +705,8 @@ export const useWorkflowTemplatesStore = defineStore("workflowTemplates", () => 
     shown,
     templates,
     newCount,
+    notSetUp,
+    listed,
     loaded,
     loading,
     reachable,

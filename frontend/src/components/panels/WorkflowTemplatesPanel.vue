@@ -261,7 +261,6 @@ import {
   downloadModels,
   modelBaseName,
 } from "../../composables/useModelDownloads";
-import { useFilterStore } from "../../stores/useFilterStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowTemplatesStore } from "../../stores/useWorkflowTemplatesStore";
 import { isReadOnly } from "../../utils/apiClient";
@@ -283,21 +282,9 @@ const emit = defineEmits(["add", "open-settings"]);
 
 const store = useWorkflowTemplatesStore();
 const tasksStore = useTasksStore();
-const filterStore = useFilterStore();
-// No address saved, once the config says so. A shared view cannot read the
-// owner's config, so it never reads as unset.
-const notSetUp = computed(
-  () =>
-    filterStore.comfyuiConfigRead &&
-    !filterStore.comfyuiConfigured &&
-    !isReadOnly.value,
-);
-// With an address saved and nothing answering there, the list is the copy
-// PixlStash ships, shown the same way; only an empty one is the unreachable
-// state. With none saved, the not-set-up state stands in for any list.
-const listed = computed(
-  () => !notSetUp.value && (store.reachable || store.templates.length > 0),
-);
+// Not set up, or a list to show: the store's, as the view's chips follow it.
+const notSetUp = computed(() => store.notSetUp);
+const listed = computed(() => store.listed);
 const sourceLabel = computed(() =>
   store.reachable
     ? `Templates from your ComfyUI at ${store.comfyuiUrl}`

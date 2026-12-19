@@ -24633,6 +24633,9 @@ def test_upscale_preflight_says_which_were_upscaled_in_their_run(i2i, monkeypatc
             select(Picture).where(Picture.id.in_([plain, upscaled]))
         ):
             picture.width, picture.height = 1024, 768
+            # A quarter turn (Rotate writes one): LoadImage turns it upright,
+            # so the size the dialog multiplies is the shown one.
+            picture.orientation = 6 if picture.id == upscaled else 1
             session.add(picture)
         session.commit()
 
@@ -24661,7 +24664,7 @@ def test_upscale_preflight_says_which_were_upscaled_in_their_run(i2i, monkeypatc
     assert r.status_code == 200, r.text
     assert r.json()["pictures"] == [
         {"picture_id": plain, "width": 1024, "height": 768, "upscaled": False},
-        {"picture_id": upscaled, "width": 1024, "height": 768, "upscaled": True},
+        {"picture_id": upscaled, "width": 768, "height": 1024, "upscaled": True},
     ]
     assert i2i.uploads == []
 

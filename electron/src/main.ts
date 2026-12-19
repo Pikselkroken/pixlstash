@@ -332,6 +332,19 @@ function lightboxWindowOptions(): Electron.BrowserWindowConstructorOptions {
  */
 const MAIN_WINDOW_MIN = { width: 1024, height: 600 };
 
+/**
+ * Tell a window's page each time it is maximized or restored, so its title
+ * bar can offer the other action. The page asks `window:isMaximized` once on
+ * load; these events keep it right after that.
+ */
+function reportMaximized(win: BrowserWindow): void {
+  const send = (maximized: boolean): void => {
+    if (!win.isDestroyed()) win.webContents.send('window:maximized', maximized);
+  };
+  win.on('maximize', () => send(true));
+  win.on('unmaximize', () => send(false));
+}
+
 function createMainWindow(): void {
   const size = restoredWindowSize(
     existsSync(windowStatePath()) ? readJsonFile(windowStatePath()) : null,
@@ -371,6 +384,7 @@ function createMainWindow(): void {
     mainWindow.setIcon(APP_ICON);
   }
   if (size.maximized) mainWindow.maximize();
+  reportMaximized(mainWindow);
   mainWindow.loadFile(join(__dirname, 'renderer', 'index.html'));
   // With a tray available, closing the window hides it instead of quitting so
   // the backend (and any remote server) keeps running. A real quit goes through
@@ -437,6 +451,7 @@ function createMainWindow(): void {
       lightboxWindows.add(child);
       child.on('closed', () => lightboxWindows.delete(child));
     }
+    reportMaximized(child);
     child.webContents.setWindowOpenHandler(openHandler);
     child.webContents.on('will-navigate', guardNavigation);
     child.webContents.on('will-redirect', guardNavigation);
@@ -2305,6 +2320,7 @@ function registerIpc(): void {
     else win.maximize();
   });
   ipcMain.handle('window:close', (event) => senderWindow(event)?.close());
+  ipcMain.handle('window:isMaximized', (event) => senderWindow(event)?.isMaximized() ?? false);
 
   ipcMain.handle('accel:list', async (event) => {
     requireAppRenderer(event, 'accel:list');

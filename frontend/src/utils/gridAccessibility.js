@@ -1,3 +1,5 @@
+import { displayedSize } from "./media.js";
+
 /** A stable, concise name for a picture tile when no authored caption exists. */
 export function pictureGridLabel(image, { video = false } = {}) {
   const path = String(image?.file_path ?? "").trim();
@@ -9,9 +11,9 @@ export function pictureGridLabel(image, { video = false } = {}) {
   const identity = filename || (ordinal ? `item ${ordinal}` : id ? `ID ${id}` : "item");
   const parts = [`${video ? "Video" : "Picture"} ${identity}`];
 
-  const width = Number(image?.width);
-  const height = Number(image?.height);
-  if (width > 0 && height > 0) parts.push(`${width} by ${height} pixels`);
+  // As shown, so a turned photo is read out the way round the tile draws it.
+  const size = displayedSize(image);
+  if (size) parts.push(`${size.width} by ${size.height} pixels`);
 
   return parts.join(", ");
 }

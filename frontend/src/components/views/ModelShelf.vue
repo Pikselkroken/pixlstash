@@ -817,7 +817,9 @@
                         :text="triggerChip(row).title"
                         activator="parent"
                       /><span class="visually-hidden">Trigger word: </span
-                      >{{ triggerChip(row).label }}</span
+                      ><span class="shelf-chip-text">{{
+                        triggerChip(row).label
+                      }}</span></span
                     >
                     <!-- What the scan you just ran brought in. The SUCCESS
                          treatment, because an arrival is a good outcome - and
@@ -889,7 +891,9 @@
                       v-if="row.file_kind === 'engine'"
                       class="shelf-chip"
                       :title="shelfTypeLabel(row)"
-                      >{{ shelfTypeLabel(row) }}</span
+                      ><span class="shelf-chip-text">{{
+                        shelfTypeLabel(row)
+                      }}</span></span
                     >
                     <KindMenu
                       v-else
@@ -5744,6 +5748,14 @@ button.shelf-head-cell:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   color: rgba(var(--v-theme-on-background), 0.7);
+}
+
+/* A chip whose words can be long. The chip is a flex box, and a flex box's
+   own ellipsis never reaches a bare text node, which is only cut off. */
+.shelf-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* The precision, in the app's mono face because it is a machine word read

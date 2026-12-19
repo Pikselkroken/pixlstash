@@ -290,6 +290,19 @@ const telemetryIndicatorTitle = computed(() => {
 const minimize = () => desktop?.windowMinimize?.();
 const toggleMaximize = () => desktop?.windowToggleMaximize?.();
 const close = () => desktop?.windowClose?.();
+
+// The middle control offers what a click does: Restore while the window is
+// maximized, Maximize otherwise. Electron reports each change.
+const maximized = ref(false);
+Promise.resolve(desktop?.windowIsMaximized?.())
+  .then((value) => {
+    maximized.value = Boolean(value);
+  })
+  .catch((err) => console.warn("Could not read whether the window is maximized", err));
+const stopMaximizedEvents = desktop?.onWindowMaximized?.((value) => {
+  maximized.value = Boolean(value);
+});
+onBeforeUnmount(() => stopMaximizedEvents?.());
 </script>
 
 <template>
@@ -516,10 +529,31 @@ const close = () => desktop?.windowClose?.();
         <button
           class="tb-btn"
           type="button"
-          aria-label="Maximize"
+          :aria-label="maximized ? 'Restore' : 'Maximize'"
           @click="toggleMaximize"
         >
-          <svg width="10" height="10" viewBox="0 0 10 10">
+          <svg
+            v-if="maximized"
+            width="10"
+            height="10"
+            viewBox="0 0 10 10"
+            data-testid="titlebar-restore-glyph"
+          >
+            <path
+              d="M2.5,2.5 V0.5 H9.5 V7.5 H7.5"
+              fill="none"
+              stroke="currentColor"
+            />
+            <rect
+              x="0.5"
+              y="2.5"
+              width="7"
+              height="7"
+              fill="none"
+              stroke="currentColor"
+            />
+          </svg>
+          <svg v-else width="10" height="10" viewBox="0 0 10 10">
             <rect
               x="0.5"
               y="0.5"

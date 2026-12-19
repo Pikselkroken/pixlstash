@@ -4388,16 +4388,23 @@ const runBlocker = computed(() => {
  * Why Run waits on the popup's own work, or "": the workflow in the picker
  * not read into the form yet, or a band save still out. Between a save's
  * POST and the re-read behind it the form is neither the workflow as it was
- * nor as it is, and a run then would send the one over the other.
+ * nor as it is, and a run then would send the one over the other. The open
+ * waits on its pre-flight too: the form is in by then, but whether it can
+ * run is not known yet.
  */
 const runWait = computed(() => {
   // A read that failed is said where it failed, and is no wait.
   if (!activeKey.value || loadFailed.value) return "";
-  if (!formRead.value) return "Reading this workflow…";
+  if (loading.value || !formRead.value) return "Reading this workflow…";
   return saving.value ? "Run waits for the save to finish." : "";
 });
 const canRun = computed(
-  () => formRead.value && !saving.value && !runBlocker.value && !submitting.value,
+  () =>
+    !loading.value &&
+    formRead.value &&
+    !saving.value &&
+    !runBlocker.value &&
+    !submitting.value,
 );
 /** The sentence that says why Run does nothing, wherever it is printed. */
 const runWhyId = computed(() => {

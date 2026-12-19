@@ -25,12 +25,15 @@
         @dblclick.stop
         @keydown.stop
       >
+        <!-- Each text in its own span: a flex box's own ellipsis never
+             reaches a bare text node, which is only cut off. -->
         <span class="kmenu-chip"
-          >{{ kindText }}<v-icon class="kmenu-caret">mdi-menu-down</v-icon></span
+          ><span class="kmenu-text">{{ kindText }}</span
+          ><v-icon class="kmenu-caret">mdi-menu-down</v-icon></span
         >
         <span v-if="offered" class="kmenu-sug" data-testid="kind-suggestion"
           ><span class="kmenu-dot" aria-hidden="true"></span
-          >{{ suggestedLabel }}?</span
+          ><span class="kmenu-text">{{ suggestedLabel }}?</span></span
         >
       </button>
     </template>
@@ -258,6 +261,12 @@ function suggest(on) {
   overflow: hidden;
   text-overflow: ellipsis;
   color: rgba(var(--v-theme-on-background), 0.7);
+}
+
+.kmenu-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kmenu-caret {
