@@ -402,7 +402,11 @@ class WatchFolderImportTask(BaseTask):
                     ).first()
                     return deleted is not None
 
-                if self._db.run_task(deleted_forever, pixel_sha):
+                # A folder that deletes after import removes each file it takes,
+                # so a file there is one put in on purpose, and it is imported.
+                if not bool(
+                    candidate.get("delete_after_import", False)
+                ) and self._db.run_task(deleted_forever, pixel_sha):
                     logger.info(
                         "Not importing watched file %s: its picture was deleted forever",
                         file_path,

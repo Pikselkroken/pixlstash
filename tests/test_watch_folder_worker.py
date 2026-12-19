@@ -1102,9 +1102,12 @@ def test_a_watched_file_deleted_forever_is_not_imported_after_a_restart(
     finder forgets what it handed over when the server stops. Wrong if the next
     server imports a file whose picture was deleted forever; or refuses a file
     the library never had, or one whose deleted picture had no content hash to
-    record."""
+    record; or refuses that content in a folder that deletes after import,
+    where a file is one put in on purpose."""
     watch = tmp_path / "watch"
     watch.mkdir()
+    drop = tmp_path / "drop"
+    drop.mkdir()
     Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "deleted.png")
     Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "unhashed.png")
     rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
@@ -1125,15 +1128,21 @@ def test_a_watched_file_deleted_forever_is_not_imported_after_a_restart(
         outcome = purge_scrapheap_pictures(server.vault, ids, include_protected=False)
         assert outcome.deleted_count == 2
         Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "new.png")
+        shutil.copyfile(watch / "deleted.png", drop / "again.png")
+        rows.append(
+            ImportFolder(id=2, folder=str(drop), label="drop", delete_after_import=True)
+        )
 
         with caplog.at_level(logging.INFO, logger=WatchFolderImportTask.__module__):
             _scan_with_a_new_finder(server, monkeypatch, rows)
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
 
     assert sorted(pic.original_file_name for pic in pictures) == [
+        "again.png",
         "new.png",
         "unhashed.png",
     ]
+    assert not (drop / "again.png").exists()
     said = [r.getMessage() for r in caplog.records if "deleted.png" in r.getMessage()]
     assert len(said) == 1
     assert "deleted forever" in said[0]
