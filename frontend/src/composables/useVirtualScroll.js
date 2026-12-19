@@ -196,19 +196,37 @@ export function useVirtualScroll(
   // alone moves the top spacer by its error times every row above. So for a
   // moment the range follows the picture that was at the top, and scrollTop is
   // left to the browser. A scroll inside the hold catches up when it ends.
+  //
+  // The browser can clamp scrollTop before a resize reaches the grid. A
+  // narrower window is laid out with the old column count first, and in a short
+  // view that layout ends above the viewport's bottom, so scrollTop drops (to 0
+  // at worst). So the anchor is the top picture of the last range read from
+  // scrollTop under these columns, and when the browser has no card left to
+  // keep, the grid puts that picture's row back at the top itself.
   let layoutCols = Math.max(1, gridStore.columns || 1);
   let anchorIndex = null;
   let anchorReleaseTimer = null;
+  // The hold found scrollTop at 0: the browser's clamp, not a jump to the top.
+  let anchorClampedToTop = false;
+  // { index, cols } of the last range computed from scrollTop.
+  let topPicture = null;
 
   function holdSquareAnchor() {
     const el = scrollWrapper.value;
-    if (isJustifiedMode.value || !el || !(el.scrollTop > 0)) return;
+    if (isJustifiedMode.value || !el) return;
     if (!(rowHeight.value > 0)) return;
     // A drag across monitors resizes many times: keep the first anchor, taken
     // while scrollTop still matched the geometry.
     if (anchorIndex === null) {
-      anchorIndex = Math.floor(el.scrollTop / rowHeight.value) * layoutCols;
+      const index =
+        topPicture?.cols === layoutCols
+          ? topPicture.index
+          : Math.floor(el.scrollTop / rowHeight.value) * layoutCols;
+      // The top row: nothing to hold.
+      if (!(index > 0)) return;
+      anchorIndex = index;
     }
+    anchorClampedToTop = !(el.scrollTop > 0);
     clearTimeout(anchorReleaseTimer);
     anchorReleaseTimer = setTimeout(() => {
       anchorReleaseTimer = null;
@@ -223,9 +241,23 @@ export function useVirtualScroll(
     clearTimeout(anchorReleaseTimer);
     anchorReleaseTimer = null;
     anchorIndex = null;
+    anchorClampedToTop = false;
   }
   // Silent outside a component, where the unit tests build it.
   onScopeDispose(releaseSquareAnchor, true);
+
+  // After the re-render. The browser's anchoring keeps the held row near the
+  // top, unless scrollTop was clamped first: then only this moves it back.
+  function restoreSquareAnchor() {
+    const el = scrollWrapper.value;
+    if (anchorIndex === null || !el || !(rowHeight.value > 0)) return;
+    const last = Math.max(0, allGridImagesLength.value - 1);
+    const top =
+      Math.floor(Math.min(anchorIndex, last) / layoutCols) * rowHeight.value;
+    if (Math.abs(el.scrollTop - top) < rowHeight.value) return;
+    el.scrollTop = top;
+    anchorClampedToTop = !(el.scrollTop > 0);
+  }
 
   function updateRowHeightFromGrid() {
     holdSquareAnchor();
@@ -243,6 +275,7 @@ export function useVirtualScroll(
     // their old size.
     nextTick(() => {
       if (syncRowHeightFromDom()) recalculateVisibleRange();
+      restoreSquareAnchor();
     });
   }
 
@@ -313,8 +346,11 @@ export function useVirtualScroll(
     const cardHeight = rowHeight.value;
     const scrollTop = el.scrollTop;
     const cols = gridStore.columns;
-    // scrollTop 0 is a reset to the top of a view, not a resize.
-    if (anchorIndex !== null && scrollTop === 0) releaseSquareAnchor();
+    // scrollTop 0 is a reset to the top of a view, unless the hold found it
+    // there.
+    if (anchorIndex !== null && scrollTop === 0 && !anchorClampedToTop) {
+      releaseSquareAnchor();
+    }
     if (anchorIndex !== null) {
       // The list can shrink during the hold.
       const last = Math.max(0, allGridImagesLength.value - 1);
@@ -324,6 +360,7 @@ export function useVirtualScroll(
     }
     const firstVisibleRow = scrollTop / cardHeight;
     const lastVisibleRow = (scrollTop + el.clientHeight - 1) / cardHeight;
+    topPicture = { index: Math.floor(firstVisibleRow) * cols, cols };
     return {
       start: Math.floor(firstVisibleRow) * cols,
       end: Math.ceil(lastVisibleRow) * cols,

@@ -508,6 +508,45 @@ describe("useVirtualScroll square resize keeps the top picture", () => {
     }
   });
 
+  // A restored window is laid out with the old column count first. In a short
+  // view that layout ends above the viewport's bottom, so the browser clamps
+  // scrollTop to 0 before the new count arrives, and its scroll anchoring has
+  // no card left to keep.
+  it("keeps the top picture through a maximise and a restore", async () => {
+    const { vs, gridStore, geometry, scrollWrapper } = resizableHarness();
+    // The window's width holds the grid to 6 columns.
+    gridStore.maxColumns = 6;
+    await settleAt(vs, scrollWrapper, 2);
+    expect(vs.visibleStart.value).toBe(12);
+
+    // Maximised: 8 columns, and the browser keeps the place.
+    gridStore.maxColumns = 19;
+    geometry.pitch = 150;
+    vs.updateRowHeightFromGrid();
+    vs.recalculateVisibleRange();
+    await nextTick();
+    expect(gridStore.columns).toBe(8);
+    scrollWrapper.value.scrollTop = 1.25 * 150;
+    vs.onGridScroll();
+    vi.advanceTimersByTime(200);
+    const topPicture = vs.visibleStart.value;
+    expect(topPicture).toBe(8);
+
+    // Restored: scrollTop is 0 before the grid hears of the new width.
+    scrollWrapper.value.scrollTop = 0;
+    gridStore.maxColumns = 6;
+    geometry.pitch = 197.328125;
+    vs.updateRowHeightFromGrid();
+    vs.recalculateVisibleRange();
+    expectRendered(vs, topPicture, "right after the column change");
+    await nextTick();
+    expect(gridStore.columns).toBe(6);
+    expect(scrollWrapper.value.scrollTop).toBe(197.328125);
+    vs.onGridScroll();
+    vi.advanceTimersByTime(200);
+    expect(vs.visibleStart.value).toBe(6);
+  });
+
   // A jump the grid makes itself is where the reader is, hold or not.
   async function holding() {
     const h = resizableHarness();
