@@ -561,7 +561,9 @@ class ImageEmbeddingTask(BaseTask):
     def _run_task(self):
         self._ensure_model()
         if not self._ensure_embedding_backend():
-            return {"changed_count": 0, "changed": []}
+            # A failure, not an empty batch: the finder pauses on it rather
+            # than handing out the same pictures again on the next sweep.
+            raise RuntimeError("No embedding backend could be loaded")
 
         if not self._batch:
             return {"changed_count": 0, "changed": []}
@@ -745,7 +747,7 @@ class ImageEmbeddingTask(BaseTask):
                 ),
                 bool(self.model),
             )
-            return []
+            raise RuntimeError("No embeddings generated; see the log above")
 
         pid_updates = defaultdict(lambda: {"embs": [], "scores": []})
         for pid, emb, score in zip(

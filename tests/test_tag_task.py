@@ -1,6 +1,7 @@
 import errno
 import os
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,7 @@ from sqlmodel import SQLModel, Session, create_engine, select
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.inference.model_lifecycle import ModelLifecycleManager
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.tagger_plugins.pixlstash_tagger import (
     CENTRE_CROP_TAG_WHITELIST,
@@ -18,6 +20,8 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
     PixlStashTaggerPlugin,
     QUALITY_CROP_TAG_WHITELIST,
 )
+from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from tests.utils import named_pipe
@@ -488,6 +492,60 @@ def test_a_crop_never_deletes_another_models_tags(tmp_path):
         "the crop pass deleted a tag the plugin emitted, leaving the plugin's "
         "own prediction row with nothing to confirm it"
     )
+
+
+def test_a_tagger_that_cannot_load_fails_the_batch(tmp_path):
+    """Wrong if the failed load is reported as "no tags": the pictures keep
+    their pending mark, so the finder hands them out, and the tagger is loaded
+    again, on every sweep."""
+    path = _png(tmp_path, "a.png")
+    db = _PredictionDb(str(tmp_path), [1])
+    tagger = SimpleNamespace(
+        is_loaded=lambda: False, init_or_cpu_fallback=lambda: False
+    )
+    inference = SimpleNamespace(
+        lifecycle=ModelLifecycleManager("cpu"),
+        wd14_service=None,
+        pixlstash_tagger_service=tagger,
+        pixlstash_tagger_version=lambda: 7,
+    )
+    workflow = TaggingWorkflow(
+        engine=inference,
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+    )
+    task = _prediction_task(db, workflow, [Picture(id=1, file_path=str(path))])
+
+    with pytest.raises(RuntimeError, match="could not be loaded"):
+        task._tag_pictures_batch()
+
+
+def test_a_failed_tag_task_pauses_the_finder_but_a_stopped_one_does_not():
+    """Retrying a tagger that cannot load on every planner sweep would load it
+    over and over; a stop to make room on the GPU says nothing about it."""
+    picture = SimpleNamespace(id=1, width=64, height=48, tags=[])
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn, *args):
+            return [picture]
+
+    engine = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: engine)
+
+    finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
+    task = finder.find_task()
+    assert task is not None
+    finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
+    assert finder.find_task() is None
 
 
 class _FakeFace:

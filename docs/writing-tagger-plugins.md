@@ -239,7 +239,8 @@ def tag_images(self, image_paths, parameters, preloaded=None, stop_event=None):
   you cannot handle them.
 - `parameters` arrives already merged over your `default_params()`.
 - **Map a path to `None` to report a per-image failure.** That is the documented signal;
-  the rest of the batch is still stored. Raising instead loses the whole batch.
+  the rest of the batch is still stored. Raising instead loses the whole batch, and
+  tagging pauses for ten minutes before it tries again.
 - `stop_event` is a `threading.Event` set when the user cancels or the server shuts
   down. **Check it between images and return what you have** — a batch that runs to
   the end regardless holds up shutdown for as long as your slowest image takes.

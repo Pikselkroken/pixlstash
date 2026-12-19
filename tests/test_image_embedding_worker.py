@@ -23,6 +23,8 @@ from pixlstash.tagger_plugins.clip_service import (
     CLIP_MODEL_WEIGHTS,
     ClipService,
 )
+from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
 from pixlstash.vault import Vault
@@ -456,6 +458,52 @@ def test_the_worker_uses_the_preloaded_tensors_and_hashes(tmp_path, monkeypatch)
             [(1, "a.png", img, "aa" * 8, "t1"), (2, "b.png", img, "bb" * 8, None)]
         )
         assert workflow.calls == [{"n": 2, "tensors": None}]
+
+
+class _ClipThatCannotLoad(_RecordingWorkflow):
+    def is_ready(self):
+        return False
+
+    def ensure_ready(self):
+        raise OSError("no CLIP checkpoint")
+
+    def suggested_batch_size(self):
+        return 8
+
+
+def test_a_clip_that_cannot_load_pauses_embedding(monkeypatch, tmp_path):
+    """Wrong if the failed load is reported as an empty batch: the finder then
+    hands out the same pictures, and CLIP is loaded again, on every sweep."""
+    PILImage.new("RGB", (32, 24), "blue").save(tmp_path / "a.png")
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", True)
+    with Vault(image_root=str(tmp_path)) as vault:
+        now = datetime.now(timezone.utc)
+
+        def seed(session: Session):
+            session.add(
+                Picture(
+                    file_path="a.png",
+                    format="png",
+                    width=32,
+                    height=24,
+                    imported_at=now,
+                    created_at=now,
+                )
+            )
+            session.commit()
+
+        vault.db.run_task(seed)
+        engine = SimpleNamespace(clip_embedding_workflow=_ClipThatCannotLoad())
+        finder = MissingImageEmbeddingFinder(vault.db, engine_getter=lambda: engine)
+
+        finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
+        task = finder.find_task()
+        assert task is not None, "a stop to make room on the GPU is no pause"
+        with pytest.raises(RuntimeError) as failed:
+            task.run()
+        assert task.status == TaskStatus.FAILED
+        finder.on_task_complete(task, failed.value)
+        assert finder.find_task() is None
 
 
 def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):

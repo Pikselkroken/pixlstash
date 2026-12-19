@@ -1,3 +1,4 @@
+import time
 from typing import Callable
 
 from sqlmodel import Session, select
@@ -10,7 +11,9 @@ from pixlstash.db_models import (
     is_tag_sentinel,
     parse_tag_engine_from_sentinel,
 )
+from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.worker_config import IMAGE_TASK_PIXEL_BUDGET, TAGGER_MAX_INFLIGHT
 from .base_task_finder import BaseTaskFinder
@@ -21,6 +24,12 @@ from .tag_task import TagTask, taggable_picture_clauses
 # sentinel set. Written as a range rather than the LIKE pattern because SQLite
 # cannot serve LIKE ... ESCAPE from an index: this form walks ``ix_tag_tag``.
 _SENTINEL_RANGE_END = TAG_PENDING_SENTINEL[:-1] + chr(ord(TAG_PENDING_SENTINEL[-1]) + 1)
+
+logger = get_logger(__name__)
+
+# How long a failed task (most likely a tagger that cannot load) pauses the
+# pass, so the load is not tried again on every planner sweep.
+RETRY_AFTER_FAILURE_S = 600.0
 
 
 class MissingTagFinder(BaseTaskFinder):
@@ -34,6 +43,7 @@ class MissingTagFinder(BaseTaskFinder):
         super().__init__()
         self._db = database
         self._engine_getter = engine_getter
+        self._paused_until = 0.0
 
     def finder_name(self) -> str:
         return "MissingTagFinder"
@@ -47,9 +57,20 @@ class MissingTagFinder(BaseTaskFinder):
     # `gpu_mem_limit` now, and `Vault._maybe_aggressive_unload` frees it once
     # every worker has been idle - only under `keep_models_in_memory=False`.
 
+    def on_task_complete(self, task, error) -> None:
+        # A stop to make room on the GPU says nothing about the tagger.
+        if error is not None and not isinstance(error, TaskCancelledError):
+            self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
+            logger.warning(
+                "Tagging failed (%s); pausing it for %d s.",
+                error,
+                RETRY_AFTER_FAILURE_S,
+            )
+        super().on_task_complete(task, error)
+
     def find_task(self):
         engine = self._engine_getter()
-        if engine is None:
+        if engine is None or time.monotonic() < self._paused_until:
             return None
         # Only queue tagging when an active tag plugin is configured.
         tagger_settings = getattr(engine, "tagger_settings", None)
