@@ -492,20 +492,20 @@ class VideoUtils:
         neighbours, rounded the same way. A variable frame rate spaces frames
         unevenly in time, so by number the tile showed another moment than it
         sought to. At a constant rate both give the same frames. Times that
-        never advance or go back (a file with no or broken timestamps) say
-        nothing about when a frame shows, so its frames stay evenly spaced.
+        repeat or go back (a file with no or broken timestamps) say nothing
+        about when a frame shows, so its frames stay evenly spaced.
         """
         if count <= 1:
             return [0]
         timed = (
             bool(frame_times)
             and frame_times[-1] > frame_times[0]
-            and all(b >= a for a, b in zip(frame_times, frame_times[1:]))
+            and all(b > a for a, b in zip(frame_times, frame_times[1:]))
         )
         if not timed:
             if frame_times:
                 logger.debug(
-                    "Storyboard: the %d frame times do not advance in order; "
+                    "Storyboard: the %d frame times do not rise in order; "
                     "tiles are spaced by frame number",
                     len(frame_times),
                 )

@@ -135,6 +135,16 @@ def test_a_variable_rate_tile_is_the_frame_at_its_moment(tmp_path):
         assert abs(_mean(frame) - _shade(expected)) < 3, (i, expected, _mean(frame))
 
 
+def test_repeated_frame_times_still_end_on_the_last_frame():
+    """Times that repeat say nothing about when those frames show, so the
+    frames stay evenly spaced and the last tile is still the last frame."""
+    assert VideoUtils.storyboard_frame_indices(4, 3, [0.0, 100.0, 200.0, 200.0]) == [
+        0,
+        2,
+        3,
+    ]
+
+
 def test_a_clip_shorter_than_the_strip_repeats_frames(tmp_path):
     clip = _write_clip(str(tmp_path / "five.mp4"), 5)
     frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
