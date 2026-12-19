@@ -116,8 +116,10 @@ export function shimScript(launcher: string, windowsHub?: string): string {
  * every launch and only the launcher has a durable name; `runMcp` is what keeps
  * that route quiet.
  *
- * No `--url`: `pixlstash.mcp_server` reads the configured port from
- * `server-config.json` itself.
+ * No `--url`: `pixlstash.mcp_server` finds the server from beside
+ * `server-config.json` itself, from the window address the desktop backend
+ * records there at each start, else the configured port. A URL written here
+ * would be the port of one launch.
  */
 export function mcpShimScript(
   launcher: string,

@@ -209,6 +209,53 @@ describe("a delete spanning multiple requests", () => {
   });
 });
 
+describe("the Random sort (#3822)", () => {
+  // Picking Random again changes only the seed, and the grid must reload.
+  it("reloads the grid with the new seed when Random shuffles again", async () => {
+    await prepareGrid();
+    const sortStore = useSortStore();
+    sortStore.selectedSort = "RANDOM";
+    await flushPromises();
+    apiGet.mockClear();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+
+    sortStore.reshuffleRandom();
+
+    await vi.waitFor(() =>
+      expect(
+        apiGet.mock.calls.some(([url]) =>
+          String(url).includes(`sort_seed=${2 ** 30}`),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  // The grid lists every stack member as its own tile, so deleting one tile
+  // deletes that picture, not its whole stack.
+  it("deletes only the selected stack member", async () => {
+    await prepareGrid();
+    const grid = wrapper.vm.$.setupState;
+    const pictures = [
+      { id: 1, stack_id: 7, stack_position: 0, tags: [] },
+      { id: 2, stack_id: 7, stack_position: 1, tags: [] },
+      { id: 3, stack_id: null, tags: [] },
+    ];
+    wrapper.vm.allGridImages = pictures;
+    grid.lastFetchedGridImages = pictures;
+    grid.loadFoldsStacks = false;
+    wrapper.vm.selectedImageIds = [2];
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url).endsWith("/stacks/7") ? { id: 7, picture_ids: [1, 2] } : [],
+      }),
+    );
+
+    await wrapper.vm.deleteSelected();
+
+    expect(apiDelete.mock.calls.map(([, config]) => config.data.picture_ids)).toEqual([[2]]);
+  });
+});
+
 describe("rapid lightbox deletes", () => {
   it("previews distinct gestures immediately and commits them in order", async () => {
     await prepareGrid();

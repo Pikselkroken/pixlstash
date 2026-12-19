@@ -21,6 +21,7 @@ from pixlstash.resources.ledger import DeviceReading
 from pixlstash.task_runner import TaskCancelledError, TaskRunner
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
+from pixlstash.tasks.task_type import TaskType
 from pixlstash.vault import Vault
 
 
@@ -546,6 +547,25 @@ def test_an_unload_queued_before_the_setting_is_switched_back_on_is_skipped(runn
     batch.release.set()
     assert _until(lambda: "UnloadModels" in runner.endings)
     assert unloaded == []
+
+
+def test_the_idle_sweep_runs_with_nothing_polling(monkeypatch, tmp_path):
+    """A server nobody has open releases its models too: from start() to
+    stop() the vault runs the sweep on its own timer, with the workers'
+    progress, and no browser polls it."""
+    monkeypatch.setattr(Vault, "AGGRESSIVE_UNLOAD_INTERVAL", 0.05)
+    swept = []
+    with Vault(image_root=str(tmp_path), disable_background_workers=False) as vault:
+        vault.set_keep_models_in_memory(False)
+        vault._maybe_aggressive_unload = swept.append
+        before = set(threading.enumerate())
+        vault.start()
+        assert _until(lambda: swept), "nothing ran the idle sweep"
+        assert TaskType.TAGGER.value in swept[0], "it swept without progress"
+    left = set(threading.enumerate()) - before
+    assert "idle-model-release" not in {t.name for t in left}, (
+        "the idle timer outlived the vault"
+    )
 
 
 def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):

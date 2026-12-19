@@ -434,6 +434,8 @@
 /* The stage: a shade darker than the filmstrip and the rail, so the picture
    is the brightest thing in the column. */
 .lightbox-main {
+  /* The zoom map at its widest: its 232px map, the padding and the border. */
+  --zoom-map-w: 242px;
   flex: 1;
   display: grid;
   grid-template-columns: 1fr;
@@ -806,6 +808,23 @@
   padding-top: 0;
 }
 
+/* Detail face on a skin-detail result: draw the skin detail again on each output. */
+.lightbox-then {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  font-size: var(--text-sm);
+  color: rgb(var(--v-theme-on-dark-surface));
+}
+
+.lightbox-then input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: rgb(var(--v-theme-primary));
+}
+
 /* Two columns, so the buttons line up whichever of them are shown. */
 .lightbox-quick-actions {
   display: grid;
@@ -889,6 +908,29 @@
   border-radius: var(--radius-sm);
 }
 
+/* A picked face's place in the run: the selection's lifted olive with a dark
+   digit, as a count pill. Hollow on a face not picked. */
+.face-pick-number {
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: var(--space-5);
+  height: var(--space-5);
+  margin-right: var(--space-2);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: rgb(var(--v-theme-dark-surface-primary));
+  color: rgb(var(--v-theme-dark-surface));
+  font-weight: var(--weight-semibold);
+  line-height: var(--space-5);
+  text-align: center;
+}
+
+.face-pick-number--idle {
+  background: transparent;
+  color: inherit;
+  box-shadow: inset 0 0 0 1px rgba(var(--v-theme-on-dark-surface), 0.7);
+}
+
 /* The finishing bar, where the paint options float: the pill Crop's
    options take, holding the mode's one amber action. */
 .face-pick-bar {
@@ -900,7 +942,9 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  max-width: calc(100% - 2 * var(--space-9));
+  /* From its own words: placed at 50%, it would shrink to half the stage. */
+  width: max-content;
+  max-width: calc(100% - 2 * var(--space-5));
   padding: var(--space-2);
   background: rgb(var(--v-theme-dark-surface));
   color: rgb(var(--v-theme-on-dark-surface));
@@ -915,6 +959,32 @@
   font-size: var(--text-sm);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The keys, in words: a picture has no order anybody would guess. They give
+   way before the bar's buttons do. */
+.face-pick-bar-hint {
+  flex-shrink: 1000;
+  min-width: 0;
+  padding: 0 var(--space-3);
+  border-left: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.face-pick-bar-hint kbd {
+  padding: var(--kbd-pad);
+  border-radius: var(--radius-sm);
+  background: rgba(var(--v-theme-on-dark-surface), 0.15);
+  color: rgb(var(--v-theme-on-dark-surface));
+  font-family: inherit;
+  font-size: var(--text-2xs);
+}
+
+.face-pick-bar > button {
+  flex-shrink: 0;
 }
 
 /* ── Word boxes (Text tab, #1197) ──────────────────────────────────────────
@@ -1143,6 +1213,30 @@
   box-shadow:
     calc(-1 * var(--space-4)) 0 var(--space-6) rgba(var(--v-theme-secondary), 0.7),
     var(--space-4) 0 var(--space-6) rgba(var(--v-theme-tertiary), 0.7);
+}
+
+/* The map of a zoomed picture stands bottom left: on a narrow stage the pill
+   moves out of its way, to the right and then also above it. The panel at its
+   tallest is a 144px map, its two face rows and caption, and its own edges. */
+.lightbox-canvas--map-beside .compare-exit {
+  left: auto;
+  right: var(--space-4);
+  transform: none;
+  white-space: nowrap;
+}
+
+.lightbox-canvas--map-under .compare-exit {
+  right: var(--space-1);
+  bottom: calc(
+    146px + 2 * var(--control-h-sm) + var(--control-h) + 4 * var(--space-2) +
+      var(--space-3)
+  );
+}
+
+/* The undo receipt clears the map's foot at its widest, so beside a narrower
+   one it stands a little right of centre. */
+.lightbox-canvas--map-beside ~ .lightbox-receipt-slot {
+  left: var(--zoom-map-w);
 }
 
 .compare-exit > button {

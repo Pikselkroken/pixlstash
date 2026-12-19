@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import sys
 import numpy as np
@@ -67,6 +68,11 @@ class SortMechanism:
         SMART_SCORE = auto()
         TEXT_CONTENT = auto()
         STACK_UPDATED_AT = auto()
+        RANDOM = auto()
+
+    # The random order works mod this prime (2**31 - 1), so every product
+    # stays below 2**62 and SQLite keeps integer arithmetic.
+    RANDOM_PRIME = 2_147_483_647
 
     MECHANISMS = {
         Keys.DATE: {
@@ -97,6 +103,10 @@ class SortMechanism:
             "field": None,  # Special case, orders through PictureStack
             "description": "Recently changed stacks",
         },
+        Keys.RANDOM: {
+            "field": None,  # Special case, a seeded hash of the picture id
+            "description": "Random",
+        },
         Keys.CHARACTER_LIKENESS: {
             "field": "character_likeness",
             "description": "Similarity to ...",
@@ -107,13 +117,31 @@ class SortMechanism:
         },
     }
 
-    def __init__(self, key, descending: bool = True):
+    def __init__(self, key, descending: bool = True, seed: int = 0):
         self.key = key
         self.descending = descending
+        self.seed = seed
 
     @property
     def field(self):
         return self.MECHANISMS[self.key]["field"]
+
+    def random_key(self, id_column) -> ColumnElement:
+        """The random order's sort key for *id_column*, fixed by the seed.
+
+        A random cubic polynomial over the integers mod a prime: a 4-wise
+        independent hash (Carter and Wegman), written with Horner's rule so
+        SQL can compute it. The same seed gives the same order on every page
+        and reload; another seed gives an unrelated order. Two ids can share
+        a key, so callers break ties by id.
+        """
+        digest = hashlib.blake2b(str(self.seed).encode(), digest_size=32).digest()
+        prime = self.RANDOM_PRIME
+        a0, a1, a2, a3 = (
+            int.from_bytes(digest[i : i + 8], "little") % prime for i in range(0, 32, 8)
+        )
+        x = id_column % prime
+        return ((((a3 * x + a2) % prime) * x + a1) % prime * x + a0) % prime
 
     @classmethod
     def all(cls):
@@ -124,10 +152,12 @@ class SortMechanism:
         return mechanisms
 
     @classmethod
-    def from_string(cls, key_string: str, descending: bool = True) -> "SortMechanism":
+    def from_string(
+        cls, key_string: str, descending: bool = True, seed: int = 0
+    ) -> "SortMechanism":
         # Try by name
         if key_string in cls.Keys.__members__:
-            return SortMechanism(cls.Keys[key_string], descending=descending)
+            return SortMechanism(cls.Keys[key_string], descending=descending, seed=seed)
 
         raise ValueError(f"{key_string!r} is not a valid SortMechanism")
 
@@ -1408,6 +1438,12 @@ class Picture(LibraryScoped, table=True):
                     changed_at.desc() if sort_mech.descending else changed_at.asc(),
                     cls.id.desc() if sort_mech.descending else cls.id.asc(),
                 )
+            elif sort_mech.key == SortMechanism.Keys.RANDOM:
+                random_key = sort_mech.random_key(cls.id)
+                if sort_mech.descending:
+                    query = query.order_by(random_key.desc(), cls.id.desc())
+                else:
+                    query = query.order_by(random_key.asc(), cls.id.asc())
             elif sort_mech.key == SortMechanism.Keys.SCORE and guest_session_id:
                 # Guest session: sort by the guest's own score, falling back to
                 # picture.score when no guest_score row exists for this picture.
@@ -1761,6 +1797,12 @@ class Picture(LibraryScoped, table=True):
                 query = query.order_by(
                     loose.asc(),
                     changed_at.desc() if sort_mech.descending else changed_at.asc(),
+                    Picture.id.desc() if sort_mech.descending else Picture.id.asc(),
+                )
+            elif sort_mech.key == SortMechanism.Keys.RANDOM:
+                random_key = sort_mech.random_key(Picture.id)
+                query = query.order_by(
+                    random_key.desc() if sort_mech.descending else random_key.asc(),
                     Picture.id.desc() if sort_mech.descending else Picture.id.asc(),
                 )
             elif sort_mech.key == SortMechanism.Keys.SCORE and guest_session_id:

@@ -77,6 +77,8 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, delete, select, update
+from starlette.datastructures import URL
+from starlette.requests import HTTPConnection
 
 import pixlstash.authz.membership as membership_module
 import pixlstash.routes.pictures._character_likeness as likeness_module
@@ -1049,6 +1051,22 @@ class TestReadTokenBlocksWrites(_SharedPictureLibrary):
             f"READ token should not PATCH user config, got {r.status_code}: {r.text}"
         )
 
+    def test_can_export_a_selection_but_not_to_a_host_folder(self, library_env):
+        """POST /pictures/export carries the ids the GET export takes in its
+        query, so a READ token may start it; the folder form writes to the
+        host and stays closed."""
+        folder = f"{API}/pictures/export/folder/selection"
+        assert_real_route(library_env.server.api, "POST", folder)
+        reader = bearer_client(library_env.server, library_env.read_token)
+        body = {"picture_ids": library_env.picture_ids}
+
+        r = reader.post(f"{API}/pictures/export", json=body)
+        assert r.status_code == 200, r.text
+
+        r = reader.post(folder, params={"destination": "/nonexistent"}, json=body)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == "Token is read-only"
+
     def test_cannot_restore_deleted_pictures(self, library_env):
         r = TestClient(library_env.server.api).post(
             f"{API}/pictures/scrapheap/restore",
@@ -1058,6 +1076,42 @@ class TestReadTokenBlocksWrites(_SharedPictureLibrary):
         assert r.status_code == 403, (
             f"READ token should not restore pictures, got {r.status_code}: {r.text}"
         )
+
+    def test_a_post_is_judged_by_the_path_the_router_matches(self, library_env):
+        """A shortened ``request.url.path`` must not make a POST read-safe."""
+        client = TestClient(library_env.server.api)
+        headers = {"Authorization": f"Bearer {library_env.read_token}"}
+        body = {"picture_ids": library_env.picture_ids}
+        with patch.object(
+            HTTPConnection, "url", property(_url_as_starlette_1_8_built_it)
+        ):
+            allowed = client.post(
+                f"{API}/pictures/thumbnails", json=body, headers=headers
+            )
+            refused = client.post(
+                f"{API}/pictures/thumbnails%3F", json=body, headers=headers
+            )
+        assert allowed.status_code == 200, allowed.text
+        assert refused.status_code == 403, (
+            "a POST whose routed path is not read-safe passed the READ check, "
+            f"got {refused.status_code}: {refused.text}"
+        )
+        assert refused.json()["detail"] == "Token is read-only"
+
+
+def _url_as_starlette_1_8_built_it(connection) -> URL:
+    """``request.url`` as Starlette 1.6.0 to 1.8.x built it.
+
+    Those releases joined the decoded path to the query string and split the
+    result, so a decoded ``?`` or ``#`` ended ``request.url.path`` early while
+    ``scope["path"]``, the path the router matches, stayed whole. The pinned
+    release escapes both characters, so this stands in for the older ones.
+    """
+    url = f"http://testserver{connection.scope['path']}"
+    query = connection.scope.get("query_string", b"")
+    if query:
+        url += "?" + query.decode()
+    return URL(url)
 
 
 # ---------------------------------------------------------------------------
@@ -1082,6 +1136,17 @@ class TestReadTokenBlocksOwnerData(_SharedPictureLibrary):
             f"READ token should not read user config (contains secrets), "
             f"got {r.status_code}: {r.text}"
         )
+
+    def test_a_blocked_get_is_judged_by_the_path_the_router_matches(self, library_env):
+        """The router runs a literal route for its path plus one trailing newline."""
+        r = TestClient(library_env.server.api).get(
+            f"{API}/filesystem/browse%0A",
+            headers={"Authorization": f"Bearer {library_env.read_token}"},
+        )
+        assert r.status_code == 403, r.text
+        # The gate refuses this path as well, with its own detail, so the
+        # detail is what shows the READ belt refused it.
+        assert r.json()["detail"] == "Token is read-only"
 
     def test_cannot_list_tokens(self, library_env):
         """READ token must not enumerate the owner's other token metadata."""
@@ -2337,6 +2402,31 @@ class TestResourceScopedReadTokenIsolation:
     # from the "block non-GET for READ tokens" rule.  A scoped token must only
     # ever receive data for ids inside its grant; posting an out-of-scope id
     # (pic_b) must never leak it back.  Regression guard for the BOLA fix.
+
+    def test_an_export_named_in_the_body_cannot_include_out_of_scope_pictures(
+        self, env
+    ):
+        """The owner's export of both pictures takes both; the set-A token's
+        takes only pic_a."""
+        body = {"picture_ids": [env.pic_a, env.pic_b]}
+        for client, total in (
+            (env.owner_client, 2),
+            (bearer_client(env.server, env.token_a), 1),
+        ):
+            r = client.post(f"{API}/pictures/export", json=body)
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                sr = client.get(
+                    f"{API}/pictures/export/status", params={"task_id": task_id}
+                )
+                assert sr.status_code == 200, sr.text
+                if sr.json()["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert sr.json()["status"] == "completed", sr.json()
+            assert sr.json()["total"] == total, sr.json()
 
     def test_bulk_fetch_tags_cannot_leak_out_of_scope_pictures(self, env):
         r = TestClient(env.server.api).post(
