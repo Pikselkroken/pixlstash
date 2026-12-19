@@ -7389,6 +7389,9 @@ const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);
 let metadataRequestId = 0;
+// The server rating a superseded history read still owes: `{ id, fields,
+// before }`, taken over by the next read of the same picture.
+let pendingServerRating = null;
 let faceBboxesRequestId = 0;
 let detectionBboxesRequestId = 0;
 let comfyWorkflowRequestId = 0;
@@ -7425,9 +7428,39 @@ async function fetchComfyWorkflow(imageId) {
   }
 }
 
-async function fetchLightboxMetadata(imageId) {
+/**
+ * Re-read the open picture's metadata and merge it into `image.value`.
+ *
+ * @param {number|string} imageId - the open picture.
+ * @param {Object} [options]
+ * @param {string[]} [options.serverRating=[]] - the rating fields (`score`,
+ *   `favourite`) to take from the server too. Only the fields an undo or redo
+ *   set: everywhere else the local value may be an edit not stored yet.
+ */
+async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
   if (!imageId || !backendUrl.value) return;
   const requestId = (metadataRequestId += 1);
+  // A newer read of the same picture supersedes this one, so it takes over the
+  // server rating this read still owes, with the rating as this read found it.
+  const carried =
+    pendingServerRating?.id === String(imageId) ? pendingServerRating : null;
+  // A rating or heart given while the read is in flight is newer than the
+  // read, so the server value replaces only one that has not moved since.
+  // A field this read is asked for starts from the rating shown now: a newer
+  // undo of it replaces whatever an older read found.
+  const ratingBefore = {
+    score: image.value?.score,
+    favourite: image.value?.favourite,
+  };
+  for (const field of carried?.fields ?? []) {
+    if (!serverRating.includes(field)) {
+      ratingBefore[field] = carried.before[field];
+    }
+  }
+  const ratingFields = new Set([...(carried?.fields ?? []), ...serverRating]);
+  pendingServerRating = ratingFields.size
+    ? { id: String(imageId), fields: ratingFields, before: ratingBefore }
+    : null;
   try {
     const data = await getPictureMetadata(imageId, {
       smartScore: true,
@@ -7485,6 +7518,11 @@ async function fetchLightboxMetadata(imageId) {
       // source: handleDescriptionUpdate invalidates in-flight requests.
       merged.description = data.description ?? null;
     }
+    for (const field of ratingFields) {
+      const unmoved = image.value[field] === ratingBefore[field];
+      if (data[field] !== undefined && unmoved) merged[field] = data[field];
+    }
+    pendingServerRating = null;
     const currentMeta = image.value?.metadata;
     const dataMeta = data.metadata ?? {};
     if (currentMeta == null || Object.keys(currentMeta).length === 0) {
@@ -8043,6 +8081,21 @@ function onPictureSignal(signal, gate, act) {
 onPictureSignal(tagUpdate, "named-or-all", fetchLightboxMetadata);
 
 onPictureSignal(descriptionUpdate, "named-or-all", fetchLightboxMetadata);
+
+// An undo or redo made in this window changed the open picture in place. Its
+// echo is suppressed as this window's own, and the ordinary merge keeps the
+// local rating and heart, which are the values the undo just replaced.
+watch(
+  () => operationStore.lastHistoryChange,
+  (change) => {
+    const id = image.value?.id;
+    if (!open.value || id == null) return;
+    const ids = (change?.ids ?? []).map(String);
+    if (!ids.includes(String(id))) return;
+    const serverRating = change?.ratingFields?.[String(id)] ?? [];
+    void fetchLightboxMetadata(id, { serverRating });
+  },
+);
 
 // A smart_score recompute landed somewhere (after a tag edit or a penalised-tag
 // settings change). Re-fetch the open card's metadata so the panel shows the
