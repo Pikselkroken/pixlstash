@@ -1433,7 +1433,7 @@ def test_the_location_view_check_reads_a_reference_picture_and_not_an_outside_on
 def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
     server, tmp_path
 ):
-    from pixlstash.image_plugins.service import _load_input_images
+    from pixlstash.image_plugins.service import PluginRunNotFound, _load_input_images
 
     folder = tmp_path / "refs"
     folder.mkdir()
@@ -1446,7 +1446,7 @@ def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
 
     ((_picture, _image, _format, read),) = _load_input_images(server, [ok_id])
     assert read == str(ok)
-    with pytest.raises(ValueError, match="Picture file missing"):
+    with pytest.raises(PluginRunNotFound, match="Picture file missing"):
         _load_input_images(server, [outside_id])
 
 

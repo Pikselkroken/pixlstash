@@ -13,7 +13,10 @@ from fastapi import HTTPException
 
 from pixlstash.event_types import EventType
 from pixlstash.image_plugins.registry import get_image_plugin_manager
-from pixlstash.image_plugins.service import apply_plugin_to_pictures
+from pixlstash.image_plugins.service import (
+    PluginRunNotFound,
+    apply_plugin_to_pictures,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.edit_copies import PinnedVaultServer
 
@@ -79,7 +82,9 @@ async def run_plugin_on_pictures(
             all source associations (set/project/face) are still copied.
 
     Raises:
-        ValueError: If the plugin name is not found.
+        PluginRunNotFound: If the plugin, a picture or its file is not there.
+        ValueError: If the plugin refuses the run, such as a still given to a
+            plugin for videos only.
         HTTPException: 503 if the library is switching or unavailable.
         RuntimeError: If plugin execution fails with an unexpected error.
     """
@@ -93,7 +98,7 @@ async def run_plugin_on_pictures(
     # and get_plugin waits for a reload running in another thread.
     plugin: "ImagePlugin | None" = await asyncio.to_thread(_reloaded_plugin)
     if plugin is None:
-        raise ValueError(f"Plugin not found: {name!r}")
+        raise PluginRunNotFound(f"Plugin not found: {name!r}")
 
     # The worker's own lease: a cancel releases the request's, and the worker
     # goes on importing, so a switch must wait for it and its vault stay put.
@@ -246,7 +251,7 @@ async def run_plugin_on_pictures(
     except asyncio.CancelledError:
         cancelled.set()
         raise
-    except ValueError:
+    except (PluginRunNotFound, ValueError):
         raise
     except Exception as exc:
         raise RuntimeError(str(exc)) from exc

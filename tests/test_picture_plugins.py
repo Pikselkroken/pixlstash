@@ -125,6 +125,25 @@ def test_picture_plugins_list_and_run_colour_filter():
             assert blur_sharpen_schema.get("supports_images") is True
             assert blur_sharpen_schema.get("supports_videos") is True
 
+            # 404 only for what is not there; a run the plugin refuses is 422.
+            def run_status(plugin: str, ids: list[int]):
+                resp = client.post(
+                    f"{API_PREFIX}/pictures/plugins/{plugin}",
+                    json={"picture_ids": ids, "parameters": {}},
+                )
+                return resp.status_code, resp.json().get("detail")
+
+            assert run_status("no_such_plugin", selected_ids)[0] == 404
+            missing_id = max(selected_ids) + 1000
+            assert run_status("colour_filter", [missing_id]) == (
+                404,
+                f"Picture not found: {missing_id}",
+            )
+            assert run_status("extract_frame", selected_ids[:1]) == (
+                422,
+                "Extract frame works on videos only.",
+            )
+
             run_resp = client.post(
                 f"{API_PREFIX}/pictures/plugins/colour_filter",
                 json={
@@ -1446,7 +1465,7 @@ def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
     monkeypatch.setattr(plugin_service, "get_image_plugin_manager", get_manager)
     loop_thread = threading.current_thread()
 
-    with pytest.raises(ValueError, match="Plugin not found"):
+    with pytest.raises(plugin_service.PluginRunNotFound, match="Plugin not found"):
         asyncio.run(
             plugin_service.run_plugin_on_pictures(None, "example-plugin", [1], {})
         )

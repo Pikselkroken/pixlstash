@@ -41,6 +41,15 @@ from pixlstash.stacking import (
 
 logger = get_logger(__name__)
 
+
+class PluginRunNotFound(LookupError):
+    """A plugin run names a plugin or a picture that is not there.
+
+    Its own type, so the route answers 404 for it alone: a ``ValueError`` is a
+    run the plugin refuses, and a ``KeyError`` from plugin code is a failure.
+    """
+
+
 _VIDEO_FORMATS = {"MP4", "WEBM", "MOV", "AVI", "MKV"}
 
 # Standard TIFF/EXIF tag id for the Orientation field.
@@ -67,12 +76,12 @@ def _load_input_images(
     for picture_id in picture_ids:
         pic = picture_map.get(picture_id)
         if pic is None:
-            raise ValueError(f"Picture not found: {picture_id}")
+            raise PluginRunNotFound(f"Picture not found: {picture_id}")
         if not pic.file_path:
-            raise ValueError(f"Picture missing file path: {picture_id}")
+            raise PluginRunNotFound(f"Picture missing file path: {picture_id}")
         resolved_path = server.vault.library_picture_path(pic.file_path)
         if not resolved_path or not os.path.isfile(resolved_path):
-            raise ValueError(f"Picture file missing: {picture_id}")
+            raise PluginRunNotFound(f"Picture file missing: {picture_id}")
         frame = ImageUtils.load_image_or_video(resolved_path)
         if frame is None:
             raise ValueError(f"Could not load image/video data: {picture_id}")
