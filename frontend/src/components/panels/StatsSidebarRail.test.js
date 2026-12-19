@@ -1197,6 +1197,72 @@ describe("the selection's tag reads", () => {
     bulkRemoveTag.mockReset();
   });
 
+  it("show spellings the server treats as one tag as one chip", async () => {
+    // A legacy "Cat" on one picture, the "cat" an add to the rest wrote.
+    bulkFetchTags.mockResolvedValue([
+      { id: 1, tags: [{ id: 900, tag: "Cat" }] },
+      { id: 2, tags: [{ id: 901, tag: "cat" }] },
+      { id: 3, tags: [{ id: 902, tag: "dog" }] },
+    ]);
+    const tags = useSelectionTags(() => [1, 2, 3]);
+    await tags.fetchSelectedImageTags();
+    expect(tags.tagsOnSome.value.map((t) => [t.name, t.count])).toEqual([
+      ["cat", 2],
+      ["dog", 1],
+    ]);
+    const cat = tags.tagsOnSome.value[0];
+    bulkAddTag.mockClear();
+    await tags.addTagToRemaining(cat);
+    expect(bulkAddTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[3], "cat"],
+    ]);
+    // A removal matches the stored text, so each spelling goes.
+    bulkRemoveTag.mockReset().mockImplementation(async (ids, tag) => ({
+      count: 1,
+      picture_ids: tag === "Cat" ? [1] : [2],
+      skipped_locked: [],
+    }));
+    const applied = vi.fn();
+    const removing = useSelectionTags(() => [1, 2, 3], { onApplied: applied });
+    await removing.removeTagFromAll(cat, { batchId: "cli-c" });
+    expect(bulkRemoveTag.mock.calls).toEqual([
+      [[1, 2, 3], "Cat", { batchId: "cli-c" }],
+      [[1, 2, 3], "cat", { batchId: "cli-c" }],
+    ]);
+    expect(applied).toHaveBeenCalledWith({
+      tag: "cat",
+      pictureIds: [1, 2],
+      action: "remove",
+    });
+    bulkRemoveTag.mockReset();
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+  });
+
+  it("merge the summary's spellings of one tag past the read cap", async () => {
+    const ids = Array.from({ length: 150 }, (_, i) => i + 1);
+    bulkFetchTags.mockResolvedValue(
+      ids.slice(0, 100).map((id) => ({
+        id,
+        tags: [{ id: id + 1e6, tag: id % 2 ? "Cat" : "cat" }],
+      })),
+    );
+    fetchTagSummary.mockReset().mockResolvedValue({
+      total: 150,
+      tags: [
+        { tag: "Cat", count: 75, locked: 1 },
+        { tag: "cat", count: 75, locked: 2 },
+      ],
+    });
+    const tags = useSelectionTags(() => ids);
+    await tags.fetchSelectedImageTags();
+    expect(
+      tags.tagsOnAll.value.map((t) => [t.name, t.count, t.locked, t.names]),
+    ).toEqual([["cat", 150, 3, ["Cat", "cat"]]]);
+    expect(tags.tagsOnSome.value).toEqual([]);
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+    fetchTagSummary.mockReset();
+  });
+
   it("add in one request per tag, as one undo step", async () => {
     bulkFetchTags.mockResolvedValue([
       { id: 1, tags: [{ id: 900, tag: "rain" }] },

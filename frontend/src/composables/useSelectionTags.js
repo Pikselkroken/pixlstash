@@ -14,6 +14,7 @@ import {
   LOCKED_SKIP_NOTICE_KEY,
   lockedSkipSentence,
 } from "../utils/dedup";
+import { normaliseTag } from "../utils/tags";
 import { useNoticeStore } from "../stores/useNoticeStore";
 
 /**
@@ -240,64 +241,72 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
       : fetchedTagData.value.length,
   );
 
+  // One entry per tag as the server compares tags: a legacy "Cat" and a newer
+  // "cat" are one chip. `names` keeps every stored spelling, because a removal
+  // matches the stored text exactly.
   const tagFrequency = computed(() => {
     const freq = new Map();
     const summary = tagSummary.value;
+    const entryFor = (name, fields) => {
+      const key = normaliseTag(name);
+      let entry = freq.get(key);
+      if (!entry) {
+        entry = { name, names: [], tagsByImageId: new Map(), ...fields };
+        freq.set(key, entry);
+      }
+      if (!entry.names.includes(name)) entry.names.push(name);
+      if (name === key) entry.name = name;
+      return entry;
+    };
     // Past the cap the counts are the summary's, over every selected picture;
-    // `tagsByImageId` still holds only the pictures read one by one.
+    // `tagsByImageId` still holds only the pictures read one by one. A picture
+    // that holds two spellings is counted twice there, so the sum is capped.
     for (const { tag, count, locked } of summary?.tags || []) {
-      freq.set(tag, {
-        count: Number(count) || 0,
-        locked: Number(locked) || 0,
-        tagsByImageId: new Map(),
-      });
+      const entry = entryFor(tag, { count: 0, locked: 0 });
+      entry.count = Math.min(
+        entry.count + (Number(count) || 0),
+        Number(summary.total) || 0,
+      );
+      entry.locked = Math.min(entry.locked + (Number(locked) || 0), entry.count);
     }
     for (const img of fetchedTagData.value) {
+      const id = Number(img.id);
       for (const t of img.tags || []) {
         const name = typeof t === "string" ? t : t.tag;
         const tagId = typeof t === "string" ? null : t.id;
         if (!name) continue;
-        if (!freq.has(name)) {
-          // Not in the summary (added between the two reads): counted here
-          // from the pictures read one by one, so it can still be removed.
-          freq.set(name, {
-            count: 0,
-            locked: 0,
-            fromRows: true,
-            tagsByImageId: new Map(),
-          });
-        }
-        const entry = freq.get(name);
+        // Not in the summary (added between the two reads): counted here
+        // from the pictures read one by one, so it can still be removed.
+        const entry = entryFor(name, { count: 0, locked: 0, fromRows: true });
+        if (entry.tagsByImageId.has(id)) continue;
         if (!summary || entry.fromRows) entry.count++;
-        entry.tagsByImageId.set(Number(img.id), tagId);
+        entry.tagsByImageId.set(id, tagId);
       }
     }
     return freq;
   });
 
+  const coverageRow = (v) => ({
+    name: v.name,
+    names: v.names,
+    count: v.count,
+    locked: v.locked,
+    tagsByImageId: v.tagsByImageId,
+  });
+
   const tagsOnAll = computed(() => {
     if (!totalWithTagData.value) return [];
-    return [...tagFrequency.value.entries()]
-      .filter(([, v]) => v.count === totalWithTagData.value)
-      .map(([name, v]) => ({
-        name,
-        count: v.count,
-        locked: v.locked,
-        tagsByImageId: v.tagsByImageId,
-      }))
+    return [...tagFrequency.value.values()]
+      .filter((v) => v.count === totalWithTagData.value)
+      .map(coverageRow)
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   });
 
   const tagsOnSome = computed(() => {
     if (!totalWithTagData.value) return [];
-    return [...tagFrequency.value.entries()]
-      .filter(([, v]) => v.count > 0 && v.count < totalWithTagData.value)
-      .map(([name, v]) => ({
-        name,
-        count: v.count,
-        locked: v.locked,
-        tagsByImageId: v.tagsByImageId,
-      }))
+    return [...tagFrequency.value.values()]
+      .filter((v) => v.count > 0 && v.count < totalWithTagData.value)
+      .map(coverageRow)
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   });
 
@@ -436,10 +445,11 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
 
   /**
    * Remove one tag from every selected picture that carries it, however many
-   * are selected, in one request. The server also records the reject, so the
-   * tagger does not add the tag back (#3323).
+   * are selected, in one request per stored spelling. The server also records
+   * the reject, so the tagger does not add the tag back (#3323).
    *
-   * @param {Object} tagEntry - the aggregated tag row (`name`).
+   * @param {Object} tagEntry - the aggregated tag row (`name`, and `names`,
+   *   every stored spelling; each one is removed).
    * @param {Object} [options]
    * @param {string} [options.batchId] - gesture batch id; removing several
    *   chips at once shares one, so the whole gesture is one Ctrl+Z.
@@ -453,25 +463,30 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     tagActionLoading.value = [...tagActionLoading.value, tagEntry.name];
     tagError.value = "";
     try {
-      let result = null;
-      try {
-        result = await bulkRemoveTag(ids, tagEntry.name, { batchId });
-      } catch (e) {
-        console.warn(`Couldn't remove ${tagEntry.name} from the selection`, e);
-        tagError.value = `${tagEntry.name} was not removed: ${
-          errorDetail(e) || e?.message || String(e)
-        }`;
+      // Each stored spelling of the chip, under the one batch id.
+      const done = new Set();
+      const lockedIds = new Set();
+      for (const name of tagEntry.names || [tagEntry.name]) {
+        try {
+          const result = await bulkRemoveTag(ids, name, { batchId });
+          for (const id of result?.picture_ids || []) done.add(id);
+          for (const id of result?.skipped_locked || []) lockedIds.add(id);
+        } catch (e) {
+          console.warn(`Couldn't remove ${name} from the selection`, e);
+          tagError.value = `${tagEntry.name} was not removed: ${
+            errorDetail(e) || e?.message || String(e)
+          }`;
+        }
       }
-      const done = result?.picture_ids || [];
-      const skipped = result?.skipped_locked?.length || 0;
+      const skipped = lockedIds.size;
       if (skipped) {
         useNoticeStore().warning(
-          lockedSkipSentence("Untagged", done.length, skipped),
+          lockedSkipSentence("Untagged", done.size, skipped),
           { key: LOCKED_SKIP_NOTICE_KEY },
         );
       }
-      if (done.length) {
-        onApplied({ tag: tagEntry.name, pictureIds: done, action: "remove" });
+      if (done.size) {
+        onApplied({ tag: tagEntry.name, pictureIds: [...done], action: "remove" });
       }
       await refreshSelectionTags();
     } finally {
