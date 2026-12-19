@@ -246,6 +246,8 @@ export function iconForOpType(opType) {
  * Human label for an operation. The server's `summary` is the single source of
  * truth for the wording; the target count is appended so one glance answers
  * "how much would this undo?" - the design's `Add tag "portrait" · 12` shape.
+ * The sentence's own picture count is taken out first ({@link receiptTitle}),
+ * so "Stacked 2 picture(s)" reads "Stacked · 2", not "Stacked 2 picture(s) · 2".
  *
  * Falls back to the dotted `op_type`, de-dotted, when a lane records a row
  * without a summary: an unlabelled step is still better than a blank row.
@@ -260,7 +262,7 @@ export function summarizeOperation(operation) {
   const count = Number(operation.target_count);
   // Grouped, like every other count in the product: "2,700", not "2700".
   if (Number.isFinite(count) && count > 1) {
-    return `${base} · ${count.toLocaleString()}`;
+    return `${receiptTitle(operation)} · ${count.toLocaleString()}`;
   }
   return base;
 }

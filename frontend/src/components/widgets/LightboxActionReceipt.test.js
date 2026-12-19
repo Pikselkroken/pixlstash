@@ -115,6 +115,14 @@ describe("LightboxActionReceipt - states", () => {
       "Undo: Added tag 'portrait'",
     );
   });
+
+  it("names the step Redo replays, without the undone prefix", async () => {
+    const { wrapper } = mountWith(op(), "undone", 3);
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".r-btn").attributes("aria-label")).toBe(
+      "Redo: Added tag 'portrait'",
+    );
+  });
 });
 
 describe("LightboxActionReceipt - the scope clause", () => {
