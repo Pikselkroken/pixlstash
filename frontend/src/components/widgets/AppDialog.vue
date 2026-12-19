@@ -8,6 +8,7 @@
        never passes through the card. The Tab wrap is bound to that content
        box itself (content-props), which is where focus sits on open. -->
   <v-dialog
+    ref="dialogEl"
     :model-value="open"
     width="auto"
     :scrim="true"
@@ -63,6 +64,12 @@
 // AppDialog shares one handler on the router: the router's history reports a
 // Back or Forward before any guard runs, and the guard then refuses that
 // navigation (the router puts the address back) and hands it to the top dialog.
+//
+// The guard is a `beforeResolve` one, so it runs after every `beforeEach`:
+// a menu's own close-on-back, which Vuetify adds when the menu mounts (after
+// the dialog's guard, for a menu in a dialog), answers first. A menu over the
+// top dialog is then the top overlay, and Back closes it alone; on an entry
+// the router replaced, which the menu skips, the dialog and the page stay.
 
 /** The open dialogs, the last one opened on top: what Back does to each. */
 const openDialogs = [];
@@ -73,12 +80,12 @@ function startBackHandler(router) {
   const stopListening = router.options.history.listen(() => {
     fromHistory = true;
   });
-  const removeGuard = router.beforeEach(() => {
+  const removeGuard = router.beforeResolve(() => {
     const isBack = fromHistory;
     fromHistory = false;
     const top = openDialogs.at(-1);
     if (!isBack || !top) return true;
-    top.back();
+    if (top.isTop()) top.back();
     return false;
   });
   // An earlier guard that refused the navigation skipped this one; the next
@@ -108,8 +115,7 @@ function removeOpenDialog(entry) {
 </script>
 
 <script setup>
-import { inject, onUnmounted, ref, useId, watch } from "vue";
-import { routerKey } from "vue-router";
+import { getCurrentInstance, onUnmounted, ref, useId, watch } from "vue";
 import { VDialog } from "vuetify/components";
 import AppBarButton from "./AppBarButton.vue";
 import { isImeKey } from "../../utils/keyboard";
@@ -218,8 +224,14 @@ onUnmounted(() => {
 
 // Back with this dialog on top closes it; a persistent one stays, and the
 // page under it stays either way. No router (a test mount): nothing to do.
-const router = inject(routerKey, null);
+// The router is read as `$router`, as Vuetify reads it, not injected: a test
+// that mocks vue-router with useRouter and useRoute only still mounts this.
+const router = getCurrentInstance()?.proxy?.$router ?? null;
+const dialogEl = ref(null);
 const backEntry = {
+  // Vuetify's own answer to whether an overlay sits over this one (a menu
+  // opened in it): the stack its menus check before they close on Back.
+  isTop: () => dialogEl.value?.globalTop !== false,
   back: () => {
     if (!props.persistent) emit("close");
   },

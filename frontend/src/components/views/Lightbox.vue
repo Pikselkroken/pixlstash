@@ -4106,6 +4106,15 @@ function handleKeydown(e) {
   // `?` is the app's: the keyboard help opens over the lightbox too, and the
   // shortcuts button above it says so. The lightbox has no `?` of its own.
   if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) return;
+  // Alt+← and Alt+→ are Back and Forward, the browser's or the app's
+  // (useGlobalKeydown), never a step: with a dialog over the lightbox, Back
+  // closes the dialog.
+  if (
+    e.altKey &&
+    ["ArrowLeft", "Left", "ArrowRight", "Right"].includes(e.key)
+  ) {
+    return;
+  }
   // Prevent other window keydown listeners (e.g. ImageGrid) from seeing this
   // event while the lightbox is open. Lightbox mounts before ImageGrid so
   // its handler runs first; without this, ImageGrid would process the same

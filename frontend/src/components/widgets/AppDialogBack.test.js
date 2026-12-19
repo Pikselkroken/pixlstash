@@ -34,7 +34,7 @@ async function until(condition, what) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-/** Settings over a page, with a second dialog it can open on top. */
+/** Settings over a page, with a menu and a second dialog it can open on top. */
 async function mountPage({ persistent = false } = {}) {
   const router = createRouter({
     history: createWebHistory(),
@@ -49,7 +49,7 @@ async function mountPage({ persistent = false } = {}) {
   const wrapper = mount(
     {
       components: { AppDialog },
-      data: () => ({ outer: false, inner: false, persistent }),
+      data: () => ({ outer: false, inner: false, menu: false, persistent }),
       template: `
         <div>
           <AppDialog
@@ -58,6 +58,12 @@ async function mountPage({ persistent = false } = {}) {
             title="Settings"
             @close="outer = false"
           >
+            <v-menu v-model="menu">
+              <template #activator="{ props: menuProps }">
+                <button v-bind="menuProps">Folder</button>
+              </template>
+              <div class="folder-menu">Rescan</div>
+            </v-menu>
             <AppDialog :open="inner" title="What's new" @close="inner = false">
               <p>Notes</p>
             </AppDialog>
@@ -133,6 +139,42 @@ describe("Back with a dialog open", () => {
     expect(router.currentRoute.value.fullPath).toBe("/scrapheap");
     expect([wrapper.vm.outer, wrapper.vm.inner]).toEqual([true, false]);
   });
+
+  // A menu over the dialog is the top overlay: Back is the menu's, and closes
+  // the dialog only on the next press. The menu's own close-on-back closes it
+  // in a browser, on an entry the router pushed; jsdom fires the popstate
+  // before the router's guards, where Vuetify's guard never sees its Back, so
+  // this checks the part that is the dialog's: it stays, and so does the page.
+  it.each([
+    ["an entry the router pushed", false],
+    ["an entry the router replaced", true],
+  ])(
+    "leaves the dialog and the page alone under a menu, back to %s",
+    async (_, replaced) => {
+      const { wrapper, router } = await mountPage();
+      await router.push("/guide");
+      if (replaced) await router.replace("/guide?from=start");
+      await router.push("/scrapheap");
+      wrapper.vm.outer = true;
+      await until(
+        () => document.querySelector(".v-overlay--active"),
+        "Settings",
+      );
+      // The menu mounts with the dialog's content, after the dialog's guard.
+      wrapper.vm.menu = true;
+      await until(
+        () => document.querySelectorAll(".v-overlay--active").length === 2,
+        "the menu",
+      );
+      // Vuetify moves the top of its stack on a timer.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      await back(router);
+
+      expect(router.currentRoute.value.fullPath).toBe("/scrapheap");
+      expect(wrapper.vm.outer).toBe(true);
+    },
+  );
 
   it("keeps the page and a persistent dialog open", async () => {
     const { wrapper, router } = await mountPage({ persistent: true });

@@ -461,6 +461,28 @@ describe("Lightbox stack chip", () => {
     }
     expect(activeId(wrapper)).toBe(16);
   });
+
+  it.each(["shown", "hidden"])(
+    "leaves Alt+← and Alt+→ to Back and Forward, controls %s",
+    async (chrome) => {
+      const wrapper = await openLightboxOn(16);
+      if (chrome === "hidden") await pressed(" ");
+      // The app's own listener, which goes Back in the desktop app, comes
+      // after the lightbox's.
+      const later = vi.fn();
+      window.addEventListener("keydown", later);
+      try {
+        for (const key of ["ArrowLeft", "ArrowRight"]) {
+          const event = await pressed(key, { altKey: true });
+          expect(event.defaultPrevented).toBe(false);
+        }
+        expect(later).toHaveBeenCalledTimes(2);
+        expect(activeId(wrapper)).toBe(16);
+      } finally {
+        window.removeEventListener("keydown", later);
+      }
+    },
+  );
 });
 
 describe("Lightbox filmstrip thumbnails", () => {
