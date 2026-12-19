@@ -204,6 +204,51 @@ def test_likeness_worker():
                 logger.info(f"{desc_a:<30} | {desc_b:<30} | {r.likeness:<10.4f}")
 
 
+def test_reading_the_sweep_arrays_holds_one_copy_of_the_embeddings(tmp_path):
+    """Building the arrays a likeness sweep scores against holds the fetched
+    rows and one normalised embedding matrix, not further full-size copies of
+    the embeddings while they are decoded and normalised."""
+    import tracemalloc
+
+    from pixlstash.utils.likeness.likeness_utils import LikenessUtils
+
+    count, dim = 2000, 512
+    embeddings = np.random.default_rng(5).normal(size=(count, dim)).astype(np.float32)
+    params = np.zeros(len(LikenessParameter), np.float32).tobytes()
+
+    def add(session):
+        session.add_all(
+            Picture(
+                file_path=f"p{i}.png",
+                filename=f"p{i}.png",
+                format="png",
+                width=64,
+                height=64,
+                image_embedding=embeddings[i].tobytes(),
+                likeness_parameters=params,
+                perceptual_hash=f"{i:016x}",
+                size_bin_index=0,
+            )
+            for i in range(count)
+        )
+        session.commit()
+
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        vault.db.run_task(add)
+        tracemalloc.start()
+        try:
+            bulk = vault.db.run_immediate_read_task(LikenessUtils.build_bulk_arrays)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    expected = embeddings / np.linalg.norm(embeddings, axis=1, keepdims=True)
+    np.testing.assert_allclose(bulk.emb_norm, expected, rtol=1e-6, atol=1e-7)
+    # The fetched rows carry every embedding blob once and the result holds the
+    # matrix once; anything near a third copy is a decoding copy.
+    assert peak < 3 * embeddings.nbytes
+
+
 def test_a_binned_picture_does_not_hold_back_the_likeness_stage(tmp_path):
     """A picture binned before its quality score is not pending parameter work.
 

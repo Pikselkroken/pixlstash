@@ -175,8 +175,10 @@ class LikenessUtils:
         num_params = len(LikenessParameter)
         ids_list: List[int] = []
         param_rows: List[np.ndarray] = []
-        emb_rows: List[np.ndarray] = []
         phash_list: List[int] = []
+        # Each embedding is written into its row and normalised in place, so
+        # the library's embeddings are held once while they are decoded.
+        emb_norm: Optional[np.ndarray] = None
 
         for row in rows:
             pic_id = int(row[0])
@@ -189,9 +191,11 @@ class LikenessUtils:
                 phash_val = int(phash_str, 16)
             except ValueError:
                 continue
+            if emb_norm is None:
+                emb_norm = np.empty((len(rows), emb.size), dtype=np.float32)
+            emb_norm[len(ids_list)] = emb
             ids_list.append(pic_id)
             param_rows.append(vec)
-            emb_rows.append(emb)
             phash_list.append(phash_val)
 
         if not ids_list:
@@ -199,10 +203,10 @@ class LikenessUtils:
 
         ids_arr = np.array(ids_list, dtype=np.int64)
         param_matrix = np.stack(param_rows)  # (N, num_params)
-        emb_matrix = np.stack(emb_rows)  # (N, emb_dim)
-        norms = np.linalg.norm(emb_matrix, axis=1, keepdims=True)
-        safe_norms = np.where(norms > 0, norms, 1.0)
-        emb_norm = emb_matrix / safe_norms
+        emb_norm = emb_norm[: len(ids_list)]  # (N, emb_dim)
+        # einsum, unlike np.linalg.norm, squares without a full-size temporary.
+        norms = np.sqrt(np.einsum("ij,ij->i", emb_norm, emb_norm))[:, None]
+        emb_norm /= np.where(norms > 0, norms, 1.0)
         emb_norm[norms.ravel() == 0] = 0.0
         phash_vec = np.array(phash_list, dtype=np.uint64)
         id_to_idx = {pid: i for i, pid in enumerate(ids_list)}
