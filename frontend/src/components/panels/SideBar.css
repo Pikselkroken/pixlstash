@@ -1398,8 +1398,20 @@
   color: rgba(var(--v-theme-sidebar-text), var(--opacity-text-secondary));
 }
 
+/* A long query wraps rather than running past the sidebar's edge. */
 .sidebar-find-none p {
   margin: 0 0 var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+/* The button stays inside the sidebar and its label ends in an ellipsis. */
+.sidebar-find-search {
+  max-width: 100%;
+}
+
+.sidebar-find-search :deep(.app-btn__label) {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------------------------------------------------------------------------
