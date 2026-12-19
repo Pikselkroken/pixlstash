@@ -24,6 +24,7 @@ import numpy as np
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring import compute_character_likeness_for_faces
+from pixlstash.utils.atomic_write import replace_file
 
 logger = get_logger(__name__)
 
@@ -113,7 +114,7 @@ def write_faces(work_dir: str, model_pack: str, found: dict) -> bool:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(document, fh)
-        os.replace(tmp, faces_path(work_dir))
+        replace_file(tmp, faces_path(work_dir))
     except OSError:
         try:
             os.remove(tmp)
