@@ -385,21 +385,91 @@ describe("boxes are drawn while asked about or switched on", () => {
     expect(shownBoxes(wrapper)).toEqual([]);
   });
 
-  it("draws every box while Shift is held, but not for a capital typed", async () => {
+  // Each way the key can come up. Caps Lock or Shift changed while B is held
+  // makes the keyup a "B"; macOS sends none for a letter let go under ⌘, so
+  // the ⌘ itself has to do; a window that loses focus sends none at all.
+  it.each([
+    ["b let go", () => press("b", {}, "keyup")],
+    ["B let go", () => press("B", {}, "keyup")],
+    ["⌘ let go", () => press("Meta", {}, "keyup")],
+    ["the window losing focus", () => window.dispatchEvent(new Event("blur"))],
+  ])("draws every box while B is held, until %s", async (_name, release) => {
     const wrapper = await openMeasured();
-    press("Shift");
+    press("b");
     await flush();
     expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
-    press("Shift", {}, "keyup");
+    // Another key coming up is not B coming up.
+    press("ArrowRight", {}, "keyup");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
+    release();
     await flush();
     expect(shownBoxes(wrapper)).toEqual([]);
+  });
 
+  it("draws the boxes for B with Caps Lock on", async () => {
+    const wrapper = await openMeasured();
+    press("B");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
+  });
+
+  it.each([
+    ["Shift alone (#3811)", "Shift", { shiftKey: true }],
+    ["Ctrl+B", "b", { ctrlKey: true }],
+    ["⌘B", "b", { metaKey: true }],
+    ["Alt+B", "b", { altKey: true }],
+    ["Shift+B", "B", { shiftKey: true }],
+  ])("draws no box for %s", async (_name, key, init) => {
+    const wrapper = await openMeasured();
+    press(key, init);
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual([]);
+  });
+
+  it("draws no box for a b typed into a field", async () => {
+    const wrapper = await openMeasured();
     const input = document.createElement("input");
     document.body.appendChild(input);
-    press("Shift", { target: input });
+    press("b", { target: input });
     await flush();
     expect(shownBoxes(wrapper)).toEqual([]);
     input.remove();
+  });
+
+  it("draws no box for B under an open menu, whose keys are its own", async () => {
+    const wrapper = await openMeasured();
+    const menu = document.createElement("div");
+    menu.className = "v-overlay--active v-menu";
+    document.body.appendChild(menu);
+    press("b");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual([]);
+    menu.remove();
+    press("b");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
+  });
+
+  it("leaves the chrome hidden for Shift alone", async () => {
+    const wrapper = await openMeasured();
+    press(" ");
+    await flush();
+    press("Shift", { shiftKey: true });
+    await flush();
+    expect(wrapper.find(".lightbox-shell").classes()).toContain("chrome-hidden");
+  });
+
+  it("draws the boxes on a bare picture and leaves the chrome hidden", async () => {
+    const wrapper = await openMeasured();
+    const shell = () => wrapper.find(".lightbox-shell").classes();
+    press(" ");
+    await flush();
+    expect(shell()).toContain("chrome-hidden");
+    press("b");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
+    expect(shell()).toContain("chrome-hidden");
   });
 
   it("keeps the detection boxes on while Segmentation boxes is pressed", async () => {

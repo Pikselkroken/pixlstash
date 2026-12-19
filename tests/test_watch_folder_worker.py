@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlmodel import select
 
 from pixlstash.server import Server
 from pixlstash.task_runner import TaskRunner
@@ -23,6 +24,7 @@ from pixlstash.work_planner import WorkPlanner
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import (
     TaskType,
     missing_watch_folder_import_finder,
@@ -476,8 +478,8 @@ def test_watch_folder_waits_for_a_file_to_finish_being_written():
 
     The file is short by only its last few bytes, which keeps it decodable.
     That is precisely the case the duplicate check cannot catch, because a
-    truncated file that fails to decode is already handled as a transient
-    failure and retried.
+    truncated file that fails to decode is not imported, and is offered again
+    once the rest of it arrives and changes its stat signature.
 
     The finder's own quiet-window rule is pinned separately, without a server,
     by ``test_claim_if_settled_requires_a_wall_clock_quiet_window``.
@@ -999,6 +1001,35 @@ def test_a_file_whose_import_fails_after_its_copy_is_written_leaves_no_copy(
         assert not os.path.exists(thumbnail), "its thumbnail was left"
 
 
+def test_a_watched_file_that_is_not_a_picture_waits_until_it_changes(
+    tmp_path, monkeypatch
+):
+    """Reading a file that is not a picture again gives the same answer, and
+    each try reads, hashes and copies the whole file. Wrong if a later scan
+    offers it again while it is unchanged, or does not once it changes."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    broken = watch / "broken.png"
+    broken.write_bytes(b"not a picture")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+
+        finder._find_task_from_db(rows)
+        assert finder._find_task_from_db(rows) is None, "the file was offered again"
+
+        Image.new("RGB", (8, 8), color=(200, 0, 0)).save(broken)
+        finder._find_task_from_db(rows)
+        changed = finder._find_task_from_db(rows)
+        assert changed is not None, "the file was not offered once it changed"
+
+
 def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
     tmp_path, monkeypatch
 ):
@@ -1071,6 +1102,104 @@ def test_a_watched_copy_of_a_picture_in_the_library_is_named_when_skipped(
     ]
     assert len(said) == 1
     assert f"picture {pictures[0].id}" in said[0].getMessage()
+
+
+def _scan_with_a_new_finder(server, monkeypatch, rows):
+    """Scan *rows* with a finder that has seen nothing, as after a restart, and
+    run the import it hands out."""
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        server.vault.db
+    )
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    finder._find_task_from_db(rows)
+    task = finder._find_task_from_db(rows)
+    assert task is not None, "the new finder offered no file"
+    task.run()
+
+
+def _bin(session, picture_ids):
+    for picture_id in picture_ids:
+        picture = session.get(Picture, picture_id)
+        picture.deleted = True
+        picture.deleted_at = datetime.now(timezone.utc)
+    session.commit()
+
+
+def test_a_watched_file_deleted_forever_is_not_imported_after_a_restart(
+    tmp_path, monkeypatch, caplog
+):
+    """With delete-after-import off the file stays in the folder, and the
+    finder forgets what it handed over when the server stops. Wrong if the next
+    server imports a file whose picture was deleted forever; or refuses a file
+    the library never had, or one whose deleted picture had no content hash to
+    record; or refuses that content in a folder that deletes after import,
+    where a file is one put in on purpose."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "deleted.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "unhashed.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        _scan_with_a_new_finder(server, monkeypatch, rows)
+
+        def bin_all(session):
+            pictures = session.exec(select(Picture)).all()
+            for picture in pictures:
+                if picture.original_file_name == "unhashed.png":
+                    picture.pixel_sha = None
+            ids = [picture.id for picture in pictures]
+            _bin(session, ids)
+            return ids
+
+        ids = server.vault.db.run_task(bin_all)
+        outcome = purge_scrapheap_pictures(server.vault, ids, include_protected=False)
+        assert outcome.deleted_count == 2
+        Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "new.png")
+        shutil.copyfile(watch / "deleted.png", drop / "again.png")
+        rows.append(
+            ImportFolder(id=2, folder=str(drop), label="drop", delete_after_import=True)
+        )
+
+        with caplog.at_level(logging.INFO, logger=WatchFolderImportTask.__module__):
+            _scan_with_a_new_finder(server, monkeypatch, rows)
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    assert sorted(pic.original_file_name for pic in pictures) == [
+        "again.png",
+        "new.png",
+        "unhashed.png",
+    ]
+    assert not (drop / "again.png").exists()
+    said = [r.getMessage() for r in caplog.records if "deleted.png" in r.getMessage()]
+    assert len(said) == 1
+    assert "sampled hash matches a picture removed from the library" in said[0]
+    assert "dropped when its file went missing" in said[0]
+
+
+def test_a_watched_file_whose_picture_is_in_the_scrapheap_is_not_imported_again(
+    tmp_path, monkeypatch
+):
+    """A picture in the Scrapheap still has its row. Wrong if a new finder
+    imports its file in the watch folder as a second picture."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "binned.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        _scan_with_a_new_finder(server, monkeypatch, rows)
+        [binned] = server.vault.db.run_task(lambda session: Picture.find(session))
+        server.vault.db.run_task(_bin, [binned.id])
+
+        _scan_with_a_new_finder(server, monkeypatch, rows)
+        pictures = server.vault.db.run_task(
+            lambda session: Picture.find(session, include_deleted=True)
+        )
+
+    assert [(pic.id, pic.deleted) for pic in pictures] == [(binned.id, True)]
 
 
 def test_two_new_files_that_share_a_sampled_hash_add_two_pictures(

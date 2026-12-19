@@ -1460,7 +1460,7 @@ The retry lives in `run()` rather than in the worker loop so a task settles — 
 
 Long-running work threads the event downward as a `stop_event`: `DescriptionTask` passes its own to `DescriptionWorkflow.generate_batch()`, which checks it per picture and hands it to the plugin, so a shutdown stops between images instead of running a 32-image JoyCaption batch out. **The event is a parameter, never workflow state:** with CPU spillover the batch runs on a `DescriptionWorkflow` that `InferenceEngine.description_workflow` builds fresh on every access, so an event stored on the workflow would be set on an object nobody is running. (`TagTask` does not yet pass one to `TaggingWorkflow.tag_images`; the same treatment is owed there.)
 
-The write path has to tell the two apart. Blanking a description is how a picture the model genuinely cannot caption stops being retried for ever — `MissingDescriptionFinder` selects only `NULL` or a `__description::` sentinel, so an empty string is a permanent, silent exclusion. A cancel says nothing about the pictures it skipped, so `DescriptionTask` persists nothing for them and the finder picks them up on the next sweep; a real failure still clears.
+The write path has to tell the two apart. Blanking a description is how a picture the model genuinely cannot caption stops being retried for ever — `MissingDescriptionFinder` selects only `NULL` or a `__description::` sentinel, so an empty string is a permanent, silent exclusion. A cancel says nothing about the pictures it skipped, so `DescriptionTask` persists nothing for them and the finder picks them up on the next sweep. A picture the model returns no caption for still clears. An exception from the batch, such as a Florence-2 load that failed, says nothing about the pictures either, so the task fails without writing. Unless the task was cancelled or ran out of GPU memory, `MissingDescriptionFinder` then hands out no work for that captioner for ten minutes (`RETRY_AFTER_FAILURE_S`). The captioner is the one the batch runs with: the one its request named, or else the one active when the batch starts, which `DescriptionTask` records since the setting can change while the task waits. After three failed tasks in a row for the same captioner (`MAX_FAILED_TRIES`) it waits until PixlStash restarts, so a captioner that never loads is not tried for ever; a task that succeeds starts the count again. A waiting captioner's work is the requests that name it and, while it is the active captioner, the pictures never captioned and the requests that name none. A newly chosen active captioner, or a request that names another one, is handed out at once.
 
 **A picture that moved is not a failure either.** The layout engine files a new picture seconds after its import, often while a stage still holds the old path. `hold_if_unreachable`, which every stage asks before it stores "nothing here", also answers `True` for a file that is missing because PixlStash moved it (`VaultDatabase.picture_moved_from`, wired by the `Vault` with its image root: the row names another path, or the move journal names this one). The stage writes nothing, the picture is not held, and the next sweep reads it at the new path.
 
@@ -1492,7 +1492,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `PROMPT_MATCH` | GPU | `MissingPromptMatchFinder` | Whether a picture with a prompt looks like it at all (§26); text side of CLIP only, the image embedding is the stored one |
 | `OCR` | GPU | `MissingOcrFinder` | Reads the text in pictures with `text_score >= OCR_MIN_TEXT_SCORE` (0.01 — the scorer's hard gates do the selecting, returning exactly 0.0 for 98% of a library, so the constant only has to clear zero) into `Picture.ocr_text` / `ocr_words` (#1197). Florence-2 `<OCR_WITH_REGION>` via `InferenceEngine.read_text`, sharing the captioning model; it boxes lines, and each word gets the share of its line's box its characters take. Run on the picture as displayed (EXIF applied), so boxes are fractions of the displayed picture. `""` marks read-with-nothing, and a picture whose file could not be opened; a picture on an unplugged drive is held instead (`hold_if_unreachable`), and the finder and the progress count leave it out until the drive is back; a batch the reader returns nothing for fails the task and writes nothing, so a model that is not loaded or ran out of memory leaves the pictures for a later sweep. Reading is not tied to the captioning switch: `read_text` loads Florence-2 itself, so a library with captioning off or still captioning is read all the same, and the GPU queue plus `TaskPriority.LOW` keep a background read behind captioning. A failed task defers its pictures for the session (the `MissingCheckpointHashFinder` pattern), so a reader that cannot load is not handed the same batch every cycle. The probe reads `ix_picture_ocr_unread` (`ocr_text, deleted, text_score WHERE ocr_text IS NULL`), most text first so a batch holds pages of similar length. The VRAM gate is charged captioning's estimate times the three beams reading decodes with, and an out-of-memory error is re-raised to the runner's retry instead of falling back to CPU. Pictures are read at 1024 px on the long side, so body text on a large screenshot or photographed page can be too small to survive: such a picture is stored as read with nothing found and is not retried. `depends_on=[TEXT_SCORE]` only: the planner holds a finder until every finder it depends on reports no work left, so depending on `DESCRIPTION` as well meant no picture was read until the whole library was captioned. `POST /pictures/{id}/text/read` submits an URGENT task directly and keeps the stored text until that read succeeds; a rotate (`apply_orientation`) clears them too. Completion emits `pictures_changed` with `fields: ["ocr_text"]`. |
 | `COLOUR_SHARES` | CPU | `MissingColourSharesFinder` | Computes `picture.colour_shares` (#2151): twelve swatch shares that add to 100, each pixel of the stored thumbnail counted toward its nearest swatch centre in CIELAB (`pixlstash/utils/image_processing/colour_shares.py`). Probe `ix_picture_colour_shares_missing`; an unreadable thumbnail leaves the row NULL and the picture in the unprocessable-image registry (#585), pinned to that file, so it is skipped until the file changes or the server restarts and a passing read failure is never stored. Writes only rows still NULL, announces nothing. |
-| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass and the server may list and enter it (it opens the folder for listing, since `os.access` misses a Windows access list and a macOS privacy denial, then checks `os.X_OK` for a folder it may list but not enter; the add does not check this, so permissions set later are fine). A refused folder is skipped and logged when its refusal changes; a folder inside it the walk cannot list is logged when the set of such folders changes, and the rest of the watch folder is still imported; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. The import (`WatchFolderImportTask`) checks each file again just before it reads it: a file whose watch folder leads somewhere else since the scan is skipped and offered again on a later pass, and a file or sidecar that resolves outside the folder is refused, and the picture is not offered again until its file's stat signature (size, mtime, ctime) changes or the server restarts; a change to the sidecar alone does not count. Each file is then opened once, by `path_utils.open_within`, and checked on that handle: on POSIX its resolved path is opened by walking from the root without following a link, so a link swapped in after the check fails the open; on Windows the path the open handle resolves to must lie in the watch folder. The hash, the copy into the library and the identity used for the delete all come from that one handle. Sidecars are read the same way (`caption_file_utils.read_caption_text` and `sniff_caption`, for every folder read, not only watch folders); the watch import bounds them by the folder the scan resolved (`attach_sidecars(..., resolved=True)`), so a watch folder swapped for a link before its sidecars are read does not move the bound. Delete after import removes a file only while its folder still resolves inside the watch folder, and removes it through the folders it checked, each opened without following a link (on Windows, through one handle on the file, whose resolved path is checked again), so a folder swapped for a link after the check fails the removal. It also removes only the file that was read: the entry's own `(st_dev, st_ino)` must match the opened file's, so a file put in its place since, or a link, is left and logged. A hard link is the file itself and passes these checks (an accepted risk on macOS). An import that raises, such as one whose save fails, removes the library files and thumbnails it wrote for pictures whose rows were not saved, and the finder offers its whole batch again (`on_task_complete`); a copy the library scan indexed before the save failed (a batch slower than the scan's 60 s settle window) is kept, as the scan's picture, which the retry finds by its hash; once the rows commit, a later failure leaves their files. |
+| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass and the server may list and enter it (it opens the folder for listing, since `os.access` misses a Windows access list and a macOS privacy denial, then checks `os.X_OK` for a folder it may list but not enter; the add does not check this, so permissions set later are fine). A refused folder is skipped and logged when its refusal changes; a folder inside it the walk cannot list is logged when the set of such folders changes, and the rest of the watch folder is still imported; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. The import (`WatchFolderImportTask`) checks each file again just before it reads it: a file whose watch folder leads somewhere else since the scan is skipped and offered again on a later pass, and a file or sidecar that resolves outside the folder is refused, and the picture is not offered again until its file's stat signature (size, mtime, ctime) changes or the server restarts; a change to the sidecar alone does not count. A file whose content cannot be imported (not a picture, past the pixel limit, or a video with no readable frame: a `ValueError` from `create_picture_from_bytes`) is logged and likewise not offered again until its stat signature changes or the server restarts; other import errors, such as a file locked for a moment, are offered again on a later pass. Each file is then opened once, by `path_utils.open_within`, and checked on that handle: on POSIX its resolved path is opened by walking from the root without following a link, so a link swapped in after the check fails the open; on Windows the path the open handle resolves to must lie in the watch folder. The hash, the copy into the library and the identity used for the delete all come from that one handle. Sidecars are read the same way (`caption_file_utils.read_caption_text` and `sniff_caption`, for every folder read, not only watch folders); the watch import bounds them by the folder the scan resolved (`attach_sidecars(..., resolved=True)`), so a watch folder swapped for a link before its sidecars are read does not move the bound. Delete after import removes a file only while its folder still resolves inside the watch folder, and removes it through the folders it checked, each opened without following a link (on Windows, through one handle on the file, whose resolved path is checked again), so a folder swapped for a link after the check fails the removal. It also removes only the file that was read: the entry's own `(st_dev, st_ino)` must match the opened file's, so a file put in its place since, or a link, is left and logged. A hard link is the file itself and passes these checks (an accepted risk on macOS). An import that raises, such as one whose save fails, removes the library files and thumbnails it wrote for pictures whose rows were not saved, and the finder offers its whole batch again (`on_task_complete`); a copy the library scan indexed before the save failed (a batch slower than the scan's 60 s settle window) is kept, as the scan's picture, which the retry finds by its hash; once the rows commit, a later failure leaves their files. |
 | `COMFYUI_EXTRACTION` | CPU | `MissingComfyUIExtractionFinder` | Parse ComfyUI metadata, and file the picture's workflow in the hub (see *The workflow scan rides the ComfyUI extraction* below) |
 | `SOURCE_FACE_LIKENESS` | GPU | `MissingSourceFaceLikenessCharacterFinder` | Face↔reference similarity |
 | `MISSING_FILE_PURGE` | CPU | `MissingFilePurgeFinder` | Remove records for vanished files |
@@ -2668,6 +2668,7 @@ This rule is enforced by **`tests/test_architecture_guardrails.py::test_services
 | Module | Role |
 |--------|------|
 | [utils/watermark.py](../pixlstash/utils/watermark.py) | Seeded watermark rendering + cache |
+| [utils/atomic_write.py](../pixlstash/utils/atomic_write.py) | `write_json_atomic`, and `replace_file`: the `os.replace` every writer uses to rename a file it has just written into place. On Windows it retries a `PermissionError` four times, 0.75 s in all, each retry logged at WARNING, because a virus scanner or the search indexer briefly opens a new file and Windows will not rename a file that another program holds open. The last error is raised as it is |
 | [utils/caption_file_utils.py](../pixlstash/utils/caption_file_utils.py) | Sidecar `.txt` caption I/O |
 | [utils/face_tags.py](../pixlstash/utils/face_tags.py) | Face-derived tag helpers |
 | [utils/library_layout.py](../pixlstash/utils/library_layout.py) | The library layout model — `render` / `is_true` (§24.3) |
@@ -2858,6 +2859,14 @@ change ignore the floor and still refuse newer vaults.
 The hub keeps the same promise its own way: its schema stays at version 2 and
 only gains tables and columns older builds ignore (`hub/schema.py`).
 
+**An upgrade at start-up is announced to the desktop app.** `_run_migrations`
+and the hub's `apply_migrations` wrap an upgrade of an existing database in
+`upgrade_notice.UpgradeNotice`, which logs it and, under the desktop app, prints
+`PIXLSTASH_LIBRARY_UPGRADE=started` and `...=finished` on stderr. The app keeps
+waiting for the server between the two instead of stopping it at its start-up
+deadline (`docs/desktop-backend-migration.md`, the startup framework). Opening a
+vault already at head, or creating a new one, prints nothing.
+
 ## 13. Storage Architecture
 
 ### Image vault
@@ -2889,8 +2898,8 @@ only gains tables and columns older builds ignore (`hub/schema.py`).
 
 `Snapshot.relative_path` and `Picture.file_path` are database values, so a
 faulty import, a bug, or a restored archive can put a path in them that points
-outside the library. They are contained **before a destructive operation**,
-never on the read path:
+outside the library. They are contained **before a destructive operation**
+and on the reads named in the list below:
 
 - **Snapshot file paths** (`relative_path` / manifest / hashes) go through
   `resolve_path_within(vault_root, …)` at every read/delete site (retention
@@ -2930,7 +2939,7 @@ never on the read path:
   link trustworthy is that restore refuses every non-regular archive member
   (`_safe_member_target`), so PixlStash never creates a symlink from a backup.
   A sampled-hash delete of a reference original reads through the link and
-  unlinks only the link (`os.remove` does not follow it). Every other sink that reads or derives from an original goes
+  unlinks only the link (`os.remove` does not follow it). Other sinks that read or derive from an original go
   through `Vault.library_picture_path(stored)`, which is the same test and
   answers `None` (a missing source) for a refusal or an unreadable folder list:
   the thumbnail, storyboard, waveform and video-copy routes, the zip and
@@ -2982,18 +2991,24 @@ never on the read path:
   `tests/test_path_containment.py` in all three directions. Do not "fix"
   `path_is_within` to match: the read paths and the shelf's four sites want the
   lenient form its docstring promises. If the subfolder case must be allowed
-  again, relax it at this sink.
+  again, relax it at this sink. The route's own reads before the sink (the
+  orientation it fills in for a new row and the one it turns from) use the
+  path `Vault.library_picture_path` would give, against the library folders
+  read once before its database sessions: a picture outside them is skipped,
+  and a folder list that cannot be read answers 503.
 - **Sidecar write-backs** funnel through `caption_file_utils.writeback_path`,
   which only honours a recorded `tags_file`/`description_file` value that is
   exactly the image stem plus a safe suffix, so a fabricated column cannot
   redirect a write.
 
-**Reads are deliberately not contained.** `resolve_picture_path` does not
-police where a picture lives. Whoever can write the vault DB can read those
-files directly, so refusing to serve them buys little, while a false refusal
-(an orphaned reference-folder row, a moved mount, a path-mapper form) presents
-to a desktop user as their pictures failing to load. Over-blocking a delete
-strands a file and is recoverable; over-blocking a read breaks the library.
+**The remaining reads are not contained.** `resolve_picture_path` does not
+police where a picture lives. The background tasks, the import's duplicate
+check, the seed a kept workflow ghost copies, the caption workflow and a
+picture's LoRA list still read through it, as do the uses of a stored path that
+read no bytes (existence checks, keys, paths shown to the owner). A false
+refusal (an orphaned reference-folder row, a moved mount, a path-mapper form)
+leaves a picture without its tags or scores. A new read of an original uses
+`Vault.library_picture_path`.
 Caption files are the exception: `caption_file_utils` reads one only when it
 resolves inside the folder being read, because it is found by its name in that
 folder rather than taken from the database, and its text becomes the picture's
@@ -5494,7 +5509,7 @@ The engine is built in `VaultDatabase.__init__` and rebuilt by the restore path 
 
 | Setting | Value | Where | Why |
 |---|---|---|---|
-| Pool | `QueuePool size=5, max_overflow=10, pool_timeout=30` | SQLAlchemy default (not overridden) | Up to **15** concurrent connections, shared by the Starlette threadpool (handlers are plain `def`), the WorkPlanner finders, the TaskRunner workers and the writer thread. |
+| Pool | `QueuePool size=5, max_overflow=10, pool_timeout=30` | `SQLITE_POOL_SIZE`, `SQLITE_POOL_MAX_OVERFLOW` (SQLAlchemy's defaults, named); `pool_timeout` default | Up to **15** concurrent connections, shared by the Starlette threadpool (handlers are plain `def`), the WorkPlanner finders, the TaskRunner workers and the writer thread. `run_immediate_read_task` holds at most **14** of them (`VaultDatabase._read_slots`); a read past that waits up to `pool_timeout`, then raises SQLAlchemy's `TimeoutError`. The writer thread is the pool's only other user, so slow reads never make a write wait for a connection. |
 | `connect_args={"timeout": …}` | `SQLITE_BUSY_TIMEOUT_S = 30` | `create_engine` | sqlite3 turns this into `PRAGMA busy_timeout`. Its 5 s default is shorter than a background task's write transaction, so readers hit "database is locked" instead of waiting. |
 | `journal_mode` | `WAL` | `init_database` | Readers do not block the single writer. |
 | `synchronous` | `NORMAL` | `init_database` | Safe with WAL; avoids an fsync per commit. |
@@ -7019,6 +7034,8 @@ Two writers create rows — the scrapheap purge (`routes/pictures/_crud.py::dele
 
 **Explicit re-import overrides the ledger; a routine sync does not.** The reference-folder scanner (`tasks/reference_folder_scan_task.py`) normally skips any disk path present in the ledger — no fully-automatic re-import of a removed-but-kept file. The override fires **iff** a dedicated one-shot signal is set: `reference_folder.pending_reimport` (migration `0078_add_reference_folder_pending_reimport`, default `False`). That flag is written `True` in exactly one place — the deliberate folder-add endpoint `create_reference_folder` (`routes/reference_folders.py`); **no** routine path (sync-toggle, rename, relocate, mount-recovery, the filesystem watcher, or a periodic re-scan) ever sets it. On an explicit re-import the scanner re-imports files found on disk and **clears** their matching ledger rows so restore can resurface them, then clears `pending_reimport` in the same transaction that completes the scan (one-shot; a mount_error exit leaves it set so the intent survives until a real scan consumes it). This replaces an earlier `last_scanned IS NULL` + no-pictures heuristic that the watcher (it resets `last_scanned`) could spoof — closing the edge where an already-emptied folder whose `last_scanned` was reset would have auto-resurfaced removed-but-kept files. **Invariant:** the override only ever clears rows for paths drawn from `disk_paths` (files actually present on disk), so genuinely-gone content — absent on disk, `file_removed=True` — is never in the disk set, is never cleared, and stays permanently guarded by restore.
 
+**A watch folder does not bring back a picture deleted forever.** A watch folder with delete after import off keeps its sources, and its finder remembers the files it handed over only while the server runs. So `WatchFolderImportTask` skips a file whose sampled `pixel_sha` has a ledger row, whatever its `file_removed`, and logs that the sampled hash matches a picture removed from the library, deleted forever or dropped when its file went missing: the missing-file purge (`tasks/missing_file_purge_task.py`) writes the ledger too, so a file moved from a reference folder into a watch folder can match a row nobody deleted. A row with no `pixel_sha` matches nothing. A folder with delete after import on skips this check: it removes every file it imports, so a file there is one put in on purpose. The owner's own imports (upload, staged import) do not consult the ledger (§21.1.1), so a file imported again on purpose comes back as a new picture.
+
 **A move inside a reference folder is followed, not re-imported.** A file moved
 within the scanned tree arrives as one path in `removed_paths` and another in
 `new_paths` in the *same* pass. Taken in that order it is a delete plus a
@@ -7078,7 +7095,10 @@ and updates `file_path` on the existing row instead.
   (`sync_picture_sidecar`'s `edited_tags`), and a description edit first
   reads a changed description file in and answers 409, so the owner saves
   again over what it says (`read_in_outside_description`); a
-  pending-description sentinel never reaches a file (`description_caption_content`); and one
+  pending-description sentinel never reaches a file (`description_caption_content`); a
+  caption holding U+FFFD, from a build that read every file as UTF-8, gets those
+  characters back from its unchanged recorded file on the next scan, the owner's
+  other edits kept (`_restore_misread_captions`); and one
   suffix for both kinds is refused everywhere a suffix is stored
   (`suffixes_collide`). **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,
@@ -7661,6 +7681,10 @@ worth knowing:
   This response is what "Save image as" hands the user, and a saved copy of a
   rotated picture that had quietly lost its `workflow` / `prompt` would be a
   worse bug than the unturned view. The stored file is untouched regardless.
+  One chunk is not carried: a `zTXt` or `iTXt` chunk whose text is over
+  Pillow's 1 MiB `MAX_TEXT_CHUNK` once decompressed. Pillow refuses the whole
+  picture over it, so `image_utils` swaps in a PNG chunk reader for the whole
+  process that skips that chunk and logs it, and it never reaches `info`.
 - Anything already on the re-encode path — the HEIC→JPEG transcode, watermark
   compositing — is transposed too, JPEG included, because PIL drops the EXIF
   block on save and the tag would not survive to be applied.
