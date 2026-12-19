@@ -71,8 +71,14 @@
 }
 
 /* The grid toolbar's band (Toolbar.vue `.selection-bar-overlay` is the point
-   of truth for its box), its contents swapped. Scrolls sideways rather than
-   wrapping on a narrow window. */
+   of truth for its box), its contents swapped. A narrow column (a small
+   window, or the open rail taking 288px) folds the bar's ladder below; what
+   still does not fit scrolls sideways inside `.lightbox-topbar-tools`, never
+   the bar itself, so the ⋯, undo and the rail toggle always stay on it.
+   The bar is the `lbbar` container and must not take `overflow: hidden`: the
+   ⋯ panel hangs below it. Container containment makes the bar a stacking
+   context, so it rises to the panel's own layer, above the stage's floating
+   readouts (`.lightbox-progress`). */
 .lightbox-topbar {
   flex-shrink: 0;
   display: flex;
@@ -83,12 +89,27 @@
   box-sizing: border-box;
   background: rgba(var(--v-theme-toolbar), 0.95);
   border-bottom: 1px solid rgb(var(--v-theme-divider));
+  container-type: inline-size;
+  container-name: lbbar;
+  position: relative;
+  z-index: var(--z-dropdown);
+}
+
+/* The shrink chain: the picture's tools give up width first and scroll when
+   even the folded ladder is too wide; the tail after them never shrinks. */
+.lightbox-topbar-tools {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
 }
 
-.lightbox-topbar::-webkit-scrollbar {
+.lightbox-topbar-tools::-webkit-scrollbar {
   display: none;
 }
 
@@ -111,7 +132,43 @@
 }
 
 .lightbox-topbar-sidebar-toggle {
-  display: contents;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* The fold ladder (visual-language.md, "The toolbar overflow"). Each rung is
+   the bar's content width at which the controls before it stop fitting, so
+   at the default window with the rail open only the first rung is taken.
+   Rung 1, ≤820px: Segmentation boxes, Compare and Full screen fold into the
+   ⋯, which appears with them. Rung 2, ≤720px: the way back, Set and Project
+   keep their glyphs and drop their labels, named by their aria-labels. The
+   zoom readout stays (it is the control's value), and so do undo and the
+   rail toggle (never folded). */
+.lightbox-overflow {
+  display: none;
+}
+
+@container lbbar (max-width: 820px) {
+  .lightbox-segmentation-btn,
+  .lightbox-compare-btn,
+  .lightbox-fullscreen-btn {
+    display: none;
+  }
+
+  .lightbox-overflow {
+    display: flex;
+    flex: none;
+  }
+}
+
+@container lbbar (max-width: 720px) {
+  .lightbox-topbar :deep(.view-back-label),
+  .lightbox-topbar :deep(.lightbox-back .bar-btn-kbd),
+  .lightbox-topbar :deep(.ate-label) {
+    display: none;
+  }
 }
 
 /* ── Full screen ─────────────────────────────────────────────────────────────
