@@ -17,6 +17,7 @@
 //      ComfyUI pictures must not silently move them to Info for the rest of
 //      the walk.
 
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 
 // As the sibling lightbox suites: the tab band renders a Vuetify `VIcon` and
@@ -768,6 +769,19 @@ describe("the lightbox Edit tab", () => {
     await reopen();
     await wrapper.find(".compare-exit-main").trigger("click");
     expect(wrapper.find(".paint-compare").exists()).toBe(false);
+  });
+
+  it("keeps the comparison's exit pill on one line", () => {
+    // jsdom lays nothing out, so this is read off the stylesheet. Centred
+    // from the middle, the pill has only half the stage to grow in: without
+    // nowrap "Exit comparison" breaks and spills out of the pill.
+    const css = readFileSync(
+      "src/components/views/Lightbox.css",
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = /(?:^|\})\s*\.compare-exit\s*\{([^}]*)\}/.exec(css)?.[1];
+    expect(rule).toBeDefined();
+    expect(rule).toMatch(/white-space:\s*nowrap/);
   });
 
   it("sets no compare when the reader was not on the original", async () => {

@@ -5856,11 +5856,13 @@ function openPictureImgEl() {
   const el = imgRef.value;
   return el && el.getAttribute("src") === fullImageSrc.value ? el : null;
 }
+// 0 means "not measured yet". A real picture can be 1 px on a side, so 1
+// cannot stand for that: a 1x1 picture never got its zoom.
 const lightboxDims = ref({
-  width: 1,
-  height: 1,
-  naturalWidth: 1,
-  naturalHeight: 1,
+  width: 0,
+  height: 0,
+  naturalWidth: 0,
+  naturalHeight: 0,
   offsetX: 0,
   offsetY: 0,
 });
@@ -5871,10 +5873,10 @@ const lightboxReady = computed(() => {
     Number.isFinite(dims.height) &&
     Number.isFinite(dims.naturalWidth) &&
     Number.isFinite(dims.naturalHeight) &&
-    dims.width > 1 &&
-    dims.height > 1 &&
-    dims.naturalWidth > 1 &&
-    dims.naturalHeight > 1
+    dims.width > 0 &&
+    dims.height > 0 &&
+    dims.naturalWidth > 0 &&
+    dims.naturalHeight > 0
   );
 });
 
@@ -6157,7 +6159,7 @@ function fitExtendView() {
   const stageWidth = (canvas?.clientWidth || 0) - pad.x;
   const stageHeight = (canvas?.clientHeight || 0) - pad.y;
   const { width, height, naturalWidth, naturalHeight } = lightboxDims.value;
-  if (stageWidth <= 1 || stageHeight <= 1 || !(naturalWidth > 1)) {
+  if (stageWidth <= 1 || stageHeight <= 1 || !(naturalWidth > 0)) {
     extendFitted.value = null;
     return;
   }
@@ -7116,8 +7118,8 @@ function updateLightboxDims() {
   const img = held ? null : openPictureImgEl();
   if (img) {
     const rect = img.getBoundingClientRect();
-    const width = img.clientWidth || rect.width || 1;
-    const height = img.clientHeight || rect.height || 1;
+    const width = img.clientWidth || rect.width || 0;
+    const height = img.clientHeight || rect.height || 0;
     lightboxDims.value.width = width;
     lightboxDims.value.height = height;
     lightboxDims.value.naturalWidth = img.naturalWidth;
@@ -7126,8 +7128,8 @@ function updateLightboxDims() {
     lightboxDims.value.offsetY = img.offsetTop || 0;
   } else if (videoRef.value && !held) {
     const rect = videoRef.value.getBoundingClientRect();
-    const width = videoRef.value.clientWidth || rect.width || 1;
-    const height = videoRef.value.clientHeight || rect.height || 1;
+    const width = videoRef.value.clientWidth || rect.width || 0;
+    const height = videoRef.value.clientHeight || rect.height || 0;
     lightboxDims.value.width = width;
     lightboxDims.value.height = height;
     lightboxDims.value.naturalWidth = videoRef.value.videoWidth;
@@ -8241,10 +8243,10 @@ watch(
   (newId) => {
     if (newId) {
       lightboxDims.value = {
-        width: 1,
-        height: 1,
-        naturalWidth: 1,
-        naturalHeight: 1,
+        width: 0,
+        height: 0,
+        naturalWidth: 0,
+        naturalHeight: 0,
         offsetX: 0,
         offsetY: 0,
       };
