@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image
 from platformdirs import user_cache_dir
 
 from pixlstash.db_models import Picture
@@ -334,7 +334,7 @@ def frame_of(path: Path, aspect: str | None) -> Image.Image:
     """The location picture as the shot frames it: upright, cut to the
     camera's aspect, its long side at most ROOM_SIDE."""
     with Image.open(path) as opened:
-        im = ImageOps.exif_transpose(opened).convert("RGB")
+        im = exif_transposed(opened).convert("RGB")
     if aspect:
         w, h, x, y = aspect_crop(im.size, aspect)
         im = im.crop((x, y, x + w, y + h))

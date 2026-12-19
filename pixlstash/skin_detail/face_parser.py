@@ -31,6 +31,8 @@ import torch.nn.functional as F
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.builtin_models import builtin_model_dir
 
+from .colour import HairFinderError
+
 logger = get_logger(__name__)
 
 PARSER_FILENAME = "parsing_bisenet.pth"
@@ -228,11 +230,13 @@ def _download(path: str) -> None:
 
 
 def _net() -> BiSeNet:
-    """The loaded parser, downloading it the first time. ValueError when it cannot be had."""
+    """The loaded parser, downloading it the first time. HairFinderError when it cannot be had."""
     if _NET:
         return _NET[0]
     if time.monotonic() < _FAILED.get("until", 0.0):
-        raise ValueError(f"the hair finder could not be loaded: {_FAILED['reason']}")
+        raise HairFinderError(
+            f"the hair finder could not be loaded: {_FAILED['reason']}"
+        )
     path = model_path()
     try:
         if not os.path.exists(path):
@@ -260,7 +264,7 @@ def _net() -> BiSeNet:
             exc,
             RETRY_AFTER_FAILURE_S,
         )
-        raise ValueError(f"the hair finder could not be loaded: {exc}") from exc
+        raise HairFinderError(f"the hair finder could not be loaded: {exc}") from exc
     _NET.append(net.eval())
     return _NET[0]
 
@@ -273,7 +277,7 @@ def parse_hair(img, face, classes):
     forehead-to-chin height around it (False outside the square and off the picture; the square is black there).
 
     Only the part of the square inside the picture is scaled, both ways, so the memory used is the picture's,
-    however large the face. ValueError when the parser cannot be loaded or fails."""
+    however large the face. HairFinderError when the parser cannot be loaded or fails."""
     p = face.pts
     h = float(np.linalg.norm(p[10, :2] - p[152, :2]))
     c = (p[10, :2] + p[152, :2]) / 2 + (p[152, :2] - p[10, :2]) * 0.15
@@ -300,7 +304,7 @@ def parse_hair(img, face, classes):
                 prob = torch.softmax(net(torch.from_numpy(x)), 1)[0].numpy()
         except RuntimeError as exc:
             logger.error("Face parser failed on a %dx%d picture: %s", W, H, exc)
-            raise ValueError(f"the hair finder failed: {exc}") from exc
+            raise HairFinderError(f"the hair finder failed: {exc}") from exc
     keep = np.zeros(len(prob), bool)
     keep[list(classes)] = True
     # One channel is scaled back rather than all 19: the hair's margin over the likeliest other class, read at

@@ -1339,6 +1339,34 @@ def test_a_connect_ends_with_the_wait_only_when_the_wait_cut_it(
     assert said in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    "tool, arguments, warned",
+    [
+        ("run_workflow", {"workflow_id": WORKFLOW_ID}, True),
+        # Changes nothing, so it is safe to send again.
+        ("preflight_workflow", {"workflow_id": WORKFLOW_ID}, False),
+        ("get_workflow_run", {"prompt_id": "p1"}, False),
+    ],
+)
+def test_an_unanswered_write_says_it_may_have_gone_through(
+    monkeypatch, tool, arguments, warned
+):
+    """A run whose answer is late may be queued: a blind retry runs it twice."""
+
+    def open_(request, timeout):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(
+        mcp_server, "_build_opener", lambda context=None: SimpleNamespace(open=open_)
+    )
+    fetch = mcp_server.http_fetch("http://127.0.0.1:9537", "example-token")
+    result = _write(fetch, tool, **arguments)
+    assert result["isError"] is True, result
+    said = result["content"][0]["text"]
+    assert "did not answer /workflows/run" in said
+    assert ("may still have carried" in said) is warned
+
+
 def test_import_posts_json_through_http_fetch(monkeypatch):
     seen = []
 

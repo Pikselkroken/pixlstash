@@ -46,6 +46,7 @@ import {
   devPythonPath,
   devRepoRoot,
 } from './backend/ServerProcess';
+import { SAFE_PATH } from './backend/pythonFlags';
 import {
   isPermissionRepairRequired,
   mkdirPrivateIfMissing,
@@ -1970,7 +1971,7 @@ function registerIpc(): void {
             execFileP(file, args, { ...options, env: backendEnv() }),
           ),
         recordInstallIdentity: () =>
-          execFileP(backendInterpreter(), ['-m', 'pixlstash.telemetry', serverConfigPath()], {
+          execFileP(backendInterpreter(), [SAFE_PATH, '-m', 'pixlstash.telemetry', serverConfigPath()], {
             env: backendEnv(),
             timeout: 30_000,
           }),
@@ -2358,16 +2359,36 @@ function registerIpc(): void {
     // installOverlay wipes the target directory first, and a backend running on
     // this overlay holds its DLLs open - on Windows that wipe fails outright.
     // Await teardown for the same reason changeBackendsLocation does.
-    if ((await manager.getActiveAccel()) === accel) {
+    const stopped = (await manager.getActiveAccel()) === accel;
+    if (stopped) {
       await serverProcess?.stop();
       serverProcess = null;
     }
-    await manager.installOverlay(
-      accel,
-      runtime,
-      (p) => mainWindow?.webContents.send('install:progress', p),
-      app.getVersion(),
-    );
+    try {
+      await manager.installOverlay(
+        accel,
+        runtime,
+        (p) => mainWindow?.webContents.send('install:progress', p),
+        app.getVersion(),
+      );
+    } catch (installError) {
+      // The stop above left no server: start one on what is still usable, the
+      // old overlay or, once the wipe has run, the bundled env.
+      if (stopped) {
+        try {
+          await startWithOverlayFallback(await activeOverlayAccel());
+        } catch (relaunchError) {
+          // The install's error is the one to report.
+          console.error(
+            `[overlay] backend did not start again after the failed ${accel} install: ${(relaunchError as Error).message}`,
+          );
+        }
+        // The start reloads the window, and can fail after it has, so the
+        // Settings page awaiting this call may be gone and cannot show the error.
+        dialog.showErrorBox('GPU acceleration install failed', (installError as Error).message);
+      }
+      throw installError;
+    }
     // If the freshly-installed overlay fails to start, fall back to CPU - the
     // just-downloaded dir is kept (only the active state is cleared), and the
     // state returned below is computed AFTER, so it reflects the real outcome.
@@ -2474,7 +2495,7 @@ function runPython(
   app.dock?.hide();
   // Same interpreter and import path the backend gets, so a dev run drives this
   // checkout's code and either branch is exercisable without the bundled env.
-  const child = spawn(backendInterpreter(), argv, {
+  const child = spawn(backendInterpreter(), [SAFE_PATH, ...argv], {
     stdio: 'inherit',
     env: { ...backendEnv(), ...extraEnv },
   });

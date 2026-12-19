@@ -27,6 +27,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import count
 
+from pixlstash.services.character_sheet import _phrase
+
 # The research's background-region sentence (idea 109), word for word.
 BACKGROUND = (
     "This part of the picture shows only the place itself, empty: no people "
@@ -76,15 +78,6 @@ def glue(name: str, n: int) -> str:
     return f"{name} is the person in <Picture {n}>."
 
 
-def _lower_first(text: str) -> str:
-    """*text* with its first letter lower case, unless its first word is an
-    acronym ("LED strip top" stays as it is)."""
-    first = text.split(" ", 1)[0]
-    if len(first) > 1 and first.isupper():
-        return text
-    return text[0].lower() + text[1:]
-
-
 def _upper_first(text: str) -> str:
     return text[0].upper() + text[1:] if text else text
 
@@ -94,13 +87,13 @@ def _cite(n: int | None) -> str:
 
 
 def clause(name: str, outfit: str, n: int | None = None) -> str:
-    """'<name> wears <outfit>.', the outfit's first letter lower case and its
-    picture cited when it is <Picture *n*>; empty for a person with no outfit
-    text."""
-    text = (outfit or "").strip().rstrip(".")
+    """'<name> wears <outfit>.', the outfit's first letter lower case unless
+    its first word is an acronym, and its picture cited when it is
+    <Picture *n*>; empty for a person with no outfit text."""
+    text = _phrase(outfit)
     if not text:
         return ""
-    return f"{name} wears {_lower_first(text)}{_cite(n)}."
+    return f"{name} wears {text}{_cite(n)}."
 
 
 def thing_line(thing: Thing, n: int | None, holder: str = "") -> str:
@@ -131,11 +124,8 @@ def scene_words(names: list[str], where: str, doings: list[str], setting: dict) 
         what = (doing or "").strip().rstrip(".")
         if what:
             lines.append(f"{name}, {what}.")
-    conditions = [
-        (setting.get(key) or "").strip()
-        for key in ("weather", "time")
-        if (setting.get(key) or "").strip()
-    ]
+    phrased = (_phrase(setting.get(key) or "") for key in ("weather", "time"))
+    conditions = [part for part in phrased if part]
     if conditions:
         lines.append(f"{_upper_first(', '.join(conditions))}.")
     happening = (setting.get("happening") or "").strip().rstrip(".")

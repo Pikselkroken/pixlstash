@@ -11,6 +11,7 @@ vi.mock("../../utils/apiClient", async () => {
 });
 
 import ShortcutsDialog from "./ShortcutsDialog.vue";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
 const AppDialogStub = { template: "<div><slot /></div>" };
 
@@ -69,6 +70,41 @@ describe("ShortcutsDialog: the stack reorder keys", () => {
   });
 });
 
+describe("ShortcutsDialog: the lightbox's left-hand keys (#3898)", () => {
+  function lightboxRows(tags) {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+    const pinia = createPinia();
+    if (tags) useUserPrefsStore(pinia).hydrateTagShortcuts({ tag_shortcuts: tags });
+    const rows = mount(ShortcutsDialog, {
+      props: { modelValue: true },
+      global: { plugins: [pinia], stubs: { AppDialog: AppDialogStub } },
+    }).findAll("tr");
+    const start = rows.findIndex((row) => row.text() === "Lightbox");
+    return rows.slice(start + 1).map((row) =>
+      row.findAll("td").map((td) => td.text().replace(/\s+/g, " ")),
+    );
+  }
+
+  it("lists each key, A and D beside the arrows", () => {
+    const rows = lightboxRows(["portfolio", ""]);
+    expect(rows).toContainEqual(["← → A D", "Previous / next image"]);
+    expect(rows).toContainEqual([
+      "Ctrl ← Ctrl → Ctrl A Ctrl D",
+      "Previous / next stack",
+    ]);
+    expect(rows).toContainEqual(["G", "Add to the set last added to"]);
+    expect(rows).toContainEqual([
+      "Delete / X",
+      "Delete the picture (on the Edit tab, with ComfyUI, X is Extend)",
+    ]);
+    expect(rows).toContainEqual(["Q", "Add or remove the tag “portfolio”"]);
+    expect(rows).toContainEqual([
+      "R",
+      "Add or remove a tag you choose: press R to choose it (on the Edit tab, with ComfyUI: Rectangle)",
+    ]);
+  });
+});
+
 describe("ShortcutsDialog: the shelf's cut and paste (#2204)", () => {
   it("lists cut, paste and putting a cut back", () => {
     vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
@@ -88,5 +124,24 @@ describe("ShortcutsDialog: the shelf's cut and paste (#2204)", () => {
       ["F2"],
       ["Ctrl", "Shift", "N"],
     ]);
+  });
+});
+
+// The lightbox shows and hides its info panel on S everywhere; I does it only
+// in full screen.
+describe("ShortcutsDialog: the lightbox info panel", () => {
+  it("names S, and I only for full screen", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+    const wrapper = mount(ShortcutsDialog, {
+      props: { modelValue: true },
+      global: { plugins: [createPinia()], stubs: { AppDialog: AppDialogStub } },
+    });
+    const row = wrapper
+      .findAll("tr")
+      .find((r) => r.text().includes("info panel"));
+    expect(keyNames(row)).toEqual(["S"]);
+    expect(row.findAll("td")[1].text()).toBe(
+      "Toggle info panel (in full screen, also I)",
+    );
   });
 });

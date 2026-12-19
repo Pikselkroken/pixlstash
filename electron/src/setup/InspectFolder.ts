@@ -3,6 +3,7 @@ import { opendir, stat, statfs } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { SAFE_PATH } from '../backend/pythonFlags';
 
 const execFileP = promisify(execFile);
 
@@ -125,7 +126,7 @@ export async function readVaultCounts(
     + '"people": n("select count(*) from character"), '
     + '"tags": n("select count(*) from tag")}))';
   try {
-    const { stdout } = await run(interpreter, ['-c', script, vaultPath], { timeout: 8000 });
+    const { stdout } = await run(interpreter, [SAFE_PATH, '-c', script, vaultPath], { timeout: 8000 });
     const parsed = JSON.parse(stdout.trim());
     return {
       pictures: Number(parsed.pictures) || 0,

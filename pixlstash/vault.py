@@ -8,6 +8,7 @@ import time
 import threading
 import numpy as np
 
+from functools import partial
 from pathlib import Path
 from typing import Collection, Optional
 from concurrent.futures import Future
@@ -42,8 +43,15 @@ from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
 from .tasks.face_model_refresh_task import _bbox_iou
 from .tasks.image_embedding_task import ImageEmbeddingTask
+from .tasks.layout_move_task import LayoutMoveTask
 from .tasks.likeness_task import LikenessTask
+from .tasks.missing_face_model_refresh_finder import MissingFaceModelRefreshFinder
+from .tasks.missing_prompt_match_finder import MissingPromptMatchFinder
+from .tasks.missing_source_face_likeness_finder import (
+    MissingSourceFaceLikenessCharacterFinder,
+)
 from .tasks.ocr_task import OcrTask
+from .tasks.pixel_sha_task import PixelShaTask
 from .tasks.quality_task import QualityTask
 from .tasks.smart_score_task import SmartScoreTask
 from .utils.likeness.likeness_parameter_utils import LikenessParameterUtils
@@ -58,6 +66,7 @@ from .resources.ledger import ledger
 from .work_planner import WorkPlanner
 from .tasks import TaskType
 from .utils.reference_folder_watcher import ReferenceFolderWatcher
+from .utils.accelerator import CPU, normalise_device
 from .utils.vram_utils import empty_device_cache
 from . import worker_config
 
@@ -80,6 +89,7 @@ from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.services.training_service import ADOPT_QUIET_S, TrainingService
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
 from pixlstash.services.stack_detector import set_cover
+from pixlstash.services import mixed_stack_service
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
@@ -272,6 +282,35 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
         return None
     _move_trained_attachment(vault, info, (), cover_row["sha256"])
     return cover_row["sha256"]
+
+
+def _load_search_models(engine: InferenceEngine) -> None:
+    """Load the engine's CLIP and SBERT on a CPU host, where searches encode.
+
+    Left to the first search after start-up, the load ran on that request's
+    thread, behind any model the worker was building, and could pass the
+    app's 60 s request limit. Called before the engine is published, so no other
+    model load runs beside it.
+
+    Not on CUDA, where the load would take VRAM the GPU arbiter has not granted,
+    nor on Metal, whose searches use CPU copies that load anyway. A model that
+    fails here is logged and stays unloaded; the first search that needs it
+    tries the load again, as it did before.
+    """
+    if normalise_device(engine.device) != CPU or engine.query_encoders is not None:
+        return
+    for label, service in (
+        ("CLIP", engine.clip_service),
+        ("SBERT", engine.sbert_service),
+    ):
+        try:
+            service.ensure_ready()
+        except Exception:
+            logger.exception(
+                "Could not load %s for search at start-up; the first search "
+                "that needs it will try again",
+                label,
+            )
 
 
 class Vault:
@@ -524,6 +563,10 @@ class Vault:
                 self.reference_folder_mount_points(),
             )
         )
+        # A picture that moved is not missing; by the root the stages read from.
+        self.db.unprocessable_images.use_moves(
+            partial(self.db.picture_moved_from, self.image_root)
+        )
         from pixlstash.tasks import (
             TaskType,
             EnsureGfsSnapshotFinder,
@@ -698,7 +741,7 @@ class Vault:
         self._closed = False
         self._started = False
 
-    def ensure_ready(self):
+    def ensure_ready(self, load_search_models: bool = False):
         """Initialise the picture tagger so the planner can process work immediately.
 
         The server boots it on a background thread (:meth:`start_engine_build`).
@@ -708,6 +751,11 @@ class Vault:
 
         On Metal this blocks for a few seconds while the CPU query encoders
         load; see :meth:`_create_engine`.
+
+        Args:
+            load_search_models: Also load CLIP and SBERT before the engine is
+                published, on a CPU host. The start-up build asks for it; see
+                :func:`_load_search_models`.
         """
         if self._disable_background_workers or self._planner_finders is not None:
             return
@@ -717,7 +765,10 @@ class Vault:
             # starts. One that would start after the close must not run.
             if self._closed or self._engine:
                 return
-            self._engine = self._create_engine()
+            engine = self._create_engine()
+            if load_search_models:
+                _load_search_models(engine)
+            self._engine = engine
             self._bind_engine_services()
             self._reapply_engine_settings()
 
@@ -816,7 +867,7 @@ class Vault:
         """Run :meth:`ensure_ready` for :meth:`start_engine_build`, then wake the planner."""
         started = time.perf_counter()
         try:
-            self.ensure_ready()
+            self.ensure_ready(load_search_models=True)
         except Exception:
             logger.exception(
                 "Could not build the inference engine after %.1fs; the library "
@@ -2141,14 +2192,15 @@ class Vault:
         found = self.db.run_task(_set_sentinel)
         if not found:
             return False
-        self.notify(
-            EventType.CHANGED_PICTURES,
-            {
-                "picture_ids": [picture_id],
-                "origin_client_id": origin_client_id,
-                "change_kind": "updated",
-            },
-        )
+        announcement = {
+            "picture_ids": [picture_id],
+            "origin_client_id": origin_client_id,
+            "change_kind": "updated",
+        }
+        self.notify(EventType.CHANGED_PICTURES, dict(announcement))
+        # The rail and an open lightbox re-read the description on this event,
+        # so they show the "Generating description" state straight away.
+        self.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
         self.redescribe_picture_interactive(picture_id, engine_name=engine_name)
         return True
 
@@ -2205,14 +2257,13 @@ class Vault:
         reset_ids = self.db.run_task(_set_sentinels)
         if not reset_ids:
             return 0
-        self.notify(
-            EventType.CHANGED_PICTURES,
-            {
-                "picture_ids": reset_ids,
-                "origin_client_id": origin_client_id,
-                "change_kind": "updated",
-            },
-        )
+        announcement = {
+            "picture_ids": reset_ids,
+            "origin_client_id": origin_client_id,
+            "change_kind": "updated",
+        }
+        self.notify(EventType.CHANGED_PICTURES, dict(announcement))
+        self.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
         return len(reset_ids)
 
     def generate_text_embedding(self, query: str) -> Optional[np.ndarray]:
@@ -2305,6 +2356,11 @@ class Vault:
             picture_ids = result.get("caption_updated_picture_ids") or []
             if picture_ids:
                 self._queue_changed_tags_notification(picture_ids)
+            described_ids = result.get("description_updated_picture_ids") or []
+            if described_ids:
+                self.notify(
+                    EventType.CHANGED_DESCRIPTIONS, {"picture_ids": described_ids}
+                )
             return
 
         if task.type == "SmartScoreTask":
@@ -2868,6 +2924,15 @@ class Vault:
                     or 0
                 )
                 label = "faces_extracted"
+            elif worker_type == TaskType.FACE_MODEL_REFRESH:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingFaceModelRefreshFinder.stale_pack_filter(
+                        self._insightface_model_pack
+                    ),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.DRAWN_FACES:
                 # A whole-library backfill; `planner_managed` would read finished.
                 missing = int(
@@ -2917,6 +2982,13 @@ class Vault:
                     or 0
                 )
                 label = "likeness_pairs"
+            elif worker_type == TaskType.SOURCE_FACE_LIKENESS:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingSourceFaceLikenessCharacterFinder.candidate_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.WATCH_FOLDERS:
                 label = "watch_folder_import"
                 active_wf_tasks = (
@@ -3021,6 +3093,13 @@ class Vault:
                     or 0
                 )
                 label = "text_score"
+            elif worker_type == TaskType.PROMPT_MATCH:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingPromptMatchFinder.candidate_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.OCR:
                 # Counted over the pictures that qualify for reading, not the
                 # library: most pictures are never read at all.
@@ -3078,6 +3157,11 @@ class Vault:
                     total = 0
                     missing = 0
                     worker_active_override = False
+            elif worker_type == TaskType.STACK_COHESION:
+                total, missing = self.db.run_immediate_read_task(
+                    self._count_stack_cohesion
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.CHECKPOINT_HASH:
                 # The one worker here whose denominator is the model shelf and
                 # not the picture library. Left in the `planner_managed` default
@@ -3115,6 +3199,13 @@ class Vault:
                     or 0
                 )
                 label = "orientations_read"
+            elif worker_type == TaskType.PIXEL_SHA:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    PixelShaTask.missing_pixel_sha_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.COLOUR_SHARES:
                 # The colour backfill (#2151) walks the whole library once; in
                 # `planner_managed` it would read finished all the way through.
@@ -3133,6 +3224,13 @@ class Vault:
                     or 0
                 )
                 label = "smart_scored"
+            elif worker_type == TaskType.LAYOUT_MOVE:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    LayoutMoveTask.due_filter(time.time()),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.THUMBNAIL_GENERATION:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
@@ -3170,6 +3268,26 @@ class Vault:
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
+
+    @staticmethod
+    def _count_stack_cohesion(session: Session) -> tuple[int, int]:
+        """Live stacks, and those the cohesion finder still owes a cached row;
+        its unit is a stack, not a picture."""
+        total = len(mixed_stack_service.live_stack_ids_in_session(session))
+        missing = len(
+            mixed_stack_service.stale_cohesion_stack_ids_in_session(session, total)
+        )
+        return total, missing
+
+    @staticmethod
+    def _count_pictures_where(
+        session: Session, suppressed_ids: set[int], conditions: tuple
+    ) -> int:
+        """Pictures matching a finder's own WHERE terms, leaving out the held
+        ones as the finder does, so its row can reach 0."""
+        stmt = select(func.count()).select_from(Picture).where(*conditions)
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        return session.exec(stmt).one()
 
     @staticmethod
     def _count_total_snapshots(session: Session) -> int:
