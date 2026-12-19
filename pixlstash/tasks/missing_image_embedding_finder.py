@@ -76,6 +76,8 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
         )
 
     def on_task_complete(self, task, error) -> None:
+        # Recorded before the claims are released: the planner may run
+        # `find_task` in between and would hand the pictures straight back.
         # A stop to make room on the GPU says nothing about the model.
         if error is not None and not isinstance(error, TaskCancelledError):
             self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
