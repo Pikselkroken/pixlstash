@@ -355,6 +355,7 @@ import {
   isDescriptionSentinel,
   formatDescriptionSentinel,
   findInDescription,
+  countCharacters,
 } from "../../utils/descriptions";
 import {
   DESCRIPTION_TAB,
@@ -559,10 +560,13 @@ const descriptionDraft = ref(
 const isSentinelDescription = computed(() =>
   isDescriptionSentinel(props.image?.description),
 );
-// The header's quiet count: the length of what is on screen.
+// The header's quiet count: the characters on screen, as a person counts
+// them, so an emoji is one.
 const headerCount = computed(() => {
-  if (isTextTab.value) return fullText.value.length;
-  return isSentinelDescription.value ? null : descriptionDraft.value.length;
+  if (isTextTab.value) return countCharacters(fullText.value);
+  return isSentinelDescription.value
+    ? null
+    : countCharacters(descriptionDraft.value);
 });
 const descriptionEditorRef = ref(null);
 const descriptionCopy = copyMark("idle");
