@@ -996,29 +996,6 @@
                     </div>
                   </div>
                 </template>
-                <div
-                  v-if="
-                    isThumbnailReady(img.id) &&
-                    img.thumbnail &&
-                    img.format &&
-                    img.format !== 'unknown'
-                  "
-                  :class="[
-                    'thumbnail-bottom-left-badges',
-                    {
-                      // The scrapheap purge badge is permanent and owns the
-                      // bottom-left corner; the hover-only format badge stacks
-                      // above it instead of landing on top of it.
-                      'thumbnail-bottom-left-badges--raised':
-                        !!getScrapheapPurgeBadge(img),
-                    },
-                  ]"
-                >
-                  <!-- Format badge: hover-only -->
-                  <div class="thumbnail-id-overlay thumbnail-badge">
-                    {{ img.format.toUpperCase() }}
-                  </div>
-                </div>
               </template>
               <template v-else>
                 <div
@@ -1026,6 +1003,29 @@
                   aria-hidden="true"
                 ></div>
               </template>
+              <div
+                v-if="
+                  isThumbnailReady(img.id) &&
+                  img.thumbnail &&
+                  img.format &&
+                  img.format !== 'unknown'
+                "
+                :class="[
+                  'thumbnail-bottom-left-badges',
+                  {
+                    // The scrapheap purge badge is permanent and owns the
+                    // bottom-left corner; the hover-only format badge stacks
+                    // above it instead of landing on top of it.
+                    'thumbnail-bottom-left-badges--raised':
+                      !!getScrapheapPurgeBadge(img),
+                  },
+                ]"
+              >
+                <!-- Format badge: hover-only, on still and video tiles -->
+                <div class="thumbnail-id-overlay thumbnail-badge">
+                  {{ img.format.toUpperCase() }}
+                </div>
+              </div>
               <!-- The justified grid's seam above an open stack's member, where
                    no other open stack is across it. -->
               <div

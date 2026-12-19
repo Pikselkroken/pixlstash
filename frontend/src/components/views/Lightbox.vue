@@ -4269,6 +4269,16 @@ function handleKeydown(e) {
     }
   }
 
+  // Space on a focused clip is the clip's own play and pause. Toggling the
+  // chrome as well made one press do two things.
+  if (
+    (e.key === " " || e.key === "Spacebar") &&
+    !(e.ctrlKey || e.metaKey || e.altKey) &&
+    e.target?.closest?.("video")
+  ) {
+    return;
+  }
+
   // With the chrome hidden, Space and Escape only bring it back and the arrows
   // step without it. Every other key is a hotkey: the chrome comes back first,
   // then the key does its job below (T, E, S, a digit...). A key held with
