@@ -36,7 +36,7 @@
           :aria-keyshortcuts="keys.cover.aria"
           @click="emit('stack-move', 'cover')"
         >
-          <v-icon class="ctx-icon">mdi-star-outline</v-icon>
+          <v-icon class="ctx-icon" :icon="COVER_OUTLINE" />
           <span data-guide="stacks-duplicates.choose-cover">Make cover</span>
           <span class="ctx-shortcut" aria-hidden="true">{{ keys.cover.hint }}</span>
         </button>
@@ -132,6 +132,7 @@
 
 <script setup>
 import { computed } from "vue";
+import { COVER_OUTLINE } from "../../utils/iconPaths";
 import { isApplePlatform } from "../../utils/shortcutHints.js";
 import { stackOrdinal } from "../../utils/stack.js";
 import {
