@@ -240,3 +240,80 @@ describe("RestoreConfirmDialog: a preview read for an earlier pick", () => {
     expect(wrapper.find(".restore-preview-cp-label").text()).toBe("fake-after");
   });
 });
+
+describe("RestoreConfirmDialog: the preview's counts", () => {
+  /** Open the preview of a full restore on *summary* and *resources*. */
+  async function previewWith(summary, resources) {
+    previewRestore.mockResolvedValueOnce({
+      snapshot: { id: 7 },
+      summary,
+      resources,
+      warnings: [],
+    });
+    const wrapper = mount(RestoreConfirmDialog, {
+      props: { open: false, snapshotId: 7, resources: null },
+      global: { stubs },
+    });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    return wrapper;
+  }
+
+  function cards(wrapper) {
+    return wrapper
+      .findAll(".restore-summary-card")
+      .map(
+        (card) =>
+          `${card.find(".restore-summary-value").text()} ${card.find(".restore-summary-label").text()}`,
+      );
+  }
+
+  function picture(id) {
+    return {
+      type: "picture",
+      id,
+      file_on_disk: true,
+      exists_in_snapshot: true,
+    };
+  }
+
+  it("names one of a thing in the singular", async () => {
+    const wrapper = await previewWith(
+      {
+        pictures_to_revert: 1,
+        pictures_to_recreate: 1,
+        pictures_to_delete: 1,
+        missing_files: 1,
+        picture_sets_to_revert: 1,
+        projects_to_revert: 1,
+        characters_to_revert: 1,
+      },
+      [picture(1)],
+    );
+
+    expect(cards(wrapper)).toEqual([
+      "1 Picture to revert",
+      "1 Picture to recreate",
+      "1 Picture to delete",
+      "1 Missing file",
+      "1 Set to revert",
+      "1 Project to revert",
+      "1 Character to revert",
+    ]);
+    expect(wrapper.find(".restore-diff-toggle").text()).toBe(
+      "Show details (1 resource)",
+    );
+  });
+
+  it("names two of a thing in the plural", async () => {
+    const wrapper = await previewWith(
+      { pictures_to_delete: 2, pictures_unchanged: 2 },
+      [picture(1), picture(2)],
+    );
+
+    expect(cards(wrapper)).toEqual(["2 Pictures to delete", "2 Unchanged"]);
+    expect(wrapper.find(".restore-diff-toggle").text()).toBe(
+      "Show details (2 resources)",
+    );
+  });
+});
