@@ -4086,7 +4086,8 @@ function handleKeydown(e) {
   if (
     bareLetter(e) === "b" &&
     !paintActive.value &&
-    !isTypingTarget(e.target)
+    !isTypingTarget(e.target) &&
+    !menuOverPicture()
   ) {
     boxesHeld.value = true;
     return;

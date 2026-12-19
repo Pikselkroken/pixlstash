@@ -374,6 +374,20 @@ describe("boxes are drawn while asked about or switched on", () => {
     input.remove();
   });
 
+  it("draws no box for B under an open menu, whose keys are its own", async () => {
+    const wrapper = await openMeasured();
+    const menu = document.createElement("div");
+    menu.className = "v-overlay--active v-menu";
+    document.body.appendChild(menu);
+    press("b");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual([]);
+    menu.remove();
+    press("b");
+    await flush();
+    expect(shownBoxes(wrapper)).toEqual(["Face 1", "dragon"]);
+  });
+
   it("leaves the chrome hidden for Shift alone", async () => {
     const wrapper = await openMeasured();
     press(" ");
