@@ -264,7 +264,19 @@
         <v-icon size="12">mdi-lock-outline</v-icon>
         <span>Locked - read-only. Unlock the set to edit.</span>
       </div>
+      <!-- The read failed, so the box would be empty over a description the
+           server still holds: no field to type over it. -->
+      <p
+        v-if="readFailed"
+        :id="showTabs ? descPanelId : undefined"
+        class="description-read-error"
+        :role="showTabs ? 'tabpanel' : undefined"
+        :aria-labelledby="showTabs ? descTabId : undefined"
+      >
+        Couldn't read this picture's description.
+      </p>
       <div
+        v-else
         :id="showTabs ? descPanelId : undefined"
         class="description-editor"
         :class="{ 'description-editor--sentinel': isSentinelDescription }"
@@ -388,6 +400,8 @@ const props = defineProps({
   // Words to mark in the description, ignoring case: the head's title while
   // it is pointed at.
   highlight: { type: String, default: "" },
+  // The picture's description could not be read: it is unknown, not empty.
+  readFailed: { type: Boolean, default: false },
 });
 
 // Compose the app-wide read-only (token capability) with the data-state lock.
@@ -565,6 +579,7 @@ const isSentinelDescription = computed(() =>
 // The header's quiet count: the length of what is on screen.
 const headerCount = computed(() => {
   if (isTextTab.value) return fullText.value.length;
+  if (props.readFailed) return null;
   return isSentinelDescription.value ? null : descriptionDraft.value.length;
 });
 const descriptionEditorRef = ref(null);
@@ -581,6 +596,14 @@ watch(
     if (!isEditingDescription.value) {
       descriptionDraft.value = formatDescriptionSentinel(desc) || "";
     }
+  },
+);
+
+// A read that fails under an edit leaves nothing to save it over.
+watch(
+  () => props.readFailed,
+  (failed) => {
+    if (failed && isEditingDescription.value) cancelEditDescription();
   },
 );
 
@@ -606,7 +629,7 @@ const canCopyDescription = computed(() => {
 });
 
 function startEditDescription() {
-  if (!props.image || isSentinelDescription.value) return;
+  if (!props.image || isSentinelDescription.value || props.readFailed) return;
   // An edit already open keeps its draft when focus or a click comes back.
   if (isEditingDescription.value) return;
   descriptionDraft.value = props.image?.description || "";
@@ -658,7 +681,7 @@ function onEditorFocusOut(event) {
  * clicked). A read-only field still takes the focus and the selection.
  */
 function selectText(text) {
-  if (!props.image || isSentinelDescription.value) return;
+  if (!props.image || isSentinelDescription.value || props.readFailed) return;
   descriptionCollapsed.value = false;
   if (isTextTab.value) pickTab(DESCRIPTION_TAB);
   nextTick(() => {
@@ -684,7 +707,7 @@ function cancelEditDescription() {
 }
 
 async function saveDescription() {
-  if (!props.image || isSavingDescription.value) return;
+  if (!props.image || isSavingDescription.value || props.readFailed) return;
   isSavingDescription.value = true;
   const capturedImageId = props.image.id;
   const newDescription = descriptionDraft.value.trim();
@@ -838,6 +861,12 @@ defineExpose({
   margin-bottom: var(--space-2);
   font-size: var(--text-2xs);
   color: rgba(var(--v-theme-on-dark-surface), 0.6);
+}
+
+.description-read-error {
+  margin: 0;
+  font-size: var(--text-2xs);
+  color: rgb(var(--v-theme-dark-surface-error));
 }
 
 .description-editor {

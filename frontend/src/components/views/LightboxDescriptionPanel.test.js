@@ -274,6 +274,51 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
   });
 });
 
+describe("LightboxDescriptionPanel - a description that could not be read", () => {
+  // The grid's rows carry no description, so a picture whose read failed has
+  // none on the client while the server still holds one.
+  const UNREAD = { id: 7 };
+
+  it("says so, offers no field to type in and shows no count", () => {
+    const w = mountPanel({ image: UNREAD, readFailed: true });
+    expect(w.text()).toContain("Couldn't read this picture's description.");
+    expect(w.find("textarea").exists()).toBe(false);
+    expect(w.find(".section-head__count").exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("cannot save over the description the server holds", async () => {
+    const w = mountPanel({ image: UNREAD, readFailed: true });
+    w.vm.selectText("harbour");
+    await w.vm.saveDescription();
+    expect(patchPicture).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("drops an edit begun before the read failed", async () => {
+    const w = mountPanel({ image: UNREAD });
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("typed over nothing");
+    expect(w.vm.isEditingDescription).toBe(true);
+
+    await w.setProps({ readFailed: true });
+    await w.vm.saveDescription();
+
+    expect(w.vm.isEditingDescription).toBe(false);
+    expect(patchPicture).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("offers the field again once the description is read", async () => {
+    const w = mountPanel({ image: UNREAD, readFailed: true });
+    await w.setProps({ image: IMAGE, readFailed: false });
+    expect(w.find("textarea").element.value).toBe("a quiet harbour");
+    w.unmount();
+  });
+});
+
 describe("LightboxDescriptionPanel - a description file changed outside", () => {
   it("a reset the server refuses does not offer to save text", async () => {
     patchPicture.mockRejectedValue({
