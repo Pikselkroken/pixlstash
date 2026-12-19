@@ -255,6 +255,23 @@ describe("Lightbox - comparing versions", () => {
     expect(wrapper.emitted("delete-picture")).toHaveLength(3);
   });
 
+  it("Space on a focused button of the trays presses it, and does not hide the controls", async () => {
+    const wrapper = await compareTwo();
+    const space = (target) => {
+      const event = new KeyboardEvent("keydown", { key: " ", cancelable: true });
+      if (target) Object.defineProperty(event, "target", { value: target });
+      window.dispatchEvent(event);
+      return event;
+    };
+    const hidden = () => wrapper.find(".lightbox-shell").classes().includes("chrome-hidden");
+    expect(space(trays(wrapper).find("button").element).defaultPrevented).toBe(false);
+    await flushPromises();
+    expect(hidden()).toBe(false);
+    space();
+    await flushPromises();
+    expect(hidden()).toBe(true);
+  });
+
   it("ends when the reader steps away, or a version is deleted elsewhere", async () => {
     // ← and → step between stacks, so there is a picture outside this one.
     const lone = { id: 9, format: "png", tags: [] };
