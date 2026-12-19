@@ -54,6 +54,7 @@ def describe_recipe(
     inputs: list[dict],
     *,
     owner: bool = False,
+    fallback_strengths: Optional[dict[str, float]] = None,
 ) -> dict:
     """The Recipe section's view of one picture.
 
@@ -65,13 +66,16 @@ def describe_recipe(
             ``None``.
         fallback_names: ``(models, loras)`` as
             :func:`~pixlstash.utils.comfyui_utilities.extract_generation_info`
-            read them from the UI graph, used only when there is no API prompt.
-            A name is all a UI graph gives, so those slots carry no strength.
+            read them from the UI graph, or as an A1111 picture's infotext names
+            them, used only when there is no API prompt.
         inputs: The resolution lock, from
             :func:`resolution_lock_in_session`. Passed in rather than read here,
             per the §10.1 rule that a service does its DB work on a session its
             caller opened.
         owner: Whether the caller holds a fully-unscoped owner credential.
+        fallback_strengths: The weight each fallback LoRA was loaded at, keyed
+            by the name in ``fallback_names``. A UI graph gives no weight, so
+            its slots carry none; an A1111 ``<lora:name:0.75>`` tag does.
 
     **Two of the three fields are owner-only, on one rule: a field about the
     picture is served to whoever may see the picture, and a field about the
@@ -92,7 +96,7 @@ def describe_recipe(
         which the recipe route already calls: one reading of a graph's settings,
         never a second with a vocabulary of its own.
     """
-    slots = _model_slots(api_prompt, fallback_names)
+    slots = _model_slots(api_prompt, fallback_names, fallback_strengths)
     return {
         "model_slots": _resolve_against_shelf(hub, slots) if owner else slots,
         "inputs": inputs if owner else [],
@@ -100,7 +104,9 @@ def describe_recipe(
 
 
 def _model_slots(
-    api_prompt: Optional[dict], fallback_names: tuple[list[str], list[str]]
+    api_prompt: Optional[dict],
+    fallback_names: tuple[list[str], list[str]],
+    fallback_strengths: Optional[dict[str, float]] = None,
 ) -> list[dict]:
     """Every model the graph loads, with the strength it was loaded at.
 
@@ -120,11 +126,12 @@ def _model_slots(
     """
     if not api_prompt:
         models, loras = fallback_names
+        strengths = fallback_strengths or {}
         return [
             {
                 "name": normalized_filename(name),
                 "widget": widget,
-                "strength": None,
+                "strength": strengths.get(name) if widget == "lora_name" else None,
                 "quant": quant_from_filename(name),
             }
             for widget, names in (("ckpt_name", models), ("lora_name", loras))
