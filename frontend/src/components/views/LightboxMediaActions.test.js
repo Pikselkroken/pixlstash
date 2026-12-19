@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 
 // Imported statically, not lazily inside the tests. `vi.mock` is hoisted
 // above every import, so a lazy import buys no mock ordering. It only moves
@@ -212,6 +213,28 @@ describe("Lightbox local media commands", () => {
     expect(result).toBe(false);
     expect(anchorClick).not.toHaveBeenCalled();
   });
+
+  // One save, one notice: the desktop app says "Saved … to Downloads." when
+  // the file lands, so the lightbox adds its own card only in a browser.
+  it.each([
+    ["in a browser", false, 1],
+    ["in the desktop app", true, 0],
+  ])(
+    "says Download started for a saved picture only %s",
+    async (_where, desktop, cards) => {
+      if (desktop)
+        window.pixlstashDesktop = { onDownloadDone: vi.fn(() => () => {}) };
+      const wrapper = await openLightbox();
+      const success = vi.spyOn(useNoticeStore(), "success");
+      const result = await wrapper.vm.saveMedia({ id: 7, format: "jpg" });
+      expect(result).toBe(true);
+      expect(anchorClick).toHaveBeenCalledTimes(1);
+      const started = success.mock.calls.filter(([text]) =>
+        String(text).startsWith("Download started"),
+      );
+      expect(started).toHaveLength(cards);
+    },
+  );
 
   it("Ctrl+C copies still pixels as PNG and never writes URL or text", async () => {
     const wrapper = await openLightbox();

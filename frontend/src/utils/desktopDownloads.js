@@ -30,6 +30,24 @@ export function noticeDownloadOutcome(notices, outcome) {
   );
 }
 
+function desktopBridge() {
+  const desktop =
+    typeof window !== "undefined" ? window.pixlstashDesktop : null;
+  return typeof desktop?.onDownloadDone === "function" ? desktop : null;
+}
+
+/**
+ * Whether the desktop shell will say where a plain download went.
+ *
+ * A caller that starts a download leaves out its own "Download started"
+ * notice when this is true, so one save shows one notice.
+ *
+ * @returns {boolean} true inside the desktop shell, false in a browser.
+ */
+export function desktopConfirmsDownloads() {
+  return desktopBridge() !== null;
+}
+
 /**
  * Show a notice for every download the desktop shell finishes.
  *
@@ -37,9 +55,8 @@ export function noticeDownloadOutcome(notices, outcome) {
  * @returns {Function|null} the unsubscribe, or null outside the desktop shell.
  */
 export function watchDesktopDownloads(notices) {
-  const desktop =
-    typeof window !== "undefined" ? window.pixlstashDesktop : null;
-  if (typeof desktop?.onDownloadDone !== "function") return null;
+  const desktop = desktopBridge();
+  if (!desktop) return null;
   return desktop.onDownloadDone((outcome) =>
     noticeDownloadOutcome(notices, outcome),
   );

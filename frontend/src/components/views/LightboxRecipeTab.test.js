@@ -1404,6 +1404,51 @@ describe("the lightbox Edit tab", () => {
     }
   });
 
+  // One save, one notice: the desktop app says "Saved … to Downloads." for
+  // each file, so the lightbox adds its own card only in a browser.
+  it.each([
+    ["in a browser", false, 1],
+    ["in the desktop app", true, 0],
+  ])(
+    "says Download started for several pictures only %s",
+    async (_where, desktop, cards) => {
+      const original = window.pixlstashDesktop;
+      if (desktop)
+        window.pixlstashDesktop = { onDownloadDone: vi.fn(() => () => {}) };
+      else delete window.pixlstashDesktop;
+      const wrapper = await openOn(7, [
+        { id: 7, tags: [], format: "png" },
+        { id: 5, tags: [], format: "png" },
+        { id: 3, tags: [], format: "png" },
+      ]);
+      const thumb = document.body.appendChild(document.createElement("button"));
+      const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+      for (const id of [5, 3]) filmstrip.vm.$emit("pick", { id });
+      await flush();
+      const created = URL.createObjectURL;
+      const revoked = URL.revokeObjectURL;
+      URL.createObjectURL = vi.fn(() => "blob:test-save");
+      URL.revokeObjectURL = vi.fn();
+      const success = vi.spyOn(useNoticeStore(), "success");
+      try {
+        await rightClickStrip(wrapper, { id: 5, index: 1 }, thumb);
+        stripVerb("save").click();
+        await flush();
+        await flush();
+        expect(URL.createObjectURL).toHaveBeenCalled();
+        const started = success.mock.calls.filter(([text]) =>
+          String(text).startsWith("Download started"),
+        );
+        expect(started).toHaveLength(cards);
+      } finally {
+        URL.createObjectURL = created;
+        URL.revokeObjectURL = revoked;
+        window.pixlstashDesktop = original;
+        thumb.remove();
+      }
+    },
+  );
+
   it("names Delete forever in the Scrapheap and offers no Delete read-only", async () => {
     const wrapper = await openOn(7, [
       { id: 7, tags: [], format: "png" },
