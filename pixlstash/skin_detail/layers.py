@@ -573,7 +573,7 @@ FRECKLE_RANGES = {
 }
 
 
-# Three looks drawn from a photo of intense freckles. Full-on was fitted to it at Amount 25 with a detector that sees
+# Three looks drawn from a photo of intense freckles. Full was fitted to it at Amount 25 with a detector that sees
 # a freckle's colour as well as its darkening (the study's saw darkening only, and missed the faint orange ones):
 # sizes, strength and how much the strength varies, then by eye its largest freckles 60 % and then 120 % of the fit,
 # its darkness 90 % then 110 %, its sizes 115 %. Medium is the same look at Amount 12, sizes 110 %; Subtle is halfway
@@ -1004,7 +1004,7 @@ def haze_drop(seed, amount, r):
 
 
 # The Amount at which the haze is as strong as its rule: it grows in proportion to Amount up to here and no further,
-# so Full-on's Amount 80 does not double it (a grey film over the face).
+# so Full's Amount 80 does not double it (a grey film over the face).
 HAZE_FULL_AMOUNT = 40.0
 # The share of the haze's skin texture drawn: none. Its lighter flecks read as a grey grain over the freckles; a
 # code value, so saved layers change too.

@@ -1853,6 +1853,16 @@ CREATE TABLE IF NOT EXISTS user_vram_preference (
 )
 """
 
+# The tags the lightbox's Q and R keys switch (#3898); see
+# ``services/tag_shortcuts.py``. ``tags`` is a JSON list, Q's and then R's. No
+# row means neither key has a tag.
+_V2_USER_TAG_SHORTCUT = """
+CREATE TABLE IF NOT EXISTS user_tag_shortcut (
+    user_id  INTEGER PRIMARY KEY,
+    tags     TEXT
+)
+"""
+
 # The owner's font size; see ``services/display_preferences.py``. No row
 # means the default size. It replaced ``user_tag_preference`` (the tag chip
 # size of #2139), which a hub opened by v2.0 still holds. Nothing reads that
@@ -1870,6 +1880,14 @@ _V2_USER_RANDOM_SORT = """
 CREATE TABLE IF NOT EXISTS user_random_sort (
     user_id  INTEGER PRIMARY KEY,
     seed     INTEGER NOT NULL
+)
+"""
+
+# Less motion in the app; see ``services/display_preferences.py``. A row means
+# the owner turned it on in Settings.
+_V2_USER_REDUCED_MOTION = """
+CREATE TABLE IF NOT EXISTS user_reduced_motion (
+    user_id  INTEGER PRIMARY KEY
 )
 """
 
@@ -1994,10 +2012,13 @@ _V2_WORKFLOW_TABLES = (
     _V2_WORKFLOW_VRAM_PEAK,
     _V2_WORKFLOW_VRAM_POLICY,
     _V2_USER_VRAM_PREFERENCE,
+    # The tags of the lightbox's Q and R keys.
+    _V2_USER_TAG_SHORTCUT,
     _V2_WORKFLOW_RUN_LOG,
     # Font size.
     _V2_USER_DISPLAY_PREFERENCE,
     _V2_USER_RANDOM_SORT,
+    _V2_USER_REDUCED_MOTION,
     *_V2_WORKFLOW_INDEXES,
 )
 

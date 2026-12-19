@@ -1,6 +1,7 @@
 """The Studio (#2819): scene shots, the scene routes, takes and items."""
 
 import gc
+import io
 import json
 import math
 import os
@@ -544,6 +545,59 @@ def test_a_grounded_request_with_nothing_boxed_is_the_ordinary_shot():
     scene = _scene(cast=cast)
     args = dict(location=STREET, people=people, outfits=outfits, props={})
     assert compose_shot(scene, grounded=True, **args) == compose_shot(scene, **args)
+
+
+def test_a_weather_and_time_keep_the_capitals_they_were_written_with():
+    people, outfits, cast = _three_people()
+    scene = _scene(
+        cast=cast, setting={"weather": "drizzle over Paris", "time": "LED-lit evening"}
+    )
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    still = compose_shot(scene, **args)["prompt"]
+    grounded = compose_shot(scene, grounded=True, **args)["prompt"]
+    assert "pe:1[" in grounded
+    for prompt in (still, grounded):
+        assert "Drizzle over Paris, LED-lit evening." in prompt
+    clip = compose_shot(scene, kind="clip", picture_tag="<Picture {n}>", **args)
+    assert "in <Subject 1>, drizzle over Paris, LED-lit evening." in clip["prompt"]
+    assert "Neon rain street, drizzle over Paris, LED-lit evening." in clip["prompt"]
+
+
+def test_a_time_after_the_weather_starts_lower_case():
+    people, outfits, cast = _three_people()
+    scene = _scene(cast=cast, setting={"weather": "Light rain", "time": "Late evening"})
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    for prompt in (
+        compose_shot(scene, **args)["prompt"],
+        compose_shot(scene, grounded=True, **args)["prompt"],
+    ):
+        assert "Light rain, late evening." in prompt
+    clip = compose_shot(scene, kind="clip", picture_tag="<Picture {n}>", **args)
+    assert "in <Subject 1>, light rain, late evening." in clip["prompt"]
+    assert "Neon rain street, light rain, late evening." in clip["prompt"]
+
+
+def test_a_clip_keeps_an_acronym_that_opens_a_scene_s_text():
+    people, outfits, cast = _three_people()
+    cast[0]["pose"] = "TV-ready smile"
+    cast[1]["pose"] = "N95 mask pulled down"
+    scene = _scene(
+        cast=cast, setting={"time": "LED-lit evening", "light": "LED strips overhead"}
+    )
+    prompt = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+        picture_tag="<Picture {n}>",
+    )["prompt"]
+    assert "in <Subject 1>, LED-lit evening." in prompt
+    assert "live-action video: LED strips overhead." in prompt
+    assert "; TV-ready smile." in prompt
+    assert "; N95 mask pulled down." in prompt
+    assert "ambience of Neon rain street, LED-lit evening." in prompt
 
 
 def test_a_collage_has_a_figure_for_a_person_without_a_reference():
@@ -1825,6 +1879,31 @@ def test_a_location_picture_is_turned_into_pictures_in_no_set(env, monkeypatch):
         json={"picture_id": picture_id, "sides": ["up"]},
     )
     assert wrong.status_code == 422
+
+
+def test_a_location_picture_whose_exif_does_not_parse_is_turned(env, monkeypatch):
+    """The library imports such a picture as stored. Wrong if the turn fails."""
+    buffer = io.BytesIO()
+    Image.fromarray(_ramp(320, 180)).save(
+        buffer, "PNG", exif=b"XX*\x00\x08\x00\x00\x00"
+    )
+    status = upload_pictures_and_wait(
+        env.client, [("file", ("damaged-exif.png", buffer.getvalue(), "image/png"))]
+    )
+    picture_id = status["results"][0]["picture_id"]
+    monkeypatch.setattr(
+        location_angles,
+        "_room_camera",
+        lambda frame: (0.7 * frame.width, frame.height / 2),
+    )
+
+    made = env.client.post(
+        f"{API_PREFIX}/item-sheets/turns",
+        json={"picture_id": picture_id, "sides": ["left"]},
+    )
+
+    assert made.status_code == 200, made.text
+    assert len(made.json()["picture_ids"]) == 1
 
 
 def test_only_an_item_that_exists_is_starred(env):
