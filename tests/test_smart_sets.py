@@ -289,6 +289,68 @@ def test_putting_back_a_removed_picture_lets_the_filter_keep_it(env):
     assert _row(client, set_id)["smart"]["removed"] == []
 
 
+def test_undoing_a_removal_gives_the_picture_back_to_the_rule(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-removal", [5])
+    set_id = _smart(client, "Undo removal", "tag=smart-undo-removal&min_score=4")
+    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    assert _row(client, set_id)["smart"]["removed"] == []
+    assert _row(client, set_id)["smart"]["custom"] is False
+
+    r = client.post("/operations/redo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == set()
+    assert _row(client, set_id)["smart"]["removed"] == [a]
+    client.post("/operations/undo")
+
+    # The row is the rule's again, so it leaves when the rule stops matching.
+    _set_score(server, a, 1)
+    refresh_smart_sets(server)
+    assert _members(client, set_id) == set()
+
+
+def test_undoing_a_hand_add_of_a_rule_row_gives_it_back_to_the_rule(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-claim", [5])
+    set_id = _smart(client, "Undo claim", "tag=smart-undo-claim&min_score=4")
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    assert _row(client, set_id)["smart"]["custom"] is True
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _row(client, set_id)["smart"]["custom"] is False
+    _set_score(server, a, 1)
+    refresh_smart_sets(server)
+    assert _members(client, set_id) == set()
+
+    # Redo puts back the owner's row the rule took out after the undo.
+    r = client.post("/operations/redo")
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    assert _row(client, set_id)["smart"]["custom"] is True
+
+
+def test_an_undo_leaves_a_smart_set_it_did_not_touch_alone(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-other", [5])
+    claimed = _smart(client, "Undo claimed", "tag=smart-undo-other")
+    r = client.post(f"/picture_sets/{claimed}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    # A rule row the refresh writes after the hand edit stays the rule's.
+    other = _smart(client, "Undo other", "tag=smart-undo-other")
+    assert _members(client, other) == {a}
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert _row(client, claimed)["smart"]["custom"] is False
+    assert _row(client, other)["smart"]["custom"] is False
+
+
 def test_a_locked_smart_set_is_a_snapshot(env):
     server, client = env
     a, b = _pictures(server, "smart-lock", [5, 2])

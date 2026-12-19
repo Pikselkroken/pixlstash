@@ -91,6 +91,7 @@ from pixlstash.services.set_lock_service import (
     enforce_set_not_locked,
     locked_set_ids,
 )
+from pixlstash.services.smart_sets import record_hand_edit
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -129,6 +130,19 @@ FACET_SCORE = "score"
 # The owner's heart (``Picture.favourite``), beside the score.
 FACET_FAVOURITE = "favourite"
 FACET_SETS = "sets"
+# Who put a picture in each smart set: ``{"<set id>": mark}``, where the mark
+# is SMART_RULE (a ``smart_auto`` row), SMART_OWNER (a row the owner wrote) or
+# SMART_REMOVED (no row, and listed in ``smart["removed"]``). A smart set the
+# picture is neither in nor taken out of has no key, which diff_states records
+# as SMART_OUT. Kept beside FACET_SETS so an undo of a hand edit gives the
+# picture back to the rule instead of making it the owner's. diff_states keeps
+# only the sets whose mark changed, so a replay leaves a smart set the
+# operation did not touch alone. An older build skips this facet.
+FACET_SMART_SETS = "smart_sets"
+SMART_RULE = "rule"
+SMART_OWNER = "owner"
+SMART_REMOVED = "removed"
+SMART_OUT = "out"
 FACET_PROJECTS = "projects"
 FACET_PROJECT_ID = "project_id"
 FACET_CHARACTERS = "characters"
@@ -160,6 +174,7 @@ FACETS = (
     FACET_SCORE,
     FACET_FAVOURITE,
     FACET_SETS,
+    FACET_SMART_SETS,
     FACET_PROJECTS,
     FACET_PROJECT_ID,
     FACET_CHARACTERS,
@@ -227,6 +242,7 @@ _FACET_EVENTS = {
     FACET_SCORE: (EventType.CHANGED_PICTURES,),
     FACET_FAVOURITE: (EventType.CHANGED_PICTURES,),
     FACET_SETS: (EventType.CHANGED_PICTURES,),
+    FACET_SMART_SETS: (EventType.CHANGED_PICTURES,),
     FACET_PROJECTS: (EventType.CHANGED_PICTURES,),
     FACET_PROJECT_ID: (EventType.CHANGED_PICTURES,),
     FACET_CHARACTERS: (EventType.CHANGED_CHARACTERS, EventType.CHANGED_PICTURES),
@@ -345,6 +361,7 @@ def capture_state_in_session(session: Session, picture_ids) -> dict[str, dict]:
             FACET_TAGS: [],
             FACET_TAG_PREDICTIONS: {},
             FACET_SETS: [],
+            FACET_SMART_SETS: {},
             FACET_PROJECTS: [],
             FACET_CHARACTERS: {},
             FACET_STACK: {
@@ -412,12 +429,29 @@ def capture_state_in_session(session: Session, picture_ids) -> dict[str, dict]:
             "label_confidence": label_confidence,
         }
 
-    for picture_id, set_id in session.exec(
-        select(PictureSetMember.picture_id, PictureSetMember.set_id).where(
-            PictureSetMember.picture_id.in_(picture_scope)
-        )
+    smart_sets = dict(
+        session.exec(
+            select(PictureSet.id, PictureSet.smart).where(PictureSet.smart.is_not(None))
+        ).all()
+    )
+    for picture_id, set_id, smart_auto in session.exec(
+        select(
+            PictureSetMember.picture_id,
+            PictureSetMember.set_id,
+            PictureSetMember.smart_auto,
+        ).where(PictureSetMember.picture_id.in_(picture_scope))
     ).all():
-        state[str(int(picture_id))][FACET_SETS].append(int(set_id))
+        entry = state[str(int(picture_id))]
+        entry[FACET_SETS].append(int(set_id))
+        if set_id in smart_sets:
+            entry[FACET_SMART_SETS][str(int(set_id))] = (
+                SMART_RULE if smart_auto else SMART_OWNER
+            )
+    for set_id, smart in smart_sets.items():
+        for picture_id in (smart or {}).get("removed") or []:
+            entry = state.get(str(int(picture_id)))
+            if entry is not None:
+                entry[FACET_SMART_SETS].setdefault(str(int(set_id)), SMART_REMOVED)
 
     for picture_id, project_id in session.exec(
         select(PictureProjectMember.picture_id, PictureProjectMember.project_id).where(
@@ -498,12 +532,30 @@ def diff_states(
             new_value = None if new is None else new.get(facet)
             if old_value == new_value:
                 continue
+            if (
+                facet == FACET_SMART_SETS
+                and old_value is not None
+                and new_value is not None
+            ):
+                old_value, new_value = _changed_smart_marks(old_value, new_value)
             changed_old[facet] = old_value
             changed_new[facet] = new_value
         if changed_old or changed_new:
             before_delta[picture_id] = changed_old
             after_delta[picture_id] = changed_new
     return before_delta, after_delta
+
+
+def _changed_smart_marks(old: dict, new: dict) -> tuple[dict, dict]:
+    """Keep only the smart sets whose mark differs, a missing one as SMART_OUT."""
+    keys = sorted(
+        (key for key in set(old) | set(new) if old.get(key) != new.get(key)),
+        key=int,
+    )
+    return (
+        {key: old.get(key, SMART_OUT) for key in keys},
+        {key: new.get(key, SMART_OUT) for key in keys},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1319,6 +1371,60 @@ def _apply_sets(session: Session, picture_id: int, set_ids) -> None:
         session.add(PictureSetMember(set_id=set_id, picture_id=picture_id))
 
 
+def _smart_mark_in_session(session: Session, set_id: int, picture_id: int) -> str:
+    """A picture's FACET_SMART_SETS mark in one smart set as it is now."""
+    row = session.exec(
+        select(PictureSetMember).where(
+            PictureSetMember.set_id == set_id,
+            PictureSetMember.picture_id == picture_id,
+        )
+    ).first()
+    if row is not None:
+        return SMART_RULE if row.smart_auto else SMART_OWNER
+    picture_set = session.get(PictureSet, set_id)
+    removed = ((picture_set.smart if picture_set else None) or {}).get("removed")
+    return SMART_REMOVED if picture_id in (removed or []) else SMART_OUT
+
+
+def _apply_smart_sets(session: Session, picture_id: int, marks) -> None:
+    """Give a picture back who put it in each smart set the marks name.
+
+    Runs after :func:`_apply_sets` (FACETS order). It writes the row as well as
+    its owner, so a redo of a claim still puts back a row the rule took out
+    after the undo.
+    """
+    for key, mark in (marks or {}).items():
+        set_id = int(key)
+        picture_set = session.get(PictureSet, set_id)
+        if picture_set is None or not picture_set.smart:
+            logger.info(
+                "operation_log: set %d is no longer a smart set; picture %d's "
+                "recorded smart-set mark %r is not restored",
+                set_id,
+                picture_id,
+                mark,
+            )
+            continue
+        row = session.exec(
+            select(PictureSetMember).where(
+                PictureSetMember.set_id == set_id,
+                PictureSetMember.picture_id == picture_id,
+            )
+        ).first()
+        if mark in (SMART_RULE, SMART_OWNER):
+            if row is None:
+                row = PictureSetMember(set_id=set_id, picture_id=picture_id)
+            row.smart_auto = mark == SMART_RULE
+            session.add(row)
+        elif row is not None:
+            session.delete(row)
+        if mark == SMART_REMOVED:
+            record_hand_edit(picture_set, removed=[picture_id])
+        else:
+            record_hand_edit(picture_set, added=[picture_id])
+        session.add(picture_set)
+
+
 def _apply_projects(session: Session, picture_id: int, project_ids) -> None:
     wanted = {int(pid) for pid in project_ids or []}
     existing = {
@@ -2046,15 +2152,23 @@ def apply_state_in_session(
     # out of a set before the set was locked is in none of them.
     changed_set_ids: set[int] = set()
     for picture_id_raw, facets in (state or {}).items():
-        set_ids = (facets or {}).get(FACET_SETS)
-        if set_ids is None or session.get(Picture, int(picture_id_raw)) is None:
+        if session.get(Picture, int(picture_id_raw)) is None:
             continue
-        current = session.exec(
-            select(PictureSetMember.set_id).where(
-                PictureSetMember.picture_id == int(picture_id_raw)
-            )
-        ).all()
-        changed_set_ids |= {int(sid) for sid in set_ids} ^ {int(sid) for sid in current}
+        set_ids = (facets or {}).get(FACET_SETS)
+        if set_ids is not None:
+            current = session.exec(
+                select(PictureSetMember.set_id).where(
+                    PictureSetMember.picture_id == int(picture_id_raw)
+                )
+            ).all()
+            changed_set_ids |= {int(sid) for sid in set_ids} ^ {
+                int(sid) for sid in current
+            }
+        # Who owns a row decides whether the rule may take it out later, so a
+        # locked smart set keeps its marks as well as its members.
+        for key, mark in ((facets or {}).get(FACET_SMART_SETS) or {}).items():
+            if mark != _smart_mark_in_session(session, int(key), int(picture_id_raw)):
+                changed_set_ids.add(int(key))
     for set_id in sorted(locked_set_ids(session, changed_set_ids)):
         enforce_set_not_locked(session, session.get(PictureSet, set_id), action)
     # The dispatch loop stays inside this function on purpose: the lock guard
@@ -2113,6 +2227,9 @@ def apply_state_in_session(
                 elif facet == FACET_SETS:
                     if value is not None:
                         _apply_sets(session, picture_id, value)
+                elif facet == FACET_SMART_SETS:
+                    if value is not None:
+                        _apply_smart_sets(session, picture_id, value)
                 elif facet == FACET_PROJECTS:
                     if value is not None:
                         _apply_projects(session, picture_id, value)
