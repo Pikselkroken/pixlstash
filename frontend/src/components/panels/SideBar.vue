@@ -5675,7 +5675,12 @@ defineExpose({
           </div>
           <div v-else-if="isFinding" class="sidebar-find-none" aria-live="polite">
             <p>No project, person or set is called “{{ findQuery.trim() }}”.</p>
-            <AppButton icon-left="magnify" @click="searchPicturesForFind"
+            <!-- A long query wraps in the line above and is cut short on the
+                 button, whose name still holds all of it. -->
+            <AppButton
+              class="sidebar-find-search"
+              icon-left="magnify"
+              @click="searchPicturesForFind"
               >Search pictures for “{{ findQuery.trim() }}”</AppButton
             >
           </div>

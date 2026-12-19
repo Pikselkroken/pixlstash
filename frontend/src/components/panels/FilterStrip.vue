@@ -16,7 +16,9 @@
             :style="{ '--swatch': chip.swatch.fill }"
             aria-hidden="true"
           ></span>
-          {{ chip.value }}</span
+          <span class="filter-chip-value" :title="chip.value">{{
+            chip.value
+          }}</span></span
         >
         <button
           class="filter-chip-x"
@@ -177,10 +179,13 @@ function clearAll() {
   /* Visible, so chips past the edge read as more to scroll to. */
   scrollbar-width: thin;
 }
+/* A long value is cut short so the chip's × stays inside the strip; the
+   value's hover text keeps all of it. */
 .filter-chip {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+  max-width: 100%;
   height: var(--control-h-sm);
   padding-left: var(--space-3);
   border-radius: var(--radius-sm);
@@ -194,6 +199,10 @@ function clearAll() {
   white-space: nowrap;
 }
 .filter-chip-text {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
   padding-right: var(--space-1);
 }
 .filter-chip-swatch {
@@ -202,8 +211,13 @@ function clearAll() {
 .filter-chip-kind {
   color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
+.filter-chip-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .filter-chip-x {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   width: 20px;

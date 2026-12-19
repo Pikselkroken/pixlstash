@@ -700,6 +700,20 @@ describe("Find in library (#2448)", () => {
     expect(wrapper.vm.findQuery).toBe("");
     wrapper.unmount();
   });
+
+  it("keeps a long query whole in the line above its capped button", async () => {
+    // The button is capped and its label ellipsised, and the line above wraps
+    // (the stylesheet half is in LongUserTextStaysInBox.test.js), so the line
+    // shows all of the query. The shallow AppButton renders no label here.
+    const long = "a".repeat(200);
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    await wrapper.find('[data-testid="sidebar-find"]').setValue(long);
+    const none = wrapper.find(".sidebar-find-none");
+    expect(none.find("p").text()).toContain(`“${long}”`);
+    expect(none.find(".sidebar-find-search").exists()).toBe(true);
+    wrapper.unmount();
+  });
 });
 
 describe("a project's move menus", () => {

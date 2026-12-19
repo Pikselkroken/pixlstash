@@ -359,8 +359,10 @@ defineExpose({ focusSearch: () => searchRef.value?.focus() });
   box-shadow: inset 0 0 0 1px rgb(var(--v-theme-surface-warning));
 }
 
+/* A long query wraps rather than running out of its box. */
 .gv-empty {
   margin: var(--space-6) 0;
+  overflow-wrap: anywhere;
   font-size: var(--text-sm);
   color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }

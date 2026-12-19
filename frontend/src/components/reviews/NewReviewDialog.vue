@@ -580,8 +580,10 @@ async function create() {
 .rs-dialog-chip-flag {
   flex-shrink: 0;
 }
+/* A long query wraps rather than running out of its box. */
 .rs-dialog-nomatch {
   font-size: var(--text-xs);
+  overflow-wrap: anywhere;
   color: rgba(var(--v-theme-on-dark-surface), 0.6);
   padding: var(--space-2) var(--space-1);
 }
