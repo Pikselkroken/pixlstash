@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
-import { h } from "vue";
+import { h, inject } from "vue";
 
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
@@ -109,6 +109,69 @@ describe("ReviewSessionsOverlay - New-review scope prefill", () => {
       ...UNSCOPED,
       setId: 42,
     });
+    w.unmount();
+  });
+});
+
+// The full-screen zoom. A notch is one fixed 1.15x step. A touchpad pinch
+// arrives as many Ctrl+wheel frames, each deltaY = -100 * ln of the frame's
+// scale (Chromium), so a fixed step per frame zoomed far past the fingers.
+describe("ReviewSessionsOverlay - the zoom follows a pinch", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    useTagGroupsStore().setBoardView("health");
+  });
+
+  async function mountZoomed() {
+    let openZoom = null;
+    const Board = {
+      name: "TagHealthBoard",
+      setup() {
+        openZoom = inject("rs-open-zoom");
+        return () => h("div");
+      },
+    };
+    const w = mount(ReviewSessionsOverlay, {
+      global: {
+        stubs: {
+          Tooltip: Blank,
+          "v-icon": Blank,
+          ReviewSessionView: Blank,
+          ReviewArchivedReceipt: Blank,
+          RailTags: Blank,
+          TagHealthBoard: Board,
+          NewReviewDialog: DialogStub,
+        },
+      },
+    });
+    await flushPromises();
+    openZoom("/api/v1/pictures/1.png");
+    await flushPromises();
+    return w;
+  }
+
+  const wheel = async (w, init) => {
+    w.find(".rs-zoom").element.dispatchEvent(
+      new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaMode: 0, ...init }),
+    );
+    await flushPromises();
+  };
+  const percent = (w) => w.find(".rs-zoom-hint").text().match(/(\d+)%/)[1];
+
+  it("a 1.5x pinch zooms 1.5x", async () => {
+    const w = await mountZoomed();
+    expect(percent(w)).toBe("100");
+    for (let i = 0; i < 10; i += 1) {
+      await wheel(w, { deltaY: (-100 * Math.log(1.5)) / 10, ctrlKey: true });
+    }
+    expect(percent(w)).toBe("150");
+    w.unmount();
+  });
+
+  it("a Ctrl+mouse notch keeps its 1.15x step", async () => {
+    const w = await mountZoomed();
+    await wheel(w, { deltaY: -100, ctrlKey: true });
+    expect(percent(w)).toBe("115");
     w.unmount();
   });
 });

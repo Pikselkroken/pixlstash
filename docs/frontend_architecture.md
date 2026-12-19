@@ -4457,9 +4457,19 @@ Two layers:
   plus `visiblePart`, `shareInside` and `lookedAt` (the part of the picture on
   screen, how much of a box is in it, and which box the reader is looking at:
   the Lightbox's zoom map),
-  `normalizeWheelDelta` (pixel/line/page delta modes → pixels) and
+  `normalizeWheelDelta` (pixel/line/page delta modes → pixels, and a
+  touchpad pinch frame → the delta that zooms by the pinch's own scale) and
   `formatZoomPercent` (the one readout format, whole percent of actual
   pixels).
+- **A touchpad pinch follows the fingers.** Chromium sends a pinch as Ctrl+wheel
+  frames with `deltaY = -100 * ln(frame scale)` (`PINCH_DELTA_PER_E`).
+  `isPinchWheel` takes a Ctrl+wheel in pixel mode with `|deltaY|` under
+  `PINCH_MAX_DELTA` (50) as a pinch frame; a Ctrl+mouse notch (100 px or more,
+  or line mode) stays a notch at `ZOOM_INTENSITY`. Read as a notch, a 1.5×
+  pinch zoomed 1.08×. Every zoom surface goes through it: the Lightbox and
+  `ZoomPopout` through `wheelZoom` (the pop-out's opening `entry` carries
+  `ctrlKey` for this), Compare through `normalizeWheelDelta`, and Review
+  Sessions, whose own fixed 1.15× notch step applies only to notches.
 - **`composables/useWheelZoom.js` — the stateful glue**: the scale ref (basis
   1 = actual pixels) and fit-measurement hook (`setMeasurements`), the wheel
   handler, snap-to-stop and the fit ↔ 100% toggle, `zoomToBox` (a box of the
@@ -4513,9 +4523,10 @@ Named follow-ups (recorded, not yet done):
    full-screen zoom still carries its own scroll-to-magnify implementation;
    it should become the third consumer of the shared core, likely through
    `ZoomPopout`, as should the `CharacterEditor` reference preview.
-2. **Pinch support.** The anchor equation takes any `{x, y}` in container
-   space, so a pinch centroid drives `wheelZoom`/`snapTo` unchanged — the
-   composable is pinch-ready; only the gesture recognition is missing.
+2. **Touch-screen pinch support.** A touchpad pinch already zooms (as
+   Ctrl+wheel, above). The anchor equation takes any `{x, y}` in container
+   space, so a touch pinch centroid drives `wheelZoom`/`snapTo` unchanged — the
+   composable is pinch-ready; only the touch gesture recognition is missing.
 
 ## 7. Theming and Styling
 

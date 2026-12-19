@@ -65,4 +65,12 @@ describe("useZoomPopout", () => {
       expect(zoom.zoomEntry.value).toMatchObject({ deltaY: -100, fx: 0.25, fy: 0.5 });
     }
   });
+
+  // A pinch is Ctrl+wheel. The pop-out replays the opening frame, so it needs
+  // the Ctrl flag to read that frame as a pinch rather than a notch.
+  it("the opening wheel keeps its Ctrl flag, so a pinch opens as a pinch", () => {
+    const zoom = useZoomPopout(ref([1, 2]));
+    zoom.onTileWheel(wheel(-4, { ctrlKey: true }), 1);
+    expect(zoom.zoomEntry.value).toMatchObject({ deltaY: -4, ctrlKey: true });
+  });
 });
