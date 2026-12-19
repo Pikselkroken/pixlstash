@@ -43,10 +43,11 @@ class LikenessTask(BaseTask):
 
         queued_ids = [int(item[0]) for item in work_items]
 
-        # Use the cached pre-decoded arrays when available (set by the finder),
-        # falling back to a fresh fetch only if the task was created without them.
+        # Use the arrays the finder read at the start of the sweep, unless a
+        # picture in this batch became ready after that read: scored against
+        # arrays without it, it would get no pairs and is not queued again.
         bulk = self._bulk_arrays
-        if bulk is None:
+        if bulk is None or any(pid not in bulk.id_to_idx for pid in queued_ids):
             bulk = self._db.run_immediate_read_task(LikenessUtils.build_bulk_arrays)
 
         if bulk is None:

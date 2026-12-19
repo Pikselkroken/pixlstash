@@ -1,6 +1,7 @@
 """The Studio (#2819): scene shots, the scene routes, takes and items."""
 
 import gc
+import io
 import json
 import math
 import os
@@ -141,6 +142,152 @@ def test_a_three_person_shot_names_everyone_in_their_outfit_with_the_prop_held()
     assert "A red stick umbrella (picture 6), open, held by Juno." in prompt
     assert "Heavy rain, night." in prompt
     assert shot["loras"] == []
+
+
+def test_a_word_that_holds_side_is_not_the_side_angle():
+    people, outfits, cast = _three_people()
+    basket = {32: Item("Basket", "a wicker basket", [81, 82, 83, 84])}
+    mira = {**cast[0], "pose": "from_side"}
+    juno = {**cast[1], "pose": "standing beside the taxi"}
+    theo = {**cast[2], "pose": "turned sideways"}
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[{"set_id": 32, "state": "with bread and fruit inside", "box": None}],
+    )
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props=basket
+    )
+    # Juno's and the basket's Front angles; Mira's and Theo's Side.
+    assert shot["references"] == [10, 100, 43, 51, 63, 81]
+
+
+def test_people_standing_side_by_side_are_seen_from_the_front():
+    people, outfits, cast = _three_people()
+    mira = {**cast[0], "pose": "standing side  by\nside with them"}
+    juno = {**cast[1], "pose": "standing side by side with Theo"}
+    theo = {**cast[2], "pose": "side-by-side with Juno"}
+    scene = _scene(cast=[mira, juno, theo])
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props={}
+    )
+    # All three outfits' Front angles.
+    assert shot["references"] == [10, 100, 41, 51, 61]
+
+
+def test_three_quarter_written_with_a_space_is_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    juno = {**cast[1], "pose": "three quarter view"}
+    shot = compose_shot(
+        _scene(cast=[juno]), location=STREET, people=people, outfits=outfits, props={}
+    )
+    # Juno's ¾ angle.
+    assert shot["references"] == [10, 52]
+
+
+def test_a_fill_level_or_a_sleeve_length_is_not_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    props = {
+        32: Item("Basket", "a wicker basket", [81, 82, 83, 84]),
+        33: Item("Jug", "a glass jug", [91, 92, 93, 94]),
+        34: Item("Glass", "a wine glass", [111, 112, 113, 114]),
+        35: Item("Cup", "a tea cup", [121, 122, 123, 124]),
+    }
+    mira = {**cast[0], "pose": "in three quarter length sleeves"}
+    juno = {**cast[1], "pose": "in a three-quarter-length coat"}
+    theo = {**cast[2], "pose": "turned three quarters to the left"}
+    states = ["three quarters full", "three quarter full of water"]
+    states += ["three-quarters empty", "¾ full"]
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[
+            {"set_id": set_id, "state": state, "box": None}
+            for set_id, state in zip(props, states)
+        ],
+    )
+    shot = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=props,
+        max_references=9,
+    )
+    # Theo's ¾ angle; every other outfit's and prop's Front.
+    assert shot["references"] == [10, 100, 41, 51, 62, 81, 91, 111, 121]
+
+
+def test_a_three_quarter_turn_in_a_full_body_shot_is_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    mira = {**cast[0], "pose": "three-quarter full-body pose"}
+    juno = {**cast[1], "pose": "3/4 full body view"}
+    theo = {**cast[2], "pose": "three quarter full-length portrait"}
+    scene = _scene(cast=[mira, juno, theo])
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props={}
+    )
+    # All three outfits' ¾ angles.
+    assert shot["references"] == [10, 100, 42, 52, 62]
+
+
+def test_a_sleeve_an_amount_or_a_longer_number_is_not_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    props = {
+        32: Item("Basket", "a wicker basket", [81, 82, 83, 84]),
+        33: Item("Jug", "a glass jug", [91, 92, 93, 94]),
+        34: Item("Glass", "a wine glass", [111, 112, 113, 114]),
+        35: Item("Cup", "a tea cup", [121, 122, 123, 124]),
+        36: Item("Book", "a paperback", [131, 132, 133, 134]),
+    }
+    mira = {**cast[0], "pose": "in three-quarter sleeves"}
+    juno = {**cast[1], "pose": "in a 3/4 sleeve top"}
+    theo = {**cast[2], "pose": "wearing number 13/4"}
+    states = ["three quarters eaten", "three-quarters filled"]
+    states += ["three quarters drunk", "three quarters of the way full"]
+    states += ["open at page 3/45"]
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[
+            {"set_id": set_id, "state": state, "box": None}
+            for set_id, state in zip(props, states)
+        ],
+    )
+    shot = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=props,
+        max_references=10,
+    )
+    # Every outfit's and prop's Front angle.
+    assert shot["references"] == [10, 100, 41, 51, 61, 81, 91, 111, 121, 131]
+
+
+def test_a_dash_or_a_spaced_slash_is_read_as_a_hyphen_or_a_slash():
+    people, outfits, cast = _three_people()
+    basket = {32: Item("Basket", "a wicker basket", [81, 82, 83, 84])}
+    mira = {**cast[0], "pose": "standing side\u2014by\u2014side with Juno"}
+    juno = {**cast[1], "pose": "three\u2013quarter view"}
+    theo = {**cast[2], "pose": "3 / 4 view"}
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[{"set_id": 32, "state": "turned threequarter", "box": None}],
+    )
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props=basket
+    )
+    # Mira's Front angle; Juno's, Theo's and the basket's ¾.
+    assert shot["references"] == [10, 100, 41, 52, 62, 82]
+
+
+def test_a_non_breaking_hyphen_parts_words_as_a_hyphen_does():
+    people, outfits, cast = _three_people()
+    juno = {**cast[1], "pose": "three\u2011quarter view"}
+    shot = compose_shot(
+        _scene(cast=[juno]), location=STREET, people=people, outfits=outfits, props={}
+    )
+    # Juno's ¾ angle.
+    assert shot["references"] == [10, 52]
 
 
 def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
@@ -544,6 +691,59 @@ def test_a_grounded_request_with_nothing_boxed_is_the_ordinary_shot():
     scene = _scene(cast=cast)
     args = dict(location=STREET, people=people, outfits=outfits, props={})
     assert compose_shot(scene, grounded=True, **args) == compose_shot(scene, **args)
+
+
+def test_a_weather_and_time_keep_the_capitals_they_were_written_with():
+    people, outfits, cast = _three_people()
+    scene = _scene(
+        cast=cast, setting={"weather": "drizzle over Paris", "time": "LED-lit evening"}
+    )
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    still = compose_shot(scene, **args)["prompt"]
+    grounded = compose_shot(scene, grounded=True, **args)["prompt"]
+    assert "pe:1[" in grounded
+    for prompt in (still, grounded):
+        assert "Drizzle over Paris, LED-lit evening." in prompt
+    clip = compose_shot(scene, kind="clip", picture_tag="<Picture {n}>", **args)
+    assert "in <Subject 1>, drizzle over Paris, LED-lit evening." in clip["prompt"]
+    assert "Neon rain street, drizzle over Paris, LED-lit evening." in clip["prompt"]
+
+
+def test_a_time_after_the_weather_starts_lower_case():
+    people, outfits, cast = _three_people()
+    scene = _scene(cast=cast, setting={"weather": "Light rain", "time": "Late evening"})
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    for prompt in (
+        compose_shot(scene, **args)["prompt"],
+        compose_shot(scene, grounded=True, **args)["prompt"],
+    ):
+        assert "Light rain, late evening." in prompt
+    clip = compose_shot(scene, kind="clip", picture_tag="<Picture {n}>", **args)
+    assert "in <Subject 1>, light rain, late evening." in clip["prompt"]
+    assert "Neon rain street, light rain, late evening." in clip["prompt"]
+
+
+def test_a_clip_keeps_an_acronym_that_opens_a_scene_s_text():
+    people, outfits, cast = _three_people()
+    cast[0]["pose"] = "TV-ready smile"
+    cast[1]["pose"] = "N95 mask pulled down"
+    scene = _scene(
+        cast=cast, setting={"time": "LED-lit evening", "light": "LED strips overhead"}
+    )
+    prompt = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+        picture_tag="<Picture {n}>",
+    )["prompt"]
+    assert "in <Subject 1>, LED-lit evening." in prompt
+    assert "live-action video: LED strips overhead." in prompt
+    assert "; TV-ready smile." in prompt
+    assert "; N95 mask pulled down." in prompt
+    assert "ambience of Neon rain street, LED-lit evening." in prompt
 
 
 def test_a_collage_has_a_figure_for_a_person_without_a_reference():
@@ -1825,6 +2025,31 @@ def test_a_location_picture_is_turned_into_pictures_in_no_set(env, monkeypatch):
         json={"picture_id": picture_id, "sides": ["up"]},
     )
     assert wrong.status_code == 422
+
+
+def test_a_location_picture_whose_exif_does_not_parse_is_turned(env, monkeypatch):
+    """The library imports such a picture as stored. Wrong if the turn fails."""
+    buffer = io.BytesIO()
+    Image.fromarray(_ramp(320, 180)).save(
+        buffer, "PNG", exif=b"XX*\x00\x08\x00\x00\x00"
+    )
+    status = upload_pictures_and_wait(
+        env.client, [("file", ("damaged-exif.png", buffer.getvalue(), "image/png"))]
+    )
+    picture_id = status["results"][0]["picture_id"]
+    monkeypatch.setattr(
+        location_angles,
+        "_room_camera",
+        lambda frame: (0.7 * frame.width, frame.height / 2),
+    )
+
+    made = env.client.post(
+        f"{API_PREFIX}/item-sheets/turns",
+        json={"picture_id": picture_id, "sides": ["left"]},
+    )
+
+    assert made.status_code == 200, made.text
+    assert len(made.json()["picture_ids"]) == 1
 
 
 def test_only_an_item_that_exists_is_starred(env):

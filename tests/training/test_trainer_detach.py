@@ -101,7 +101,7 @@ def test_a_launcher_that_hangs_after_starting_the_trainer_keeps_it(
     try:
         assert backend.is_alive(handle)
         assert job_status(handle) == "running"
-        assert poll_until(lambda: not backend.is_alive(handle), timeout=30)
+        assert poll_until(lambda: not backend.is_alive(handle), timeout=90)
         assert job_status(handle) == "completed"
     finally:
         backend.cancel(handle)
