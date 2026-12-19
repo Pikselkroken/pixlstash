@@ -26,6 +26,7 @@ from pixlstash.services.workflow_run_service import (
     skip_requested_stages,
     upscale_model_scale,
 )
+from tests.workflow_graphs import seedvr2_upscale
 
 OBJECT_INFO = json.loads(
     (Path(__file__).parent / "comfyui_object_info_stages.json").read_text()
@@ -460,6 +461,113 @@ def test_a_hires_fix_in_pixel_space_refuses():
     with pytest.raises(LookupError, match=r"node 21 .*node 23"):
         bypass_stage(graph, UPSCALE, OBJECT_INFO)
     assert graph == before
+
+
+def _entry(required: dict, output: str) -> dict:
+    return {
+        "input": {"required": required, "optional": {}},
+        "output": [output],
+        "output_node": False,
+    }
+
+
+# The SeedVR2 pack's upscaler and loaders, which the map above does not have.
+SEEDVR2_PACK_INFO = {
+    **OBJECT_INFO,
+    "SeedVR2LoadDiTModel": _entry({"model": ["COMBO"]}, "SEEDVR2_DIT"),
+    "SeedVR2LoadVAEModel": _entry({"model": ["COMBO"]}, "SEEDVR2_VAE"),
+    "SeedVR2VideoUpscaler": _entry(
+        {
+            "image": ["IMAGE"],
+            "dit": ["SEEDVR2_DIT"],
+            "vae": ["SEEDVR2_VAE"],
+            "seed": ["INT"],
+        },
+        "IMAGE",
+    ),
+}
+
+
+def _seedvr2_pack(graph: dict, image: list) -> dict:
+    """The SeedVR2 pack's upscaler (node 42) reading *image*, with its loaders."""
+    graph["40"] = {"class_type": "SeedVR2LoadDiTModel", "inputs": {"model": "d"}}
+    graph["41"] = {"class_type": "SeedVR2LoadVAEModel", "inputs": {"model": "v"}}
+    graph["42"] = {
+        "class_type": "SeedVR2VideoUpscaler",
+        "inputs": {"image": image, "dit": ["40", 0], "vae": ["41", 0], "seed": 1},
+    }
+    return graph
+
+
+def test_the_seedvr2_packs_upscaler_goes_with_the_stage():
+    graph = _seedvr2_pack(_base(), ["8", 0])
+    graph["9"]["inputs"]["images"] = ["42", 0]
+
+    changes = bypass_stage(graph, UPSCALE, SEEDVR2_PACK_INFO)
+
+    assert _actions(changes) == {"42": "bypassed", "40": "pruned", "41": "pruned"}
+    assert graph == _base()
+
+
+def test_comfyuis_own_seedvr2_pass_refuses():
+    """Its sampler is the upscale, so the stage cannot go without it."""
+    reasons = skip_requested_stages(seedvr2_upscale(), [UPSCALE], OBJECT_INFO)
+
+    assert [r.code for r in reasons] == [STAGE_NOT_SKIPPABLE]
+
+
+def test_a_seedvr2_upscale_of_the_input_refuses_naming_the_upscaler():
+    graph = _seedvr2_pack(_img2img(_base()), ["60", 0])
+    graph["62"]["inputs"]["pixels"] = ["42", 0]
+
+    with pytest.raises(LookupError, match=r"node 42 \(SeedVR2VideoUpscaler\)"):
+        bypass_stage(graph, UPSCALE, SEEDVR2_PACK_INFO)
+
+
+def _dead_second_pass(graph: dict, image: list) -> dict:
+    """A re-encode of *image* and a sampler whose result no output reads."""
+    graph["22"] = {
+        "class_type": "VAEEncode",
+        "inputs": {"pixels": image, "vae": ["4", 2]},
+    }
+    graph["23"] = {
+        "class_type": "KSampler",
+        "inputs": {
+            "model": ["4", 0],
+            "positive": ["6", 0],
+            "negative": ["7", 0],
+            "latent_image": ["22", 0],
+        },
+    }
+    return graph
+
+
+def test_a_sampler_no_output_reads_does_not_refuse_the_upscale():
+    """ComfyUI runs only what an output reads, so a dead branch is no second pass."""
+    graph = _base()
+    graph["20"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "x"}}
+    graph["21"] = {
+        "class_type": "ImageUpscaleWithModel",
+        "inputs": {"upscale_model": ["20", 0], "image": ["8", 0]},
+    }
+    graph["9"]["inputs"]["images"] = ["21", 0]
+    _dead_second_pass(graph, ["21", 0])
+
+    changes = bypass_stage(graph, UPSCALE, OBJECT_INFO)
+
+    assert _actions(changes) == {"21": "bypassed", "20": "pruned"}
+    assert graph["9"]["inputs"]["images"] == ["8", 0]
+
+
+def test_a_sampler_no_output_reads_does_not_refuse_seedvr2():
+    graph = _seedvr2_pack(_base(), ["8", 0])
+    graph["9"]["inputs"]["images"] = ["42", 0]
+    _dead_second_pass(graph, ["42", 0])
+
+    changes = bypass_stage(graph, UPSCALE, SEEDVR2_PACK_INFO)
+
+    assert _actions(changes) == {"42": "bypassed", "40": "pruned", "41": "pruned"}
+    assert graph["9"]["inputs"]["images"] == ["8", 0]
 
 
 def test_a_graph_that_loops_is_refused_not_crashed():

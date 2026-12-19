@@ -25,7 +25,7 @@ import struct
 
 import piexif
 import pytest
-from PIL import Image, ImageOps, PngImagePlugin
+from PIL import ExifTags, Image, ImageOps, PngImagePlugin
 
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
@@ -290,6 +290,27 @@ def test_png_rotate_keeps_comfyui_prompt_and_workflow(png_with_comfy_metadata):
     with Image.open(png_with_comfy_metadata) as handle:
         assert handle.info.get("parameters") == COMFY_PROMPT
         assert handle.info.get("workflow") == COMFY_WORKFLOW
+
+
+def test_png_rotate_keeps_its_other_exif_tags(tmp_path):
+    """Camera model and capture date must survive, as in a JPEG; the date
+    dates the picture."""
+    path = tmp_path / "camera.png"
+    exif = Image.Exif()
+    exif[0x0110] = "PixlCam 9000"
+    exif.get_ifd(ExifTags.IFD.Exif)[ExifTags.Base.DateTimeOriginal] = (
+        "2026:03:15 14:32:04"
+    )
+    _tile().save(path, "PNG", exif=exif)
+    dated = ImageUtils.extract_created_at_from_metadata(path.read_bytes())
+    assert dated is not None
+
+    write_orientation(path, 6)
+
+    with Image.open(path) as handle:
+        assert handle.getexif().get(0x0110) == "PixlCam 9000"
+    assert ImageUtils.extract_created_at_from_metadata(path.read_bytes()) == dated
+    assert read_orientation(path) == 6
 
 
 def test_png_exif_chunk_precedes_the_pixel_data(png_with_comfy_metadata):
@@ -755,6 +776,28 @@ def test_exif_that_does_not_parse_is_dropped_whatever_read_it_first(caplog, cont
 
     assert not {"exif", "Raw profile type exif"} & set(out.info)
     assert "does not parse" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "damage", ["header", "does-not-write-back", "offset-too-large"]
+)
+def test_a_png_whose_exif_does_not_parse_or_write_back_still_rotates(tmp_path, damage):
+    """The rotate edits the PNG's own block, which raises for such a one."""
+    path = tmp_path / "picture.png"
+    if damage == "header":
+        path.write_bytes(_png_whose_exif_does_not_parse(damage))
+    elif damage == "does-not-write-back":
+        exif = exif_that_does_not_write_back(1)
+        Image.new("RGB", (80, 60)).save(path, "PNG", exif=exif)
+    else:
+        # The Exif sub-IFD pointer, a LONG8, holds an offset too large to seek to.
+        block = b"II*\x00\x08\x00\x00\x00\x01\x00"
+        block += struct.pack("<HHIIIQ", 0x8769, 16, 1, 26, 0, 2**64 - 1)
+        Image.new("RGB", (80, 60)).save(path, "PNG", exif=block)
+
+    write_orientation(path, 6)
+
+    assert read_orientation(path) == 6
 
 
 @pytest.mark.parametrize(

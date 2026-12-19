@@ -1294,6 +1294,24 @@ def _recorded_stack_state(operation: Operation, signature: str) -> dict[str, dic
     return state
 
 
+def _members_of_stacks(session: Session, stack_state: dict[str, dict]) -> list[int]:
+    """The current members of every stack *stack_state* puts a picture into."""
+    stack_ids = {
+        int(facets[operation_log_service.FACET_STACK]["id"])
+        for facets in stack_state.values()
+        if isinstance(facets[operation_log_service.FACET_STACK], dict)
+        and facets[operation_log_service.FACET_STACK].get("id") is not None
+    }
+    if not stack_ids:
+        return []
+    return [
+        int(picture_id)
+        for picture_id in session.exec(
+            select(Picture.id).where(Picture.stack_id.in_(stack_ids))
+        ).all()
+    ]
+
+
 def reopen_verdict_in_session(
     session: Session,
     signature: str,
@@ -1388,13 +1406,19 @@ def reopen_verdict_in_session(
         stack_state = _recorded_stack_state(operation, signature)
         target_ids = sorted(int(pid) for pid in stack_state)
         clear_batch = batch_id or new_batch_id()
-        before = _capture_state(session, target_ids)
+        # The recorded state leaves out members the verdict only renumbered,
+        # and the restore renumbers them back, so the clear's own snapshot
+        # covers every stack it can touch, as the verdict's did.
+        capture_ids = _undo_targets(
+            session, target_ids + _members_of_stacks(session, stack_state)
+        )
+        before = _capture_state(session, capture_ids)
         # apply_state_in_session is the same guarded sink undo uses: the
         # locked-set freeze applies (423 rather than a half-cleared stack) and
         # a vanished picture is skipped with a warning, exactly as a restore
         # would.
         vacated: set[int] = set()
-        operation_log_service.apply_state_in_session(
+        touched = operation_log_service.apply_state_in_session(
             session,
             stack_state,
             "clear a duplicate decision",
@@ -1404,6 +1428,7 @@ def reopen_verdict_in_session(
         operation_log_service.delete_emptied_stacks(session, vacated)
         unstacked = target_ids
         event_ids.update(target_ids)
+        event_ids.update(touched)
 
     row.reopened_at = datetime.now(timezone.utc)
     if clear_batch:
@@ -1417,7 +1442,7 @@ def reopen_verdict_in_session(
         session.add(group)
 
     if clear_batch:
-        after = _capture_state(session, target_ids)
+        after = _capture_state(session, capture_ids)
         recorded = _record_operation(
             session,
             op_type=OP_TYPE_REOPEN,

@@ -172,6 +172,8 @@ COMFYUI_SCOPE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/v1/workflows/{workflow_id}/graph"),
         ("GET", "/api/v1/workflows/{workflow_id}/people"),
         ("POST", "/api/v1/comfyui/workflows/convert"),
+        # The guide beside the graph: what the canvas still lacks.
+        ("POST", "/api/v1/workflow-operations/{operation}/steps"),
         # The loader and search nodes.
         ("GET", "/api/v1/pictures/search"),
         ("GET", "/api/v1/pictures/{id}/metadata"),
@@ -532,9 +534,15 @@ def get_real_client_ip(request: Request, trusted_proxies: list[str]) -> str:
 # (e.g. a bogus ``X-Forwarded-For`` hop) fails closed (CSO review, finding 3).
 _TESTCLIENT_HOST = "testclient"
 
+_LOCAL_USE_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
+
 
 def is_local_ip(ip: str) -> bool:
     """Return True if *ip* is a loopback or RFC 1918 private address.
+
+    ``ipaddress`` counts the 6to4, Teredo and local-use NAT64 blocks as private,
+    but each can carry a client from anywhere. A 6to4 address is judged by the
+    IPv4 address it carries; Teredo and local-use NAT64 addresses are not local.
 
     A non-parseable host fails closed (returns ``False``), except the in-process
     ``TestClient`` sentinel (:data:`_TESTCLIENT_HOST`), which stays local so the
@@ -542,9 +550,14 @@ def is_local_ip(ip: str) -> bool:
     """
     try:
         addr = ipaddress.ip_address(ip)
-        return addr.is_loopback or addr.is_private
     except ValueError:
         return ip == _TESTCLIENT_HOST
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.teredo is not None or addr in _LOCAL_USE_NAT64:
+            return False
+        if addr.sixtofour is not None:
+            addr = addr.sixtofour
+    return addr.is_loopback or addr.is_private
 
 
 # Tailscale addresses an owner's own devices out of the CGNAT / shared-address
