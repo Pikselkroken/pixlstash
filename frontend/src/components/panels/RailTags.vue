@@ -658,7 +658,6 @@ import { isReadOnly, newOperationBatchId } from "../../utils/apiClient";
 import { listTaggers } from "../../api/taggers";
 import { resetPicturesTags } from "../../api/pictures";
 import { confirmRetag } from "../../composables/confirmRetag";
-import { confirmTagRemoval } from "../../composables/confirmTagRemoval";
 import {
   MAX_TAG_FETCH,
   useSelectionTags,
@@ -963,18 +962,10 @@ const isDragSource = (from, name) =>
 /**
  * ×: the tag goes from every selected picture and the tagger is told it was
  * wrong (the server records that with the removal), one gesture, so one undo
- * step. Several tags (a selection) are one gesture too, and a large one asks
- * once first, not once per tag.
+ * step. Several tags (a selection) are one gesture too. It never asks: the undo
+ * notice turns amber for a large one (#3858).
  */
 async function removeAndReject(...tags) {
-  // A tag the summary missed is counted only from the pictures read one by
-  // one, but the removal reaches the whole selection: ask about all of it.
-  const asked = tags.map((t) =>
-    t.fromRows && tagDataCapped.value
-      ? { ...t, count: totalWithTagData.value }
-      : t,
-  );
-  if (!(await confirmTagRemoval(asked))) return;
   const batchId = newOperationBatchId();
   for (const t of tags) await removeTagFromAll(t, { batchId });
 }
@@ -1686,15 +1677,15 @@ watch(
   { immediate: true },
 );
 
-// A tagger run or another window changed these pictures' tags. This window's
-// own edits re-read as they land, so only another origin's count here.
+// Something changed these pictures' tags: a tagger run, another window, or
+// this window outside the rail (an undo or redo, Ctrl+V on the grid).
+// This window's changes carry its own origin too, so the origin is no guide.
 let wsTimer = null;
 watch(
   () => wsStore.wsTagUpdate,
   (update) => {
-    if (!update?.external) return;
     const mine = new Set(pictureIds.value.map(String));
-    if (!(update.pictureIds || []).some((id) => mine.has(String(id)))) return;
+    if (!(update?.pictureIds || []).some((id) => mine.has(String(id)))) return;
     clearTimeout(wsTimer);
     wsTimer = setTimeout(() => void refreshSelectionTags(), SETTLE_MS);
   },
