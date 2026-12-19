@@ -63,6 +63,7 @@ from sqlalchemy import event as sa_event
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
+    Character,
     Detection,
     Face,
     Operation,
@@ -71,6 +72,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     PictureStack,
+    Project,
     Tag,
     TagPrediction,
 )
@@ -85,6 +87,9 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
     restore_location,
     rollback_applied_moves,
+)
+from pixlstash.services.project_membership_service import (
+    picture_fallback_project_id,
 )
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
@@ -1304,6 +1309,22 @@ def _apply_tag_predictions(session: Session, picture_id: int, predictions) -> No
         )
 
 
+def _alive_ids(session: Session, model, ids: set[int]) -> set[int]:
+    """Return the ids in ``ids`` whose ``model`` row still exists.
+
+    A set, project or person deleted after an operation was recorded is gone
+    from its table, and its member rows went with it. Writing the recorded id
+    back would fail the foreign key, so the undo or redo skips that part, the
+    same way it skips a picture or a face that no longer exists.
+    """
+    if not ids:
+        return set()
+    return {
+        int(row_id)
+        for row_id in session.exec(select(model.id).where(model.id.in_(ids))).all()
+    }
+
+
 def _apply_sets(session: Session, picture_id: int, set_ids) -> None:
     wanted = {int(sid) for sid in set_ids or []}
     existing = {
@@ -1315,7 +1336,17 @@ def _apply_sets(session: Session, picture_id: int, set_ids) -> None:
     for set_id, row in existing.items():
         if set_id not in wanted:
             session.delete(row)
-    for set_id in sorted(wanted - set(existing)):
+    to_add = wanted - set(existing)
+    alive = _alive_ids(session, PictureSet, to_add)
+    for set_id in sorted(to_add):
+        if set_id not in alive:
+            logger.warning(
+                "operation_log: set %d no longer exists; picture %d is not put "
+                "back in it",
+                set_id,
+                picture_id,
+            )
+            continue
         session.add(PictureSetMember(set_id=set_id, picture_id=picture_id))
 
 
@@ -1332,7 +1363,17 @@ def _apply_projects(session: Session, picture_id: int, project_ids) -> None:
     for project_id, row in existing.items():
         if project_id not in wanted:
             session.delete(row)
-    for project_id in sorted(wanted - set(existing)):
+    to_add = wanted - set(existing)
+    alive = _alive_ids(session, Project, to_add)
+    for project_id in sorted(to_add):
+        if project_id not in alive:
+            logger.warning(
+                "operation_log: project %d no longer exists; picture %d is not "
+                "put back in it",
+                project_id,
+                picture_id,
+            )
+            continue
         session.add(PictureProjectMember(picture_id=picture_id, project_id=project_id))
 
 
@@ -1345,6 +1386,11 @@ def _apply_characters(session: Session, picture_id: int, assignments) -> None:
             select(Face).where(Face.picture_id == picture_id)
         ).all()
     }
+    alive = _alive_ids(
+        session,
+        Character,
+        {int(cid) for cid in assignments.values() if cid is not None},
+    )
     for face_id_raw, character_id in assignments.items():
         try:
             face_id = int(face_id_raw)
@@ -1368,6 +1414,17 @@ def _apply_characters(session: Session, picture_id: int, assignments) -> None:
                 picture_id,
             )
             continue
+        if character_id is not None and int(character_id) not in alive:
+            # Deleting the person left their faces on nobody, so that is what
+            # the face gets, not whoever it is on now.
+            logger.warning(
+                "operation_log: person %s no longer exists; face %d of picture %d "
+                "is left unassigned",
+                character_id,
+                face_id,
+                picture_id,
+            )
+            character_id = None
         face.character_id = int(character_id) if character_id is not None else None
         session.add(face)
 
@@ -2086,6 +2143,10 @@ def apply_state_in_session(
                     picture_id,
                 )
                 continue
+            # Set when the recorded main project was deleted since. The picture
+            # then falls back as a project delete does, once this loop has
+            # restored its memberships.
+            main_project_gone = False
             for facet, value in (facets or {}).items():
                 if facet == FACET_DESCRIPTION:
                     picture.description = value
@@ -2097,9 +2158,32 @@ def apply_state_in_session(
                     picture.favourite = bool(value)
                     session.add(picture)
                 elif facet == FACET_PROJECT_ID:
+                    if value is not None and not _alive_ids(
+                        session, Project, {int(value)}
+                    ):
+                        logger.warning(
+                            "operation_log: project %s no longer exists; picture "
+                            "%d falls back to a project it is still in, or none",
+                            value,
+                            picture_id,
+                        )
+                        main_project_gone = True
+                        continue
                     picture.project_id = int(value) if value is not None else None
                     session.add(picture)
                 elif facet == FACET_PENDING_CHARACTER_ID:
+                    # Deleting a person clears every picture waiting for them,
+                    # because the next person created gets the same id.
+                    if value is not None and not _alive_ids(
+                        session, Character, {int(value)}
+                    ):
+                        logger.warning(
+                            "operation_log: person %s no longer exists; picture "
+                            "%d is not left waiting for them",
+                            value,
+                            picture_id,
+                        )
+                        value = None
                     picture.pending_character_id = (
                         int(value) if value is not None else None
                     )
@@ -2214,6 +2298,10 @@ def apply_state_in_session(
                         facet,
                         picture_id,
                     )
+            if main_project_gone:
+                session.flush()
+                picture.project_id = picture_fallback_project_id(session, picture_id)
+                session.add(picture)
             touched.append(picture_id)
         if label_ids:
             # Derived data, re-derived from what was just written (never restored

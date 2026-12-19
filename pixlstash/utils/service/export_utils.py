@@ -246,7 +246,9 @@ class _FolderSink:
 
     def writestr(self, arcname: str, data) -> None:
         mode = "wb" if isinstance(data, (bytes, bytearray)) else "w"
-        kwargs = {} if mode == "wb" else {"encoding": "utf-8"}
+        # No newline translation: a ZIP member keeps the text as given, so a
+        # caption written here on Windows must keep its LF too.
+        kwargs = {} if mode == "wb" else {"encoding": "utf-8", "newline": ""}
         with open(os.path.join(self.root, arcname), mode, **kwargs) as f:
             f.write(data)
 
