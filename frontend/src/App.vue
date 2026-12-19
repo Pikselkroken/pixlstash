@@ -66,6 +66,7 @@ import { libraryDocumentTitle } from "./utils/libraryChrome";
 import { markEnd, markStart } from "./utils/perfMarks";
 import { LIGHTBOX_HOST_ID } from "./utils/dom";
 import { takeFullRestoreFailure } from "./utils/fullRestoreTransition";
+import { isLightboxStep } from "./utils/lightboxRoute";
 
 import SideBar from "./components/panels/SideBar.vue";
 import WorkflowsSidebar from "./components/panels/WorkflowsSidebar.vue";
@@ -994,10 +995,15 @@ useViewStore().startRouteSync(route, { watch });
 // carried into the next view reads as a fresh event there. Ctrl+Z keeps working
 // regardless - the receipt is narration, not the undo affordance itself. A red
 // one stays (#3858): it waits for an answer, wherever the reader goes.
+// Stepping through the open lightbox is not a navigation: it only moves
+// `?overlay=` to the picture on screen, and the lightbox's receipt narrates an
+// operation, not a picture, so it stays for its dwell.
 watch(
   () => route.fullPath,
   (next, prev) => {
-    if (prev !== undefined && next !== prev) operationStore.leaveView();
+    if (prev === undefined || next === prev) return;
+    if (isLightboxStep(prev, next)) return;
+    operationStore.leaveView();
   },
 );
 
