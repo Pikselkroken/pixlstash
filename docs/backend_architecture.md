@@ -2223,10 +2223,9 @@ combined, 0 pixels different.
   token), so the Edit tab shows the result's own sets, hidden layers and body freckles. A change there is a preview
   drawn on the original until Apply makes another picture.
 - **Versions** (`versions_view`, `GET /pictures/{picture_id}/skin-detail/versions`, picture-scoped): the pictures in
-  the picture's stack made from the same original, as `{original_id, stack_id, versions: [{picture_id, strengths}]}`.
+  the picture's stack made from the same original, as `{original_id, stack_id, versions: [{picture_id}]}`.
   The original comes first (left out when it is in the Scrapheap), then the results in the order they were made.
-  `strengths` is what each was drawn at by layer id, without hidden layers (null when no spec was kept), for the Lightbox to name them by. A
-  picture outside a stack has none, and a resource-scoped token is told of none: the stack may hold pictures outside
+  A picture outside a stack has none, and a resource-scoped token is told of none: the stack may hold pictures outside
   its scope.
 - **Body freckles** (`skin_detail/paint.py`, `skin_detail_paint`, migration 0170: PK `picture_id` and
   `character_id`, `layer_id` SET NULL, the 0155 triggers). The body has no landmarks, so its freckles belong to one

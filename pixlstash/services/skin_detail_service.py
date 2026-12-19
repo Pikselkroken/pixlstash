@@ -1077,9 +1077,8 @@ def record_renders(
 
 def versions_view(server, picture_id: int) -> dict[str, Any]:
     """``{original_id, stack_id, versions}``: the pictures in *picture_id*'s stack made from the same original, the original
-    first and then the results in the order they were made. Each is ``{picture_id, strengths}``, the strengths it
-    was drawn at by layer id, without hidden layers, or None when they were not kept. No versions for a picture outside a stack; a picture in the
-    Scrapheap is not listed."""
+    first and then the results in the order they were made, each ``{picture_id}``. No versions for a picture outside a
+    stack; a picture in the Scrapheap is not listed."""
 
     def fetch(session: Session):
         pic = session.get(Picture, picture_id)
@@ -1088,7 +1087,7 @@ def versions_view(server, picture_id: int) -> dict[str, Any]:
         if pic is None or pic.stack_id is None:
             return {"original_id": None, "stack_id": None, "versions": []}
         rows = session.exec(
-            select(Picture.id, SkinDetailRender.people_json)
+            select(Picture.id)
             .outerjoin(SkinDetailRender, SkinDetailRender.picture_id == Picture.id)
             .where(Picture.stack_id == pic.stack_id)
             .where(Picture.deleted == False)  # noqa: E712
@@ -1101,32 +1100,10 @@ def versions_view(server, picture_id: int) -> dict[str, Any]:
         return {
             "original_id": original_id,
             "stack_id": pic.stack_id,
-            "versions": [
-                {
-                    "picture_id": pid,
-                    "strengths": {} if pid == original_id else _drawn_at(pid, people),
-                }
-                for pid, people in rows
-            ],
+            "versions": [{"picture_id": pid} for pid in rows],
         }
 
     return studio_db.run_read(server.vault, fetch)
-
-
-def _drawn_at(
-    picture_id: int, people_json: Optional[str]
-) -> Optional[dict[str, float]]:
-    """The strength of each layer a kept people spec draws, by layer id; None when no spec was kept."""
-    people = _kept_people(picture_id, people_json)
-    if people is None:
-        return None
-    return {
-        str(layer_id): value
-        for entry in people.values()
-        if isinstance(entry, dict)
-        for layer_id, value in (entry.get("strengths") or {}).items()
-        if str(layer_id) not in {str(h) for h in entry.get("hidden") or []}
-    }
 
 
 def then_on_outputs(

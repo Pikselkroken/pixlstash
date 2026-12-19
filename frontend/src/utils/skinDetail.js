@@ -153,26 +153,14 @@ export function changedLayerIds(saved, current) {
 }
 
 /**
- * A short name for each version in a comparison: "Original", then the strength of the one layer that sets the
- * results apart ("0.55"), or "Try 1", "Try 2" when they differ in more than that, or in something else.
- * @param {Array<{picture_id: number, strengths: Object<string, number>|null}>} versions - in the order they were made.
+ * A short name for each version in a comparison: "Original", then "Try 1", "Try 2" in the order they were made.
+ * @param {Array<{picture_id: number}>} versions - in the order they were made.
  * @param {number|null} originalId
  * @returns {Map<number, string>} picture id to name.
  */
 export function versionNames(versions, originalId) {
-  const results = versions.filter((v) => v.picture_id !== originalId);
-  const layers = [...new Set(results.flatMap((v) => Object.keys(v.strengths ?? {})))];
-  const apart =
-    results.length < 2
-      ? layers
-      : layers.filter((id) => results.some((v) => v.strengths?.[id] !== results[0].strengths?.[id]));
-  const values = results.map((v) => v.strengths?.[apart[0]]);
-  // A result from before strengths were kept has none to tell.
-  const told =
-    apart.length === 1 && results.every((v) => v.strengths) && new Set(values.map(fmt)).size === values.length;
-  const names = new Map(versions.map((v) => [v.picture_id, "Original"]));
-  results.forEach((v, i) =>
-    names.set(v.picture_id, told ? fmt(values[i]) || "None" : `Try ${i + 1}`),
+  let tries = 0;
+  return new Map(
+    versions.map(({ picture_id: id }) => [id, id === originalId ? "Original" : `Try ${(tries += 1)}`]),
   );
-  return names;
 }
