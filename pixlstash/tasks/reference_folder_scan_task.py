@@ -1139,7 +1139,7 @@ class ReferenceFolderScanTask(BaseTask):
                             pic_db.description_file_mtime = u["description_file_mtime"]
                         if "new_description" in u:
                             # Presence, not truthiness: the key is set only after
-                            # a successful read, and None there is the owner
+                            # a successful read, and "" there is the owner
                             # having emptied a sidecar this picture tracks.
                             pic_db.description = u["new_description"]
                         session.add(pic_db)
@@ -1320,7 +1320,10 @@ class ReferenceFolderScanTask(BaseTask):
                 if is_tags:
                     update["new_tags"] = parse_caption_tags(raw)
                 else:
-                    update["new_description"] = content or None
+                    # Only a file the picture tracks gets here empty: an
+                    # emptied one is a cleared description, not NULL ("caption
+                    # it again"), and PixlStash writes one for a clear.
+                    update["new_description"] = content
             return
 
         # No sidecar on disk. Drop a stale stored reference (keep the DB data).

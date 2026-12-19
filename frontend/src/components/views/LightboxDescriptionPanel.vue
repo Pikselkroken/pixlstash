@@ -750,7 +750,12 @@ async function submitDescription({ checkBase }) {
   isSavingDescription.value = true;
   const capturedImageId = props.image.id;
   const newDescription = descriptionDraft.value.trim();
-  const payload = { description: newDescription || null };
+  // A clear is "", which the captioner leaves alone: NULL is the refresh's
+  // "caption it again". An empty save over no description keeps its NULL.
+  const payload = {
+    description:
+      newDescription || (editBaseDescription.value === null ? null : ""),
+  };
   if (checkBase) payload.base_description = editBaseDescription.value;
   try {
     await patchPicture(capturedImageId, payload);

@@ -254,8 +254,10 @@ def read_in_outside_description(server, pic_id: int) -> bool:
         raw = read_caption_text(recorded, owner[2])
         if raw is None:
             return False
-        content = raw.strip() or None
-        changed = content != (description_caption_content(pic_db.description) or None)
+        # An emptied file is a cleared description, which the captioner
+        # leaves alone; NULL would ask it to caption the picture again.
+        content = raw.strip()
+        changed = content != description_caption_content(pic_db.description)
         if changed:
             pic_db.description = content
             _logger.info(

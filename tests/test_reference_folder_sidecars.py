@@ -40,6 +40,7 @@ from pixlstash.server import Server
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
 from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils import caption_file_utils, reference_folder_validator
@@ -1611,6 +1612,82 @@ def test_a_description_edit_with_a_base_over_a_file_changed_outside_is_refused_o
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
     assert resp.status_code == 200, resp.text
     assert _read(paths["description"]) == "A tabby."
+
+
+def _waiting_for_a_caption(server, pic_ids):
+    """Which of *pic_ids* the captioner's finder would hand out."""
+    rows = server.vault.db.run_immediate_read_task(
+        lambda s: MissingDescriptionFinder._fetch_missing_descriptions(s, 100)
+    )
+    return sorted(pic.id for pic in rows if pic.id in pic_ids)
+
+
+def test_a_cleared_description_stays_cleared_through_its_description_file(
+    server, tmp_path
+):
+    """A clear is stored as "", which the captioner leaves alone, and the
+    metadata import reads the emptied file it writes back as cleared too.
+    A picture with no description (NULL) is still captioned."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description="A cat.")
+    description_file = os.path.splitext(img)[0] + "_description.txt"
+    _write(description_file, "A cat.")
+    _set_picture_sidecars(server, pic_id, description_file=description_file)
+    never_captioned = _index_picture(
+        server, folder_id, _make_image(folder_dir, "dog.png")
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": ""})
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == ""
+    assert _read(description_file) == ""
+    assert _waiting_for_a_caption(server, {pic_id, never_captioned}) == [
+        never_captioned
+    ]
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/metadata/import",
+        json={"scope_path": folder_dir, "types": ["descriptions"]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == ""
+    assert _waiting_for_a_caption(server, {pic_id, never_captioned}) == [
+        never_captioned
+    ]
+
+
+def test_scan_reads_an_emptied_description_file_as_cleared(server, tmp_path):
+    """A description file the picture tracks, emptied outside PixlStash, is a
+    clear: the scan stores "", not NULL, so the captioner leaves it alone."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    pic_id, _ = _changed_outside(server, folder_id, folder_dir, None, ("A cat.", ""))
+
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture(server, pic_id).description == ""
+    assert _waiting_for_a_caption(server, {pic_id}) == []
+
+
+def test_a_description_edit_reads_in_an_emptied_description_file_as_cleared(
+    server, tmp_path
+):
+    """The edit's read-in of a file emptied outside stores "", not NULL."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, _ = _changed_outside(server, folder_id, folder_dir, None, ("A cat.", ""))
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+
+    assert resp.status_code == 409, resp.text
+    assert _picture(server, pic_id).description == ""
+    assert _waiting_for_a_caption(server, {pic_id}) == []
 
 
 def _mapped_folder(server, tmp_path, monkeypatch):

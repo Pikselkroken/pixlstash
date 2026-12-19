@@ -7109,6 +7109,10 @@ and updates `file_path` on the existing row instead.
   reads a changed description file in and answers 409, so the owner saves
   again over what it says (`read_in_outside_description`); a
   pending-description sentinel never reaches a file (`description_caption_content`); a
+  recorded description file that is empty, as a clear in PixlStash writes it,
+  is read back by the scan, the edit's read-in and the metadata import as a
+  cleared description (`""`), never as NULL, which asks the captioner to write
+  one again (an empty file the picture never recorded stays nothing to read); a
   caption holding U+FFFD, from a build that read every file as UTF-8, gets those
   characters back from its unchanged recorded file on the next scan, the owner's
   other edits kept (`_restore_misread_captions`); and one

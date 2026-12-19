@@ -387,6 +387,41 @@ describe("LightboxDescriptionPanel - a description that changed during the edit"
   });
 });
 
+describe("LightboxDescriptionPanel - clearing a description", () => {
+  async function saveEmpty(image) {
+    const w = mountPanel({ image });
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("  ");
+    await area.trigger("keydown.enter");
+    await Promise.resolve();
+    await w.vm.$nextTick();
+    return w;
+  }
+
+  it("a clear is saved as an empty description, not as none", async () => {
+    const w = await saveEmpty(IMAGE);
+
+    expect(patchPicture).toHaveBeenCalledWith(7, {
+      description: "",
+      base_description: "a quiet harbour",
+    });
+    expect(w.emitted("update-description").at(-1)).toEqual([7, ""]);
+    w.unmount();
+  });
+
+  it("an empty save over no description keeps none", async () => {
+    const w = await saveEmpty({ id: 7, description: null });
+
+    expect(patchPicture).toHaveBeenCalledWith(7, {
+      description: null,
+      base_description: null,
+    });
+    w.unmount();
+  });
+});
+
 describe("LightboxDescriptionPanel - Description and Text tabs (#1197)", () => {
   const word = (text, matched = false) => ({
     text,
