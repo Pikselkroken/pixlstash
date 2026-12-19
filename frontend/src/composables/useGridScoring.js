@@ -692,7 +692,25 @@ export function useGridScoring({
           return !matches;
         })
         .map(([id]) => id);
-      if (leavingIds.length) removeImagesById(leavingIds);
+      // A stack's card stands for every member, and another member may still
+      // match (the server picks the cover from the matching members). So a
+      // stack card is not dropped: the grid refetches to show what is left.
+      const stackCardIds = new Set(
+        allGridImages.value
+          .filter((img) => Number(img?.stack_count ?? img?.stackCount ?? 0) > 1)
+          .map((img) => String(img.id)),
+      );
+      const stackLeaving = leavingIds.filter((id) =>
+        stackCardIds.has(String(id)),
+      );
+      const singleLeaving = leavingIds.filter(
+        (id) => !stackCardIds.has(String(id)),
+      );
+      if (singleLeaving.length) removeImagesById(singleLeaving);
+      if (stackLeaving.length) {
+        preserveScrollOnNextFetch.value = true;
+        debouncedFetchAllGridImages();
+      }
     }
 
     if (emitRefreshSidebar) {

@@ -30,6 +30,7 @@ function makeHarness() {
     );
   });
   const skipNextWsRefresh = ref(false);
+  const debouncedFetchAllGridImages = vi.fn();
   const scoring = useGridScoring({
     backendUrl: "",
     allGridImages,
@@ -50,14 +51,20 @@ function makeHarness() {
     guestConsentBannerVisible: ref(false),
     pendingGuestScoreIntent: ref(null),
     emit: vi.fn(),
-    debouncedFetchAllGridImages: vi.fn(),
+    debouncedFetchAllGridImages,
     fetchImageInfo: vi.fn(),
     rebuildGridImagesFromLastFetch: vi.fn(),
     triggerNewImageHighlight: vi.fn(),
     updateVisibleThumbnails: vi.fn(),
     removeImagesById,
   });
-  return { scoring, allGridImages, removeImagesById, skipNextWsRefresh };
+  return {
+    scoring,
+    allGridImages,
+    removeImagesById,
+    skipNextWsRefresh,
+    debouncedFetchAllGridImages,
+  };
 }
 
 beforeEach(() => {
@@ -139,6 +146,22 @@ describe("scoring while a score range filter is on", () => {
     useFilterStore().minScoreFilter = 3;
     await h.scoring.applyScoresByEntries([["2", 0]]);
     expect(h.removeImagesById).toHaveBeenCalledWith(["2"]);
+  });
+
+  it("refetches instead of dropping a stack whose cover leaves the range", async () => {
+    const h = makeHarness();
+    h.allGridImages.value = [
+      { id: 1, score: 4, idx: 0, stack_id: 9, stack_count: 3 },
+      { id: 2, score: 4, idx: 1 },
+    ];
+    useFilterStore().minScoreFilter = 3;
+    await h.scoring.applyScoresByEntries([
+      ["1", 1],
+      ["2", 1],
+    ]);
+    expect(h.removeImagesById).toHaveBeenCalledWith(["2"]);
+    expect(h.allGridImages.value.map((i) => i.id)).toEqual([1]);
+    expect(h.debouncedFetchAllGridImages).toHaveBeenCalled();
   });
 
   it("keeps a picture scored inside the range", async () => {
