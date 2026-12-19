@@ -3,6 +3,7 @@
 import cv2
 import functools
 import hashlib
+import logging
 import os
 import piexif
 import piexif.helper
@@ -19,7 +20,7 @@ from io import BytesIO
 from typing import BinaryIO, Optional
 
 import numpy as np
-from PIL import ExifTags, Image
+from PIL import ExifTags, Image, ImageFile, PngImagePlugin
 
 try:
     from PIL.TiffImagePlugin import IFDRational
@@ -29,6 +30,7 @@ except Exception:  # pragma: no cover - optional import
 from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
 from pixlstash.services import model_mover
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
@@ -114,6 +116,59 @@ RENDER_CACHE_SUFFIXES = (
     "_watermarked",
     "_oriented",
 )
+
+
+class _PngStreamSkippingLargeText(PngImagePlugin.PngStream):
+    """Pillow's PNG chunk reader, but it skips a compressed text chunk whose
+    text is over ``PngImagePlugin.MAX_TEXT_CHUNK`` instead of failing.
+
+    Pillow refuses the whole picture over such a chunk, such as a large
+    workflow a generation tool wrote as ``zTXt`` or ``iTXt``, so every reader
+    here refused a valid picture. Pillow still stops decompressing at the
+    limit, so its guard against decompression bombs holds. Only that chunk's
+    text is missing from ``info``. Pillow's own way to skip it,
+    ``ImageFile.LOAD_TRUNCATED_IMAGES``, also accepts truncated pixel data in
+    the whole process.
+    """
+
+    def chunk_zTXt(self, pos: int, length: int) -> bytes:
+        return self._skip_text_over_limit("zTXt", super().chunk_zTXt, pos, length)
+
+    def chunk_iTXt(self, pos: int, length: int) -> bytes:
+        return self._skip_text_over_limit("iTXt", super().chunk_iTXt, pos, length)
+
+    def _skip_text_over_limit(
+        self,
+        chunk_type: str,
+        read_chunk: Callable[[int, int], bytes],
+        pos: int,
+        length: int,
+    ) -> bytes:
+        try:
+            return read_chunk(pos, length)
+        except ValueError as exc:
+            if "MAX_TEXT_CHUNK" not in str(exc):
+                raise
+        # Read again: the CRC check that follows needs the chunk's bytes.
+        self.fp.seek(pos)
+        data = ImageFile._safe_read(self.fp, length)
+        keyword = data[:80].split(b"\0", 1)[0].decode("latin-1")
+        name = getattr(self.fp, "name", None)
+        # A picture read from memory is read again from its file, which names it.
+        logger.log(
+            logging.WARNING if name else logging.DEBUG,
+            "Skipped the %s text chunk %r of %s: its text is over Pillow's "
+            "limit of %d bytes once decompressed",
+            chunk_type,
+            keyword,
+            name or "a PNG read from memory",
+            PngImagePlugin.MAX_TEXT_CHUNK,
+        )
+        return data
+
+
+# Every Pillow open of a PNG in this process reads its chunks through this.
+PngImagePlugin.PngStream = _PngStreamSkippingLargeText
 
 
 class ImageUtils:
@@ -707,7 +762,7 @@ class ImageUtils:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp_path, path)
+            replace_file(tmp_path, path)
             return path
         except Exception as exc:
             logger.warning("Failed to write %s: %s", path, exc)
@@ -1507,7 +1562,7 @@ class ImageUtils:
                 if not move:
                     f.write(image_bytes)
             if move:
-                os.replace(move_from, full_path)
+                replace_file(move_from, full_path)
         except BaseException:
             # An empty or half-written claim would stay in the library as a
             # picture with no row.

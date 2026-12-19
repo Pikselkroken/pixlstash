@@ -17,8 +17,10 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureLikenessQueue
 from pixlstash.services.builtin_models import builtin_model_dir
+from pixlstash.services.model_mover import discard_partial
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -95,6 +97,9 @@ class ImageEmbeddingTask(BaseTask):
         self._batch = batch or []
         self.model = None
         self._last_backend_error_log_at = 0.0
+        # Pictures CLIP gave a NaN or infinite vector for; the finder leaves
+        # them out for the rest of the session.
+        self._non_finite_pids: set[int] = set()
 
         # Preloading state - images loaded from disk in on_queued() so I/O
         # overlaps with the previous task's GPU inference.
@@ -475,18 +480,10 @@ class ImageEmbeddingTask(BaseTask):
                 try:
                     with open(partial, "wb") as file_handle:
                         file_handle.write(body)
-                    os.replace(partial, model_path)
+                    replace_file(partial, model_path)
                 except OSError:
                     # A full disk would otherwise keep the cut-off file.
-                    try:
-                        os.remove(partial)
-                    except OSError as rm_exc:
-                        logger.warning(
-                            "ImageEmbeddingTask: could not remove %s after a "
-                            "failed write: %s",
-                            partial,
-                            rm_exc,
-                        )
+                    discard_partial(partial)
                     raise
 
             with open(model_path, "rb") as file_handle:
@@ -604,7 +601,11 @@ class ImageEmbeddingTask(BaseTask):
         changed = self._process_preloaded(
             preloaded, started_at=started_at, preload_wait_s=preload_wait_s
         )
-        return {"changed_count": len(changed), "changed": changed}
+        return {
+            "changed_count": len(changed),
+            "changed": changed,
+            "deferred": sorted(self._non_finite_pids),
+        }
 
     def _process_preloaded(
         self,
@@ -768,6 +769,15 @@ class ImageEmbeddingTask(BaseTask):
             scores = data["scores"]
 
             final_emb = embs[0] if len(embs) == 1 else np.mean(embs, axis=0)
+            if not np.isfinite(final_emb).all():
+                # Stored, it would score NaN, which SQLite keeps as NULL: "not
+                # scored yet", so the picture is selected again every sweep.
+                # It gets a failed picture's row, but the file decoded, so its
+                # perceptual hash is kept.
+                self._non_finite_pids.add(pid)
+                (failure,) = self._build_failure_updates({pid})
+                updates.append((*failure[:3], data.get("phash")))
+                continue
             norm = np.linalg.norm(final_emb)
             if norm > 0:
                 final_emb = final_emb / norm
@@ -776,8 +786,8 @@ class ImageEmbeddingTask(BaseTask):
             emb_bytes = np.asarray(final_emb, dtype=np.float32).tobytes()
             updates.append((pid, emb_bytes, final_score, data.get("phash")))
 
-        processed_pids = set(pid_updates.keys())
-        failed_pids = batch_pids - processed_pids
+        processed_pids = set(pid_updates.keys()) - self._non_finite_pids
+        failed_pids = batch_pids - set(pid_updates.keys())
         if failed_pids:
             updates.extend(self._build_failure_updates(failed_pids))
 
@@ -810,6 +820,13 @@ class ImageEmbeddingTask(BaseTask):
                 "ImageEmbeddingTask: Marked %s pictures as failed: %s",
                 len(failed_pids),
                 failed_files,
+            )
+        if self._non_finite_pids:
+            logger.warning(
+                "ImageEmbeddingTask: CLIP returned a non-finite embedding for %d "
+                "pictures on %s; they are left unembedded until a restart.",
+                len(self._non_finite_pids),
+                getattr(self._clip_workflow, "device", "unknown"),
             )
 
         return changed
