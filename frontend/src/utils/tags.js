@@ -11,6 +11,60 @@ export function isSentinelTag(name) {
   return typeof name === 'string' && name.startsWith('__tag');
 }
 
+// The server's normal form for a tag, step for step (`normalise_tag` in
+// pixlstash/services/tag_group_defaults.py, which says why each step is there).
+// The same invisible characters are dropped.
+const IGNORABLE_TAG_CHARS =
+  // eslint-disable-next-line no-misleading-character-class -- every character is matched on its own, to drop it
+  /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufff8\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e001f}\u{e0080}-\u{e00ff}\u{e01f0}-\u{e0fff}]/gu;
+// Where the fullwidth and halfwidth forms are.
+const WIDTH_FORMS = /[\u3000\uff01-\uffee]/g;
+// NFKC gives each form the character the server maps it to, but for these:
+// a halfwidth Hangul letter is a narrow compatibility jamo (U+3131 on), where
+// NFKC gives a conjoining one, and the fullwidth macron is U+00AF.
+const HALFWIDTH_HANGUL = [
+  [0xffa1, 0xffbe, 0x3131],
+  [0xffc2, 0xffc7, 0x314f],
+  [0xffca, 0xffcf, 0x3155],
+  [0xffd2, 0xffd7, 0x315b],
+  [0xffda, 0xffdc, 0x3161],
+];
+// Python's `str.split()` also splits on U+001C-001F and U+0085.
+// eslint-disable-next-line no-control-regex -- the separators Python splits on
+const WHITESPACE = /[\s\x1c-\x1f\x85]+/u;
+
+function usualWidth(ch) {
+  const code = ch.codePointAt(0);
+  if (code === 0xffe3) return '\u00af';
+  for (const [start, end, to] of HALFWIDTH_HANGUL) {
+    if (code >= start && code <= end) return String.fromCodePoint(to + code - start);
+  }
+  return ch.normalize('NFKC');
+}
+
+/**
+ * A tag in the form the server stores it: no invisible characters, the usual
+ * width, underscores as spaces, lower case, single spaces, NFC. Compare a tag
+ * someone typed or configured with stored tags in this form, or "long_hair"
+ * never finds the "long hair" the server made of it. A pending-retag sentinel
+ * stays as it is, as it does on the server.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export function normaliseTag(name) {
+  if (isSentinelTag(name)) return name;
+  return String(name || '')
+      .replace(IGNORABLE_TAG_CHARS, '')
+      .replace(WIDTH_FORMS, usualWidth)
+      .replaceAll('_', ' ')
+      .toLowerCase()
+      .split(WHITESPACE)
+      .filter(Boolean)
+      .join(' ')
+      .normalize('NFC');
+}
+
 /**
  * Returns a user-friendly display label for a tag name.
  * Sentinel tags are converted to readable strings; all others are returned unchanged.

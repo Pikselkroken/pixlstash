@@ -209,6 +209,16 @@ describe("several pictures' tags", () => {
     expect(document.activeElement).toBe(input.element);
   });
 
+  it("complete a tag typed with an underscore to the stored spelling", async () => {
+    const wrapper = await mountTags([1, 2, 3]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    await input.setValue("Film_G");
+    await flush();
+    const options = wrapper.findAll('[role="option"]');
+    expect(options.map((o) => o.text())).toEqual(["film grain412Tab"]);
+  });
+
   it("leave an input method's Tab to it", async () => {
     const wrapper = await mountTags([1, 2, 3]);
     const input = wrapper.find(".rail-tags__input");
@@ -613,6 +623,21 @@ describe("selecting tags", () => {
     await flush();
     expect(chip(wrapper, "desk").exists()).toBe(false);
     expect(chip(wrapper, "lamp").exists()).toBe(true);
+  });
+
+  it("keeps a just-added tag in sight in the form the server stored it", async () => {
+    const prefs = useUserPrefsStore();
+    prefs.hiddenTags = ["long hair"];
+    prefs.applyTagFilter = true;
+    const wrapper = await mountTags([5]);
+    // The server stores "Long_Hair" as "long hair".
+    bulkFetchTags.mockResolvedValue([
+      { id: 5, tags: [{ id: 51, tag: "rain" }, { id: 55, tag: "long hair" }] },
+    ]);
+    await wrapper.find(".rail-tags__input").setValue("Long_Hair");
+    await wrapper.find(".rail-tags__input").trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(chip(wrapper, "long hair").exists()).toBe(true);
   });
 });
 

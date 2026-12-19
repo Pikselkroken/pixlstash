@@ -2,9 +2,8 @@ import { bulkAddTag, bulkFetchTags, bulkRemoveTag } from "../api/tags";
 import { newOperationBatchId } from "../utils/apiClient";
 import { errorDetail } from "../utils/apiError";
 import { LOCKED_SKIP_NOTICE_KEY, lockedSkipSentence } from "../utils/dedup";
+import { normaliseTag } from "../utils/tags";
 import { useNoticeStore } from "../stores/useNoticeStore";
-
-const fold = (name) => String(name || "").trim().toLowerCase();
 
 /**
  * The lightbox's Q and R (#3898): put one tag on one picture, or take it off.
@@ -27,11 +26,13 @@ export function useTagShortcuts({ onApplied = () => {} } = {}) {
   async function run(pictureId, tag, addOnly) {
     const rows = await bulkFetchTags([pictureId]);
     if (!rows?.[0]) throw new Error("The picture is not in the library.");
-    // Every spelling of it: tags are case-sensitive on the server, and a
-    // "Hair" left beside a removed "hair" would still read as tagged.
+    // Every spelling of it, in the form the server stores a tag: a key set
+    // to "long_hair" put "long hair" there, and an older "Hair" left beside
+    // a removed "hair" would still read as tagged.
+    const wanted = normaliseTag(tag);
     const stored = (rows[0].tags || [])
       .map((t) => (typeof t === "string" ? t : t?.tag))
-      .filter((name) => fold(name) === fold(tag));
+      .filter((name) => normaliseTag(name) === wanted);
     if (stored.length && addOnly) return;
 
     const batchId = newOperationBatchId();

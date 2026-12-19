@@ -72,6 +72,21 @@ describe("TagKeyRows", () => {
     expect(wrapper.find(".tag-keys__assign").exists()).toBe(false);
   });
 
+  it("ticks a key on the form the server stored its tag in", async () => {
+    // The server stores "long_hair" as "long hair".
+    const wrapper = await mountRows(["long_hair", "tag"], {
+      applied: ["bird", "long hair", "__tag"],
+      library: [...LIBRARY, { tag: "long hair", count: 40 }],
+    });
+    expect(rows(wrapper)).toEqual([
+      ["long_hair", "true"],
+      ["tag", "false"],
+    ]);
+    await wrapper.find(".tag-keys__edit").trigger("click");
+    await wrapper.find(".tag-keys__input").setValue("long_h");
+    expect(offered(wrapper)).toEqual(["long hair"]);
+  });
+
   it("puts Assign aside while a tag is typed", async () => {
     const wrapper = await mountRows(["", ""], { typing: true });
     expect(assign(wrapper)).toEqual([]);

@@ -674,7 +674,11 @@ import { useWsStore } from "../../stores/useWsStore";
 import { useContextMenuAt } from "../../composables/useContextMenuAt";
 import { errorDetail } from "../../utils/apiError";
 import { hasNativeCopyContext, isTypingTarget } from "../../utils/dom.js";
-import { formatSentinelTag, isSentinelTag } from "../../utils/tags.js";
+import {
+  formatSentinelTag,
+  isSentinelTag,
+  normaliseTag,
+} from "../../utils/tags.js";
 import { chipText, colourKey, NEUTRAL_KEYS } from "../../utils/tagColour.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { vSubmenuFit } from "../../utils/submenuFit";
@@ -798,7 +802,8 @@ const isAnomaly = (name) => anomalies.value.has(fold(name));
 const isBoxed = (name) => props.boxedTags.has(fold(name));
 
 // The reader's hidden tags, while their filter is on. A tag added here stays
-// in sight until the selection changes, or it would vanish as it is typed.
+// in sight until the selection changes, or it would vanish as it is typed. It
+// is kept in the form the server stores it, which may not be how it was typed.
 const keptInSight = ref(new Set());
 const hiddenTagKeys = computed(() =>
   userPrefsStore.applyTagFilter
@@ -806,11 +811,12 @@ const hiddenTagKeys = computed(() =>
     : new Set(),
 );
 const isHidden = (name) =>
-  hiddenTagKeys.value.has(fold(name)) && !keptInSight.value.has(fold(name));
+  hiddenTagKeys.value.has(fold(name)) &&
+  !keptInSight.value.has(normaliseTag(name));
 
 function keepInSight(names) {
   const next = new Set(keptInSight.value);
-  for (const name of names) next.add(fold(name));
+  for (const name of names) next.add(normaliseTag(name));
   keptInSight.value = next;
 }
 
@@ -1445,7 +1451,8 @@ const suggestionIndex = ref(-1);
 const dismissedFor = ref(null);
 const listId = `rail-tag-suggestions-${(listSerial.n += 1)}`;
 
-const query = computed(() => draft.value.trim().toLowerCase());
+// In the form the server stores a tag, so "long_h" completes to "long hair".
+const query = computed(() => normaliseTag(draft.value));
 
 /**
  * Library tags that start with what is typed, none the whole selection
@@ -1461,7 +1468,10 @@ const suggestions = computed(() => {
   return library.value
     .filter((item) => {
       const tag = String(item?.tag || "").toLowerCase();
-      return tag.startsWith(query.value) && coverage.get(tag) !== total;
+      return (
+        normaliseTag(item?.tag).startsWith(query.value) &&
+        coverage.get(tag) !== total
+      );
     })
     .sort((a, b) => (b.count || 0) - (a.count || 0))
     .slice(0, SUGGESTIONS)
@@ -1729,7 +1739,8 @@ const keyRows = computed(() => ({
 const { toggle: switchTag } = useTagShortcuts({
   onApplied(change) {
     emit("tags-applied", change);
-    const known = library.value.some((row) => fold(row.tag) === fold(change.tag));
+    const stored = normaliseTag(change.tag);
+    const known = library.value.some((row) => normaliseTag(row.tag) === stored);
     if (!known) void fetchLibrary({ force: true });
     // Another picture may be open by now; its tags did not change.
     if (!change.pictureIds.includes(pictureIds.value[0])) return;

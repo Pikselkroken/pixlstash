@@ -118,6 +118,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { isImeKey } from "../../utils/keyboard";
+import { normaliseTag } from "../../utils/tags";
 import KeyCap from "../widgets/KeyCap.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 
@@ -141,7 +142,9 @@ const props = defineProps({
 /** `toggle`: `{ tag, pictureId, addOnly }`, a tag to switch on a picture. */
 const emit = defineEmits(["toggle"]);
 
-const fold = (name) => String(name || "").trim().toLowerCase();
+// The form the server stores a tag in: a key set to "long_hair" is ticked on
+// the "long hair" the server made of it, and completes to it.
+const fold = normaliseTag;
 
 const prefs = useUserPrefsStore();
 const ready = computed(() => prefs.tagShortcutsLoaded);
