@@ -335,6 +335,26 @@ note; a permission repair is offered first, as `boot()` does. Only an unrelated
 failure goes to the splash. The overlay fallback is skipped, for the same
 reason as the database case.
 
+**A start has 120 seconds to answer `/version`, except while the library is
+upgraded.** Stopping an upgrade does not help: the vault's Alembic upgrade
+runs in one transaction and rolls back, so the next start begins it again. So
+before the backend upgrades an existing vault or hub it prints
+`PIXLSTASH_LIBRARY_UPGRADE=started` on stderr, and `...=finished` when the
+upgrade is over (`pixlstash/upgrade_notice.py`; only under
+`PIXLSTASH_INSTALL_TYPE=electron`, and only when an upgrade is pending, so a
+new library or one that is up to date prints nothing). `ServerProcess` reads
+the record line by line on both streams (`UpgradeMarkerReader`), not from the
+4000-character output tail, which a long upgrade's log pushes it out of. While
+the record says an upgrade runs, `pollHealth` moves its deadline forward, so the
+upgrade is never cut off and the start has its full 120 seconds after it. The
+splash and the setup screen show "Upgrading your library" in that time (phase
+`upgrading`, then `starting` again). A crash still ends the wait at once, and
+Quit stops the backend and exits. A start that runs out of time with no upgrade
+running fails with `StartupTimeoutError`, and with a GPU overlay active it
+falls back to the CPU like a crash, because a GPU runtime that hangs looks
+exactly like that. Only the three typed errors above skip the fallback
+(`overlayMayBeAtFault`).
+
 Subsequent launches see the config exists → no steps to run → straight into the
 library.
 
