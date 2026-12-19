@@ -794,7 +794,7 @@ def create_router(server) -> APIRouter:
                 select(ReferenceFolder).order_by(ReferenceFolder.id)
             ).all()
 
-        folders = server.vault.db.run_task(fetch, priority=DBPriority.IMMEDIATE)
+        folders = server.vault.db.run_immediate_read_task(fetch)
         has_pending = any(
             f.status == ReferenceFolderStatus.PENDING_MOUNT for f in folders
         )
