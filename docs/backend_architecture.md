@@ -619,6 +619,7 @@ Stack placement for these graphs therefore does **not** come from `build_stack_f
 | Interrupted (`execution_interrupted`, which ComfyUI files under status `error`) | the same; `_extract_history_status_and_error` answers `interrupted` | `Interrupted at <node>` | true |
 | Taken off the queue before its turn, or ComfyUI restarted (in neither `/queue` nor `/history`) | `_wait_for_comfyui_outputs`, at the next queue check | `ComfyUI no longer has this run: ...` | true |
 | ComfyUI stopped answering | `_fetch_comfyui_history` | `ComfyUI stopped answering before the run finished` (the exception's `detail`, never `502: ...`) | false |
+| A face of several failed (`RunRequest.faces`) | `_process_comfyui_outputs`, off `face_nodes` | `Face 2 of 3: <the node's failure>`, and that the faces done before it are kept as a new picture, whose id is in the outcome's `picture_ids`. An interrupted run keeps none | false |
 | Finished, nothing to import | `_process_comfyui_outputs` | what ComfyUI dropped at validation (`rejected`), else `ComfyUI finished without outputs.` | false |
 | Refused at validation (`POST /prompt` answers 400) | `_submit_comfyui_prompt`, before any prompt id exists | no event: the run route answers 502 with `format_prompt_rejection`'s sentence, or, when earlier runs of the batch were queued, `status: "partial"` with it in `error` | - |
 | The library was switched away before the outputs were imported | `_process_comfyui_outputs` | no event (the tabs are on another library): only the kept outcome, `The library changed before this run's outputs were imported` | false |
@@ -1453,6 +1454,8 @@ The retry lives in `run()` rather than in the worker loop so a task settles — 
 Long-running work threads the event downward as a `stop_event`: `DescriptionTask` passes its own to `DescriptionWorkflow.generate_batch()`, which checks it per picture and hands it to the plugin, so a shutdown stops between images instead of running a 32-image JoyCaption batch out. **The event is a parameter, never workflow state:** with CPU spillover the batch runs on a `DescriptionWorkflow` that `InferenceEngine.description_workflow` builds fresh on every access, so an event stored on the workflow would be set on an object nobody is running. (`TagTask` does not yet pass one to `TaggingWorkflow.tag_images`; the same treatment is owed there.)
 
 The write path has to tell the two apart. Blanking a description is how a picture the model genuinely cannot caption stops being retried for ever — `MissingDescriptionFinder` selects only `NULL` or a `__description::` sentinel, so an empty string is a permanent, silent exclusion. A cancel says nothing about the pictures it skipped, so `DescriptionTask` persists nothing for them and the finder picks them up on the next sweep; a real failure still clears.
+
+**A picture that moved is not a failure either.** The layout engine files a new picture seconds after its import, often while a stage still holds the old path. `hold_if_unreachable`, which every stage asks before it stores "nothing here", also answers `True` for a file that is missing because PixlStash moved it (`VaultDatabase.picture_moved_from`, wired by the `Vault` with its image root: the row names another path, or the move journal names this one). The stage writes nothing, the picture is not held, and the next sweep reads it at the new path.
 
 **A description is written only over the one the batch read.** `DescriptionTask` keeps the description each picture was handed with, and its write on the writer thread skips a picture whose row no longer holds it. A batch can run for minutes on a slow model, and a person's caption edit or request for another engine's caption is a write on the same writer thread, so it is either already in the row when the batch compares or lands after the batch's write. The comparison is made inside the write: a check made before queuing it would miss an edit queued between the two.
 
@@ -3947,12 +3950,17 @@ changes the file does not re-seed. The Z-Image Face Detailer declares *Keep
 lowered eyes* and its redraw strength this way, and so does the Krea 2 Face
 Detailer (the same chain on Krea 2 Turbo, its Qwen3-VL encoder and the Qwen
 VAE, 8 steps, redraw strength 0.6, without Z-Image's Canny control net). Both
-declare `"pixlstash_workflow_type": "detailer"`, the card type Detail face
+declare `"pixlstash_workflow_type": "detailer"`, the card type Detail faces
 lists them by. Its `StringConcatenate`
 puts the run's prompt (`string_a`) before the expression its describer reads
 off the crop, and `prompt_text_target` writes a typed prompt into `string_a`
-rather than cutting the joined text. Its mask is the run's `selection`: the
-Edit tab's Detail face tool sends a face's box from
+rather than cutting the joined text. `pixlstash_expression_input` names the
+input a typed expression goes in (`{node, input}`): `set_expression` writes the
+words there and drops the describer and whatever only it read, so its vision
+model is neither loaded nor judged missing. `resolve_source` sanitises every
+`pixlstash_` key out of the graph, so it hands both of these on as
+`Source.hints`, and `_plan` puts them back while the words are placed. Its mask is the run's `selection`:
+the Edit tab's Detail faces tool sends a face's box from
 `POST /pictures/{id}/faces/detail-boxes` (a POST because it can queue GPU
 work and write), which answers each stored face's box widened without
 the 64 px round-up (`services.face_detail_boxes`); the stored box is 2.7 to
@@ -11962,6 +11970,33 @@ repair is a registry entry plus its `RunGroup` field. Three ship:
   equivalent that makes the same picture.
 - **A repaired run lands on its own card**, for the reason a bypassed one does:
   deleting a node changes the topology.
+
+#### A run of several faces
+
+A face detailer redraws one face. `RunRequest.faces` runs it once per face in
+**one ComfyUI prompt** (`services/face_passes.py`), so the run log, the VRAM
+lease, the stop and the import see one run. `_plan_faces` plans each face as
+the run it would be alone (`_plan` on a copy of the request with that face's
+selection, LoRA, values, prompt and expression, all on one `object_info`
+read), and answers one group holding every face's reasons. `_submit_every`
+uploads each face's masked picture, fills each graph, and `chain` joins them:
+
+- Pass *k* reads its mask from its own upload and its picture from what pass
+  *k - 1* would have saved. The faces are found once, on the original: a redraw
+  does not move them.
+- Its nodes are named `face<k>-<id>`, which is how `pass_of` tells the face a
+  run is on (`live_runs`' label). Nodes alike in class and inputs, the model
+  loaders, are one node.
+- Only the last pass keeps its `SaveImage`. The others end in a `PreviewImage`,
+  a temp file nothing collects, unless a later face fails: then the newest one
+  is imported in the run's place.
+- A pass takes only the nodes its saved picture is made from, so no other
+  output is written once per face.
+- `count` times the faces is held to `MAX_RUNS_PER_REQUEST`.
+- A graph without exactly one `SaveImage`, or whose saved picture does not come
+  from the one it is fed, is refused (`faces_not_chained`).
+- The pictures are filed on the workflow that ran, automatic ones included: the
+  joined graph reduces to a workflow nobody has.
 
 #### A run without the blank picture
 

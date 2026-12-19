@@ -533,8 +533,8 @@
           picture there, or press Crop again to stop.
         </p>
         <p v-else-if="facePicking" class="edit-note">
-          Picking a face. Click one on the picture and press Detail face…
-          there, or press Detail face here again to stop.
+          Picking faces. Click one on the picture and press Detail face…
+          there, or press Detail faces here again to stop.
         </p>
         <p v-else-if="needsExtension" id="edit-run-extend-why" class="edit-note">
           Drag an edge out to say where.

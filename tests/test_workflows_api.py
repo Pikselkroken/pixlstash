@@ -142,6 +142,7 @@ from pixlstash.services.workflow_run_service import (
     MISSING_NODES,
     Reason,
     apply_prompts,
+    set_expression,
     bypass_missing_loras,
     place_recipe_loras,
     repair,
@@ -6453,6 +6454,31 @@ def test_the_face_detailer_takes_the_runs_prompt_before_the_expression():
     del graph["pixlstash_prompt_input"]
     apply_prompts(graph, "thebaker", None)
     assert graph["pos"]["inputs"]["text"] == "thebaker"
+
+
+@pytest.mark.parametrize(
+    "name", [FACE_DETAILER_FILE, "Krea 2 Face Detailer (PixlStash).json"]
+)
+def test_a_typed_expression_replaces_the_describer(name):
+    """The words take the description's place, and the vision model leaves.
+
+    Wrong if the describer or its own text encoder is still in the graph: it
+    would be loaded, and judged missing, for an answer nothing reads."""
+    with open(
+        os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, name), encoding="utf-8"
+    ) as handle:
+        graph = json.load(handle)
+    assert "describe" in graph
+    assert set_expression(graph, "wide grin,\n eyes half closed")
+    assert graph["period"]["inputs"]["string"] == "wide grin, eyes half closed"
+    assert graph["join"]["inputs"]["string_b"] == ["period", 0]
+    assert not {"describe", "trim", "firm", "firmness", "kclip"} & set(graph)
+    # What draws the face is all still there, its own text encoder included.
+    assert {"clip", "crop", "pos", "sample", "save"} <= set(graph)
+    # A workflow that names no such input is left as it was.
+    bare = {k: v for k, v in graph.items() if k != "pixlstash_expression_input"}
+    kept = json.loads(json.dumps(bare))
+    assert not set_expression(bare, "a frown") and bare == kept
 
 
 def test_declared_default_pins_match_the_clients():
@@ -14779,6 +14805,325 @@ def test_a_selection_on_a_file_that_is_not_a_picture_is_refused_first(i2i):
     assert i2i.uploads == [] and i2i.submitted == []
 
 
+def _face(box, **own) -> dict:
+    return {
+        "selection": {"steps": [{"tool": "rect", "mode": "new", "box": box}]},
+        **own,
+    }
+
+
+def test_several_faces_are_one_prompt_each_starting_from_the_one_before(i2i):
+    """Three faces are one submission that saves one picture: each pass loads
+    its own mask, and draws on the picture of the pass before it.
+
+    Wrong if three prompts are queued, if a later pass reads the original
+    picture (the faces before it would be lost), or if two faces share a mask.
+    """
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces.png")
+    seen = _uploads_with_pixels(i2i)
+    steps = topology_node_labels(structural_document(i2i.graph))["3"]
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "values": [{"slot_label": steps, "input_name": "steps", "value": 11}],
+            "faces": [
+                _face([0, 0, 0.5, 1]),
+                _face(
+                    [0.5, 0, 0.5, 1],
+                    values=[{"slot_label": steps, "input_name": "steps", "value": 22}],
+                ),
+                _face([0.25, 0, 0.5, 1]),
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["status"], r.json()["runs"]) == ("success", 1), r.json()
+    assert len(i2i.submitted) == 1
+    graph = i2i.submitted[0]["graph"]
+    masks = [upload["pixels"][0, :, 3] == 0 for upload in seen]
+    assert [list(np.flatnonzero(mask)) for mask in masks] == [
+        list(range(0, 10)),
+        list(range(10, 20)),
+        list(range(5, 15)),
+    ]
+    samplers = ["3", "face2-3", "face3-3"]
+    loaders = ["5", "face2-5", "face3-5"]
+    assert [graph[node]["inputs"]["image"] for node in loaders] == [
+        upload["name"] for upload in seen
+    ]
+    assert [graph[node]["inputs"]["noise_mask"] for node in samplers] == [
+        [loader, 1] for loader in loaders
+    ]
+    assert [graph[node]["inputs"]["latent_image"] for node in samplers] == [
+        ["5", 0],
+        ["3", 0],
+        ["face2-3", 0],
+    ]
+    # A face's own value wins over the request's, for that face alone.
+    assert [graph[node]["inputs"]["steps"] for node in samplers] == [11, 22, 11]
+    # One checkpoint loader for all three, and one picture saved.
+    assert [
+        node
+        for node, held in graph.items()
+        if held["class_type"] == "CheckpointLoaderSimple"
+    ] == ["1"]
+    [saver] = [n for n, held in graph.items() if held["class_type"] == "SaveImage"]
+    assert graph[saver]["inputs"]["images"] == ["face3-3", 0]
+    # What the poller is told: the saved node alone is imported.
+    assert i2i.outputs[0][3] == [saver]
+
+
+def test_several_faces_take_the_skin_detail_drawn_again(i2i, monkeypatch):
+    """Detail faces on a skin-detail result: the poller gets the spec to draw on
+    the one finished picture beside the faces' nodes, and a spec that is not
+    one is refused before any face's picture is uploaded."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    followed = []
+    monkeypatch.setattr(
+        workflows_routes,
+        "_process_comfyui_outputs",
+        lambda *args, **kwargs: followed.append(kwargs),
+    )
+    body = {
+        "picture_ids": [_real_picture(i2i.server, i2i.tmp_path, "faces-skin.png")],
+        "target": RUN_WF,
+        "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+    }
+    bad = i2i.owner.post(f"{API}/workflows/run", json={**body, "skin_detail": "[]"})
+    assert bad.status_code == 422, bad.text
+    assert i2i.uploads == [] and i2i.submitted == []
+    spec = {"3": {"set_id": 1}}
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json={**body, "skin_detail": json.dumps(spec)}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "success", r.json()
+    [kwargs] = followed
+    assert kwargs["skin_detail"] == spec and len(kwargs["face_nodes"]) == 2
+
+
+def test_one_face_that_cannot_run_stops_them_all_before_an_upload(i2i):
+    """Nothing here reads MASK, so every face is refused: one group, the reason
+    said once, nothing uploaded or queued."""
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-unread.png")
+    body = {
+        "picture_ids": [picture],
+        "target": RUN_WF,
+        "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+    }
+    r = i2i.owner.post(f"{API}/workflows/run", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "refused", r.json()
+    [group] = r.json()["groups"]
+    assert [reason["code"] for reason in group["reasons"]] == ["mask_not_read"]
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_several_faces_need_a_workflow_that_saves_one_picture(i2i):
+    """With two savers there is no one picture for the next face to start from:
+    refused with the reason, while one face still runs."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    i2i.graph["9"] = json.loads(json.dumps(i2i.graph["4"]))
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-two-savers.png")
+    both = [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])]
+    refused = _preflight(i2i.owner, picture_ids=[picture], target=RUN_WF, faces=both)
+    assert refused["ok"] is False and refused["runs"] == 0, refused
+    [reason] = refused["groups"][0]["reasons"]
+    assert reason["code"] == "faces_not_chained" and "one picture" in reason["message"]
+    one = _preflight(
+        i2i.owner,
+        picture_ids=[picture],
+        target=RUN_WF,
+        selection=both[0]["selection"],
+    )
+    assert one["ok"] is True, one
+
+
+def test_a_face_takes_only_what_its_saved_picture_is_made_from(i2i):
+    """A preview beside the saver is not repeated per face, nor is anything else
+    the saved picture does not come from: it would be written once per face."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    i2i.graph["8"] = {"class_type": "PreviewImage", "inputs": {"images": ["5", 0]}}
+    info = {**I2I_OBJECT_INFO, "PreviewImage": {"input": {"required": {}}}}
+    i2i.monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url: (json.loads(json.dumps(info)), None),
+    )
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-preview.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+        },
+    )
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert [n for n, held in graph.items() if held["class_type"] == "PreviewImage"] == [
+        "face1-done"
+    ]
+
+
+def test_keeping_the_seed_keeps_it_for_every_face(i2i):
+    """`keep` is the picture's own seed on each face, not only the first one's:
+    wrong if a later face samples with the workflow graph's seed."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-keep.png")
+    own = json.loads(json.dumps(i2i.graph))
+    own["3"]["inputs"]["seed"] = 4242
+    i2i.monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda *args, **kwargs: (own, []),
+    )
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "seed_mode": "keep",
+            # Named, so the run is of this picture and not once per selection.
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": picture,
+                }
+            ],
+            "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+        },
+    )
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert [graph[n]["inputs"]["seed"] for n in ("3", "face2-3")] == [4242, 4242]
+
+
+def test_the_cap_on_runs_counts_every_face(i2i):
+    """Each face is a whole pass: 101 pictures of 2 faces is past the 200 one
+    request starts, and 100 is not."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-many.png")
+    body = {
+        "picture_ids": [picture],
+        "target": RUN_WF,
+        "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+    }
+    half = workflows_routes.MAX_RUNS_PER_REQUEST // 2
+    url = f"{API}/workflows/run/preflight"
+    assert i2i.owner.post(url, json={**body, "count": half}).status_code == 200
+    r = i2i.owner.post(url, json={**body, "count": half + 1})
+    assert r.status_code == 400 and "2 faces" in r.json()["detail"], r.text
+
+
+def test_a_typed_expression_reaches_the_graph_or_is_flagged(i2i):
+    """The pre-flight says whether the graph takes one; a run writes each
+    face's own, and one the graph has no place for is said, never dropped."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-expression.png")
+    body = {"picture_ids": [picture], "target": RUN_WF}
+    faces = [
+        _face([0, 0, 0.5, 1], expression="wide grin"),
+        _face([0.5, 0, 0.5, 1]),
+    ]
+    [group] = _preflight(i2i.owner, **body, faces=faces)["groups"]
+    assert group["prompt"]["expression_settable"] is False
+    assert {"code": "expression_not_applied"} in group["flags"]
+
+    i2i.graph["3"]["inputs"]["wording"] = "as it is"
+    i2i.graph["pixlstash_expression_input"] = {"node": "3", "input": "wording"}
+    [group] = _preflight(i2i.owner, **body, faces=faces)["groups"]
+    assert group["prompt"]["expression_settable"] is True
+    assert {"code": "expression_not_applied"} not in group["flags"]
+    r = i2i.owner.post(f"{API}/workflows/run", json={**body, "faces": faces})
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert [graph[node]["inputs"]["wording"] for node in ("3", "face2-3")] == [
+        "wide grin",
+        "as it is",
+    ]
+
+
+@pytest.mark.parametrize(
+    "name", [FACE_DETAILER_FILE, "Krea 2 Face Detailer (PixlStash).json"]
+)
+def test_a_shipped_detailer_runs_several_faces_as_it_declares(i2i, name):
+    """The built-in as filed, through the run route: the prompt goes before the
+    expression, and a typed expression takes the describer's place.
+
+    The file says where both go in its own top-level keys. Wrong if they are
+    lost on the way to the run: the prompt then replaces the joined text, the
+    expression with it, and a typed one has nowhere to go."""
+    workflow = comfyui_module.store_builtin_workflow(
+        i2i.server.hub, name, os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, name)
+    )
+    # No ComfyUI to ask: run unchecked, as the owner can choose to.
+    i2i.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (None, "not reachable")
+    )
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-shipped.png")
+    body = {
+        "picture_ids": [picture],
+        "target": workflow,
+        "allow_unchecked": True,
+        "prompt": "thebaker, a portrait",
+        "faces": [
+            _face([0, 0, 0.5, 1], expression="wide grin"),
+            _face([0.5, 0, 0.5, 1]),
+        ],
+    }
+    [group] = _preflight(i2i.owner, **body)["groups"]
+    assert group["prompt"]["expression_settable"] is True, group
+    assert group["prompt"]["positive_text"].startswith("Close-up photograph")
+    r = i2i.owner.post(f"{API}/workflows/run", json=body)
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert not [key for key in graph if key.startswith("pixlstash_")]
+    for node in ("join", "face2-join"):
+        assert graph[node]["inputs"]["string_a"] == "thebaker, a portrait"
+    assert graph["pos"]["inputs"]["text"] == ["join", 0]
+    assert graph["period"]["inputs"]["string"] == "wide grin"
+    assert "describe" not in graph
+    assert graph["face2-period"]["inputs"]["string"] == ["face2-firmness", 0]
+    assert graph["face2-describe"]["class_type"] == "TextGenerateV2"
+    assert graph["face2-crop"]["inputs"]["image"] == ["stitch_face", 0]
+
+
+@pytest.mark.parametrize("taken", ["face2-3", "face1-done"])
+def test_a_workflow_already_using_a_faces_node_name_is_refused(i2i, taken):
+    """The passes' nodes are named ``face<k>-<id>``. A workflow with a node of
+    that name would lose it to the next face's, and run a wrong prompt."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    # Read by the sampler, so it is in every pass.
+    i2i.graph[taken] = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "realvisxl.safetensors", "which": taken},
+    }
+    i2i.graph["3"]["inputs"]["model"] = [taken, 0]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-named.png")
+    body = {"picture_ids": [picture], "target": RUN_WF}
+    faces = [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])]
+    refused = _preflight(i2i.owner, **body, faces=faces)
+    [reason] = refused["groups"][0]["reasons"]
+    assert reason["code"] == "faces_not_chained" and taken in reason["message"]
+    assert _preflight(i2i.owner, **body, selection=faces[0]["selection"])["ok"]
+
+
+def test_faces_carry_their_own_selections_on_one_picture(i2i):
+    pictures = [_real_picture(i2i.server, i2i.tmp_path, f"f{n}.png") for n in (1, 2)]
+    faces = [_face([0, 0, 0.5, 1])]
+    for body in (
+        {"picture_ids": pictures, "faces": faces},
+        {"picture_ids": pictures[:1], "faces": faces, "selection": LEFT_HALF},
+    ):
+        r = i2i.owner.post(f"{API}/workflows/run", json={"target": RUN_WF, **body})
+        assert r.status_code == 422, r.text
+
+
 def test_a_masked_upload_still_names_the_picture_it_was_made_from():
     """A replay reads what a run loaded off the upload name (`_made_from`); the
     selection's digest on it must not hide the picture's content."""
@@ -15904,6 +16249,7 @@ def test_the_prompt_lands_in_the_graph_and_not_in_the_stored_document(runnable):
     assert group["prompt"] == {
         "positive_settable": True,
         "negative_settable": False,
+        "expression_settable": False,
         "positive_text": "the saved prompt",
         "enhancer": False,
         "enhancer_on": False,
