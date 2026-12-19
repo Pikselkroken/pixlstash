@@ -280,6 +280,8 @@ watch(
           <div class="smart-score-importance">
             <AppSelect
               compact
+              :label="`Importance of ${entry.tag}`"
+              hide-label
               :model-value="entry.weight"
               :options="smartScoreImportanceOptions"
               :disabled="smartScoreTagsLoading"

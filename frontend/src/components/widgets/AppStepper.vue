@@ -15,6 +15,7 @@
       :class="{ 'app-stepper__input--mono': mono }"
       type="text"
       inputmode="numeric"
+      :aria-label="ariaLabel"
       :value="modelValue"
       :disabled="disabled"
       @input="onInput"
@@ -46,6 +47,8 @@ const props = defineProps({
   width: { type: Number, default: 116 },
   // A port or an id takes the mono face (docs/design/buttons.md, "Fields").
   mono: { type: Boolean, default: false },
+  // The input's name: the row label beside the stepper is not tied to it.
+  ariaLabel: { type: String, default: undefined },
 });
 
 const emit = defineEmits(["update:modelValue"]);
