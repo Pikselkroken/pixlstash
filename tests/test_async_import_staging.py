@@ -38,6 +38,7 @@ from pixlstash.services import model_mover
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
+from pixlstash.utils import atomic_write
 from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
@@ -273,6 +274,82 @@ def test_a_failed_write_or_rename_leaves_no_claimed_file_behind(
 
     assert os.listdir(library) == []
     assert staged.exists()
+
+
+def _replace_held_for(monkeypatch, refusals):
+    """Make ``os.replace`` refuse its first *refusals* calls as Windows does
+    while a virus scanner holds the file, and turn on the Windows retry."""
+    real_replace = os.replace
+    calls = []
+
+    def held_then_free(src, dst, *args, **kwargs):
+        calls.append((os.fspath(src), os.fspath(dst)))
+        if len(calls) <= refusals:
+            raise PermissionError(errno.EACCES, "Access is denied", os.fspath(src))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", held_then_free)
+    monkeypatch.setattr(atomic_write, "_REPLACE_WAITS_OUT_LOCKS", True)
+    monkeypatch.setattr(atomic_write.time, "sleep", lambda _s: None)
+    return calls
+
+
+def test_a_staged_file_held_for_a_moment_on_windows_still_imports(
+    tmp_path, monkeypatch, caplog
+):
+    """A scanner opening the staged file just as the import moves it in makes
+    Windows refuse the rename once; the import waits and moves it in."""
+    staged = tmp_path / "staged.png"
+    data = _png_bytes((120, 30, 200))
+    staged.write_bytes(data)
+    library = tmp_path / "library"
+    library.mkdir()
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: True)
+    calls = _replace_held_for(monkeypatch, refusals=1)
+
+    with caplog.at_level(logging.WARNING, logger=atomic_write.logger.name):
+        pic = ImageUtils.create_picture_from_file(
+            str(library), str(staged), move_source=True
+        )
+
+    assert (library / pic.file_path).read_bytes() == data
+    assert not staged.exists()
+    assert calls[:2] == [(str(staged), str(library / pic.file_path))] * 2
+    assert any(
+        "attempt 1 of" in r.getMessage() and str(staged) in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_a_file_held_past_every_retry_still_fails(tmp_path, monkeypatch):
+    """The wait is bounded: a file that stays held raises the original error,
+    after a few attempts, and the import leaves no claimed name behind."""
+    staged = tmp_path / "staged.png"
+    staged.write_bytes(_png_bytes((200, 120, 30)))
+    library = tmp_path / "library"
+    library.mkdir()
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: True)
+    calls = _replace_held_for(monkeypatch, refusals=100)
+
+    with pytest.raises(PermissionError, match="Access is denied"):
+        ImageUtils.create_picture_from_file(str(library), str(staged), move_source=True)
+
+    assert len(calls) == len(atomic_write._REPLACE_RETRY_DELAYS_S) + 1
+    assert os.listdir(library) == []
+    assert staged.exists()
+
+
+def test_a_thumbnail_held_for_a_moment_on_windows_is_still_written(
+    tmp_path, monkeypatch
+):
+    """The thumbnail's temp file goes through the same wait."""
+    _replace_held_for(monkeypatch, refusals=1)
+
+    written = ImageUtils.write_thumbnail_bytes(str(tmp_path), "a.png", b"webp")
+
+    assert written is not None
+    with open(written, "rb") as handle:
+        assert handle.read() == b"webp"
 
 
 def test_a_staged_link_is_written_out_not_moved_in_as_a_link(tmp_path):

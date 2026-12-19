@@ -106,6 +106,23 @@ export const GHOST_ADOPT_TIMEOUT_MS = 2500;
 const MAX_QUEUED_STEPS = 5;
 
 /**
+ * History operations whose undo and redo repaint their own cards. The server
+ * publishes a `pixels` change for them, which the grid applies for every
+ * origin, so the history card refresh leaves their pictures alone.
+ */
+const SELF_RECONCILED_OP_TYPES = new Set(["pictures.rotate"]);
+
+/**
+ * History operations that set a rating or a heart, and the card field each one
+ * sets. An open lightbox takes only these fields from the server after an undo:
+ * any other rating or heart it shows may be an edit still being saved.
+ */
+const RATING_FIELD_BY_OP_TYPE = {
+  "pictures.score": "score",
+  "pictures.favourite": "favourite",
+};
+
+/**
  * `op_type` → mdi glyph. Exact matches first; anything unknown falls through
  * `OP_ICON_RULES` and finally to `FALLBACK_ICON`.
  *
@@ -380,6 +397,12 @@ export const useOperationStore = defineStore("operation", () => {
   // ── Ghost state ──────────────────────────────────────────────────────────
   /** `{ids}` of the pictures the latest undo/redo brought back, or null. */
   const lastRestore = ref(null);
+  /**
+   * `{ids}` of the pictures the latest undo/redo changed in place (a rating, a
+   * heart, ...), or null. Pictures it moved in or out of the Scrapheap are not
+   * in it: those have their own paths.
+   */
+  const lastHistoryChange = ref(null);
   /** Picture ids whose tiles are ghosted in place, awaiting their undo window. */
   const ghostPictureIds = ref([]);
   /** `none` | `pending` | `committed` - see the constants above. */
@@ -896,9 +919,15 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Array<number|string>} ids
    */
   function unghostPictures(ids) {
-    if (!ghostPictureIds.value.length) return;
     const back = new Set((Array.isArray(ids) ? ids : []).map(String));
     if (!back.size) return;
+    // The grid may hold a collapse back for a moment (behind the lightbox).
+    if (collapsingPictureIds.value.some((id) => back.has(String(id)))) {
+      collapsingPictureIds.value = collapsingPictureIds.value.filter(
+        (id) => !back.has(String(id)),
+      );
+    }
+    if (!ghostPictureIds.value.length) return;
     const remaining = ghostPictureIds.value.filter(
       (id) => !back.has(String(id)),
     );
@@ -1096,10 +1125,41 @@ export const useOperationStore = defineStore("operation", () => {
   /**
    * An undo or redo of a change that is not a picture's (filing tags under a
    * group, #2469) announces no picture: re-read what it restored.
+   *
+   * One that changed pictures in place announces them, but to THIS tab the
+   * announcement is its own echo, which the grid suppresses because an
+   * optimistic edit has usually applied it already. An undo or redo has no
+   * optimistic edit, so name the pictures here for the views to re-read.
    * @param {Object} result - the undo/redo response.
    */
   function reloadRestoredDomains(result) {
+    const moved = new Set([
+      ...(result?.restored_picture_ids ?? []),
+      ...(result?.scrapheaped_picture_ids ?? []),
+    ]);
     const ops = result?.operations ?? [];
+    // A turn reconciles itself: its undo or redo publishes a `pixels` event that
+    // the grid applies for every origin, this tab's own echo included. Leave out
+    // the pictures only a turn touched, so a turn's undo costs no card re-read
+    // and, under an open lightbox, no whole-grid refetch on close.
+    const reconciled = new Set();
+    const other = new Set();
+    const ratingFields = {};
+    for (const op of ops) {
+      if (op?.target_type !== "picture") continue;
+      const into = SELF_RECONCILED_OP_TYPES.has(op?.op_type) ? reconciled : other;
+      const field = RATING_FIELD_BY_OP_TYPE[op?.op_type];
+      for (const id of op?.target_ids ?? []) {
+        into.add(id);
+        if (field) (ratingFields[String(id)] ??= []).push(field);
+      }
+    }
+    const changed = (result?.picture_ids ?? []).filter(
+      (id) => !moved.has(id) && (!reconciled.has(id) || other.has(id)),
+    );
+    // A new object per call, so a watcher sees the same ids twice.
+    // `ratingFields` maps a picture id to the rating fields the step set on it.
+    if (changed.length) lastHistoryChange.value = { ids: changed, ratingFields };
     if (ops.some((op) => op?.target_type === TARGET_TAG_GROUP)) {
       const tagGroups = useTagGroupsStore();
       void tagGroups.fetch({ force: true }).then(() => tagGroups.refilterGroupTerms());
@@ -1455,6 +1515,7 @@ export const useOperationStore = defineStore("operation", () => {
     historyRequests,
     ghostPictureIds,
     lastRestore,
+    lastHistoryChange,
     ghostState,
     collapsingPictureIds,
     // computed
