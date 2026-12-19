@@ -1210,6 +1210,9 @@
   overflow: hidden;
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+  /* Centred from the middle, the pill only has half the stage to grow in; a
+     wrapped label would spill out of its fixed height. */
+  white-space: nowrap;
   box-shadow:
     calc(-1 * var(--space-4)) 0 var(--space-6) rgba(var(--v-theme-secondary), 0.7),
     var(--space-4) 0 var(--space-6) rgba(var(--v-theme-tertiary), 0.7);
@@ -1222,7 +1225,6 @@
   left: auto;
   right: var(--space-4);
   transform: none;
-  white-space: nowrap;
 }
 
 .lightbox-canvas--map-under .compare-exit {
