@@ -297,7 +297,7 @@ import {
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { ancestorsOf } from "../../utils/setTree.js";
-import { errorDetail } from "../../utils/apiError";
+import { errorDetail, errorMessage } from "../../utils/apiError";
 import { API_BASE_URL } from "../../utils/apiClient";
 import Tooltip from "./Tooltip.vue";
 import { isImeKey } from "../../utils/keyboard";
@@ -1227,7 +1227,6 @@ async function readCharacterMembers(ids) {
  */
 function reportToggleFailure(e, fallback) {
   const status = e?.response?.status;
-  const detail = errorDetail(e) || e?.message || String(e);
   console.warn(
     `[AddToEntityControl] ${props.type} assignment failed (status=${status ?? "n/a"}):`,
     e,
@@ -1236,7 +1235,7 @@ function reportToggleFailure(e, fallback) {
     entityLists.invalidate([entityKind.value]);
     return `${effectiveLabel.value} no longer exists`;
   }
-  return detail ? String(detail) : fallback;
+  return errorMessage(e, fallback);
 }
 
 // --- Toggle dispatch ---

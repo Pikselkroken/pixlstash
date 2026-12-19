@@ -108,7 +108,7 @@ import FieldLabel from "../widgets/FieldLabel.vue";
 import OptionRows from "../widgets/OptionRows.vue";
 import { getTrainLongerOptions, trainJobLonger } from "../../api/training";
 import { useNoticeStore } from "../../stores/useNoticeStore";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 
 const props = defineProps({
   jobId: { type: Number, required: true },
@@ -180,7 +180,7 @@ onMounted(async () => {
   } catch (err) {
     options.value = {
       steps: [],
-      reason: errorDetail(err) || "Could not read the steps this run kept.",
+      reason: detailOr(err, "Could not read the steps this run kept."),
     };
   }
 });
@@ -195,7 +195,7 @@ async function start() {
   } catch (err) {
     useNoticeStore().push({
       level: "error",
-      text: errorDetail(err) || "Could not start training it longer.",
+      text: detailOr(err, "Could not start training it longer."),
     });
   } finally {
     starting.value = false;

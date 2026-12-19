@@ -23,7 +23,7 @@ import { patchUserConfig } from "../../api/config";
 import { useConfirm } from "../../composables/useConfirm";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import TaggerParametersUI from "./TaggerParametersUI.vue";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr, errorDetail } from "../../utils/apiError";
 import AppButton from "./AppButton.vue";
 import AppDialog from "./AppDialog.vue";
 import SettingsSection from "../settings/SettingsSection.vue";
@@ -218,7 +218,7 @@ async function save() {
     if (turnedOnWholeFace) offerFaceCropRetag();
   } catch (e) {
     console.warn("Could not save the tagger settings.", e);
-    saveError.value = errorDetail(e) || "Failed to save settings.";
+    saveError.value = detailOr(e, "Failed to save settings.");
     // A save that fails after Settings has closed has no pane left to show it.
     if (unmounted) useNoticeStore().error("Could not save the tagger settings.");
   } finally {

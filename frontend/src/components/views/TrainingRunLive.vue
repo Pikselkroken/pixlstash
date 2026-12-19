@@ -690,7 +690,7 @@ import SampleMedia from "../widgets/SampleMedia.vue";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import { COVER } from "../../utils/iconPaths";
 import { formatUserClock } from "../../utils/utils";
 import { copyText } from "../../utils/clipboard";
@@ -1277,7 +1277,7 @@ async function quitComfy() {
   } catch (err) {
     useNoticeStore().push({
       level: "error",
-      text: errorDetail(err) || "Could not ask PixlStash to quit ComfyUI.",
+      text: detailOr(err, "Could not ask PixlStash to quit ComfyUI."),
     });
   } finally {
     quittingComfy.value = false;
@@ -1426,7 +1426,7 @@ async function useStep(step) {
   } catch (err) {
     useNoticeStore().push({
       level: "error",
-      text: errorDetail(err) || `Could not make step ${step} the cover.`,
+      text: detailOr(err, `Could not make step ${step} the cover.`),
     });
   } finally {
     choosing.value = false;
@@ -1452,7 +1452,7 @@ async function stop() {
   } catch (err) {
     useNoticeStore().push({
       level: "error",
-      text: errorDetail(err) || "Could not stop the run.",
+      text: detailOr(err, "Could not stop the run."),
     });
   } finally {
     stopping.value = false;
@@ -1680,8 +1680,8 @@ async function load() {
     if (gen !== generation) return;
     notFound = err?.response?.status === 404;
     error.value = notFound
-        ? "That training run is not in this library."
-        : errorDetail(err) || "Could not read the run.";
+      ? "That training run is not in this library."
+      : detailOr(err, "Could not read the run.");
   }
 }
 

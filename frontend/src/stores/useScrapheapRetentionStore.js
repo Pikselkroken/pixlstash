@@ -18,7 +18,7 @@
 
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
-import { errorDetail } from "../utils/apiError";
+import { errorMessage } from "../utils/apiError";
 import {
   getScrapheapRetention,
   setScrapheapRetentionDays,
@@ -108,10 +108,10 @@ export const useScrapheapRetentionStore = defineStore(
               "/server-config/scrapheap-retention; keeping the last known value.",
             err,
           );
-          error.value =
-            errorDetail(err) ||
-            err?.message ||
-            "Failed to load the scrapheap retention setting.";
+          error.value = errorMessage(
+            err,
+            "Failed to load the scrapheap retention setting.",
+          );
         } finally {
           loading.value = false;
           inflight = null;
@@ -152,10 +152,10 @@ export const useScrapheapRetentionStore = defineStore(
             `rolled back to: ${String(previous)}).`,
           err,
         );
-        error.value =
-          errorDetail(err) ||
-          err?.message ||
-          "Failed to update the scrapheap retention setting.";
+        error.value = errorMessage(
+          err,
+          "Failed to update the scrapheap retention setting.",
+        );
         throw err;
       } finally {
         saving.value = false;

@@ -15,7 +15,7 @@ import { defineStore } from "pinia";
 import { ref, computed, onScopeDispose } from "vue";
 import * as movesApi from "../api/moves";
 import { onSessionReset } from "../utils/apiClient";
-import { errorDetail } from "../utils/apiError";
+import { errorMessage } from "../utils/apiError";
 
 export const useMovesStore = defineStore("moves", () => {
   const unambiguous = ref([]);
@@ -59,8 +59,7 @@ export const useMovesStore = defineStore("moves", () => {
       loaded.value = true;
     } catch (err) {
       if (requestEpoch !== epoch) return;
-      error.value =
-        errorDetail(err) || err?.message || "Failed to load pending moves.";
+      error.value = errorMessage(err, "Failed to load pending moves.");
     } finally {
       if (requestEpoch === epoch) loading.value = false;
     }

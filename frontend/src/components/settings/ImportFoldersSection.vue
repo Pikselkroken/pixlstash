@@ -200,7 +200,7 @@ import {
 } from "../../api/folders";
 import { useImportFoldersStore } from "../../stores/useImportFoldersStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr, errorDetail } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { relativeDate } from "../../utils/snapshots";
 
@@ -305,7 +305,7 @@ async function saveEditor() {
     await store.refresh();
   } catch (err) {
     console.error("Failed to save import folder", form.folder, err);
-    saveError.value = errorDetail(err) || "Couldn't save that import folder.";
+    saveError.value = detailOr(err, "Couldn't save that import folder.");
     saving.value = false;
   }
 }

@@ -14,7 +14,7 @@ import {
   getFolderStructureReadStatus,
   startFolderStructureRead,
 } from "../../api/folderStructure";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import AppButton from "../widgets/AppButton.vue";
 import FolderMappingCard from "./FolderMappingCard.vue";
 
@@ -122,7 +122,7 @@ async function poll() {
     pollTimer = setTimeout(poll, 300);
   } catch (error) {
     if (disposed) return;
-    loadError.value = errorDetail(error) || "Could not read that folder.";
+    loadError.value = detailOr(error, "Could not read that folder.");
   }
 }
 
@@ -140,7 +140,7 @@ async function begin() {
     emit("task", taskId.value);
     poll();
   } catch (error) {
-    loadError.value = errorDetail(error) || "Could not start scanning that folder.";
+    loadError.value = detailOr(error, "Could not start scanning that folder.");
   }
 }
 

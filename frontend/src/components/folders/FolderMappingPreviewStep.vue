@@ -13,7 +13,7 @@ import {
   startFolderStructureCommit,
   stopFolderStructureCommit,
 } from "../../api/folderStructure";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import { FACET_KINDS, kindStyle } from "../../utils/folderMappingKinds";
 import AppButton from "../widgets/AppButton.vue";
 import AppSelect from "../widgets/AppSelect.vue";
@@ -234,7 +234,7 @@ async function poll(taskId) {
   } catch (error) {
     if (disposed) return;
     committing.value = false;
-    commitError.value = errorDetail(error) || "The import failed.";
+    commitError.value = detailOr(error, "The import failed.");
   }
 }
 
@@ -264,7 +264,7 @@ async function commit(
     poll(started.task_id);
   } catch (error) {
     committing.value = false;
-    commitError.value = errorDetail(error) || "Could not start the import.";
+    commitError.value = detailOr(error, "Could not start the import.");
   }
 }
 
@@ -289,7 +289,7 @@ async function organiseLater() {
   try {
     await stopFolderStructureCommit(commitTaskId.value, "defer");
   } catch (error) {
-    commitError.value = errorDetail(error) || "Could not stop the import.";
+    commitError.value = detailOr(error, "Could not stop the import.");
   }
 }
 
@@ -305,7 +305,7 @@ async function abort() {
   try {
     await stopFolderStructureCommit(commitTaskId.value, "abort");
   } catch (error) {
-    commitError.value = errorDetail(error) || "Could not stop the import.";
+    commitError.value = detailOr(error, "Could not stop the import.");
   }
 }
 

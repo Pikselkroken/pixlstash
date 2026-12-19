@@ -9,7 +9,7 @@ import {
 } from "../api/modelMoves";
 import { moveModelFolderDir } from "../api/modelFolders";
 import { onSessionReset } from "../utils/apiClient";
-import { errorDetail } from "../utils/apiError";
+import { detailOr } from "../utils/apiError";
 import { basename, useModelFoldersStore } from "./useModelFoldersStore";
 import { useModelShelfStore } from "./useModelShelfStore";
 import { useNoticeStore } from "./useNoticeStore";
@@ -394,7 +394,7 @@ export const useModelMovesStore = defineStore("modelMoves", () => {
       return true;
     } catch (err) {
       if (rethrow) throw err;
-      error.value = errorDetail(err) || failureMessage;
+      error.value = detailOr(err, failureMessage);
       notices.push({ level: "error", text: error.value });
       return false;
     } finally {
@@ -479,7 +479,7 @@ export const useModelMovesStore = defineStore("modelMoves", () => {
     } catch (err) {
       useNoticeStore().push({
         level: "error",
-        text: errorDetail(err) || "Could not stop the move.",
+        text: detailOr(err, "Could not stop the move."),
       });
       return false;
     }

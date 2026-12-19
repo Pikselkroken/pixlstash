@@ -422,7 +422,7 @@ import {
   useModelFoldersStore,
 } from "../../stores/useModelFoldersStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { formatModelSize } from "../../utils/modelShelf";
 
@@ -584,7 +584,7 @@ async function replaceDownloads(previous, path) {
   } catch (err) {
     useNoticeStore().push({
       level: "error",
-      text: errorDetail(err) || "Could not change the Downloads folder.",
+      text: detailOr(err, "Could not change the Downloads folder."),
     });
     return;
   }

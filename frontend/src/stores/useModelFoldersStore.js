@@ -17,7 +17,7 @@ import {
   SOURCE_KIND,
 } from "../api/modelFolders";
 import { onSessionReset } from "../utils/apiClient";
-import { errorDetail } from "../utils/apiError";
+import { detailOr } from "../utils/apiError";
 import { useModelShelfStore } from "./useModelShelfStore";
 import { useNoticeStore } from "./useNoticeStore";
 
@@ -198,7 +198,7 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
         put({
           loading: false,
           listing: null,
-          error: errorDetail(err) || "Could not read this folder.",
+          error: detailOr(err, "Could not read this folder."),
         });
         return null;
       })
@@ -286,8 +286,10 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
       else stopPolling();
     } catch (err) {
       if (startedAt !== epoch) return;
-      error.value =
-        errorDetail(err) || "Could not read the registered model folders.";
+      error.value = detailOr(
+        err,
+        "Could not read the registered model folders.",
+      );
     } finally {
       if (startedAt === epoch && !quiet) loading.value = false;
     }
@@ -372,7 +374,7 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not add that folder.",
+        text: detailOr(err, "Could not add that folder."),
       });
       return false;
     }
@@ -413,7 +415,7 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not forget that folder.",
+        text: detailOr(err, "Could not forget that folder."),
       });
       return false;
     }
@@ -442,7 +444,7 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not change the default folder.",
+        text: detailOr(err, "Could not change the default folder."),
       });
       return false;
     }
@@ -468,7 +470,7 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not change the download folder.",
+        text: detailOr(err, "Could not change the download folder."),
       });
       return false;
     }

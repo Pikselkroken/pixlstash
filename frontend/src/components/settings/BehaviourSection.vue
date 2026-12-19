@@ -10,7 +10,7 @@ import AppDialog from "../widgets/AppDialog.vue";
 import SettingsSection from "./SettingsSection.vue";
 import SettingsTwoCol from "./SettingsTwoCol.vue";
 import SettingsFieldBlock from "./SettingsFieldBlock.vue";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -70,8 +70,10 @@ async function setKeepModelsInMemory(value) {
     await patchUserConfig({ keep_models_in_memory: nextValue });
     keepModelsInMemory.value = nextValue;
   } catch (e) {
-    keepModelsInMemoryError.value =
-      errorDetail(e) || "Failed to update model memory setting.";
+    keepModelsInMemoryError.value = detailOr(
+      e,
+      "Failed to update model memory setting.",
+    );
   } finally {
     keepModelsInMemoryLoading.value = false;
   }

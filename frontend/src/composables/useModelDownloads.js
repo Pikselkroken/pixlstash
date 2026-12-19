@@ -9,7 +9,7 @@ import { preflightWorkflowRun } from "../api/workflows";
 import { DEFAULT_TIMEOUTS, useNoticeStore } from "../stores/useNoticeStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
 import { useTasksStore } from "../stores/useTasksStore";
-import { errorDetail } from "../utils/apiError";
+import { detailOr } from "../utils/apiError";
 import { MODELS_DOWNLOADING, UNCHECKED_CODES } from "../utils/runReasons";
 
 /** A loader's name without the subfolder it may put in front. */
@@ -119,7 +119,7 @@ export async function downloadModels(files) {
       tasksStore.downloadStarted(await startModelDownload(file));
       started.push(name);
     } catch (err) {
-      notices.error(errorDetail(err) || `Could not download ${name}.`, {
+      notices.error(detailOr(err, `Could not download ${name}.`), {
         key: `model-download-refused-${name}`,
       });
     }

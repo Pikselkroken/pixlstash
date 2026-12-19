@@ -10,7 +10,7 @@ import {
   listTrainingJobs,
 } from "../api/training";
 import { onSessionReset } from "../utils/apiClient";
-import { errorDetail } from "../utils/apiError";
+import { detailOr, errorDetail } from "../utils/apiError";
 import { isBusyJob } from "../utils/trainingRuns.js";
 import { useModelFoldersStore } from "./useModelFoldersStore";
 import { useNoticeStore } from "./useNoticeStore";
@@ -270,7 +270,7 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
       reconcile();
     } catch (err) {
       if (!current()) return;
-      error.value = errorDetail(err) || "Could not read that folder.";
+      error.value = detailOr(err, "Could not read that folder.");
       runs.value = [];
       clearSelection();
     } finally {
@@ -343,7 +343,7 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
     } catch (err) {
       useNoticeStore().push({
         level: "error",
-        text: errorDetail(err) || "Could not stop the run.",
+        text: detailOr(err, "Could not stop the run."),
       });
       return false;
     }
@@ -387,10 +387,7 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
       useNoticeStore().push({
         level: "error",
         // A run that fits nowhere answers { message, budget, need_mb, free_mb }.
-        text:
-          errorDetail(err) ||
-          err?.response?.data?.detail?.message ||
-          "Could not queue the run again.",
+        text: detailOr(err, "Could not queue the run again."),
       });
       return null;
     }

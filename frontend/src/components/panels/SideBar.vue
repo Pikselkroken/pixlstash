@@ -138,7 +138,7 @@ import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useGridStore } from "../../stores/useGridStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
-import { errorDetail } from "../../utils/apiError";
+import { errorDetail, errorMessage } from "../../utils/apiError";
 import { buildLine, liveBuildRuns } from "../../utils/trainingSetBuild";
 import { smartSetDescription } from "../../utils/smartSets";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -4528,7 +4528,10 @@ async function onCharacterDrop(characterId, event) {
     await fetchCharacterThumbnail(characterId);
     emit("images-assigned-to-character", { characterId, imageIds });
   } catch (e) {
-    const detail = errorDetail(e) || e?.message || String(e);
+    const detail = errorMessage(
+      e,
+      "Couldn't add those pictures to the person.",
+    );
     console.error("Error assignning character:", detail);
     if (typeof detail === "string") {
       showNotice(detail, characterId, "character");

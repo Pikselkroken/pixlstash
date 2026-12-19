@@ -1350,7 +1350,7 @@ import { useSearchStore } from "../../stores/useSearchStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTrainingRunsStore } from "../../stores/useTrainingRunsStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import { formatUserDate, formatUserDay } from "../../utils/utils";
 import { isTypingTarget } from "../../utils/dom.js";
 import { driveFullness } from "../../utils/libraryChrome";
@@ -2768,7 +2768,7 @@ async function onThumbnailPicked(picture) {
   } catch (err) {
     useNoticeStore().push({
       level: "error",
-      text: errorDetail(err) || "Could not read that picture.",
+      text: detailOr(err, "Could not read that picture."),
     });
   }
 }
@@ -2880,7 +2880,7 @@ async function confirmStack() {
   } catch (err) {
     notices.push({
       level: "error",
-      text: errorDetail(err) || "Those files could not be grouped.",
+      text: detailOr(err, "Those files could not be grouped."),
     });
   }
 }
@@ -2958,7 +2958,7 @@ async function makeCover() {
   } catch (err) {
     notices.push({
       level: "error",
-      text: errorDetail(err) || "That file could not be made the cover.",
+      text: detailOr(err, "That file could not be made the cover."),
     });
   }
 }
@@ -3217,7 +3217,7 @@ async function onFilePicked(path) {
   } catch (err) {
     notices.push({
       level: "error",
-      text: errorDetail(err) || "Could not add that file.",
+      text: detailOr(err, "Could not add that file."),
     });
   } finally {
     adding.value = false;

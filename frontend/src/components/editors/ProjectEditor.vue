@@ -11,7 +11,7 @@ import AppDialog from "../widgets/AppDialog.vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
 import AppTextarea from "../widgets/AppTextarea.vue";
-import { errorDetail } from "../../utils/apiError";
+import { errorMessage } from "../../utils/apiError";
 
 import { API_BASE_URL } from "../../utils/apiClient";
 const props = defineProps({
@@ -74,7 +74,7 @@ async function save() {
       emit("saved", created?.id ?? null);
     }
   } catch (e) {
-    error.value = errorDetail(e) || e.message || "Save failed.";
+    error.value = errorMessage(e, "Save failed.");
   } finally {
     saving.value = false;
   }
@@ -96,7 +96,7 @@ async function deleteProject() {
     await deleteProjectRequest(props.project.id);
     emit("deleted", props.project.id);
   } catch (e) {
-    error.value = errorDetail(e) || e.message || "Delete failed.";
+    error.value = errorMessage(e, "Delete failed.");
     noticeStore.error(error.value);
   } finally {
     deleting.value = false;

@@ -18,7 +18,7 @@ import SettingsSection from "./SettingsSection.vue";
 import SettingsRow from "./SettingsRow.vue";
 import SettingsTwoCol from "./SettingsTwoCol.vue";
 import { VSlider, VSwitch, VIcon, VProgressLinear } from "vuetify/components";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr, errorMessage } from "../../utils/apiError";
 import { isImeKey } from "../../utils/keyboard";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 
@@ -327,7 +327,12 @@ async function applyServer() {
     }
     await desktop.setServerSettings({ ...serverDraft.value });
   } catch (e) {
-    const detail = errorDetail(e) || e?.message || String(e);
+    const detail = errorMessage(
+      e,
+      claiming
+        ? "Could not set up the owner account."
+        : "Could not apply the server settings.",
+    );
     if (claiming) ownerError.value = detail;
     else error.value = detail;
   } finally {
@@ -378,7 +383,7 @@ async function refreshGpus() {
   } catch (err) {
     console.warn("Could not read which GPUs PixlStash can use.", err);
     gpus.value = null;
-    gpuError.value = errorDetail(err) || "Could not read the GPUs.";
+    gpuError.value = detailOr(err, "Could not read the GPUs.");
   }
 }
 
@@ -409,7 +414,7 @@ async function applyGpu() {
     }
   } catch (err) {
     console.warn("Could not change the GPU PixlStash uses.", err);
-    gpuError.value = errorDetail(err) || "Could not change the GPU.";
+    gpuError.value = detailOr(err, "Could not change the GPU.");
   } finally {
     gpuBusy.value = false;
   }
@@ -514,7 +519,7 @@ async function saveMaxVramGb() {
     maxVramGbSuccess.value = "Saved.";
   } catch (e) {
     console.warn("Could not save the VRAM limit.", e);
-    maxVramGbError.value = errorDetail(e) || "Failed to update VRAM budget.";
+    maxVramGbError.value = detailOr(e, "Failed to update VRAM budget.");
     // A save that fails after Settings has closed has no pane left to show it.
     if (unmounted) useNoticeStore().error("Could not save the VRAM limit.");
   } finally {
@@ -537,7 +542,7 @@ async function setAutoExclusive(value) {
     autoExclusive.value = next;
   } catch (err) {
     console.warn("Could not change run-alone after an out-of-memory run.", err);
-    autoExclusiveError.value = errorDetail(err) || "Failed to update the setting.";
+    autoExclusiveError.value = detailOr(err, "Failed to update the setting.");
   }
 }
 

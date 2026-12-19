@@ -151,7 +151,7 @@ import {
   deleteProjectAttachment,
 } from "../../api/projects";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { API_BASE_URL } from "../../utils/apiClient";
@@ -245,7 +245,7 @@ async function onDrop(e) {
       }
     } catch (err) {
       if (projectId === props.projectId) {
-        uploadError.value = errorDetail(err) || "Could not save URL.";
+        uploadError.value = detailOr(err, "Could not save URL.");
       }
     }
     return;
@@ -270,8 +270,7 @@ async function onDrop(e) {
     await fetchFiles();
   } catch (err) {
     if (projectId === props.projectId) {
-      uploadError.value =
-        errorDetail(err) || "Upload failed. Please try again.";
+      uploadError.value = detailOr(err, "Upload failed. Please try again.");
     }
   } finally {
     if (uploadingTo.value === projectId) uploadingTo.value = null;
@@ -328,7 +327,7 @@ async function submitUrl() {
     showUrlForm.value = false;
   } catch (err) {
     if (projectId === props.projectId) {
-      uploadError.value = errorDetail(err) || "Could not save URL.";
+      uploadError.value = detailOr(err, "Could not save URL.");
     }
   }
 }

@@ -16,7 +16,7 @@ import {
   setDailySnapshotsEnabled as patchDailySnapshotsEnabled,
 } from "../api/serverConfig";
 import { onSessionReset } from "../utils/apiClient";
-import { errorDetail } from "../utils/apiError";
+import { errorMessage } from "../utils/apiError";
 
 export const useSnapshotsStore = defineStore("snapshots", () => {
   // ── State ─────────────────────────────────────────────────────────────────
@@ -48,8 +48,7 @@ export const useSnapshotsStore = defineStore("snapshots", () => {
       snapshots.value = rows;
     } catch (err) {
       if (requestEpoch !== epoch) return;
-      error.value =
-        errorDetail(err) || err?.message || "Failed to load snapshots.";
+      error.value = errorMessage(err, "Failed to load snapshots.");
     } finally {
       if (requestEpoch === epoch) loading.value = false;
     }

@@ -256,7 +256,7 @@ import { useModelFoldersStore } from "../../stores/useModelFoldersStore";
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTrainingRunsStore } from "../../stores/useTrainingRunsStore";
-import { errorDetail } from "../../utils/apiError";
+import { detailOr } from "../../utils/apiError";
 import { saveFileAs } from "../../utils/downloadFile";
 import { formatModelSize } from "../../utils/modelShelf";
 import {
@@ -542,7 +542,7 @@ async function shelve() {
     console.warn(`Could not import ${cp.filename} from training run ${runName}:`, err);
     notices.push({
       level: "error",
-      text: errorDetail(err) || `Could not put ${cp.filename} on the shelf.`,
+      text: detailOr(err, `Could not put ${cp.filename} on the shelf.`),
     });
   } finally {
     shelving.value = false;
@@ -558,7 +558,7 @@ async function exportDataset() {
     console.warn(`Could not export the dataset of training run ${props.card.job.id}:`, err);
     useNoticeStore().push({
       level: "error",
-      text: errorDetail(err) || "Could not export the dataset.",
+      text: detailOr(err, "Could not export the dataset."),
     });
   } finally {
     exporting.value = false;

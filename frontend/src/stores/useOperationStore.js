@@ -26,7 +26,7 @@ import { computed, onScopeDispose, ref } from "vue";
 import { defineStore } from "pinia";
 
 import { isReadOnly, onSessionReset } from "../utils/apiClient";
-import { errorDetail } from "../utils/apiError";
+import { detailOr, errorDetail } from "../utils/apiError";
 import { formatUserClock } from "../utils/utils";
 import {
   getOperationPictures,
@@ -1223,7 +1223,11 @@ export const useOperationStore = defineStore("operation", () => {
         said ||
         `Could not ${action}: a locked picture set has frozen one of the pictures. Unlock the set to change it.`;
     } else {
-      text = said || `Could not ${action}. ${error?.message ?? ""}`.trim();
+      // detailOr keeps "Could not undo." ahead of a server that never
+      // answered; any other reason the server gave reads on its own.
+      text = said
+        ? detailOr(error, `Could not ${action}.`)
+        : `Could not ${action}. ${error?.message ?? ""}`.trim();
     }
     console.warn(`useOperationStore: ${action} failed`, error);
     // A receipt still offering the action that just failed is a lie; retire it

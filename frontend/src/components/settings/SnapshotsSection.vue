@@ -20,7 +20,7 @@ import AppInput from "../widgets/AppInput.vue";
 import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import SettingsSection from "./SettingsSection.vue";
-import { errorDetail } from "../../utils/apiError";
+import { errorMessage } from "../../utils/apiError";
 import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
@@ -88,10 +88,7 @@ async function handleCreate() {
       if (_createSuccessToken === token) createSuccess.value = "";
     }, 3000);
   } catch (err) {
-    createError.value =
-      errorDetail(err) ||
-      err?.message ||
-      "Failed to create snapshot.";
+    createError.value = errorMessage(err, "Failed to create snapshot.");
   } finally {
     creating.value = false;
   }
@@ -126,7 +123,7 @@ async function saveLabel(id) {
   } catch (err) {
     saveLabelError.value = {
       ...saveLabelError.value,
-      [id]: errorDetail(err) || err?.message || "Save failed.",
+      [id]: errorMessage(err, "Save failed."),
     };
   } finally {
     savingLabel.value = { ...savingLabel.value, [id]: false };
@@ -140,10 +137,10 @@ async function handleToggleDailySnapshots(enabled) {
     await store.setDailySnapshotsEnabled(enabled);
   } catch (err) {
     // The store already rolled back the optimistic value; surface why.
-    dailyToggleError.value =
-      errorDetail(err) ||
-      err?.message ||
-      "Failed to update daily snapshot setting.";
+    dailyToggleError.value = errorMessage(
+      err,
+      "Failed to update daily snapshot setting.",
+    );
   }
 }
 
@@ -164,7 +161,7 @@ async function handleDelete(cp) {
   try {
     await store.deleteSnapshot(cp.id);
   } catch (err) {
-    deleteError.value = errorDetail(err) || err?.message || "Delete failed.";
+    deleteError.value = errorMessage(err, "Delete failed.");
   } finally {
     deletingId.value = null;
   }

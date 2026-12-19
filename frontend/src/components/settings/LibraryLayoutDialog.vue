@@ -57,7 +57,7 @@ import {
   formatLayout,
   parseLayout,
 } from "../../utils/libraryLayout";
-import { errorDetail } from "../../utils/apiError";
+import { errorDetail, errorMessage } from "../../utils/apiError";
 
 /**
  * Four folder levels, one per facet, and the width the row is drawn to.
@@ -189,8 +189,7 @@ async function load() {
   } catch (err) {
     refused.value = err?.response?.status === 403;
     if (!refused.value) {
-      loadError.value =
-        errorDetail(err) || err?.message || "Could not read the layout.";
+      loadError.value = errorMessage(err, "Could not read the layout.");
     }
   } finally {
     loading.value = false;
@@ -265,8 +264,7 @@ async function save(next, seq = ++editSeq) {
     // A newer edit's save reports for itself, and this one's failure is about a
     // layout the owner has moved on from.
     if (seq !== editSeq) return;
-    error.value =
-      errorDetail(err) || err?.message || "Could not save the layout.";
+    error.value = errorMessage(err, "Could not save the layout.");
     // The server stored nothing, so what the builder is showing is not what is
     // recorded. Re-read rather than leave it showing a layout that was refused.
     try {
@@ -507,8 +505,10 @@ async function refreshPreview() {
     // move stopped part way, press Move again" is what the owner has to act
     // on, and a failed re-count on top of it is the lesser fact.
     if (!migrationError.value) {
-      migrationError.value =
-        errorDetail(err) || err?.message || "Could not count what would move.";
+      migrationError.value = errorMessage(
+        err,
+        "Could not count what would move.",
+      );
     }
   } finally {
     if (seq === previewSeq) previewing.value = false;

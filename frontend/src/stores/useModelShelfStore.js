@@ -40,7 +40,7 @@ import { useConfirm } from "../composables/useConfirm";
 import { useNoticeStore } from "./useNoticeStore";
 import { favouritesFirst, useFavouritesStore } from "./useFavouritesStore";
 import { useOperationStore } from "./useOperationStore";
-import { errorDetail } from "../utils/apiError";
+import { detailOr, errorDetail, errorMessage } from "../utils/apiError";
 import {
   adapterKindKey,
   adapterKindLabel,
@@ -1354,7 +1354,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
       if (markNew && setsLoaded.value) loadWorkflowSets({ force: true });
     } catch (err) {
       if (startedAt !== epoch) return;
-      error.value = errorDetail(err) || err?.message || String(err);
+      error.value = errorMessage(err, "Could not read the models.");
       // `rows` is left standing. Clearing it was consistent while a fetch
       // replaced the whole array, but under the contract above it throws away
       // blocks the failed request never asked for, which empties
@@ -1939,7 +1939,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
       setsLoaded.value = true;
     } catch (err) {
       if (startedAt !== setsEpoch) return;
-      setsError.value = errorDetail(err) || err?.message || String(err);
+      setsError.value = errorMessage(err, "Could not read the workflow sets.");
     } finally {
       if (startedAt === setsEpoch) setsLoading.value = false;
     }
@@ -2160,9 +2160,10 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     } catch (err) {
       useNoticeStore().push({
         level: "error",
-        text:
-          errorDetail(err) ||
+        text: detailOr(
+          err,
           "Could not change which models this library hides.",
+        ),
       });
       return false;
     }
@@ -2254,7 +2255,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not change what this library hides.",
+        text: detailOr(err, "Could not change what this library hides."),
       });
       return false;
     }
@@ -2884,7 +2885,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || failure,
+        text: detailOr(err, failure),
       });
       return null;
     } finally {
@@ -2936,8 +2937,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
             level: "error",
             // `err.message` too: an undo that partly failed says how much
             // itself, and that sentence is not a server detail.
-            text:
-              errorDetail(err) || err?.message || "That could not be undone.",
+            text: errorMessage(err, "That could not be undone."),
           });
           return false;
         } finally {
@@ -4644,7 +4644,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not write that change.",
+        text: detailOr(err, "Could not write that change."),
       });
       return false;
     }
@@ -4688,7 +4688,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not forget those models.",
+        text: detailOr(err, "Could not forget those models."),
       });
       return false;
     }
@@ -4731,7 +4731,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not look those base models up.",
+        text: detailOr(err, "Could not look those base models up."),
       });
       return false;
     } finally {
@@ -4796,7 +4796,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not delete those models.",
+        text: detailOr(err, "Could not delete those models."),
       });
       return false;
     }
@@ -4831,7 +4831,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "That delete could not be undone.",
+        text: detailOr(err, "That delete could not be undone."),
       });
       return [];
     }
@@ -4873,7 +4873,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not remove those copies.",
+        text: detailOr(err, "Could not remove those copies."),
       });
       return false;
     }
@@ -5019,7 +5019,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     if (!done) {
       notices.push({
         level: "error",
-        text: errorDetail(failed[0]?.[1]) || "Could not set that thumbnail.",
+        text: detailOr(failed[0]?.[1], "Could not set that thumbnail."),
       });
       return false;
     }
@@ -5070,7 +5070,7 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
     } catch (err) {
       notices.push({
         level: "error",
-        text: errorDetail(err) || "Could not clear those thumbnails.",
+        text: detailOr(err, "Could not clear those thumbnails."),
       });
       return false;
     }
@@ -5109,8 +5109,10 @@ export const useModelShelfStore = defineStore("modelShelf", () => {
       workflowTemplates.value = body;
     } catch (err) {
       if (startedAt !== templatesEpoch) return;
-      templatesError.value =
-        errorDetail(err) || "The workflow templates could not be read.";
+      templatesError.value = detailOr(
+        err,
+        "The workflow templates could not be read.",
+      );
     } finally {
       if (startedAt === templatesEpoch) templatesLoading.value = false;
     }
