@@ -38,6 +38,7 @@ import numpy as np
 from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError, create_private_file
+from pixlstash.upgrade_notice import UpgradeNotice
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK
@@ -1122,24 +1123,31 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
                 schema_compat.record_older_open(connection, script.get_heads())
                 connection.commit()
                 return
-            command.upgrade(config, "head")
-            schema_compat.write_floor(connection, known)
-            # Alembic is running on our already-open, security-validated
-            # SQLAlchemy connection. Introspection above may have started
-            # an implicit SQLAlchemy 2.x transaction before Alembic enters
-            # its own context; without this explicit commit, upgrades of an
-            # existing vault can be rolled back when the connection closes.
-            connection.commit()
+            with UpgradeNotice("the library database") as notice:
+                if set(schema_compat.library_revisions(connection)) != set(
+                    script.get_heads()
+                ):
+                    notice.start()
+                command.upgrade(config, "head")
+                schema_compat.write_floor(connection, known)
+                # Alembic is running on our already-open, security-validated
+                # SQLAlchemy connection. Introspection above may have started
+                # an implicit SQLAlchemy 2.x transaction before Alembic enters
+                # its own context; without this explicit commit, upgrades of an
+                # existing vault can be rolled back when the connection closes.
+                connection.commit()
             return
         if table_names:
             logger.info(
                 "Existing database without Alembic version table detected; "
                 "stamping baseline and upgrading to head to apply missing columns."
             )
-            command.stamp(config, "0001_baseline")
-            command.upgrade(config, "head")
-            schema_compat.write_floor(connection, known)
-            connection.commit()
+            with UpgradeNotice("the library database") as notice:
+                notice.start()
+                command.stamp(config, "0001_baseline")
+                command.upgrade(config, "head")
+                schema_compat.write_floor(connection, known)
+                connection.commit()
             return
 
     command.upgrade(config, "head")
