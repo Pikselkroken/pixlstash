@@ -30,6 +30,7 @@ import sqlite3
 from typing import Callable
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.upgrade_notice import UpgradeNotice
 from pixlstash.utils.adapter_header import (
     FILE_CHECKPOINT,
     FILE_CONTROLNET,
@@ -2869,10 +2870,20 @@ def apply_migrations(conn: sqlite3.Connection) -> int:
     write, so an interrupted upgrade leaves the hub on the last fully-applied
     version rather than half-way through one.
 
+    Upgrading a hub that already existed is announced to the desktop shell
+    (:class:`~pixlstash.upgrade_notice.UpgradeNotice`), so a long backfill is
+    not stopped as a start that hangs. Creating a new hub is not announced.
+
     Raises:
         HubSchemaTooNewError: The file is newer than this build understands.
     """
+    with UpgradeNotice("the hub database") as notice:
+        return _apply_migrations(conn, notice)
+
+
+def _apply_migrations(conn: sqlite3.Connection, notice: UpgradeNotice) -> int:
     version = read_schema_version(conn)
+    existed = version > 0
     if version > CURRENT_SCHEMA_VERSION:
         raise HubSchemaTooNewError(
             f"Hub schema version {version} is newer than this PixlStash build "
@@ -2883,6 +2894,8 @@ def apply_migrations(conn: sqlite3.Connection) -> int:
     for target_version, statements in SCHEMA_MIGRATIONS:
         if target_version <= version:
             continue
+        if existed:
+            notice.start()
         logger.info("Upgrading hub schema to version %d", target_version)
         try:
             with conn:
@@ -2946,6 +2959,8 @@ def apply_migrations(conn: sqlite3.Connection) -> int:
         or _has_old_cores(conn, "v3")
         or _has_old_cores(conn, "v4")
     ):
+        if existed:
+            notice.start()
         try:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")

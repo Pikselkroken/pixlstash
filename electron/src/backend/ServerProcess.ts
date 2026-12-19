@@ -189,7 +189,8 @@ async function stableLoopbackPort(): Promise<number> {
 /**
  * The backend was still running but had not answered /version when the start
  * window closed; the caller stops it. A GPU runtime that hangs ends here, so the
- * overlay fallback treats it like a crash.
+ * overlay fallback treats it like a crash. A library upgrade does not: the
+ * window is held open while one runs (see {@link UpgradeMarkerReader}).
  */
 export class StartupTimeoutError extends Error {
   constructor(timeoutMs: number, logPath: string) {
@@ -215,6 +216,37 @@ export function overlayMayBeAtFault(error: unknown): boolean {
 }
 
 /**
+ * The record the backend prints, on a line of its own, before it upgrades an
+ * existing library (`PIXLSTASH_LIBRARY_UPGRADE=started`) and after
+ * (`...=finished`). See pixlstash/upgrade_notice.py.
+ */
+export const LIBRARY_UPGRADE_PREFIX = 'PIXLSTASH_LIBRARY_UPGRADE=';
+
+/**
+ * Follows the upgrade record on one output stream. The output tail cannot: a
+ * long upgrade logs enough to push the record out of it. A chunk can end inside
+ * a line, so the unfinished line is kept for the next chunk, up to a length no
+ * record reaches.
+ */
+export class UpgradeMarkerReader {
+  private static readonly MAX_LINE = 4096;
+  private partial = '';
+
+  constructor(private readonly onChange: (upgrading: boolean) => void) {}
+
+  push(chunk: Buffer | string): void {
+    const lines = (this.partial + chunk.toString()).split('\n');
+    this.partial = lines.pop() ?? '';
+    if (this.partial.length > UpgradeMarkerReader.MAX_LINE) this.partial = '';
+    for (const line of lines) {
+      const record = line.trim();
+      if (record === `${LIBRARY_UPGRADE_PREFIX}started`) this.onChange(true);
+      else if (record === `${LIBRARY_UPGRADE_PREFIX}finished`) this.onChange(false);
+    }
+  }
+}
+
+/**
  * Wait until the backend WE started answers /version.
  *
  * A 200 alone is not enough: the port is predictable and released between the
@@ -224,15 +256,18 @@ export function overlayMayBeAtFault(error: unknown): boolean {
  * only our child was given in its environment.
  *
  * Rejects with a {@link StartupTimeoutError} naming `logPath` once `timeoutMs`
- * has passed.
+ * has passed. While `keepWaiting()` is true the deadline moves on with the
+ * clock, so a library upgrade is never cut off and the server still has the
+ * whole window once the upgrade ends.
  */
 export function pollHealth(
   url: string,
   timeoutMs: number,
   nonce: string,
   logPath: string,
+  keepWaiting: () => boolean = () => false,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  let deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
     const attempt = () => {
       const req = httpGet(url, (res) => {
@@ -267,6 +302,7 @@ export function pollHealth(
       req.setTimeout(2000, () => req.destroy());
     };
     const retry = () => {
+      if (keepWaiting()) deadline = Math.max(deadline, Date.now() + timeoutMs);
       if (Date.now() > deadline) {
         reject(new StartupTimeoutError(timeoutMs, logPath));
         return;
@@ -484,7 +520,15 @@ export class ServerProcess {
   /** Whether the backend was spawned in its own process group (see `start`). */
   private detached = false;
 
-  constructor(private readonly onExit?: (code: number | null) => void) {}
+  /**
+   * @param onExit Called when the backend dies after a healthy start.
+   * @param onUpgrade Called when the backend starts (true) or ends (false) a
+   *   library upgrade during start-up.
+   */
+  constructor(
+    private readonly onExit?: (code: number | null) => void,
+    private readonly onUpgrade?: (upgrading: boolean) => void,
+  ) {}
 
   get info(): RunningServer | null {
     return this.running;
@@ -587,6 +631,22 @@ export class ServerProcess {
     this.child.stdout?.on('data', (c) => tail.push(c));
     this.child.stderr?.on('data', (c) => tail.push(c));
 
+    // While the backend says it is upgrading the library, the start window is
+    // held open: stopping an upgrade leaves the library at its old version, so
+    // the next start would only begin it again. A crash still ends the wait at
+    // once (startupCrash below). Quit stops the backend and then exits the app;
+    // a stop() also lets the window close again.
+    let upgrading = false;
+    const onUpgradeRecord = (value: boolean) => {
+      if (value === upgrading) return;
+      upgrading = value;
+      this.onUpgrade?.(value);
+    };
+    const stdoutRecords = new UpgradeMarkerReader(onUpgradeRecord);
+    const stderrRecords = new UpgradeMarkerReader(onUpgradeRecord);
+    this.child.stdout?.on('data', (c) => stdoutRecords.push(c));
+    this.child.stderr?.on('data', (c) => stderrRecords.push(c));
+
     // If the process dies before it is healthy, reject startup immediately
     // instead of waiting out the health-check window.
     let ready = false;
@@ -612,11 +672,13 @@ export class ServerProcess {
 
     try {
       // The first launch loads torch and runs startup checks; allow a generous
-      // window. /version is auth-excluded so it answers as soon as uvicorn
-      // binds. Race it against an early exit so a crashing backend reports at
-      // once rather than after the full timeout.
+      // window, held open during a library upgrade. /version is auth-excluded
+      // so it answers as soon as uvicorn binds. Race it against an early exit
+      // so a crashing backend reports at once rather than after the full
+      // timeout.
+      const keepWaiting = () => upgrading && !this.exited && !this.stopping;
       await Promise.race([
-        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath()),
+        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), keepWaiting),
         startupCrash,
       ]);
     } catch (e) {

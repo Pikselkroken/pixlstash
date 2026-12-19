@@ -2845,6 +2845,14 @@ change ignore the floor and still refuse newer vaults.
 The hub keeps the same promise its own way: its schema stays at version 2 and
 only gains tables and columns older builds ignore (`hub/schema.py`).
 
+**An upgrade at start-up is announced to the desktop app.** `_run_migrations`
+and the hub's `apply_migrations` wrap an upgrade of an existing database in
+`upgrade_notice.UpgradeNotice`, which logs it and, under the desktop app, prints
+`PIXLSTASH_LIBRARY_UPGRADE=started` and `...=finished` on stderr. The app keeps
+waiting for the server between the two instead of stopping it at its start-up
+deadline (`docs/desktop-backend-migration.md`, the startup framework). Opening a
+vault already at head, or creating a new one, prints nothing.
+
 ## 13. Storage Architecture
 
 ### Image vault
