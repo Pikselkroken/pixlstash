@@ -457,9 +457,12 @@ button:focus:not(:focus-visible) {
   bottom: calc(52px + var(--space-2));
 }
 /* Above the grid's action pill, on the line notices rest on. The button is
-   outside `.app-viewport`, so App.vue binds `--floating-bottom-h` on it. */
+   outside `.app-viewport`, so App.vue binds `--floating-bottom-h` on it, and
+   it adds the bottom safe-area inset that `.app-viewport` pads the pill by. */
 .shortcuts-fab--above-pill {
-  bottom: calc(var(--space-5) + var(--floating-bottom-h));
+  bottom: calc(
+    var(--space-5) + var(--floating-bottom-h) + env(safe-area-inset-bottom)
+  );
 }
 /* Shift left of the stats rail so the FAB stays over the grid. */
 .shortcuts-fab--stats-open {

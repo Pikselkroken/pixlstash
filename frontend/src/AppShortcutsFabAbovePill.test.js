@@ -177,7 +177,7 @@ describe('The "?" button above the grid\'s action pill', () => {
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(`${process.cwd()}/src/App.css`, "utf8");
     expect(css).toMatch(
-      /\.shortcuts-fab--above-pill \{\s*bottom: calc\(var\(--space-5\) \+ var\(--floating-bottom-h\)\);\s*\}/,
+      /\.shortcuts-fab--above-pill \{\s*bottom: calc\(\s*var\(--space-5\) \+ var\(--floating-bottom-h\) \+ env\(safe-area-inset-bottom\)\s*\);\s*\}/,
     );
   });
 });
