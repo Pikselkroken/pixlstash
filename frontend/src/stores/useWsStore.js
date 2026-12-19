@@ -91,6 +91,10 @@ export const useWsStore = defineStore("ws", () => {
   // open, so an open lightbox folds its filmstrip from this instead (#3773).
   // The tab that made the change has already folded its own.
   const wsStackUpdate = ref({ key: 0, pictureIds: [] });
+  // Signals somebody rated or hearted the given pictures, or undid it, in any
+  // tab or window. The open lightbox shows both under every filmstrip thumb,
+  // from a snapshot the grid's own refresh never reaches.
+  const wsRatingUpdate = ref({ key: 0, pictureIds: [] });
   // Bumped when the live stream reopens. The events sent while it was down are
   // not replayed, so whatever follows the signals above re-reads in full.
   const wsResync = ref({ key: 0 });
@@ -166,6 +170,7 @@ export const useWsStore = defineStore("ws", () => {
     wsPixelsUpdate,
     wsFacesUpdate,
     wsStackUpdate,
+    wsRatingUpdate,
     wsResync,
     wsPluginProgress,
     isUploadInProgress,
