@@ -275,6 +275,44 @@ describe("DedupCompareDialog: the blink compare (zoom)", () => {
     wrapper.unmount();
   });
 
+  it("is a tablist of tabs, and says a flip once", async () => {
+    const wrapper = mountDialog();
+    await wrapper.findAll(".dc-zoom")[0].trigger("click");
+    const tabs = () =>
+      Array.from(zoomEl().querySelector('[role="tablist"]').children);
+    const selected = () => tabs().map((t) => t.getAttribute("aria-selected"));
+    expect(tabs().map((t) => t.getAttribute("role"))).toEqual([
+      "tab",
+      "tab",
+      "tab",
+    ]);
+    expect(selected()).toEqual(["true", "false", "false"]);
+    expect(tabs().map((t) => t.tabIndex)).toEqual([0, -1, -1]);
+    const panel = zoomEl().querySelector('[role="tabpanel"]');
+    expect(tabs()[0].getAttribute("aria-controls")).toBe(panel.id);
+    expect(panel.getAttribute("aria-labelledby")).toBe(tabs()[0].id);
+
+    // One polite region, and the caption is not it: the caption also changes
+    // when a row lands, which is not a flip. Opening says nothing.
+    const live = zoomEl().querySelectorAll("[aria-live]");
+    expect(live).toHaveLength(1);
+    expect(live[0].getAttribute("aria-live")).toBe("polite");
+    expect(zoomEl().querySelector(".dc-zv-meta").closest("[aria-live]")).toBe(
+      null,
+    );
+    expect(live[0].textContent.trim()).toBe("");
+
+    // With focus on a tab, the flip takes the focus to the new selected tab.
+    tabs()[0].focus();
+    wrapper.vm.flipZoom(1);
+    await flushPromises();
+    expect(selected()).toEqual(["false", "true", "false"]);
+    expect(document.activeElement).toBe(tabs()[1]);
+    expect(panel.getAttribute("aria-labelledby")).toBe(tabs()[1].id);
+    expect(live[0].textContent).toMatch(/^Picture 2 of 3\. #2 · /);
+    wrapper.unmount();
+  });
+
   it("opens on the cover when no candidate was named (the Z key path)", async () => {
     const wrapper = mountDialog({ coverId: 2 });
     wrapper.vm.openZoom();
