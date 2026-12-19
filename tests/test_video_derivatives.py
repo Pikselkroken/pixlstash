@@ -110,6 +110,31 @@ def test_tile_i_is_frame_round_i_times_last_over_ten(tmp_path):
         assert abs(_mean(frame) - _shade(expected)) < 3, (i, _mean(frame))
 
 
+def test_a_variable_rate_tile_is_the_frame_at_its_moment(tmp_path):
+    """The lightbox seeks tile ``i`` to ``i / 10`` of the clip's length, so on
+    a clip whose frames are not evenly spaced in time the tile is picked by
+    time, not by frame number: the first 20 frames take half a second, the
+    last 10 take one."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    even = _write_clip(str(tmp_path / "even.mp4"), 30)
+    clip = str(tmp_path / "vfr.mp4")
+    retime = "settb=1/1000,setpts='if(lt(N,20),N/40,0.5+(N-20)/10)/TB'"
+    cmd = [exe, "-y", "-loglevel", "error", "-i", even, "-vf", retime]
+    cmd += ["-fps_mode", "passthrough", "-enc_time_base", "1:1000"]
+    subprocess.run([*cmd, "-c:v", "mpeg4", "-q:v", "2", clip], check=True)
+
+    def at(n):
+        return n / 40 if n < 20 else 0.5 + (n - 20) / 10
+
+    frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert len(frames) == STORYBOARD_FRAMES
+    for i, frame in enumerate(frames):
+        moment = at(29) * i / (STORYBOARD_FRAMES - 1)
+        expected = min(range(30), key=lambda n: abs(at(n) - moment))
+        assert abs(_mean(frame) - _shade(expected)) < 3, (i, expected, _mean(frame))
+
+
 def test_a_clip_shorter_than_the_strip_repeats_frames(tmp_path):
     clip = _write_clip(str(tmp_path / "five.mp4"), 5)
     frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)

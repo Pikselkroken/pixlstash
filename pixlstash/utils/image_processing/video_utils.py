@@ -1,5 +1,6 @@
 """Video frame extraction and metadata utilities."""
 
+import bisect
 import cv2
 import json
 import os
@@ -474,7 +475,9 @@ class VideoUtils:
         return frames
 
     @staticmethod
-    def storyboard_frame_indices(total_frames: int, count: int) -> List[int]:
+    def storyboard_frame_indices(
+        total_frames: int, count: int, frame_times: Optional[List[float]] = None
+    ) -> List[int]:
         """The frame each of *count* storyboard tiles shows, first to last.
 
         Tile ``i`` is frame ``round(i * (total - 1) / (count - 1))``, so the
@@ -482,10 +485,47 @@ class VideoUtils:
         ``i`` sits at ``i / (count - 1)`` of the clip's length - the time the
         lightbox seeks to when the tile is clicked. A clip shorter than
         *count* repeats frames rather than giving fewer tiles.
+
+        With *frame_times*, every frame's timestamp in order, the tile is the
+        frame at that moment instead: ``i / (count - 1)`` of the way from the
+        first frame's time to the last's, in frames between its two
+        neighbours, rounded the same way. A variable frame rate spaces frames
+        unevenly in time, so by number the tile showed another moment than it
+        sought to. At a constant rate both give the same frames. Times that
+        never advance or go back (a file with no or broken timestamps) say
+        nothing about when a frame shows, so its frames stay evenly spaced.
         """
         if count <= 1:
             return [0]
-        return [round(i * (total_frames - 1) / (count - 1)) for i in range(count)]
+        timed = (
+            bool(frame_times)
+            and frame_times[-1] > frame_times[0]
+            and all(b >= a for a, b in zip(frame_times, frame_times[1:]))
+        )
+        if not timed:
+            if frame_times:
+                logger.debug(
+                    "Storyboard: the %d frame times do not advance in order; "
+                    "tiles are spaced by frame number",
+                    len(frame_times),
+                )
+            return [round(i * (total_frames - 1) / (count - 1)) for i in range(count)]
+        first, last = frame_times[0], frame_times[-1]
+        indices = []
+        for i in range(count):
+            # Float noise could put the last moment just past the last frame.
+            moment = min(last, first + (last - first) * i / (count - 1))
+            after = bisect.bisect_left(frame_times, moment)
+            if after == 0:
+                indices.append(0)
+                continue
+            before = after - 1
+            gap = frame_times[after] - frame_times[before]
+            position = before + (moment - frame_times[before]) / gap
+            # Millisecond times carry float noise; to six places a constant
+            # rate lands on exactly the position the frame count gives.
+            indices.append(round(round(position, 6)))
+        return indices
 
     @staticmethod
     def extract_storyboard_frames(file_path: str, count: int) -> List[Image.Image]:
@@ -540,16 +580,18 @@ class VideoUtils:
     ) -> List[Image.Image]:
         """The storyboard frames of a short clip, read in order, or ``[]``.
 
-        One pass counts the frames that can really be decoded, so the last tile
-        is the clip's true final frame; a second keeps the tiles' frames.
+        One pass counts the frames that can really be decoded and notes when
+        each shows, so the last tile is the clip's true final frame and every
+        tile the frame at its moment; a second keeps the tiles' frames.
         """
         cap = VideoUtils.open_capture(file_path)
         try:
-            total = 0
+            times = []
             while cap.grab():
-                total += 1
+                times.append(cap.get(cv2.CAP_PROP_POS_MSEC))
         finally:
             cap.release()
+        total = len(times)
         if total <= 1:
             logger.warning(
                 "Storyboard: %s decodes %d frame(s); no storyboard is made",
@@ -557,7 +599,7 @@ class VideoUtils:
                 total,
             )
             return []
-        tile_indices = VideoUtils.storyboard_frame_indices(total, count)
+        tile_indices = VideoUtils.storyboard_frame_indices(total, count, times)
         wanted = set(tile_indices)
         frames = {}
         cap = VideoUtils.open_capture(file_path)
