@@ -1999,9 +1999,20 @@ def bundled_runtime(monkeypatch, tmp_path, plugin_root):
     monkeypatch.setattr(sys, "prefix", str(resources / "python"))
     monkeypatch.setattr(sys, "path", list(sys.path))
     version = f"py{sys.version_info.major}.{sys.version_info.minor}"
-    folder = plugin_root / "plugin-packages" / version
-    folder.mkdir(parents=True)
-    return folder
+    return plugin_root / "plugin-packages" / version
+
+
+def _pip_that_writes(module, monkeypatch, returncode=0) -> list[list[str]]:
+    """Stub pip with one that writes *module* to --target; return its argvs."""
+    commands: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        commands.append(command)
+        _write(Path(command[command.index("--target") + 1], module), "")
+        return subprocess.CompletedProcess(command, returncode, stderr="")
+
+    monkeypatch.setattr(plugin_install.subprocess, "run", fake_run)
+    return commands
 
 
 def test_the_desktop_app_installs_packages_into_the_user_data_folder(
@@ -2011,12 +2022,43 @@ def test_the_desktop_app_installs_packages_into_the_user_data_folder(
         "flask", "3.1.3", download_info=_entry("flask", "3.1.3")["download_info"]
     )
 
-    command = _installed_command(change, monkeypatch)
-    assert command[command.index("--target") + 1] == str(bundled_runtime)
-    assert "--upgrade" in command
-    assert command[-1] == change.pin
+    commands = _pip_that_writes("flask.py", monkeypatch)
+    plugin_install.install_requirements([change])
+    assert commands[0][-1] == change.pin
+    assert [path.name for path in bundled_runtime.iterdir()] == ["1"]
+    assert (bundled_runtime / "1" / "flask.py").is_file()
     # A filter that imports the package works without a restart.
-    assert str(bundled_runtime) in sys.path
+    assert sys.path[-1] == str(bundled_runtime / "1")
+
+
+def test_a_later_install_leaves_the_earlier_packages_alone(
+    bundled_runtime, monkeypatch
+):
+    """Two packages can share a top-level folder, as `google/` ones do."""
+    for module in ("google/first.py", "google/second.py"):
+        _pip_that_writes(module, monkeypatch)
+        plugin_install.install_requirements(
+            [plugin_install.DependencyChange("google-part", "1.0")]
+        )
+
+    assert (bundled_runtime / "1" / "google" / "first.py").is_file()
+    assert (bundled_runtime / "2" / "google" / "second.py").is_file()
+    # The newest comes first, so a newer version is the one that imports.
+    assert sys.path[-2:] == [str(bundled_runtime / "2"), str(bundled_runtime / "1")]
+
+
+def test_a_failed_install_leaves_no_partial_package(bundled_runtime, monkeypatch):
+    # Left by an install that was killed long ago.
+    abandoned = bundled_runtime / ".installing-old"
+    abandoned.mkdir(parents=True)
+    os.utime(abandoned, (0, 0))
+
+    _pip_that_writes("half.py", monkeypatch, returncode=1)
+    with pytest.raises(PluginError, match="The plugin was not installed"):
+        plugin_install.install_requirements(
+            [plugin_install.DependencyChange("half", "1.0")]
+        )
+    assert list(bundled_runtime.iterdir()) == []
 
 
 def test_the_desktop_app_resolves_against_the_user_data_folder(
@@ -2033,9 +2075,14 @@ def test_the_desktop_app_resolves_against_the_user_data_folder(
 
     monkeypatch.setattr(plugin_install.subprocess, "run", recording_run)
     requirements = _write(tmp_path / "requirements.txt", "flask\n")
+    for number in ("1", "2"):
+        (bundled_runtime / number).mkdir(parents=True)
 
     plugin_install.resolve_requirements(requirements)
-    assert str(bundled_runtime) in envs[0]["PYTHONPATH"].split(os.pathsep)
+    assert envs[0]["PYTHONPATH"].split(os.pathsep)[-2:] == [
+        str(bundled_runtime / "2"),
+        str(bundled_runtime / "1"),
+    ]
 
 
 def test_the_desktop_app_refuses_to_replace_a_package_it_ships(
@@ -2055,7 +2102,7 @@ def test_the_desktop_app_refuses_to_replace_a_package_it_ships(
         plugin_install.resolve_requirements(requirements)
 
     # One an earlier plugin put in the folder can be replaced.
-    monkeypatch.setattr(plugin_install, "distribution", found_in(bundled_runtime))
+    monkeypatch.setattr(plugin_install, "distribution", found_in(bundled_runtime / "1"))
     (change,) = plugin_install.resolve_requirements(requirements)
     assert change.moves
 
@@ -2064,7 +2111,7 @@ def test_the_desktop_app_checks_a_plugin_against_the_user_data_folder(
     bundled_runtime, tmp_path, capsys
 ):
     """`plugins test` sees what the installer put there, as the server does."""
-    _write(bundled_runtime / "zz_plugin_dep" / "__init__.py", "")
+    _write(bundled_runtime / "1" / "zz_plugin_dep" / "__init__.py", "")
     plugin = _write(
         tmp_path / "with_dep.py",
         _template(
@@ -2073,22 +2120,6 @@ def test_the_desktop_app_checks_a_plugin_against_the_user_data_folder(
     )
 
     assert _check(plugin) == cli.EXIT_OK, capsys.readouterr().err
-
-
-def test_a_replaced_package_leaves_one_version_in_the_folder(
-    bundled_runtime, monkeypatch
-):
-    """pip --target --upgrade leaves the old dist-info beside the new one."""
-    for version in ("1.0", "2.0"):
-        _write(
-            bundled_runtime / f"zz_pkg-{version}.dist-info" / "METADATA",
-            f"Metadata-Version: 2.1\nName: zz-pkg\nVersion: {version}\n",
-        )
-
-    _installed_command(plugin_install.DependencyChange("zz-pkg", "2.0"), monkeypatch)
-    assert [path.name for path in bundled_runtime.glob("*.dist-info")] == [
-        "zz_pkg-2.0.dist-info"
-    ]
 
 
 # ----------------------------------------------------------------------

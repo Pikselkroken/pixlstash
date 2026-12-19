@@ -29,10 +29,11 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import time
 import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from importlib.metadata import Distribution, PackageNotFoundError, distribution
+from importlib.metadata import PackageNotFoundError, distribution
 from importlib.metadata import version as metadata_version
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -96,6 +97,7 @@ _INDEX_HOSTS = frozenset({"files.pythonhosted.org", "pypi.org"})
 
 #: Seconds before a pip run is taken to hang. A torch replacement is over 2 GB.
 PIP_TIMEOUT_S = 3600
+_STAGING = ".installing-"
 
 
 class PluginError(Exception):
@@ -163,7 +165,8 @@ def packages_dir() -> Path | None:
     PixlStash into, keeps them as before.
 
     The folder is per Python version, because a compiled package built for one
-    does not load in the next.
+    does not load in the next. Inside it every install has a numbered folder of
+    its own (:func:`_package_folders`).
     """
     bundled = (Path(sys.prefix).parent / "runtime.json").is_file()
     writable = os.access(sysconfig.get_paths()["purelib"], os.W_OK)
@@ -173,18 +176,31 @@ def packages_dir() -> Path | None:
     return Path(user_data_dir("pixlstash"), "plugin-packages", version)
 
 
+def _package_folders() -> list[Path]:
+    """Return the finished installs in :func:`packages_dir`, newest first.
+
+    The newest comes first so that a package a later plugin needed in another
+    version is the one that imports.
+    """
+    root = packages_dir()
+    if root is None or not root.is_dir():
+        return []
+    finished = [path for path in root.iterdir() if path.name.isdigit()]
+    return sorted(finished, key=lambda path: int(path.name), reverse=True)
+
+
 def activate_packages() -> None:
-    """Put :func:`packages_dir` on ``sys.path`` so plugins can import from it.
+    """Put every :func:`_package_folders` on ``sys.path`` so plugins import from it.
 
     Last, as :func:`pixlstash.studio_figures.extra.activate` does, so the app's
     own packages always win. A plugin package therefore cannot replace one the
     app ships, and :func:`resolve_requirements` refuses such a plan before
     anything is installed.
     """
-    folder = packages_dir()
-    if folder is None or not folder.is_dir() or str(folder) in sys.path:
+    folders = [str(folder) for folder in _package_folders()]
+    if all(folder in sys.path for folder in folders):
         return
-    sys.path.append(str(folder))
+    sys.path[:] = [entry for entry in sys.path if entry not in folders] + folders
     importlib.invalidate_caches()
 
 
@@ -1024,14 +1040,14 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
     :func:`packages_dir`, a package the app itself ships cannot be replaced,
     so that plan is refused here, before anything is installed.
     """
-    folder = packages_dir()
+    root = packages_dir()
     env = child_process_env()
-    if folder is not None:
+    if root is not None:
         # pip and `metadata_version` below must both see what plugins already
         # installed there, or every one of those would read as new.
         activate_packages()
         env["PYTHONPATH"] = os.pathsep.join(
-            filter(None, [env.get("PYTHONPATH"), str(folder)])
+            filter(None, [env.get("PYTHONPATH"), *map(str, _package_folders())])
         )
     with TemporaryDirectory(prefix="pixlstash-deps-") as scratch:
         report = Path(scratch) / "report.json"
@@ -1075,13 +1091,14 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
                 bool(entry.get("is_direct")),
             )
         )
-    if folder is not None:
+    if root is not None:
         shipped = [
             change
             for change in changes
             if change.moves
-            and Path(distribution(change.name).locate_file("")).resolve()
-            != folder.resolve()
+            and not Path(distribution(change.name).locate_file(""))
+            .resolve()
+            .is_relative_to(root.resolve())
         ]
         if shipped:
             raise PluginError(
@@ -1261,17 +1278,44 @@ def install_requirements(changes: list[DependencyChange]) -> None:
     passing it would break the fallback pin for a report without
     ``download_info``.
 
-    With a :func:`packages_dir` the packages go there, with ``--target``.
-    ``--upgrade`` lets a newer version replace one a plugin installed there
-    before.
+    With a :func:`packages_dir` they go into a new numbered folder there,
+    installed beside it first and renamed into place when pip is done. Packages
+    already in use are never changed: ``pip install --target --upgrade`` into
+    one shared folder replaces whole top-level folders, so two packages that
+    share one (``google/``) would remove each other's files.
     """
     if not changes:
         return
     pins = [change.pin for change in changes]
-    folder = packages_dir()
-    target = [] if folder is None else ["--target", str(folder), "--upgrade"]
+    root = packages_dir()
+    if root is None:
+        _install_pins(pins, [])
+        return
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        _remove_abandoned(root)
+        with TemporaryDirectory(
+            prefix=_STAGING, dir=root, ignore_cleanup_errors=True
+        ) as staging:
+            site = Path(staging, "site")
+            _install_pins(pins, ["--target", str(site)])
+            newest = next(iter(_package_folders()), None)
+            number = 1 if newest is None else int(newest.name) + 1
+            site.replace(root / str(number))
+    except OSError as exc:
+        raise PluginError(f"could not install the packages in {root}: {exc}") from exc
+    activate_packages()
+
+
+def _install_pins(pins: list[str], options: list[str]) -> None:
+    """Have pip install exactly *pins*, or raise with what it said went wrong.
+
+    Only its errors are captured, so a terminal still shows the progress.
+    """
     result = _run_pip(
-        ["--no-deps", *target, *pins], stderr=subprocess.PIPE, env=child_process_env()
+        ["--no-deps", *options, *pins],
+        stderr=subprocess.PIPE,
+        env=child_process_env(),
     )
     if result.returncode != 0:
         logger.warning(
@@ -1285,40 +1329,17 @@ def install_requirements(changes: list[DependencyChange]) -> None:
             + _pip_detail(result.stderr)
             + ". The plugin was not installed."
         )
-    if folder is not None:
-        _drop_replaced_metadata(folder, changes)
-        activate_packages()
 
 
-def _drop_replaced_metadata(folder: Path, changes: list[DependencyChange]) -> None:
-    """Remove the metadata of each version in *folder* that *changes* replaced.
+def _remove_abandoned(root: Path) -> None:
+    """Delete staging folders of installs that were killed half way.
 
-    ``pip install --target --upgrade`` replaces a package's files but leaves
-    the old ``*.dist-info`` beside the new one. Two copies of the metadata make
-    the installed version a guess, for :func:`resolve_requirements` and for
-    the plugin itself.
+    One older than pip's time limit cannot belong to a live install.
     """
-    wanted = {_canonical_name(change.name): change.version for change in changes}
-    for info in folder.glob("*.dist-info"):
-        found = Distribution.at(info)
-        name = _canonical_name(found.metadata["Name"] or "")
-        if name not in wanted or found.version == wanted[name]:
-            continue
-        try:
-            shutil.rmtree(info)
-        except OSError as exc:
-            logger.warning(
-                "Could not remove the replaced package metadata %s: %s. The "
-                "installed version of %s may read wrong until it is removed.",
-                info,
-                exc,
-                name,
-            )
-
-
-def _canonical_name(name: str) -> str:
-    """Return *name* the way pip compares project names (PEP 503)."""
-    return re.sub(r"[-_.]+", "-", name).lower()
+    for staging in root.glob(f"{_STAGING}*"):
+        if time.time() - staging.stat().st_mtime > PIP_TIMEOUT_S:
+            shutil.rmtree(staging, ignore_errors=True)
+            logger.info("Removed an abandoned package install in %s", staging)
 
 
 # ----------------------------------------------------------------------
