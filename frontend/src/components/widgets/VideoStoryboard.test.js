@@ -77,6 +77,20 @@ describe("VideoStoryboard", () => {
     expect(w.emitted("unavailable")).toHaveLength(1);
   });
 
+  it("ignores a late 404 or load from the clip it showed before", async () => {
+    const w = mountBoard({ src: "/api/v1/pictures/storyboards/8.webp" });
+    const stale = w.find("img.storyboard-probe").element;
+    await w.setProps({ src: SRC });
+    Object.defineProperty(stale, "naturalWidth", { value: 11 * 100 });
+    Object.defineProperty(stale, "naturalHeight", { value: 100 });
+    stale.dispatchEvent(new Event("load"));
+    stale.dispatchEvent(new Event("error"));
+    await w.vm.$nextTick();
+    expect(w.find(".storyboard").exists()).toBe(true);
+    expect(w.find(".storyboard").classes()).not.toContain("storyboard--loaded");
+    expect(w.emitted("unavailable")).toBeUndefined();
+  });
+
   it("takes the frame's shape from the sprite and draws frames only once loaded", async () => {
     const w = mountBoard();
     expect(w.find(".storyboard-frame").exists()).toBe(false);
