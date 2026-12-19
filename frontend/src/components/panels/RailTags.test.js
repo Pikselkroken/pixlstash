@@ -543,6 +543,67 @@ describe("selecting tags", () => {
     expect(bulkRemoveTag).not.toHaveBeenCalled();
   });
 
+  it("keep keyboard focus on the chips when the focused one goes", async () => {
+    // The server's side: a removed tag is gone on the next read, an accepted
+    // one is no longer rejected.
+    let tags = ["rain", "coat", "desk"];
+    bulkFetchTags.mockImplementation(async () => [
+      { id: 5, tags: tags.map((tag, i) => ({ id: 51 + i, tag })) },
+    ]);
+    bulkRemoveTag.mockImplementation(async (ids, tag) => {
+      tags = tags.filter((t) => t !== tag);
+      return { picture_ids: ids };
+    });
+    confirmTagPrediction.mockImplementation(async () => {
+      listTagPredictions.mockResolvedValue({ tag_predictions: [], meta: {} });
+      return {};
+    });
+    const wrapper = await mountTags([5]);
+    const names = () =>
+      wrapper
+        .findAll(".rail-tags__applied .rail-chip")
+        .map((c) => c.attributes("data-tag"));
+    const [first, second, third] = names();
+    // × on the middle chip: the chip that takes its place gets the focus.
+    const x = chip(wrapper, second).find(".rail-chip__x").element;
+    x.focus();
+    x.click();
+    await flush();
+    expect(names()).toEqual([first, third]);
+    expect(document.activeElement).toBe(chip(wrapper, third).find(".rail-chip__x").element);
+    // Delete on the last chip's label: the one before it.
+    const lastLabel = label(wrapper, third).element;
+    lastLabel.click();
+    lastLabel.focus();
+    press("Delete", {}, lastLabel);
+    await flush();
+    expect(names()).toEqual([first]);
+    expect(document.activeElement).toBe(label(wrapper, first).element);
+    // Accepting the only rejected tag empties Rejected: the tag field.
+    const accept = chip(wrapper, "umbrella").find(".rail-chip__x").element;
+    accept.focus();
+    accept.click();
+    await flush();
+    expect(confirmTagPrediction).toHaveBeenCalled();
+    expect(document.activeElement).toBe(wrapper.find(".rail-tags__input").element);
+  });
+
+  it("Esc in the tag field gives focus back to what had it", async () => {
+    const wrapper = await mountTags([5]);
+    const before = document.createElement("button");
+    document.body.append(before);
+    try {
+      before.focus();
+      const input = wrapper.find(".rail-tags__input");
+      input.element.focus();
+      await input.trigger("keydown", { key: "Escape" });
+      expect(wrapper.emitted("leave")).toHaveLength(1);
+      expect(document.activeElement).toBe(before);
+    } finally {
+      before.remove();
+    }
+  });
+
   it("with only rejected chips selected, Delete removes nothing and keeps them", async () => {
     const wrapper = await mountTags([5]);
     await label(wrapper, "umbrella").trigger("click");

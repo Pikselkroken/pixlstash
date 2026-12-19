@@ -9724,6 +9724,33 @@ watch(ghostedIdSet, (set) => {
   }
 });
 
+// A focused tile that goes grey (inert) or goes away takes keyboard focus with
+// it to the page. The nearest live tile takes it, the next one first, so Delete
+// and the arrow keys go on from where the reader was. A tile scrolled out of
+// the rendered window is neither, and is left alone.
+watch([allGridImages, ghostedIdSet], (_, [shownBefore]) => {
+  const active = document.activeElement;
+  const entry = [...imageCardRefs].find(([, el]) => el === active);
+  const focusedId = entry && getPictureId(shownBefore?.[entry[0]]?.id);
+  if (focusedId == null) return;
+  const fromIdx = entry[0];
+  void nextTick(() => {
+    const now = document.activeElement;
+    if (now && now !== document.body && now !== active) return;
+    const gone = !(allGridImages.value || []).some(
+      (img) => getPictureId(img?.id) === focusedId,
+    );
+    if (!gone && !isImageGhosted(focusedId)) return;
+    const live = gridImagesToRender.value.filter(
+      (img) => img?.id && !isImageGhosted(img),
+    );
+    const next =
+      live.find((img) => img.idx >= fromIdx) ??
+      live.findLast((img) => img.idx < fromIdx);
+    if (next) imageCardRefs.get(next.idx)?.focus({ preventScroll: true });
+  });
+});
+
 // Any full refetch rebuilds the grid without the scrapheaped pictures, so there
 // is nothing left to grey out. Forget the set SILENTLY - no collapse, and the
 // receipt is untouched, because undo is still on offer, it just has no tiles to

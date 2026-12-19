@@ -1183,6 +1183,7 @@
             @pin-face="togglePinnedFace"
             @create-person="openCreatePersonForFace"
             @hover-tag="(label) => (hoveredTagLabel = label)"
+            @leave="focusLightboxCanvas"
             @pick-title="descriptionPanelRef?.selectText(pictureName)"
             @colour-filter="emit('close')"
             @tags-applied="onTagsApplied"
@@ -2055,6 +2056,15 @@ function leaveFullscreen() {
 
 function onFullscreenChange() {
   const on = documentIsFullscreen() && open.value;
+  // The Full screen and Exit buttons swap and the inspector shuts, so focus
+  // on any of them falls to the page. The canvas takes it, as it does when an
+  // inspector tab goes.
+  const active = document.activeElement;
+  if (active && active !== document.body) {
+    nextTick(() => {
+      if (!active.isConnected) lightboxCanvasRef.value?.focus?.();
+    });
+  }
   fullscreen.value = on;
   document.documentElement.classList.toggle(FULLSCREEN_CLASS, on);
   fullscreenInspector.value = false;

@@ -181,6 +181,7 @@
       :tag-keys="tagKeys"
       @tags-applied="emit('tags-applied', $event)"
       @hover-tag="emit('hover-tag', $event)"
+      @leave="emit('leave')"
     />
 
     <!-- The lightbox fills this with its own panel, wired to the picture's
@@ -361,6 +362,7 @@ const emit = defineEmits([
   "pin-face",
   "create-person",
   "hover-tag",
+  "leave",
   "pick-title",
   "colour-filter",
 ]);
