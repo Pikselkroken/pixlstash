@@ -138,6 +138,20 @@ describe("ActionReceipt - states", () => {
     expect(wrapper.findAll(".receipt")).toHaveLength(1);
   });
 
+  it("names the step Redo replays, without the undone prefix", async () => {
+    const { wrapper } = mountWith(op(), "did");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".r-btn").attributes("aria-label")).toBe(
+      "Undo: Added tag 'portrait' \u00b7 12 pictures",
+    );
+
+    const flipped = mountWith(op(), "undone").wrapper;
+    await flipped.vm.$nextTick();
+    expect(flipped.find(".r-btn").attributes("aria-label")).toBe(
+      "Redo: Added tag 'portrait' \u00b7 12 pictures",
+    );
+  });
+
   it("says how far a multi-step undo went", async () => {
     const { wrapper } = mountWith(op(), "undone", 3);
     await wrapper.vm.$nextTick();

@@ -70,6 +70,35 @@ describe("ShortcutsDialog: the stack reorder keys", () => {
   });
 });
 
+describe("ShortcutsDialog: the redo keys", () => {
+  function redoCell(agent) {
+    vi.stubGlobal("navigator", { userAgent: agent });
+    const wrapper = mount(ShortcutsDialog, {
+      props: { modelValue: true },
+      global: { plugins: [createPinia()], stubs: { AppDialog: AppDialogStub } },
+    });
+    const row = wrapper
+      .findAll("tr")
+      .find((r) => r.text().includes("Redo the change you just undid"));
+    return {
+      keys: keyNames(row),
+      text: row.find("td").text().replace(/\s+/g, " "),
+    };
+  }
+
+  // The handler takes Ctrl+Y and Ctrl+Shift+Z alike.
+  it("lists both chords off Apple platforms", () => {
+    const { keys, text } = redoCell("Mozilla/5.0 (X11; Linux x86_64)");
+    expect(keys).toEqual(["Ctrl", "Y", "Ctrl", "Shift", "Z"]);
+    expect(text).toBe("Ctrl Y / Ctrl Shift Z");
+  });
+
+  it("keeps the one macOS chord", () => {
+    const { keys } = redoCell("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)");
+    expect(keys).toEqual(["Shift", "Command", "Z"]);
+  });
+});
+
 describe("ShortcutsDialog: the lightbox's left-hand keys (#3898)", () => {
   function lightboxRows(tags) {
     vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });

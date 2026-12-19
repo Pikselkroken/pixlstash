@@ -37,6 +37,13 @@ import {
 /** Settling window before the live region speaks, so a burst reads once. */
 const ANNOUNCE_THROTTLE_MS = 350;
 
+/** " · 12 pictures" for a step over several pictures, else nothing. */
+function pictureClause(entry) {
+  return entry.targetCount > 1
+    ? ` · ${entry.targetCount.toLocaleString()} pictures`
+    : "";
+}
+
 /**
  * Everything a receipt surface needs except its markup.
  *
@@ -112,11 +119,19 @@ export function useActionReceipt({ announce = true } = {}) {
     if (undone.value && entry.steps > 1) {
       return `Undone ${entry.steps} steps: ${entry.summary}`;
     }
-    const many =
-      entry.targetCount > 1
-        ? ` · ${entry.targetCount.toLocaleString()} pictures`
-        : "";
-    return `${title.value}${many}${note.value ? `. ${note.value}` : ""}`;
+    return `${title.value}${pictureClause(entry)}${note.value ? `. ${note.value}` : ""}`;
+  });
+
+  /**
+   * The button's accessible name: the verb alone does not say what it undoes.
+   * Redo replays the step the receipt names, so it reads "Redo: <step>", never
+   * "Redo: Undone: <step>".
+   */
+  const actionAccessibleName = computed(() => {
+    const entry = receipt.value;
+    if (!entry) return "";
+    if (!undone.value) return `${actionLabel.value}: ${text.value}`;
+    return `${actionLabel.value}: ${entry.summary}${pictureClause(entry)}`;
   });
 
   /** The standard attribute for "this control has a keyboard shortcut". */
@@ -269,6 +284,7 @@ export function useActionReceipt({ announce = true } = {}) {
     actionGlyph,
     keyHint,
     text,
+    actionAccessibleName,
     title,
     note,
     count,
