@@ -58,6 +58,7 @@ from pixlstash.routes.pictures import clear_stats_cache
 from pixlstash.routes.pictures._anomaly import clear_anomaly_region_cache
 from pixlstash.routes.pictures._import import _STAGING_SESSION_TTL_S
 from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
@@ -652,7 +653,7 @@ class LibrarySwitchService:
                         f"{', '.join(leftovers)} beside it after closing, so "
                         "renaming it would lose what they hold."
                     )
-                os.replace(temporary, permanent)
+                replace_file(temporary, permanent)
                 renamed = True
                 # After the rename, never before: `Library.vault_path` reads
                 # this mark to decide which file it means, so clearing it first
