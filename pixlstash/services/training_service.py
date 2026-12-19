@@ -270,7 +270,9 @@ class TrainingService:
         # Leases granted at start-up to runs that outlived the restart, by job
         # uuid, until reconcile_on_startup resumes watching them.
         self._adopted: dict[str, Lease] = {}
-        # Runs whose remaining after-training previews were cancelled.
+        # Runs whose remaining after-training previews were cancelled. Set and
+        # cleared under _active_lock, cleared as the run gives up the slot, so
+        # a Stop cannot reach the run's next Train longer stretch.
         self._skip_previews: set[str] = set()
         # One Train longer at a time: it renames files in the run's folder.
         self._train_longer_lock = threading.Lock()
@@ -670,12 +672,14 @@ class TrainingService:
 
         with self._active_lock:
             drawing = self._active_job_uuid == info["uuid"]
-        if info["status"] == "completed" and not info["completed_at"] and drawing:
-            # Trained, and drawing its deferred previews: stop those and
-            # import the run as it is.
-            self._skip_previews.add(info["uuid"])
-            logger.info("cancel: job %s skips its remaining previews.", info["uuid"])
-            return True
+            if info["status"] == "completed" and not info["completed_at"] and drawing:
+                # Trained, and drawing its deferred previews: stop those and
+                # import the run as it is.
+                self._skip_previews.add(info["uuid"])
+                logger.info(
+                    "cancel: job %s skips its remaining previews.", info["uuid"]
+                )
+                return True
 
         if info["status"] in _TERMINAL_JOB_STATUSES:
             logger.info(
@@ -956,6 +960,7 @@ class TrainingService:
                 if self._active_backend is backend:
                     self._active_backend = None
                     self._active_job_uuid = None
+                self._skip_previews.discard(info["uuid"])
             self._check_released(info["uuid"], lease, watch)
             lease.release()
 
@@ -1139,6 +1144,7 @@ class TrainingService:
                 if backend is not None and self._active_backend is backend:
                     self._active_backend = None
                     self._active_job_uuid = None
+                self._skip_previews.discard(job_uuid)
                 self._waiting = None
             self._check_released(job_uuid, lease, watch)
             lease.release()
@@ -1827,12 +1833,7 @@ class TrainingService:
         if self._stop.is_set():
             return True
         if resolution.get("previews_deferred") and progress.final_checkpoint:
-            try:
-                return self._sample_after_training(
-                    backend, handle, info, progress, lease
-                )
-            finally:
-                self._skip_previews.discard(info["uuid"])
+            return self._sample_after_training(backend, handle, info, progress, lease)
         return True
 
     def _record_run(

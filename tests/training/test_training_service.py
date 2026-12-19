@@ -3041,6 +3041,42 @@ def test_a_run_trained_longer_draws_deferred_previews_only_for_its_new_steps(
     assert watched()[3:] == ["steps=6 from=4 optimizer=optimizer at 4", "steps=6"]
 
 
+def test_a_stop_that_lands_during_the_import_ends_with_the_run(hub, repo_dir, watched):
+    """A Stop pressed during the last preview pass can reach the service once
+    the pass is over and the run imports. It ends with that run: training the
+    run longer still draws the previews of its new steps."""
+    for profile in _ZIT["fit"]["auto"]:
+        _record_big_previews(hub, profile)
+    importer = _RecordingImport()
+    stops = []
+
+    def stopped_as_it_imports(run_dir, info):
+        if not importer.calls:
+            stops.append(service.cancel(job["id"]))
+        return importer(run_dir, info)
+
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+        importer=stopped_as_it_imports,
+    )
+    job = _enqueue_resolved(
+        service, _resolve_small(hub), _write_template(repo_dir, steps=4, save_every=2)
+    )
+    assert _run_to_end(hub, service, job).status == "completed"
+    assert stops == [True]
+    assert watched() == ["steps=4", "steps=2", "steps=4"]
+    assert job["uuid"] not in service._skip_previews
+
+    service.train_longer(job["id"], from_step=4, more_steps=2)
+    _run_to_finished(hub, service, job["uuid"], total=6)
+
+    assert watched()[3:] == ["steps=6 from=4 optimizer=optimizer at 4", "steps=6"]
+
+
 def test_a_run_trained_longer_waits_behind_the_runs_queued_before_it(hub):
     def make(run_uuid, created):
         training_runs.create_run(
