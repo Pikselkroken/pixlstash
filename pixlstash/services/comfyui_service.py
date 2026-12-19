@@ -494,9 +494,16 @@ def follow_run(
         if listen:
             _listening.add(base_url)
     if listen:
-        threading.Thread(
-            target=_listen_for_progress, args=(base_url,), daemon=True
-        ).start()
+        try:
+            threading.Thread(
+                target=_listen_for_progress, args=(base_url,), daemon=True
+            ).start()
+        except RuntimeError:
+            # No listener is up there, so the next run must start one rather
+            # than count on this one.
+            with _run_outcomes_lock:
+                _listening.discard(base_url)
+            raise
 
 
 def _run_label(run: dict) -> str:

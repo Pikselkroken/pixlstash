@@ -9,6 +9,7 @@ writes the correct ``prompt`` chunk itself, so nothing needs to be embedded.
 
 import contextlib
 import json as stdlib_json
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -296,6 +297,37 @@ def test_the_listener_outlives_a_socket_it_cannot_open(listening, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         _REAL_LISTENER(COMFY)
     assert comfyui_service._listening == set()
+
+
+def test_a_listener_that_cannot_start_leaves_the_address_to_the_next_run(
+    monkeypatch,
+):
+    """A listener thread the system refuses fails ``follow_run``. Left marked
+    as listened on, the address would have no listener for any later run."""
+    monkeypatch.setattr(comfyui_service, "_live_runs", {})
+    monkeypatch.setattr(comfyui_service, "_listening", set())
+    monkeypatch.setattr(comfyui_service, "_run_outcomes", {})
+    started = []
+
+    class _Thread:
+        refuse = True
+
+        def __init__(self, target, args, daemon):
+            self.args = args
+
+        def start(self):
+            if _Thread.refuse:
+                raise RuntimeError("can't start new thread")
+            started.append(self.args)
+
+    monkeypatch.setattr(comfyui_service, "threading", SimpleNamespace(Thread=_Thread))
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        comfyui_service.follow_run("run-a", COMFY, library_uuid="lib")
+    assert comfyui_service._listening == set(), "the address is still marked"
+
+    _Thread.refuse = False
+    comfyui_service.follow_run("run-b", COMFY, library_uuid="lib")
+    assert started == [(COMFY,)]
 
 
 def test_a_run_already_started_is_read_off_the_queue(monkeypatch):
