@@ -32,7 +32,7 @@
         :class="{ 'storyboard-tile--current': i - 1 === currentIndex }"
         :aria-current="i - 1 === currentIndex ? 'true' : undefined"
         :aria-disabled="seekable ? undefined : 'true'"
-        :aria-label="seekable ? `Seek to ${clock(timeOf(i - 1))}` : `Frame ${i} of ${FRAMES}`"
+        :aria-label="seekable ? `Seek to ${tileClock(i - 1)}` : `Frame ${i} of ${FRAMES}`"
         :tabindex="seekable ? 0 : -1"
         draggable="false"
         @click.stop="onTileClick(i - 1)"
@@ -97,7 +97,7 @@
     >
       <span class="storyboard-preview-frame"></span>
       <span class="storyboard-preview-caption">
-        <span v-if="seekable">Seek to {{ clock(timeOf(previewIndex)) }}</span>
+        <span v-if="seekable">Seek to {{ tileClock(previewIndex) }}</span>
         <span class="storyboard-preview-count num"
           >{{ previewIndex + 1 }} / {{ FRAMES }}</span
         >
@@ -188,6 +188,24 @@ const seekable = computed(() => props.duration > 0);
 
 function timeOf(index) {
   return (props.duration * index) / (FRAMES - 1);
+}
+
+// A tile's moment, as fine as the tiles are apart: whole seconds once they
+// are a second or more apart, else tenths (a clip under 10 s), hundredths
+// (under 1 s) or at most thousandths, so no two tiles name the same moment.
+// Counted down at that precision, so a tile never names a moment after the
+// one it seeks to; the nudge keeps float error from dropping a step (a 0.7 s
+// clip's second tile is at 0.0699... s).
+function tileClock(index) {
+  const gap = props.duration / (FRAMES - 1);
+  let digits = 0;
+  while (digits < 3 && gap * 10 ** digits < 1) digits += 1;
+  if (!digits) return clock(timeOf(index));
+  const scale = 10 ** digits;
+  const units = Math.floor(timeOf(index) * scale + 1e-6);
+  const seconds = Math.floor(units / scale);
+  const fraction = String(units % scale).padStart(digits, "0");
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}.${fraction}`;
 }
 
 const currentIndex = computed(() => {
