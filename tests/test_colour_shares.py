@@ -72,6 +72,34 @@ def test_a_blue_patch_counts_as_blue():
     assert shares[SWATCH_NAMES.index("blue")] == 100.0
 
 
+def _patch_shares(hex_colour: str) -> list[float]:
+    rgb = np.full(
+        (6, 6, 3),
+        tuple(int(hex_colour[i : i + 2], 16) for i in (1, 3, 5)),
+        np.uint8,
+    )
+    return shares_from_rgb(rgb)
+
+
+@pytest.mark.parametrize(
+    "hex_colour",
+    [
+        "#1f3a93",  # deep blue: read as purple with one blue centre
+        "#4a7bb0",  # mid steel blue
+        "#5a7d9a",  # xkcd "steel blue": read as grey with one blue centre
+    ],
+)
+def test_deep_and_greyish_blues_count_as_blue(hex_colour):
+    shares = _patch_shares(hex_colour)
+    assert shares[SWATCH_NAMES.index("blue")] == 100.0
+    assert len(shares) == len(SWATCH_NAMES)
+
+
+def test_a_clear_purple_still_counts_as_purple():
+    shares = _patch_shares("#7d3c98")
+    assert shares[SWATCH_NAMES.index("purple")] == 100.0
+
+
 def test_transparent_pixels_read_as_white_not_black():
     buffer = io.BytesIO()
     Image.new("RGBA", (4, 4), (0, 0, 0, 0)).save(buffer, format="PNG")

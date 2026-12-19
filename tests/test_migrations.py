@@ -2983,3 +2983,31 @@ def test_0165_clears_every_stored_metadata_hash():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             stored = conn.execute("SELECT metadata_hash FROM picture").fetchall()
         assert stored == [(None,)]
+
+
+def test_0171_hands_every_colour_summary_back_for_the_new_blue_centres():
+    """Summaries stored with one blue centre are cleared, so the finder
+    recomputes them and old and new pictures answer colour search alike."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        summary = json.dumps([0.0] * 6 + [100.0] + [0.0] * 5)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn, "picture", file_path="summed.png", colour_shares=summary
+            )
+            insert_minimal_row(conn, "picture", file_path="pending.png")
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0170_add_skin_detail_paint'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            stored = dict(conn.execute("SELECT file_path, colour_shares FROM picture"))
+        assert stored == {"summed.png": None, "pending.png": None}

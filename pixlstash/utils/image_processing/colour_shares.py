@@ -6,8 +6,13 @@ halfway to its neighbours. The order of :data:`SWATCHES` is the storage contract
 ``picture.colour_shares`` is a JSON array of 12 numbers in exactly this order,
 and the ``colour`` query parameter names swatches by these names.
 
-To tune the search, edit the hex centres in :data:`SWATCHES`; the Lab centres are
-derived from them at import.
+A swatch may have extra centres in :data:`_EXTRA_CENTRES`. A pixel nearest one of
+them counts toward that swatch, so the stored array keeps its twelve values.
+
+To tune the search, edit the hex centres in :data:`SWATCHES` and
+:data:`_EXTRA_CENTRES`; the Lab centres are derived from them at import. A change
+to any centre needs a migration that resets ``picture.colour_shares``, or old and
+new pictures answer the same colour search differently.
 """
 
 import json
@@ -41,6 +46,15 @@ SWATCHES: tuple[tuple[str, str], ...] = (
 SWATCH_NAMES: tuple[str, ...] = tuple(name for name, _ in SWATCHES)
 SWATCH_COUNT = len(SWATCHES)
 
+# (swatch name, sRGB centre): more centres for a swatch above. CIELAB bends blue
+# toward purple, so one blue centre lost deep blues to purple and greyish blues
+# to teal and grey. These two count toward "blue". They are not drawn in the
+# frontend, which shows each swatch by its SWATCHES fill.
+_EXTRA_CENTRES: tuple[tuple[str, str], ...] = (
+    ("blue", "#1f3a93"),
+    ("blue", "#4a7bb0"),
+)
+
 # "No summary" to a reader. Nothing writes it any more (a read failure leaves
 # the column NULL, see ColourSharesTask); kept so an early value reads as none.
 UNREADABLE_SENTINEL = "[]"
@@ -73,7 +87,12 @@ def _lab_of_hex(hex_colour: str) -> np.ndarray:
     return np.array([116.0 * f[1] - 16.0, 500.0 * (f[0] - f[1]), 200.0 * (f[1] - f[2])])
 
 
-SWATCH_LAB: np.ndarray = np.array([_lab_of_hex(hex_) for _, hex_ in SWATCHES])
+_CENTRES = SWATCHES + _EXTRA_CENTRES
+_CENTRE_LAB: np.ndarray = np.array([_lab_of_hex(hex_) for _, hex_ in _CENTRES])
+# The storage index each centre counts toward.
+_CENTRE_SLOT: np.ndarray = np.array(
+    [SWATCH_NAMES.index(name) for name, _ in _CENTRES], dtype=np.intp
+)
 
 
 def swatch_index(name: str) -> int | None:
@@ -101,15 +120,15 @@ def shares_from_rgb(rgb: np.ndarray) -> list[float]:
         axis=1,
     )
     # One centre at a time, so the working set is a few N-length arrays rather
-    # than an N x 12 x 3 block (about 0.2 GB for a 1024 px thumbnail).
+    # than an N x 14 x 3 block (about 0.2 GB for a 1024 px thumbnail).
     nearest = np.zeros(pixels.shape[0], dtype=np.intp)
     best = np.full(pixels.shape[0], np.inf)
-    for index, centre in enumerate(SWATCH_LAB):
+    for index, centre in enumerate(_CENTRE_LAB):
         distance = ((lab - centre) ** 2).sum(axis=1)
         closer = distance < best
         best[closer] = distance[closer]
         nearest[closer] = index
-    counts = np.bincount(nearest, minlength=SWATCH_COUNT)
+    counts = np.bincount(_CENTRE_SLOT[nearest], minlength=SWATCH_COUNT)
     # Work in tenths of a percent and hand out the rounding remainder by largest
     # fractional part, so the twelve values are exact tenths and sum to 1000.
     units = counts * 1000.0 / pixels.shape[0]
