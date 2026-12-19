@@ -6,6 +6,7 @@ import sqlite3
 import json
 import re
 import secrets
+import signal
 import socket
 import asyncio
 import threading
@@ -1547,6 +1548,11 @@ class Server(
         # multi-listener path. ``uvicorn.run`` hides that handle.
         listener = uvicorn.Server(uvicorn.Config(self.api, **uvicorn_kwargs))
         self._uvicorn_servers = [listener]
+        # After its own shutdown, uvicorn raises each signal it caught again
+        # under the handler it found. Under the default action SIGTERM would
+        # end the process before ``finally`` runs, so it raises the same
+        # KeyboardInterrupt as Ctrl-C.
+        previous_sigterm = signal.signal(signal.SIGTERM, signal.default_int_handler)
         try:
             listener.run()
         except KeyboardInterrupt:
@@ -1554,10 +1560,10 @@ class Server(
             # must not print a traceback. ``uvicorn.run()`` swallows this for
             # exactly that reason; constructing the listener above to keep its
             # handle opts out of that wrapper, so the suppression has to be
-            # repeated here. SIGTERM is unaffected either way: uvicorn captures
-            # it, sets ``should_exit`` and returns normally.
+            # repeated here. SIGTERM arrives here too (see above).
             logger.info("Interrupted; shutting down.")
         finally:
+            signal.signal(signal.SIGTERM, previous_sigterm)
             if getattr(self, "vault", None) is not None:
                 self._close_active_vault()
             self._close_hub()

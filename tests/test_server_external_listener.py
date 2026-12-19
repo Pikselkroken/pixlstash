@@ -432,6 +432,64 @@ def test_the_desktop_backend_stops_when_the_shell_is_gone():
     assert backend.returncode == 0, stderr
 
 
+_STANDARD_SERVER = """
+import logging
+from types import SimpleNamespace
+from pixlstash.server import Server
+
+# Server.run leaves uvicorn's lines to the root logger; give it a handler so
+# "Uvicorn running on" reaches stderr.
+logging.basicConfig(level=logging.INFO)
+
+async def app(scope, receive, send):
+    pass
+
+stand_in = SimpleNamespace(
+    api=app,
+    _server_config={"host": "127.0.0.1", "port": 0},
+    _get_version=lambda: "0.0.0-test",
+    _print_banner=lambda *args: None,
+    vault=SimpleNamespace(),
+    _close_active_vault=lambda: print("vault closed", flush=True),
+    _close_hub=lambda: print("hub closed", flush=True),
+)
+Server.run(stand_in)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGTERM to send")
+def test_sigterm_still_closes_the_vault_and_the_hub():
+    """``kill`` and ``systemctl stop`` end a server with SIGTERM, not Ctrl-C."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("PIXLSTASH_INSTALL_TYPE", "PIXLSTASH_HOST", "PIXLSTASH_PORT")
+    }
+    backend = subprocess.Popen(
+        [sys.executable, "-c", _STANDARD_SERVER],
+        cwd=REPO_ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    # Reading stderr blocks; the timer ends a backend that never starts.
+    watchdog = threading.Timer(60, backend.kill)
+    watchdog.start()
+    try:
+        for line in backend.stderr:
+            if "Uvicorn running on" in line:
+                break
+        backend.terminate()
+        stdout, stderr = backend.communicate(timeout=15)
+    finally:
+        watchdog.cancel()
+        backend.kill()
+        backend.wait()
+    assert "hub closed" in stdout, stderr
+    assert backend.returncode == 0, stderr
+
+
 def test_the_desktop_backend_stops_when_the_shell_process_exits():
     """On Windows the shell passes no pipe; the backend watches its process id."""
     shell = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
