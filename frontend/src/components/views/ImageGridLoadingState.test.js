@@ -373,3 +373,47 @@ describe("stack counts while a view streams in", () => {
     }
   });
 });
+
+describe("a text search that found nothing", () => {
+  // Searching "red apple" with the quotes said `No matches for ""red apple""`
+  // in the pill, and the card said "No pictures match the current filters"
+  // with no filter on.
+  async function searchFindsNothing(query) {
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/summary")) {
+        return Promise.resolve({ data: { image_count: 5 } });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    useSearchStore().searchQuery = query;
+    return settle();
+  }
+  const subtitle = (wrapper) => wrapper.find(".empty-state-subtitle").text();
+
+  it("quotes a quoted phrase once in the pill", async () => {
+    for (const query of ['"red apple"', "“red apple”"]) {
+      const wrapper = await searchFindsNothing(query);
+      expect(wrapper.vm.searchStatus.label).toBe('No matches for "red apple"');
+      wrapper.unmount();
+    }
+  });
+
+  it("names the search, not the filters, when no filter is on", async () => {
+    const wrapper = await searchFindsNothing('"red apple"');
+
+    expect(cardText(wrapper)).toContain('No pictures match "red apple"');
+    expect(cardText(wrapper)).not.toContain("filters");
+    expect(subtitle(wrapper)).toBe("Try other words, or clear the search.");
+  });
+
+  it("names both the search and the filters when a filter is on", async () => {
+    useFilterStore().favouriteOnlyFilter = true;
+    const wrapper = await searchFindsNothing("lion");
+
+    expect(cardText(wrapper)).toContain(
+      'No pictures match "lion" with the current filters',
+    );
+    expect(subtitle(wrapper)).toContain("Try clearing filters");
+  });
+});
