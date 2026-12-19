@@ -537,30 +537,17 @@ describe.each([
     return mount(WorkflowSelectionBar, globalOpts);
   };
 
-  it.each(["txt2img", "img2img"])(
+  it.each(["txt2img", "img2img", "inpaint", "outpaint", "video", "upscale", "detailer"])(
     "is offered for a %s workflow, and asks for it",
     async (type) => {
-      // An edit graph starting from an empty latent is typed txt2img, and a
-      // plain txt2img converts too: the server decides, not the badge.
+      // No workflow is refused for its kind: the server tries, and says why
+      // when the change itself cannot be made.
       const wrapper = one({ type });
       const row = rowOf(wrapper);
       expect(row.find(".ctx-label-text").text()).toBe(label);
       expect(row.attributes("aria-disabled")).toBeUndefined();
       await row.trigger("click");
       expect(wrapper.emitted(verbName)).toHaveLength(1);
-      wrapper.unmount();
-    },
-  );
-
-  it.each(["inpaint", "outpaint", "video", "upscale"])(
-    "is refused for the %s type, with why",
-    async (type) => {
-      const wrapper = one({ type });
-      const row = rowOf(wrapper);
-      expect(row.attributes("aria-disabled")).toBe("true");
-      expect(row.find(".tip").attributes("data-text")).not.toContain("Make a new");
-      await row.trigger("click");
-      expect(wrapper.emitted(verbName)).toBeUndefined();
       wrapper.unmount();
     },
   );

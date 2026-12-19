@@ -2083,12 +2083,18 @@ class Server(
                 favicon_path = os.path.join(os.path.dirname(index_path), "favicon.ico")
                 if os.path.isfile(favicon_path):
                     return FileResponse(
-                        favicon_path, media_type="image/vnd.microsoft.icon"
+                        favicon_path,
+                        media_type="image/vnd.microsoft.icon",
+                        headers={"X-Content-Type-Options": "nosniff"},
                     )
             favicon_path = os.path.join(
                 os.path.dirname(__file__), "..", "frontend", "public", "favicon.ico"
             )
-            return FileResponse(favicon_path, media_type="image/vnd.microsoft.icon")
+            return FileResponse(
+                favicon_path,
+                media_type="image/vnd.microsoft.icon",
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
 
         # The /ws/updates broadcaster route lives in WsBroadcasterMixin; register
         # it here so the WebSocket lifecycle stays owned by the broadcaster.

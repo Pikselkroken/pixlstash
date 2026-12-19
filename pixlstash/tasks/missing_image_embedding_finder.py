@@ -19,6 +19,9 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
         super().__init__()
         self._db = database
         self._engine_getter = engine_getter
+        # Pictures a task reported as ``deferred`` (CLIP gave them a non-finite
+        # vector): left out for the session, or each is embedded every sweep.
+        self._deferred: set[int] = set()
 
     def finder_name(self) -> str:
         return "MissingImageEmbeddingFinder"
@@ -43,9 +46,11 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
             )
 
         # Fetch more than one task worth so _filter_and_claim can skip claimed IDs.
-        # Exclude undecodable pictures (issue #585) at the query so they cannot
-        # crowd the candidate window and stall real work.
-        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
+        # Exclude undecodable pictures (issue #585) and deferred ones at the
+        # query so they cannot crowd the candidate window and stall real work.
+        suppressed_ids = (
+            self._db.unprocessable_images.active_suppressed_ids() | self._deferred
+        )
         candidates = self._db.run_immediate_read_task(
             lambda session: ImageEmbeddingTask.fetch_work(
                 session=session,
@@ -59,6 +64,10 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
         selected = self._filter_and_claim(
             candidates, batch_size, pixel_budget=IMAGE_TASK_PIXEL_BUDGET
         )
+        # A task that ended during the query may have deferred some of these
+        # after `suppressed_ids` was read, and released them before the claim.
+        # They keep the claim just taken: they stay out for the session.
+        selected = [row for row in selected if row.id not in self._deferred]
         if not selected:
             return None
 
@@ -67,3 +76,9 @@ class MissingImageEmbeddingFinder(BaseTaskFinder):
             clip_workflow=engine.clip_embedding_workflow,
             batch=[(row.id, row.file_path) for row in selected],
         )
+
+    def on_task_complete(self, task, error) -> None:
+        # Recorded before the claims are released: the planner may run
+        # `find_task` in between and would hand the pictures straight back.
+        self._deferred.update((getattr(task, "result", None) or {}).get("deferred", []))
+        super().on_task_complete(task, error)
