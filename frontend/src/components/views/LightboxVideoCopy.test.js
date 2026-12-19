@@ -59,7 +59,11 @@ const STUBS = {
       "<div class='film-stub'><slot name='lead' /><slot name='clip' /></div>",
     methods: { reveal() {} },
   },
-  LightboxDescriptionPanel: true,
+  LightboxDescriptionPanel: {
+    name: "LightboxDescriptionPanel",
+    template: "<div />",
+    methods: { cancelEditDescription() {}, resetCopyState() {} },
+  },
   LightboxRecipePanel: true,
   LightboxEditPanel: true,
   AddToEntityControl: true,
@@ -146,7 +150,11 @@ describe("a clip's sound and place", () => {
   /** A <video> whose metadata has not loaded yet, recording the seek and play. */
   function loading(el) {
     let ready = 0;
-    const seen = { time: null, play: vi.fn(() => Promise.resolve()) };
+    const seen = {
+      time: null,
+      play: vi.fn(() => Promise.resolve()),
+      pause: vi.fn(),
+    };
     Object.defineProperty(el, "readyState", { get: () => ready });
     Object.defineProperty(el, "currentTime", {
       get: () => seen.time ?? 0,
@@ -155,6 +163,7 @@ describe("a clip's sound and place", () => {
       },
     });
     el.play = seen.play;
+    el.pause = seen.pause;
     seen.loaded = async () => {
       ready = 1;
       el.dispatchEvent(new Event("loadedmetadata"));
@@ -201,12 +210,13 @@ describe("a clip's sound and place", () => {
     expect(seen.play).toHaveBeenCalledTimes(1);
   });
 
-  it("seeks a paused clip without playing it, and leaves a refused play there", async () => {
+  it("seeks a paused clip and pauses it, and leaves a refused play there", async () => {
     const to = await openOn(9);
     const seen = loading(to.find("video").element);
-    to.vm.restoreHandoff({ video: { id: 9, time: 3, playing: false } });
+    to.vm.restoreHandoff({ video: { id: 9, time: 0, playing: false } });
     await seen.loaded();
-    expect(seen.time).toBe(3);
+    expect(seen.time).toBe(0);
+    expect(seen.pause).toHaveBeenCalledTimes(1);
     expect(seen.play).not.toHaveBeenCalled();
 
     const again = await openOn(9);
@@ -221,6 +231,19 @@ describe("a clip's sound and place", () => {
       expect.any(DOMException),
     );
     warn.mockRestore();
+  });
+
+  it("drops a handed clip when the lightbox closes before it loads", async () => {
+    const to = await openOn(9);
+    to.vm.restoreHandoff({ video: { id: 9, time: 3, playing: true } });
+    await to.setProps({ open: false });
+    await settle();
+    await to.setProps({ open: true });
+    await settle();
+    const seen = loading(to.find("video").element);
+    await seen.loaded();
+    expect(seen.time).toBe(null);
+    expect(seen.play).not.toHaveBeenCalled();
   });
 
   it("drops a handed clip when another picture is shown before it loads", async () => {

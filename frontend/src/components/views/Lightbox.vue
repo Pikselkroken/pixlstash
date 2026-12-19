@@ -8652,7 +8652,8 @@ function handoffState() {
 }
 
 // A clip handed over waits for its <video> to know its length, then seeks
-// and, if it was playing, plays. Stepping to another picture first drops it.
+// and plays or pauses as it was. Stepping to another picture first, or
+// closing, drops it.
 let pendingVideo = null;
 watch(
   () => image.value?.id,
@@ -8662,14 +8663,21 @@ watch(
     }
   },
 );
+watch(open, (isOpen) => {
+  if (!isOpen) pendingVideo = null;
+});
 function applyPendingVideo() {
   const el = videoRef.value;
   const want = pendingVideo;
   if (!el || !want || String(want.id) !== String(image.value?.id)) return;
   if (el.readyState < HTMLMediaElement.HAVE_METADATA) return;
   pendingVideo = null;
-  if (Number.isFinite(want.time) && want.time > 0) el.currentTime = want.time;
-  if (!want.playing) return;
+  // The window may already show this clip, playing or elsewhere in it.
+  if (Number.isFinite(want.time) && want.time >= 0) el.currentTime = want.time;
+  if (!want.playing) {
+    el.pause();
+    return;
+  }
   Promise.resolve(el.play()).catch((err) => {
     // A window the person has not clicked in yet may not start sound.
     console.warn(
