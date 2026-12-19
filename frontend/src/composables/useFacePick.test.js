@@ -107,6 +107,35 @@ describe("useFacePick", () => {
     expect(pick.state.active).toBe(false);
   });
 
+  // Then: a result is detailed on its original, and the skin detail it was drawn with rides along.
+  it("Then runs on the original picture and sends the result's skin detail", async () => {
+    const people = { 6: { set_id: 1, strengths: { 7: 0.5 } } };
+    const pick = useFacePick({
+      pictureId: ref(42),
+      pictureUrl: ref("/api/v1/pictures/42.png"),
+      runDialogStore: store,
+      skinDetailThen: () => ({ pictureId: 41, people }),
+    });
+    await pick.start();
+    expect(pick.confirm()).toBe(true);
+    const source = store.openRun.mock.calls[0][0];
+    expect(source.pictureIds).toEqual([41]);
+    expect(source.skinDetail).toEqual(people);
+  });
+
+  it("without Then the run is on the picture on screen, with no skin detail", async () => {
+    const pick = useFacePick({
+      pictureId: ref(42),
+      runDialogStore: store,
+      skinDetailThen: () => null,
+    });
+    await pick.start();
+    expect(pick.confirm()).toBe(true);
+    const source = store.openRun.mock.calls[0][0];
+    expect(source.pictureIds).toEqual([42]);
+    expect(source.skinDetail).toBeNull();
+  });
+
   it("details a Krea 2 person's face once a Krea 2 detailer is listed", async () => {
     listed = [zimage, krea];
     const pick = useFacePick({ pictureId: ref(42), runDialogStore: store });

@@ -101,7 +101,7 @@ function wrongType(card, wanted) {
 
 /**
  * Each operation: its id (the server's), its words, its sidebar glyph, where
- * its menu is, and `whyNot(card)`, "" when the card fits and otherwise the
+ * its menu is, its entry in the Guide's *Build your own workflows*, and `whyNot(card)`, "" when the card fits and otherwise the
  * few words its row says instead of "Fits".
  */
 export const OPERATIONS = [
@@ -110,6 +110,7 @@ export const OPERATIONS = [
     label: "Character sheet",
     icon: "mdi-account-box-multiple-outline",
     where: "The Character sheets dialog",
+    guide: "character-sheet-workflow",
     sheet: true,
     whyNot(card) {
       if (drawsCharacterSheet(card) || drawsFromReference(card)) return "";
@@ -124,6 +125,7 @@ export const OPERATIONS = [
     label: "Object sheet",
     icon: "mdi-cube-outline",
     where: "The Object sheets dialog",
+    guide: "item-sheet-workflow",
     sheet: true,
     // No object sheet has been probed on any other model yet, so with no
     // default chosen the menu starts on MiniMax H3 Image.
@@ -144,6 +146,7 @@ export const OPERATIONS = [
     label: "Image to Image",
     icon: "mdi-image-edit-outline",
     where: "The Edit tab, with no selection and not extending,",
+    guide: "image-to-image",
     whyNot: (card) =>
       card?.type === "img2img" ? "" : wrongType(card, "image to image"),
   },
@@ -152,6 +155,7 @@ export const OPERATIONS = [
     label: "Inpaint",
     icon: "mdi-brush-outline",
     where: "The Edit tab, with a selection,",
+    guide: "inpaint",
     whyNot: (card) => (card?.type === "inpaint" ? "" : wrongType(card, "inpaint")),
   },
   {
@@ -159,6 +163,7 @@ export const OPERATIONS = [
     label: "Outpaint",
     icon: "mdi-arrow-expand-all",
     where: "The Edit tab, when extending a picture,",
+    guide: "outpaint",
     whyNot: (card) =>
       card?.type === "outpaint" ? "" : wrongType(card, "outpaint"),
   },
@@ -167,13 +172,24 @@ export const OPERATIONS = [
     label: "Face detailer",
     icon: "mdi-face-recognition",
     where: "Detail face, in the Edit tab,",
+    guide: "face-detailer",
     whyNot: (card) =>
       DETAILER_TYPES.has(card?.type) ? "" : wrongType(card, "a face detailer"),
   },
 ];
 
+/** The route of an operation's entry in the Guide. */
+export function guideRoute(op) {
+  return {
+    path: "/guide/build-workflows",
+    query: { view: "docs", task: op.guide },
+  };
+}
+
 /** Where the operation pages keep what each workflow's check answered. */
 export const FIT_CACHE_KEY = "pixlstash:operationFits:v2";
+/** Where they keep the workflows Convert could not change, and why. */
+export const TRIED_KEY = "pixlstash:operationTried:v1";
 
 /** @returns {?Object} the operation with this id. */
 export function operationById(id) {

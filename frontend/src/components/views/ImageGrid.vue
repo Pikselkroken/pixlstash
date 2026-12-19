@@ -16,8 +16,10 @@
     :detectionUpdate="wsStore.wsDetectionUpdate"
     :textUpdate="wsStore.wsTextUpdate"
     :orientationUpdate="wsStore.wsOrientationUpdate"
+    :pixelsUpdate="wsStore.wsPixelsUpdate"
     :facesUpdate="wsStore.wsFacesUpdate"
     :stackUpdate="wsStore.wsStackUpdate"
+    :ratingUpdate="wsStore.wsRatingUpdate"
     :resync="wsStore.wsResync"
     :showStacks="gridStore.showStacks"
     :folds-stacks="loadFoldsStacks || isScrapheapView"
@@ -31,7 +33,7 @@
     :pluginProgress="pluginProgress"
     :pluginProgressPercent="pluginProgressPercent"
     :comfyuiConfigured="filterStore.comfyuiConfigured"
-    :guestScore="lightboxGuestScore"
+    :guestScores="guestScoreMap"
     :editRequest="lightboxEditRequest"
     :compareRequest="lightboxCompareRequest"
     :view-label="activeCategoryLabel"
@@ -1071,7 +1073,7 @@
                     :text="`Make this the cover (${stackKeyHints.cover})`"
                     activator="parent"
                   />
-                  <v-icon>mdi-image-multiple</v-icon>
+                  <v-icon :icon="COVER_OUTLINE" />
                   <span class="stack-order-btn__label">Make cover</span>
                 </button>
                 <button
@@ -1375,8 +1377,8 @@ import {
   useBottomAnchor,
 } from "../../composables/useBottomAnchor";
 import { FLOATING_BOTTOM_GAP_PX } from "../../utils/floatingBottom";
+import { COVER_OUTLINE } from "../../utils/iconPaths";
 import { lightboxCloseTarget } from "../../utils/lightboxRoute";
-import { SKIN_DETAIL } from "../../utils/skinDetail";
 import { markEnd, markStart } from "../../utils/perfMarks";
 import { useScopedNotice } from "../../composables/useScopedNotice";
 import { buildPurgeBadge } from "../../utils/retention.js";
@@ -2029,10 +2031,7 @@ async function fetchAvailablePlugins() {
   try {
     const body = await listPicturePlugins();
     const plugins = Array.isArray(body?.plugins) ? body.plugins : [];
-    // Skin detail is hidden while it is not ready (SKIN_DETAIL).
-    availablePlugins.value = plugins.filter(
-      (plugin) => plugin && plugin.name && (SKIN_DETAIL || plugin.name !== "skin_detail"),
-    );
+    availablePlugins.value = plugins.filter((plugin) => plugin && plugin.name);
   } catch (err) {
     console.warn("Failed to load image plugins:", err);
     availablePlugins.value = [];
@@ -2103,6 +2102,8 @@ function handlePluginRunRequest(payload) {
   const stack = payload?.stack !== false;
   // The lightbox's filter menu: its result opens as a before / after.
   const compare = payload?.compare === true && pictureIds.length === 1;
+  // A copy beside the result it was made from: `replace: false` keeps the earlier results.
+  const replace = payload?.replace !== false;
   // The picture on screen when it is not the one drawn on (Skin detail draws on
   // the original of a result): the before / after opens from it.
   const shownId = payload?.shownId ?? null;
@@ -2113,6 +2114,7 @@ function handlePluginRunRequest(payload) {
     stack,
     compare,
     shownId,
+    replace,
   );
 }
 
@@ -2123,6 +2125,7 @@ async function runPluginWithParameters(
   stack = true,
   compare = false,
   shownId = null,
+  replace = true,
 ) {
   if (!pluginName || !Array.isArray(pictureIds) || !pictureIds.length) return;
   try {
@@ -2134,6 +2137,7 @@ async function runPluginWithParameters(
         picture_ids: pictureIds,
         parameters: parameters || {},
         stack,
+        ...(replace ? {} : { replace: false }),
       },
     );
     const createdIds = Array.isArray(res?.created_picture_ids)
@@ -5938,6 +5942,8 @@ async function runScrapheapSelectionPurge(idsToRemove, includeProtected) {
       includeProtected,
       confirmToken: deleteForeverConfirmToken.value,
     });
+    // Nothing to undo once its pictures may be gone, and red would wait for it.
+    operationStore.dismissReceipt();
     // Locked pictures survive a purge too, and this endpoint reports them under
     // the same `skipped_locked` name as the bulk soft-delete. Same rule as
     // there: never drop a tile the server kept.
@@ -6041,6 +6047,7 @@ async function runEmptyScrapheap(includeProtected) {
       includeProtected,
       confirmToken: deleteForeverConfirmToken.value,
     });
+    operationStore.dismissReceipt();
     // Refetch without clearing: what the purge kept (locked pictures,
     // protected originals) stays on screen, and the scroll position holds.
     selectedImageIds.value = [];
@@ -6316,54 +6323,85 @@ function scheduleWsTagFullRefresh() {
   );
 }
 
+// A bump inside the 1200ms window is held for its end, not dropped: a caller
+// that bumps after its own change (whose echo the realtime layer suppresses)
+// has no other way to get its read.
+let gridVersionTrailingTimer = null;
+// A realtime reload sets wsUpdateKey before it bumps gridVersion, and a reload
+// that finds the grid scrolled sets skipNextWsRefresh. A bump with no new key
+// is a caller's own refresh: when the window coalesces it with a skipped
+// realtime bump, the skip must not swallow it.
+let wsKeyAtLastBump = gridStore.wsUpdateKey;
+let explicitRefreshPending = false;
 watch(
   () => gridStore.gridVersion,
   () => {
-    if (pauseGridAutoUpdates.value) {
-      pendingGridRefreshAfterImport.value = true;
-      return;
+    if (gridStore.wsUpdateKey === wsKeyAtLastBump) {
+      explicitRefreshPending = true;
     }
-    const now = Date.now();
-    if (now - lastGridVersionRefreshAt.value < 1200) {
-      return;
-    }
-    lastGridVersionRefreshAt.value = now;
-    if (skipNextWsRefresh.value) {
-      skipNextWsRefresh.value = false;
-      return;
-    }
-    if (lightboxOpen.value) {
-      // Lightbox is open - quietly refresh in the background without clearing
-      // allGridImages, so the lightbox doesn't lose focus or state mid-edit.
-      debouncedFetchAllGridImages();
-      fetchAllPicturesCount();
-      return;
-    }
-    gridReady.value = false;
-    emptyStateDelayPassed.value = false;
-    if (preserveScrollOnNextFetch.value && scrollWrapper.value) {
-      pendingScrollTop.value = {
-        top: scrollWrapper.value.scrollTop,
-        key: buildGridFetchKey(),
-      };
-    } else {
-      pendingScrollTop.value = null;
-    }
-    resetThumbnailState();
-    if (!preserveScrollOnNextFetch.value) {
-      allGridImages.value = [];
-      selectedImageIds.value = [];
-      lastSelectedImageId.value = null;
-    }
-    // Force the refetch to bypass the 1200ms de-dup cache: if the grid was
-    // just cleared we must not skip the fetch, otherwise the grid stays blank.
-    debouncedFetchAllGridImages({ force: true });
-    if (preserveScrollOnNextFetch.value) {
-      preserveScrollOnNextFetch.value = false;
-    }
-    fetchAllPicturesCount();
+    wsKeyAtLastBump = gridStore.wsUpdateKey;
+    refreshForGridVersion();
   },
 );
+onUnmounted(() => {
+  clearTimeout(gridVersionTrailingTimer);
+  gridVersionTrailingTimer = null;
+});
+
+function refreshForGridVersion() {
+  if (pauseGridAutoUpdates.value) {
+    pendingGridRefreshAfterImport.value = true;
+    return;
+  }
+  const now = Date.now();
+  const sinceLast = now - lastGridVersionRefreshAt.value;
+  if (sinceLast < 1200) {
+    gridVersionTrailingTimer ??= setTimeout(() => {
+      gridVersionTrailingTimer = null;
+      refreshForGridVersion();
+    }, 1200 - sinceLast);
+    return;
+  }
+  clearTimeout(gridVersionTrailingTimer);
+  gridVersionTrailingTimer = null;
+  lastGridVersionRefreshAt.value = now;
+  const explicit = explicitRefreshPending;
+  explicitRefreshPending = false;
+  if (skipNextWsRefresh.value) {
+    skipNextWsRefresh.value = false;
+    if (!explicit) return;
+  }
+  if (lightboxOpen.value) {
+    // Lightbox is open - quietly refresh in the background without clearing
+    // allGridImages, so the lightbox doesn't lose focus or state mid-edit.
+    debouncedFetchAllGridImages();
+    fetchAllPicturesCount();
+    return;
+  }
+  gridReady.value = false;
+  emptyStateDelayPassed.value = false;
+  if (preserveScrollOnNextFetch.value && scrollWrapper.value) {
+    pendingScrollTop.value = {
+      top: scrollWrapper.value.scrollTop,
+      key: buildGridFetchKey(),
+    };
+  } else {
+    pendingScrollTop.value = null;
+  }
+  resetThumbnailState();
+  if (!preserveScrollOnNextFetch.value) {
+    allGridImages.value = [];
+    selectedImageIds.value = [];
+    lastSelectedImageId.value = null;
+  }
+  // Force the refetch to bypass the 1200ms de-dup cache: if the grid was
+  // just cleared we must not skip the fetch, otherwise the grid stays blank.
+  debouncedFetchAllGridImages({ force: true });
+  if (preserveScrollOnNextFetch.value) {
+    preserveScrollOnNextFetch.value = false;
+  }
+  fetchAllPicturesCount();
+}
 
 // ============================================================
 // SELECTION STATE + TOUCH SELECTION MODE
@@ -6865,16 +6903,6 @@ function runDisplay2GridAction(action, id) {
   emit("clear-search", "");
 }
 const lightboxInitialExpandedStackIds = ref([]);
-const lightboxGuestScore = computed(() => {
-  const id = lightboxImageId.value;
-  if (id == null) return 0;
-  // guestScoreMap holds optimistic updates; fall back to img.score which the
-  // backend now returns pre-overridden with the guest score for READ sessions.
-  const fromMap = guestScoreMap.value.get(Number(id));
-  if (fromMap != null) return fromMap;
-  const img = allGridImages.value?.find((i) => i.id === Number(id));
-  return img?.score ?? 0;
-});
 // Set to true when a tag edit in the lightbox was deferred (applyTagFilter on). Triggers a filtered grid refetch once the lightbox closes.
 const pendingTagFilterRefresh = ref(false);
 // Set to true when a grid-mutating operation (set removal, stack change,
@@ -7214,7 +7242,12 @@ const isCharacterScopedView = computed(() => {
 /** Operations a history action is about to touch, before its stack moves. */
 function characterMembershipHistoryTargets(name, args) {
   if (name === "undo") {
-    return operationStore.nextUndo ? [operationStore.nextUndo] : [];
+    const id = args?.[0]?.operationId;
+    const target =
+      id == null
+        ? operationStore.nextUndo
+        : operationStore.operations?.find((op) => op?.id === id);
+    return target ? [target] : [];
   }
   if (name === "undoTo") {
     const past = operationStore.past ?? [];

@@ -108,6 +108,9 @@ export const useWsStore = defineStore("ws", () => {
   // and reopened. Deliberately narrower than `pixels`, which a thumbnail
   // regeneration and a layout move also raise without turning anything.
   const wsOrientationUpdate = ref({ key: 0, pictureIds: [] });
+  // The pixels were rewritten, or the file moved: the open lightbox re-reads the picture (its new file_path)
+  // and shows the new bitmap. Every producer that rewrites pixels stamps this.
+  const wsPixelsUpdate = ref({ key: 0, pictureIds: [] });
   // Signals a "Detect faces again" finished: which pictures, how many faces it
   // added, and which tab asked. The open lightbox re-reads its face boxes, and
   // useFaceRedetect offers a more sensitive run when none were added.
@@ -122,6 +125,10 @@ export const useWsStore = defineStore("ws", () => {
   // open, so an open lightbox folds its filmstrip from this instead (#3773).
   // The tab that made the change has already folded its own.
   const wsStackUpdate = ref({ key: 0, pictureIds: [] });
+  // Signals somebody rated or hearted the given pictures, or undid it, in any
+  // tab or window. The open lightbox shows both under every filmstrip thumb,
+  // from a snapshot the grid's own refresh never reaches.
+  const wsRatingUpdate = ref({ key: 0, pictureIds: [] });
   // Bumped when the live stream reopens. The events sent while it was down are
   // not replayed, so whatever follows the signals above re-reads in full.
   const wsResync = ref({ key: 0 });
@@ -200,8 +207,10 @@ export const useWsStore = defineStore("ws", () => {
     wsDetectionUpdate,
     wsTextUpdate,
     wsOrientationUpdate,
+    wsPixelsUpdate,
     wsFacesUpdate,
     wsStackUpdate,
+    wsRatingUpdate,
     wsResync,
     wsPluginProgress,
     isUploadInProgress,

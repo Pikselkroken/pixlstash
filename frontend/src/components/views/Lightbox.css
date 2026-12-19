@@ -806,6 +806,23 @@
   padding-top: 0;
 }
 
+/* Detail face on a skin-detail result: draw the skin detail again on each output. */
+.lightbox-then {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  font-size: var(--text-sm);
+  color: rgb(var(--v-theme-on-dark-surface));
+}
+
+.lightbox-then input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: rgb(var(--v-theme-primary));
+}
+
 /* Two columns, so the buttons line up whichever of them are shown. */
 .lightbox-quick-actions {
   display: grid;
@@ -1143,6 +1160,24 @@
   box-shadow:
     calc(-1 * var(--space-4)) 0 var(--space-6) rgba(var(--v-theme-secondary), 0.7),
     var(--space-4) 0 var(--space-6) rgba(var(--v-theme-tertiary), 0.7);
+}
+
+/* The map of a zoomed picture stands bottom left: on a narrow stage the pill
+   moves out of its way, to the right and then also above it. The panel at its
+   tallest is a 144px map, its two face rows and caption, and its own edges. */
+.lightbox-canvas--map-beside .compare-exit {
+  left: auto;
+  right: var(--space-4);
+  transform: none;
+  white-space: nowrap;
+}
+
+.lightbox-canvas--map-under .compare-exit {
+  right: var(--space-1);
+  bottom: calc(
+    var(--space-6) + 146px + 2 * var(--control-h-sm) + var(--control-h) + 4 *
+      var(--space-2) + var(--space-3)
+  );
 }
 
 .compare-exit > button {
