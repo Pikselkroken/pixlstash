@@ -58,7 +58,8 @@ export function useWheelZoom(options = {}) {
     onExit = null,
   } = options;
 
-  /** Current scale, 1 = actual pixels; null until measured. */
+  /** Current scale, 1 = one picture pixel per CSS pixel; null until
+   * measured. */
   const scale = ref(null);
   /** The floor of the continuum: the scale at which the image exactly fits. */
   const fitScale = ref(1);
@@ -91,8 +92,9 @@ export function useWheelZoom(options = {}) {
       scale.value !== null &&
       scale.value > fitScale.value * (1 + NEAR_SCALE_SLACK),
   );
-  /** The button readout: whole percent of actual pixels; empty until measured
-   * (the reserved label width keeps the toolbar from jumping either way). */
+  /** The button readout: whole percent of one picture pixel per CSS pixel;
+   * empty until measured (the reserved label width keeps the toolbar from
+   * jumping either way). */
   const percentLabel = computed(() =>
     scale.value === null ? "" : formatZoomPercent(scale.value),
   );
