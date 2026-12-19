@@ -98,7 +98,7 @@ describe("api/skinDetail", () => {
   });
 
   it("getSkinDetailVersions reads the versions of a picture", async () => {
-    const answer = { original_id: 41, stack_id: 5, versions: [{ picture_id: 41, strengths: {} }] };
+    const answer = { original_id: 41, stack_id: 5, versions: [{ picture_id: 41 }] };
     apiClient.get.mockResolvedValue({ data: answer });
     expect(await getSkinDetailVersions(42)).toEqual(answer);
     expect(apiClient.get).toHaveBeenCalledWith("/pictures/42/skin-detail/versions");

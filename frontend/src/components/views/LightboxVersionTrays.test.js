@@ -34,8 +34,8 @@ beforeEach(() => {
 
 const VERSIONS = [
   { id: "1", name: "Original", thumb: "/1.webp", original: true, locked: false },
-  { id: "2", name: "0.40", thumb: "/2.webp", original: false, locked: false },
-  { id: "3", name: "0.55", thumb: "/3.webp", original: false, locked: false },
+  { id: "2", name: "Try 1", thumb: "/2.webp", original: false, locked: false },
+  { id: "3", name: "Try 2", thumb: "/3.webp", original: false, locked: false },
 ];
 
 /** The trays, with `going` kept as the Lightbox keeps it. */
@@ -61,7 +61,7 @@ const button = (wrapper, label) =>
 describe("LightboxVersionTrays", () => {
   it("starts with everything kept, and a button that only leaves", () => {
     const wrapper = mountTrays();
-    expect(names(wrapper, "keeping")).toEqual(["Original", "0.40", "0.55"]);
+    expect(names(wrapper, "keeping")).toEqual(["Original", "Try 1", "Try 2"]);
     expect(wrapper.get('[data-testid="version-tray-going"]').text()).toContain("Nothing is going");
     expect(wrapper.get('[data-testid="version-tidy"]').text()).toBe("Done");
     expect(wrapper.findAll(".version-side").map((s) => s.text())).toEqual(["Before", "After"]);
@@ -69,20 +69,20 @@ describe("LightboxVersionTrays", () => {
 
   it("Remove and Keep move a version between the trays, with the focus on its button", async () => {
     const wrapper = mountTrays();
-    await button(wrapper, "Remove 0.55").trigger("click");
-    await button(wrapper, "Remove 0.40").trigger("click");
+    await button(wrapper, "Remove Try 2").trigger("click");
+    await button(wrapper, "Remove Try 1").trigger("click");
     await flushPromises();
     expect(names(wrapper, "keeping")).toEqual(["Original"]);
     // Each tray keeps the order the versions were made in.
-    expect(names(wrapper, "going")).toEqual(["0.40", "0.55"]);
+    expect(names(wrapper, "going")).toEqual(["Try 1", "Try 2"]);
     expect(wrapper.get('[data-testid="version-tidy"]').text()).toBe("Move 2 to the Scrapheap");
-    expect(document.activeElement.getAttribute("aria-label")).toBe("Keep 0.40");
+    expect(document.activeElement.getAttribute("aria-label")).toBe("Keep Try 1");
     // The last one kept cannot go.
     expect(button(wrapper, "Remove Original").attributes("disabled")).toBeDefined();
 
-    await button(wrapper, "Keep 0.40").trigger("click");
+    await button(wrapper, "Keep Try 1").trigger("click");
     await flushPromises();
-    expect(names(wrapper, "keeping")).toEqual(["Original", "0.40"]);
+    expect(names(wrapper, "keeping")).toEqual(["Original", "Try 1"]);
     expect(button(wrapper, "Remove Original").attributes("disabled")).toBeUndefined();
     expect(wrapper.emitted("tidy")).toBeUndefined();
   });
@@ -108,13 +108,13 @@ describe("LightboxVersionTrays", () => {
 
   it("the quick ways keep After alone or the two compared, and say when the original goes", async () => {
     const wrapper = mountTrays();
-    await button(wrapper, "Keep only 0.55").trigger("click");
+    await button(wrapper, "Keep only Try 2").trigger("click");
     await flushPromises();
-    expect(names(wrapper, "keeping")).toEqual(["0.55"]);
+    expect(names(wrapper, "keeping")).toEqual(["Try 2"]);
     expect(wrapper.find('[data-testid="version-original-note"]').exists()).toBe(true);
     await button(wrapper, "Keep only these two").trigger("click");
     await flushPromises();
-    expect(names(wrapper, "going")).toEqual(["0.40"]);
+    expect(names(wrapper, "going")).toEqual(["Try 1"]);
     expect(wrapper.find('[data-testid="version-original-note"]').exists()).toBe(false);
   });
 
@@ -122,17 +122,17 @@ describe("LightboxVersionTrays", () => {
     const wrapper = mountTrays({
       versions: VERSIONS.map((v) => ({ ...v, locked: v.id === "2" })),
     });
-    expect(button(wrapper, "Remove 0.40")).toBeUndefined();
+    expect(button(wrapper, "Remove Try 1")).toBeUndefined();
     expect(wrapper.get('[data-version="2"]').text()).toContain("Locked");
-    await button(wrapper, "Keep only 0.55").trigger("click");
+    await button(wrapper, "Keep only Try 2").trigger("click");
     await flushPromises();
-    expect(names(wrapper, "keeping")).toEqual(["0.40", "0.55"]);
+    expect(names(wrapper, "keeping")).toEqual(["Try 1", "Try 2"]);
     expect(names(wrapper, "going")).toEqual(["Original"]);
   });
 
   it("a click puts a version on the right of the picture, Shift-click on the left", async () => {
     const wrapper = mountTrays();
-    const tile = button(wrapper, "Show 0.40 as After");
+    const tile = button(wrapper, "Show Try 1 as After");
     await tile.trigger("click");
     await tile.trigger("click", { shiftKey: true });
     expect(wrapper.emitted("show")).toEqual([
@@ -148,10 +148,10 @@ describe("Lightbox - comparing versions", () => {
     original_id: 1,
     stack_id: 5,
     versions: [
-      { picture_id: 1, strengths: {} },
-      { picture_id: 2, strengths: { 7: 0.4 } },
-      { picture_id: 3, strengths: { 7: 0.55 } },
-      { picture_id: 4, strengths: { 7: 0.7 } },
+      { picture_id: 1 },
+      { picture_id: 2 },
+      { picture_id: 3 },
+      { picture_id: 4 },
     ],
   };
   let answer;
@@ -206,7 +206,7 @@ describe("Lightbox - comparing versions", () => {
 
   it("lists every version in the filmstrip's place, the older on the left", async () => {
     const wrapper = await compareTwo();
-    expect(trays(wrapper).props("versions").map((v) => v.name)).toEqual(["Original", "0.40", "0.55", "0.70"]);
+    expect(trays(wrapper).props("versions").map((v) => v.name)).toEqual(["Original", "Try 1", "Try 2", "Try 3"]);
     expect(trays(wrapper).props()).toMatchObject({ beforeId: "3", afterId: "4", going: [] });
     expect(filmstrip(wrapper).exists()).toBe(false);
     expect(wrapper.get(".compare-exit-main").text()).toContain("Exit, keep all 4");
