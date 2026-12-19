@@ -293,6 +293,24 @@ describe("the Scrapheap button's count", () => {
     await wrapper.vm.deleteSelected();
     expect(apiDelete.mock.calls.at(-1)[1].data.picture_ids).toEqual([1]);
   });
+
+  // Export folds a live stack to its cover, but the server exports every
+  // binned picture on its own, so two from one stack in the Scrapheap are two.
+  it("counts Export by the stack in the library and by the picture in the Scrapheap", async () => {
+    await prepareGrid();
+    const grid = wrapper.vm.$.setupState;
+    const opened = [
+      { id: 1, stack_id: 7, stack_position: 0, tags: [] },
+      { id: 2, stack_id: 7, stack_position: 1, tags: [] },
+    ];
+    wrapper.vm.allGridImages = opened;
+    grid.lastFetchedGridImages = opened;
+    wrapper.vm.selectedImageIds = [1, 2];
+    expect(grid.selectedExportCount).toEqual({ covers: 1, all: 2 });
+
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    expect(grid.selectedExportCount).toEqual({ covers: 2, all: 2 });
+  });
 });
 
 describe("rapid lightbox deletes", () => {

@@ -9780,7 +9780,8 @@ function removeImagesById(imageIds) {
 /**
  * How many pictures an export of *images* writes: `covers` counts a stack once,
  * as the server exports it by default; `all` counts every picture in it, by
- * its badge or by the members drawn, whichever is more.
+ * its badge or by the members drawn, whichever is more. The server folds only
+ * live stacks, so in the Scrapheap every binned picture counts on its own.
  */
 function countExportPictures(images) {
   const stacks = new Map();
@@ -9788,7 +9789,7 @@ function countExportPictures(images) {
   for (const img of images) {
     if (!img?.id) continue;
     const stackId = getPictureStackId(img);
-    if (stackId == null) {
+    if (stackId == null || isScrapheapView.value) {
       singles += 1;
       continue;
     }
