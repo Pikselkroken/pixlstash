@@ -751,7 +751,7 @@ describe("useOperationStore - undo and redo", () => {
     const store = await primed([op({ id: 10 })]);
     undoLastOperation.mockResolvedValue({
       operations: [op({ id: 10 })],
-      skipped: ["1 picture was not put back in a deleted set"],
+      skipped: [{ kind: "set", count: 1, target_ids: [5] }],
       nothing_applied: true,
     });
     serve([op({ id: 10, status: "undone" })]);
@@ -764,8 +764,8 @@ describe("useOperationStore - undo and redo", () => {
     redoOperation.mockResolvedValue({
       operations: [op({ id: 10 })],
       skipped: [
-        "1 picture was not put back in a deleted project",
-        "1 face was not put back on a deleted person",
+        { kind: "project", count: 1, target_ids: [3] },
+        { kind: "person", count: 1, target_ids: [4] },
       ],
       nothing_applied: false,
     });
@@ -850,7 +850,7 @@ describe("useOperationStore - undoTo walks the stack", () => {
       id === 13
         ? {
             operations: [op({ id })],
-            skipped: ["1 picture was not put back in a deleted set"],
+            skipped: [{ kind: "set", count: 1, target_ids: [5] }],
             nothing_applied: true,
           }
         : { operations: [op({ id })], skipped: [], nothing_applied: false },
@@ -862,6 +862,30 @@ describe("useOperationStore - undoTo walks the stack", () => {
     expect(store.receipt).toMatchObject({
       steps: 2,
       skipped: "1 picture was not put back in a deleted set",
+    });
+  });
+
+  // Two steps that each skipped one picture skipped two, so the walk adds the
+  // counts per kind and the deleted sets they named, then words the note once.
+  it("adds up what each step of the walk skipped", async () => {
+    const store = await primed([op({ id: 13 }), op({ id: 12 })]);
+    undoOperation.mockImplementation(async (id) => ({
+      operations: [op({ id })],
+      skipped: [
+        { kind: "set", count: 1, target_ids: [id] },
+        { kind: "face", count: 1, target_ids: [] },
+      ],
+      nothing_applied: true,
+    }));
+    serve([op({ id: 13, status: "undone" }), op({ id: 12, status: "undone" })]);
+
+    await store.undoTo(12);
+
+    expect(store.receipt).toMatchObject({
+      steps: 2,
+      skipped:
+        "Nothing changed: 2 faces no longer exist. " +
+        "2 pictures were not put back in 2 deleted sets",
     });
   });
 

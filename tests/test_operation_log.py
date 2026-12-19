@@ -950,7 +950,9 @@ def test_undo_and_redo_skip_a_set_deleted_since(client, server):
     assert undone.status_code == 200, undone.text
     assert _picture_memberships(server, picture_id) == (None, [], [])
     # The receipt says what was skipped, and that it left nothing to change.
-    assert undone.json()["skipped"] == ["1 picture was not put back in a deleted set"]
+    assert undone.json()["skipped"] == [
+        {"kind": "set", "count": 1, "target_ids": [set_id]}
+    ]
     assert undone.json()["nothing_applied"] is True
     assert client.post(f"{API}/operations/undo").status_code == 200
     assert client.post(f"{API}/operations/redo").status_code == 200
@@ -986,8 +988,40 @@ def test_undo_and_redo_skip_a_person_deleted_since(client, server):
     assert redone.status_code == 200, redone.text
     face = server.vault.db.run_task(lambda session: session.get(Face, face_id))
     assert face.character_id is None
-    assert redone.json()["skipped"] == ["1 face was not put back on a deleted person"]
+    assert redone.json()["skipped"] == [
+        {"kind": "person", "count": 1, "target_ids": [character_id]}
+    ]
     assert redone.json()["nothing_applied"] is True
+
+
+def test_an_undo_with_nothing_skipped_takes_no_snapshot(monkeypatch, client, server):
+    """Working out whether an undo changed anything reads no picture state.
+
+    A bulk undo can cover many pictures, and a snapshot of them loads every tag
+    and prediction on the one database worker. The appliers already know what
+    they wrote, so the undo takes no snapshot, whether or not it skips anything.
+    """
+    pictures = [_upload(client) for _ in range(2)]
+    for picture_id in pictures:
+        added = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "kept"})
+        assert added.status_code == 200, added.text
+    captured = []
+    real_capture = operation_log_service.capture_state_in_session
+
+    def _counting_capture(session, picture_ids):
+        captured.append(list(picture_ids))
+        return real_capture(session, picture_ids)
+
+    monkeypatch.setattr(
+        operation_log_service, "capture_state_in_session", _counting_capture
+    )
+
+    undone = client.post(f"{API}/operations/undo")
+
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["skipped"] == []
+    assert undone.json()["nothing_applied"] is False
+    assert captured == []
 
 
 def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server):
@@ -1014,7 +1048,7 @@ def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server
     assert _picture_memberships(server, picture_id) == (None, [], [])
     # Taking it out of P2 still applied, so the undo did change something.
     assert undone.json()["skipped"] == [
-        "1 picture was not put back in a deleted project"
+        {"kind": "project", "count": 1, "target_ids": [first]}
     ]
     assert undone.json()["nothing_applied"] is False
     redone = client.post(f"{API}/operations/redo")
@@ -1022,7 +1056,7 @@ def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server
     assert _picture_memberships(server, picture_id) == (second, [second], [])
     # The redo names P1 too, and still puts the picture back in P2.
     assert redone.json()["skipped"] == [
-        "1 picture was not put back in a deleted project"
+        {"kind": "project", "count": 1, "target_ids": [first]}
     ]
     assert redone.json()["nothing_applied"] is False
 

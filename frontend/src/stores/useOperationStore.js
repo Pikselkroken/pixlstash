@@ -292,25 +292,68 @@ function humanizeOpType(opType) {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** The order the kinds of skipped part are named in. */
+const SKIPPED_KINDS = [
+  "picture",
+  "face",
+  "set",
+  "project",
+  "person",
+  "pending",
+];
+
 /**
  * Say what an undo or redo could not put back, from the server's results.
  *
- * Each result lists one sentence per kind of part whose set, project or
- * person was deleted since (`skipped`). The server applied the rest. When
- * every result says that left nothing to change, the note says so first.
+ * Each result lists, per kind of part, how many pictures or faces had nothing
+ * left to write to and the deleted sets, projects or people they named
+ * (`skipped`). The server applied the rest. The counts of every result are
+ * added up per kind, and the deleted targets joined, before the note is
+ * worded, so two steps that each skipped one picture read as two. When every
+ * result says that left nothing to change, the note says so first.
  *
  * @param {Array<Object|null>} results - the undo or redo responses of one step.
  * @returns {string} the note, or "" when nothing was skipped.
  */
 export function skippedNote(results) {
   const list = results.filter(Boolean);
-  const sentences = [
-    ...new Set(
-      list.flatMap((result) =>
-        Array.isArray(result.skipped) ? result.skipped : [],
-      ),
-    ),
-  ];
+  const totals = new Map();
+  for (const result of list) {
+    for (const part of Array.isArray(result.skipped) ? result.skipped : []) {
+      if (!SKIPPED_KINDS.includes(part?.kind)) continue;
+      const total = totals.get(part.kind) ?? { count: 0, targets: new Set() };
+      total.count += Number(part.count) || 0;
+      for (const id of part.target_ids ?? []) total.targets.add(id);
+      totals.set(part.kind, total);
+    }
+  }
+  const was = (n) => (n === 1 ? "was" : "were");
+  const pictures = (n) => (n === 1 ? "1 picture" : `${n} pictures`);
+  const faces = (n) => (n === 1 ? "1 face" : `${n} faces`);
+  const deleted = (kind, targets) => {
+    const noun = kind === "pending" ? "person" : kind;
+    if (targets === 1) return `a deleted ${noun}`;
+    return `${targets} deleted ${noun === "person" ? "people" : `${noun}s`}`;
+  };
+  const sentences = SKIPPED_KINDS.filter((kind) => totals.has(kind)).map(
+    (kind) => {
+      const { count: n, targets } = totals.get(kind);
+      const where = deleted(kind, targets.size);
+      if (kind === "picture") {
+        return `${pictures(n)} ${was(n)} deleted for good and ${was(n)} skipped`;
+      }
+      if (kind === "face") {
+        return `${faces(n)} no longer ${n === 1 ? "exists" : "exist"}`;
+      }
+      if (kind === "person") {
+        return `${faces(n)} ${was(n)} not put back on ${where}`;
+      }
+      if (kind === "pending") {
+        return `${pictures(n)} ${was(n)} not left waiting for ${where}`;
+      }
+      return `${pictures(n)} ${was(n)} not put back in ${where}`;
+    },
+  );
   if (!sentences.length) return "";
   const text = sentences.join(". ");
   return list.every((result) => result.nothing_applied)
