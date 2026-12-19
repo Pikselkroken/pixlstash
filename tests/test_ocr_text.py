@@ -385,7 +385,17 @@ def test_search_finds_a_tag_typed_as_it_is_written(
 
 
 @pytest.mark.parametrize(
-    "query", ["woman,beach", "woman;beach", "woman/beach", "woman, beach"]
+    "query",
+    [
+        "woman,beach",
+        "woman;beach",
+        "woman/beach",
+        "woman, beach",
+        "woman\uff0cbeach",  # full-width comma
+        "woman\u3001beach",  # ideographic comma
+        "woman\uff1bbeach",  # full-width semicolon
+        "woman\u060cbeach",  # Arabic comma
+    ],
 )
 def test_search_splits_words_joined_by_a_comma_semicolon_or_slash(
     server, client, pictures, query
@@ -393,7 +403,8 @@ def test_search_splits_words_joined_by_a_comma_semicolon_or_slash(
     """A comma, semicolon or slash between two words separates them.
 
     Kept as one word, "woman,beach" is too far from both "woman" and "beach"
-    for the tag match to find a picture tagged with the two.
+    for the tag match to find a picture tagged with the two. The same holds
+    for the commas and semicolons of other scripts.
     """
 
     def add_tags(session: Session):

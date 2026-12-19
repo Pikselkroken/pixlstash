@@ -65,8 +65,12 @@ class PictureMetadataResponse(BaseModel):
 
 
 # What separates two words of a search query for the tag match: whitespace,
-# and the commas, semicolons and slashes people type between words.
-_QUERY_WORD_SEPARATORS = re.compile(r"[\s,;/]+")
+# and the commas, semicolons and slashes people type between words, in the
+# forms other scripts and keyboards type them: the Arabic comma and semicolon,
+# the ideographic comma, and the full-width, half-width and small forms.
+_QUERY_WORD_SEPARATORS = re.compile(
+    "[\\s,;/\u060c\u061b\u3001\ufe50\ufe51\ufe54\uff0c\uff0f\uff1b\uff64]+"
+)
 
 
 def _trim_punctuation(token: str) -> str:
