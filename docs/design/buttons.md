@@ -565,7 +565,10 @@ server so its length is not knowable from the source.
   84px track, for a picker whose icon draws the shape of the outcome. A fifth,
   **media**, is a 28px picture alone in a 32px segment on a 40px track, named
   "<track>: <value>" in its tooltip and to a screen reader (the Studio's
-  camera band). It
+  camera band). One option of a label track may be drawn as its icon alone
+  (`iconOnly`) where the words do not all fit: Custom, after the freckle looks
+  Subtle, Medium and Full. Its label is then its tooltip, and on a `full` track
+  each word takes its own width plus a share of what is left. It
   absorbs both sets of bespoke option cards, `.folder-type-option`,
   `.rs-dialog-order-btn`, `.remix-seg-btn`, `.dc-zv`, `.shelf-viewseg`, the
   `v-btn-toggle`, and the shelf's folder-layout and group-by rows.
