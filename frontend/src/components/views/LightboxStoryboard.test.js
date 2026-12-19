@@ -104,7 +104,9 @@ describe("the clip in the filmstrip band", () => {
   it("shows a video's frames, from its storyboard at the thumbnail's version", async () => {
     const w = await openOn(9);
     expect(bandSwitch(w).exists()).toBe(true);
-    expect(board(w).props("src")).toBe("/api/v1/pictures/storyboards/9.webp?v=a1");
+    expect(board(w).props("src")).toBe(
+      "/api/v1/pictures/storyboards/9.webp?v=a1&layout=2",
+    );
   });
 
   it("shows nothing of the kind on a picture", async () => {
@@ -165,5 +167,14 @@ describe("the clip in the filmstrip band", () => {
     } finally {
       delete HTMLVideoElement.prototype.requestVideoFrameCallback;
     }
+  });
+
+  it("keeps the server's length when the grid hands over a new list", async () => {
+    const w = await openOn(9);
+    expect(board(w).props("length")).toBe(12.5);
+    // A grid refresh: the same pictures, as grid rows, which carry no length.
+    await w.setProps({ allImages: PICTURES.map((p) => ({ ...p })) });
+    await flush();
+    expect(board(w).props("length")).toBe(12.5);
   });
 });

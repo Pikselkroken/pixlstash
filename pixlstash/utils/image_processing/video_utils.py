@@ -488,8 +488,8 @@ class VideoUtils:
 
         That is the last frame whose timestamp is at or before the target,
         the one a paused player shows: a browser's ``<video>`` and mpv both
-        pick it. ``(BGR array, time in ms)``, or ``None`` when nothing at or
-        before the target can be read. A target past the last frame gives
+        pick it. ``(BGR array, time in ms)``, or ``None`` when that frame, or
+        one decoded on the way to it, cannot be read. A target past the last frame gives
         the last frame, and one before the first gives the first, as a
         player clamps a seek to the clip.
 
@@ -527,7 +527,9 @@ class VideoUtils:
                 break
             ok, later = cap.retrieve()
             if not ok or later is None:
-                break
+                # The frame on screen is this one or a later one, so an
+                # earlier frame would be the wrong answer.
+                return None
             frame, landed = later, moment
         return frame, landed
 

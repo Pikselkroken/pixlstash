@@ -199,6 +199,34 @@ def test_frame_at_is_the_frame_on_screen_at_its_time(
         cap.release()
 
 
+class _RetrieveFailsAt:
+    """A capture that decodes the frame at *failing_ms* but cannot hand it
+    over, as a damaged frame in a long clip does."""
+
+    def __init__(self, cap, failing_ms):
+        self._cap = cap
+        self._failing_ms = failing_ms
+
+    def __getattr__(self, name):
+        return getattr(self._cap, name)
+
+    def retrieve(self):
+        if abs(self._cap.get(cv2.CAP_PROP_POS_MSEC) - self._failing_ms) < 0.5:
+            return False, None
+        return self._cap.retrieve()
+
+
+def test_frame_at_gives_nothing_when_a_frame_before_its_time_fails(tmp_path):
+    """A frame on the way to the target that cannot be read leaves the frame
+    on screen unknown, so the call fails rather than give an earlier frame."""
+    clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
+    cap = cv2.VideoCapture(clip)
+    try:
+        assert VideoUtils.frame_at(_RetrieveFailsAt(cap, 200.0), 400.0) is None
+    finally:
+        cap.release()
+
+
 def test_tiles_follow_frame_times_put_back_in_order():
     """A time that repeats is one moment, and one that goes back is put where
     it belongs, as a browser shows such frames."""
@@ -614,7 +642,8 @@ def test_storyboard_route_serves_and_caches_a_webp(
         raise AssertionError("the cached storyboard was not used")
 
     monkeypatch.setattr(VideoUtils, "extract_storyboard_frames", no_more_decoding)
-    again = owner.get(path)
+    # As the lightbox asks for it: the thumbnail's version and the layout.
+    again = owner.get(path + "?v=a1&layout=2")
     assert again.status_code == 200 and again.content == r.content
 
 

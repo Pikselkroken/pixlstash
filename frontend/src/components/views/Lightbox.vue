@@ -2312,6 +2312,7 @@ function setLightboxImageById(nextId) {
     // the preservation becomes a no-op, which is #1419 again.
     const existingOrientation = image.value?.orientation;
     const existingPixelSha = image.value?.pixel_sha;
+    const existingDuration = image.value?.duration_seconds;
     image.value = {
       ...target,
       // Preserve the existing description when re-setting the same image from filmstrip
@@ -2323,6 +2324,11 @@ function setLightboxImageById(nextId) {
       // Preserve smartScore fetched by fetchLightboxMetadata - grid images don't carry it.
       ...(isSameImage && existingSmartScore != null
         ? { smartScore: existingSmartScore }
+        : {}),
+      // A video's length, which the storyboard seeks by, is only in the
+      // metadata read too, and that read does not run again for the same id.
+      ...(isSameImage && existingDuration != null
+        ? { duration_seconds: existingDuration }
         : {}),
       // Preserve the locally-edited score. `target` here is the frozen navigation
       // snapshot captured on open; the score/heart write-back watcher keeps it
