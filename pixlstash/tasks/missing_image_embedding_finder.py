@@ -9,7 +9,7 @@ from pixlstash.worker_config import (
 )
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 
 logger = get_logger(__name__)
 
