@@ -443,8 +443,17 @@ def _in_style(
 def _phrase(text: str) -> str:
     """*text* as a clause inside a sentence: trimmed, no closing full stop."""
     text = " ".join((text or "").split()).rstrip(".")
-    # "Adult woman…" reads "adult woman…" mid-sentence; an acronym stays.
-    if len(text) > 1 and text[0].isupper() and not text[1].isupper():
+    # "Adult woman…" reads "adult woman…" mid-sentence; a first word with
+    # another capital ("LEDs", "PVC/leather") or a digit ("N95-grade",
+    # "B-52") stays; a decade or age after a hyphen ("Late-90s") is no code.
+    first = text.split(" ", 1)[0]
+    code = re.sub(r"-\d+s\b", "", first)
+    if (
+        len(text) > 1
+        and text[0].isupper()
+        and not any(c.isupper() for c in first[1:])
+        and not any(c.isdigit() for c in code)
+    ):
         text = text[0].lower() + text[1:]
     return text
 

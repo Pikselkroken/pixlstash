@@ -3,6 +3,7 @@ import vue from '@vitejs/plugin-vue'
 import { readFileSync } from 'fs'
 import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
+import reducedMotionCss from './reducedMotionCss.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -28,6 +29,7 @@ function readPixlStashVersion() {
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [vue()],
+  css: { postcss: { plugins: [reducedMotionCss()] } },
   define: {
     __APP_VERSION__: JSON.stringify(readPixlStashVersion()),
   },
@@ -41,7 +43,9 @@ export default defineConfig({
     chunkSizeWarningLimit: 1024,
   },
   server: {
-    host: true, // Listen on all network interfaces
+    // Loopback only: a dev server on the network lets anyone there read
+    // files and, with a Vite bug, run code. Opt in with `npm run dev -- --host`.
+    host: 'localhost',
     port: 5173, // Optional: Ensure the port is set to 5173
     hmr: {
       protocol: 'ws',
