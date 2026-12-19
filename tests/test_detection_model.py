@@ -242,3 +242,22 @@ def test_ideogram_sidecar_handles_missing_caption_and_dims():
     # No caption → no high_level_description; zero dims → no elements.
     assert "high_level_description" not in cap
     assert cap["compositional_deconstruction"]["elements"] == []
+
+
+def test_ideogram_sidecar_is_compact_utf8_json():
+    """Ideogram's prompting guide serialises captions with
+    ``separators=(",", ":")`` and ``ensure_ascii=False``; its caption verifier
+    warns on ``\\uXXXX`` escapes."""
+    buf = io.BytesIO()
+    dets = [SimpleNamespace(bbox=[0, 0, 10, 10], label="crème brûlée", score=None)]
+    with zipfile.ZipFile(buf, "w") as zf:
+        ExportUtils._write_ideogram_sidecar(
+            zf, "IMG_0003", SimpleNamespace(width=10, height=10), dets, "Café"
+        )
+    with zipfile.ZipFile(buf) as zf:
+        raw = zf.read("IMG_0003.json").decode("utf-8")
+    assert raw == (
+        '{"high_level_description":"Café","compositional_deconstruction":'
+        '{"background":"","elements":[{"type":"obj","bbox":[0,0,1000,1000],'
+        '"desc":"crème brûlée"}]}}'
+    )
