@@ -969,6 +969,24 @@ def register_routes(router, server):
                     "change_kind": "updated",
                 },
             )
+        if covers_changed:
+            # The stacks' order moved too. The new cover may not be on a tab's
+            # grid at all, so the refresh of single cards above cannot show it.
+            context = operation_log_service.request_context(request)
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": sorted(
+                        c[key]
+                        for c in covers_changed
+                        for key in ("picture_id", "previous_cover_id")
+                    ),
+                    "origin_client_id": context["origin_client_id"],
+                    "change_kind": "updated",
+                    "fields": ["stack_position"],
+                    "source": context["source"],
+                },
+            )
 
         return {
             "status": "success",
@@ -1348,17 +1366,16 @@ def register_routes(router, server):
         if json_body and isinstance(json_body, dict):
             params.update(json_body)
 
+        announcement = {
+            "picture_ids": [picture_id],
+            "origin_client_id": getattr(request.state, "origin_client_id", None),
+            "change_kind": "updated",
+        }
         if "description" in params and read_in_outside_description(server, picture_id):
-            server.vault.notify(
-                EventType.CHANGED_PICTURES,
-                {
-                    "picture_ids": [picture_id],
-                    "origin_client_id": getattr(
-                        request.state, "origin_client_id", None
-                    ),
-                    "change_kind": "updated",
-                },
-            )
+            server.vault.notify(EventType.CHANGED_PICTURES, announcement)
+            # The grid's rail holds the description apart from the card and
+            # re-reads it on a description event, not on pictures_changed.
+            server.vault.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -1489,16 +1506,9 @@ def register_routes(router, server):
                 )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Picture not found")
-            server.vault.notify(
-                EventType.CHANGED_PICTURES,
-                {
-                    "picture_ids": [picture_id],
-                    "origin_client_id": getattr(
-                        request.state, "origin_client_id", None
-                    ),
-                    "change_kind": "updated",
-                },
-            )
+            server.vault.notify(EventType.CHANGED_PICTURES, announcement)
+            if "description" in updated_fields:
+                server.vault.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
 
         # Write back description to caption sidecar when enabled.
         sync_picture_sidecar(server, picture_id, edited_tags=edited_tags)
