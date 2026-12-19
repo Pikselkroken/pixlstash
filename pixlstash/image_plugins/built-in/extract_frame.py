@@ -77,28 +77,30 @@ class ExtractFramePlugin(ImagePlugin):
             if not cap.isOpened():
                 logger.warning("Extract frame: could not open video %s", source_path)
                 raise ValueError("Could not open the video.")
-            fps = cap.get(cv2.CAP_PROP_FPS)
-            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if fps > 0 and total > 0:
-                # The frame on screen at t is the one that started at or before
-                # it; the small nudge keeps t = n / fps, read back as a float a
-                # hair under, on frame n rather than n - 1.
-                index = min(int(seconds * fps + 1e-3), total - 1)
-                sought = cap.set(cv2.CAP_PROP_POS_FRAMES, index)
-            else:
-                # WebM and MKV may report no frame count; seek by time instead.
-                sought = cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000.0)
-            # A refused seek would read frame 0: the wrong still, said nowhere.
-            ok, frame = cap.read() if sought else (False, None)
+            # The time counts from the clip's first frame, as the lightbox's
+            # does, and picks the frame on screen then. OpenCV's own seeks
+            # land on the wrong frame when the frame rate varies, as on a
+            # phone clip.
+            found = None
+            start = VideoUtils.first_frame_and_time(cap, source_path)
+            if start is not None:
+                _, first_ms = start
+                if first_ms is None:
+                    raise ValueError(
+                        "This video's frames carry no times, so the frame at "
+                        f"{seconds:.2f}s cannot be found."
+                    )
+                found = VideoUtils.frame_at(cap, first_ms + seconds * 1000.0)
         finally:
             cap.release()
-        if not ok or frame is None:
+        if found is None:
             logger.warning(
                 "Extract frame: could not read the frame at %.3fs of %s",
                 seconds,
                 source_path,
             )
             raise ValueError(f"Could not read the frame at {seconds:.2f}s.")
+        frame, _ = found
         self.report_progress(
             progress_callback,
             current=1,

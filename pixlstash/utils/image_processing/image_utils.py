@@ -85,11 +85,17 @@ STORYBOARD_FRAMES = 11
 STORYBOARD_TILE_HEIGHT = 160
 #: Files derived from a picture's file and kept beside its thumbnail, keyed by
 #: the same path hash: kind -> (file-name suffix, folder under the library
-#: root). Deleting and moving a picture handle every kind listed here.
+#: root). Deleting and moving a picture handle every kind listed here. A kind
+#: takes a new suffix whenever what its files hold changes, as the renders do
+#: below, so no file an earlier version wrote is served.
 DERIVED_MEDIA_KINDS = {
-    "storyboard": ("_storyboard.webp", THUMBNAIL_DIR_NAME),
+    # "-v2": tiles are the frame on screen at each tile's time.
+    "storyboard": ("_storyboard-v2.webp", THUMBNAIL_DIR_NAME),
     "waveform": ("_waveform.json", THUMBNAIL_DIR_NAME),
 }
+#: Derived files earlier versions wrote under names no version reads any more:
+#: (file-name suffix, folder). Deleting or moving a picture removes its own.
+RETIRED_DERIVED_MEDIA = (("_storyboard.webp", THUMBNAIL_DIR_NAME),)
 #: Playable copies of videos the browser refuses (#2807), one per picture and
 #: named by its id, so they are not a derived kind: a move needs no carry. Kept
 #: out of backups; their ``video_copy`` rows say which are still fresh.
@@ -303,6 +309,24 @@ class ImageUtils:
         A video's is the container's own figure, which some codecs estimate.
         Cached by (file_path, mtime) like :meth:`extract_embedded_metadata`.
         """
+        info = ImageUtils._frame_info(file_path)
+        return info[0] if info else None
+
+    @staticmethod
+    def video_duration(file_path: str) -> Optional[float]:
+        """A video's length in seconds, or ``None`` for anything else.
+
+        Its frame count over its frame rate, as ``VideoUtils.describe`` and
+        the storyboard (``VideoUtils.extract_storyboard_frames``) measure it,
+        so the lightbox seeks a tile to the moment the tile was taken at.
+        ``None`` when the file is not a video, cannot be read, or reports no
+        frame rate. Cached with :meth:`frame_count`.
+        """
+        info = ImageUtils._frame_info(file_path)
+        return info[1] if info else None
+
+    @staticmethod
+    def _frame_info(file_path: str) -> Optional[tuple[int, Optional[float]]]:
         if not file_path or not os.path.exists(file_path):
             return None
         try:
@@ -310,26 +334,33 @@ class ImageUtils:
         except OSError as exc:
             logger.warning("Failed to stat %s for its frame count: %s", file_path, exc)
             return None
-        return ImageUtils._frame_count_cached(file_path, mtime)
+        return ImageUtils._frame_info_cached(file_path, mtime)
 
     @staticmethod
     @functools.lru_cache(maxsize=512)
-    def _frame_count_cached(file_path: str, mtime: float) -> Optional[int]:
+    def _frame_info_cached(
+        file_path: str, mtime: float
+    ) -> Optional[tuple[int, Optional[float]]]:
+        """``(frame count, video length in seconds or None)``, or ``None``."""
+        duration = None
         try:
             require_regular_file(file_path)
             if VideoUtils.is_video_file(file_path):
                 cap = cv2.VideoCapture(file_path)
                 try:
                     count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    fps = cap.get(cv2.CAP_PROP_FPS)
                 finally:
                     cap.release()
+                if count > 0 and fps > 0:
+                    duration = count / fps
             else:
                 with Image.open(file_path) as img:
                     count = int(getattr(img, "n_frames", 1))
         except Exception as exc:
             logger.warning("Failed to count frames in %s: %s", file_path, exc)
             return None
-        return count if count > 0 else None
+        return (count, duration) if count > 0 else None
 
     @staticmethod
     def resolve_picture_path(
@@ -391,6 +422,39 @@ class ImageUtils:
         )
 
     @staticmethod
+    def _retired_derived_media_paths(
+        image_root: Optional[str], file_path: Optional[str]
+    ) -> list[str]:
+        """Where *file_path*'s derived files under retired names would be."""
+        if not file_path or not image_root:
+            return []
+        return [
+            os.path.join(image_root, folder, ImageUtils._hashed_name(file_path, suffix))
+            for suffix, folder in RETIRED_DERIVED_MEDIA
+        ]
+
+    @staticmethod
+    def _remove_retired_derived_media(
+        image_root: Optional[str], file_path: Optional[str]
+    ) -> None:
+        """Delete *file_path*'s derived files under retired names, if any.
+
+        A failure is logged, not raised: no version reads the file, so it is
+        only left on disk.
+        """
+        for path in ImageUtils._retired_derived_media_paths(image_root, file_path):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.warning(
+                    "Could not delete %s, a derived file under a retired name: %s",
+                    path,
+                    exc,
+                )
+
+    @staticmethod
     def video_copy_path(image_root: str, picture_id: int) -> str:
         """Where picture *picture_id*'s playable copy lives (``VIDEO_COPY_DIR``)."""
         return os.path.join(image_root, VIDEO_COPY_DIR, f"{picture_id}.mp4")
@@ -423,6 +487,7 @@ class ImageUtils:
         that fails is logged, because a derived file is regenerated on demand
         and nothing sweeps one stranded at the old name.
         """
+        ImageUtils._remove_retired_derived_media(image_root, old_stored)
         for kind in DERIVED_MEDIA_KINDS:
             old = ImageUtils.derived_media_path(image_root, old_stored, kind)
             new = ImageUtils.derived_media_path(image_root, new_stored, kind)
@@ -674,6 +739,7 @@ class ImageUtils:
             ImageUtils.derived_media_path(image_root, file_path, kind)
             for kind in DERIVED_MEDIA_KINDS
         ]
+        candidates += ImageUtils._retired_derived_media_paths(image_root, file_path)
         for path in dict.fromkeys(p for p in candidates if p):
             if not os.path.isfile(path):
                 continue

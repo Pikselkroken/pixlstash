@@ -1,5 +1,6 @@
 """Video frame extraction and metadata utilities."""
 
+import bisect
 import cv2
 import json
 import os
@@ -28,6 +29,14 @@ VIDEO_EXTENSIONS = (".mp4", ".webm", ".avi", ".mov", ".mkv")
 # frame count can overstate what is there, so the strip was refused. Reading
 # through costs well under a second at this length; longer clips seek.
 STORYBOARD_READ_THROUGH_MAX_FRAMES = 600
+
+# How far before its target ``VideoUtils.frame_at`` first seeks, in ms. It
+# doubles each time a seek lands past the target or past the end.
+_FRAME_AT_MARGIN_MS = 1000.0
+# Frame times are float ms; a frame this close to a moment counts as at it.
+_FRAME_TIME_EPSILON_MS = 0.5
+# Frames closer in time than this are one moment, as a browser treats them.
+_FRAME_TIME_DEDUP_MS = 1.0
 
 # The most of a file `extract_embedded_metadata` will read: the `moov` box or
 # the `Tags` element. Either is kilobytes, a few megabytes with a large
@@ -474,28 +483,225 @@ class VideoUtils:
         return frames
 
     @staticmethod
-    def storyboard_frame_indices(total_frames: int, count: int) -> List[int]:
-        """The frame each of *count* storyboard tiles shows, first to last.
+    def frame_at(cap: cv2.VideoCapture, target_ms: float) -> Optional[tuple]:
+        """The frame on screen at *target_ms* into the clip, and its own time.
 
-        Tile ``i`` is frame ``round(i * (total - 1) / (count - 1))``, so the
-        first tile is frame 0 and the last the clip's final frame, and tile
-        ``i`` sits at ``i / (count - 1)`` of the clip's length - the time the
-        lightbox seeks to when the tile is clicked. A clip shorter than
-        *count* repeats frames rather than giving fewer tiles.
+        That is the last frame whose timestamp is at or before the target,
+        the one a paused player shows: a browser's ``<video>`` and mpv both
+        pick it. ``(BGR array, time in ms)``, or ``None`` when that frame, or
+        one decoded on the way to it, cannot be read. A target past the last frame gives
+        the last frame, and one before the first gives the first, as a
+        player clamps a seek to the clip.
+
+        OpenCV's own seeks do not land there on a variable frame rate.
+        ``CAP_PROP_POS_MSEC`` and ``CAP_PROP_POS_FRAMES`` both become a frame
+        number at the average rate, and then a count of decoded frames, so a
+        clip that is 60 fps in one stretch and 5 fps in another lands seconds
+        off. Near the end the count can run out, and the seek reports success
+        while the next read fails. The time ``CAP_PROP_POS_MSEC`` reads back
+        after a ``grab()`` is exact, though: it is the decoded frame's own
+        timestamp. So this seeks to a point before the target, checks where
+        it landed, seeks further back if it landed late or nowhere, and then
+        reads forward to the target. That costs about one keyframe interval
+        of decoding per call, whatever the clip's length.
+        """
+        margin = _FRAME_AT_MARGIN_MS
+        while True:
+            start = max(0.0, target_ms - margin)
+            cap.set(cv2.CAP_PROP_POS_MSEC, start)
+            if cap.grab():
+                landed = cap.get(cv2.CAP_PROP_POS_MSEC)
+                # From the very start, the first frame is the earliest there
+                # is, even when its own time is after the target.
+                if landed <= target_ms + _FRAME_TIME_EPSILON_MS or start == 0.0:
+                    break
+            elif start == 0.0:
+                return None
+            margin *= 2
+        ok, frame = cap.retrieve()
+        if not ok or frame is None:
+            return None
+        while cap.grab():
+            moment = cap.get(cv2.CAP_PROP_POS_MSEC)
+            if moment > target_ms + _FRAME_TIME_EPSILON_MS:
+                break
+            ok, later = cap.retrieve()
+            if not ok or later is None:
+                # The frame on screen is this one or a later one, so an
+                # earlier frame would be the wrong answer.
+                return None
+            frame, landed = later, moment
+        return frame, landed
+
+    @staticmethod
+    def first_frame_and_time(cap: cv2.VideoCapture, file_path: str) -> Optional[tuple]:
+        """The clip's first frame and the time ``frame_at`` counts from.
+
+        ``(BGR array, time in ms)``, or ``None`` when no frame can be read.
+        The time is ``None`` when the frames carry no usable times: the
+        second frame is not later than the first, as on a stream with no
+        timestamps, where every frame reads back as 0 ms. ``frame_at`` cannot
+        place a moment on such a clip, so only its first frame is known; a
+        warning says so. Reads up to two frames, so the next read is not the
+        clip's start.
+        """
+        if not cap.grab():
+            return None
+        first = cap.get(cv2.CAP_PROP_POS_MSEC)
+        ok, frame = cap.retrieve()
+        if not ok or frame is None:
+            return None
+        if cap.grab():
+            second = cap.get(cv2.CAP_PROP_POS_MSEC)
+            if second <= first + _FRAME_TIME_EPSILON_MS:
+                logger.warning(
+                    "%s: its frames carry no usable times (the first at %.3f ms, "
+                    "the second at %.3f ms); only its first frame can be placed",
+                    file_path,
+                    first,
+                    second,
+                )
+                return frame, None
+        return frame, first
+
+    @staticmethod
+    def frames_by_number(
+        cap: cv2.VideoCapture, file_path: str, frame_numbers
+    ) -> List[tuple]:
+        """Frame ``n`` of the clip for each of *frame_numbers*, as
+        ``(n, BGR array)`` in the order given, or ``[]`` when not even the
+        first frame can be read.
+
+        Frame ``n`` is the frame on screen ``n / fps`` after the first frame
+        (``frame_at``): the ``n``-th frame of a clip with a fixed frame rate,
+        and on a phone clip whose rate varies, the frame a player shows at
+        that time rather than the one OpenCV's frame-number seek lands on. A
+        number past the end gives the last frame. A number that gives the
+        same frame as an earlier one is left out, so no frame is read twice.
+
+        Frame 0 is the first frame. Without a frame rate or usable frame
+        times (``first_frame_and_time``) no other frame can be placed, so
+        only frame 0 is given, with a warning. A frame that cannot be read is
+        left out with a warning.
+        """
+        start = VideoUtils.first_frame_and_time(cap, file_path)
+        if start is None:
+            return []
+        first_frame, first_ms = start
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        later = [n for n in frame_numbers if n > 0]
+        if later and (first_ms is None or not fps > 0):
+            if first_ms is not None:
+                logger.warning(
+                    "%s reports a frame rate of %s; only its first frame can be placed",
+                    file_path,
+                    fps,
+                )
+            later = []
+        frames = [(0, first_frame)] if 0 in frame_numbers else []
+        seen = [first_ms] if frames else []
+        for n in later:
+            found = VideoUtils.frame_at(cap, first_ms + n * 1000.0 / fps)
+            if found is None:
+                logger.warning(
+                    "Could not read frame %d (%.0f ms) of %s",
+                    n,
+                    n * 1000.0 / fps,
+                    file_path,
+                )
+                continue
+            frame, landed = found
+            if any(abs(landed - t) < _FRAME_TIME_DEDUP_MS for t in seen):
+                logger.debug(
+                    "Frame %d of %s is the frame at %.0f ms, already read",
+                    n,
+                    file_path,
+                    landed - first_ms,
+                )
+                continue
+            seen.append(landed)
+            frames.append((n, frame))
+        return frames
+
+    @staticmethod
+    def storyboard_moments(length_ms: float, count: int) -> List[float]:
+        """When each of *count* storyboard tiles is, in ms from the first frame.
+
+        Tile ``i`` is ``i / (count - 1)`` of the clip's length, the moment
+        the lightbox seeks to when the tile is clicked, so the first tile is
+        the first frame and the last the final one.
         """
         if count <= 1:
-            return [0]
-        return [round(i * (total_frames - 1) / (count - 1)) for i in range(count)]
+            return [0.0]
+        return [length_ms * i / (count - 1) for i in range(count)]
+
+    @staticmethod
+    def storyboard_frame_indices(
+        frame_times: List[float], moments: List[float], file_path: str = ""
+    ) -> List[int]:
+        """The frame each storyboard tile shows, from every frame's timestamp
+        in decoding order, or ``[]`` when the times say nothing.
+
+        Each tile is the last frame at or before its moment, measured from
+        the first frame's time: the frame a paused browser shows when the
+        tile is clicked. A clip shorter than its tiles repeats frames rather
+        than giving fewer.
+
+        A decoder hands frames over in display order, so their times rise.
+        A broken file can repeat a time or go back. Such frames are put in
+        time order and those within 1 ms of an earlier one dropped, which is
+        what a browser does with them, so the tiles still match what it
+        shows. Fewer than two distinct times leave no timeline to place
+        tiles on: ``[]``, so no strip is made.
+        """
+        kept = []
+        for moment, index in sorted(
+            (time, index) for index, time in enumerate(frame_times)
+        ):
+            if kept and moment - kept[-1][0] < _FRAME_TIME_DEDUP_MS:
+                continue
+            kept.append((moment, index))
+        if len(kept) < 2:
+            logger.warning(
+                "Storyboard: %s has %d distinct frame time(s) in %d frames; "
+                "no storyboard is made",
+                file_path,
+                len(kept),
+                len(frame_times),
+            )
+            return []
+        reordered = [index for _, index in kept] != list(range(len(frame_times)))
+        if reordered:
+            logger.info(
+                "Storyboard: %s repeats or goes back in %d of its %d frame "
+                "times; they are ordered by time as a player shows them",
+                file_path,
+                len(frame_times) - len(kept),
+                len(frame_times),
+            )
+        times = [moment for moment, _ in kept]
+        first = times[0]
+        return [
+            kept[
+                max(
+                    0,
+                    bisect.bisect_right(times, first + moment + _FRAME_TIME_EPSILON_MS)
+                    - 1,
+                )
+            ][1]
+            for moment in moments
+        ]
 
     @staticmethod
     def extract_storyboard_frames(file_path: str, count: int) -> List[Image.Image]:
         """*count* evenly spaced frames of a video, as RGB images, or ``[]``.
 
+        Tile ``i`` is the frame on screen ``i / (count - 1)`` of the clip's
+        length after its first frame (``storyboard_moments``), the length
+        being its frame count over its frame rate, as ``describe`` reports it.
         All or nothing: a strip with one tile missing would put every later
-        tile at the wrong time, so if any needed frame cannot be read the
-        whole strip is refused, with a warning naming the file and the frame.
-        ``extract_video_frames`` is not reused because it drops failures
-        without saying which, so its frames cannot be mapped back to tiles.
+        tile at the wrong time, so if any tile cannot be read the whole strip
+        is refused, with a warning naming the file and the moment.
         A clip of up to ``STORYBOARD_READ_THROUGH_MAX_FRAMES`` is read straight
         through (see there); a longer one is sought tile by tile.
         """
@@ -506,63 +712,74 @@ class VideoUtils:
                 return []
             # WebM and MKV may report an estimate here, 0 when there is none.
             total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if total <= 1:
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            if total <= 1 or not fps > 0:
                 logger.warning(
-                    "Storyboard: %s reports %d frame(s); no storyboard is made",
+                    "Storyboard: %s reports %d frame(s) at %s fps; no "
+                    "storyboard is made",
                     file_path,
                     total,
+                    fps,
                 )
                 return []
+            moments = VideoUtils.storyboard_moments(total * 1000.0 / fps, count)
             if total <= STORYBOARD_READ_THROUGH_MAX_FRAMES:
-                return VideoUtils._read_through_storyboard_frames(file_path, count)
-            tile_indices = VideoUtils.storyboard_frame_indices(total, count)
-            frames = {}
-            for idx in sorted(set(tile_indices)):
-                ok = cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-                ret, frame = cap.read() if ok else (False, None)
-                if not ret or frame is None:
+                return VideoUtils._read_through_storyboard_frames(file_path, moments)
+            if not cap.grab():
+                logger.warning(
+                    "Storyboard: could not read the first frame of %s; no "
+                    "storyboard is made",
+                    file_path,
+                )
+                return []
+            first = cap.get(cv2.CAP_PROP_POS_MSEC)
+            by_time = {}
+            tiles = []
+            for moment in moments:
+                found = VideoUtils.frame_at(cap, first + moment)
+                if found is None:
                     logger.warning(
-                        "Storyboard: could not read frame %d of %d in %s; no "
-                        "storyboard is made",
-                        idx,
-                        total,
+                        "Storyboard: could not read the frame at %.0f ms of %s; "
+                        "no storyboard is made",
+                        moment,
                         file_path,
                     )
                     return []
-                frames[idx] = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            return [frames[idx] for idx in tile_indices]
+                frame, landed = found
+                if landed not in by_time:
+                    by_time[landed] = Image.fromarray(
+                        cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    )
+                tiles.append(by_time[landed])
+            return tiles
         finally:
             cap.release()
 
     @staticmethod
     def _read_through_storyboard_frames(
-        file_path: str, count: int
+        file_path: str, moments: List[float]
     ) -> List[Image.Image]:
         """The storyboard frames of a short clip, read in order, or ``[]``.
 
-        One pass counts the frames that can really be decoded, so the last tile
-        is the clip's true final frame; a second keeps the tiles' frames.
+        One pass notes when each frame that can really be decoded shows, so
+        every tile is the frame at its moment and the last tile the clip's
+        true final frame; a second keeps the tiles' frames.
         """
         cap = VideoUtils.open_capture(file_path)
         try:
-            total = 0
+            times = []
             while cap.grab():
-                total += 1
+                times.append(cap.get(cv2.CAP_PROP_POS_MSEC))
         finally:
             cap.release()
-        if total <= 1:
-            logger.warning(
-                "Storyboard: %s decodes %d frame(s); no storyboard is made",
-                file_path,
-                total,
-            )
+        tile_indices = VideoUtils.storyboard_frame_indices(times, moments, file_path)
+        if not tile_indices:
             return []
-        tile_indices = VideoUtils.storyboard_frame_indices(total, count)
         wanted = set(tile_indices)
         frames = {}
         cap = VideoUtils.open_capture(file_path)
         try:
-            for idx in range(tile_indices[-1] + 1):
+            for idx in range(max(wanted) + 1):
                 ret = cap.grab()
                 frame = None
                 if ret and idx in wanted:
@@ -573,7 +790,7 @@ class VideoUtils:
                         "Storyboard: could not read frame %d of %d in %s; no "
                         "storyboard is made",
                         idx,
-                        total,
+                        len(times),
                         file_path,
                     )
                     return []
@@ -592,6 +809,10 @@ class VideoUtils:
         """
         Extract ``count`` evenly spaced frames from a video (e.g. start, middle, end).
 
+        The frames are spaced in time, by ``frames_by_number``, so on a clip
+        whose frame rate varies the middle frame is the one shown halfway
+        through and the last is the final frame.
+
         Args:
             file_path: Path to video file.
             count: Number of frames to extract (evenly spaced).
@@ -604,9 +825,8 @@ class VideoUtils:
             return []
 
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        cap.release()
-
         if total_frames <= 0:
+            cap.release()
             # A WebM or MKV written without a duration, as a browser's
             # recorder writes one, reports no frame count or a negative one.
             # There is nothing to space frames over, so the first is read.
@@ -621,4 +841,11 @@ class VideoUtils:
             step = (total_frames - 1) / (count - 1)
             indices = sorted(list(set([int(i * step) for i in range(count)])))
 
-        return VideoUtils.extract_video_frames(file_path, frame_indices=indices)
+        try:
+            frames = VideoUtils.frames_by_number(cap, file_path, indices)
+        finally:
+            cap.release()
+        return [
+            Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            for _, frame in frames
+        ]

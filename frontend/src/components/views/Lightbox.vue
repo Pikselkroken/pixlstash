@@ -393,6 +393,7 @@
                     playsinline
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
+                    @loadstart="watchVideoOrigin"
                     @loadedmetadata="updateLightboxDims"
                     @loadeddata="releaseHolds"
                     @error="handleVideoError"
@@ -1167,7 +1168,8 @@
         <template v-if="band !== 'pictures'" #clip>
           <VideoStoryboard
             :src="storyboardSrc"
-            :duration="videoMeta.duration"
+            :length="image?.duration_seconds ?? null"
+            :origin="videoOrigin"
             :media="videoRef"
             :waveform="waveform"
             :clip-length="videoCopy?.duration_seconds ?? null"
@@ -2384,6 +2386,7 @@ function setLightboxImageById(nextId) {
     // the preservation becomes a no-op, which is #1419 again.
     const existingOrientation = image.value?.orientation;
     const existingPixelSha = image.value?.pixel_sha;
+    const existingDuration = image.value?.duration_seconds;
     image.value = {
       ...target,
       // Preserve the existing description when re-setting the same image from filmstrip
@@ -2395,6 +2398,11 @@ function setLightboxImageById(nextId) {
       // Preserve smartScore fetched by fetchLightboxMetadata - grid images don't carry it.
       ...(isSameImage && existingSmartScore != null
         ? { smartScore: existingSmartScore }
+        : {}),
+      // A video's length, which the storyboard seeks by, is only in the
+      // metadata read too, and that read does not run again for the same id.
+      ...(isSameImage && existingDuration != null
+        ? { duration_seconds: existingDuration }
         : {}),
       // Preserve the locally-edited score. `target` here is the frozen navigation
       // snapshot captured on open; the score/heart write-back watcher keeps it
@@ -5499,6 +5507,12 @@ const videoRef = ref(null);
 const lightboxCanvasRef = ref(null);
 const mediaInnerRef = ref(null);
 const videoMeta = ref({ duration: null });
+// The time of the video's first frame on its own timeline: 0 for most clips,
+// later for a stream that starts after 0 s, which the browser keeps (a seek to
+// t shows the frame stamped t). The storyboard's tiles count from it. Null
+// until the loaded clip shows its first frame.
+const videoOrigin = ref(null);
+let videoOriginLoad = 0;
 const videoError = ref(null); // set to MediaError when browser can't play the video
 
 // On a video the filmstrip's band shows the clip's frames instead (#2147),
@@ -5812,6 +5826,24 @@ function releaseFrameHold() {
 function releaseHolds() {
   releaseVideoHold();
   releaseFrameHold();
+}
+// Each load of the <video> (a new picture, a copy, a reopen) reads its first
+// shown frame's time. Nothing seeks the video before then, so that frame is
+// the clip's first. Neither `currentTime` at load (0) nor `seekable` (from 0)
+// says where the stream starts.
+function watchVideoOrigin(event) {
+  const el = event.target;
+  const load = ++videoOriginLoad;
+  videoOrigin.value = null;
+  if (typeof el.requestVideoFrameCallback !== "function") {
+    console.warn(
+      "This browser cannot report a video frame's time; the storyboard shows the clip's frames but does not seek",
+    );
+    return;
+  }
+  el.requestVideoFrameCallback((_now, frame) => {
+    if (load === videoOriginLoad) videoOrigin.value = frame.mediaTime;
+  });
 }
 function captureVideoFrame(el) {
   if (!el || el.readyState < 2 || !el.videoWidth || !el.videoHeight) {
@@ -7688,13 +7720,20 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
     // The picture's own BYTES, where the server is unconditionally
     // authoritative and this component never holds an optimistic value. The
     // local-wins default above is right for everything the lightbox can edit and
-    // wrong for these: `frame_count` goes stale on an in-place edit, and
-    // `orientation` is what `mediaVersion` builds the cache-buster from, so
+    // wrong for these: `frame_count` and `duration_seconds` go stale on an
+    // in-place edit, and `orientation` is what `mediaVersion` builds the
+    // cache-buster from, so
     // keeping a stale copy leaves `fullImageSrc` pointing at the file the
     // `<img>` has already decoded. An in-place rotate moves it
     // and nothing else, which is exactly the case a local-wins merge would
     // swallow whole.
-    for (const field of ["pixel_sha", "orientation", "frame_count", "file_path"]) {
+    for (const field of [
+      "pixel_sha",
+      "orientation",
+      "frame_count",
+      "duration_seconds",
+      "file_path",
+    ]) {
       if (data[field] !== undefined && data[field] !== null) {
         merged[field] = data[field];
       }
@@ -8801,16 +8840,29 @@ function canvasToBlob(canvas, type) {
 /**
  * The frame on screen as a new picture: the built-in `extract_frame` plugin
  * reads it from the original at the video's current time, as a JPEG dated
- * like the video, in this video's stack.
+ * like the video, in this video's stack. The plugin counts that time from the
+ * clip's first frame, so the time sent is from `videoOrigin`; without it the
+ * frame on screen cannot be named, and nothing is extracted.
  */
 function extractFrame(target = null) {
   const info = mediaActionInfo(target);
   if (info?.mediaKind !== "video") return;
   if (String(info.id) !== String(image.value?.id)) return;
+  if (videoOrigin.value === null) {
+    console.warn(
+      "Extract frame: the video's first frame time is not known, so the frame on screen cannot be named",
+    );
+    noticeStore.error(
+      "Couldn't extract the frame. Play the video for a moment and try again.",
+      { key: "extract-lightbox-frame" },
+    );
+    return;
+  }
+  const time = Math.max(0, (videoRef.value?.currentTime || 0) - videoOrigin.value);
   emit("run-plugin", {
     pluginName: "extract_frame",
     pictureIds: [info.id],
-    parameters: { time: videoRef.value?.currentTime || 0 },
+    parameters: { time },
     stack: true,
   });
 }
