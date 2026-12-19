@@ -2101,6 +2101,53 @@ def test_a_sheet_is_cut_before_its_faces_are_read(tmp_path, monkeypatch):
     assert unread["cuts_cleanly"] is False
 
 
+def _save_both_depths(image: Image.Image, folder: pathlib.Path, name: str):
+    """*image* saved as 8-bit grey and as 16-bit grey (each value x 256)."""
+    grey = np.asarray(image.convert("L"))
+    eight = folder / f"{name}8.png"
+    sixteen = folder / f"{name}16.png"
+    Image.fromarray(grey).save(eight)
+    Image.fromarray(grey.astype(np.uint16) * 256).save(sixteen)
+    with Image.open(sixteen) as reread:
+        assert reread.mode.startswith("I;16")
+    return str(eight), str(sixteen)
+
+
+def test_a_16_bit_grey_sheet_is_cut_as_its_8_bit_copy(tmp_path):
+    """Pillow clips 16-bit grey to white, and a white sheet is cut on the grid.
+    Each of the three reads must see the dividers, as on the 8-bit copy."""
+    eight, sixteen = _save_both_depths(
+        _sheet([("x", 1900, 0, 1536)]), tmp_path, "character"
+    )
+    expected, _clean = character_sheet._cut_of_file(eight, 0, ())
+    assert expected[4][2] == pytest.approx((1900 - 2) / SHEET_WIDTH)
+    assert character_sheet._cut_of_file(sixteen, 0, ()) == (expected, _clean)
+
+    server = SimpleNamespace(vault=SimpleNamespace(library_picture_path=str))
+
+    def panels(path):
+        sheet = SimpleNamespace(id=1, file_path=path)
+        return [
+            np.asarray(Image.open(io.BytesIO(data)))
+            for data, _ext in character_sheet._cut(server, sheet, [])
+        ]
+
+    for got, want in zip(panels(sixteen), panels(eight), strict=True):
+        assert np.array_equal(got, want)
+
+    eight, sixteen = _save_both_depths(
+        _sheet([("x", 1300, 0, 1536), ("y", 740, 0, 1300), ("y", 800, 1300, 2560)]),
+        tmp_path,
+        "location",
+    )
+    cells, clean, _agreements = character_sheet._item_rank_of_file(eight, 0, "location")
+    assert clean
+    assert character_sheet._item_rank_of_file(sixteen, 0, "location")[:2] == (
+        cells,
+        clean,
+    )
+
+
 def test_a_sheet_cut_by_hand_is_cut_at_its_boxes_exactly(client):
     sheet = _upload_sheet(client, [("x", 1900, 0, 1536)])
     character_id = _new_character(client, "Sheet Hand")
