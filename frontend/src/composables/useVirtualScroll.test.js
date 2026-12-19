@@ -348,8 +348,21 @@ describe("useVirtualScroll square row pitch", () => {
       computed(() => 600),
       { onVisibleRangeChange: vi.fn(), afterRowHeightUpdate: vi.fn() },
     );
-    return { vs, cols };
+    return { vs, cols, cards };
   }
+
+  it("does not take the row height from a card on its way to a new place", async () => {
+    const { vs, cols, cards } = measuredHarness();
+    vs.updateRowHeightFromGrid();
+    const estimate = vs.rowHeight.value;
+    cards[cols].getAnimations = () => [
+      { effect: { getKeyframes: () => [{ transform: "none" }] } },
+    ];
+    await nextTick();
+
+    expect(estimate).not.toBe(REAL_PITCH);
+    expect(vs.rowHeight.value).toBe(estimate);
+  });
 
   it("takes the row height from the rendered grid, not from an estimate", async () => {
     const { vs } = measuredHarness();

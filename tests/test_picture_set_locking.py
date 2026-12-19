@@ -1157,6 +1157,8 @@ def test_description_regeneration_skips_locked_pic():
 
         # (2) Write-side: even if a task is handed both, the locked pic is skipped.
         class _StubWorkflow:
+            tagger_settings = {"active_description_plugin": "florence2"}
+
             def generate_batch(self, pictures, engine_override=None, stop_event=None):
                 return {p.id: "regenerated-caption" for p in pictures}
 
