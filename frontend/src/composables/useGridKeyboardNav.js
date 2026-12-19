@@ -294,9 +294,14 @@ export function useGridKeyboardNav(
    * the cursor's column (nearest center when justified). Paging from the old
    * cursor would scroll the view straight back to it.
    *
+   * Ghosts are skipped the way the page moved, so Page Up does not land below
+   * the page and scroll back down. With only ghosts that way, the scan turns
+   * the other way, so the cursor still reaches the page.
+   *
+   * @param {number} direction - 1 for Page Down, -1 for Page Up.
    * @returns {number|null} null with no cursor or no viewport.
    */
-  function viewTargetIndex() {
+  function viewTargetIndex(direction) {
     const wrapper = scrollWrapper.value;
     const total = allGridImages.value.length;
     if (!wrapper || total === 0 || cursorIdx.value === null) return null;
@@ -336,7 +341,7 @@ export function useGridKeyboardNav(
       }
       newIdx = Math.min(total - 1, row * cols + (cursorIdx.value % cols));
     }
-    return skipGhosts(newIdx, 1);
+    return skipGhosts(newIdx, direction) ?? skipGhosts(newIdx, -direction);
   }
 
   /**
@@ -445,9 +450,10 @@ export function useGridKeyboardNav(
       !event?.altKey &&
       gridOwnsJumpKey(event)
     ) {
+      const direction = key === "PageDown" ? 1 : -1;
       const landed = cursorWasInView
-        ? pageTargetIndex(key === "PageDown" ? 1 : -1)
-        : viewTargetIndex();
+        ? pageTargetIndex(direction)
+        : viewTargetIndex(direction);
       if (landed !== null) {
         cursorIdx.value = landed;
         if (event?.shiftKey) {

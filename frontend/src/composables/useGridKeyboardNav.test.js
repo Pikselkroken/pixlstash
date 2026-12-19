@@ -479,6 +479,48 @@ describe("useGridKeyboardNav - justified vertical navigation", () => {
     },
   );
 
+  // Ghosts are skipped in the direction of travel: forward from the top row
+  // of the page would land below it and scroll the view back down.
+  it("Shift+PageUp from an off-screen cursor skips ghosts upward, onto the page shown", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    const wrapper = { clientHeight: 256, scrollTop: 1024, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 1,
+      scrollWrapper: wrapper,
+      lastSelectedImageId: "p1",
+      // Everything on rows 6 and 7 after p24 is a ghost.
+      ghostedIndexes: [25, 26, 27, 28, 29, 30, 31],
+    });
+    onGlobalKeyPress(
+      "PageUp",
+      keyEvent({ key: "PageUp", shiftKey: true, target: document.body }),
+    );
+    expect(wrapper.scrollTop).toBe(768);
+    expect(deps.cursorIdx.value).toBe(24);
+    expect(deps.selectedImageIds.value).toEqual(
+      forty.slice(1, 25).map((item) => item.id),
+    );
+  });
+
+  it("PageUp from an off-screen cursor skips ghosts forward when none lie above", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    const wrapper = { clientHeight: 256, scrollTop: 768, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 39,
+      scrollWrapper: wrapper,
+      ghostedIndexes: Array.from({ length: 20 }, (_, i) => i),
+    });
+    onGlobalKeyPress(
+      "PageUp",
+      keyEvent({ key: "PageUp", target: document.body }),
+    );
+    expect(wrapper.scrollTop).toBe(512);
+    // Row 4, column 3 is p19, a ghost like everything above it: take p20.
+    expect(deps.cursorIdx.value).toBe(20);
+  });
+
   // Plain paging used to scroll the grid and leave the cursor off screen, so
   // the next arrow key jumped the view back to it.
   it("plain PageDown/PageUp take the cursor a page along, selection untouched", () => {
