@@ -169,6 +169,35 @@ describe("the clip in the filmstrip band", () => {
     }
   });
 
+  it("does not take a frame shown after an early seek as the clip's start", async () => {
+    const frames = [];
+    HTMLVideoElement.prototype.requestVideoFrameCallback = (cb) =>
+      frames.push(cb);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const w = await openOn(9);
+      const video = w.find("video").element;
+      video.dispatchEvent(new Event("loadstart"));
+      // The reader drags the video's own seek bar to 10 s before the first
+      // frame is shown; the frame then shown is the one at 10 s.
+      video.dispatchEvent(new Event("seeking"));
+      frames.at(-1)(0, { mediaTime: 10 });
+      await flush();
+      expect(board(w).props("origin")).toBe(null);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("sought before its first frame"),
+      );
+      // The next load measures again.
+      video.dispatchEvent(new Event("loadstart"));
+      frames.at(-1)(0, { mediaTime: 5 });
+      await flush();
+      expect(board(w).props("origin")).toBe(5);
+    } finally {
+      warn.mockRestore();
+      delete HTMLVideoElement.prototype.requestVideoFrameCallback;
+    }
+  });
+
   it("keeps the server's length when the grid hands over a new list", async () => {
     const w = await openOn(9);
     expect(board(w).props("length")).toBe(12.5);

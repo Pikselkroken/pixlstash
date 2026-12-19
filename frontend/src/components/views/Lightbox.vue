@@ -5749,9 +5749,11 @@ function releaseHolds() {
   releaseFrameHold();
 }
 // Each load of the <video> (a new picture, a copy, a reopen) reads its first
-// shown frame's time. Nothing seeks the video before then, so that frame is
-// the clip's first. Neither `currentTime` at load (0) nor `seekable` (from 0)
-// says where the stream starts.
+// shown frame's time. The app does not seek the video before then, so that
+// frame is the clip's first. Neither `currentTime` at load (0) nor `seekable`
+// (from 0) says where the stream starts. A seek from the video's own controls
+// before that frame shows puts the sought frame first, so the time it reports
+// is not the start, and the strip stays unseekable for this load.
 function watchVideoOrigin(event) {
   const el = event.target;
   const load = ++videoOriginLoad;
@@ -5762,8 +5764,21 @@ function watchVideoOrigin(event) {
     );
     return;
   }
+  let sought = false;
+  const onSeeking = () => {
+    sought = true;
+  };
+  el.addEventListener("seeking", onSeeking, { once: true });
   el.requestVideoFrameCallback((_now, frame) => {
-    if (load === videoOriginLoad) videoOrigin.value = frame.mediaTime;
+    el.removeEventListener("seeking", onSeeking);
+    if (load !== videoOriginLoad) return;
+    if (sought) {
+      console.warn(
+        "The video was sought before its first frame was shown, so where it starts is unknown; the storyboard does not seek until the video loads again",
+      );
+      return;
+    }
+    videoOrigin.value = frame.mediaTime;
   });
 }
 function captureVideoFrame(el) {
