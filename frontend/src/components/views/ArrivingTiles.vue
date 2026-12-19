@@ -300,6 +300,10 @@ function markBroken(tile) {
   broken.value = new Set(broken.value).add(tile.key);
 }
 
+function showsPreview(tile) {
+  return Boolean(tile.previewUrl) && !broken.value.has(tile.key);
+}
+
 function markIcon(tile) {
   if (tile.state === "uploading") return "mdi-tray-arrow-up";
   if (tile.state === "landed") return "mdi-check";
@@ -484,7 +488,7 @@ onBeforeUnmount(() => {
             :data-arriving-state="tile.state"
           >
             <img
-              v-if="tile.previewUrl && !broken.has(tile.key)"
+              v-if="showsPreview(tile)"
               :src="tile.previewUrl"
               :alt="tileLabel(tile)"
               loading="lazy"
@@ -526,11 +530,13 @@ onBeforeUnmount(() => {
             >
               <VIcon size="14">{{ markIcon(tile) }}</VIcon>
             </span>
+            <!-- Over a preview the name is not on the tile, so a file that
+                 failed says which one it is here. The named tile already does. -->
             <div
               v-if="
                 tile.state === 'duplicate' ||
                 tile.state === 'scrapheaped' ||
-                (tile.state === 'failed' && tile.previewUrl)
+                (tile.state === 'failed' && showsPreview(tile))
               "
               class="arr-strip"
             >
@@ -541,13 +547,18 @@ onBeforeUnmount(() => {
                     ? "mdi-alert-circle-outline"
                     : "mdi-delete-restore"
               }}</VIcon>
-              {{
-                tile.state === "duplicate"
-                  ? "In library"
-                  : tile.state === "failed"
-                    ? "Could not be read"
-                    : "Restored"
-              }}
+              <span class="arr-strip-text" :title="tileLabel(tile)">
+                <span v-if="tile.state === 'failed'" class="arr-fn">{{
+                  tile.name
+                }}</span>
+                <span>{{
+                  tile.state === "duplicate"
+                    ? "In library"
+                    : tile.state === "failed"
+                      ? "Could not be read"
+                      : "Restored"
+                }}</span>
+              </span>
               <button
                 v-if="tile.state !== 'failed' && tile.pictureId"
                 type="button"
@@ -853,10 +864,24 @@ button.arr-chip:hover {
 }
 
 .arr-strip .v-icon {
+  flex-shrink: 0;
   opacity: var(--opacity-text-secondary);
 }
 
+/* A narrow tile cuts the words with an ellipsis; the title holds them whole. */
+.arr-strip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.arr-strip-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .arr-strip-link {
+  flex-shrink: 0;
   margin-left: auto;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
