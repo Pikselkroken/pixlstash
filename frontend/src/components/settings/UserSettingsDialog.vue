@@ -21,6 +21,7 @@ import SnapshotsSection from "./SnapshotsSection.vue";
 import GhostsSection from "./GhostsSection.vue";
 import SmartScoreSection from "./SmartScoreSection.vue";
 import NeedsYouBox from "./NeedsYouBox.vue";
+import { onMenuKeydown } from "../../utils/menuKeyboard";
 import { VIcon } from "vuetify/components";
 import { useRouter } from "vue-router";
 
@@ -281,7 +282,14 @@ watch(
       </AppButton>
     </template>
 
-    <nav class="settings-nav" aria-label="Settings sections">
+    <!-- Up, Down, Home and End move focus between the sections, the optional
+         keys of a navigation list. They do not open one: Enter and Space do,
+         and Tab still visits every section in turn. -->
+    <nav
+      class="settings-nav"
+      aria-label="Settings sections"
+      @keydown="onMenuKeydown($event, '.settings-nav-item')"
+    >
       <template v-for="group in navGroups" :key="group.heading">
         <div v-if="showHeadings" class="settings-nav-heading section-label">
           {{ group.heading }}

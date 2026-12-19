@@ -734,6 +734,7 @@
                   type="button"
                   class="paint-compare-tag"
                   :class="`paint-compare-tag--${side}`"
+                  :aria-label="`Leave the comparison on ${compareLabel(side)}`"
                   @click.stop="leaveCompare(side)"
                   @pointerdown.stop
                   @dblclick.stop

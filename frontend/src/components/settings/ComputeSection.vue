@@ -20,6 +20,7 @@ import SettingsTwoCol from "./SettingsTwoCol.vue";
 import { VSlider, VSwitch, VIcon, VProgressLinear } from "vuetify/components";
 import { errorDetail } from "../../utils/apiError";
 import { isImeKey } from "../../utils/keyboard";
+import { vSliderName } from "../../utils/sliderName";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const props = defineProps({
@@ -919,6 +920,7 @@ watch(
             <span class="vram-value">{{ maxVramGbAutoSaveReady ? `${maxVramGbValue} GB` : "—" }}</span>
             <div class="vram-track">
               <v-slider
+                v-slider-name="`PixlStash's VRAM limit`"
                 v-model="maxVramGbValue"
                 :min="VRAM_BUDGET_MIN_GB"
                 :max="maxVramGbMax"
@@ -927,7 +929,6 @@ watch(
                 density="compact"
                 color="primary"
                 track-color="rgba(var(--v-theme-on-surface), 0.2)"
-                aria-label="PixlStash's VRAM limit"
                 :disabled="maxVramGbLoading || maxVramGbHydrating || !maxVramGbAutoSaveReady"
               />
             </div>

@@ -167,6 +167,40 @@ describe("UserSettingsDialog library navigation", () => {
     },
   );
 
+  it("moves focus along the rail with the arrows, Home and End", async () => {
+    sessionContext.value = { scope: "ALL" };
+    const wrapper = mount(UserSettingsDialog, {
+      props: { open: true, initialTab: "libraries" },
+      global: { stubs: { VIcon: true } },
+      attachTo: document.body,
+    });
+    try {
+      await nextTick();
+      const focused = () => document.activeElement?.id;
+      const press = (key) =>
+        document.activeElement.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true }),
+        );
+
+      wrapper.find("#settings-nav-appearance").element.focus();
+      press("ArrowDown");
+      expect(focused()).toBe("settings-nav-privacy");
+      press("End");
+      expect(focused()).toBe("settings-nav-account");
+      press("Home");
+      expect(focused()).toBe("settings-nav-appearance");
+      press("ArrowUp");
+      expect(focused()).toBe("settings-nav-account");
+      // Focus only: the open section is still the one Enter or a click chose.
+      await nextTick();
+      expect(
+        wrapper.find("#settings-nav-libraries").attributes("aria-current"),
+      ).toBe("page");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("gives every rail item a pane matching its aria-controls", async () => {
     sessionContext.value = { scope: "ALL" };
     const wrapper = mountDialog();

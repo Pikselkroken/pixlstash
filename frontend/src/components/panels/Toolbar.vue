@@ -278,6 +278,7 @@
               <div class="gb-size-controls">
                 <span class="gb-columns-label">Size</span>
                 <v-slider
+                  v-slider-name="'Size'"
                   class="gb-columns-slider"
                   v-model="gbPendingSize"
                   :min="0"
@@ -437,6 +438,7 @@ import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { INBOX_PERIODS, useInboxStore } from "../../stores/useInboxStore";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
+import { vSliderName } from "../../utils/sliderName";
 import {
   MAX_THUMBNAIL_SIZE_LEVEL,
   DEFAULT_THUMBNAIL_SIZE_LEVEL,

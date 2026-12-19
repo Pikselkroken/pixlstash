@@ -1167,6 +1167,13 @@ describe("the lightbox Edit tab", () => {
     // The tag's Before side goes to the picture laid over it.
     await start();
     expect(wrapper.find(".paint-compare-tag--before").text()).toContain("A");
+    // Named for what the press does: "A" alone says nothing to a screen
+    // reader, and the tip is not read (it repeats the name to sighted users).
+    expect(
+      wrapper
+        .findAll(".paint-compare-tag")
+        .map((tag) => tag.attributes("aria-label")),
+    ).toEqual(["Leave the comparison on A", "Leave the comparison on B"]);
     await wrapper.find(".paint-compare-tag--before").trigger("click");
     await flush();
     expect(wrapper.vm.compare).toBeNull();

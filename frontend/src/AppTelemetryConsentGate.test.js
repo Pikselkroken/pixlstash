@@ -283,3 +283,13 @@ describe("a full restore that failed before the reload", () => {
     expect(takeFullRestoreFailure()).toBeNull();
   });
 });
+
+describe("the keyboard-shortcuts button", () => {
+  it("is named for what it opens, not for its ? keycap", async () => {
+    const wrapper = await mountApp();
+    const fab = wrapper.find(".shortcuts-fab");
+    expect(fab.attributes("aria-label")).toBe("Keyboard shortcuts");
+    expect(fab.attributes("aria-keyshortcuts")).toBe("?");
+    wrapper.unmount();
+  });
+});

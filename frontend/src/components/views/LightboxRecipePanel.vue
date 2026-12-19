@@ -70,7 +70,12 @@
         <template v-if="recipe.positive_prompt">
           <div class="section-label section-label--on-dark recipe-sec">
             <span>Prompt</span>
-            <button class="recipe-sec-act" type="button" @click="copyPrompt">
+            <button
+              class="recipe-sec-act"
+              type="button"
+              aria-label="Copy the prompt"
+              @click="copyPrompt"
+            >
               <Tooltip
                 text="Copy the prompt"
                 activator="parent"
