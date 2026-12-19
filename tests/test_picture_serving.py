@@ -5,6 +5,7 @@ extension while no format is stored, with a suggested name a header can carry.
 A cached render is only served under the name this version writes.
 """
 
+import io
 import json
 import os
 import tempfile
@@ -18,11 +19,13 @@ from PIL import Image
 
 from pixlstash.db_models import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
+from pixlstash.routes.pictures._serving import derived_render
 from pixlstash.server import Server
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
 )
+from tests.cmyk_vectors import assert_shows_through_profile, cmyk_picture, cmyk_profile
 from tests.utils import bearer_client, mint_read_token, wipe_tables
 
 
@@ -243,3 +246,55 @@ def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     else:
         current = ORIENTED_CACHE_SUFFIX
     assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
+
+
+@pytest.mark.parametrize("turn,watermarked", [(True, False), (False, True)])
+def test_a_cmyk_render_shows_the_colours_its_profile_gives(tmp_path, turn, watermarked):
+    """A turned or watermarked CMYK JPEG is sent as an sRGB render in the
+    colours its embedded profile gives, not tagged with the CMYK profile."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile)
+    path = tmp_path / "print.jpg"
+    path.write_bytes(data)
+    clear = io.BytesIO()
+    Image.new("RGBA", (64, 16), (0, 0, 0, 0)).save(clear, format="PNG")
+
+    encoded, media_type = derived_render(
+        str(path),
+        "jpg",
+        turn=turn,
+        watermark=clear.getvalue() if watermarked else None,
+        cache_path=None,
+    )
+
+    assert media_type == "image/jpeg"
+    with Image.open(io.BytesIO(encoded)) as render:
+        assert render.mode == "RGB"
+        assert "icc_profile" not in render.info
+        assert_shows_through_profile(render, data, profile)
+
+
+def test_an_uploaded_cmyk_watermark_keeps_the_colours_its_profile_gives(server):
+    """The upload is stored as PNG; a CMYK JPEG watermark goes through its
+    own profile on the way, so it is drawn in the colours it shows."""
+    profile = cmyk_profile()
+    data = cmyk_picture(profile, size=(600, 400))
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        uploaded = owner.post(
+            "/users/me/watermark",
+            files={"file": ("mark.jpg", data, "image/jpeg")},
+        )
+        stored = owner.get("/users/me/watermark")
+        owner.delete("/users/me/watermark")
+    finally:
+        owner.close()
+
+    assert uploaded.status_code == 200, uploaded.text
+    with Image.open(io.BytesIO(stored.content)) as mark:
+        assert "icc_profile" not in mark.info
+        assert_shows_through_profile(mark, data, profile)

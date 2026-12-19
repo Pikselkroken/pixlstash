@@ -80,6 +80,7 @@ from pixlstash.utils.field_allowlist import (
     require_servable_field,
 )
 from pixlstash.utils.http_cache import conditional_file_response
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.image_utils import (
     THUMBNAIL_EXTENSION,
     THUMBNAIL_FORMAT,
@@ -1520,7 +1521,7 @@ def create_router(server) -> APIRouter:
             # automatic crop the best-ranked picture's face; 10 tightened it to
             # the detector's face box; 9 made it WebP; 8 added
             # ``pinned_picture_id``.)
-            thumbnail_cache_version = 12
+            thumbnail_cache_version = 13
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1739,7 +1740,9 @@ def create_router(server) -> APIRouter:
                     raw.load()  # force HEIF/lazy decoders to materialise before conversion
                     # Turned upright, as face boxes are on the picture as shown;
                     # the copy detaches it from any HEIF CtxImage context.
-                    image = exif_transposed(raw).convert("RGB").copy()
+                    image = convert_for_display(
+                        exif_transposed(raw), source=picture_path
+                    ).copy()
             except Exception:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"

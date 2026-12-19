@@ -24,6 +24,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
@@ -148,7 +149,7 @@ def derived_render(
             out_fmt = pil_img.format or fmt_lower.upper()
             if out_fmt.upper() in ("JPG", "JPEG"):
                 out_fmt = "JPEG"
-                pil_img = pil_img.convert("RGB")
+                pil_img = convert_for_display(pil_img, source=file_path)
                 save_kwargs = {"quality": 92}
             else:
                 save_kwargs = {}

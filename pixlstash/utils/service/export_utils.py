@@ -21,6 +21,7 @@ from pixlstash.db_models.tag import description_caption_content
 from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.services.workflow_composition import shown_size
 from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
@@ -509,7 +510,8 @@ class ExportUtils:
         Returns:
             True for a format outside :data:`TRAINER_IMAGE_EXTS`, a picture
             with transparency, 16-bit grey (the trainer's ``convert("RGB")``
-            clips it to white), or one that cannot be read; False for one the
+            clips it to white), CMYK (the same conversion ignores its colour
+            profile), or one that cannot be read; False for one the
             trainer reads as it is, and for a video, which the trainer cuts
             frames from itself.
         """
@@ -520,7 +522,7 @@ class ExportUtils:
         try:
             with Image.open(full_path) as img:
                 return (
-                    img.mode in {"RGBA", "LA", "PA"}
+                    img.mode in {"RGBA", "LA", "PA", "CMYK"}
                     or img.mode.startswith("I;16")
                     or "transparency" in img.info
                 )
@@ -537,8 +539,9 @@ class ExportUtils:
         """Write *full_path* as an RGB PNG ai-toolkit trains on as it looks.
 
         Orientation is baked into the pixels (the EXIF that carried it is not
-        written), the colour profile is kept, 16-bit grey is scaled to 8-bit
-        and alpha is flattened onto :data:`TRAINER_ALPHA_BACKGROUND`.
+        written), the colour profile is kept (a CMYK picture is converted to
+        sRGB through its own, which then stays behind), 16-bit grey is scaled
+        to 8-bit and alpha is flattened onto :data:`TRAINER_ALPHA_BACKGROUND`.
         An animated GIF gives its first frame.
 
         Args:
@@ -554,6 +557,8 @@ class ExportUtils:
         try:
             with Image.open(full_path) as img:
                 icc_profile = img.info.get("icc_profile")
+                if img.mode == "CMYK":
+                    icc_profile = None
                 img = exif_transposed(img)
                 if img.mode.startswith("I;16"):
                     # 16-bit grey: convert("RGB") clips every value above 255
@@ -565,7 +570,7 @@ class ExportUtils:
                     img = Image.new("RGB", rgba.size, TRAINER_ALPHA_BACKGROUND)
                     img.paste(rgba, mask=rgba.getchannel("A"))
                 else:
-                    img = img.convert("RGB")
+                    img = convert_for_display(img, source=full_path)
                 ExportUtils._write_image_to_zip(
                     img,
                     arcname,
@@ -1340,6 +1345,9 @@ class ExportUtils:
                         with Image.open(full_path) as img:
                             # Face boxes are on the picture as shown.
                             img = exif_transposed(img)
+                            if img.mode == "CMYK":
+                                # A crop is written as PNG, which has no CMYK.
+                                img = convert_for_display(img, source=full_path)
                             base_name = f"image_{idx:05d}"
                             export_faces = export_type_d == Picture.ExportType.FACE
 

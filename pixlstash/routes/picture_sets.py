@@ -78,6 +78,7 @@ from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
 from pixlstash.utils.http_cache import conditional_file_response
+from pixlstash.utils.image_processing.colour_profile import convert_for_display
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
@@ -1162,7 +1163,7 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        thumbnail_cache_version = 18
+        thumbnail_cache_version = 19
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1293,7 +1294,9 @@ def create_router(server) -> APIRouter:
                 cards.append(build_card(None))
                 continue
             try:
-                img = exif_transposed(Image.open(resolved_path)).convert("RGB")
+                img = convert_for_display(
+                    exif_transposed(Image.open(resolved_path)), source=resolved_path
+                )
             except Exception:
                 img = None
             cards.append(build_card(img))

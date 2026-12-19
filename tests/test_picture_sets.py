@@ -7,6 +7,7 @@ import collections
 import tempfile
 import os
 import json
+import numpy as np
 import psutil
 import pytest
 import tracemalloc
@@ -16,6 +17,12 @@ from pixlstash.db_models import Picture
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server import Server
+from tests.cmyk_vectors import (
+    cmyk_picture,
+    cmyk_profile,
+    left_and_right,
+    through_profile,
+)
 from tests.utils import upload_pictures_and_wait
 
 logger = get_logger(__name__)
@@ -963,6 +970,51 @@ def test_a_sets_cover_shows_a_photo_stored_on_its_side_upright():
         # Upright, the halves sit about 90 px apart; sideways, the card's tilt
         # alone puts about 20 px between them.
         assert blue - red > 50, (red, blue)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_sets_cover_shows_a_cmyk_photo_in_the_colours_its_profile_gives():
+    """The cover fan shows a CMYK picture through its embedded profile, as the
+    picture itself shows, not with the inks taken as plain numbers."""
+    temp_dir, client, server = setup_server_with_temp_db(workers=False)
+    try:
+        profile = cmyk_profile()
+        data = cmyk_picture(profile)
+        with open(os.path.join(server.vault.image_root, "print.jpg"), "wb") as fh:
+            fh.write(data)
+
+        def _add(session):
+            picture = Picture(
+                file_path="print.jpg", format="jpg", width=1200, height=800
+            )
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        picture_id = server.vault.db.run_task(_add)
+        set_id = client.post("/picture_sets", json={"name": "Printed"}).json()[
+            "picture_set"
+        ]["id"]
+        added = client.post(f"/picture_sets/{set_id}/members/{picture_id}")
+        assert added.status_code == 200, added.text
+
+        resp = client.get(f"/picture_sets/{set_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        cover = Image.open(io.BytesIO(resp.content))
+        assert "icc_profile" not in cover.info
+        pixels = np.asarray(cover.convert("RGB")).reshape(-1, 3).astype(int)
+        shown, _ = left_and_right(through_profile(data, profile))
+        plain, _ = left_and_right(Image.open(io.BytesIO(data)))
+
+        def near(colour):
+            return int((np.abs(pixels - colour).max(axis=1) < 8).sum())
+
+        assert np.abs(shown - plain).max() > 50
+        assert near(shown) > 1000, (near(shown), shown)
+        assert near(plain) == 0, (near(plain), plain)
     finally:
         server.close()
         temp_dir.cleanup()
