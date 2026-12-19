@@ -808,6 +808,23 @@
   padding-top: 0;
 }
 
+/* Under the Edit tab, as its own foot is (LightboxEditPanel's `.edit-foot`), and one foot with it: no second rule
+   where that one shows the selection's undo, and none over nothing. */
+.lightbox-skin-foot {
+  flex: none;
+  padding-top: var(--space-4);
+  border-top: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
+}
+
+.lightbox-skin-foot:empty {
+  display: none;
+}
+
+.edit-pane:has(> .edit-foot:not(:empty)) + .lightbox-skin-foot {
+  padding-top: 0;
+  border-top: 0;
+}
+
 /* Detail face on a skin-detail result: draw the skin detail again on each output. */
 .lightbox-then {
   display: flex;

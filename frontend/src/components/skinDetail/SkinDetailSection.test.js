@@ -44,6 +44,7 @@ import SkinDetailSection from "./SkinDetailSection.vue";
 import SkinDetailSetBand from "./SkinDetailSetBand.vue";
 import SkinDetailDeleteSetDialog from "./SkinDetailDeleteSetDialog.vue";
 import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
+import Tooltip from "../widgets/Tooltip.vue";
 import { useNoticeStore } from "../../stores/useNoticeStore.js";
 
 // Limits chosen so that no value in the component could be a coincidence:
@@ -96,6 +97,12 @@ function mountSection(options = {}) {
 async function settle() {
   await flushPromises();
   await flushPromises();
+}
+
+/** What the "?" beside Body says. */
+function helpText(wrapper) {
+  const help = wrapper.get('[data-testid="skin-body-help"]').element;
+  return wrapper.findAllComponents(Tooltip).find((tip) => tip.element.parentElement === help).props("text");
 }
 
 function rowNames(wrapper) {
@@ -1012,7 +1019,7 @@ describe("SkinDetailSection: settings and body freckles", () => {
     const wrapper = mountSection({ paint: fakePaint() });
     await settle();
     expect(wrapper.get('[data-testid="skin-body-fill"]').attributes("disabled")).toBeDefined();
-    expect(wrapper.find('[data-testid="skin-body-off-note"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="skin-body-hint"]').text()).toBe("Mark an area above first.");
   });
 
   // Fill saves the Mark as the body's area, on the freckle look, and starts editing it.
@@ -1368,13 +1375,15 @@ describe("SkinDetailSection: settings and body freckles", () => {
     ask.mockRestore();
   });
 
-  // Another picture of the person: the body says why it is empty, and how to add one.
-  it("a picture with no body area for the person says so, with the way to add one", async () => {
+  // Another picture of the person: the body says it is empty in one line; why is in the "?" beside its heading.
+  it("a picture with no body area for the person says so, and the ? says why", async () => {
     skinApi.getSkinPaint.mockResolvedValue([]);
-    const wrapper = mountSection({ paint: fakePaint() });
+    const wrapper = mountSection({ paint: fakePaint(DOC) });
     await settle();
-    expect(wrapper.get('[data-testid="skin-body-none-here"]').text()).toContain(
-      "No body freckles on this picture. They stay on the picture they were applied to",
+    expect(wrapper.get('[data-testid="skin-body-hint"]').text()).toBe("No body freckles on this picture.");
+    expect(helpText(wrapper)).toBe(
+      "Body freckles copy The Botanist's face freckles. " +
+        "They stay on this picture: the body has no landmarks to carry them to another one.",
     );
     expect(wrapper.get('[data-testid="skin-body-fill"]').text()).toContain("Fill the selection with freckles");
   });
@@ -1416,10 +1425,40 @@ describe("SkinDetailSection: settings and body freckles", () => {
     picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }, { character_id: 4 }]);
     const wrapper = mountSection({ paint: fakePaint() });
     await settle();
-    expect(wrapper.get('[data-testid="skin-body-look-from"]').text()).toContain("The Botanist's");
-    expect(wrapper.get('[data-testid="skin-body-several"]').text()).toContain(
-      "Freckles land only on skin that matches The Botanist's face. Mark only their body: the other person's skin may match too.",
-    );
+    expect(wrapper.get('[data-testid="skin-body-several"]').text()).toBe("Mark only The Botanist's body.");
+    expect(helpText(wrapper)).toContain("copy The Botanist's face freckles");
+    expect(helpText(wrapper)).toContain("another person's skin may match too.");
+  });
+
+  // The look's numbers are for reference: folded away until asked for, with Change… beside them.
+  it("the body's look is folded until opened, and Change… in it opens the freckle layer's editor", async () => {
+    skinApi.getSkinDetail.mockResolvedValue({ limits: LIMITS, layers: LAYERS, sets: [SETS[1]] });
+    const wrapper = mountSection({ paint: fakePaint() });
+    await settle();
+    const look = wrapper.get('[data-testid="skin-body-look"]');
+    expect(look.element.tagName).toBe("DETAILS");
+    expect(look.element.open).toBe(false);
+    expect(look.get("summary").text()).not.toContain("Amount");
+    expect(look.get("dl").text()).toContain("Amount");
+    await look.get('[data-testid="skin-body-change-look"]').trigger("click");
+    await settle();
+    expect(wrapper.findComponent(SkinDetailLayerEditor).props("layer").id).toBe(9);
+  });
+
+  // Apply stays on screen: the panel's foot is outside its scroll area, and the section draws Apply there.
+  it("Apply is drawn in the panel's foot once there is one, and still applies from there", async () => {
+    const foot = document.body.appendChild(document.createElement("div"));
+    const wrapper = mountSection({ paint: fakePaint() });
+    await settle();
+    const inSection = () => wrapper.element.querySelector('[data-testid="skin-detail-apply"]');
+    expect(inSection()).not.toBe(null);
+    await wrapper.setProps({ foot });
+    expect(inSection()).toBe(null);
+    foot.querySelector('[data-testid="skin-detail-apply"]').click();
+    await settle();
+    expect(wrapper.emitted("run-plugin")).toHaveLength(1);
+    wrapper.unmount();
+    expect(foot.childElementCount).toBe(0);
   });
 
   // The preview and Apply carry the body fill; a hidden one is sent with hidden: true.

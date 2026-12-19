@@ -9,6 +9,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 
 import Lightbox from "./Lightbox.vue";
+import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
 
 enableAutoUnmount(afterEach);
 
@@ -73,7 +74,7 @@ const STUBS = {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function openMeasured() {
+async function openMeasured(stubs = {}) {
   const wrapper = mount(Lightbox, {
     props: {
       open: false,
@@ -87,7 +88,7 @@ async function openMeasured() {
       descriptionUpdate: { key: 0, pictureIds: [] },
       smartScoreUpdate: { key: 0, pictureIds: [] },
     },
-    global: { stubs: STUBS },
+    global: { stubs: { ...STUBS, ...stubs } },
     attachTo: document.body,
   });
   await wrapper.setProps({ open: true });
@@ -180,6 +181,30 @@ describe("X, Q and R under a comparison on the Edit tab (#3898)", () => {
     expect(wrapper.vm.compareShown).toBe(true);
     for (const key of ["x", "q", "r"]) press(key);
     expect(wrapper.emitted("delete-picture")).toBeUndefined();
+  });
+});
+
+describe("the Skin pane's Apply", () => {
+  it("has a foot outside the Edit tab's scroll area, only while Skin is chosen", async () => {
+    const wrapper = await openMeasured({
+      LightboxEditPanel: { template: "<div class='edit-pane'><slot name='skin' /></div>" },
+      SkinDetailSection: true,
+    });
+    wrapper.vm.sidebarTab = "edit";
+    await flush();
+    expect(wrapper.find(".lightbox-skin-foot").exists()).toBe(false);
+    wrapper.vm.editWhat = "skin";
+    await flush();
+    const foot = wrapper.get(".lightbox-skin-foot").element;
+    expect(foot.closest(".edit-pane")).toBe(null);
+    expect(wrapper.findComponent(SkinDetailSection).props("foot")).toBe(foot);
+
+    // Apply opens the comparison on Info, so the keyboard goes to the picture and not to nowhere.
+    const apply = foot.appendChild(document.createElement("button"));
+    apply.focus();
+    expect(document.activeElement).toBe(apply);
+    wrapper.vm.openCompare({ before: 1, after: 2 });
+    expect(document.activeElement).toBe(wrapper.vm.lightboxCanvasRef);
   });
 });
 
