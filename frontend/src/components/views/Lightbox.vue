@@ -32,7 +32,13 @@
       <!-- The grid's toolbar line, its contents swapped: the way back, where
            the picture sits in the view, then the picture's own tools and the
            rail toggle in the grid's place. No rating here: it heads the rail. -->
-      <header class="lightbox-topbar" role="toolbar" aria-label="Picture">
+      <header
+        class="lightbox-topbar"
+        role="toolbar"
+        aria-label="Picture"
+        @focusin="onTopbarFocusIn"
+        @focusout="onTopbarFocusOut"
+      >
         <ViewBackButton
           class="lightbox-back"
           :label="viewLabel"
@@ -2076,7 +2082,8 @@ const chromeRevealTimestamp = ref(0);
 // full screen): the title bar and the sidebar go (App.css, keyed on
 // FULLSCREEN_CLASS), and so do the toolbar, the filmstrip and the inspector.
 // Pointing at the top 48px brings the toolbar down, ending in a labelled way
-// out; pointing at the right 48px brings out the edge tab, and I or the edge
+// out; Tab reaching the bar brings it down too, and it stays while focus is
+// on it. Pointing at the right 48px brings out the edge tab, and I or the edge
 // tab brings the inspector back. Esc leaves full screen
 // before it leaves the lightbox. Space still hides the chrome in a window.
 const FULLSCREEN_CLASS = "lightbox-fullscreen";
@@ -2095,6 +2102,12 @@ let pointerAtRightEdge = false;
 // The notice is said once a visit.
 let fullscreenNoticeSaid = false;
 let fullscreenBarTimer = null;
+// The keyboard focused a bar control, so the bar stays down while focus is on
+// it.
+let barHoldsFocus = false;
+// The pointer is in the top 48px or on the bar, so the bar is the pointer's
+// to keep down whatever focus does.
+let pointerAtTop = false;
 let fullscreenNoticeTimer = null;
 let fullscreenIdleTimer = null;
 
@@ -2128,6 +2141,8 @@ function onFullscreenChange() {
   document.documentElement.classList.toggle(FULLSCREEN_CLASS, on);
   fullscreenInspector.value = false;
   pointerAtRightEdge = false;
+  barHoldsFocus = false;
+  pointerAtTop = false;
   hideFullscreenBar();
   clearTimeout(fullscreenNoticeTimer);
   fullscreenNotice.value = false;
@@ -2153,7 +2168,7 @@ function scheduleFullscreenBarHide(ms) {
   fullscreenBarTimer = setTimeout(() => {
     fullscreenBarTimer = null;
     if (barMenuOpen()) scheduleFullscreenBarHide(ms);
-    else fullscreenBarShown.value = false;
+    else if (!barHoldsFocus) fullscreenBarShown.value = false;
   }, ms);
 }
 
@@ -2161,6 +2176,31 @@ function hideFullscreenBar() {
   clearTimeout(fullscreenBarTimer);
   fullscreenBarTimer = null;
   fullscreenBarShown.value = false;
+}
+
+/** A bar control the keyboard focuses is never left off screen. */
+function onTopbarFocusIn(event) {
+  if (!fullscreen.value) return;
+  // While the bar is up above the edge, only the keyboard can reach it. Once
+  // the pointer has it down, `:focus-visible` tells Tab from a click, which
+  // leaves the bar to the pointer rules.
+  if (fullscreenBarShown.value && !event.target.matches(":focus-visible")) {
+    return;
+  }
+  barHoldsFocus = true;
+  clearTimeout(fullscreenBarTimer);
+  fullscreenBarTimer = null;
+  fullscreenBarShown.value = true;
+}
+
+function onTopbarFocusOut(event) {
+  if (event.currentTarget.contains(event.relatedTarget)) return;
+  if (!barHoldsFocus) return;
+  barHoldsFocus = false;
+  // With the pointer still at the top, its own leaving starts the linger.
+  if (fullscreen.value && !pointerAtTop) {
+    scheduleFullscreenBarHide(FULLSCREEN_BAR_LINGER_MS);
+  }
 }
 
 /** The bar comes down while the pointer is at the top edge or on the bar, and
@@ -2171,6 +2211,7 @@ function noteFullscreenPointer(event) {
   const atTop =
     event.clientY <= FULLSCREEN_EDGE_PX ||
     !!event.target?.closest?.(".lightbox-topbar");
+  pointerAtTop = atTop;
   if (atTop) {
     clearTimeout(fullscreenBarTimer);
     fullscreenBarTimer = null;
