@@ -41,6 +41,9 @@ api.onPhase((p) => {
     case 'starting':
       setBusy('Starting PixlStash…');
       break;
+    case 'upgrading':
+      setBusy('Upgrading your library… This can take several minutes on a large library.');
+      break;
     case 'ready':
       setBusy('Loading library…');
       break;
