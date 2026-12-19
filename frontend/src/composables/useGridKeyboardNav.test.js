@@ -78,6 +78,7 @@ function makeNav({
   const clearFilters = vi.fn();
   const focusCursor = vi.fn();
   const toggleFavourite = vi.fn();
+  const selectionBarRef = ref({ openTagInput: vi.fn() });
   const callbacks = {
     clearFaceSelection: vi.fn(),
     clearSearchQuery,
@@ -86,7 +87,7 @@ function makeNav({
     focusCursor,
     openLightbox,
     deleteSelected,
-    selectionBarRef: ref({ openTagInput: vi.fn() }),
+    selectionBarRef,
     applyScoresForSelection,
     setScore,
     toggleFavourite,
@@ -117,6 +118,7 @@ function makeNav({
     focusCursor,
     toggleFavourite,
     setScore,
+    selectionBarRef,
   };
 }
 
@@ -227,7 +229,10 @@ describe("useGridKeyboardNav - keys pressed in a dialog or menu", () => {
         for (const key of keys) {
           const e = keyEvent({ key, target: page.querySelector(selector) });
           handleKeyDown(e);
-          expect(e.preventDefault, `${key} on ${selector}`).not.toHaveBeenCalled();
+          expect(
+            e.preventDefault,
+            `${key} on ${selector}`,
+          ).not.toHaveBeenCalled();
         }
       }
     } finally {
@@ -827,6 +832,44 @@ describe("H favourites", () => {
   });
 });
 
+describe("G and T with a modifier held", () => {
+  it("G picks the first picture only when pressed on its own", () => {
+    const { handleKeyDown, deps } = makeNav();
+    deps.selectedImageIds.value = ["b"];
+    for (const held of [
+      { ctrlKey: true },
+      { altKey: true },
+      { metaKey: true },
+    ]) {
+      const event = keyEvent({ key: "g", code: "KeyG", ...held });
+      handleKeyDown(event);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+    }
+    expect(deps.selectedImageIds.value).toEqual(["b"]);
+
+    handleKeyDown(keyEvent({ key: "g", code: "KeyG" }));
+    expect(deps.selectedImageIds.value).toEqual(["a"]);
+  });
+
+  it("T opens the tag field only when pressed on its own", () => {
+    const { handleKeyDown, selectionBarRef } = makeNav();
+    const openTagInput = selectionBarRef.value.openTagInput;
+    for (const held of [
+      { ctrlKey: true },
+      { altKey: true },
+      { metaKey: true },
+    ]) {
+      const event = keyEvent({ key: "t", code: "KeyT", ...held });
+      handleKeyDown(event);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+    }
+    expect(openTagInput).not.toHaveBeenCalled();
+
+    handleKeyDown(keyEvent({ key: "t", code: "KeyT" }));
+    expect(openTagInput).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("useGridKeyboardNav - star keys and Ctrl+V (#2139)", () => {
   // Digits are read by position (e.code); a modifier held is never a rating.
   it("rates on a bare digit and not when Ctrl, Shift or Alt is held", () => {
@@ -874,6 +917,36 @@ describe("useGridKeyboardNav - star keys and Ctrl+V (#2139)", () => {
 
     expect(event.preventDefault).toHaveBeenCalled();
     expect(paste).toHaveBeenCalledWith(["a", "b"]);
+  });
+
+  it("Ctrl+V, Ctrl+C and Ctrl+A go by the letter typed, not the key's place", () => {
+    // Dvorak: the key in the V place types "k", and "v" sits in the US
+    // period's place.
+    const { handleKeyDown, deps } = makeNav();
+    const paste = vi
+      .spyOn(useTagClipboardStore(), "pasteClipboard")
+      .mockResolvedValue(null);
+
+    const ctrlK = keyEvent({ key: "k", code: "KeyV", ctrlKey: true });
+    handleKeyDown(ctrlK);
+    expect(ctrlK.preventDefault).not.toHaveBeenCalled();
+    expect(paste).not.toHaveBeenCalled();
+
+    handleKeyDown(keyEvent({ key: "v", code: "Period", ctrlKey: true }));
+    expect(paste).toHaveBeenCalledWith(["a", "b"]);
+
+    deps.selectedImageIds.value = ["3"];
+    handleKeyDown(keyEvent({ key: "c", code: "KeyI", ctrlKey: true }));
+    expect(copyPicturesAsFiles).toHaveBeenCalledWith([3]);
+
+    // Ctrl+A with Caps Lock on selects all. Ctrl+Shift+A is the browser's.
+    deps.selectedImageIds.value = [];
+    handleKeyDown(
+      keyEvent({ key: "A", code: "KeyA", ctrlKey: true, shiftKey: true }),
+    );
+    expect(deps.selectedImageIds.value).toEqual([]);
+    handleKeyDown(keyEvent({ key: "A", code: "KeyA", ctrlKey: true }));
+    expect(deps.selectedImageIds.value).toEqual(["a", "b", "c"]);
   });
 
   it("Ctrl+Shift+V and Ctrl+V with nothing selected are left to the browser", () => {
