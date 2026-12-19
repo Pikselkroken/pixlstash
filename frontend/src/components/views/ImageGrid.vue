@@ -3364,12 +3364,12 @@ function getThumbnailInfoItems(img) {
   return items;
 }
 
-function formatCompactDate(dateStr) {
+function formatCompactDate(dateStr, { withYear = false } = {}) {
   if (!dateStr) return "";
   const d = new Date(dateStr);
   if (isNaN(d.getTime())) return dateStr;
   const now = new Date();
-  const sameYear = d.getFullYear() === now.getFullYear();
+  const sameYear = !withYear && d.getFullYear() === now.getFullYear();
   const fmt =
     typeof userPrefsStore.dateFormat === "string"
       ? userPrefsStore.dateFormat
@@ -3416,12 +3416,12 @@ function formatCompactDate(dateStr) {
   }
 }
 
-function formatCompactDatetime(dateStr) {
+function formatCompactDatetime(dateStr, { withYear = false } = {}) {
   if (!dateStr) return "";
   const d = new Date(dateStr);
   if (isNaN(d.getTime())) return dateStr;
   const now = new Date();
-  const sameYear = d.getFullYear() === now.getFullYear();
+  const sameYear = !withYear && d.getFullYear() === now.getFullYear();
   const fmt =
     typeof userPrefsStore.dateFormat === "string"
       ? userPrefsStore.dateFormat
@@ -3495,7 +3495,7 @@ function formatCompactDatetime(dateStr) {
 }
 
 // ── Visible range label (emitted to SelectionBar) ──────────────
-function getImageSortLabel(img) {
+function getImageSortLabel(img, { withYear = false } = {}) {
   if (!img) return null;
   const isSearchMode = !!(
     searchStore.searchQuery && searchStore.searchQuery.trim()
@@ -3505,9 +3505,9 @@ function getImageSortLabel(img) {
   if (isSearchMode && typeof img.likeness_score === "number")
     return `≈ ${img.likeness_score.toFixed(2)}`;
   if (sort === "IMPORTED_AT" && img.imported_at)
-    return formatCompactDatetime(img.imported_at);
+    return formatCompactDatetime(img.imported_at, { withYear });
   if (sort.includes("DATE") && img.created_at)
-    return formatCompactDate(img.created_at);
+    return formatCompactDate(img.created_at, { withYear });
   const smartScore = getGridSmartScoreValue(img);
   if (sort.includes("SMART_SCORE") && smartScore !== null)
     return `★ ${(Math.round(smartScore * 10) / 10).toFixed(1)}`;
@@ -3540,6 +3540,13 @@ const visibleRangeLabel = computed(() => {
   const last =
     lastImg && lastImg !== firstImg ? getImageSortLabel(lastImg) : null;
   if (!last || last === first) return first;
+  // A date in the current year drops its year. When only one end did, the
+  // range crosses years, so both ends name theirs: "Dec 17, 2026 – Sep 9, 2018".
+  const firstFull = getImageSortLabel(firstImg, { withYear: true });
+  const lastFull = getImageSortLabel(lastImg, { withYear: true });
+  if ((firstFull === first) !== (lastFull === last)) {
+    return `${firstFull} – ${lastFull}`;
+  }
   return `${first} – ${last}`;
 });
 
