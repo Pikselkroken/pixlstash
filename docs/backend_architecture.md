@@ -7076,7 +7076,10 @@ and updates `file_path` on the existing row instead.
   (`sync_picture_sidecar`'s `edited_tags`), and a description edit first
   reads a changed description file in and answers 409, so the owner saves
   again over what it says (`read_in_outside_description`); a
-  pending-description sentinel never reaches a file (`description_caption_content`); and one
+  pending-description sentinel never reaches a file (`description_caption_content`); a
+  caption holding U+FFFD, from a build that read every file as UTF-8, gets those
+  characters back from its unchanged recorded file on the next scan, the owner's
+  other edits kept (`_restore_misread_captions`); and one
   suffix for both kinds is refused everywhere a suffix is stored
   (`suffixes_collide`). **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,
