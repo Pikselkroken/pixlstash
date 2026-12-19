@@ -1976,14 +1976,14 @@ combined, 0 pixels different.
   tint and edge (`soft_variation`, seeded by each mark's seed). Moles are drawn as before. A blemish layer saved
   without the block passes `check_layer` and draws its old bytes; setting its Light angle (the editor sends it on
   every save) gives it today's block, so an old layer opened and saved unchanged is re-lit.
-- **Freckles sit where real faces have them** (the freckle rule's `measured` entry). 18,000 freckles were measured on
-  34 openly licensed photos of 24 people: each found by a black top-hat on the skin's lightness, placed on the face
+- **Freckles sit where real faces have them** (the freckle rule's `measured` entry). 44,288 freckles were measured on
+  100 openly licensed photos of 87 people: each found by a black top-hat on the skin's lightness, placed on the face
   map through the fitted mesh and sized on the skin. Their density, relative to each face's mean, is stored as 35
   circular-harmonic coefficients around the nose tip (`layers.density_weight`; held at its value past `hold_mm`, 75
   mm, where the photos had no skin), and it replaces the centre rule's Gaussian as the program freckles' weight
   (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
   log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
-  shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
+  shares are the measured ones, the freckle map's placement grid is the same density (program v7), and new layers
   take Subtle's Size 0.31-1.15 mm, Darkness 0.0115-0.127 and Colour 0.47-1.8 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
   The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
@@ -1992,8 +1992,8 @@ combined, 0 pixels different.
   openings are found on the picture instead: `layers.fade_in_nostrils`, run by `apply.draw_face` on every combined
   stack, blends each layer's change back to the picture where the bottom of the nose is far darker than the skin
   round it (L* under `NOSTRIL_FADE` dark..light of a grey closing wider than a nostril). A broad shadow or a crease,
-  only a little darker, keeps the layer, and where no opening shows nothing is spared. Measured again with only the openings masked it holds 0.41 of a face's mean density; the nose
-  dial's share is `layers.UNDERSIDE_SHARE` (0.32 of the outer cheek), a code value saved layers take too.
+  only a little darker, keeps the layer, and where no opening shows nothing is spared. It holds 0.59 of a face's mean density and 0.52 of the outer cheek's, the rule's `underside` entry. A layer
+  saved without that entry keeps the first study's numbers (`NOSE_DENSITY` 0.41, `UNDERSIDE_SHARE` 0.32).
   Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full), are drawn from a photo of intense freckles.
   Full was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
   a freckle's colour as well as its darkening: the study's detector saw darkening only and missed the faint orange
@@ -2041,7 +2041,7 @@ combined, 0 pixels different.
   measured density; a weighted reveal order counted it again, so below the pool's end sparse parts got about the
   density squared (the nose wings 0.13 of the face's mean at Medium against the measured 0.41, the lower nose bare).
   A layer saved before the measured entry keeps the weighted order its centre rule was tuned with. The underside
-  of the nose is set to its measured 0.41 of the face's mean (`NOSE_DENSITY`; the density's smooth fit gave 0.35),
+  of the nose is set to its own measured share of the face's mean (the rule's `underside` entry, else `NOSE_DENSITY`),
   blended into its neighbours over `NOSE_DENSITY_BLEND` map px.
 - **A program freckle's size and darkness are log-normal** (`layers._size_at`, `_depth_at`), as real freckles' are
   (a photo of intense freckles: log-normal above the detector's cut, KS 0.033 for strength; a normal does not fit):
@@ -2062,12 +2062,22 @@ combined, 0 pixels different.
   dL*. Real freckles (34 photos, against the skin next to them) gain chroma at about 0.56 per unit of darkening
   while faint and 0.35 at their darkest; without the knee the darkest of ours were the most saturated, and read
   red. The colour swatches use the same knee.
+- **Freckles gain less colour on darker skin** (the freckle rule's `tone` entry). On the study's faces and six more
+  with darker skin, freckles gained the same colour per unit of darkening from about L* 55 up, and less and less
+  below it, down to none at 40; their size and darkness did not change with the skin. The entry holds the share of the
+  dial's tint at five base tones, linear between them (`layers.tone_colour`), and scales the program freckles, the
+  map's tint, the haze and the body freckles alike. The tone is the median L* of the face's skin
+  (`layers.face_tone`), read by `apply.freckle_tone` from the picture before anyone's layers were drawn on it
+  (`apply(original=...)`) and kept in the draw cache per picture, face and rule. So it is measured once for a picture
+  being edited: a slider move, or another person's freckles in the same picture, does not measure it again. A layer
+  saved without the entry draws the same tint on every skin; changing it pins the entry.
 - **Freckles gather toward the middle of the face** (the freckle rule's `centre` entry, research idea 64). The
   program freckles outside the nose dial come from one pool of `pool_f` x the full face's count, scattered over every
   face part by skin area x w, where w is a Gaussian of the distance from the nose's middle (vertex 197; 40 mm
   sideways, 90 mm up and down). The pool is put in a weighted random order (Efraimidis-Spirakis), and an amount takes
   as many from its front as `face_scatter`'s fixed counts would: the same number of freckles, and a higher amount
-  keeps every lower amount's freckles where they were. Edge over centre density goes 0.63, 0.54, 0.48 at amounts
+  keeps every lower amount's freckles where they were. The pools are scattered once and kept
+  (`_centre_pool`, by seeds, rule, size and uneven): the amount, strength, colour and edges take from the same ones. Edge over centre density goes 0.63, 0.54, 0.48 at amounts
   0.47, 0.9, 1.5 (`face_scatter` gave 0.85, 0.98, 1.14; real freckled faces about 0.43). The stored map's own dots are
   not moved.
 - **Freckles fade into the character's hairline** (the rule's `hairline` entry, research idea 66).

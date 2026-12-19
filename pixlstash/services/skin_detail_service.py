@@ -845,7 +845,11 @@ def draw_people(
             continue
         if stack:
             out, report = A.apply(
-                out, person["faces"], [entry for _, entry in stack], cache=DRAW_CACHE
+                out,
+                person["faces"],
+                [entry for _, entry in stack],
+                cache=DRAW_CACHE,
+                original=img_bgr,
             )
             drawn += len(report.drawn)
             if report.drawn:
@@ -891,7 +895,8 @@ def _painted(out, img_bgr, person, choice):
     lm = person["faces"][0]
     face = G.fit_face(lm.lm68, lm.lm106)
     s_face = A.face_blur(img_bgr, face, layer["draw"]["face_blur"])
-    out, _n = P.draw_filled(out, img_bgr, face, layer, marked, strength, s_face)
+    tone = A.freckle_tone(img_bgr, face, layer["draw"], DRAW_CACHE)
+    out, _n = P.draw_filled(out, img_bgr, face, layer, marked, strength, s_face, tone)
     return out
 
 
