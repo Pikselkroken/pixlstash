@@ -1608,6 +1608,33 @@ def test_a_description_edit_with_repeated_tags_saves_both_at_once(server, tmp_pa
 
 
 @pytest.mark.parametrize(
+    "body",
+    [
+        {"tags": ["tabby"]},
+        {"description": "A tabby."},
+        {"description": "A tabby.", "tags": ["tabby"]},
+    ],
+    ids=["tags", "fields", "fields-and-tags"],
+)
+def test_a_saved_edit_answers_with_the_whole_picture(server, tmp_path, body):
+    """The answer to a saved edit carries the picture as it is now."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="A black cat."
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json=body)
+
+    assert resp.status_code == 200, resp.text
+    picture = resp.json()["picture"]
+    assert picture["id"] == pic_id
+    assert picture["description"] == body.get("description", "A black cat.")
+
+
+@pytest.mark.parametrize(
     ("stored", "base"),
     [
         ("A black cat.", "A black cat."),

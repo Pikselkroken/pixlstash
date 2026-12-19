@@ -1414,6 +1414,7 @@ def register_routes(router, server):
         )
         updated = False
         edited_tags: set[str] = set()
+        picture: dict | None = None
         updated_fields = {}
         new_tag_values: list[str] | None = None
         for key, value in params.items():
@@ -1469,7 +1470,7 @@ def register_routes(router, server):
                 fields: dict,
                 check_base: bool,
                 new_tags: list[str] | None,
-            ) -> tuple[Picture, list[str]]:
+            ) -> tuple[dict, list[str]]:
                 pic_db = session.get(Picture, picture_id)
                 if pic_db is None:
                     raise KeyError("Picture not found")
@@ -1532,7 +1533,9 @@ def register_routes(router, server):
                         )
                         session.flush()
                 session.refresh(pic_db)
-                return pic_db, old_tags
+                # Read here: the commit after this task expires the row, and
+                # an expired row reads as an empty picture.
+                return safe_model_dict(pic_db), old_tags
 
             # One request is one transaction and one undo step: the fields
             # and the tags are written and recorded together.
@@ -1546,7 +1549,7 @@ def register_routes(router, server):
                 op_type = "pictures.tags.replace"
                 summary = "Replaced the picture's tags"
             try:
-                (pic, old_tags), _operation = (
+                (picture, old_tags), _operation = (
                     operation_log_service.run_recorded_metadata_task(
                         server.vault,
                         apply_picture_updates,
@@ -1571,7 +1574,9 @@ def register_routes(router, server):
         # Write back description to caption sidecar when enabled.
         sync_picture_sidecar(server, picture_id, edited_tags=edited_tags)
 
-        return {"status": "success", "picture": safe_model_dict(pic)}
+        if picture is None:
+            picture = safe_model_dict(pic)
+        return {"status": "success", "picture": picture}
 
     @router.post(
         "/pictures/scrapheap/restore",
