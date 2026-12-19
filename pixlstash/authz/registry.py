@@ -640,6 +640,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # ids, which no share token is ever scoped to. The favourites' tier.
     ("GET", "/api/v1/workflow-operations"): RoutePolicy(_OWNER),
     ("PUT", "/api/v1/workflow-operations/{operation}"): RoutePolicy(_OWNER),
+    # Reads the graph it is sent and which family the owner's shelf gives a
+    # model's name. Stores nothing; on the ComfyUI link key's list.
+    ("POST", "/api/v1/workflow-operations/{operation}/steps"): RoutePolicy(_OWNER),
     # The owner's verdicts on a set and on its members (workflow-set-verdicts
     # spec). Hub rows keyed by a combination of `model.id`s, which no share
     # token is ever scoped to, and the owner's own judgement about the
@@ -2034,6 +2037,13 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
             "targets (arbitrary vault pictures); owner-only read"
         ),
     ),
+    ("GET", "/api/v1/operations/{operation_id}/pictures"): RoutePolicy(
+        _OWNER,
+        justification=(
+            "Counts and picture ids of one undo step (arbitrary vault "
+            "pictures); owner-only read"
+        ),
+    ),
     ("POST", "/api/v1/operations/undo"): RoutePolicy(
         _OWNER, justification="Reverts metadata across the vault; owner-only write"
     ),
@@ -2292,6 +2302,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("POST", "/api/v1/workflows/{workflow_id}/inpaint-copy"): RoutePolicy(
         _OWNER,
         justification="Store a Crop & Stitch inpaint copy of a workflow's graph; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/workflows/{workflow_id}/face-detailer-copy"): RoutePolicy(
+        _OWNER,
+        justification="Store a face detailer copy of a workflow's graph; POST blocked for READ tokens; owner only",
     ),
     ("POST", "/api/v1/workflows/{workflow_id}/sheet-copy"): RoutePolicy(
         _OWNER,

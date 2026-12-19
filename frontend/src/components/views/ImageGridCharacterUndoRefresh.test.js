@@ -1,4 +1,6 @@
-// Successful character-assignment undo/redo must re-read a character grid.
+// Successful character-assignment undo/redo must re-read a character grid, and
+// a project or set membership undo/redo must re-read a project or set view,
+// and a stack undo/redo must re-read any view, since the grid folds stacks.
 // The backend emits pictures_changed for the restored face metadata, but the
 // realtime layer intentionally suppresses this tab's own echo. Without the
 // explicit post-history reconciliation in ImageGrid, the changed assignment
@@ -9,6 +11,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { computed, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { useOperationStore } from "../../stores/useOperationStore.js";
+import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 
 const apiGet = vi.fn();
@@ -81,6 +84,19 @@ function isGridQuery(url) {
 
 function gridQueryCount() {
   return apiGet.mock.calls.filter(([url]) => isGridQuery(url)).length;
+}
+
+// The grid reads its count a moment after it mounts. Wait for that read, so a
+// late count cannot pass for the refetch an undo should cause, or show up as
+// one an unrelated undo should not cause.
+async function settleMount() {
+  await flushPromises();
+  await vi.waitFor(() =>
+    expect(
+      apiGet.mock.calls.some(([url]) => String(url).includes("/pictures/count")),
+    ).toBe(true),
+  );
+  await flushPromises();
 }
 
 function mountGrid(selectedCharacter) {
@@ -229,7 +245,7 @@ describe("character assignment undo grid reconciliation", () => {
     const unrelated = { ...ASSIGNMENT, id: 18, op_type: "pictures.tags.add" };
     const store = primeUndo(unrelated);
     const wrapper = mountGrid(42);
-    await flushPromises();
+    await settleMount();
     apiGet.mockClear();
 
     await store.undo();
@@ -352,6 +368,101 @@ describe("character assignment redo grid reconciliation", () => {
     expect(gridQueryCount()).toBe(0);
     expect(wrapper.vm.$.setupState.pendingLightboxGridRefresh).toBe(true);
     expect(wrapper.vm.allGridImages).toEqual([]);
+    wrapper.unmount();
+  });
+});
+
+describe("project, set and stack membership undo grid reconciliation", () => {
+  // The same suppressed echo left a project view without the picture an undo
+  // had just put back in the project, and a set view without the picture an
+  // undo had put back in the set. Reported: remove a picture from the project
+  // in its own view, press Ctrl+Z, and the tile stays gone although the
+  // sidebar count goes back up. Undoing a new stack in All Pictures likewise
+  // left its members folded away behind a cover that was no longer a stack.
+  const PROJECT_REMOVE = {
+    ...ASSIGNMENT,
+    id: 30,
+    op_type: "pictures.project",
+    summary: "Changed project membership (remove) for 1 picture(s)",
+  };
+  const SET_REMOVE = {
+    ...ASSIGNMENT,
+    id: 31,
+    op_type: "picture_sets.members.remove",
+    summary: "Removed a picture from a set",
+  };
+  const STACK_CREATE = {
+    ...ASSIGNMENT,
+    id: 32,
+    op_type: "stacks.create",
+    summary: "Stacked 2 picture(s)",
+  };
+
+  function mountScopedGrid({ projectId = null, setId = null }) {
+    const projectStore = useProjectStore();
+    if (projectId != null) {
+      projectStore.projectViewMode = "project";
+      projectStore.selectedProjectId = projectId;
+    }
+    const selectionStore = useSelectionStore();
+    selectionStore.selectedCharacter = "ALL";
+    selectionStore.selectedCharacterIds = [];
+    selectionStore.selectedSet = setId;
+    selectionStore.selectedSetIds = setId != null ? [setId] : [];
+    return mount(ImageGrid, {
+      shallow: true,
+      global: {
+        config: {
+          compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
+        },
+      },
+      props: { backendUrl: "/api/v1" },
+    });
+  }
+
+  it.each([
+    ["project", PROJECT_REMOVE, { projectId: 7 }],
+    ["set", SET_REMOVE, { setId: 9 }],
+    ["All Pictures", STACK_CREATE, {}],
+  ])("refetches the %s view after an undo puts a picture back", async (_, op, scope) => {
+    characterHasPicture = false;
+    const store = primeUndo(op);
+    apiPost.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/operations/undo")) {
+        characterHasPicture = true;
+        return {
+          data: {
+            operations: [{ ...op, status: "undone" }],
+            picture_ids: [101],
+            picture_count: 1,
+          },
+        };
+      }
+      return { data: {} };
+    });
+    const wrapper = mountScopedGrid(scope);
+    await settleMount();
+    expect(wrapper.vm.allGridImages).toEqual([]);
+    apiGet.mockClear();
+
+    await store.undo();
+    await flushPromises();
+
+    expect(gridQueryCount()).toBeGreaterThan(0);
+    expect(wrapper.vm.allGridImages.map((picture) => picture.id)).toEqual([101]);
+    wrapper.unmount();
+  });
+
+  it("does not refetch All Pictures for a project undo", async () => {
+    const store = primeUndo(PROJECT_REMOVE);
+    const wrapper = mountScopedGrid({});
+    await settleMount();
+    apiGet.mockClear();
+
+    await store.undo();
+    await flushPromises();
+
+    expect(gridQueryCount()).toBe(0);
     wrapper.unmount();
   });
 });

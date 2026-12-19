@@ -122,6 +122,7 @@ _SHELF_ROUTES = (
     ("PUT", "/api/v1/favourites"),
     ("GET", "/api/v1/workflow-operations"),
     ("PUT", "/api/v1/workflow-operations/{operation}"),
+    ("POST", "/api/v1/workflow-operations/{operation}/steps"),
     ("GET", "/api/v1/models/workflow-sets"),
     ("POST", "/api/v1/models/workflow-sets"),
     ("PATCH", "/api/v1/models/workflow-sets/{set_id}"),
@@ -1890,6 +1891,71 @@ def test_a_share_token_cannot_choose_an_operation_menu(shelf_env):
     assert menu["character_sheet"]["listed"] == []
     r = owner.put(f"{API}/workflow-operations/character_sheet", json=body)
     assert r.json()["operations"]["character_sheet"]["listed"] == ["manual:mine"]
+
+
+_STEPS_GRAPH = {
+    "1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+    "2": {"class_type": "VAEEncode", "inputs": {"pixels": ["1", 0]}},
+    "3": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+}
+
+
+def test_the_steps_say_what_a_graph_lacks_and_where_the_guide_is(
+    shelf_env, monkeypatch
+):
+    """Wrong if the guide's address is given on the desktop window's own port,
+    which changes with the install, or withheld on the configured one."""
+    url = f"{API}/workflow-operations/inpaint/steps"
+    r = shelf_env.owner.post(url, json={"graph": _STEPS_GRAPH})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [(s["id"], s["done"]) for s in body["steps"]] == [
+        ("picture", True),
+        ("mask-node", False),
+        ("mask-wire", False),
+        ("save", False),
+    ]
+    assert body["steps"][1]["node_id"] == "2"
+    path = "/guide/build-workflows?view=docs&task=inpaint"
+    assert body["guide_path"] == path
+
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    config = shelf_env.server._server_config
+    # A TestClient arrives on port 80.
+    for port, expected in ((9537, None), (80, path)):
+        monkeypatch.setitem(config, "port", port)
+        r = shelf_env.owner.post(url, json={"graph": _STEPS_GRAPH})
+        assert r.json()["guide_path"] == expected, port
+
+
+def test_the_steps_refuse_what_they_cannot_read(shelf_env):
+    url = f"{API}/workflow-operations/inpaint/steps"
+    owner = shelf_env.owner
+    many = {str(n): {"class_type": "Note", "inputs": {}} for n in range(2001)}
+    assert owner.post(url, json={"graph": many}).status_code == 413
+    for body in (
+        {"graph": {"1": {"class_type": 3}}},
+        {"graph": []},
+        {"graph": _STEPS_GRAPH, "extra": 1},
+    ):
+        assert owner.post(url, json=body).status_code == 422, body
+    # A shelf id is digits, and Python refuses to read more than 4300 of them.
+    loader = {"class_type": "UNETLoader", "inputs": {"unet_name": "9" * 5000}}
+    sheet = f"{API}/workflow-operations/object_sheet/steps"
+    assert owner.post(sheet, json={"graph": {"1": loader}}).status_code == 422
+    unknown = f"{API}/workflow-operations/upscale/steps"
+    assert owner.post(unknown, json={"graph": _STEPS_GRAPH}).status_code == 422
+
+
+def test_a_share_token_cannot_ask_for_the_steps(shelf_env):
+    """The negative direction, with the owner's own call as the control."""
+    url = f"{API}/workflow-operations/inpaint/steps"
+    token = mint_read_token(shelf_env.owner, "steps global token")
+    client = bearer_client(shelf_env.server, token)
+    assert client.get(f"{API}/pictures").status_code == 200
+    body = {"graph": _STEPS_GRAPH}
+    assert client.post(url, json=body).status_code == 403
+    assert shelf_env.owner.post(url, json=body).status_code == 200
 
 
 def test_a_model_hide_with_no_library_writes_nothing(shelf_env):
