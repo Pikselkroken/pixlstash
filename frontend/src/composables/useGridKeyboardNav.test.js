@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ref } from "vue";
+import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useGridStore } from "../stores/useGridStore.js";
 import { useSearchStore } from "../stores/useSearchStore.js";
@@ -23,6 +24,7 @@ vi.mock("../utils/copyAsFiles.js", () => ({
 import { isReadOnly } from "../utils/apiClient";
 import { canCopyFiles, copyPicturesAsFiles } from "../utils/copyAsFiles.js";
 import { useGridKeyboardNav } from "./useGridKeyboardNav.js";
+import { useGlobalKeydown } from "./useGlobalKeydown.js";
 
 // Build a harness around handleKeyDown with the deps/callbacks it destructures.
 // `reviewOverlayOpen` is the F1 wiring: when the Review Sessions overlay is up,
@@ -968,4 +970,75 @@ describe("useGridKeyboardNav - Ctrl/Cmd+C copies the selection as files (#2419)"
     }
     expect(copyPicturesAsFiles).not.toHaveBeenCalled();
   });
+});
+
+// Alt+Left and Alt+Right are Back and Forward in the desktop app
+// (useGlobalKeydown). The grid listens on the window too, and on first load it
+// is there before the app's listener, so it hears the keys first.
+describe("useGridKeyboardNav - Back and Forward keys", () => {
+  const AppKeys = {
+    setup() {
+      useGlobalKeydown({
+        gridContainer: ref(null),
+        sidebarRef: ref(null),
+        shortcutsDialogOpen: ref(false),
+      });
+      return () => null;
+    },
+  };
+
+  function press(key, init = {}) {
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }),
+    );
+  }
+
+  it.each(["grid", "app"])(
+    "go through history and leave the grid alone (%s listener first)",
+    (first) => {
+      window.pixlstashDesktop = {};
+      vi.stubGlobal("navigator", {
+        userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+      });
+      window.history.replaceState(
+        { back: "/", current: "/scrapheap", forward: "/guide" },
+        "",
+      );
+      const goBack = vi
+        .spyOn(window.history, "back")
+        .mockImplementation(() => {});
+      const goForward = vi
+        .spyOn(window.history, "forward")
+        .mockImplementation(() => {});
+      const { handleKeyDown, deps, focusCursor } = makeNav({ cursorIdx: 1 });
+      let app;
+      if (first === "app") app = mount(AppKeys);
+      window.addEventListener("keydown", handleKeyDown);
+      if (first === "grid") app = mount(AppKeys);
+      try {
+        press("ArrowLeft", { altKey: true });
+        press("ArrowRight", { altKey: true });
+        expect(goBack).toHaveBeenCalledTimes(1);
+        expect(goForward).toHaveBeenCalledTimes(1);
+        expect(deps.cursorIdx.value).toBe(1);
+        expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
+        expect(focusCursor).not.toHaveBeenCalled();
+        // The plain arrow is still the grid's.
+        press("ArrowRight");
+        expect(deps.cursorIdx.value).toBe(2);
+      } finally {
+        window.removeEventListener("keydown", handleKeyDown);
+        app.unmount();
+        delete window.pixlstashDesktop;
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+        window.history.replaceState(null, "");
+      }
+    },
+  );
 });

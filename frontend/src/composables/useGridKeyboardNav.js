@@ -358,6 +358,15 @@ export function useGridKeyboardNav(
     // a `row`, not a control, so they stay the grid's with focus on a tile or
     // on the page. Delete yields only to a widget that already took it.
     if (focusedControlOwnsKey(event)) return;
+    // Alt+← and Alt+→ are Back and Forward, the browser's or the desktop
+    // app's (useGlobalKeydown), never a cursor move. This listener can run
+    // before that one, so it has to stand aside itself.
+    if (
+      event.altKey &&
+      (event.key === "ArrowLeft" || event.key === "ArrowRight")
+    ) {
+      return;
+    }
     if (event.key === "Escape") {
       if (overlayOwnsEscape()) return;
       const target = escapeTarget();

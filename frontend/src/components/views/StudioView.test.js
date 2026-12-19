@@ -1066,6 +1066,27 @@ describe("a location's pictures", () => {
     expect(router.currentRoute.value.query.open).toBe("location:30");
   });
 
+  it("leaves Alt+arrows to Back and Forward, and steps on the plain arrow", async () => {
+    const overview = structuredClone(OVERVIEW);
+    overview.locations.push({
+      id: 35,
+      name: "Harbour",
+      picture_ids: [],
+      favourite: false,
+      scene_count: 0,
+    });
+    api.getStudioOverview.mockResolvedValue(overview);
+    await mountAt("/studio?section=locations&open=location:30");
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true }),
+    );
+    await flushPromises();
+    expect(router.currentRoute.value.query.open).toBe("location:30");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    await flushPromises();
+    expect(router.currentRoute.value.query.open).toBe("location:35");
+  });
+
   it("ranges from the picture clicked last, as the photo grid does", async () => {
     const wrapper = await mountAt("/studio?section=locations&open=location:30");
     await pic(wrapper, 31).trigger("click");
