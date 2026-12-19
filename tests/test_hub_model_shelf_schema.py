@@ -1518,6 +1518,34 @@ def test_data_v11_re_derives_only_the_cached_reference_counts(hub):
     assert hub.execute("PRAGMA user_version").fetchone()[0] == CURRENT_DATA_VERSION
 
 
+def test_only_upgrading_an_existing_hub_tells_the_desktop_shell(
+    hub, monkeypatch, capsys
+):
+    """The desktop shell keeps waiting for a server that prints this record.
+
+    Creating a hub is quick and is not announced, and neither is opening one
+    that is up to date. A backfill on an existing hub is announced, with its
+    end, so a hang after it still reads as one (ServerProcess.ts).
+    """
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    apply_migrations(hub)
+    apply_migrations(hub)
+    assert "PIXLSTASH_LIBRARY_UPGRADE=" not in capsys.readouterr().err
+
+    hub.execute(f"PRAGMA user_version = {CURRENT_DATA_VERSION - 1:d}")
+    hub.commit()
+    apply_migrations(hub)
+
+    lines = capsys.readouterr().err.splitlines()
+    assert [
+        line for line in lines if line.startswith("PIXLSTASH_LIBRARY_UPGRADE=")
+    ] == [
+        "PIXLSTASH_LIBRARY_UPGRADE=started",
+        "PIXLSTASH_LIBRARY_UPGRADE=finished",
+    ]
+    assert hub.execute("PRAGMA user_version").fetchone()[0] == CURRENT_DATA_VERSION
+
+
 class TestTrainingRunTable:
     """The ``training_run`` table: the record ``model.training_run_id`` names.
 
