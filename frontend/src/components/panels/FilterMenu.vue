@@ -16,7 +16,10 @@
           class="tbm-ghost"
           type="button"
           :disabled="!chips.length"
-          @click="clearAll"
+          @click="
+            clearAll();
+            keepFocusAfterClear($event.currentTarget);
+          "
         >
           Clear all
         </button>
@@ -280,7 +283,10 @@
             class="tbm-ghost"
             type="button"
             :disabled="!problemsActive"
-            @click="clearProblems"
+            @click="
+              clearProblems();
+              keepFocusAfterClear($event.currentTarget);
+            "
           >
             Clear
           </button>
@@ -368,7 +374,10 @@
             class="tbm-ghost"
             type="button"
             :disabled="!store.dateFromFilter && !store.dateToFilter"
-            @click="clearDates"
+            @click="
+              clearDates();
+              keepFocusAfterClear($event.currentTarget);
+            "
           >
             Clear
           </button>
@@ -429,7 +438,10 @@
             class="tbm-ghost"
             type="button"
             :disabled="!store.colourFilter.length"
-            @click="store.colourFilter = []"
+            @click="
+              store.colourFilter = [];
+              keepFocusAfterClear($event.currentTarget);
+            "
           >
             Clear
           </button>
@@ -535,6 +547,8 @@ import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { PIL_IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../../utils/media.js";
 import { useCascadeMenu } from "../../composables/useCascadeMenu";
+import { focusMenuBody, keepFocusAfterClear } from "../../utils/dom";
+import { plural } from "../../utils/lockedDelete";
 import {
   filterParams,
   useFilterCounts,
@@ -700,13 +714,7 @@ const {
   () => props.open,
   // Into the body, never the header's Clear. The checklist and confidence
   // menus focus their own search field once they mount.
-  (submenu) => {
-    const body = submenu?.querySelector(".tbm-section");
-    const target =
-      body?.querySelector('[role="radio"][tabindex="0"]') ??
-      body?.querySelector("input:not([disabled]), button:not([disabled])");
-    target?.focus();
-  },
+  focusMenuBody,
 );
 const submenuId = "filter-submenu";
 
@@ -912,7 +920,7 @@ function starOptions(field) {
   const word = field === "minScoreFilter" ? "At least" : "At most";
   return STAR_ROWS.map((id) => ({
     id,
-    ariaLabel: `${word} ${id} stars`,
+    ariaLabel: `${word} ${id} ${plural(id, "star", "stars")}`,
     disabled: field === "maxScoreFilter" && id < min,
   }));
 }

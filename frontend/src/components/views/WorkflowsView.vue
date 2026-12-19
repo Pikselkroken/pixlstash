@@ -224,6 +224,7 @@
             :aria-expanded="filterMenuOpen"
             :aria-label="filterCount ? `${filterCount} Filter` : 'Filter'"
             tooltip="Filter"
+            data-filters-button
             ><span class="wfv-filter-label">Filter</span></AppBarButton
           >
         </template>

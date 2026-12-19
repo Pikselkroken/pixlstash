@@ -385,7 +385,7 @@ test.describe('grid filters', () => {
 
     await hasTag('beard')
     const sub = await filters.kind('Score')
-    await sub.getByRole('radio', { name: 'At least 1 stars' }).click()
+    await sub.getByRole('radio', { name: 'At least 1 star' }).click()
     await filters.close()
     await expect(filters.chips).toHaveCount(2)
     await expectNarrowedTo(page, apiContext, 'tag=beard&min_score=1')
