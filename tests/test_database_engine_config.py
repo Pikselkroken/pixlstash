@@ -8,6 +8,7 @@ fails against the pre-fix code, which built the engine with no ``connect_args``
 See docs/backend_architecture.md §13.
 """
 
+import logging
 import os
 import sqlite3
 import threading
@@ -353,3 +354,15 @@ def test_slow_writer_tasks_are_named_with_what_held_them(vault_db, monkeypatch):
     vault_db.submit_task(quick_write).result(timeout=5)
     time.sleep(0.05)
     assert warnings == []
+
+
+def test_opening_a_vault_logs_the_sqlite_build_in_use(tmp_path, caplog):
+    """A database report can only be read against the SQLite that wrote it,
+    which differs between the desktop's bundled Python, Docker and a source
+    install."""
+    with caplog.at_level(logging.INFO, logger="pixlstash.database"):
+        VaultDatabase(str(tmp_path / "vault.db")).close()
+
+    lines = [r.getMessage() for r in caplog.records if "SQLite" in r.getMessage()]
+    assert len(lines) == 1, caplog.text
+    assert sqlite3.sqlite_version in lines[0]
