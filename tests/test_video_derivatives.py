@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlmodel import Session
 
 from pixlstash.db_models import Picture, ReferenceFolder, VideoCopy
@@ -263,6 +265,35 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     assert picture.created_at.isoformat() == "2021-02-03T04:05:06+00:00"
     thumb = ImageUtils.get_thumbnail_path(str(root), picture.file_path)
     assert Path(thumb).read_bytes() == expected_thumb
+
+
+def _box(kind: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+
+def test_only_the_movie_header_in_moov_dates_a_file():
+    """The letters ``mvhd`` met outside the ``moov`` box, in a video's media
+    data or in a picture without an EXIF date, are not a movie header."""
+    date = ImageUtils.extract_created_at_from_metadata
+    when = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    recorded = int((when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds())
+    stray = b"mvhd" + bytes(4) + struct.pack(">I", 1_000_000_000)
+
+    def moov(seconds: int) -> bytes:
+        # Version 0: version and flags, then creation_time, then 92 more bytes.
+        header = bytes(4) + struct.pack(">I", seconds) + bytes(92)
+        return _box(b"moov", _box(b"mvhd", header))
+
+    ftyp = _box(b"ftyp", b"isom" + bytes(4))
+    mdat = _box(b"mdat", stray)
+    assert date(ftyp + mdat + moov(recorded)) == when
+    assert date(ftyp + moov(0) + mdat) is None
+
+    info = PngInfo()
+    info.add_text("note", stray)
+    still = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(still, format="PNG", pnginfo=info)
+    assert date(still.getvalue()) is None
 
 
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
