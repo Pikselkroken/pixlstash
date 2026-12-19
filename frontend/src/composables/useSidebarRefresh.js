@@ -1,5 +1,6 @@
 import { onUnmounted, watch } from "vue";
 import { isReadOnly } from "../utils/apiClient";
+import { refreshFilterCounts } from "./useFilterCounts";
 import { useDedupStore } from "../stores/useDedupStore";
 import { useEntityListsStore } from "../stores/useEntityListsStore";
 import { useLockedSetsStore } from "../stores/useLockedSetsStore";
@@ -72,6 +73,10 @@ export function useSidebarRefresh({ sidebarRef }) {
       dedupStore.invalidateScopeCounts();
       dedupStore.refreshCounts();
     }
+    // The filter strip's "of N" and the filter counts ride the same triggers,
+    // for the same reason: an import or a move to the Scrapheap changes them
+    // while the Filters menu stays closed.
+    refreshFilterCounts();
   }
 
   function refreshSidebarDebounced() {

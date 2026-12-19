@@ -1,4 +1,4 @@
-import { reactive } from "vue";
+import { reactive, ref } from "vue";
 import { getPictureCount } from "../api/pictures";
 import { onSessionReset } from "../utils/apiClient";
 
@@ -13,6 +13,8 @@ let requested = new Set();
 let generation = 0;
 let inFlight = 0;
 const waiting = [];
+// Read by every `count()`, so bumping it makes each caller ask again.
+const epoch = ref(0);
 
 function pump() {
   while (inFlight < MAX_IN_FLIGHT && waiting.length) {
@@ -49,6 +51,19 @@ export function resetFilterCounts() {
   for (const key of Object.keys(counts)) delete counts[key];
 }
 
+/**
+ * Ask every count again after the library changed: an import, a move to the
+ * Scrapheap, a restore. Unlike a reset, the numbers on screen stay until the
+ * fresh ones land, so the strip's "of N" does not blink on every change.
+ * A response already on the wire may predate the change and is discarded.
+ */
+export function refreshFilterCounts() {
+  generation += 1;
+  requested = new Set();
+  waiting.length = 0;
+  epoch.value += 1;
+}
+
 // `/pictures/count` answers within the credential's scope, so the counts go
 // with it (frontend_architecture.md §4.6).
 onSessionReset(resetFilterCounts);
@@ -70,6 +85,8 @@ export function useFilterCounts(baseQuery) {
    * @param {string} extra pre-encoded filter params, "" for the view's total
    */
   function count(extra) {
+    // A dependency, so refreshFilterCounts() makes every caller ask again.
+    epoch.value;
     const base = baseQuery();
     if (base == null) return undefined;
     // A likeness-sorted count runs two queued tasks on the one DB worker, and
