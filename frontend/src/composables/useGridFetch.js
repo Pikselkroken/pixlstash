@@ -708,7 +708,13 @@ export function useGridFetch(
     // that it is not affected by the gridVersion watcher clearing it later.
     // A debounced call brings the intent it was asked with (`preserveScroll`).
     const fetchStartedWithPreserveScroll =
-      options?.preserveScroll === true || preserveScrollOnNextFetch.value;
+      !options?.swapImages &&
+      (options?.preserveScroll === true || preserveScrollOnNextFetch.value);
+    // A new sort keeps the old pictures until the new order has arrived, and
+    // swaps it in itself: `swapImages(apply)` runs `apply` and owns the scroll
+    // position, so nothing here moves the view for it.
+    const swapImages = options?.swapImages ?? null;
+    const keepsGrid = fetchStartedWithPreserveScroll || swapImages !== null;
     let scrollAnchor = null;
     const fetchKey = buildGridFetchKey();
     if (
@@ -1287,7 +1293,7 @@ export function useGridFetch(
         // is looking at and refills it from the top, and on a large library
         // a few stacks in a row kept it blank for minutes.
         if (
-          fetchStartedWithPreserveScroll &&
+          keepsGrid &&
           allGridImages.value.some((img) => img?.id != null)
         ) {
           fetchMode = "stream-in-place";
@@ -1732,6 +1738,10 @@ export function useGridFetch(
         // result and apply it once the lightbox closes.
         pendingGridImages.value = newImages;
         pendingLightboxGridRefresh.value = true;
+      } else if (swapImages) {
+        swapImages(() => {
+          allGridImages.value = newImages;
+        });
       } else {
         allGridImages.value = newImages;
       }
@@ -1773,7 +1783,7 @@ export function useGridFetch(
         cols,
         _viewportItemCount1 || divisibleViewWindow.value || cols,
       );
-      if (!fetchStartedWithPreserveScroll) {
+      if (!keepsGrid) {
         // Normal (non-preserve) fetch: jump to top so thumbnails load from index 0.
         visibleStart.value = 0;
         visibleEnd.value = Math.min(newImages.length, windowCount);
@@ -1827,10 +1837,14 @@ export function useGridFetch(
             handler: () => fetchAllGridImages({ force: true }),
           },
         });
-      } else if (!lightboxOpen.value && fetchMode !== "stream-in-place") {
+      } else if (
+        !lightboxOpen.value &&
+        (fetchMode !== "stream-in-place" || swapImages)
+      ) {
         // Don't wipe the grid on a transient error while the lightbox is open -
         // the user would see the grid flash empty behind the lightbox. An
-        // in-place reread keeps the cards it never replaced.
+        // in-place reread keeps the cards it never replaced, except after a new
+        // sort: they are in the old order, which the toolbar no longer says.
         allGridImages.value = [];
       }
       lastFetchError.value = { key: fetchKey, at: Date.now() };

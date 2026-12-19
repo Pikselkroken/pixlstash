@@ -1163,4 +1163,36 @@ describe("useGridFetch: a refetch that keeps the place on a large library (#3417
     const modes = callbacks.onGridFetchDone.mock.calls.map((c) => c[0].fetchMode);
     expect(modes).toEqual(["stream-in-place", "stream"]);
   });
+
+  it("hands a new sort's swap over whole, and leaves the scroll to it", async () => {
+    const { grid, refs, callbacks } = loadedHarness();
+    const old = refs.allGridImages.value;
+    refs.preserveScrollOnNextFetch.value = true;
+    const swapImages = vi.fn((apply) => {
+      expect(refs.allGridImages.value).toBe(old);
+      apply();
+      expect(refs.allGridImages.value).toHaveLength(TOTAL);
+    });
+
+    await grid.fetchAllGridImages({ force: true, swapImages });
+
+    expect(swapImages).toHaveBeenCalledTimes(1);
+    expect(callbacks.onGridFetchDone.mock.calls[0][0].fetchMode).toBe(
+      "stream-in-place",
+    );
+    expect(refs.pendingScrollTop.value).toBe(null);
+  });
+
+  it("empties the grid when a new sort fails, so no old order stays under it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { grid, refs } = loadedHarness();
+    streamPictures.mockRejectedValue(new Error("down"));
+    const swapImages = vi.fn();
+
+    const result = await grid.fetchAllGridImages({ force: true, swapImages });
+
+    expect(result.success).toBe(false);
+    expect(swapImages).not.toHaveBeenCalled();
+    expect(refs.allGridImages.value).toEqual([]);
+  });
 });
