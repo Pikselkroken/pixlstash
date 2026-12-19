@@ -12,7 +12,7 @@ from pixlstash.db_models import (
     TAG_SENTINEL_ESCAPE_CHAR,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.utils.service.scope_table import without_ids
 from .base_task_finder import SimpleMissingFinder
 from .tag_prediction_backfill_task import TagPredictionBackfillTask

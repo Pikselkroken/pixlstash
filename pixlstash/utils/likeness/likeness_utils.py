@@ -80,7 +80,11 @@ class LikenessUtils:
 
     @staticmethod
     def get_next_work_batch(session: Session, max_a: int) -> List[Tuple]:
-        """Fetch the next batch of pictures from the likeness queue."""
+        """Fetch the next batch of pictures from the likeness queue.
+
+        Binned pictures leave the queue without being returned: they are not
+        likeness candidates.
+        """
         rows = session.exec(
             select(
                 PictureLikenessQueue.picture_id,
@@ -91,6 +95,7 @@ class LikenessUtils:
                 Picture.likeness_parameters,
                 Picture.created_at,
                 Picture.image_embedding,
+                Picture.deleted,
             )
             .join(Picture, Picture.id == PictureLikenessQueue.picture_id)
             .where(Picture.image_embedding.is_not(None))
@@ -122,7 +127,10 @@ class LikenessUtils:
                 params_blob,
                 created_at,
                 emb_blob,
+                deleted,
             ) = row
+            if deleted:
+                continue
             batch.append(
                 (
                     int(pic_id),
