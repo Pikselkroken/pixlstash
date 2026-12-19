@@ -12,6 +12,7 @@ import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
 import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore.js";
+import { useGridStore } from "../../stores/useGridStore.js";
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref: makeRef, computed: makeComputed } = await import("vue");
@@ -313,5 +314,78 @@ describe("grid tile menu from a right-click", () => {
     expect(wrapper.vm.contextMenuVisible).toBe(false);
     expect(document.activeElement).toBe(tile);
     expect(wrapper.vm.selectedImageIds).toEqual([41]);
+  });
+});
+
+describe("grid menu keys on a face box", () => {
+  const FACES = [
+    { id: 7, frame_index: 0, bbox: [0, 0, 10, 10], character_name: "Ada" },
+    { id: 8, frame_index: 0, bbox: [20, 20, 40, 40], character_name: "Bo" },
+  ];
+  let wrapper;
+
+  // A real tile with its face boxes: a picture with a thumbnail, face boxes
+  // switched on and a render window that covers it.
+  async function mountTile() {
+    wrapper = mountGrid({ attachTo: document.body });
+    useGridStore().showFaceBboxes = true;
+    wrapper.vm.allGridImages = [
+      {
+        id: 41,
+        idx: 0,
+        thumbnail: "/t/41.png",
+        width: 100,
+        height: 100,
+        faces: FACES,
+      },
+    ];
+    wrapper.vm.visibleEnd = 1;
+    await nextTick();
+    await nextTick();
+    return Array.from(
+      document.querySelectorAll(".face-bbox-overlay--interactive"),
+    );
+  }
+
+  afterEach(() => wrapper?.unmount());
+
+  it.each([
+    ["the Menu key", { key: "ContextMenu" }],
+    ["Shift+F10", { key: "F10", shiftKey: true }],
+  ])("%s on a focused face opens that face's menu", async (_label, init) => {
+    const faces = await mountTile();
+    expect(faces).toHaveLength(2);
+    faces[1].focus();
+    const event = new KeyboardEvent("keydown", {
+      ...init,
+      bubbles: true,
+      cancelable: true,
+    });
+    faces[1].dispatchEvent(event);
+    await nextTick();
+    await nextTick();
+    expect(event.defaultPrevented).toBe(true);
+    expect(wrapper.vm.contextMenuVisible).toBe(true);
+    // A right-click on the same box opens the menu for this face; the key
+    // must too, or the face actions (Find similar faces) are lost.
+    expect(wrapper.vm.contextMenuClickedFace?.id).toBe(8);
+    expect(wrapper.vm.selectedImageIds).toEqual([41]);
+  });
+
+  it("the Menu key on the tile itself opens the tile menu", async () => {
+    await mountTile();
+    const tile = document.querySelector(".image-card");
+    tile.focus();
+    tile.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "ContextMenu",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await nextTick();
+    await nextTick();
+    expect(wrapper.vm.contextMenuVisible).toBe(true);
+    expect(wrapper.vm.contextMenuClickedFace).toBeNull();
   });
 });
