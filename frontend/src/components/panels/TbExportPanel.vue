@@ -70,7 +70,11 @@
         <label class="tbm-field">
           <span class="tbm-label" data-guide="export.bounding-boxes">Bounding boxes</span>
           <div class="tbm-select-wrap">
-            <select v-model="tbExportBboxModeModel" class="tbm-select">
+            <select
+              v-model="tbExportBboxModeModel"
+              class="tbm-select"
+              :disabled="exportStore.exportTypeLocksCaptions"
+            >
               <option
                 v-for="o in exportStore.exportBboxOptions ?? []"
                 :key="o.value"
@@ -85,6 +89,10 @@
           </div>
         </label>
       </div>
+      <p v-if="exportStore.exportTypeLocksCaptions" class="tb-export-hint">
+        Face crops save only the cropped faces. Captions, boxes, original
+        names and the workflow are not saved.
+      </p>
       <label
         v-if="tbExportCaptionModeModel === 'tags'"
         class="tbm-field tb-export-tagformat"
@@ -124,6 +132,7 @@
           color="primary"
           density="compact"
           hide-details
+          :disabled="exportStore.exportTypeLocksCaptions"
         />
         <!-- Off: a stack exports its cover alone. -->
         <v-switch
@@ -137,13 +146,15 @@
         <!-- Starts from, and writes, Settings › Privacy & sharing (#2417). -->
         <v-switch
           class="tb-export-keep-workflow"
-          :model-value="prefs.keepWorkflowOnExport"
+          :model-value="
+            !exportStore.exportTypeLocksCaptions && prefs.keepWorkflowOnExport
+          "
           label="Keep the workflow"
           color="primary"
           density="compact"
           hide-details
           aria-describedby="tb-export-keep-workflow-hint"
-          :disabled="isReadOnly"
+          :disabled="isReadOnly || exportStore.exportTypeLocksCaptions"
           @update:model-value="(v) => prefs.saveKeepWorkflowOnExport(v)"
         />
       </div>
@@ -203,8 +214,11 @@ const tbExportTypeModel = computed({
     exportStore.exportType = v;
   },
 });
+// While the type ignores an option it reads as off, and the person's choice
+// waits in the store for Full images.
 const tbExportCaptionModeModel = computed({
-  get: () => exportStore.exportCaptionMode,
+  get: () =>
+    exportStore.exportTypeLocksCaptions ? "none" : exportStore.exportCaptionMode,
   set: (v) => {
     exportStore.exportCaptionMode = v;
   },
@@ -222,19 +236,24 @@ const tbExportResolutionModel = computed({
   },
 });
 const tbExportBboxModeModel = computed({
-  get: () => exportStore.exportBboxMode,
+  get: () =>
+    exportStore.exportTypeLocksCaptions ? "none" : exportStore.exportBboxMode,
   set: (v) => {
     exportStore.exportBboxMode = v;
   },
 });
 const tbExportIncludeCharacterNameModel = computed({
-  get: () => exportStore.exportIncludeCharacterName,
+  get: () =>
+    !exportStore.exportTypeLocksCaptions &&
+    exportStore.exportIncludeCharacterName,
   set: (v) => {
     exportStore.exportIncludeCharacterName = v;
   },
 });
 const tbExportUseOriginalFileNamesModel = computed({
-  get: () => exportStore.exportUseOriginalFileNames,
+  get: () =>
+    !exportStore.exportTypeLocksCaptions &&
+    exportStore.exportUseOriginalFileNames,
   set: (v) => {
     exportStore.exportUseOriginalFileNames = v;
   },

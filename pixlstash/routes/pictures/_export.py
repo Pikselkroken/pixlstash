@@ -69,6 +69,8 @@ class ExportStatusResponse(BaseModel):
     processed: int
     progress: float
     download_url: Optional[str] = None
+    # True when the export wrote nothing, so there is no ZIP to download.
+    empty: Optional[bool] = None
     # No `destination`: this route is ANY_TOKEN, whose contract is that it
     # returns no owner data, and the folder export's destination is an
     # absolute host path. Its POST sibling is LOOPBACK_OWNER_ONLY, so the
@@ -729,6 +731,17 @@ def register_routes(router, server):
                 return {
                     "status": "completed",
                     "opened": opened,
+                    "total": total,
+                    "processed": processed,
+                    "progress": progress,
+                }
+            if task.get("empty"):
+                # Nothing to download, so this is the task's one report: it
+                # and its empty ZIP go now, as a folder export's task does.
+                discard_export(task_id, task)
+                return {
+                    "status": "completed",
+                    "empty": True,
                     "total": total,
                     "processed": processed,
                     "progress": progress,

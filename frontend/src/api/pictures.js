@@ -985,7 +985,8 @@ export async function makeShareCopies(pictureIds, options = {}) {
  * Poll a running export.
  * @param {string} taskId
  * @returns {Promise<Object>} the response body: `status`, `processed`,
- *   `total`, and once complete, `download_url`.
+ *   `total`, and once complete, `download_url`, or `empty: true` when the
+ *   export wrote nothing and there is no ZIP to download.
  */
 export async function getExportStatus(taskId) {
   return unwrap(apiClient.get(`/pictures/export/status`, {

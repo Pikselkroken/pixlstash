@@ -112,6 +112,88 @@ def test_pictures_export_produces_valid_zip():
         gc.collect()
 
 
+class _TaskSeenAtCompletion(dict):
+    """An export task that keeps a copy of itself when it is marked completed.
+
+    A status poll may act on the task, even remove it, as soon as it reads
+    completed, so everything the poll reads must already be there.
+    """
+
+    at_completion = None
+
+    def __setitem__(self, key, value):
+        if key == "status" and value == "completed":
+            self.at_completion = dict(self)
+        super().__setitem__(key, value)
+
+    def update(self, *args, **kwargs):
+        # dict.update skips __setitem__, and the export records its paths and
+        # the completed status with one update; each field goes in its order.
+        for key, value in dict(*args, **kwargs).items():
+            self[key] = value
+
+    def wait_for_completion(self):
+        start = time.time()
+        while self.at_completion is None and time.time() - start < 30:
+            time.sleep(0.1)
+        assert self.at_completion is not None, "the export never completed"
+        return self.at_completion
+
+
+class _TasksSeenAtCompletion(dict):
+    """The server's export tasks, each kept as a _TaskSeenAtCompletion."""
+
+    def __init__(self):
+        super().__init__()
+        self.created = []
+
+    def __setitem__(self, key, value):
+        task = _TaskSeenAtCompletion(value)
+        self.created.append(task)
+        super().__setitem__(key, task)
+
+
+def test_a_zip_export_that_writes_nothing_offers_no_download():
+    """A face crops export of a picture with no face writes no member, so the
+    status says it is empty and offers no ZIP. Its task and file go at once."""
+    temp_dir, client, server = _setup()
+    try:
+        tasks = _TasksSeenAtCompletion()
+        server.export_tasks = tasks
+        # A plain grey picture has no face, however late face finding runs.
+        buf = BytesIO()
+        Image.new("RGB", (256, 256), (128, 128, 128)).save(buf, format="PNG")
+        result = upload_pictures_and_wait(
+            client, [("file", ("plain.png", buf.getvalue(), "image/png"))]
+        )
+        assert result["status"] == "completed", result
+        pid = result["results"][0]["picture_id"]
+        resp = client.post(
+            f"{API_PREFIX}/pictures/export",
+            params={"export_type": "face"},
+            json={"picture_ids": [pid]},
+        )
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        (task,) = tasks.created
+        # The status poll below removes the task and its folder, so neither
+        # path may be published after the completed status.
+        at_completion = task.wait_for_completion()
+        private_dir = at_completion["private_dir"]
+        assert at_completion["file_path"] and private_dir
+
+        status = _wait_for_export(client, task_id)
+        assert status["empty"] is True
+        assert status.get("download_url") is None
+        assert private_dir and not os.path.lexists(private_dir)
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+        assert resp.status_code == 404, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_an_export_nobody_downloads_is_dropped_with_its_zip_by_a_later_export():
     """A ZIP export that ended long ago and was never downloaded is forgotten,
     and its file removed, when the next export starts. One that has just ended
@@ -1498,6 +1580,8 @@ def test_pictures_export_folder_writes_files_and_opens_it():
 
     temp_dir, client, server = _setup()
     try:
+        tasks = _TasksSeenAtCompletion()
+        server.export_tasks = tasks
         _upload_picture(client)
         destination = os.path.join(temp_dir.name, "destination")
         os.makedirs(destination, exist_ok=True)
@@ -1512,6 +1596,10 @@ def test_pictures_export_folder_writes_files_and_opens_it():
             assert resp.status_code == 200, resp.text
             task_id = resp.json().get("task_id")
             assert task_id
+            # The first completed status removes the task, so what it reports
+            # must be set before the status is.
+            (task,) = tasks.created
+            assert task.wait_for_completion().get("opened") is True
 
             status = _wait_for_export(client, task_id)
             assert status["status"] == "completed"

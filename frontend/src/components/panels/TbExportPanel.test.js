@@ -142,3 +142,58 @@ describe("TbExportPanel whole stacks", () => {
     expect(exportStore.exportCount).toBe(4);
   });
 });
+
+describe("TbExportPanel face crops", () => {
+  // A face crops export writes the cropped faces alone, so the options it
+  // ignores read as off and cannot be changed, and Full images gets the
+  // person's own choices back.
+  it("turns off what face crops ignore and gives Full images its choices back", async () => {
+    const exportStore = useExportStore();
+    const prefs = useUserPrefsStore();
+    exportStore.exportCaptionMode = "tags";
+    exportStore.exportTagFormat = "underscores";
+    exportStore.exportBboxMode = "coco-json";
+    exportStore.exportIncludeCharacterName = true;
+    exportStore.exportUseOriginalFileNames = true;
+    prefs.keepWorkflowOnExport = true;
+    const wrapper = mountPanel();
+    const selects = () => wrapper.findAll("select.tbm-select");
+    const switches = () => wrapper.findAll(".tb-export-switches input");
+    // Export type, Captions, Resolution, Bounding boxes, then Tag format.
+    const [type] = selects();
+
+    await type.setValue("face");
+    const [, captions, resolution, boxes] = selects();
+    expect(selects()).toHaveLength(4);
+    expect(captions.element.value).toBe("none");
+    expect(captions.element.disabled).toBe(true);
+    expect(boxes.element.value).toBe("none");
+    expect(boxes.element.disabled).toBe(true);
+    expect(resolution.element.disabled).toBe(false);
+    const [name, original, stacks, workflow] = switches();
+    expect(name.element.checked).toBe(false);
+    expect(name.attributes("disabled")).toBeDefined();
+    expect(original.element.checked).toBe(false);
+    expect(original.attributes("disabled")).toBeDefined();
+    expect(stacks.attributes("disabled")).toBeUndefined();
+    expect(workflow.element.checked).toBe(false);
+    expect(workflow.attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("Face crops save only the cropped faces.");
+
+    await type.setValue("full");
+    const [, captionsBack, , boxesBack, tagFormat] = selects();
+    expect(captionsBack.element.value).toBe("tags");
+    expect(captionsBack.element.disabled).toBe(false);
+    expect(boxesBack.element.value).toBe("coco-json");
+    expect(tagFormat.element.value).toBe("underscores");
+    const [nameBack, originalBack, , workflowBack] = switches();
+    expect(nameBack.element.checked).toBe(true);
+    expect(nameBack.attributes("disabled")).toBeUndefined();
+    expect(originalBack.element.checked).toBe(true);
+    expect(workflowBack.element.checked).toBe(true);
+    expect(exportStore.exportCaptionMode).toBe("tags");
+    expect(exportStore.exportIncludeCharacterName).toBe(true);
+    expect(wrapper.text()).not.toContain("Face crops save only");
+    wrapper.unmount();
+  });
+});

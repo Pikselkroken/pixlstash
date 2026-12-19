@@ -449,6 +449,33 @@ it("exports only the matches of a search narrowed to In text", async () => {
   expect(params.get("query")).toBeNull();
 });
 
+// A face crops export of pictures with no face writes nothing: the server
+// says the export is empty and offers no ZIP.
+it("says a ZIP export wrote nothing and downloads no file", async () => {
+  await mountGrid();
+  wrapper.vm.selectedImageIds = [2];
+  exportStatus.mockResolvedValue({
+    status: "completed",
+    empty: true,
+    processed: 0,
+    total: 0,
+    progress: 0,
+  });
+
+  await wrapper.vm.exportCurrentViewToZip({ exportType: "face" });
+
+  expect(apiGet).not.toHaveBeenCalledWith(ZIP_URL, { responseType: "blob" });
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  expect(posted).toEqual([
+    {
+      level: "warning",
+      key: "export-empty",
+      text: "Nothing to export: no faces to crop in these pictures.",
+    },
+  ]);
+  expect(card().visible).toBe(false);
+});
+
 it("exports a selection to a folder naming its ids in the body", async () => {
   await mountGrid();
   wrapper.vm.selectedImageIds = [2];

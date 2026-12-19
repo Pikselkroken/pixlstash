@@ -1856,6 +1856,9 @@ class ExportUtils:
             logger.debug(
                 f"Export task {task_id}: ZIP file created with size {zip_size} bytes."
             )
+            # A face crops export of pictures with no face writes nothing. The
+            # status route then says so rather than offer an empty ZIP.
+            export_tasks[task_id]["empty"] = not zip_file.namelist()
 
             # A cancel after this sees "completed" and drops the task with its
             # private_dir, so the paths are recorded in the same step.
@@ -1962,8 +1965,9 @@ class ExportUtils:
                     destination,
                 )
 
-            export_tasks[task_id]["status"] = "completed"
+            # Set before the status: the first completed poll removes the task.
             export_tasks[task_id]["opened"] = opened
+            export_tasks[task_id]["status"] = "completed"
         except ExportCancelled as exc:
             # The files already written stay: they are in a folder the person
             # chose, and the app tells them so. The folder is not opened.
