@@ -651,67 +651,58 @@ class FaceExtractionTask(BaseTask):
         return ext in cls._VIDEO_EXTS or VideoUtils.is_animated_gif(file_path)
 
     @staticmethod
+    def _sampled_video_frames(file_path: str) -> list[tuple[int, np.ndarray]]:
+        """The frames faces are searched for in, as ``(frame_index, bgr)``
+        pairs at the clip's own size.
+
+        Frame 0 plus every ``max(1, frame_count // 3)``-th frame after it.
+        Frame ``n`` is the frame on screen ``n / fps`` after the first
+        (``VideoUtils.frames_by_number``), so a phone clip whose frame rate
+        varies is sampled at the same times as one with a fixed rate, and its
+        last sample is not lost to a seek that cannot reach it. Extraction and
+        the face model refresh both read these, so a refresh finds each face
+        at the ``frame_index`` extraction stored it at.
+
+        Frames are sought rather than decoded in order. Sequential decode was
+        measured against seeking on real HEVC clips: ~25 % faster on clips
+        under ~100 frames, but linear in clip length (12 s for a 14k-frame
+        clip against 0.17 s seeking).
+        """
+        cap = VideoUtils.open_capture(file_path)
+        try:
+            frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            step = max(1, frame_count // 3)
+            frames = VideoUtils.frames_by_number(
+                cap, file_path, [0, *range(step, frame_count, step)]
+            )
+        finally:
+            cap.release()
+        if not frames:
+            logger.warning("No frames found in video: %s", file_path)
+        return frames
+
+    @staticmethod
     def _read_video_frames(
         file_path: str,
     ) -> tuple[list[tuple[int, np.ndarray]], float]:
         """Return ``(frames, inv_scale)`` - the frames face detection samples.
 
-        ``frames`` is ``(frame_index, bgr_frame)`` pairs, each reduced so its
+        ``frames`` is the ``_sampled_video_frames`` pairs, each reduced so its
         longest side is at most ``INFERENCE_MAX_SIDE`` (as stills are);
         ``inv_scale`` maps a reduced-frame coordinate back to source pixels and
         is one number per clip because every frame shares the clip's size.
-        Frame 0 plus every ``max(1, frame_count // 3)``-th frame after it, read
-        by seeking. Sequential decode was measured against this on real HEVC
-        clips: ~25 % faster on clips under ~100 frames, but linear in clip
-        length (12 s for a 14k-frame clip against 0.17 s seeking), and it
-        returns different pixels on HEVC than the seek does. Seeking keeps the
-        frames the detector has always received.
         """
-        cap = VideoUtils.open_capture(file_path)
-        try:
-            frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            frames: list[tuple[int, np.ndarray]] = []
-            inv_scale = 1.0
-
-            def reduced(frame: np.ndarray) -> np.ndarray:
-                nonlocal inv_scale
-                h, w = frame.shape[:2]
-                if max(h, w) <= FaceExtractionTask.INFERENCE_MAX_SIDE:
-                    return frame
+        frames: list[tuple[int, np.ndarray]] = []
+        inv_scale = 1.0
+        for frame_index, frame in FaceExtractionTask._sampled_video_frames(file_path):
+            h, w = frame.shape[:2]
+            if max(h, w) > FaceExtractionTask.INFERENCE_MAX_SIDE:
                 scale = FaceExtractionTask.INFERENCE_MAX_SIDE / float(max(h, w))
                 new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
                 inv_scale = w / float(new_w)
-                return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
-
-            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            ret, frame = cap.read()
-            if ret and frame is not None:
-                frames.append((0, reduced(frame)))
-            elif frame_count < 1:
-                # Checked after reading frame 0: a clip saved without its
-                # length reports no frame count but still has that frame.
-                logger.warning("No frames found in video: %s", file_path)
-                return [], 1.0
-            step = max(1, frame_count // 3)
-            for frame_index in range(step, frame_count, step):
-                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
-                ret, frame = cap.read()
-                if not ret or frame is None:
-                    # DEBUG, not WARNING: CAP_PROP_FRAME_COUNT is an estimate
-                    # for HEVC - a 47-frame iPhone clip reports 47 and cannot
-                    # read frame 45 - so the last sample often lands past the
-                    # end. The clip still gets its other frames.
-                    logger.debug(
-                        "Could not read frame %s of %s from video %s",
-                        frame_index,
-                        frame_count,
-                        file_path,
-                    )
-                    continue
-                frames.append((frame_index, reduced(frame)))
-            return frames, inv_scale
-        finally:
-            cap.release()
+                frame = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+            frames.append((frame_index, frame))
+        return frames, inv_scale
 
     def _extract_features(
         self, pics, *, semaphore_wait_s: float = 0.0, preload_wait_s: float = 0.0

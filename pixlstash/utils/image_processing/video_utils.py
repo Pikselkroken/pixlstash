@@ -534,6 +534,96 @@ class VideoUtils:
         return frame, landed
 
     @staticmethod
+    def first_frame_and_time(cap: cv2.VideoCapture, file_path: str) -> Optional[tuple]:
+        """The clip's first frame and the time ``frame_at`` counts from.
+
+        ``(BGR array, time in ms)``, or ``None`` when no frame can be read.
+        The time is ``None`` when the frames carry no usable times: the
+        second frame is not later than the first, as on a stream with no
+        timestamps, where every frame reads back as 0 ms. ``frame_at`` cannot
+        place a moment on such a clip, so only its first frame is known; a
+        warning says so. Reads up to two frames, so the next read is not the
+        clip's start.
+        """
+        if not cap.grab():
+            return None
+        first = cap.get(cv2.CAP_PROP_POS_MSEC)
+        ok, frame = cap.retrieve()
+        if not ok or frame is None:
+            return None
+        if cap.grab():
+            second = cap.get(cv2.CAP_PROP_POS_MSEC)
+            if second <= first + _FRAME_TIME_EPSILON_MS:
+                logger.warning(
+                    "%s: its frames carry no usable times (the first at %.3f ms, "
+                    "the second at %.3f ms); only its first frame can be placed",
+                    file_path,
+                    first,
+                    second,
+                )
+                return frame, None
+        return frame, first
+
+    @staticmethod
+    def frames_by_number(
+        cap: cv2.VideoCapture, file_path: str, frame_numbers
+    ) -> List[tuple]:
+        """Frame ``n`` of the clip for each of *frame_numbers*, as
+        ``(n, BGR array)`` in the order given, or ``[]`` when not even the
+        first frame can be read.
+
+        Frame ``n`` is the frame on screen ``n / fps`` after the first frame
+        (``frame_at``): the ``n``-th frame of a clip with a fixed frame rate,
+        and on a phone clip whose rate varies, the frame a player shows at
+        that time rather than the one OpenCV's frame-number seek lands on. A
+        number past the end gives the last frame. A number that gives the
+        same frame as an earlier one is left out, so no frame is read twice.
+
+        Frame 0 is the first frame. Without a frame rate or usable frame
+        times (``first_frame_and_time``) no other frame can be placed, so
+        only frame 0 is given, with a warning. A frame that cannot be read is
+        left out with a warning.
+        """
+        start = VideoUtils.first_frame_and_time(cap, file_path)
+        if start is None:
+            return []
+        first_frame, first_ms = start
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        later = [n for n in frame_numbers if n > 0]
+        if later and (first_ms is None or not fps > 0):
+            if first_ms is not None:
+                logger.warning(
+                    "%s reports a frame rate of %s; only its first frame can be placed",
+                    file_path,
+                    fps,
+                )
+            later = []
+        frames = [(0, first_frame)] if 0 in frame_numbers else []
+        seen = [first_ms] if frames else []
+        for n in later:
+            found = VideoUtils.frame_at(cap, first_ms + n * 1000.0 / fps)
+            if found is None:
+                logger.warning(
+                    "Could not read frame %d (%.0f ms) of %s",
+                    n,
+                    n * 1000.0 / fps,
+                    file_path,
+                )
+                continue
+            frame, landed = found
+            if any(abs(landed - t) < _FRAME_TIME_DEDUP_MS for t in seen):
+                logger.debug(
+                    "Frame %d of %s is the frame at %.0f ms, already read",
+                    n,
+                    file_path,
+                    landed - first_ms,
+                )
+                continue
+            seen.append(landed)
+            frames.append((n, frame))
+        return frames
+
+    @staticmethod
     def storyboard_moments(length_ms: float, count: int) -> List[float]:
         """When each of *count* storyboard tiles is, in ms from the first frame.
 
@@ -719,6 +809,10 @@ class VideoUtils:
         """
         Extract ``count`` evenly spaced frames from a video (e.g. start, middle, end).
 
+        The frames are spaced in time, by ``frames_by_number``, so on a clip
+        whose frame rate varies the middle frame is the one shown halfway
+        through and the last is the final frame.
+
         Args:
             file_path: Path to video file.
             count: Number of frames to extract (evenly spaced).
@@ -731,9 +825,8 @@ class VideoUtils:
             return []
 
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        cap.release()
-
         if total_frames <= 0:
+            cap.release()
             # A WebM or MKV written without a duration, as a browser's
             # recorder writes one, reports no frame count or a negative one.
             # There is nothing to space frames over, so the first is read.
@@ -748,4 +841,11 @@ class VideoUtils:
             step = (total_frames - 1) / (count - 1)
             indices = sorted(list(set([int(i * step) for i in range(count)])))
 
-        return VideoUtils.extract_video_frames(file_path, frame_indices=indices)
+        try:
+            frames = VideoUtils.frames_by_number(cap, file_path, indices)
+        finally:
+            cap.release()
+        return [
+            Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            for _, frame in frames
+        ]
