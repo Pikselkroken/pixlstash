@@ -429,6 +429,8 @@ const readOnly = computed(() => isReadOnly.value || props.locked);
 
 const emit = defineEmits([
   "update-description",
+  // Read the picture's description again: the one shown may be out of date.
+  "reread-description",
   "editing-finished",
   "pick-tab",
   "select-word",
@@ -747,15 +749,15 @@ function saveMineAnyway() {
   });
 }
 
-// The conflict's second choice: drop the edit and show the newer text.
+// The conflict's second choice: drop the edit and show the stored text. The
+// host reads it again rather than taking the refusal's copy: another save
+// may have landed while the choices were open, and the refusal's text would
+// then put an older description back on screen.
 function keepCurrentDescription() {
   if (!props.image || !descriptionConflict.value) return;
-  emit(
-    "update-description",
-    descriptionConflict.value.pictureId,
-    descriptionConflict.value.description,
-  );
+  const { pictureId } = descriptionConflict.value;
   cancelEditDescription();
+  emit("reread-description", pictureId);
 }
 
 async function submitDescription({ checkBase, stored }) {

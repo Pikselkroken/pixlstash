@@ -50,7 +50,7 @@ const STUBS = {
   LightboxDescriptionPanel: {
     name: "LightboxDescriptionPanel",
     props: ["image"],
-    emits: ["update-description"],
+    emits: ["update-description", "reread-description"],
     template: "<div class='desc'></div>",
   },
 };
@@ -118,5 +118,33 @@ describe("Lightbox description update", () => {
     await flush();
 
     expect(panel.props("image").description).toBeNull();
+  });
+
+  it("reads the description again when the panel keeps the stored one", async () => {
+    const wrapper = mount(Lightbox, {
+      props: {
+        open: false,
+        initialImageId: 7,
+        allImages: [{ id: 7, description: "old text", tags: [] }],
+        backendUrl: "http://test",
+        tagUpdate: { key: 0, pictureIds: [] },
+        descriptionUpdate: { key: 0, pictureIds: [] },
+        smartScoreUpdate: { key: 0, pictureIds: [] },
+      },
+      global: { stubs: STUBS },
+    });
+    await wrapper.setProps({ open: true });
+    await flush();
+    await flush();
+    const panel = wrapper.findComponent({ name: "LightboxDescriptionPanel" });
+    getMock.mockImplementationOnce(async () => ({
+      data: { id: 7, description: "newest text", tags: [] },
+    }));
+
+    panel.vm.$emit("reread-description", 7);
+    await flush();
+    await flush();
+
+    expect(panel.props("image").description).toBe("newest text");
   });
 });

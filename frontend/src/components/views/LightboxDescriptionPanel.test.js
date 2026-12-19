@@ -362,7 +362,7 @@ describe("LightboxDescriptionPanel - a description that changed during the edit"
     w.unmount();
   });
 
-  it("Keep the current one drops the edit and shows the newer text", async () => {
+  it("Keep the current one drops the edit and asks for the stored text", async () => {
     const w = await refusedEdit();
     const keep = w
       .findAll(".description-conflict button")
@@ -374,14 +374,31 @@ describe("LightboxDescriptionPanel - a description that changed during the edit"
     await w.vm.$nextTick();
 
     expect(patchPicture).toHaveBeenCalledTimes(1);
-    expect(w.emitted("update-description").at(-1)).toEqual([
-      7,
-      "a harbour at dusk, by the captioner",
-    ]);
+    expect(w.emitted("reread-description")).toEqual([[7]]);
     expect(w.vm.isEditingDescription).toBe(false);
     expect(w.find(".description-conflict").exists()).toBe(false);
     expect(w.find("textarea").element.value).toBe(
       "a harbour at dusk, by the captioner",
+    );
+    w.unmount();
+  });
+
+  it("Keep the current one does not put back the text the refusal named", async () => {
+    const w = await refusedEdit();
+    // Another tab saves again while the choices are open, and the live
+    // update brings its text in.
+    await w.setProps({
+      image: { id: 7, description: "a harbour at night, from the other tab" },
+    });
+    const keep = w
+      .findAll(".description-conflict button")
+      .find((b) => b.text() === "Keep the current one");
+    await keep.trigger("click");
+    await w.vm.$nextTick();
+
+    expect(w.emitted("update-description")).toBeFalsy();
+    expect(w.find("textarea").element.value).toBe(
+      "a harbour at night, from the other tab",
     );
     w.unmount();
   });

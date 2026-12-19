@@ -1261,6 +1261,7 @@
                 :selected-words="pictureText.selectedWords.value"
                 :text-read-busy="pictureText.readAgainBusy.value"
                 @update-description="handleDescriptionUpdate"
+                @reread-description="rereadDescription"
                 @editing-finished="focusLightboxCanvas"
                 @pick-tab="pictureText.pickTab"
                 @select-word="pictureText.selectWord"
@@ -8461,6 +8462,13 @@ function onTextBoxClick(index, event) {
 /** Return the keyboard to the overlay once a sidebar edit ends. */
 function focusLightboxCanvas() {
   lightboxCanvasRef.value?.focus?.();
+}
+
+/** The panel dropped an edit for the stored description: read it again. */
+function rereadDescription(imageId) {
+  if (String(imageId) === String(image.value?.id)) {
+    void fetchLightboxMetadata(image.value.id);
+  }
 }
 
 function handleDescriptionUpdate(imageId, newDescription) {
