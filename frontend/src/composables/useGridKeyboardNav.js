@@ -264,6 +264,82 @@ export function useGridKeyboardNav(
   }
 
   /**
+   * Whether any of the cursor's row is in the viewport. True with no cursor or
+   * no measurable viewport, so paging then counts from the cursor as before.
+   */
+  function cursorRowInView() {
+    const wrapper = scrollWrapper.value;
+    if (!wrapper?.clientHeight || cursorIdx.value === null) return true;
+    const packedLayout = activeJustifiedLayout();
+    let top;
+    let bottom;
+    if (packedLayout) {
+      const row = rowOfIndex(packedLayout.rowStarts, cursorIdx.value);
+      top = packedLayout.rowOffsets[row];
+      bottom = top + packedLayout.rowHeights[row];
+    } else {
+      const cols = Math.max(1, gridStore.columns || 1);
+      top = Math.floor(cursorIdx.value / cols) * rowHeight.value;
+      bottom = top + rowHeight.value;
+    }
+    return (
+      bottom > wrapper.scrollTop &&
+      top < wrapper.scrollTop + wrapper.clientHeight
+    );
+  }
+
+  /**
+   * Where Page Up or Page Down takes a cursor that was off screen, as after
+   * End or a mouse-wheel scroll: the top row of the page the scroll shows, in
+   * the cursor's column (nearest center when justified). Paging from the old
+   * cursor would scroll the view straight back to it.
+   *
+   * @returns {number|null} null with no cursor or no viewport.
+   */
+  function viewTargetIndex() {
+    const wrapper = scrollWrapper.value;
+    const total = allGridImages.value.length;
+    if (!wrapper || total === 0 || cursorIdx.value === null) return null;
+    const viewTop = wrapper.scrollTop;
+    const viewBottom = viewTop + wrapper.clientHeight;
+    const packedLayout = activeJustifiedLayout();
+    let newIdx;
+    if (packedLayout) {
+      const offsets = packedLayout.rowOffsets;
+      const lastRow = packedLayout.rowHeights.length - 1;
+      let row = rowAtOffset(offsets, Math.max(0, viewTop));
+      // A row cut off at the top gives way to the next, if that one is shown.
+      if (
+        offsets[row] < viewTop &&
+        row < lastRow &&
+        offsets[row + 1] < viewBottom
+      ) {
+        row += 1;
+      }
+      newIdx = verticalNeighborIndex(
+        packedLayout,
+        JUSTIFIED_ROW_GAP,
+        cursorIdx.value,
+        row - rowOfIndex(packedLayout.rowStarts, cursorIdx.value),
+      );
+    } else {
+      const cols = Math.max(1, gridStore.columns || 1);
+      const height = rowHeight.value;
+      const lastRow = Math.ceil(total / cols) - 1;
+      let row = height > 0 ? Math.floor(viewTop / height) : 0;
+      if (
+        row * height < viewTop &&
+        row < lastRow &&
+        (row + 1) * height < viewBottom
+      ) {
+        row += 1;
+      }
+      newIdx = Math.min(total - 1, row * cols + (cursorIdx.value % cols));
+    }
+    return skipGhosts(newIdx, 1);
+  }
+
+  /**
    * Whether a paging key is the grid's to move the cursor with: nothing is
    * open over the grid, and focus is on a tile or on no control at all. With
    * focus on a control elsewhere the grid only scrolls, and focus stays put.
@@ -316,6 +392,9 @@ export function useGridKeyboardNav(
     ) {
       return;
     }
+    // Read before the scroll: a cursor already off screen pages from the view.
+    const paging = key === "PageUp" || key === "PageDown";
+    const cursorWasInView = paging && cursorRowInView();
     if (scrollWrapper.value) {
       let newScrollTop = scrollWrapper.value.scrollTop;
       const total = allGridImages.value.length;
@@ -355,17 +434,20 @@ export function useGridKeyboardNav(
       }
     }
     // Plain PageUp/PageDown take the cursor along by the same page, so it
-    // stays on screen; the selection is left as it is. Shift+PageUp/PageDown
-    // move it in handleKeyDown, where they also extend the selection.
+    // stays on screen; the selection is left as it is. A cursor that was off
+    // screen lands on the page now shown instead. Shift+PageUp/PageDown move
+    // it in handleKeyDown, where they also extend the selection.
     if (
-      (key === "PageUp" || key === "PageDown") &&
+      paging &&
       !event?.shiftKey &&
       !event?.ctrlKey &&
       !event?.metaKey &&
       !event?.altKey &&
       gridOwnsJumpKey(event)
     ) {
-      const landed = pageTargetIndex(key === "PageDown" ? 1 : -1);
+      const landed = cursorWasInView
+        ? pageTargetIndex(key === "PageDown" ? 1 : -1)
+        : viewTargetIndex();
       if (landed !== null) {
         cursorIdx.value = landed;
         scrollCursorIntoView(landed);

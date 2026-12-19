@@ -472,6 +472,55 @@ describe("useGridKeyboardNav - justified vertical navigation", () => {
     expect(deps.selectedImageIds.value).toEqual(["a", "b"]);
   });
 
+  // A cursor left behind by End or the mouse wheel is off screen: paging from
+  // it would scroll the view straight back to it. The cursor lands on the
+  // page the scroll shows instead, in its own column.
+  it("plain PageUp after End lands the cursor on the page shown, not back at the top", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    // Ten 128px rows of four columns; two rows fit the 256px viewport.
+    const wrapper = { clientHeight: 256, scrollTop: 0, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 1,
+      scrollWrapper: wrapper,
+    });
+    onGlobalKeyPress("End", { target: document.body });
+    expect(wrapper.scrollTop).toBe(1024);
+    onGlobalKeyPress("PageUp", { target: document.body });
+    expect(wrapper.scrollTop).toBe(768);
+    // Row 6 is the top of the page shown; column 1 is the cursor's.
+    expect(deps.cursorIdx.value).toBe(25);
+  });
+
+  it("plain PageDown after a wheel scroll lands the cursor on the page shown", () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}` }));
+    const wrapper = { clientHeight: 256, scrollTop: 640, scrollHeight: 1280 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: forty,
+      cursorIdx: 0,
+      scrollWrapper: wrapper,
+    });
+    onGlobalKeyPress("PageDown", { target: document.body });
+    expect(wrapper.scrollTop).toBe(896);
+    expect(deps.cursorIdx.value).toBe(28);
+  });
+
+  it("plain PageUp lands an off-screen cursor on the justified row shown", () => {
+    // Viewport on row 2 only; PageUp scrolls to 248, which shows row 1
+    // (244-484) bar its top 4px, and row 2 not at all.
+    const wrapper = { clientHeight: 240, scrollTop: 488, scrollHeight: 728 };
+    const { onGlobalKeyPress, deps } = makeNav({
+      images: NINE_IMAGES,
+      cursorIdx: 0,
+      justified: JUSTIFIED_FIXTURE,
+      scrollWrapper: wrapper,
+    });
+    onGlobalKeyPress("PageUp", { target: document.body });
+    expect(wrapper.scrollTop).toBe(248);
+    // Row 1's nearest-center item from center 50 is idx 3 (center 200).
+    expect(deps.cursorIdx.value).toBe(3);
+  });
+
   it("plain PageDown only scrolls with focus on a control outside the grid", () => {
     const button = document.createElement("button");
     document.body.appendChild(button);
