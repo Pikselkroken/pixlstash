@@ -15,7 +15,7 @@ from pathlib import Path
 from importlib.metadata import PackageNotFoundError, version as package_version
 from alembic.util.exc import CommandError as AlembicCommandError
 from platformdirs import user_config_dir, user_data_dir
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 
 from contextlib import asynccontextmanager
@@ -1826,9 +1826,30 @@ class Server(
         # probably is redundant, but it takes no headers from its exception,
         # so it is left alone rather than widened into this fix.
 
+        # Fixed sentences, because the exception's text quotes the SQL and its
+        # parameters, file paths among them.
+        database_error_details = {
+            sqlite3.SQLITE_FULL: "The library could not be saved: the disk is full.",
+            sqlite3.SQLITE_CORRUPT: "The library's database is damaged.",
+            sqlite3.SQLITE_NOTADB: "The library's database file is not a database.",
+            sqlite3.SQLITE_BUSY: "The library is busy, try again.",
+        }
+
         @self.api.exception_handler(Exception)
         async def generic_exception_handler(request, exc):
-            logger.error(f"Unhandled exception: {exc}")
+            error = exc.orig if isinstance(exc, DBAPIError) else exc
+            # Only an error returned by SQLite carries a code; one the sqlite3
+            # module raises itself, such as on a closed connection, does not.
+            code = getattr(error, "sqlite_errorcode", None)
+            if code is None:
+                logger.error(f"Unhandled exception: {exc}")
+                detail = "Internal Server Error"
+            else:
+                logger.error(f"Unhandled exception ({error.sqlite_errorname}): {exc}")
+                # The low byte of an extended result code is its primary code.
+                detail = database_error_details.get(
+                    code & 0xFF, "Internal Server Error"
+                )
             origin = request.headers.get("origin")
             headers = {
                 "Access-Control-Allow-Credentials": "true",
@@ -1843,7 +1864,7 @@ class Server(
                 headers["Access-Control-Allow-Origin"] = origin
             return JSONResponse(
                 status_code=500,
-                content={"detail": "Internal Server Error"},
+                content={"detail": detail},
                 headers=headers,
             )
 

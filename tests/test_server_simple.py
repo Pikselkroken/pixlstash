@@ -27,6 +27,7 @@ from io import BytesIO
 import pytest
 from PIL import Image
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -1080,3 +1081,41 @@ def test_read_version_install_type_invalid_override_ignored(
     assert response.status_code == 200
     # "garbage" is dropped; docker detection then supplies the reliable value.
     assert response.json()["install_type"] == "docker"
+
+
+def test_a_full_database_is_named_to_the_user_and_in_the_log(server, caplog):
+    """A write that finds no room answers with that cause rather than a bare
+    "Internal Server Error", and the log names SQLite's error code."""
+    client = TestClient(server.api, raise_server_exceptions=False)
+    client.post("/login", json={"username": "testuser", "password": "testpassword"})
+    engine = server.vault.db._engine
+    with engine.connect() as conn:
+        free_pages = conn.exec_driver_sql("PRAGMA freelist_count").scalar()
+        page_size = conn.exec_driver_sql("PRAGMA page_size").scalar()
+
+    def no_room_to_grow(dbapi_conn, _record):
+        # SQLite raises a bound below the file's size to that size.
+        dbapi_conn.execute("PRAGMA max_page_count = 1")
+
+    event.listen(engine, "connect", no_room_to_grow)
+    try:
+        engine.dispose()
+        with caplog.at_level(logging.ERROR, logger="pixlstash.server"):
+            response = client.post(
+                "/picture_sets",
+                # Longer than the free pages, which a write reuses first.
+                json={
+                    "name": "Full",
+                    "description": "x" * (free_pages + 8) * page_size,
+                },
+            )
+    finally:
+        event.remove(engine, "connect", no_room_to_grow)
+        # The pooled connections keep the bound.
+        engine.dispose()
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "detail": "The library could not be saved: the disk is full."
+    }
+    assert "SQLITE_FULL" in caplog.text
