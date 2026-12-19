@@ -33,10 +33,12 @@ from pixlstash.db_models import (
     ReferenceFolder,
     Tag,
 )
+from pixlstash.event_types import EventType
 from pixlstash.routes.reference_folders import _validate_sidecar_suffix
 from pixlstash.server import Server
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
 from pixlstash.tasks import TaskType
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils import caption_file_utils, reference_folder_validator
@@ -644,6 +646,24 @@ def _picture(server, pic_id):
     return server.vault.db.run_task(lambda s: s.get(Picture, pic_id))
 
 
+def _announced_descriptions(server, monkeypatch):
+    """The picture ids of each descriptions_changed event sent from now on.
+
+    The grid's rail and an open lightbox re-read a picture's description on
+    that event.
+    """
+    announced: list = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if event_type == EventType.CHANGED_DESCRIPTIONS:
+            announced.append(data["picture_ids"])
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    return announced
+
+
 def _set_picture_sidecars(server, pic_id, *, tags_file=None, description_file=None):
     def _update(session: Session):
         pic = session.get(Picture, pic_id)
@@ -1192,11 +1212,13 @@ def test_a_locked_picture_keeps_its_tags_when_its_tags_file_changed_outside(
 
 
 def test_a_description_edit_reads_in_a_description_file_changed_outside(
-    server, tmp_path, caplog
+    server, tmp_path, caplog, monkeypatch
 ):
     """A description edit over a file edited outside is refused once, with the file read in.
 
-    Saving again replaces the file, and the next scan keeps that text.
+    Saving again replaces the file, and the next scan keeps that text. The
+    read-in and the save each announce a description change: the grid's rail
+    re-reads a picture's description only on that event.
     """
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
@@ -1204,10 +1226,12 @@ def test_a_description_edit_reads_in_a_description_file_changed_outside(
     pic_id, paths = _changed_outside(
         server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
     )
+    announced = _announced_descriptions(server, monkeypatch)
 
     with caplog.at_level(logging.INFO, logger="pixlstash.utils.service.caption_utils"):
         resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
     assert resp.status_code == 409, resp.text
+    assert announced == [[pic_id]]
     assert _picture(server, pic_id).description == "A black cat."
     assert (
         f"Picture {pic_id}: read in description file {paths['description']} "
@@ -1217,6 +1241,7 @@ def test_a_description_edit_reads_in_a_description_file_changed_outside(
 
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
     assert resp.status_code == 200, resp.text
+    assert announced == [[pic_id], [pic_id]]
     assert _read(paths["description"]) == "A tabby."
     _run_scan(server, folder_id, folder_dir)
     assert _picture(server, pic_id).description == "A tabby."
@@ -1480,6 +1505,29 @@ def test_repointing_a_mapped_folder_rewrites_its_picture_paths(
     pic = _picture(server, pic_id)
     assert pic.file_path == os.path.join(new_dir, "cat.png")
     assert pic.tags_file == os.path.join(new_dir, "cat_tags.txt")
+
+
+def test_a_scan_that_reads_in_a_description_file_announces_it(
+    server, tmp_path, monkeypatch
+):
+    """A description file edited outside is read in by the scan, and announced."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, _paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
+    )
+    announced = _announced_descriptions(server, monkeypatch)
+
+    result = _run_scan(server, folder_id, folder_dir)
+    server.vault._on_task_completed(
+        SimpleNamespace(
+            type="ReferenceFolderScanTask", status=TaskStatus.COMPLETED, result=result
+        ),
+        None,
+    )
+
+    assert _picture(server, pic_id).description == "A black cat."
+    assert announced == [[pic_id]]
 
 
 def test_a_locked_picture_keeps_its_description_when_its_file_changed_outside(
@@ -2688,7 +2736,7 @@ def test_relocate_reference_folder_preserves_relative_paths_and_hash(server, tmp
 
 
 def test_metadata_export_and_import_tags_and_descriptions_by_subfolder(
-    server, tmp_path
+    server, tmp_path, monkeypatch
 ):
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
@@ -2725,6 +2773,7 @@ def test_metadata_export_and_import_tags_and_descriptions_by_subfolder(
 
     _write(os.path.join(sub_dir, "in_tags.txt"), "changed, tags")
     _write(os.path.join(sub_dir, "in_description.txt"), "Changed description.")
+    announced = _announced_descriptions(server, monkeypatch)
     import_resp = client.post(
         f"/reference-folders/{folder_id}/metadata/import",
         json={"scope_path": sub_dir, "types": ["tags", "descriptions"]},
@@ -2732,4 +2781,5 @@ def test_metadata_export_and_import_tags_and_descriptions_by_subfolder(
     assert import_resp.status_code == 200
     assert _picture_tags(server, in_pic_id) == ["changed", "tags"]
     assert _picture(server, in_pic_id).description == "Changed description."
+    assert announced == [[in_pic_id]]
     assert _picture_tags(server, out_pic_id) == ["outside"]
