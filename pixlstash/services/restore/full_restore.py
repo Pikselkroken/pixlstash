@@ -268,7 +268,11 @@ class FullRestoreMixin:
         # know what they are doing (e.g. live DB is already broken and the
         # whole point IS to overwrite it) can pass allow_without_safety.
         try:
-            self._vault.snapshot_service.create_snapshot("OPPORTUNISTIC")
+            # It can push the oldest safety snapshot out of retention, and that
+            # may be the one being restored.
+            self._vault.snapshot_service.create_snapshot(
+                "OPPORTUNISTIC", keep_snapshot_id=report.snapshot_id
+            )
         except Exception as exc:
             if not allow_without_safety:
                 msg = (
@@ -769,10 +773,20 @@ class FullRestoreMixin:
                 # re-insert any captured row whose file still exists on disk and
                 # isn't already present (deduped by relative_path). This brings the
                 # newer snapshots - and the safety snapshot from step 1 - back into
-                # the list so they remain valid restore points.
-                existing_snapshot_paths = set(
-                    session.exec(select(Snapshot.relative_path)).all()
-                )
+                # the list so they remain valid restore points. The other way
+                # round, a row for a snapshot deleted or pruned since has no
+                # files any more and goes, and a later rename is kept.
+                live_labels = {
+                    snap["relative_path"]: snap["label"] for snap in live_snapshots
+                }
+                existing_snapshot_paths = set()
+                for row in session.exec(select(Snapshot)).all():
+                    if row.relative_path not in live_labels:
+                        session.delete(row)
+                        continue
+                    row.label = live_labels[row.relative_path]
+                    existing_snapshot_paths.add(row.relative_path)
+                session.commit()
                 reinserted_snapshots = 0
                 for snap in live_snapshots:
                     if snap["relative_path"] in existing_snapshot_paths:

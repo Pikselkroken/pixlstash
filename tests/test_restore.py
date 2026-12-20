@@ -46,6 +46,7 @@ from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterU
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
 from pixlstash.services.restore import full_restore as full_restore_module
+from pixlstash.services.snapshot_service import GFS_KEEP_OPPORTUNISTIC
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.utils.snapshot_compression import (
@@ -2403,6 +2404,48 @@ def test_full_restore_preserves_newer_snapshots_in_index(server):
     assert _get_picture(server, pic.id).description == "state_c", (
         "Restoring the surviving newer snapshot must roll the state forward"
     )
+
+
+def test_full_restore_of_the_oldest_safety_snapshot_keeps_it(server):
+    """The restore takes a safety snapshot first, which is one more than
+    retention keeps. Pruning then removed the snapshot being restored, so the
+    restore failed and its restore point was gone."""
+    service = server.vault.snapshot_service
+    _create_file(server, "oldest.jpg")
+    pic = _add_picture(server, filename="oldest.jpg", description="wanted")
+    oldest = service.create_snapshot("OPPORTUNISTIC")
+
+    def _mutate(session):
+        session.get(Picture, pic.id).description = "unwanted"
+        session.commit()
+
+    server.vault.db.run_task(_mutate)
+    for _ in range(GFS_KEEP_OPPORTUNISTIC - 1):
+        service.create_snapshot("OPPORTUNISTIC")
+
+    server.vault.restore_service.restore_full(oldest.id)
+
+    assert _get_picture(server, pic.id).description == "wanted"
+    assert oldest.relative_path in {s.relative_path for s in service.list_snapshots()}
+    assert os.path.exists(os.path.join(server.vault.image_root, oldest.relative_path))
+
+
+def test_full_restore_lists_no_snapshot_deleted_since(server):
+    """The restored database still lists the snapshots of its own time. One
+    deleted since has no files left, and a rename since must stay."""
+    service = server.vault.snapshot_service
+    deleted = service.create_snapshot("MANUAL", label="deleted later")
+    renamed = service.create_snapshot("MANUAL", label="old name")
+    target = service.create_snapshot("MANUAL", label="target")
+    service.delete_snapshot(deleted.id)
+    service.rename_snapshot(renamed.id, "new name")
+
+    server.vault.restore_service.restore_full(target.id)
+
+    labels = {s.relative_path: s.label for s in service.list_snapshots()}
+    assert deleted.relative_path not in labels
+    assert labels[renamed.relative_path] == "new name"
+    assert labels[target.relative_path] == "target"
 
 
 # ---------------------------------------------------------------------------

@@ -6909,7 +6909,9 @@ else `DAILY` if today has no automatic snapshot at all. Because a higher tier
 fills the lower slots (a monthly counts as this week's weekly and today's
 daily), an aligned boundary day yields a single monthly rather than three
 near-identical snapshots. `_apply_gfs_retention` then prunes each tier to its
-keep count independently. The whole schedule is gated by the
+keep count independently. The safety snapshot of a full restore passes the
+snapshot being restored as `keep_snapshot_id`, so its own pruning cannot remove
+it. The whole schedule is gated by the
 `daily_snapshots` server-config switch (`Vault.daily_snapshots_enabled`).
 
 ### 18.3 `metadata_hash`
