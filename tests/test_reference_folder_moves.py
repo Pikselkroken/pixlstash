@@ -41,7 +41,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
-from pixlstash.tasks import TaskType
+from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from tests.utils import let_next_insert_reuse_id, named_pipe
@@ -326,6 +326,20 @@ def test_a_new_file_is_indexed_once_it_has_settled(server, tmp_path):
 
     old = time.time() - 600
     os.utime(path, (old, old))
+    _run_scan(server, folder_id, folder_dir)
+    assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
+
+
+def test_a_new_file_dated_in_the_future_is_indexed(server, tmp_path, monkeypatch):
+    """A camera with a wrong clock dates its files ahead. Wrong if the scan
+    waits for that date instead of for the copy to settle."""
+    monkeypatch.setattr(reference_folder_scan_task, "_DEBOUNCE_S", 0.0)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(os.path.join(folder_dir, "ahead.png"), (10, 20, 30))
+    ahead = time.time() + 86400
+    os.utime(path, (ahead, ahead))
+
     _run_scan(server, folder_id, folder_dir)
     assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
 

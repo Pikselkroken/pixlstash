@@ -101,6 +101,16 @@ _ROOT_INTERNAL_DIRS = ROOT_INTERNAL_DIRS
 _ROOT_SETTLE_S = 60.0
 
 
+def _last_write(path: str) -> float:
+    """When *path* was last written, for the settle checks.
+
+    A file dated in the future (a camera's wrong clock, a drive that stores
+    local time) would never settle by its own date, so its change time is used.
+    """
+    stat = os.stat(path)
+    return stat.st_ctime if stat.st_mtime > time.time() else stat.st_mtime
+
+
 def _is_supported_file(file_path: str) -> bool:
     return is_supported_media_file(file_path)
 
@@ -435,7 +445,7 @@ class ReferenceFolderScanTask(BaseTask):
                     disk_paths.add(full_path)
                     if self._is_root:
                         try:
-                            if os.stat(full_path).st_mtime > settle_before:
+                            if _last_write(full_path) > settle_before:
                                 settling.add(full_path)
                         except OSError as exc:
                             # Gone between listing and stat - the next scan
@@ -509,7 +519,7 @@ class ReferenceFolderScanTask(BaseTask):
         if not self._is_root:
             for path in disk_paths - existing_by_path.keys():
                 try:
-                    if os.stat(path).st_mtime > settle_before:
+                    if _last_write(path) > settle_before:
                         settling.add(path)
                 except OSError as exc:
                     logger.debug(
