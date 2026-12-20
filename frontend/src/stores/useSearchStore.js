@@ -1,5 +1,6 @@
 import { computed, ref, watch } from "vue";
 import { defineStore } from "pinia";
+import { useGridStore } from "./useGridStore";
 
 const MAX_SEARCH_HISTORY = 8;
 
@@ -58,7 +59,12 @@ export const useSearchStore = defineStore("search", () => {
       typeof searchInput.value === "string"
         ? searchInput.value.trim()
         : "";
-    if (nextQuery === searchQuery.value) return;
+    if (nextQuery === searchQuery.value) {
+      // The same words again ask for a new answer: the last one may have come
+      // while the search models were still loading.
+      if (nextQuery) useGridStore().refreshGridVersion();
+      return;
+    }
     searchQuery.value = nextQuery;
     addToSearchHistory(nextQuery);
     isSearchHistoryOpen.value = false;

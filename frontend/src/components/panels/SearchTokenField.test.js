@@ -52,6 +52,7 @@ import { listTags } from "../../api/tags";
 import { listComfyuiLoras, listComfyuiModels } from "../../api/pictures";
 import { listWorkflowCards } from "../../api/workflows";
 import { useFilterStore } from "../../stores/useFilterStore";
+import { useGridStore } from "../../stores/useGridStore";
 import { useSearchStore } from "../../stores/useSearchStore";
 import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 
@@ -176,6 +177,21 @@ describe("SearchTokenField", () => {
     expect(wrapper.text()).toContain("Has face");
     expect(wrapper.text()).toContain("Favourites only");
     expect(wrapper.text()).toContain("Face tags, no face");
+  });
+
+  it("Enter on the same words searches again, and on an empty field does not", async () => {
+    await mountField();
+    const grid = useGridStore();
+    await press("Enter");
+    await wrapper.vm.focus();
+    await type("rain");
+    await press("Enter");
+    const before = grid.gridVersion;
+    await wrapper.vm.focus();
+    await flushPromises();
+    await press("Enter");
+    expect(useSearchStore().searchQuery).toBe("rain");
+    expect([before, grid.gridVersion]).toEqual([0, 1]);
   });
 
   it("Enter searches the words, whichever row is highlighted", async () => {
