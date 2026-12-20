@@ -587,7 +587,7 @@ const sectionTitle = computed(() =>
 // Draw … sheets… in their toolbars.
 const SET_SECTIONS = {
   wardrobe: { kind: "outfit", draw: "Draw outfit sheets…" },
-  locations: { kind: "location", draw: "Draw location sheets…" },
+  locations: { kind: "location", draw: "Create location…" },
   props: { kind: "prop", draw: "Draw prop sheets…" },
 };
 
@@ -852,7 +852,7 @@ const emptyText = computed(
         wornBy.value != null
           ? "No outfit matches this filter."
           : "No outfits yet. Draw outfit sheets, or add a set of pictures of one; a person's own are drawn from their lightbox.",
-      locations: "No locations yet. Draw location sheets, or add a set of pictures of one place.",
+      locations: "No locations yet. Create one, or add a set of pictures of one place.",
       props: "No props yet. Draw prop sheets, or add a set of pictures of one.",
     })[section.value] ??
     (withPerson.value != null || atLocation.value != null

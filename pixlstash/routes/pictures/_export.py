@@ -2,9 +2,11 @@ import os
 import shutil
 import time
 import uuid
+from urllib.parse import urlencode
 
 from fastapi import (
     BackgroundTasks,
+    Depends,
     HTTPException,
     Query,
     Request,
@@ -24,7 +26,10 @@ from pixlstash.utils.query.predicate_filter import (
     inbox_character_id,
     is_truthy_flag,
 )
-from pixlstash.utils.service.export_utils import EXPORT_OPTION_PARAMS
+from pixlstash.utils.service.export_utils import (
+    EXPORT_CANCEL_LOCK,
+    EXPORT_OPTION_PARAMS,
+)
 from pixlstash.utils.service.filter_helpers import normalize_set_mode
 from pixlstash.utils.service.share_copies import (
     make_share_copies,
@@ -70,6 +75,56 @@ class ExportStatusResponse(BaseModel):
     # only caller that can ever have a folder task is the one that named the
     # folder in the first place and has nothing to learn from it coming back.
     opened: Optional[bool] = None
+
+
+class ExportCancelResponse(BaseModel):
+    # The task's status when the cancel arrived. Same rule as the status
+    # route: no host path, picture id or filename.
+    status: str
+
+
+class ExportSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # At least one: an export that names no picture exports the whole library.
+    picture_ids: list[int] = Field(min_length=1)
+
+
+def export_options(
+    caption_mode: str = Query("description"),
+    include_character_name: bool = Query(False),
+    use_original_file_names: bool = Query(False),
+    resolution: str = Query("original"),
+    export_type: str = Query("full"),
+    tag_format: str = Query("spaces"),
+    bbox_mode: str = Query("none"),
+    keep_generation_data: bool = Query(
+        False,
+        description=(
+            "Leave the ComfyUI workflow, prompt and A1111 parameters in "
+            "the exported images. Stripped by default."
+        ),
+    ),
+    include_stack_members: bool = Query(
+        False,
+        description=(
+            "Export every member of each stack. By default a stack "
+            "exports its cover alone."
+        ),
+    ),
+) -> dict:
+    """The options of a selection export, read from the query string."""
+    return {
+        "caption_mode": caption_mode,
+        "include_character_name": include_character_name,
+        "use_original_file_names": use_original_file_names,
+        "resolution": resolution,
+        "export_type": export_type,
+        "tag_format": tag_format,
+        "bbox_mode": bbox_mode,
+        "keep_generation_data": keep_generation_data,
+        "include_stack_members": include_stack_members,
+    }
 
 
 class ShareCopiesRequest(BaseModel):
@@ -493,6 +548,75 @@ def register_routes(router, server):
         )
         return JSONResponse({"task_id": task_id})
 
+    def naming_in_query(request: Request, picture_ids: list[int]) -> Request:
+        """*request* with *picture_ids* added to its query string as ``id=``.
+
+        The export task reads the pictures it names from the query string.
+        The copy shares the request's state, so the token scope and the
+        library lease stay the caller's.
+        """
+        query = [
+            *request.query_params.multi_items(),
+            *(("id", str(pid)) for pid in picture_ids),
+        ]
+        return Request(
+            dict(request.scope, query_string=urlencode(query).encode()),
+            request.receive,
+        )
+
+    @router.post(
+        "/pictures/export",
+        summary="Start picture export job for a selection",
+        description=(
+            "GET /pictures/export for the pictures named in the body, which "
+            "a selection of any size fits in. The options are the GET's "
+            "query parameters."
+        ),
+        response_model=ExportStartResponse,
+    )
+    def export_selection_zip(
+        request: Request,
+        background_tasks: BackgroundTasks,
+        selection: ExportSelection,
+        options: dict = Depends(export_options),
+    ):
+        return export_pictures_zip(
+            naming_in_query(request, selection.picture_ids),
+            background_tasks,
+            query=None,
+            set_id=None,
+            threshold=0.0,
+            **options,
+        )
+
+    @router.post(
+        "/pictures/export/folder/selection",
+        summary="Start picture export-to-folder job for a selection",
+        description=(
+            "POST /pictures/export/folder for the pictures named in the body, "
+            "which a selection of any size fits in. The destination and the "
+            "options are that route's query parameters, and its checks on "
+            "the destination apply."
+        ),
+        response_model=ExportStartResponse,
+    )
+    def export_selection_folder(
+        request: Request,
+        background_tasks: BackgroundTasks,
+        selection: ExportSelection,
+        destination: str = Query(...),
+        options: dict = Depends(export_options),
+    ):
+        return export_pictures_folder(
+            naming_in_query(request, selection.picture_ids),
+            background_tasks,
+            destination=destination,
+            query=None,
+            set_id=None,
+            threshold=0.0,
+            **options,
+        )
+
     @router.post(
         "/pictures/share-copies",
         summary="Make share-ready copies of pictures",
@@ -644,5 +768,39 @@ def register_routes(router, server):
         return FileResponse(
             task["file_path"],
             filename=filename,
+            headers={"X-Content-Type-Options": "nosniff"},
             background=BackgroundTask(discard_export, task_id, task),
         )
+
+    @router.post(
+        "/pictures/export/cancel/{task_id}",
+        summary="Cancel export job",
+        description=(
+            "Stops a running export before its next picture. A ZIP export "
+            "removes the part it built; a folder export keeps the files it "
+            "already wrote and does not open the folder. An export that has "
+            "already ended is dropped with its ZIP. A folder export that has "
+            "written every picture is too late to stop and answers completed. "
+            "Only the credential that "
+            "started the export may cancel it; any other gets the 404 an "
+            "unknown task id gets."
+        ),
+        response_model=ExportCancelResponse,
+    )
+    def cancel_export(request: Request, task_id: str):
+        task = owned_export(request, task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        with EXPORT_CANCEL_LOCK:
+            status = task["status"]
+            # A folder export past its last cancel check is opening the
+            # folder. It runs on, and the status poll or the sweep collects it.
+            too_late = status == "in_progress" and task.get("finishing")
+            if too_late:
+                status = "completed"
+            else:
+                task["cancel_requested"] = True
+        if status != "in_progress" and not too_late:
+            discard_export(task_id, task)
+        logger.info("Export %s... cancel requested while %s", task_id[:8], status)
+        return {"status": status}

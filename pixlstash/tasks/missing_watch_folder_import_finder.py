@@ -21,7 +21,10 @@ from pixlstash.utils.library_roots import (
 )
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
-from pixlstash.utils.reference_folder_validator import resolve_and_validate_folder_path
+from pixlstash.utils.reference_folder_validator import (
+    folder_unreadable,
+    resolve_and_validate_folder_path,
+)
 
 from .base_task_finder import BaseTaskFinder
 from .watch_folder_import_task import WatchFolderImportTask
@@ -51,25 +54,6 @@ def watch_folder_missing(folder: str) -> bool:
     except OSError as exc:
         logger.debug("Watch folder %s reads as missing: %s", folder, exc)
         return True
-
-
-def _watch_folder_unreadable(resolved: str) -> bool:
-    """Whether the server may not list or enter the folder at *resolved*.
-
-    The folder is opened for listing rather than asked about with
-    ``os.access``: on Windows that reads only the read-only flag, not the
-    folder's access list, and on macOS it does not see a privacy (TCC) denial.
-    ``os.X_OK`` still applies: a folder the server may list but not enter
-    (POSIX ``r`` without ``x``) lists its names, but none of its files can be
-    opened.
-    """
-    try:
-        with os.scandir(resolved):
-            pass
-    except OSError as exc:
-        logger.debug("Watch folder %s cannot be listed: %s", resolved, exc)
-        return True
-    return not os.access(resolved, os.X_OK)
 
 
 def watch_folder_overlap_roots(vault) -> tuple[list[str], tuple[str, ...]] | None:
@@ -113,7 +97,7 @@ def watch_folder_refusal(
         gives them for the path rules.
     """
     resolved, refusal = resolve_and_validate_folder_path(entry.folder)
-    if refusal is None and _watch_folder_unreadable(resolved):
+    if refusal is None and folder_unreadable(resolved):
         refusal = UNREADABLE_WATCH_FOLDER_DETAIL
     if refusal is not None or overlap_roots is None:
         return resolved, refusal

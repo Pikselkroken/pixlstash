@@ -141,14 +141,23 @@ def create_router(server) -> APIRouter:
         )
         applied_ids = result.get("applied_picture_ids") or []
         if applied_ids:
+            origin_client_id = getattr(request.state, "origin_client_id", None)
             server.vault.notify(
                 EventType.CHANGED_PICTURES,
                 {
                     "picture_ids": applied_ids,
-                    "origin_client_id": getattr(
-                        request.state, "origin_client_id", None
-                    ),
+                    "origin_client_id": origin_client_id,
                     "change_kind": "updated",
+                },
+            )
+            # A move can change sets; the cards' set tabs read `set_ids`.
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": applied_ids,
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "updated",
+                    "fields": ["set_ids"],
                 },
             )
         return result

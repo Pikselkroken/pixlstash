@@ -2231,6 +2231,28 @@ def downgrade() -> None:
 '''
 
 
+_FAILING_MIGRATION = '''"""Add a column, then fail (test fixture only)."""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "9999_fail_after_a_column"
+down_revision = "{head}"
+branch_labels = None
+depends_on = None
+__all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
+
+
+def upgrade() -> None:
+    op.add_column("project", sa.Column("half_applied", sa.Integer()))
+    raise RuntimeError("the step after the column failed")
+
+
+def downgrade() -> None:
+    op.drop_column("project", "half_applied")
+'''
+
+
 def _database_at_head_with_a_character_in_a_project(db_path):
     """Upgrade *db_path* to head and give it one valid character -> project row."""
     result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", MIGRATIONS_DIR)
@@ -2247,10 +2269,13 @@ def _database_at_head_with_a_character_in_a_project(db_path):
 
 
 @contextlib.contextmanager
-def _migration_tree_that_breaks_a_foreign_key(db_path):
-    """A copy of the real migration tree with one FK-breaking migration on top."""
-    with contextlib.closing(sqlite3.connect(db_path)) as conn:
-        head = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+def _migration_tree_with(source):
+    """A copy of the real migration tree with the migration *source* on top."""
+    from alembic.script import ScriptDirectory
+
+    head = ScriptDirectory(
+        os.path.join(MIGRATIONS_DIR, "migrations")
+    ).get_current_head()
 
     with tempfile.TemporaryDirectory() as tree:
         shutil.copytree(
@@ -2262,11 +2287,11 @@ def _migration_tree_that_breaks_a_foreign_key(db_path):
             os.path.join(tree, "alembic.ini"),
         )
         with open(
-            os.path.join(tree, "migrations", "versions", "9999_break_a_foreign_key.py"),
+            os.path.join(tree, "migrations", "versions", "9999_on_top.py"),
             "w",
             encoding="utf-8",
         ) as handle:
-            handle.write(_BREAKING_MIGRATION.format(head=head))
+            handle.write(source.format(head=head))
         yield tree
 
 
@@ -2287,7 +2312,7 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
         db_path = os.path.join(tmp, "vault.db")
         _database_at_head_with_a_character_in_a_project(db_path)
 
-        with _migration_tree_that_breaks_a_foreign_key(db_path) as tree:
+        with _migration_tree_with(_BREAKING_MIGRATION) as tree:
             config = Config(os.path.join(tree, "alembic.ini"))
             config.set_main_option("script_location", os.path.join(tree, "migrations"))
             config.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
@@ -2325,6 +2350,48 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
             )
 
 
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "new"])
+def test_a_migration_that_fails_part_way_leaves_no_schema_change_behind(existing):
+    """A schema change made before a run fails must be rolled back with it.
+
+    Otherwise the next start runs the same migration on a half-changed schema
+    and fails at the statement that already went through, on every start.
+    Only a data change makes the SQLite driver open a transaction, so the run
+    under test changes only the schema before it fails. A new library runs
+    every migration, so its failure comes after many that succeeded.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    from pixlstash.database import create_configured_engine
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        if existing:
+            _database_at_head_with_a_character_in_a_project(db_path)
+
+        with _migration_tree_with(_FAILING_MIGRATION) as tree:
+            config = Config(os.path.join(tree, "alembic.ini"))
+            config.set_main_option("script_location", os.path.join(tree, "migrations"))
+
+            engine = create_configured_engine(db_path)
+            try:
+                with engine.connect() as conn:
+                    if existing:
+                        # As database._run_migrations hands an existing library
+                        # over: inspected, with its transaction left open.
+                        conn.exec_driver_sql("SELECT 1")
+                    config.attributes["connection"] = conn
+                    with pytest.raises(RuntimeError, match="the step after the column"):
+                        command.upgrade(config, "head")
+            finally:
+                engine.dispose()
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(project)")}
+        assert "half_applied" not in columns, "the failed run's column was committed"
+
+
 def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
     """The guard must not be gated on enforcement having been on.
 
@@ -2339,7 +2406,7 @@ def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
         db_path = os.path.join(tmp, "vault.db")
         _database_at_head_with_a_character_in_a_project(db_path)
 
-        with _migration_tree_that_breaks_a_foreign_key(db_path) as tree:
+        with _migration_tree_with(_BREAKING_MIGRATION) as tree:
             result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", tree)
 
         assert result.returncode != 0, (
@@ -2537,6 +2604,7 @@ def _schema_and_rows(conn, known=None):
                 "WHERE type IN ('index', 'trigger', 'view')"
             ).fetchall()
             if not names_a_new_table(row)
+            and (known is None or row[1] not in _DEPENDENTS_ADDED_AFTER_0156)
         ),
         "columns": columns,
         "foreign_keys": {
@@ -2561,6 +2629,10 @@ def _schema_and_rows(conn, known=None):
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
+
+# Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
+_DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
+_DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
@@ -2795,6 +2867,56 @@ def test_0164_turns_segment_boxes_onto_the_picture_as_shown():
     assert boxes == expected
 
 
+def test_0164_downgrade_turns_the_boxes_back_and_a_second_upgrade_matches_the_first():
+    """Downgrading puts each turned box back where it was stored, so the build
+    before 0164 draws it right and upgrading again does not turn it twice.
+    """
+    stored_box = [5, 3, 17, 9]
+    photo = dict(format="JPEG", is_video=0, width=40, height=24)
+    pictures = {f"o{o}.jpg": dict(photo, orientation=o) for o in range(1, 9)}
+    pictures["turned.tif"] = dict(photo, format="TIFF", orientation=6)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        _seed_segment_boxes(db_path, pictures, stored_box)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        turned = _segment_boxes(db_path)
+
+        down = run_alembic(
+            ["downgrade", _REVISION_BEFORE_BOX_TURN], db_url, MIGRATIONS_DIR
+        )
+        assert down.returncode == 0, down.stderr
+        assert _segment_boxes(db_path) == dict.fromkeys(pictures, stored_box)
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        assert _segment_boxes(db_path) == turned
+
+
+def test_0164_leaves_a_segment_row_with_no_box_alone():
+    """A Segment row with a NULL box, on a photo whose boxes 0164 turns, is
+    kept as it is and does not stop the upgrade.
+    """
+    photo = dict(format="JPEG", is_video=0, width=40, height=24, orientation=6)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        _seed_segment_boxes(db_path, {"unboxed.jpg": photo}, [5, 3, 17, 9])
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("UPDATE detection SET bbox = NULL")
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute("SELECT bbox FROM detection").fetchall() == [(None,)]
+
+
 def test_0164_deletes_the_segment_boxes_of_a_rotated_picture():
     """A picture named by a rotate in the operation log loses its Segment rows,
     whatever its orientation; a picture no rotate names keeps its row.
@@ -2834,3 +2956,30 @@ def test_0164_deletes_the_segment_boxes_of_a_rotated_picture():
         up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         assert _segment_boxes(db_path) == {"kept.jpg": box}
+
+
+def test_0165_clears_every_stored_metadata_hash():
+    """The hash leaves out the columns PixlStash recalculates, so a hash stored
+    before 0165 is cleared and computed again with the current skip set."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn, "picture", file_path="hashed.png", metadata_hash="ab" * 32
+            )
+            conn.execute(
+                "UPDATE alembic_version "
+                "SET version_num = '0164_turn_segment_boxes_upright'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            stored = conn.execute("SELECT metadata_hash FROM picture").fetchall()
+        assert stored == [(None,)]
