@@ -822,10 +822,6 @@ describe("the lightbox Edit tab", () => {
     expect(wrapper.vm.paint.tool.value).toBe("brush");
     press("x");
     expect(wrapper.vm.paint.tool.value).toBe("brush");
-    // Change has no toolbox to put the brush down with.
-    wrapper.vm.editWhat = "change";
-    await flush();
-    expect(wrapper.vm.paint.tool.value).toBeNull();
   });
 
   it("wears the edit glyph, not the workflow one", async () => {

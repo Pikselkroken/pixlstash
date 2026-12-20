@@ -6122,8 +6122,6 @@ watch(
 );
 watch(editWhat, (what) => {
   if (what !== "change" && facePick.state.active) facePick.stop();
-  // Its toolbox goes with Skin when there is no ComfyUI.
-  if (what === "change" && !comfyuiConfigured.value) paint.setTool(null);
 });
 watch(
   () => runDialogStore.facePickAgain,

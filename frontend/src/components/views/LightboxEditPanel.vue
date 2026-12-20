@@ -882,6 +882,14 @@ const nothingToRun = computed(
     (!loading.value && !loadError.value && !cards.value.length),
 );
 
+// With nothing to run, the toolbox goes with Skin: put its tool down too.
+watch(
+  () => props.what,
+  (what) => {
+    if (what === "change" && nothingToRun.value) props.paint?.setTool(null);
+  },
+);
+
 const chosenCard = computed(
   () => cards.value.find((card) => card.id === workflowId.value) || null,
 );

@@ -1561,11 +1561,15 @@ describe("the Edit tab's What and Scope", () => {
   });
 
   // Body freckles are drawn in the selection and need no ComfyUI.
-  it("without ComfyUI, Skin has the mark tools, Clear and Undo stroke, but no Extend", async () => {
+  it.each([
+    ["ComfyUI", false],
+    ["an edit workflow", true],
+  ])("without %s, Skin has the mark tools, Clear and Undo stroke, but no Extend", async (_, comfyuiConfigured) => {
+    listWorkflowCards.mockResolvedValue({ cards: [] });
     const paint = fakePaint([RECT]);
     const wrapper = await mountPanel({
       paint,
-      comfyuiConfigured: false,
+      comfyuiConfigured,
       what: "skin",
       slots: { skin: SKIN },
     });
@@ -1579,6 +1583,9 @@ describe("the Edit tab's What and Scope", () => {
     expect(paint.undo).toHaveBeenCalled();
     // Nothing to run, so no Run.
     expect(wrapper.text()).not.toContain("Run edit");
+    // Change has no toolbox to put the brush down with.
+    await wrapper.setProps({ what: "change" });
+    expect(paint.setTool).toHaveBeenLastCalledWith(null);
   });
 
   it("with a selection the scope counts its areas, and Undo stroke stays in every What", async () => {
