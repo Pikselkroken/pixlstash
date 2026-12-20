@@ -48,7 +48,7 @@ KINDS = ("freckles", "moles", "blemishes")
 # ---- the drawing rules (stored in each layer's ``draw`` entry) -------------------------------------------------
 
 FRECKLE_RULE = dict(
-    reference_strength=0.93,  # mean |dL*| on map skin the strength dial scales to
+    reference_strength=0.8987,  # mean |dL*| on map skin the strength dial scales to
     map_amount=0.24,  # the saved map alone, as a share of a real freckled face's visible freckles
     half_amount=0.67,  # the judged "half" face; twice its program share (amount 1.10) is the full face
     nose_default=0.3,
@@ -186,6 +186,10 @@ FRECKLE_RULE = dict(
         },
         by_skin=1.0,
     ),
+    # The share of the darkness log-normal drawn: everything below this percentile, so none is darker than the Darkness
+    # setting's top end. The few past it, up to three times as dark, stood out from the rest and were three times as
+    # many as on real faces. A layer saved without this entry draws them as before it.
+    depth_top=0.95,
     # How much of their colour freckles gain on a skin tone: the share of the dial's tint at five base tones (the
     # face's median L*, face_tone), linear between them and level past the ends. Measured on 93 people: from about
     # L* 55 up freckles gain the same colour per unit of darkening, and below it less and less, down to none at 40,
@@ -862,7 +866,7 @@ def _scatter(rng, counts, masks, tries, r, vary=None, weight=None):
 
 # A freckle's darkness (and its size, _size_at) by the measured rule is log-normal, as real freckles' are (a photo of intense freckles: KS
 # 0.033 against a log-normal above the detector's cut; a normal does not fit at all): many faint ones, a few far
-# stronger. The Darkness ends are its 5th and 95th percentiles; none passes the slider's top.
+# stronger. The Darkness ends are its 5th and 95th percentiles, and the rule's depth_top cuts it there.
 DEPTH_ENDS_Z = 1.6449
 SIZE_TOP_SHARE = 0.95  # the share of the size log-normal drawn: everything below its 95th percentile, the top end
 
@@ -874,7 +878,7 @@ def _depth_at(u, ends, r):
     if "measured" not in r or lo <= 0 or hi <= lo:
         return lo + (hi - lo) * u
     sigma = np.log(hi / lo) / (2 * DEPTH_ENDS_Z)
-    z = ndtri(np.clip(u, 1e-9, 1 - 1e-9))
+    z = ndtri(np.clip(u * r.get("depth_top", 1.0), 1e-9, 1 - 1e-9))
     return np.minimum(
         np.sqrt(lo * hi) * np.exp(sigma * z), FRECKLE_RANGES["darkness"][1]
     )
@@ -1746,7 +1750,16 @@ def pin_freckle_rule(layer):
     if "measured" not in layer["draw"]:
         for key in ("underside", "nose_fit"):
             layer["draw"].setdefault(key, today[key])
-    for key in ("dials", "centre", "hairline", "measured", "haze", "bunch", "tone"):
+    for key in (
+        "dials",
+        "centre",
+        "hairline",
+        "measured",
+        "haze",
+        "bunch",
+        "depth_top",
+        "tone",
+    ):
         layer["draw"].setdefault(key, today[key])
 
 

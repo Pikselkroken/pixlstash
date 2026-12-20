@@ -1983,7 +1983,7 @@ combined, 0 pixels different.
   mm, where the photos had no skin), and it replaces the centre rule's Gaussian as the program freckles' weight
   (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
   log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
-  shares are the measured ones, the freckle map's dots are placed by the same density (`build.placement`, program v7), and new layers
+  shares are the measured ones, the freckle map's dots are placed by the same density (`build.placement`, program v8, which also leaves out the darkest 5 % of its dots), and new layers
   take Subtle's Size 0.31-1.15 mm, Darkness 0.0115-0.127 and Colour 0.47-1.8 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
   The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
@@ -2045,9 +2045,9 @@ combined, 0 pixels different.
   blended into its neighbours over `NOSE_DENSITY_BLEND` map px.
 - **A program freckle's size and darkness are log-normal** (`layers._size_at`, `_depth_at`), as real freckles' are
   (a photo of intense freckles: log-normal above the detector's cut, KS 0.033 for strength; a normal does not fit):
-  many small, faint ones and a few larger, stronger ones. The slider ends are the 5th and 95th percentiles; a few
-  freckles are darker than the top Darkness end (none past the slider's top), and sizes are drawn only up to the
-  top Size end (`SIZE_TOP_SHARE`), as the few past it read as splats. A layer saved before the measured entry draws
+  many small, faint ones and a few larger, stronger ones. The slider ends are the 5th and 95th percentiles, and
+  both are drawn only up to the top end (`SIZE_TOP_SHARE`, and the rule's `depth_top` for darkness): the few past it
+  read as splats, or stood out far darker than any other. A layer saved before `depth_top` keeps its dark ones. A layer saved before the measured entry draws
   evenly between the ends, as it did. The rule's stored `size_t` skew is no longer read.
 - **Program freckles are stamped in batches** (`layers._stamp_many`). Their ellipses are worked out for all of
   them at once (`_picture_ellipses`), then each batch of one window size gets its coverage, outline, blur (a

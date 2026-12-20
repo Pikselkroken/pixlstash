@@ -1135,7 +1135,15 @@ def test_large_ones_paler_and_the_edges_dial():
 
 
 def test_a_layer_saved_before_the_measured_entry_keeps_drawing_and_takes_it_when_changed():
-    new = ("measured", "haze", "bunch", "underside", "nose_fit", "tone")
+    new = (
+        "measured",
+        "haze",
+        "bunch",
+        "underside",
+        "nose_fit",
+        "depth_top",
+        "tone",
+    )
     layer = _without(_layers("0" * 64)[0], *new)
     check_layer(layer)
     L.pin_freckle_rule(layer)
@@ -1853,11 +1861,13 @@ def test_freckle_darkness_and_size_are_log_normal_between_the_slider_ends():
     u = np.random.default_rng(3).random(100000)
     ends = (0.01, 0.15)
     v = L._depth_at(u, ends, r)
-    p5, p50, p95 = np.percentile(v, [5, 50, 95])
-    assert abs(p5 / ends[0] - 1) < 0.03 and abs(p95 / ends[1] - 1) < 0.03
-    assert abs(p50 / np.sqrt(ends[0] * ends[1]) - 1) < 0.03  # the middle on a log scale
-    assert 0.03 < (v > ends[1]).mean() < 0.07  # a few stronger than the top end...
-    assert v.max() <= L.FRECKLE_RANGES["darkness"][1]  # ...none past the slider's top
+    whole = np.percentile(v, [5 / 0.95, 50 / 0.95])  # of the whole log-normal, uncut
+    np.testing.assert_allclose(whole, (ends[0], np.sqrt(ends[0] * ends[1])), rtol=0.03)
+    assert v.max() <= ends[1]  # none darker than the top end: the few past it stood out
+    # A layer saved before that cut keeps its few stronger ones, up to the slider's top.
+    old = L._depth_at(u, ends, _without({"draw": r}, "depth_top")["draw"])
+    assert 0.03 < (old > ends[1]).mean() < 0.07
+    assert old.max() <= L.FRECKLE_RANGES["darkness"][1]
     # Sizes: the same log-normal, drawn only up to the top end (the few past it read as splats).
     v = L._size_at(u, 0.28, 3.7, r)
     assert abs(np.percentile(v, 5) / 0.28 - 1) < 0.03 and v.max() <= 3.7
