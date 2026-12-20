@@ -362,10 +362,11 @@ LEGACY_AMOUNT_TOP = 4.0
 # The size dial grows a freckle by at most this factor. Past it, the largest few read as flat ovals. A code limit,
 # not a stored number, so it holds for saved layers too.
 MAX_GROWTH = 2.0
-# The face parser's classes that are not skin (CelebAMask-HQ): background, eyes, glasses, earring, mouth, lips,
-# necklace, clothes, hair and hat. Freckles are kept off them; skin, nose, ears, neck and brows keep them: real
-# freckles carry on under the brows and show between the hairs (fade_on_brow_hair keeps the hairs themselves).
-NOT_SKIN_CLASSES = [0, 4, 5, 6, 9, 11, 12, 13, 15, 16, 17, 18]
+# The face parser's classes that are not skin (CelebAMask-HQ): background, eyes, glasses, earring, mouth (the
+# inside: teeth and tongue), necklace, clothes, hair and hat. Freckles are kept off them; skin, nose, ears, neck,
+# brows and lips keep them: real freckles carry on under the brows and show between the hairs (fade_on_brow_hair
+# keeps the hairs themselves), and run up to the lip line and onto the lips.
+NOT_SKIN_CLASSES = [0, 4, 5, 6, 9, 11, 15, 16, 17, 18]
 SKIN_FEATHER = (
     0.01  # x the face's width: how far freckles fade in from where the skin ends
 )

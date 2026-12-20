@@ -1066,7 +1066,9 @@ def test_the_measured_density_places_freckles_as_real_faces_have_them():
     d = _per_cm2(
         default_rule("freckles"),
         ["inner cheek", "outer cheek", "side cheek", "wing", "tip"],
-        [(s, s + 1) for s in range(1, 31)],  # the tip is small: a few draws are noise
+        # The tip is small: over 25 draws its share of the inner cheek's density varies by about 0.04, so 200
+        # keep the bounds several spreads from the mean (0.53 of the inner cheek with freckles on the lips).
+        [(s, s + 1) for s in range(1, 201)],
     )
     assert d["wing"] < 0.5 * d["inner cheek"], d
     assert 0.45 * d["inner cheek"] < d["tip"] < 0.85 * d["inner cheek"], d
@@ -1763,10 +1765,31 @@ def test_freckles_are_not_cut_away_round_the_mesh_brows():
     assert SM.freckle_skin()[brows].mean() > 0.9 and L.face_ground()[brows].mean() > 0.9
     P = G.PAD
     assert SM.extension_weight()[P : P + G.MAP, P : P + G.MAP][brows].mean() > 0.9
-    # The eyes and lips stay cut out.
+    # The eyes stay cut out.
     eyes = np.zeros((G.MAP, G.MAP), np.uint8)
     cv2.fillPoly(eyes, [G.UV_PX[SM.LOOPS["eye_l"]].astype(np.int32)], 1)
     assert SM.freckle_skin()[eyes > 0].mean() < 0.1
+
+
+def test_freckles_reach_onto_the_lips_but_not_into_the_mouth():
+    # On freckled faces the spots run up to the lip line and some lie on the lips: the map cuts only the mouth
+    # opening, and the face parser keeps freckles off the inside of the mouth but not off the lips.
+    assert 11 in L.NOT_SKIN_CLASSES
+    assert 12 not in L.NOT_SKIN_CLASSES and 13 not in L.NOT_SKIN_CLASSES
+    lips = np.zeros((G.MAP, G.MAP), np.uint8)
+    cv2.fillPoly(lips, [G.UV_PX[SM.LOOPS["lips"]].astype(np.int32)], 1)
+    mouth = np.zeros((G.MAP, G.MAP), np.uint8)
+    cv2.fillPoly(mouth, [G.UV_PX[SM.LOOPS["mouth"]].astype(np.int32)], 1)
+    red = (lips > 0) & (cv2.dilate(mouth, np.ones((25, 25), np.uint8)) == 0)
+    assert SM.freckle_skin()[red].mean() > 0.9 and L.face_ground()[red].mean() > 0.9
+    P = G.PAD
+    assert SM.extension_weight()[P : P + G.MAP, P : P + G.MAP][red].mean() > 0.9
+    assert SM.freckle_skin()[mouth > 0].mean() < 0.5
+    # Moles, blemishes and stored maps keep the whole lips cut, unchanged by the mouth loop.
+    assert SM.skin_mask()[lips > 0].mean() < 0.1
+    without_mouth = tuple(k for k in SM.LOOPS if k != "mouth")
+    assert np.array_equal(SM.skin_mask(), SM.skin_mask(SM.EDGE_ERODE, without_mouth))
+    assert np.array_equal(SM.map_weight(), SM.map_weight(without_mouth))
 
 
 def test_face_freckles_reach_the_upper_eyelids():
