@@ -146,6 +146,28 @@ def test_reject_prediction_does_not_add_tag():
         gc.collect()
 
 
+def test_a_tag_with_a_slash_can_be_confirmed_and_rejected():
+    temp_dir, client, server = _setup()
+    try:
+        pic_id = _upload_picture(client)
+        _seed_prediction(server, pic_id, "fate/zero", status="REJECTED")
+        url = f"/pictures/{pic_id}/tag_predictions/fate%2Fzero"
+
+        resp = client.post(f"{url}/confirm")
+        assert resp.status_code == 200, resp.text
+        tags = client.get(f"/pictures/{pic_id}/tags").json()["tags"]
+        assert "fate/zero" in {t["tag"] for t in tags}
+
+        resp = client.post(f"{url}/reject")
+        assert resp.status_code == 200, resp.text
+        (row,) = client.get(f"/pictures/{pic_id}/tag_predictions").json()
+        assert (row["tag"], row["status"]) == ("fate/zero", "REJECTED")
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_delete_tag_predictions():
     temp_dir, client, server = _setup()
     try:

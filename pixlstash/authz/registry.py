@@ -1301,10 +1301,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("DELETE", "/api/v1/pictures/{id}/tags"): RoutePolicy(_PIC, id_param="id"),
     # ── tag_predictions.py: #504 mutators (enforce_picture_scope) ────────────
     ("GET", "/api/v1/pictures/{id}/tag_predictions"): RoutePolicy(_PIC, id_param="id"),
-    ("POST", "/api/v1/pictures/{id}/tag_predictions/{tag}/confirm"): RoutePolicy(
+    ("POST", "/api/v1/pictures/{id}/tag_predictions/{tag:path}/confirm"): RoutePolicy(
         _PIC, id_param="id"
     ),
-    ("POST", "/api/v1/pictures/{id}/tag_predictions/{tag}/reject"): RoutePolicy(
+    ("POST", "/api/v1/pictures/{id}/tag_predictions/{tag:path}/reject"): RoutePolicy(
         _PIC, id_param="id"
     ),
     ("POST", "/api/v1/pictures/{id}/tag_predictions/delete"): RoutePolicy(

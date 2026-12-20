@@ -182,7 +182,7 @@ def create_router(server) -> APIRouter:
         }
 
     @router.post(
-        "/pictures/{id}/tag_predictions/{tag}/confirm",
+        "/pictures/{id}/tag_predictions/{tag:path}/confirm",
         summary="Confirm a tag prediction",
         description=(
             "Marks the prediction as CONFIRMED and ensures a corresponding row "
@@ -245,7 +245,7 @@ def create_router(server) -> APIRouter:
         return {"status": "confirmed", "tag": tag}
 
     @router.post(
-        "/pictures/{id}/tag_predictions/{tag}/reject",
+        "/pictures/{id}/tag_predictions/{tag:path}/reject",
         summary="Reject a tag prediction",
         description=(
             "Marks the prediction as REJECTED, writing a durable human NEG label "
