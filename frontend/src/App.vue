@@ -845,18 +845,21 @@ function offerLoosePictures() {
 // ── The Guide's welcome (#2825) ─────────────────────────────────────────────
 // Decided once the owner's config and the library's first count are in, and
 // only once nothing else is asking for the screen: the library mapping
-// wizard and the telemetry question come first.
+// wizard and the telemetry question come first. The question waits on its
+// answer, not only on its dialog, which opens a request after the config.
 const libraryEmpty = ref(null);
 watch(
   [
     () => guide.configLoaded,
     libraryEmpty,
     librarySettled,
+    () => userPrefsStore.telemetryConsentPrompted,
     telemetryConsentOpen,
     () => mappingStore.wizardOpen,
   ],
-  ([loaded, empty, settled, consentOpen, mapping]) => {
-    if (!loaded || empty === null || !settled || consentOpen || mapping) return;
+  ([loaded, empty, settled, answered, consentOpen, mapping]) => {
+    if (!loaded || empty === null || !settled) return;
+    if (!answered || consentOpen || mapping) return;
     guide.evaluateWelcome({ libraryEmpty: empty });
   },
 );
