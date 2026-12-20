@@ -13,6 +13,10 @@ The second table is throughput: a batch of pictures prepared one after
 another, then several at a time on a thread per core. Python's several at a
 time is a thread pool, as the backend's WD14 loader uses; Pillow, OpenCV and
 libpixlstash all release the GIL while they work.
+
+libpixlstash is given ``np.asarray(picture)``, as the backend would give it,
+and copies it in. Making that array is a copy inside Pillow, so its cost is
+shown on its own line.
 """
 
 import os
@@ -50,8 +54,8 @@ def main() -> None:
     rng = np.random.default_rng(0)
     print(f"{'picture':22} {'step':6} {'python':>9} {'py 1 thread':>12} {'rust':>8}")
     for label, (h, w) in SIZES.items():
-        pixels = _pictures(rng, h, w)
-        picture = Image.fromarray(pixels)
+        picture = Image.fromarray(_pictures(rng, h, w))
+        pixels = np.asarray(picture)
         cv2.setNumThreads(-1)
         clip_py = best(clip_preprocess_py, picture)
         wd14_py = best(ImageLoadingDatasetPrepper.preprocess_image, picture)
@@ -63,6 +67,9 @@ def main() -> None:
         print(f"{label:22} {'CLIP':6} {clip_py:8.1f}  {clip_py:11.1f}  {clip_rs:7.1f}")
         print(
             f"{label:22} {'WD14':6} {wd14_py:8.1f}  {wd14_py_1:11.1f}  {wd14_rs:7.1f}"
+        )
+        print(
+            f"{label:22} {'asarray':6} {'':>8}  {'':>11}  {best(np.asarray, picture):7.1f}"
         )
 
     throughput(rng)
@@ -84,8 +91,8 @@ def throughput(rng) -> None:
     cv2.setNumThreads(-1)
     pool = ThreadPoolExecutor(max_workers=cores)
     for label, (h, w) in SIZES.items():
-        pixels = [_pictures(rng, h, w) for _ in range(BATCH)]
-        pictures = [Image.fromarray(p) for p in pixels]
+        pictures = [Image.fromarray(_pictures(rng, h, w)) for _ in range(BATCH)]
+        pixels = [np.asarray(p) for p in pictures]
         rate = lambda ms: BATCH / ms * 1000  # noqa: E731
         for step, py_fn, rs_fn, rs_batch in (
             (

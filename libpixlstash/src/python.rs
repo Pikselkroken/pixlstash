@@ -5,6 +5,13 @@
 //! memory layout. Each function
 //! releases the GIL while it works, so loader threads run in parallel.
 //!
+//! Every picture is copied while the GIL is held, before any work starts.
+//! Reading numpy's memory in place with the GIL released is not safe, even
+//! for a read-only array over a `bytes` object: numpy can make a writeable
+//! array over the same `bytes` (an unpickled array is one), and
+//! `ndarray.__setstate__` can free the `bytes` from another thread. Both
+//! were shown in review, the second as a crash.
+//!
 //! The `_batch` functions prepare many pictures at once, one picture per
 //! thread at a time. That is where the threads go: one picture's work is
 //! small and already uses vector instructions, and pictures are independent,
@@ -19,16 +26,26 @@ use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedA
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::image::{Image, ImageError, check_size};
+use crate::image::{Image, ImageError, ImageView, check_size};
 use crate::{opencv, orient, pillow, preprocess};
 
 fn value_error(err: ImageError) -> PyErr {
     PyValueError::new_err(err.to_string())
 }
 
-/// Copy a numpy array into an [`Image`], and say whether it had a channel
-/// axis, so the result can be given back in the same shape.
-fn to_image(array: &PyReadonlyArrayDyn<'_, u8>) -> PyResult<(Image, bool)> {
+/// Copy a numpy array's pixels into `buffer`, reusing its memory, and say
+/// whether the array had a channel axis, so the result can be given back in
+/// the same shape.
+///
+/// A C-ordered array is copied in one go. Any other is read in logical order,
+/// so a reversed, sliced or Fortran-ordered view works too. (`as_slice`
+/// alone would also take a Fortran-ordered array, whose memory is not in row
+/// order.)
+///
+/// A reused buffer matters for large pictures: much of the cost of copying
+/// into a fresh 36 MB buffer is the kernel handing out its pages, and the
+/// copy is made while the GIL is held, so other threads wait for it.
+fn copy_pixels(array: &PyReadonlyArrayDyn<'_, u8>, mut buffer: Vec<u8>) -> PyResult<(Image, bool)> {
     let shape = array.shape().to_vec();
     let (height, width, channels, has_axis) = match shape.as_slice() {
         [h, w] => (*h, *w, 1, false),
@@ -39,14 +56,28 @@ fn to_image(array: &PyReadonlyArrayDyn<'_, u8>) -> PyResult<(Image, bool)> {
             )));
         }
     };
-    // A contiguous array is copied in one go; any other view is read in
-    // logical order, so a reversed or sliced view works too.
-    let data: Vec<u8> = match array.as_slice() {
-        Ok(slice) => slice.to_vec(),
-        Err(_) => array.as_array().iter().copied().collect(),
-    };
-    let image = Image::new(width, height, channels, data).map_err(value_error)?;
+    buffer.clear();
+    if array.is_c_contiguous()
+        && let Ok(slice) = array.as_slice()
+    {
+        buffer.extend_from_slice(slice);
+    } else {
+        buffer.extend(array.as_array().iter().copied());
+    }
+    let image = Image::new(width, height, channels, buffer).map_err(value_error)?;
     Ok((image, has_axis))
+}
+
+/// [`copy_pixels`] into a new buffer, for a `uint8` array given as `object`.
+///
+/// rust-numpy's read borrow of the array is released here, before the caller
+/// releases the GIL. Held across that, it panicked when it was released: if
+/// another thread had swapped the array's memory meanwhile (with
+/// `__setstate__`), rust-numpy no longer found its record of the borrow, and
+/// a panic while releasing it aborts the process.
+fn to_image(object: &Bound<'_, PyAny>) -> PyResult<(Image, bool)> {
+    let array = object.extract::<PyReadonlyArrayDyn<'_, u8>>()?;
+    copy_pixels(&array, Vec::new())
 }
 
 /// Give an [`Image`] back as a numpy array.
@@ -83,7 +114,7 @@ fn to_float_array<'py>(
 #[pyo3(signature = (image, width, height, filter = "bicubic"))]
 fn resize_pillow<'py>(
     py: Python<'py>,
-    image: PyReadonlyArrayDyn<'py, u8>,
+    image: Bound<'py, PyAny>,
     width: usize,
     height: usize,
     filter: &str,
@@ -100,8 +131,8 @@ fn resize_pillow<'py>(
     let (img, axis) = to_image(&image)?;
     let out = py
         .detach(|| match filter {
-            Some(filter) => pillow::resize(&img, width, height, filter),
-            None => pillow::resize_nearest(&img, width, height),
+            Some(filter) => pillow::resize(img.view(), width, height, filter),
+            None => pillow::resize_nearest(img.view(), width, height),
         })
         .map_err(value_error)?;
     to_array(py, out, axis)
@@ -111,13 +142,13 @@ fn resize_pillow<'py>(
 #[pyfunction]
 fn resize_area<'py>(
     py: Python<'py>,
-    image: PyReadonlyArrayDyn<'py, u8>,
+    image: Bound<'py, PyAny>,
     width: usize,
     height: usize,
 ) -> PyResult<Bound<'py, PyArrayDyn<u8>>> {
     let (img, axis) = to_image(&image)?;
     let out = py
-        .detach(|| opencv::resize_area(&img, width, height))
+        .detach(|| opencv::resize_area(img.view(), width, height))
         .map_err(value_error)?;
     to_array(py, out, axis)
 }
@@ -127,12 +158,12 @@ fn resize_area<'py>(
 #[pyfunction]
 fn exif_transpose<'py>(
     py: Python<'py>,
-    image: PyReadonlyArrayDyn<'py, u8>,
+    image: Bound<'py, PyAny>,
     orientation: u16,
 ) -> PyResult<Bound<'py, PyArrayDyn<u8>>> {
     let (img, axis) = to_image(&image)?;
     let out = py
-        .detach(|| orient::exif_transpose(&img, orientation))
+        .detach(|| orient::exif_transpose(img.view(), orientation))
         .map_err(value_error)?;
     to_array(py, out, axis)
 }
@@ -146,12 +177,12 @@ fn exif_transpose<'py>(
 #[pyo3(signature = (image, nearest = false))]
 fn clip_preprocess<'py>(
     py: Python<'py>,
-    image: PyReadonlyArrayDyn<'py, u8>,
+    image: Bound<'py, PyAny>,
     nearest: bool,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
     let (img, _) = to_image(&image)?;
     let out = py
-        .detach(|| preprocess::clip_preprocess(&img, nearest))
+        .detach(|| preprocess::clip_preprocess(img.view(), nearest))
         .map_err(value_error)?;
     let side = preprocess::CLIP_IMAGE_SIZE;
     to_float_array(py, out, vec![3, side, side])
@@ -163,12 +194,12 @@ fn clip_preprocess<'py>(
 #[pyo3(signature = (image, size = preprocess::WD14_IMAGE_SIZE))]
 fn wd14_preprocess<'py>(
     py: Python<'py>,
-    image: PyReadonlyArrayDyn<'py, u8>,
+    image: Bound<'py, PyAny>,
     size: usize,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
     let (img, _) = to_image(&image)?;
     let out = py
-        .detach(|| preprocess::wd14_preprocess(&img, size))
+        .detach(|| preprocess::wd14_preprocess(img.view(), size))
         .map_err(value_error)?;
     to_float_array(py, out, vec![size, size, 3])
 }
@@ -190,8 +221,8 @@ fn batch_threads(threads: Option<usize>, n: usize) -> PyResult<usize> {
 /// one buffer of `per` values per picture.
 ///
 /// Each thread takes the next picture, holds the GIL only to copy it in,
-/// and prepares it without the GIL. So the pictures are not all copied up
-/// front, and memory grows by one picture per thread, not by the batch.
+/// and prepares it without the GIL. So the pictures are never all copied up
+/// front: one per thread is, into a buffer the thread reuses.
 ///
 /// If a picture fails, the batch stops. The `ValueError` names the lowest
 /// failing picture among those started, with the original error as its
@@ -204,7 +235,7 @@ fn run_batch<F>(
     work: F,
 ) -> PyResult<Vec<f32>>
 where
-    F: Fn(usize, &Image) -> Result<Vec<f32>, ImageError> + Sync,
+    F: Fn(usize, ImageView<'_>) -> Result<Vec<f32>, ImageError> + Sync,
 {
     let n = images.len();
     let threads = batch_threads(threads, n)?;
@@ -231,6 +262,7 @@ where
             std::thread::scope(|scope| {
                 for _ in 0..threads {
                     scope.spawn(|| {
+                        let mut spare = Vec::new();
                         loop {
                             let i = next.fetch_add(1, Ordering::Relaxed);
                             if i >= n {
@@ -239,24 +271,29 @@ where
                             if failure.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
                                 break;
                             }
-                            let prepared = Python::attach(|py| {
+                            let copied = Python::attach(|py| {
                                 let array =
                                     images[i].bind(py).extract::<PyReadonlyArrayDyn<'_, u8>>()?;
-                                to_image(&array)
-                            })
-                            .and_then(|(img, _)| work(i, &img).map_err(value_error))
-                            .and_then(|values| {
-                                // Checked so a wrong length is an error, not a
-                                // panic in `copy_from_slice`.
-                                if values.len() == per {
-                                    Ok(values)
-                                } else {
-                                    Err(PyValueError::new_err(format!(
-                                        "prepared {} values, expected {per}",
-                                        values.len()
-                                    )))
-                                }
+                                copy_pixels(&array, std::mem::take(&mut spare))
                             });
+                            let prepared = copied
+                                .and_then(|(img, _)| {
+                                    let result = work(i, img.view()).map_err(value_error);
+                                    spare = img.into_data();
+                                    result
+                                })
+                                .and_then(|values| {
+                                    // Checked so a wrong length is an error, not a
+                                    // panic in `copy_from_slice`.
+                                    if values.len() == per {
+                                        Ok(values)
+                                    } else {
+                                        Err(PyValueError::new_err(format!(
+                                            "prepared {} values, expected {per}",
+                                            values.len()
+                                        )))
+                                    }
+                                });
                             match prepared {
                                 Ok(values) => slots[i]
                                     .lock()

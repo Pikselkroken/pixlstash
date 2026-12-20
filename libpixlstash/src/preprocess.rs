@@ -7,7 +7,7 @@
 //! - [`clip_preprocess`] reproduces `pixlstash.tagger_plugins.clip_service.preprocess_image`.
 //! - [`wd14_preprocess`] reproduces `ImageLoadingDatasetPrepper.preprocess_image`.
 
-use crate::image::{Image, ImageError, Rows};
+use crate::image::{Image, ImageError, ImageView, Rows};
 use crate::opencv::resize_area_rows;
 use crate::pillow::{Filter, resize, resize_nearest};
 
@@ -41,11 +41,15 @@ pub const WD14_MAX_PADDED_SIDE: usize = 1 << 15;
 /// `nearest` is for a palette (`P`) or bilevel (`1`) picture, given already
 /// converted to RGB or grey: Pillow resizes those with nearest neighbour
 /// whatever filter is asked for.
-pub fn clip_first_resize(img: &Image, nearest: bool) -> Result<Image, ImageError> {
+pub fn clip_first_resize<'a>(
+    img: impl Into<ImageView<'a>>,
+    nearest: bool,
+) -> Result<Image, ImageError> {
+    let img = img.into();
     let (w, h) = (img.width(), img.height());
     let (short, long) = if w <= h { (w, h) } else { (h, w) };
     if short == CLIP_IMAGE_SIZE {
-        return Ok(img.clone());
+        return Ok(img.to_image());
     }
     // Python's true division of two ints, then int(): both exact here, as the
     // operands are integers well inside f64's range.
@@ -73,7 +77,10 @@ pub fn clip_first_resize(img: &Image, nearest: bool) -> Result<Image, ImageError
 /// # Errors
 ///
 /// None in practice; the resize's size check is passed on.
-pub fn clip_preprocess(img: &Image, nearest: bool) -> Result<Vec<f32>, ImageError> {
+pub fn clip_preprocess<'a>(
+    img: impl Into<ImageView<'a>>,
+    nearest: bool,
+) -> Result<Vec<f32>, ImageError> {
     let resized = clip_first_resize(img, nearest)?;
     let (w, h) = (resized.width(), resized.height());
     // Python's round() rounds half to even.
@@ -101,7 +108,7 @@ pub fn clip_preprocess(img: &Image, nearest: bool) -> Result<Vec<f32>, ImageErro
 /// The Python code builds the BGR copy and the padded square whole, and for a
 /// 12-megapixel photo those copies took longer than the resize itself.
 struct PaddedBgr<'a> {
-    img: &'a Image,
+    img: ImageView<'a>,
     side: usize,
     pad_l: usize,
     pad_t: usize,
@@ -112,7 +119,7 @@ struct PaddedBgr<'a> {
 impl<'a> PaddedBgr<'a> {
     /// Centre `img`, which has 3 channels, on a white square. The offsets
     /// round down, as Python's `//` does.
-    fn new(img: &'a Image) -> Self {
+    fn new(img: ImageView<'a>) -> Self {
         let side = img.width().max(img.height());
         PaddedBgr {
             img,
@@ -170,7 +177,11 @@ impl Rows for PaddedBgr<'_> {
 /// [`ImageError::Channels`] for a grey image; the Python code takes colour only.
 /// [`ImageError::Size`] when the long side is above [`WD14_MAX_PADDED_SIDE`],
 /// or `size` is zero or too large.
-pub fn wd14_preprocess(img: &Image, size: usize) -> Result<Vec<f32>, ImageError> {
+pub fn wd14_preprocess<'a>(
+    img: impl Into<ImageView<'a>>,
+    size: usize,
+) -> Result<Vec<f32>, ImageError> {
+    let img = img.into();
     if img.channels() != 3 {
         return Err(ImageError::Channels(img.channels()));
     }

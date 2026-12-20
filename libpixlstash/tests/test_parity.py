@@ -15,6 +15,9 @@ Run after building the module into the environment::
     python -m pytest libpixlstash/tests
 """
 
+import subprocess
+import sys
+
 import cv2
 import libpixlstash
 import numpy as np
@@ -340,3 +343,96 @@ def test_a_bad_picture_names_its_place_in_the_batch():
 def test_bad_batch_arguments_are_value_errors(call):
     with pytest.raises(ValueError):
         call()
+
+
+def _bytes_backed(pixels: np.ndarray) -> np.ndarray:
+    """A read-only array over a bytes object, as np.asarray(picture) gives."""
+    return np.frombuffer(pixels.tobytes(), np.uint8).reshape(pixels.shape)
+
+
+# Run in its own process: each failure mode crashed the interpreter. While a
+# call runs, another thread swaps the array's memory with __setstate__, which
+# frees the old memory. Reading the array in place crashed on the freed
+# memory; holding rust-numpy's borrow across the call aborted when the borrow
+# was released.
+_FREED_DURING_A_CALL = """
+import threading, time
+import numpy as np
+import libpixlstash as lp
+side = 4096
+calls = {
+    "resize_pillow": lambda a: lp.resize_pillow(a, 300, 300),
+    "resize_area": lambda a: lp.resize_area(a, 4000, 4000),
+    "exif_transpose": lambda a: lp.exif_transpose(a, 6),
+    "clip_preprocess": lambda a: lp.clip_preprocess(a),
+    "wd14_preprocess": lambda a: lp.wd14_preprocess(a),
+    "clip_preprocess_batch": lambda a: lp.clip_preprocess_batch([a, a]),
+    "wd14_preprocess_batch": lambda a: lp.wd14_preprocess_batch([a, a]),
+}
+for name, call in calls.items():
+    arr = np.ndarray((side, side, 3), np.uint8, buffer=bytes(side * side * 3))
+    def swap():
+        time.sleep(0.002)
+        arr.__setstate__((1, (1, 1, 3), np.dtype(np.uint8), False, bytes(3)))
+    thread = threading.Thread(target=swap)
+    thread.start()
+    try:
+        call(arr)
+    except ValueError:
+        pass  # the swap won the race: a 1 x 1 picture, refused or resized
+    thread.join()
+    print("survived", name, flush=True)
+"""
+
+
+def test_memory_freed_by_another_thread_during_a_call_is_not_read():
+    """Pictures are copied, and released by rust-numpy, before the GIL is."""
+    for _ in range(2):
+        done = subprocess.run(
+            [sys.executable, "-c", _FREED_DURING_A_CALL],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert done.stdout.count("survived") == 7, done.stdout
+
+
+@pytest.mark.parametrize("backing", ["bytes", "writeable", "fortran"])
+def test_every_way_of_handing_over_pixels_gives_the_same_bytes(backing):
+    pixels = np.random.default_rng(4).integers(0, 256, (61, 47, 3), np.uint8)
+    given = {
+        "bytes": _bytes_backed(pixels),
+        "writeable": pixels.copy(),
+        "fortran": np.asfortranarray(pixels),
+    }[backing]
+    np.testing.assert_array_equal(
+        libpixlstash.resize_area(given, 13, 29),
+        cv2.resize(pixels, (13, 29), interpolation=cv2.INTER_AREA),
+    )
+    np.testing.assert_array_equal(
+        libpixlstash.resize_pillow(given, 13, 29),
+        np.asarray(Image.fromarray(pixels).resize((13, 29), Image.Resampling.BICUBIC)),
+    )
+    np.testing.assert_array_equal(
+        libpixlstash.exif_transpose(given, 6),
+        np.asarray(Image.fromarray(pixels).transpose(Image.Transpose.ROTATE_270)),
+    )
+    picture = Image.fromarray(pixels)
+    np.testing.assert_array_equal(
+        libpixlstash.clip_preprocess(given), clip_preprocess_py(picture)
+    )
+    np.testing.assert_array_equal(
+        libpixlstash.wd14_preprocess(given),
+        ImageLoadingDatasetPrepper.preprocess_image(picture),
+    )
+    batch = libpixlstash.wd14_preprocess_batch([given, given], size=64, threads=2)
+    np.testing.assert_array_equal(batch[1], libpixlstash.wd14_preprocess(pixels, 64))
+
+
+def test_a_grey_fortran_array_is_read_in_row_order():
+    pixels = np.random.default_rng(5).integers(0, 256, (40, 30), np.uint8)
+    np.testing.assert_array_equal(
+        libpixlstash.resize_area(np.asfortranarray(pixels), 7, 9),
+        cv2.resize(pixels, (7, 9), interpolation=cv2.INTER_AREA),
+    )

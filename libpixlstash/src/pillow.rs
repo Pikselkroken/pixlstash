@@ -18,7 +18,7 @@
 //! sums in `i32`, and the intermediate image clipped to 8 bits between the two
 //! passes. Do not "improve" any of it.
 
-use crate::image::{Image, ImageError, check_size};
+use crate::image::{Image, ImageError, ImageView, check_size};
 use crate::simd::Isa;
 
 /// The resampling filters Pillow offers for 8-bit images, less nearest
@@ -197,7 +197,7 @@ fn precompute_coeffs(
 
 /// One horizontal pass over `rows` rows of `src` starting at row `offset`.
 fn resample_horizontal(
-    src: &Image,
+    src: ImageView<'_>,
     out_width: usize,
     offset: usize,
     rows: usize,
@@ -225,7 +225,7 @@ fn resample_horizontal(
 /// does: the total fits an `i32` whatever the order, so a partial sum that
 /// wrapped comes back.
 fn horizontal<const CN: usize, const LANES: usize>(
-    src: &Image,
+    src: ImageView<'_>,
     out_width: usize,
     offset: usize,
     rows: usize,
@@ -289,7 +289,12 @@ fn horizontal<const CN: usize, const LANES: usize>(
 /// Pillow sums each output sample down its column. This sums whole rows at a
 /// time, which reads memory in order. Integer sums do not depend on their
 /// order, so the bytes are the same.
-fn resample_vertical(src: &Image, out_height: usize, coeffs: &Coefficients, isa: Isa) -> Image {
+fn resample_vertical(
+    src: ImageView<'_>,
+    out_height: usize,
+    coeffs: &Coefficients,
+    isa: Isa,
+) -> Image {
     let channels = src.channels();
     let stride = src.width() * channels;
     let mut out = vec![0u8; stride * out_height];
@@ -318,20 +323,21 @@ fn resample_vertical(src: &Image, out_height: usize, coeffs: &Coefficients, isa:
 /// # Errors
 ///
 /// [`ImageError::Size`] for a zero or oversized target side.
-pub fn resize(
-    src: &Image,
+pub fn resize<'a>(
+    src: impl Into<ImageView<'a>>,
     width: usize,
     height: usize,
     filter: Filter,
 ) -> Result<Image, ImageError> {
+    let src = src.into();
     check_size(width, height)?;
     if (width, height) == (src.width(), src.height()) {
-        return Ok(src.clone());
+        return Ok(src.to_image());
     }
     if src.channels() != 4 {
         return resample(src, width, height, filter);
     }
-    let mut premultiplied = src.clone();
+    let mut premultiplied = src.to_image();
     premultiply(premultiplied.data_mut());
     let mut out = resample(&premultiplied, width, height, filter)?;
     unpremultiply(out.data_mut());
@@ -346,10 +352,15 @@ pub fn resize(
 /// # Errors
 ///
 /// [`ImageError::Size`] for a zero or oversized target side.
-pub fn resize_nearest(src: &Image, width: usize, height: usize) -> Result<Image, ImageError> {
+pub fn resize_nearest<'a>(
+    src: impl Into<ImageView<'a>>,
+    width: usize,
+    height: usize,
+) -> Result<Image, ImageError> {
+    let src = src.into();
     check_size(width, height)?;
     if (width, height) == (src.width(), src.height()) {
-        return Ok(src.clone());
+        return Ok(src.to_image());
     }
     // `_resize` builds an affine scale from the float box, and
     // `ImagingScaleAffine` steps through it by adding, not multiplying: the
@@ -420,18 +431,18 @@ fn unpremultiply(data: &mut [u8]) {
 /// # Errors
 ///
 /// [`ImageError::Size`] for a zero or oversized target side.
-pub fn resample(
-    src: &Image,
+pub fn resample<'a>(
+    src: impl Into<ImageView<'a>>,
     width: usize,
     height: usize,
     filter: Filter,
 ) -> Result<Image, ImageError> {
-    resample_with(src, width, height, filter, Isa::detect())
+    resample_with(src.into(), width, height, filter, Isa::detect())
 }
 
 /// [`resample`] with the kernels of `isa`, so the tests can run both builds.
 fn resample_with(
-    src: &Image,
+    src: ImageView<'_>,
     width: usize,
     height: usize,
     filter: Filter,
@@ -499,7 +510,7 @@ fn resample_with(
         if need_vertical {
             let v = vertical.as_ref().expect("computed above");
             current = Some(resample_vertical(
-                current.as_ref().unwrap_or(src),
+                current.as_ref().map_or(src, Image::view),
                 height,
                 v,
                 isa,
@@ -511,11 +522,11 @@ fn resample_with(
             current = Some(resample_vertical(src, height, v, isa));
         }
         if let Some(h) = &horizontal {
-            let input = current.as_ref().unwrap_or(src);
+            let input = current.as_ref().map_or(src, Image::view);
             current = Some(resample_horizontal(input, width, 0, height, h, isa));
         }
     }
-    Ok(current.unwrap_or_else(|| src.clone()))
+    Ok(current.unwrap_or_else(|| src.to_image()))
 }
 
 #[cfg(test)]
@@ -548,8 +559,8 @@ mod tests {
                 Filter::Lanczos,
             ] {
                 assert_eq!(
-                    resample_with(&img, ow, oh, filter, Isa::portable()).unwrap(),
-                    resample_with(&img, ow, oh, filter, Isa::detect()).unwrap(),
+                    resample_with(img.view(), ow, oh, filter, Isa::portable()).unwrap(),
+                    resample_with(img.view(), ow, oh, filter, Isa::detect()).unwrap(),
                     "{w}x{h}x{cn} to {ow}x{oh} {filter:?}"
                 );
             }

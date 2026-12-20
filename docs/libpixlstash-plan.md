@@ -147,11 +147,10 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   as throughput. Pillow's passes use vector instructions, with an AVX2 build
   chosen at run time. WD14 reads its padded square a row at a time instead of
   building it. Threads go across pictures (the `_batch` functions), not inside
-  one. See the crate's README for why.
+  one. Every picture is copied in while the GIL is held: reading numpy's
+  memory in place was tried and crashed in review. See the crate's README
+  for why, and why decoding in Rust is the way to drop that copy.
 - Not done:
-  - Reading numpy's buffer in place. The copy in holds the GIL and costs about
-    as much as CLIP's resize on a 12-megapixel photo, which limits the batch
-    functions on large pictures.
   - Decoding. JPEG must match libjpeg-turbo's output exactly, so it stays in
     Pillow for now.
   - Wiring into the backend and shipping the native wheel with the desktop

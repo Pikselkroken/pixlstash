@@ -51,9 +51,21 @@ when an allocation fails.
   thread a whole picture, and each function releases the GIL, so the backend's
   own loader threads run side by side too. Splitting one picture across
   threads would add coordination for no gain in throughput.
-- **Not yet:** the picture is copied in from numpy while the GIL is held. For
-  a 12-megapixel photo that copy is about as long as CLIP's resize, and it
-  queues the batch's threads behind each other.
+- **Every picture is copied in, while the GIL is held.** Reading numpy's
+  memory in place, with the GIL released, was tried and is not safe. No
+  check from Python's side holds: clearing the array's writeable flag leaves
+  other views and the array it views writeable; and even a read-only array
+  over a `bytes` object can change, because numpy makes writeable arrays over
+  `bytes` (an unpickled array is one), and `ndarray.__setstate__` from
+  another thread frees the memory mid-call, which crashed the process.
+  `tests/test_parity.py` keeps that case as a test.
+- **The copy is cheap where it counts.** Much of the cost of copying a
+  12-megapixel picture was the kernel handing out the pages of a fresh
+  buffer, and the copy holds the GIL, so a batch's threads queued behind it.
+  Each batch thread now reuses one buffer. On 12-megapixel photos that took
+  CLIP's batch from 59 to 94 pictures a second on 4 cores. Reading in place
+  would give about 200; decoding in Rust gets there safely, since the
+  pixels never pass through numpy.
 
 ## Why byte for byte
 

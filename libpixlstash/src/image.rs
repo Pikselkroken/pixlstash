@@ -238,6 +238,16 @@ impl Image {
         }
     }
 
+    /// A borrowed view of the image, which every resize takes.
+    pub fn view(&self) -> ImageView<'_> {
+        ImageView {
+            width: self.width,
+            height: self.height,
+            channels: self.channels,
+            data: &self.data,
+        }
+    }
+
     /// Take the samples by mutable reference, for in-place conversions.
     pub(crate) fn data_mut(&mut self) -> &mut [u8] {
         &mut self.data
@@ -251,6 +261,117 @@ impl Image {
             channels,
             data,
         }
+    }
+}
+
+/// An image whose samples are borrowed: from an [`Image`], or straight from
+/// memory someone else owns, such as a numpy array's.
+///
+/// Every resize reads its source through a view, so a picture handed over by
+/// Python need not be copied first. Anything that takes `impl Into<ImageView>`
+/// takes an `&Image` too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ImageView<'a> {
+    width: usize,
+    height: usize,
+    channels: usize,
+    data: &'a [u8],
+}
+
+impl fmt::Debug for ImageView<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "ImageView({} x {} x {})",
+            self.width, self.height, self.channels
+        )
+    }
+}
+
+impl<'a> ImageView<'a> {
+    /// View `data`, with the same checks as [`Image::new`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Image::new`].
+    pub fn new(
+        width: usize,
+        height: usize,
+        channels: usize,
+        data: &'a [u8],
+    ) -> Result<Self, ImageError> {
+        check_size(width, height)?;
+        if !matches!(channels, 1 | 3 | 4) {
+            return Err(ImageError::Channels(channels));
+        }
+        let expected = width * height * channels;
+        if data.len() != expected {
+            return Err(ImageError::BufferSize {
+                expected,
+                actual: data.len(),
+            });
+        }
+        Ok(Self {
+            width,
+            height,
+            channels,
+            data,
+        })
+    }
+
+    /// Pixels per row.
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Rows.
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Bytes per pixel: 1 for grey, 3 for RGB, 4 for RGBA.
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// The samples, row after row.
+    pub fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
+    /// The samples of row `y`.
+    pub fn row(&self, y: usize) -> &'a [u8] {
+        let stride = self.width * self.channels;
+        &self.data[y * stride..(y + 1) * stride]
+    }
+
+    /// An owned copy.
+    pub fn to_image(&self) -> Image {
+        Image::from_parts(self.width, self.height, self.channels, self.data.to_vec())
+    }
+}
+
+impl<'a> From<&'a Image> for ImageView<'a> {
+    fn from(image: &'a Image) -> Self {
+        image.view()
+    }
+}
+
+impl Rows for ImageView<'_> {
+    fn width(&self) -> usize {
+        self.width
+    }
+
+    fn height(&self) -> usize {
+        self.height
+    }
+
+    fn channels(&self) -> usize {
+        self.channels
+    }
+
+    fn row<'b>(&'b self, y: usize, _scratch: &'b mut Vec<u8>) -> &'b [u8] {
+        ImageView::row(self, y)
     }
 }
 

@@ -1,7 +1,7 @@
 //! The eight EXIF orientations, applied as Pillow's `ImageOps.exif_transpose`
 //! applies them.
 
-use crate::image::{Image, ImageError};
+use crate::image::{Image, ImageError, ImageView};
 
 /// Turn `src` upright for EXIF orientation `orientation` (1 to 8), as
 /// `ImageOps.exif_transpose` does. Orientation 1 is a copy.
@@ -13,13 +13,17 @@ use crate::image::{Image, ImageError};
 /// # Errors
 ///
 /// [`ImageError::Orientation`] for a value outside 1 to 8.
-pub fn exif_transpose(src: &Image, orientation: u16) -> Result<Image, ImageError> {
+pub fn exif_transpose<'a>(
+    src: impl Into<ImageView<'a>>,
+    orientation: u16,
+) -> Result<Image, ImageError> {
+    let src = src.into();
     let (w, h) = (src.width(), src.height());
     // For each orientation: the output size, and where output pixel (x, y)
     // comes from in the source.
     let swaps = matches!(orientation, 5..=8);
     let pick: fn(usize, usize, usize, usize) -> (usize, usize) = match orientation {
-        1 => return Ok(src.clone()),
+        1 => return Ok(src.to_image()),
         2 => |x, y, w, _h| (w - 1 - x, y),
         3 => |x, y, w, h| (w - 1 - x, h - 1 - y),
         4 => |x, y, _w, h| (x, h - 1 - y),

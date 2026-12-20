@@ -24,7 +24,7 @@
 //! paths (checked against `cv2` with both switched off), so the plain C++ is
 //! what is ported.
 
-use crate::image::{Image, ImageError, Rows, check_size};
+use crate::image::{Image, ImageError, ImageView, Rows, check_size};
 
 /// OpenCV's `cvRound` for a `double` or `float`: round half to even, as the
 /// SSE conversion it compiles to does.
@@ -61,12 +61,17 @@ fn saturate_i16(v: f32) -> i16 {
 /// # Errors
 ///
 /// [`ImageError::Size`] for a zero or oversized target side.
-pub fn resize_area(src: &Image, width: usize, height: usize) -> Result<Image, ImageError> {
+pub fn resize_area<'a>(
+    src: impl Into<ImageView<'a>>,
+    width: usize,
+    height: usize,
+) -> Result<Image, ImageError> {
+    let src = src.into();
     if (width, height) == (src.width(), src.height()) {
         check_size(width, height)?;
-        return Ok(src.clone());
+        return Ok(src.to_image());
     }
-    resize_area_rows(src, width, height)
+    resize_area_rows(&src, width, height)
 }
 
 /// [`resize_area`] for a source read row by row, which need never exist
