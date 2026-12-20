@@ -560,7 +560,16 @@ test.describe('picture import', () => {
     expect(await leaveGuarded()).toBe(false)
   })
 
-  test('a .txt beside an image tags it (§2)', async ({ page, grid, apiContext }) => {
+  // Caption files are read only while Settings, Libraries, Caption files has
+  // tags on. The e2e library has it off, so a prompt file saved beside the
+  // picture (as ComfyUI does) must not become its tags. Reading with the
+  // switch on is covered by the backend suite: turning it on here would
+  // rescan the shared library and write files beside its pictures.
+  test('a .txt beside an image is not read while caption files are off (§2)', async ({
+    page,
+    grid,
+    apiContext,
+  }) => {
     await grid.goto()
     const before = await pictureIds(apiContext)
     const done = importCompleted(page)
@@ -576,7 +585,8 @@ test.describe('picture import', () => {
 
     const [id] = await newPictureIds(apiContext, before)
     const tags = (await metadata(apiContext, id)).tags.map((t) => t.tag)
-    expect(tags).toEqual(expect.arrayContaining(['red lantern', 'harbour at night']))
+    expect(tags).not.toContain('red lantern')
+    expect(tags).not.toContain('harbour at night')
   })
 
   test('a video imports and plays in the lightbox (§2)', async ({

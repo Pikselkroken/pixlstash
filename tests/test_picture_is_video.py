@@ -34,6 +34,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import text
 from sqlmodel import Session, select
 
@@ -41,6 +42,7 @@ from pixlstash.db_models import Face, Picture
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.server import Server
 from pixlstash.services.folder_structure_commit_service import _build_managed_picture
+from pixlstash.services.library_settings_service import CaptionReadPlan
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -142,6 +144,63 @@ class TestPictureIsVideoImport:
 
         assert pic.is_video is True, "Video should have is_video=True"
         assert pic.format == "MP4"
+
+    def test_a_video_named_only_by_its_source_keeps_its_container(
+        self, tmp_path, monkeypatch
+    ):
+        """The staged and watch-folder imports pass no ``picture_uuid``, so the
+        source's name is all that says what the bytes are. A WebM stored as
+        ``.mp4`` is exported as one."""
+        monkeypatch.setattr(
+            "pixlstash.utils.image_processing.image_utils.cv2.VideoCapture",
+            _FakeVideoCapture,
+        )
+
+        pic = ImageUtils.create_picture_from_bytes(
+            image_root_path=str(tmp_path),
+            image_bytes=b"not-a-decodable-image",
+            original_file_name="Clip.WebM",
+        )
+
+        assert (pic.format, os.path.splitext(pic.file_path)[1]) == ("WEBM", ".webm")
+
+    @pytest.mark.parametrize("itxt", [False, True], ids=["zTXt", "iTXt"])
+    def test_a_png_with_a_text_chunk_over_pillows_limit_is_imported_as_a_picture(
+        self, tmp_path, caplog, itxt
+    ):
+        """A generation tool can write a workflow that decompresses past
+        Pillow's 1 MiB text limit. Only that chunk is skipped."""
+        info = PngInfo()
+        if itxt:
+            info.add_itxt("workflow", "w" * (2 << 20), zip=True)
+        else:
+            info.add_text("workflow", "w" * (2 << 20), zip=True)
+        info.add_text("prompt", '{"1": {}}')
+        buffer = BytesIO()
+        Image.new("RGB", (48, 32)).save(buffer, "PNG", pnginfo=info)
+
+        with caplog.at_level(logging.WARNING):
+            pic = ImageUtils.create_picture_from_bytes(
+                image_root_path=str(tmp_path),
+                image_bytes=buffer.getvalue(),
+                original_file_name="large-workflow.png",
+            )
+
+        stored = str(tmp_path / pic.file_path)
+        assert (pic.is_video, pic.format, pic.width, pic.height) == (
+            False,
+            "PNG",
+            48,
+            32,
+        )
+        assert ImageUtils.extract_embedded_metadata(stored)["png"] == {
+            "prompt": '{"1": {}}'
+        }
+        assert any(
+            stored in r.getMessage() and "'workflow'" in r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING
+        ), "expected a warning naming the file and the skipped chunk"
 
     def test_a_picture_pillow_refuses_as_too_large_is_not_imported_as_a_video(
         self, tmp_path, png_pillow_refuses
@@ -268,6 +327,18 @@ def test_a_reader_does_not_open_a_named_pipe_at_a_picture_path(tmp_path):
     ]
 
 
+def test_opening_a_missing_video_logs_no_warning(tmp_path, caplog):
+    """A missing video, such as one on an unplugged drive, is a capture that
+    does not open, which callers handle, not a warning on each read."""
+    path = str(tmp_path / "gone.mp4")
+
+    with caplog.at_level(logging.DEBUG):
+        opened = VideoUtils.open_capture(path).isOpened()
+
+    assert opened is False
+    assert [r.levelname for r in caplog.records if path in r.getMessage()] == ["DEBUG"]
+
+
 def _write_clip(path, side: int) -> str:
     writer = cv2.VideoWriter(
         str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (side, side)
@@ -371,6 +442,9 @@ class TestReferenceFolderScanIsVideo:
             task = ReferenceFolderScanTask(
                 vault.db, 1, str(folder_dir), str(folder_dir)
             )
+            # `_run_task` loads the folder's caption plan before any build;
+            # this calls the builder alone, so it sets a reference folder's.
+            task._caption_plan = CaptionReadPlan(None, None, False)
             return task._build_picture(str(target), "sha-for-test", 1)
 
     def test_scan_marks_a_video_file(self, tmp_path):

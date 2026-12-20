@@ -31,9 +31,11 @@ from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.services.folder_structure_commit_service import root_import_answered
+from pixlstash.services.library_settings_service import CaptionReadPlan
 from pixlstash.utils.caption_file_utils import (
     DEFAULT_DESCRIPTION_SUFFIX,
     DEFAULT_TAGS_SUFFIX,
+    REPLACEMENT_CHARACTER,
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
     attach_sidecars,
@@ -44,9 +46,12 @@ from pixlstash.utils.caption_file_utils import (
     read_caption_text,
     recorded_sidecar,
     resolve_typed_sidecar,
+    restore_misread_description,
+    restore_misread_tags,
     suffixes_collide,
     write_sidecar,
     writeback_path,
+    writeback_target,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils, THUMBNAIL_EXTENSION
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -102,8 +107,8 @@ def _is_supported_file(file_path: str) -> bool:
 
 
 def _changed_since_read(session: Session, update: dict) -> bool:
-    """Whether the picture's recorded sidecars or compared tags differ from
-    what the scan read for *update*."""
+    """Whether the picture's recorded sidecars, or the tags or description
+    compared, differ from what the scan read for *update*."""
     pic = session.get(Picture, update["pic_id"])
     if pic is None:
         return False
@@ -115,12 +120,37 @@ def _changed_since_read(session: Session, update: dict) -> bool:
     )
     if recorded != update["read"]:
         return True
+    if "read_description" in update and pic.description != update["read_description"]:
+        return True
     if "read_tags" not in update:
         return False
     tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()
     return (
         sorted(t for t in tags if t and not is_tag_sentinel(t)) != update["read_tags"]
     )
+
+
+def _merged_with_own_tags(
+    session: Session, picture_id: int, file_tags: list[str]
+) -> list[str]:
+    """*file_tags* added to the picture's own tags, which all stay.
+
+    For a caption file the picture never tracked. With the library's tags
+    switch off, the root indexes a picture without recording the file beside
+    it, and the tagger and the owner tag it. Switching tags on later must not
+    swap those tags for the file's. The pending-tag sentinel is not one of the
+    picture's own tags: a file with tags still stands in for the tagger, as on
+    first indexing.
+    """
+    own = [
+        tag
+        for tag in session.exec(select(Tag.tag).where(Tag.picture_id == picture_id))
+        if tag and not is_tag_sentinel(tag)
+    ]
+    if not own:
+        return file_tags
+    seen = set(own)
+    return own + [tag for tag in file_tags if tag not in seen]
 
 
 class ReferenceFolderScanTask(BaseTask):
@@ -195,6 +225,10 @@ class ReferenceFolderScanTask(BaseTask):
         # _run_task(); None means "use known conventions / module defaults".
         self._tags_suffix: str | None = None
         self._description_suffix: str | None = None
+        # What a NEW picture reads from the caption files beside it, set once
+        # the suffixes are known in _run_task(). The root reads only the kinds
+        # whose switch is on; a reference folder reads as it always has.
+        self._caption_plan: CaptionReadPlan | None = None
         # The folder's layout, loaded at the start of _run_task(); None means
         # "no layout", same as an unset column (v1.11 Phase 5).
         self._layout = None
@@ -244,7 +278,7 @@ class ReferenceFolderScanTask(BaseTask):
             if self._is_root:
                 settings = session.exec(select(LibrarySettings)).first()
                 if settings is None:
-                    return (None, None, False, False, False, None, None)
+                    return (None, None, False, False, False, None, None, False)
                 return (
                     settings.tags_suffix,
                     settings.description_suffix,
@@ -253,6 +287,7 @@ class ReferenceFolderScanTask(BaseTask):
                     False,
                     settings.layout,
                     settings.layout_unfiled,
+                    bool(settings.tagger_adds_to_captions),
                 )
             rf = session.get(ReferenceFolder, folder_id)
             if rf is None:
@@ -265,6 +300,7 @@ class ReferenceFolderScanTask(BaseTask):
                 bool(rf.pending_reimport),
                 rf.layout,
                 rf.layout_unfiled,
+                False,
             )
 
         config = self._db.run_task(fetch_folder_config, priority=DBPriority.LOW)
@@ -276,7 +312,8 @@ class ReferenceFolderScanTask(BaseTask):
             pending_reimport,
             layout_text,
             layout_unfiled,
-        ) = config or (None, None, False, False, False, None, None)
+            tagger_adds_to_captions,
+        ) = config or (None, None, False, False, False, None, None, False)
         # v1.11 Phase 5: only a laid-out root has a vocabulary a folder name
         # can contradict, so only a laid-out root's moves are worth queuing for
         # reconciliation at all (see move_reconciliation_service.record_pending_reviews).
@@ -326,6 +363,22 @@ class ReferenceFolderScanTask(BaseTask):
                 seed["description_suffix"] = self._description_suffix
             if seed:
                 self._persist_suffixes(seed)
+
+        def read_suffixes(on: bool, suffix: str | None) -> list[str] | None:
+            # A configured suffix is read at exactly that name; an unset one
+            # probes the known conventions; a root kind switched off reads
+            # nothing (`CaptionReadPlan`).
+            if self._is_root and not on:
+                return []
+            return [suffix] if suffix else None
+
+        self._caption_plan = CaptionReadPlan(
+            tags_suffixes=read_suffixes(sync_tags, self._tags_suffix),
+            description_suffixes=read_suffixes(
+                sync_descriptions, self._description_suffix
+            ),
+            tagger_adds_to_captions=tagger_adds_to_captions,
+        )
 
         # Collect all supported files currently on disk.
         # Skip PixlStash-generated thumbnail files (e.g. foo_thumb.webp) that
@@ -1000,17 +1053,20 @@ class ReferenceFolderScanTask(BaseTask):
         #   write - when the folder syncs that type and a picture with content
         #           has no sidecar yet, the file is created on disk (export).
         # An empty sidecar is never created.
+        # A caption read in before files that are not UTF-8 were decoded
+        # properly still holds U+FFFD; its characters are restored from the
+        # file (`_restore_misread_captions`).
         tags_by_pic: dict[int, list[str]] = {}
-        if sync_tags:
-            tags_by_pic = self._fetch_folder_tags(folder_id)
+        if sync_tags or not self._is_root:
+            tags_by_pic = self._fetch_folder_tags(folder_id, misread_only=not sync_tags)
 
         caption_updates: list[dict] = []
         # The root reconciles an already-indexed picture only once the owner
         # turned sync on: with it off, a stray .txt that appears beside a
         # managed picture is not a caption, and reading it as one would retag
-        # the picture. A picture's FIRST indexing reads the sidecar beside it
-        # either way (`_build_picture` -> `attach_sidecars`), as the local
-        # import does.
+        # the picture. The same holds for a picture's FIRST indexing under the
+        # root (`_build_picture` reads by `CaptionReadPlan`); a reference
+        # folder reads the sidecars beside a new picture either way.
         sidecar_candidates = (
             ()
             if self._is_root and not (sync_tags or sync_descriptions)
@@ -1041,22 +1097,37 @@ class ReferenceFolderScanTask(BaseTask):
                 sync=sync_descriptions,
                 export_content=description_caption_content(pic.description),
             )
+            self._restore_misread_captions(
+                update,
+                file_path,
+                pic,
+                tags_by_pic.get(pic.id, []),
+                sync_tags=sync_tags,
+                sync_descriptions=sync_descriptions,
+            )
             if len(update) > 1:
                 # What this read was made against, for the apply to compare.
                 # With sync off a changed tags file replaces the tags, edits
                 # made in PixlStash included, so only a synced folder's tags
-                # are compared.
+                # are compared. A restored caption was built from the picture's
+                # own, so it always is.
                 update["read"] = (
                     pic.tags_file,
                     pic.tags_file_mtime,
                     pic.description_file,
                     pic.description_file_mtime,
                 )
-                if sync_tags and "new_tags" in update:
+                restored = update.get("restored", ())
+                if "new_tags" in update and (
+                    sync_tags or SIDECAR_TYPE_TAGS in restored
+                ):
                     update["read_tags"] = sorted(tags_by_pic.get(pic.id, []))
+                if SIDECAR_TYPE_DESCRIPTION in restored:
+                    update["read_description"] = pic.description
                 caption_updates.append(update)
 
         caption_updated_picture_ids: list[int] = []
+        description_updated_picture_ids: list[int] = []
         if caption_updates:
 
             def apply_caption_updates(
@@ -1120,11 +1191,13 @@ class ReferenceFolderScanTask(BaseTask):
                             pic_db.description = u["new_description"]
                         session.add(pic_db)
                         if "new_tags" in u:
+                            tags = u["new_tags"]
+                            if u.get("merge_tags"):
+                                tags = _merged_with_own_tags(session, u["pic_id"], tags)
                             # Replace tags - an empty list means all tags were removed.
                             session.exec(
                                 delete(Tag).where(Tag.picture_id == u["pic_id"])
                             )
-                            tags = u["new_tags"]
                             if tags:
                                 session.add_all(
                                     [Tag(picture_id=u["pic_id"], tag=t) for t in tags]
@@ -1135,6 +1208,7 @@ class ReferenceFolderScanTask(BaseTask):
                                         picture_id=u["pic_id"], tag=TAG_PENDING_SENTINEL
                                     )
                                 )
+                        self._write_restored_captions(pic_db, u)
                         applied.append(u["pic_id"])
                     session.flush()
                 session.commit()
@@ -1144,6 +1218,12 @@ class ReferenceFolderScanTask(BaseTask):
             caption_updated_picture_ids = self._db.run_task(
                 apply_caption_updates, caption_updates, priority=DBPriority.LOW
             )
+            applied = set(caption_updated_picture_ids)
+            description_updated_picture_ids = [
+                u["pic_id"]
+                for u in caption_updates
+                if "new_description" in u and u["pic_id"] in applied
+            ]
             logger.info(
                 "Reference folder %s: reconciled sidecar data for %d existing pictures.",
                 self._folder_path,
@@ -1168,6 +1248,8 @@ class ReferenceFolderScanTask(BaseTask):
             "removed_count": len(removed_ids),
             "caption_updated_count": len(caption_updated_picture_ids),
             "caption_updated_picture_ids": caption_updated_picture_ids,
+            # The subset whose description was read in, for descriptions_changed.
+            "description_updated_picture_ids": description_updated_picture_ids,
             "imported_picture_ids": imported_picture_ids,
             "moved_picture_ids": moved_picture_ids,
             "external_moved_picture_ids": external_moved_picture_ids,
@@ -1196,12 +1278,16 @@ class ReferenceFolderScanTask(BaseTask):
             return path
         return os.path.relpath(path, self._resolved_path).replace(os.sep, "/")
 
-    def _fetch_folder_tags(self, folder_id: int) -> dict[int, list[str]]:
+    def _fetch_folder_tags(
+        self, folder_id: int, *, misread_only: bool = False
+    ) -> dict[int, list[str]]:
         """Return ``{picture_id: [tag, ...]}`` for this folder's pictures.
 
-        Used only when the folder exports tags, so the export step knows what to
-        write into newly-created sidecars.  Sentinel/placeholder tags are
-        excluded.  A single join avoids the SQLite bound-variable limit.
+        Tells the export step what to write into newly-created sidecars, and
+        `_restore_misread_captions` what a picture's tags are; with
+        *misread_only*, only pictures with a tag holding U+FFFD are read.
+        Sentinel/placeholder tags are excluded.  A single join avoids the
+        SQLite bound-variable limit.
         """
 
         def fetch(session: Session) -> dict[int, list[str]]:
@@ -1210,11 +1296,20 @@ class ReferenceFolderScanTask(BaseTask):
                 if folder_id is None
                 else Picture.reference_folder_id == folder_id
             )
-            rows = session.exec(
+            query = (
                 select(Tag.picture_id, Tag.tag)
                 .join(Picture, Tag.picture_id == Picture.id)
                 .where(owner)
-            ).all()
+            )
+            if misread_only:
+                query = query.where(
+                    Picture.id.in_(
+                        select(Tag.picture_id).where(
+                            Tag.tag.contains(REPLACEMENT_CHARACTER)
+                        )
+                    )
+                )
+            rows = session.exec(query).all()
             out: dict[int, list[str]] = {}
             for pic_id, tag in rows:
                 if tag and not is_tag_sentinel(tag):
@@ -1273,6 +1368,13 @@ class ReferenceFolderScanTask(BaseTask):
                 update[mtime_key] = current_mtime
                 if is_tags:
                     update["new_tags"] = parse_caption_tags(raw)
+                    if self._is_root and stored_path is None:
+                        # A root picture indexed while tags were off never
+                        # tracked the file already beside it: switching tags
+                        # on adds its tags to the picture's own rather than
+                        # replacing them. A reference folder reads on first
+                        # indexing, so a new file there is a reset (#1361).
+                        update["merge_tags"] = True
                 else:
                     update["new_description"] = content or None
             return
@@ -1291,6 +1393,88 @@ class ReferenceFolderScanTask(BaseTask):
             if new_mtime is not None:
                 update[path_key] = target
                 update[mtime_key] = new_mtime
+
+    def _restore_misread_captions(
+        self,
+        update: dict,
+        file_path: str,
+        pic: Picture,
+        tags: list[str],
+        *,
+        sync_tags: bool,
+        sync_descriptions: bool,
+    ) -> None:
+        """Queue back the characters an earlier read of a sidecar lost.
+
+        Only for a recorded file `_reconcile_sidecar` had nothing to do for:
+        one that changed is read in whole instead. A caption the owner edited
+        while it was damaged was kept out of its file (`write_sidecar`), so a
+        synced one is queued to be written once it is applied.
+        """
+        for sidecar_type, stored_path, content, sync, restore, new_key in (
+            (
+                SIDECAR_TYPE_TAGS,
+                pic.tags_file,
+                tags,
+                sync_tags,
+                restore_misread_tags,
+                "new_tags",
+            ),
+            (
+                SIDECAR_TYPE_DESCRIPTION,
+                pic.description_file,
+                pic.description or "",
+                sync_descriptions,
+                restore_misread_description,
+                "new_description",
+            ),
+        ):
+            if f"{sidecar_type}_file" in update or (self._is_root and not sync):
+                continue
+            recorded = recorded_sidecar(file_path, stored_path)
+            if recorded is None:
+                continue
+            restored = restore(content, recorded, self._resolved_path)
+            if restored is None:
+                continue
+            update[new_key], edited = restored
+            update["file_path"] = file_path
+            update.setdefault("restored", {})[sidecar_type] = edited and sync
+
+    def _write_restored_captions(self, pic_db: Picture, update: dict) -> None:
+        """Write the captions `_restore_misread_captions` queued for *pic_db*.
+
+        Run with the restored captions set on *pic_db*, in the task that saves
+        them, so no edit can land between the two.
+        """
+        for sidecar_type, write_back in update.get("restored", {}).items():
+            logger.info(
+                "Picture %s: restored characters of its %s from %s",
+                pic_db.id,
+                sidecar_type,
+                getattr(pic_db, f"{sidecar_type}_file"),
+            )
+            if not write_back:
+                continue
+            if sidecar_type == SIDECAR_TYPE_TAGS:
+                content, suffix = ", ".join(update["new_tags"]), self._tags_suffix
+            else:
+                content, suffix = update["new_description"], self._description_suffix
+            path_key = f"{sidecar_type}_file"
+            target = writeback_target(
+                update["file_path"],
+                sidecar_type,
+                suffix,
+                getattr(pic_db, path_key),
+                getattr(pic_db, f"{path_key}_mtime"),
+                bool(content),
+            )
+            if target is None:
+                continue
+            new_mtime = write_sidecar(target, content, self._resolved_path)
+            if new_mtime is not None:
+                setattr(pic_db, path_key, target)
+                setattr(pic_db, f"{path_key}_mtime", new_mtime)
 
     def _carry_thumbnail(
         self,
@@ -1562,14 +1746,17 @@ class ReferenceFolderScanTask(BaseTask):
             for pic in pictures_batch:
                 if pic.id is not None:
                     imported_ids.append(int(pic.id))
-                sidecar_tags = getattr(pic, "_sidecar_tags", None)
-                if sidecar_tags and pic.id is not None:
-                    for tag_str in sidecar_tags:
-                        sidecar_tags_to_add.append(Tag(picture_id=pic.id, tag=tag_str))
-                elif pic.id is not None:
-                    sentinel_tags_to_add.append(
-                        Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL)
+                if pic.id is None:
+                    continue
+                for tag_str in self._plan().tags_to_write(
+                    getattr(pic, "_sidecar_tags", None)
+                ):
+                    target = (
+                        sentinel_tags_to_add
+                        if tag_str == TAG_PENDING_SENTINEL
+                        else sidecar_tags_to_add
                     )
+                    target.append(Tag(picture_id=pic.id, tag=tag_str))
 
             if sidecar_tags_to_add or sentinel_tags_to_add:
                 session.add_all(sidecar_tags_to_add + sentinel_tags_to_add)
@@ -1655,18 +1842,28 @@ class ReferenceFolderScanTask(BaseTask):
         if created_at:
             pic.created_at = created_at
 
-        # A configured suffix is read at exactly that name; an unset one
-        # probes the known conventions. Any tags read are stashed on the row
-        # for `_insert_pictures` to persist once it has an id.
+        # Which kinds are read, and at which names, is the caption plan's
+        # answer. Any tags read are stashed on the row for `_insert_pictures`
+        # to persist once it has an id.
+        plan = self._plan()
         attach_sidecars(
             pic,
             file_path,
             self._resolved_path,
-            [self._tags_suffix] if self._tags_suffix else None,
-            [self._description_suffix] if self._description_suffix else None,
+            plan.tags_suffixes,
+            plan.description_suffixes,
         )
 
         return pic
+
+    def _plan(self) -> CaptionReadPlan:
+        """The caption plan `_run_task` set; never read before it runs."""
+        if self._caption_plan is None:
+            raise RuntimeError(
+                f"Reference folder {self._folder_path}: a picture was built "
+                "before the scan loaded its caption settings."
+            )
+        return self._caption_plan
 
     def _persist_suffixes(self, suffixes: dict[str, str]) -> None:
         """Store auto-detected sidecar suffixes on the folder (only fills NULLs).
