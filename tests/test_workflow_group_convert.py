@@ -2748,6 +2748,37 @@ def _identify(hub, filename, sha):
         )
 
 
+def test_a_name_moves_to_a_merged_workflow_that_only_had_notes(run_env):
+    """The owner sets a checkpoint's base model, and the workflow they named
+    joins one they only wrote notes on: the name is the name there too."""
+    server, owner = run_env.server, run_env.owner
+    hub = server.hub
+    _identify(hub, "house-finetune-v41.safetensors", "41" + "a" * 62)
+    named, noted = (
+        record_api_graph(
+            hub,
+            make_graph(ckpt=ckpt, img2img=True, hires=True),
+            server.vault.library_uuid,
+        )
+        for ckpt in ("house-finetune-v42.safetensors", "house-finetune-v41.safetensors")
+    )
+    old_id = workflow_of_variant(hub, named.structural_hash)
+    heir = workflow_of_variant(hub, noted.structural_hash)
+    assert old_id != heir
+    for workflow_id, attributes in (
+        (old_id, {"name": "Portraits", "notes": "Keep the eyes."}),
+        (heir, {"notes": "Slow."}),
+    ):
+        answer = owner.patch(f"{API}/workflows/{workflow_id}", json=attributes)
+        assert answer.status_code == 200, answer.text
+
+    _identify(hub, "house-finetune-v42.safetensors", "42" + "a" * 62)
+    assert convert.reidentify_families(hub)["renamed"][old_id] == heir
+    opened = owner.get(f"{API}/workflows/{heir}").json()
+    assert opened["card"]["name"] == "Portraits"
+    assert opened["notes"] == "Slow.\n\nPortraits:\nKeep the eyes."
+
+
 def test_a_recipe_follows_its_card_out_of_a_workflow_that_lives_on(run_env):
     """#1689: a family pass that leaves some variants unknown keeps the old
     workflow; a recipe on the card that moved follows it, and a recipe on the

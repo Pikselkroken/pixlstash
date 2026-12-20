@@ -1521,6 +1521,29 @@ def test_the_base_is_a_topology_this_library_has_pictures_of(hub):
     assert entry.base_topology == runs[2].topology_hash
 
 
+def test_a_stackers_second_lora_is_added_at_its_own_strength(hub, monkeypatch):
+    """*Add to default* on a LoRA of a numbered row (`lora_name_2`) takes that
+    row's strength, as the default recipe does; it took 1, reading none."""
+    graph = make_graph(loras=("x.safetensors",))
+    graph["L0"] = make_node(
+        "LoraStackLoader",
+        **graph["L0"]["inputs"],
+        lora_name_2="y.safetensors",
+        strength_model_2=0.35,
+    )
+    runs = [record_api_graph(hub, graph, library_uuid="test-library")]
+    workflow_id, recipe = _defaults(hub, monkeypatch, runs)
+    vault = SimpleNamespace(library_uuid="test-library")
+    added = {
+        name: workflow_card_service.lora_modal_strength(
+            hub, vault, workflow_id, asset_reference(name)
+        )
+        for name in ("x.safetensors", "y.safetensors")
+    }
+    assert added == {"x.safetensors": 1.0, "y.safetensors": 0.35}
+    assert added == {lora.filename: lora.strength for lora in recipe.loras}
+
+
 def test_a_topology_placed_by_hand_leaves_its_automatic_workflow(hub):
     runs = _four_runs(hub)
     workflow_id = workflow_of_variant(hub, runs[0].structural_hash)

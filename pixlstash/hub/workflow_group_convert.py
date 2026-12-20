@@ -1694,19 +1694,30 @@ def _carry_group_state(
                 "VALUES (?, ?, ?, ?)",
                 (heir, *attr),
             )
-        elif (attr[0] and attr[0] != mine[0]) or attr[1]:
-            heading = attr[0] or "From a merged workflow"
-            carried = f"{heading}:\n{attr[1]}" if attr[1] else f"Also named: {heading}"
-            # A second carry to the same heir (a re-run, or a split's copy
-            # meeting its primary) must not say the same thing twice. Matched
-            # as whole paragraphs, so "Also named: Foo" is not taken for a
-            # repeat of "Also named: Foo bar"; a carry may itself hold blank
-            # lines, so this is a bounded substring rather than a split.
-            if f"\n\n{carried}\n\n" not in f"\n\n{mine[1] or ''}\n\n":
+        else:
+            # An heir with notes or a hide of its own but no name takes the
+            # name, which is what the list shows; only a second name is a note.
+            name = mine[0] or attr[0]
+            if name != mine[0]:
                 conn.execute(
-                    "UPDATE workflow_group_attr SET notes = ? WHERE workflow_id = ?",
-                    ("\n\n".join(filter(None, [mine[1], carried])), heir),
+                    "UPDATE workflow_group_attr SET name = ? WHERE workflow_id = ?",
+                    (name, heir),
                 )
+            if (attr[0] and attr[0] != name) or attr[1]:
+                heading = attr[0] or "From a merged workflow"
+                carried = (
+                    f"{heading}:\n{attr[1]}" if attr[1] else f"Also named: {heading}"
+                )
+                # A second carry to the same heir (a re-run, or a split's copy
+                # meeting its primary) must not say the same thing twice. Matched
+                # as whole paragraphs, so "Also named: Foo" is not taken for a
+                # repeat of "Also named: Foo bar"; a carry may itself hold blank
+                # lines, so this is a bounded substring rather than a split.
+                if f"\n\n{carried}\n\n" not in f"\n\n{mine[1] or ''}\n\n":
+                    conn.execute(
+                        "UPDATE workflow_group_attr SET notes = ? WHERE workflow_id = ?",
+                        ("\n\n".join(filter(None, [mine[1], carried])), heir),
+                    )
     pins = [
         conn.execute(
             "SELECT pins FROM workflow_group_pins WHERE workflow_id = ?", (wid,)
