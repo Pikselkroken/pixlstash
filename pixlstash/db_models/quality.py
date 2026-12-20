@@ -484,10 +484,14 @@ class Quality(LibraryScoped, table=True):
             thresh_val, binary = cv2.threshold(
                 gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
             )
-            # Genuine ink-on-white documents split at 130–190: large white spike (~240)
-            # vs dark ink / UI chrome (~0–80).  Mid-grey natural scenes (stone walls,
-            # pool decks) split at 80–125 - the two "halves" are just texture, not ink.
-            if thresh_val < 130:
+            # Photographed ink-on-white documents split at 130–190: large white spike
+            # (~240) vs dark ink / UI chrome (~0–80).  Mid-grey natural scenes (stone
+            # walls, pool decks) split at 80–125 - the two "halves" are just texture,
+            # not ink.  The split sits midway between ink and paper, so black text on
+            # white paper splits at ~128 and a two-tone page at 0 (every cut separates
+            # it alike and Otsu returns the first): only a mid-grey background takes
+            # this test.
+            if thresh_val < 130 and bg_level < 200:
                 return 0.0
             # A very high Otsu split (≥ 140) is strong evidence of document bimodality
             # - e.g. a PDF screenshot where phone chrome squeezes bg_fraction below 0.60.
@@ -534,19 +538,25 @@ class Quality(LibraryScoped, table=True):
             analysis_binary, connectivity=8
         )
 
-        # Character-size bounds scaled to actual image resolution.
-        # At 512 px, a small printed character is roughly 3–30 px on a side.
-        min_char_area = max(8, area // 4000)  # lower bound scales with resolution
+        # A character is told from a speck by its size on screen, the larger
+        # side of its box, not by its ink: sharp rendered strokes are 1-3 px
+        # wide, so a 12 pt letter on an A4 page at 150 dpi has ~75 px of ink in
+        # a ~17 px box, a 1/30000 share of the page however finely it is
+        # scanned. A floor on ink share cut every letter of such a page. The
+        # smallest text worth reading, lower case on a 4K screen at 100 % or
+        # 8 pt on a page, is about 0.3 % of the short side; below 4 px nothing
+        # can carry a letter.
+        min_char_side = max(4, round(min(h, w) * 0.003))
         max_char_area = area // 20  # upper bound: nothing bigger than 5 % of frame
 
         char_count = 0
         for i in range(1, num_labels):  # label 0 is the background
             ca = int(stats[i, cv2.CC_STAT_AREA])
-            if ca < min_char_area or ca > max_char_area:
+            if ca > max_char_area:
                 continue
             cw = int(stats[i, cv2.CC_STAT_WIDTH])
             ch = int(stats[i, cv2.CC_STAT_HEIGHT])
-            if cw == 0 or ch == 0:
+            if max(cw, ch) < min_char_side:
                 continue
             # Reject very elongated blobs (scan lines, borders, stray marks).
             if max(cw, ch) / float(min(cw, ch)) > 6.0:

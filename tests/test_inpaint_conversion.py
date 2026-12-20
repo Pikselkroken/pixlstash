@@ -4,15 +4,32 @@ from __future__ import annotations
 
 import copy
 import json
+import math
+import re
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
+from pixlstash.routes.workflow_operations import OPERATIONS
+from pixlstash.services.character_sheet import (
+    SheetConversionRefused,
+    convert_to_sheet,
+)
+from pixlstash.services.comfyui_recipe_service import plan_lora_insertion
 from pixlstash.services.edit_selection import Extension
+from pixlstash.services.face_detailer_conversion import convert_to_face_detailer
 from pixlstash.services.inpaint_conversion import (
     InpaintConversionRefused,
     convert_to_inpaint,
+)
+from pixlstash.services.operation_guide import (
+    GUIDE_CONCEPT,
+    GUIDE_TASKS,
+    REFERENCE_FAMILIES,
+    SAVE_STEP,
+    SHEET_FAMILIES,
+    operation_guide,
 )
 from pixlstash.services.outpaint_conversion import (
     EDIT_PROMPT,
@@ -23,8 +40,12 @@ from pixlstash.services.outpaint_conversion import (
     fill_outpaint_graph,
 )
 from pixlstash.services.workflow_hash import reduce_api_graph
-from pixlstash.services.workflow_identity import reduced_workflow_type
+from pixlstash.services.workflow_identity import (
+    reduced_workflow_type,
+    reference_input_count,
+)
 from pixlstash.services.workflow_io import detect_workflow_io
+from pixlstash.utils.known_base_models import family_of, identify
 
 BUILT_IN = (
     Path(__file__).resolve().parent.parent
@@ -428,14 +449,58 @@ def _outpaint() -> dict:
     return graph
 
 
+def _also_outpaints() -> dict:
+    """It converts, and a pad beside its picture keeps it an outpaint one."""
+    graph = _sdxl_img2img()
+    graph["9"] = {"class_type": "ImagePadForOutpaint", "inputs": {"image": ["4", 0]}}
+    return graph
+
+
 def _video() -> dict:
     graph = _sdxl_img2img()
     graph["8"]["class_type"] = "SaveAnimatedWEBP"
     return graph
 
 
+def _also_a_video() -> dict:
+    """It converts, and the animation beside its picture keeps it a video."""
+    graph = _sdxl_img2img()
+    graph["9"] = {
+        "class_type": "SaveAnimatedWEBP",
+        "inputs": copy.deepcopy(graph["8"]["inputs"]),
+    }
+    return graph
+
+
+def _masked_elsewhere() -> dict:
+    """Something else pastes through the picture's own mask, at its own size."""
+    graph = _sdxl_img2img()
+    loader = _one(graph, "LoadImage")
+    graph["9"] = {
+        "class_type": "ImageCompositeMasked",
+        "inputs": {
+            "destination": [loader, 0],
+            "source": copy.deepcopy(graph["8"]["inputs"]["images"]),
+            "mask": [loader, 1],
+        },
+    }
+    graph["8"]["inputs"]["images"] = ["9", 0]
+    return graph
+
+
 def _upscale() -> dict:
-    return _built_in("RealESRGAN Upscale 2x.json")
+    return {
+        "1": {
+            "class_type": "UpscaleModelLoader",
+            "inputs": {"model_name": "RealESRGAN_x2.pth"},
+        },
+        "2": {
+            "class_type": "ImageUpscaleWithModel",
+            "inputs": {"upscale_model": ["1", 0], "image": ["3", 0]},
+        },
+        "3": {"class_type": "LoadImage", "inputs": {"image": "example.png"}},
+        "4": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+    }
 
 
 def _no_save() -> dict:
@@ -447,13 +512,15 @@ def _no_save() -> dict:
 @pytest.mark.parametrize(
     "graph, says",
     [
-        (_no_picture, "does not start from a picture"),
+        (_no_picture, "has no picture input"),
         (_two_pictures, "loads 2 pictures"),
         (_two_passes, "2 passes"),
-        (_already_inpaint, "already inpaints"),
-        (_outpaint, "outpaints"),
-        (_video, "video"),
-        (_upscale, "upscale"),
+        (_outpaint, "something other than the loaded picture"),
+        (_also_outpaints, "still outpaint"),
+        (_video, "still be a video workflow"),
+        (_upscale, "no sampler PixlStash can convert"),
+        (_masked_elsewhere, "ImageCompositeMasked already reads"),
+        (_also_a_video, "still be a video workflow"),
         (_no_save, "not decoded into a saved picture"),
         (_encodes_something_else, "something other than the loaded picture"),
         (_mask_loader, "LoadImageMask"),
@@ -610,19 +677,610 @@ def test_a_text_encoder_of_another_type_keeps_the_fill_graph(clip_type):
 
 
 @pytest.mark.parametrize(
-    "graph, says",
+    "graph",
     [
-        (_already_inpaint, "already inpaints"),
-        (lambda: fill_outpaint_graph(), "already outpaints"),
-        (_video, "video"),
-        (_upscale, "upscale"),
+        _already_inpaint,
+        lambda: fill_outpaint_graph("a pier"),
+        _video,
+        _upscale,
     ],
     ids=["inpaint", "outpaint", "video", "upscale"],
 )
-def test_each_kind_outpainting_cannot_convert_is_refused(graph, says):
+def test_no_kind_of_workflow_is_refused_for_outpainting(graph):
+    """The copy is a new graph, so what the source is does not matter. Wrong
+    if a kind is refused before it is tried, or the copy does not outpaint."""
+    out = convert_to_outpaint(graph())
+    assert reduced_workflow_type(reduce_api_graph(out)) == "outpaint"
+
+
+def test_a_workflow_that_inpaints_already_is_copied_as_it_is():
+    """Wrong if it is refused for what it is, or changed a second time: a face
+    detailer's nodes read as inpaint, and its copy is an Inpaint workflow."""
+    source = _already_inpaint()
+    out = convert_to_inpaint(source)
+    assert out == source
+    assert out is not source
+
+
+# --- Convert to a face detailer (services/face_detailer_conversion.py) ------
+
+
+def _impact() -> dict:
+    """Text to image, then the Impact Pack's FaceDetailer, an upscale, a save."""
+    return {
+        "1": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": "sdxl.safetensors"},
+        },
+        "2": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"clip": ["1", 1], "text": "a face"},
+        },
+        "3": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"clip": ["1", 1], "text": "blurry"},
+        },
+        "4": {
+            "class_type": "EmptyLatentImage",
+            "inputs": {"width": 832, "height": 1216, "batch_size": 1},
+        },
+        "5": {
+            "class_type": "KSampler",
+            "inputs": {
+                "model": ["1", 0],
+                "positive": ["2", 0],
+                "negative": ["3", 0],
+                "latent_image": ["4", 0],
+                "seed": 1,
+                "steps": 30,
+                "cfg": 7.0,
+                "sampler_name": "euler",
+                "scheduler": "normal",
+                "denoise": 1.0,
+            },
+        },
+        "6": {
+            "class_type": "VAEDecode",
+            "inputs": {"samples": ["5", 0], "vae": ["1", 2]},
+        },
+        "7": {
+            "class_type": "UltralyticsDetectorProvider",
+            "inputs": {"model_name": "bbox/face_yolov8m.pt"},
+        },
+        "8": {
+            "class_type": "FaceDetailer",
+            "inputs": {
+                "image": ["6", 0],
+                "model": ["1", 0],
+                "clip": ["1", 1],
+                "vae": ["1", 2],
+                "positive": ["2", 0],
+                "negative": ["3", 0],
+                "bbox_detector": ["7", 0],
+                "guide_size": 384,
+                "guide_size_for": True,
+                "max_size": 1024,
+                "seed": 5,
+                "steps": 22,
+                "cfg": 6.5,
+                "sampler_name": "dpmpp_2m",
+                "scheduler": "karras",
+                "denoise": 0.45,
+                "bbox_crop_factor": 2.0,
+                "wildcard": "",
+                "cycle": 1,
+            },
+        },
+        "9": {
+            "class_type": "ImageScaleBy",
+            "inputs": {
+                "image": ["8", 0],
+                "upscale_method": "lanczos",
+                "scale_by": 2.0,
+            },
+        },
+        "10": {
+            "class_type": "SaveImage",
+            "inputs": {"images": ["9", 0], "filename_prefix": "mine"},
+        },
+    }
+
+
+def _only_nodes(graph: dict) -> dict:
+    return {i: n for i, n in graph.items() if i.isdigit()}
+
+
+def _wired(graph: dict) -> dict:
+    """The nodes of a face detailer graph, by the part each plays."""
+    graph = _only_nodes(graph)
+    save = graph[_one(graph, "SaveImage")]["inputs"]
+    stitch = graph[save["images"][0]]
+    decode = graph[stitch["inputs"]["inpainted_image"][0]]
+    sampler = graph[decode["inputs"]["samples"][0]]
+    crop_id = stitch["inputs"]["stitcher"][0]
+    return {
+        "stitch": stitch,
+        "decode": decode,
+        "sampler": sampler["inputs"],
+        "crop_id": crop_id,
+        "crop": graph[crop_id]["inputs"],
+    }
+
+
+def test_a_face_detailer_node_becomes_a_graph_that_redraws_the_sent_face():
+    """What drew the face stays; the detector, the first pass and the upscale
+    go, and the picture comes out at the size it went in."""
+    source = _impact()
+    before = copy.deepcopy(source)
+    out = convert_to_face_detailer(source)
+    assert source == before
+    assert out["pixlstash_workflow_type"] == "detailer"
+    nodes = _only_nodes(out)
+    assert Counter(n["class_type"] for n in nodes.values()) == Counter(
+        [
+            "CheckpointLoaderSimple",
+            "CLIPTextEncode",
+            "CLIPTextEncode",
+            "LoadImage",
+            "InpaintCropImproved",
+            "DifferentialDiffusion",
+            "VAEEncode",
+            "SetLatentNoiseMask",
+            "KSampler",
+            "VAEDecode",
+            "InpaintStitchImproved",
+            "SaveImage",
+        ]
+    )
+    part = _wired(nodes)
+    loader, crop = _one(nodes, "LoadImage"), part["crop_id"]
+    assert (part["crop"]["image"], part["crop"]["mask"]) == ([loader, 0], [loader, 1])
+    # 384 px for the face at twice its size, under the cap of 1024.
+    assert part["crop"]["context_from_mask_extend_factor"] == 2.0
+    assert part["crop"]["output_target_width"] == 768
+    assert part["crop"]["output_target_height"] == 768
+
+    sampler = part["sampler"]
+    assert {k: v for k, v in sampler.items() if not isinstance(v, list)} == {
+        "seed": 5,
+        "steps": 22,
+        "cfg": 6.5,
+        "sampler_name": "dpmpp_2m",
+        "scheduler": "karras",
+        "denoise": 0.45,
+    }
+    assert (sampler["positive"], sampler["negative"]) == (["2", 0], ["3", 0])
+    assert nodes[sampler["model"][0]]["inputs"] == {"model": ["1", 0]}
+    masked = nodes[sampler["latent_image"][0]]["inputs"]
+    assert masked["mask"] == [crop, 2]
+    assert nodes[masked["samples"][0]]["inputs"] == {
+        "pixels": [crop, 1],
+        "vae": ["1", 2],
+    }
+    assert part["decode"]["inputs"]["vae"] == ["1", 2]
+    assert _undone("face_detailer", nodes) == []
+
+
+def test_the_crop_keeps_the_size_the_detailer_draws_at():
+    """`guide_size` is the face's or the whole crop's, capped by `max_size`."""
+
+    def side(**values):
+        graph = _impact()
+        graph["8"]["inputs"].update(values)
+        return _wired(convert_to_face_detailer(graph))["crop"]["output_target_width"]
+
+    assert side(guide_size=512, bbox_crop_factor=3.0) == 1024
+    assert side(guide_size=512, bbox_crop_factor=3.0, max_size=1280) == 1280
+    assert side(guide_size=640, guide_size_for=False) == 640
+    assert side(guide_size=["99", 0]) == 1024
+    # A file may hold a number no node takes.
+    assert side(guide_size=math.inf, bbox_crop_factor=math.inf) == 1024
+    assert side(guide_size=1e9, max_size=1e9) == 16384
+
+
+def _piped() -> dict:
+    """The same detailer fed by pipes, as the (pipe) nodes and their Edit and
+    From nodes wire it."""
+    graph = _impact()
+    detailer = graph["8"]
+    detailer["class_type"] = "FaceDetailerPipe"
+    for name in ("model", "clip", "vae", "positive", "negative", "bbox_detector"):
+        del detailer["inputs"][name]
+    del detailer["inputs"]["wildcard"]
+    detailer["inputs"]["detailer_pipe"] = ["24", 0]
+    graph["20"] = {
+        "class_type": "ToBasicPipe",
+        "inputs": {
+            "model": ["1", 0],
+            "clip": ["1", 1],
+            "vae": ["1", 2],
+            "positive": ["2", 0],
+            "negative": ["3", 0],
+        },
+    }
+    graph["21"] = {
+        "class_type": "FromBasicPipe_v2",
+        "inputs": {"basic_pipe": ["20", 0]},
+    }
+    graph["22"] = {
+        "class_type": "FreeU_V2",
+        "inputs": {"model": ["21", 1], "b1": 1.3, "b2": 1.4, "s1": 0.9, "s2": 0.2},
+    }
+    graph["23"] = {
+        "class_type": "BasicPipeToDetailerPipe",
+        "inputs": {
+            "basic_pipe": ["20", 0],
+            "bbox_detector": ["7", 0],
+            "wildcard": "a smiling face",
+        },
+    }
+    graph["24"] = {
+        "class_type": "EditDetailerPipe",
+        "inputs": {"detailer_pipe": ["23", 0], "wildcard": "", "model": ["22", 0]},
+    }
+    return graph
+
+
+def test_the_packs_pipes_are_read_through_and_left_behind():
+    """A pipe left in the graph hands out a second model, and Detail face then
+    cannot tell which one the person's LoRA is for."""
+    out = convert_to_face_detailer(_piped())
+    classes = {n["class_type"] for n in _only_nodes(out).values()}
+    assert not [cls for cls in classes if "Pipe" in cls]
+    sampler = _wired(out)["sampler"]
+    patched = out[out[sampler["model"][0]]["inputs"]["model"][0]]
+    assert patched["class_type"] == "FreeU_V2"
+    assert patched["inputs"]["model"] == ["1", 0]
+    assert sampler["negative"] == ["3", 0]
+    # The wildcard text is the face's own prompt, past the blank Edit pipe's.
+    assert out[sampler["positive"][0]]["inputs"] == {
+        "text": "a smiling face",
+        "clip": ["1", 1],
+    }
+
+
+def _segs() -> dict:
+    """The Detailer (SEGS) node, which takes its faces from a detector node."""
+    graph = _impact()
+    detailer = graph["8"]
+    detailer["class_type"] = "DetailerForEach"
+    for name in ("bbox_detector", "bbox_crop_factor"):
+        del detailer["inputs"][name]
+    detailer["inputs"]["segs"] = ["20", 0]
+    graph["20"] = {
+        "class_type": "BboxDetectorSEGS",
+        "inputs": {"bbox_detector": ["7", 0], "image": ["6", 0], "crop_factor": 2.5},
+    }
+    return graph
+
+
+@pytest.mark.parametrize("cls", ["DetailerForEach", "SEGSDetailer"])
+def test_a_segs_detailer_takes_its_crop_from_the_detector_node(cls):
+    graph = _segs()
+    graph["8"]["class_type"] = cls
+    part = _wired(convert_to_face_detailer(graph))
+    assert part["crop"]["context_from_mask_extend_factor"] == 2.5
+    assert part["sampler"]["denoise"] == 0.45
+
+
+def test_of_a_face_and_a_hand_detailer_the_face_one_is_kept():
+    """The hand one is last, and reads the face one's picture."""
+    graph = _impact()
+    graph["20"] = {
+        "class_type": "UltralyticsDetectorProvider",
+        "inputs": {"model_name": "bbox/hand_yolov8s.pt"},
+    }
+    graph["21"] = copy.deepcopy(graph["8"])
+    graph["21"]["inputs"].update(
+        image=["8", 0], bbox_detector=["20", 0], denoise=0.3, steps=9
+    )
+    graph["9"]["inputs"]["image"] = ["21", 0]
+    assert _wired(convert_to_face_detailer(graph))["sampler"]["denoise"] == 0.45
+
+
+def test_an_inpaint_model_is_given_its_picture_and_mask():
+    graph = _impact()
+    graph["8"]["inputs"]["inpaint_model"] = True
+    out = convert_to_face_detailer(graph)
+    part = _wired(out)
+    sampler = part["sampler"]
+    node_id = _one(_only_nodes(out), "InpaintModelConditioning")
+    assert [sampler[k] for k in ("positive", "negative", "latent_image")] == [
+        [node_id, 0],
+        [node_id, 1],
+        [node_id, 2],
+    ]
+    assert out[node_id]["inputs"]["mask"] == [part["crop_id"], 2]
+
+
+def test_a_reference_to_the_detailed_picture_reads_the_crop():
+    """An edit model's reference, through the resize it had."""
+    graph = _impact()
+    graph["20"] = {"class_type": "LoadImage", "inputs": {"image": "me.png"}}
+    graph["21"] = {
+        "class_type": "ImageScaleToTotalPixels",
+        "inputs": {"image": ["20", 0], "megapixels": 1.0},
+    }
+    graph["22"] = {
+        "class_type": "TextEncodeQwenImageEdit",
+        "inputs": {"clip": ["1", 1], "image": ["20", 0], "prompt": "the same face"},
+    }
+    graph["8"]["inputs"].update(image=["21", 0], positive=["22", 0])
+    out = convert_to_face_detailer(graph)
+    assert out["22"]["inputs"]["image"] == [_wired(out)["crop_id"], 1]
+    assert "20" not in out
+
+
+def test_a_workflow_that_finds_no_face_itself_is_converted_to_inpaint_first():
+    out = convert_to_face_detailer(_sdxl_img2img())
+    assert out == {
+        **convert_to_inpaint(_sdxl_img2img()),
+        "pixlstash_workflow_type": "detailer",
+    }
+
+
+def _impact_with(**inputs):
+    graph = _impact()
+    graph["8"]["inputs"].update(inputs)
+    return graph
+
+
+def _two_face_passes() -> dict:
+    graph = _impact()
+    graph["20"] = copy.deepcopy(graph["8"])
+    graph["20"]["inputs"]["image"] = ["8", 0]
+    return graph
+
+
+def _reads_another_picture() -> dict:
+    graph = _impact_with(model=["21", 0])
+    graph["20"] = {"class_type": "LoadImage", "inputs": {"image": "someone.png"}}
+    graph["21"] = {
+        "class_type": "IPAdapter",
+        "inputs": {"model": ["1", 0], "image": ["20", 0]},
+    }
+    return graph
+
+
+def _reads_the_first_pass() -> dict:
+    """A ControlNet hint off a decode of its own, not off the detailer's picture."""
+    graph = _impact_with(positive=["22", 0])
+    graph["20"] = copy.deepcopy(graph["6"])
+    graph["21"] = {"class_type": "Canny", "inputs": {"image": ["20", 0]}}
+    graph["22"] = {
+        "class_type": "ControlNetApply",
+        "inputs": {"conditioning": ["2", 0], "image": ["21", 0]},
+    }
+    return graph
+
+
+def _masked_by_a_detector() -> dict:
+    """It inpaints, but what a detector finds and not the box a run sends."""
+    graph = _sdxl_img2img()
+    graph["20"] = {
+        "class_type": "BboxDetectorCombined_v2",
+        "inputs": {"image": ["4", 0]},
+    }
+    graph["21"] = {
+        "class_type": "SetLatentNoiseMask",
+        "inputs": {"samples": ["5", 0], "mask": ["20", 0]},
+    }
+    graph["6"]["inputs"]["latent_image"] = ["21", 0]
+    return graph
+
+
+@pytest.mark.parametrize(
+    "graph, says",
+    [
+        (_two_face_passes, "2 passes"),
+        (_reads_another_picture, "reads another picture (LoadImage)"),
+        (_reads_the_first_pass, "what another pass draws (KSampler)"),
+        (_masked_by_a_detector, "Wire the mask into it"),
+        (lambda: _impact_with(scheduler="AYS SDXL"), "only the Impact Pack has"),
+        (
+            lambda: _impact_with(scheduler_func_opt=["7", 0]),
+            "only the Impact Pack has",
+        ),
+        (lambda: _impact_with(wildcard="[CONCAT] a smile"), "as plain text"),
+        (lambda: _impact_with(wildcard="<lora:me:1> a face"), "as plain text"),
+        (lambda: _impact_with(vae=None, seed=None), "vae, seed"),
+        (_no_picture, "has no picture input"),
+    ],
+)
+def test_what_cannot_become_a_face_detailer_says_why(graph, says):
     with pytest.raises(InpaintConversionRefused) as refused:
-        convert_to_outpaint(graph())
+        convert_to_face_detailer(graph())
     assert says in refused.value.reason
+
+
+def test_the_persons_lora_goes_after_the_model_the_copy_loads():
+    """Detail face adds the LoRA to the run: one model source, one splice."""
+    object_info = {
+        cls: {"input": {"required": inputs}, "output": output}
+        for cls, inputs, output in [
+            ("CheckpointLoaderSimple", {}, ["MODEL", "CLIP", "VAE"]),
+            (
+                "CLIPTextEncode",
+                {"clip": ["CLIP"], "text": ["STRING"]},
+                ["CONDITIONING"],
+            ),
+            ("LoadImage", {}, ["IMAGE", "MASK"]),
+            (
+                "InpaintCropImproved",
+                {"image": ["IMAGE"], "mask": ["MASK"]},
+                ["STITCHER", "IMAGE", "MASK"],
+            ),
+            ("FreeU_V2", {"model": ["MODEL"]}, ["MODEL"]),
+            ("DifferentialDiffusion", {"model": ["MODEL"]}, ["MODEL"]),
+            ("VAEEncode", {"pixels": ["IMAGE"], "vae": ["VAE"]}, ["LATENT"]),
+            (
+                "SetLatentNoiseMask",
+                {"samples": ["LATENT"], "mask": ["MASK"]},
+                ["LATENT"],
+            ),
+            (
+                "KSampler",
+                {
+                    "model": ["MODEL"],
+                    "positive": ["CONDITIONING"],
+                    "negative": ["CONDITIONING"],
+                    "latent_image": ["LATENT"],
+                },
+                ["LATENT"],
+            ),
+            ("VAEDecode", {"samples": ["LATENT"], "vae": ["VAE"]}, ["IMAGE"]),
+            (
+                "InpaintStitchImproved",
+                {"stitcher": ["STITCHER"], "inpainted_image": ["IMAGE"]},
+                ["IMAGE"],
+            ),
+            ("SaveImage", {"images": ["IMAGE"]}, []),
+        ]
+    }
+    object_info["SaveImage"]["output_node"] = True
+    nodes = _only_nodes(convert_to_face_detailer(_piped()))
+    plan = plan_lora_insertion(nodes, object_info)
+    assert (plan["model"]["node_id"], plan["clip"]["node_id"]) == ("1", "1")
+    assert plan["also"] == []
+
+
+# --- The guide beside the graph (services/operation_guide.py) ---------------
+
+
+def _family(name: str) -> str | None:
+    return family_of(identify([], [name])[0])
+
+
+def _undone(operation: str, graph: dict) -> list[str]:
+    steps = operation_guide(operation, graph, _family).steps
+    assert steps[-1].id == SAVE_STEP and not steps[-1].done
+    return [step.id for step in steps[:-1] if not step.done]
+
+
+def _reads_as(operation: str, graph: dict) -> bool:
+    """Whether PixlStash would list *graph* for *operation* by its kind: the
+    client's `whyNot` (`utils/workflowOperations.js`), less the model."""
+    nodes = reduce_api_graph(graph)
+    kind = reduced_workflow_type(nodes)
+    if operation == "character_sheet":
+        return kind == "txt2img" or reference_input_count(nodes) > 0
+    if operation == "object_sheet":
+        return kind == "txt2img" and not reference_input_count(nodes)
+    return kind == {"face_detailer": "inpaint"}.get(operation, operation)
+
+
+BUILT_INS = sorted(path.name for path in BUILT_IN.glob("*.json"))
+
+
+@pytest.mark.parametrize("name", BUILT_INS)
+@pytest.mark.parametrize("operation", sorted(GUIDE_TASKS))
+def test_a_guide_with_every_step_done_is_a_workflow_pixlstash_lists(operation, name):
+    """The panel in ComfyUI and the operation's page must not disagree. Every
+    built-in, and each made over for another operation's job, for all six."""
+    source = _built_in(name)
+    graphs = [source, convert_to_outpaint(source)]
+    for convert in (convert_to_inpaint, convert_to_sheet, convert_to_face_detailer):
+        try:
+            graphs.append(convert(source))
+        except (InpaintConversionRefused, SheetConversionRefused):
+            pass  # Not every built-in converts; the rest are still checked.
+    for graph in graphs:
+        if not _undone(operation, graph):
+            assert _reads_as(operation, graph), reduced_workflow_type(
+                reduce_api_graph(graph)
+            )
+
+
+@pytest.mark.parametrize(
+    "operation, name",
+    [
+        ("inpaint", "Qwen-Image 2.1 Inpaint.json"),
+        ("outpaint", "FLUX.1 Fill Outpaint.json"),
+        ("outpaint", "Qwen-Image 2.1 Outpaint.json"),
+        ("img2img", "FLUX.2 Klein 9B Edit.json"),
+        ("face_detailer", "Z-Image Face Detailer (PixlStash).json"),
+        ("character_sheet", "Qwen-Image 2.1 Sheet.json"),
+        ("character_sheet", "Qwen-Image 2.1 Sheet from Reference.json"),
+        ("object_sheet", "MiniMax H3 Image Sheet (PixlStash).json"),
+    ],
+)
+def test_pixlstashs_own_workflow_has_every_step_done(operation, name):
+    assert _undone(operation, _built_in(name)) == []
+
+
+def test_the_inpaint_steps_tick_as_they_are_wired():
+    """The design's own example, one edit at a time, and the node to change is
+    named at each. Wrong if a bare mask node ticks the wire, or if a mask that
+    is not the marking does."""
+    graph = _sdxl_img2img()
+    encode, sampler = _one(graph, "VAEEncode"), _one(graph, "KSampler")
+    loader = _one(graph, "LoadImage")
+    assert _undone("inpaint", graph) == ["mask-node", "mask-wire"]
+    node = operation_guide("inpaint", graph, _family).steps[1]
+    assert node.node_id == encode
+
+    graph["20"] = {"class_type": "SetLatentNoiseMask", "inputs": {}}
+    graph["20"]["inputs"]["samples"] = [encode, 0]
+    graph[sampler]["inputs"]["latent_image"] = ["20", 0]
+    assert _undone("inpaint", graph) == ["mask-wire"]
+    wire = operation_guide("inpaint", graph, _family).steps[2]
+    assert (wire.node_id, wire.wire_to) == ("20", "mask")
+
+    graph["21"] = {"class_type": "SolidMask", "inputs": {"value": 1.0}}
+    graph["20"]["inputs"]["mask"] = ["21", 0]
+    assert _undone("inpaint", graph) == ["mask-wire"]
+    # A mask of the picture's colours is not the marking either.
+    graph["21"] = {"class_type": "ImageToMask", "inputs": {"image": [loader, 0]}}
+    assert _undone("inpaint", graph) == ["mask-wire"]
+    graph["21"] = {"class_type": "GrowMask", "inputs": {"mask": [loader, 1]}}
+    assert _undone("inpaint", graph) == []
+
+
+def test_the_pad_only_counts_when_the_picture_reaches_it_directly():
+    """A run writes the extension into no pad behind a resize."""
+    graph = fill_outpaint_graph()
+    assert _undone("outpaint", graph) == []
+    graph["30"] = {"class_type": "ImageScale", "inputs": {"image": ["1", 0]}}
+    graph["2"]["inputs"]["image"] = ["30", 0]
+    assert _undone("outpaint", graph) == ["pad-wire"]
+
+
+@pytest.mark.parametrize("operation", sorted(GUIDE_TASKS))
+def test_an_empty_canvas_has_steps_and_none_done(operation):
+    """Deleting everything is where some people start."""
+    undone = _undone(operation, {})
+    assert "saver" in undone and len(undone) > 1
+
+
+def test_what_keeps_a_graph_another_kind_is_a_step_of_its_own():
+    """Wrong if a video saver or a pad left in reads as finished."""
+    masked = convert_to_inpaint(_sdxl_img2img())
+    assert _undone("inpaint", masked) == []
+    masked["40"] = {"class_type": "SaveVideo", "inputs": {}}
+    assert _undone("inpaint", masked) == ["remove-video"]
+    assert "remove-inpaint" in _undone("img2img", masked)
+    assert "remove-outpaint" in _undone("inpaint", fill_outpaint_graph())
+
+
+def test_the_guides_lists_are_the_clients():
+    """One list in Python, one in JavaScript: each task is an entry of the
+    Guide, each operation's own, and the model families are the same."""
+    src = Path(__file__).resolve().parents[1] / "frontend" / "src"
+    concept = (src / "guide" / "catalogue.js").read_text(encoding="utf-8")
+    concept = concept.split(f'id: "{GUIDE_CONCEPT}"')[1].split("\n  },")[0]
+    client = (src / "utils" / "workflowOperations.js").read_text(encoding="utf-8")
+    assert tuple(GUIDE_TASKS) == OPERATIONS
+    for operation, task in GUIDE_TASKS.items():
+        assert f'id: "{task}"' in concept, task
+        entry = client.split(f'id: "{operation}"')[1].split('id: "')[0]
+        assert f'guide: "{task}"' in entry, operation
+    listed = client.split("const SHEET_FAMILIES = {")[1].split("};")[0]
+    families = dict(re.findall(r'(\w+): "(\w+)"', listed))
+    assert set(families.values()) == SHEET_FAMILIES
+    engines = client.split("const REFERENCE_ENGINES = [")[1].split("];")[0]
+    assert {
+        families[key] for key in re.findall(r'"(\w+)"', engines)
+    } == REFERENCE_FAMILIES
 
 
 def test_an_extension_is_capped_at_three_pictures_a_side_and_64_megapixels():

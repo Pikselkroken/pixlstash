@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import { isReadOnly } from "../utils/apiClient";
 import { patchUserConfig } from "../api/config";
 import { useNoticeStore } from "./useNoticeStore";
+import { applyReducedMotionSetting } from "../utils/reducedMotion";
 
 export const FONT_SIZES = ["small", "medium", "large"];
 // The root font size. The type ramp, the spacing steps and the control
@@ -21,6 +22,10 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
   const gridOpenGesture = ref("double");
   const viewerWheelAction = ref("zoom");
   const fontSize = ref("medium");
+  // The tags the lightbox's Q and R switch (#3898), Q's and then R's; "" for
+  // a key with none. Not loaded reads as unknown, not as "no tag".
+  const tagShortcuts = ref(["", ""]);
+  const tagShortcutsLoaded = ref(false);
   const hiddenTags = ref([]);
   const applyTagFilter = ref(false);
   const penalisedTagWeights = ref({});
@@ -120,6 +125,42 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     }
   }
 
+  function hydrateTagShortcuts(cfg) {
+    const tags = Array.isArray(cfg?.tag_shortcuts) ? cfg.tag_shortcuts : [];
+    tagShortcuts.value = [0, 1].map((i) => String(tags[i] || "").trim());
+    tagShortcutsLoaded.value = true;
+  }
+
+  /**
+   * Give Q (0) or R (1) its tag; "" empties the key. Put back if the server
+   * refuses it, so a key never switches a tag that is not the stored one.
+   * @returns {Promise<boolean>} whether the key has the tag now.
+   */
+  async function setTagShortcut(index, tag) {
+    const before = tagShortcuts.value;
+    const next = before.map((t, i) => (i === index ? String(tag).trim() : t));
+    if (next[index] === before[index]) return true;
+    if (isReadOnly.value) return false;
+    tagShortcuts.value = next;
+    try {
+      await patchUserConfig({ tag_shortcuts: next });
+      return true;
+    } catch (e) {
+      console.error("Failed to save the tags for Q and R:", next, e);
+      if (tagShortcuts.value[index] === next[index]) {
+        tagShortcuts.value = tagShortcuts.value.map((t, i) =>
+          i === index ? before[i] : t,
+        );
+      }
+      useNoticeStore().push({
+        level: "error",
+        text: `Couldn't save the tag for ${index ? "R" : "Q"}.`,
+        key: "tag-shortcuts-save",
+      });
+      return false;
+    }
+  }
+
   /** Hydrate the telemetry refs from a fetched user-config payload. */
   function hydrateTelemetry(cfg) {
     telemetrySendInstallId.value = Boolean(cfg?.telemetry_send_install_id);
@@ -154,6 +195,30 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     return true;
   }
 
+  // Less motion in the app, on top of what the system asks for.
+  const reducedMotionSetting = ref(false);
+  watch(reducedMotionSetting, applyReducedMotionSetting, {
+    immediate: true,
+    flush: "sync",
+  });
+
+  async function setReducedMotion(value) {
+    const next = Boolean(value);
+    if (next === reducedMotionSetting.value) return;
+    reducedMotionSetting.value = next;
+    if (isReadOnly.value) return;
+    try {
+      await patchUserConfig({ reduced_motion: next });
+    } catch (e) {
+      console.error("Failed to save reduced motion:", next, e);
+      useNoticeStore().push({
+        level: "error",
+        text: "Couldn't save Reduced motion. It is kept until the app closes.",
+        key: "reduced-motion-save",
+      });
+    }
+  }
+
   async function setHidePurgeSnapshotWarning(val) {
     const next = Boolean(val);
     if (hidePurgeSnapshotWarning.value === next) return;
@@ -173,9 +238,13 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
   // kept here: a save still running then finishes before the next open reads.
   let smartScoreTurns = Promise.resolve();
 
+  // A step that fails rejects only its own turn, which goes to the caller. The
+  // chain itself carries on, so one failed save does not block every later
+  // read and save until a reload.
   function inSmartScoreTurn(step) {
-    smartScoreTurns = smartScoreTurns.then(step);
-    return smartScoreTurns;
+    const turn = smartScoreTurns.then(step);
+    smartScoreTurns = turn.catch(() => undefined);
+    return turn;
   }
 
   // Guarded setters. Each of these preferences drives a watcher (persisting to
@@ -239,6 +308,10 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     fontSize,
     hydrateFontSize,
     setFontSize,
+    tagShortcuts,
+    tagShortcutsLoaded,
+    hydrateTagShortcuts,
+    setTagShortcut,
     hiddenTags,
     applyTagFilter,
     penalisedTagWeights,
@@ -249,6 +322,8 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     embedWatermark,
     hidePurgeSnapshotWarning,
     setHidePurgeSnapshotWarning,
+    reducedMotionSetting,
+    setReducedMotion,
     inSmartScoreTurn,
     keepWorkflowOnExport,
     saveKeepWorkflowOnExport,
