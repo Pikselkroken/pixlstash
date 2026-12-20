@@ -102,6 +102,27 @@ export async function fetchTagSummary(pictureIds, { signal } = {}) {
 }
 
 /**
+ * Add one tag to every listed picture that lacks it, in one request.
+ *
+ * The whole addition is one undo step.
+ *
+ * @param {Array<number|string>} pictureIds
+ * @param {string} tag
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - gesture batch id; adding several tags at
+ *   once shares one, so the gesture is one undo step.
+ * @returns {Promise<{count: number, picture_ids: Array<number>,
+ *   skipped_locked: Array<number>}>} the response body.
+ */
+export async function bulkAddTag(pictureIds, tag, { batchId } = {}) {
+  return unwrap(apiClient.post(
+    `/pictures/tags/bulk_add`,
+    { picture_ids: pictureIds, tag },
+    operationBatchHeaders(batchId),
+  ));
+}
+
+/**
  * Remove one tag from every listed picture that carries it, in one request.
  *
  * The server records the human reject for each, so a re-tag does not bring

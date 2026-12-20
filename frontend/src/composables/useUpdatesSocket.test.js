@@ -38,6 +38,7 @@ const {
 }));
 
 const patchWorkflowCard = vi.hoisted(() => vi.fn(async () => ({})));
+const bootEpoch = vi.hoisted(() => vi.fn(() => null));
 vi.mock("../api/workflows", () => ({ patchWorkflowCard }));
 
 vi.mock("../stores/useDedupStore", () => ({
@@ -68,7 +69,7 @@ vi.mock("../utils/fullRestoreTransition", () => ({
 
 vi.mock("../utils/apiClient", async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual, isReadOnly };
+  return { ...actual, isReadOnly, bootEpoch };
 });
 
 import {
@@ -88,6 +89,7 @@ import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useOperationStore } from "../stores/useOperationStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useReviewSessionsStore } from "../stores/useReviewSessionsStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
 import { useMovesStore } from "../stores/useMovesStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
@@ -174,6 +176,7 @@ function stubResyncReads() {
   return {
     operations: vi.spyOn(useOperationStore(), "refresh").mockResolvedValue(),
     inbox: vi.spyOn(useInboxStore(), "refreshSoon").mockReturnValue(),
+    reviews: vi.spyOn(useReviewSessionsStore(), "refreshSoon").mockReturnValue(),
     importFolders: vi
       .spyOn(useImportFoldersStore(), "refreshSoon")
       .mockReturnValue(),
@@ -201,6 +204,7 @@ beforeEach(() => {
   socket = null;
   socketCount = 0;
   isReadOnly.value = false;
+  bootEpoch.mockReset().mockReturnValue(null);
   applyPictureEvent.mockClear();
   dedupResync.mockClear();
   getPendingMoves.mockReset();
@@ -230,6 +234,7 @@ function connect({
   gridContainer = ref(null),
   refreshSidebar = vi.fn(),
   refreshSidebarDebounced = vi.fn(),
+  onCharactersChanged,
 } = {}) {
   host = mount({
     setup() {
@@ -238,6 +243,7 @@ function connect({
         refreshSidebar,
         refreshSidebarDebounced,
         refreshSidebarPicturesDebounced: vi.fn(),
+        onCharactersChanged,
         openModel,
       }).connectUpdatesSocket();
       return () => null;
@@ -328,6 +334,30 @@ describe("useUpdatesSocket: the Inbox counts follow arrivals and filings", () =>
   });
 });
 
+describe("useUpdatesSocket: an open review's staleness follows imports", () => {
+  it("re-reads the open reviews on an import, and not on an edit", () => {
+    const refreshSoon = vi
+      .spyOn(useReviewSessionsStore(), "refreshSoon")
+      .mockReturnValue();
+    connect();
+    receive({ type: "pictures_changed", change_kind: "updated", picture_ids: [7] });
+    receive({ type: "tags_changed", picture_ids: [7] });
+    expect(refreshSoon).not.toHaveBeenCalled();
+    receive({ type: "picture_imported", picture_ids: [7] });
+    expect(refreshSoon).toHaveBeenCalledOnce();
+  });
+
+  it("stays out of a read-only session", () => {
+    const refreshSoon = vi
+      .spyOn(useReviewSessionsStore(), "refreshSoon")
+      .mockReturnValue();
+    isReadOnly.value = true;
+    connect();
+    receive({ type: "picture_imported", picture_ids: [7] });
+    expect(refreshSoon).not.toHaveBeenCalled();
+  });
+});
+
 // Each sidebar refresh is a full pass of its counts, and the server sends a
 // face auto-assignment as two `characters_changed` frames back to back.
 describe("useUpdatesSocket: a person change refreshes the sidebar", () => {
@@ -339,6 +369,18 @@ describe("useUpdatesSocket: a person change refreshes the sidebar", () => {
     receive({ type: "characters_changed" });
     expect(refreshSidebar).not.toHaveBeenCalled();
     expect(refreshSidebarDebounced).toHaveBeenCalledTimes(2);
+  });
+
+  // A sheet's panels join their person after the Studio's own re-read, once
+  // face extraction has read them: only this event says so.
+  it("and tells the Studio, but not on a picture or tag change", () => {
+    const onCharactersChanged = vi.fn();
+    connect({ onCharactersChanged });
+    receive({ type: "pictures_changed", change_kind: "updated", picture_ids: [7] });
+    receive({ type: "tags_changed", picture_ids: [7] });
+    expect(onCharactersChanged).not.toHaveBeenCalled();
+    receive({ type: "characters_changed" });
+    expect(onCharactersChanged).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -472,11 +514,14 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(reads.operations).toHaveBeenCalledWith({ narrate: false });
     expect(reads.inbox).toHaveBeenCalledOnce();
     expect(reads.importFolders).toHaveBeenCalledOnce();
+    expect(reads.reviews).toHaveBeenCalledOnce();
     expect(reads.workflows).toHaveBeenCalledWith({ reason: "recipes" });
     expect(reads.snapshots).toHaveBeenCalledOnce();
     expect(reads.snapshotStatus).toHaveBeenCalledOnce();
     expect(reads.tasks).toHaveBeenCalledOnce();
     expect(reads.modelShelf).toHaveBeenCalledOnce();
+    // As a scan: what arrived while the socket was down wears its New badge.
+    expect(reads.modelShelf).toHaveBeenCalledWith({ markNew: true });
     expect(reads.templates).toHaveBeenCalledOnce();
     expect(reads.modelFolders).toHaveBeenCalledWith({ quiet: true });
     expect(useWsStore().wsResync.key).toBe(1);
@@ -553,6 +598,50 @@ describe("useUpdatesSocket: connection lifecycle", () => {
         value: location,
       });
       vi.useRealTimers();
+    }
+  });
+
+  // A switch after the session check and before the first socket: the tab's
+  // first reads may be the old library's, and no reconnect will compare.
+  it("reloads a tab whose first socket opens on another epoch than its session check", () => {
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { reload },
+    });
+    try {
+      bootEpoch.mockReturnValue("test-epoch-a");
+      connect({ gridContainer: ref({ refetchInPlace: vi.fn() }) });
+      receive({ type: "connected", epoch: "test-epoch-b" });
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+    }
+  });
+
+  // With no session check (a share link), the first frame only records.
+  it("keeps a tab whose first socket opens on its session check's epoch", () => {
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { reload },
+    });
+    try {
+      bootEpoch.mockReturnValue("test-epoch-a");
+      connect({ gridContainer: ref({ refetchInPlace: vi.fn() }) });
+      receive({ type: "connected", epoch: "test-epoch-a" });
+      expect(reload).not.toHaveBeenCalled();
+      expect(socketCount).toBe(1);
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
     }
   });
 
@@ -1109,6 +1198,91 @@ describe("useUpdatesSocket: a picture was turned (#1419)", () => {
     ).toBe(false);
     // The control: an unknown field still does.
     expect(realtimeDeps.pictureChangeAffectsView(["tags"])).toBe(true);
+  });
+});
+
+// The wire that carries a stack made in the other window to an open lightbox,
+// whose filmstrip the grid's deferred re-read never reaches (#3773).
+describe("useUpdatesSocket: pictures were stacked elsewhere (#3773)", () => {
+  const stacked = (extra) => ({
+    type: "pictures_changed",
+    change_kind: "updated",
+    picture_ids: [5, 9],
+    fields: ["stack_count", "stack_id"],
+    source: "ui",
+    ...extra,
+  });
+
+  it("signals the lightbox for a stack made in another window", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(stacked({ origin_client_id: "the-other-window" }));
+    expect(wsStore.wsStackUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+  });
+
+  it("signals the lightbox for a reorder in another window (#4015)", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(
+      stacked({
+        origin_client_id: "the-other-window",
+        fields: ["stack_position"],
+      }),
+    );
+    expect(wsStore.wsStackUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+  });
+
+  it("stays put for this window's own stack, folded where it was made", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(stacked({ origin_client_id: wsStore.clientId }));
+    expect(wsStore.wsStackUpdate.key).toBe(0);
+  });
+
+  it("stays put for background work, which moves no card under the reader", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(stacked({ origin_client_id: null, source: "external" }));
+    expect(wsStore.wsStackUpdate.key).toBe(0);
+  });
+
+  it("stays put for a badge count that moved no picture", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(
+      stacked({ origin_client_id: "the-other-window", fields: ["stack_count"] }),
+    );
+    expect(wsStore.wsStackUpdate.key).toBe(0);
+  });
+});
+
+// The wire that carries a rating, a heart or the undo of one to the open
+// lightbox, whose filmstrip shows them from a frozen snapshot (#3826).
+describe("useUpdatesSocket: pictures were rated (#3826)", () => {
+  const rated = (extra) => ({
+    type: "pictures_changed",
+    change_kind: "updated",
+    picture_ids: [5, 9],
+    origin_client_id: "some-tab",
+    ...extra,
+  });
+
+  it("signals the lightbox, also for this window's own undo", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(rated());
+    expect(wsStore.wsRatingUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+    receive(rated({ origin_client_id: wsStore.clientId, source: "ui" }));
+    expect(wsStore.wsRatingUpdate.key).toBe(2);
+  });
+
+  it("stays put for background work, a delete and a change that names its field", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(rated({ origin_client_id: null }));
+    receive(rated({ change_kind: "removed" }));
+    receive(rated({ fields: ["detections"] }));
+    expect(wsStore.wsRatingUpdate.key).toBe(0);
   });
 });
 

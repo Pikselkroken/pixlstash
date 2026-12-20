@@ -362,6 +362,26 @@ def test_one_picture_that_fails_detection_does_not_hold_back_the_rest(
     assert photo["faces"][-1]["pack"] == ANIME_FACE_MODEL_PACK
 
 
+def test_a_picture_whose_detection_always_runs_out_of_memory_is_held(
+    server, pictures, monkeypatch
+):
+    """The picture decodes every time, so only detection's misses are counted."""
+
+    def detect(session, img):
+        raise MemoryError("detection")
+
+    monkeypatch.setattr(
+        AnimeFaceDetector, "session", classmethod(lambda cls, engine, cpu=False: None)
+    )
+    monkeypatch.setattr(AnimeFaceDetector, "detect", staticmethod(detect))
+    registry = server.vault.db.unprocessable_images
+    held = []
+    for _ in range(registry.TRANSIENT_MISS_LIMIT):
+        _run(server, pictures, "cartoon")
+        held.append(registry.is_suppressed(pictures["cartoon"]))
+    assert held == [False] * (registry.TRANSIENT_MISS_LIMIT - 1) + [True]
+
+
 def test_a_picture_already_checked_is_never_written_again(server, pictures, stub):
     stub.append([10, 10, 100, 100, 0.9])
     before = _state(server, pictures["done"])

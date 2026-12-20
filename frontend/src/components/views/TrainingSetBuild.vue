@@ -1216,6 +1216,7 @@ async function cancelSet() {
   const ok = await confirm({
     title: `Cancel ${props.set.name}?`,
     message: `The set is deleted.${stops} Drawn sheets stay in the Scrapheap, and pictures already cut from a sheet stay on ${characterName.value}.`,
+    loss: { count: 1, label: "set" },
     confirmLabel: "Cancel set",
     cancelLabel: "Keep building",
     danger: true,

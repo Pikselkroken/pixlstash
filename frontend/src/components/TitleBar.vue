@@ -26,7 +26,6 @@ import { useTasksStore } from "../stores/useTasksStore";
 import { useUserPrefsStore } from "../stores/useUserPrefsStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { isReadOnly } from "../utils/apiClient";
-import TitleBarDowngrade from "./TitleBarDowngrade.vue";
 import TitleBarLibraryPicker from "./TitleBarLibraryPicker.vue";
 import TitleBarTasks from "./TitleBarTasks.vue";
 import ProgressOverlay from "./widgets/ProgressOverlay.vue";
@@ -42,8 +41,6 @@ const props = defineProps({
   activeLibraryName: { type: String, default: "" },
   // A Lightbox is open in this window: Detach Lightbox is offered (#3331).
   lightboxOpen: { type: Boolean, default: false },
-  // Dev and rc builds: the release the library can be downgraded to.
-  downgradeTo: { type: String, default: "" },
 });
 
 const emit = defineEmits(["open-settings", "detach-lightbox", "attach-lightbox"]);
@@ -478,10 +475,6 @@ const close = () => desktop?.windowClose?.();
         :percent="tasksStore.transientProgress.percent"
         anchor="inline"
       />
-      <TitleBarDowngrade
-        v-if="downgradeTo && !isReadOnly && !slim"
-        :version="downgradeTo"
-      />
       <TitleBarTasks v-if="!isReadOnly && !slim" :compact="narrow" />
       <!-- The Guide (#2825): what PixlStash can do, and where to click. -->
       <RouterLink
@@ -814,6 +807,21 @@ const close = () => desktop?.windowClose?.();
   color: var(--active-text);
   font-weight: var(--weight-semibold);
   cursor: default;
+}
+
+/* High Contrast drops the wash and the ring, leaving only the weight to tell
+   the current workspace. The system's selected pair, as Segmented does. */
+@media (forced-colors: active) {
+  .titlebar-ws--current {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+  /* The global focus outline is Highlight, drawn inside the box, so on this
+     fill it would vanish. HighlightText is the colour that reads on it. */
+  .titlebar-ws--current:focus-visible {
+    outline-color: HighlightText !important;
+  }
 }
 
 /* Visible and tabbable for its explanation, but offers no response. */

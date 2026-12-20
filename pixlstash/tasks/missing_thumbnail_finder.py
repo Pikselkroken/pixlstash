@@ -10,7 +10,7 @@ from sqlmodel import Session, select
 from sqlalchemy.orm import load_only, selectinload
 
 from pixlstash.db_models import Face, Picture
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import BaseTaskFinder
 from .thumbnail_generation_task import ThumbnailGenerationTask
@@ -66,10 +66,7 @@ class MissingThumbnailFinder(BaseTaskFinder):
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(
                 # This probe runs on every planning sweep, so it must never drag
