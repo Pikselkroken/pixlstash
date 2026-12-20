@@ -160,6 +160,7 @@ def test_every_training_recipe_base_folds_to_its_family():
     expected = {
         "chroma1-base": "chroma",
         "flux2-klein-9b-base": "flux2",
+        "ideogram-4-6": "ideogram",
         "krea2-raw": "krea2",
         "minimax-h3-image": "minimax_h3",
         "minimax-h3-image-model": "minimax_h3_image",

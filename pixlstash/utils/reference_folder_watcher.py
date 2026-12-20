@@ -28,7 +28,11 @@ from watchdog.events import (
 from watchdog.observers import Observer
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS, is_cached_render
+from pixlstash.utils.media_files import (
+    SUPPORTED_MEDIA_EXTS,
+    has_hidden_component,
+    is_cached_render,
+)
 
 logger = get_logger(__name__)
 
@@ -234,13 +238,17 @@ class _ChangeHandler(FileSystemEventHandler):
         this a face pass or an import would wake a root rescan every couple of
         seconds for nothing the owner did. The picture route caches its renders
         beside the pictures, so viewing one would wake it too.
+        A hidden entry at any depth is skipped, as the scan's walk prunes it,
+        which covers the dotted temp file of an atomic write beside a picture.
         """
         if self._root is None:
             return False
         relative = os.path.relpath(path, self._root)
         top = relative.split(os.sep, 1)[0]
         return (
-            top.startswith(".") or top in ROOT_INTERNAL_DIRS or is_cached_render(path)
+            has_hidden_component(path, self._root)
+            or top in ROOT_INTERNAL_DIRS
+            or is_cached_render(path)
         )
 
     def dispatch(self, event) -> None:
@@ -249,13 +257,17 @@ class _ChangeHandler(FileSystemEventHandler):
         ):
             return
         # For move events watchdog exposes `dest_path`; use that so a file
-        # moved *into* the watched directory also triggers a rescan.
+        # moved *into* the watched directory also triggers a rescan, and the
+        # source too, so a picture moved to a hidden name does.
         path: str = getattr(event, "dest_path", None) or event.src_path
         # watchdog ends the observer's dispatch thread on an exception, and
         # with it every folder this observer watches.
         try:
-            ext = os.path.splitext(path)[1].lower()
-            if ext in self._extensions and not self._is_internal(path):
+            if any(
+                os.path.splitext(end)[1].lower() in self._extensions
+                and not self._is_internal(end)
+                for end in {path, event.src_path}
+            ):
                 self._callback(self._folder_id)
         except Exception:
             logger.exception(

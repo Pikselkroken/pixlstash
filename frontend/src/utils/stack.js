@@ -1,13 +1,67 @@
 /**
  * Pure utility functions for working with image stack data.
- * These functions operate only on plain image/stack objects and have no
- * dependency on Vue reactive state or component props.
+ * These functions operate on image/stack objects, plain or reactive, and hold
+ * no state of their own.
  */
+import { toRaw } from "vue";
 
 export function getPictureStackId(img) {
   const stackId = img?.stack_id ?? img?.stackId ?? null;
   if (stackId == null) return null;
   return String(stackId);
+}
+
+/**
+ * A list of pictures as plain rows, for a pass over a whole library. Reading
+ * each row through its reactive proxy makes the pass depend on several things
+ * per picture, which takes seconds on a large library (#3662, #4156). This
+ * depends on the list alone: it fires when a row is added, removed or replaced.
+ * `includes` reads every slot and, unlike `map`, makes no proxy per row.
+ *
+ * Not for a field written in place on a row (`score`, `favourite`, `set_ids`,
+ * `idx`) where a later write has to be noticed.
+ * @param {Array<Object>} images
+ * @returns {Array<Object>}
+ */
+export function rawRows(images) {
+  if (!Array.isArray(images)) return [];
+  images.includes(undefined);
+  return toRaw(images).map(toRaw);
+}
+
+/**
+ * The grid's cards by id, keyed by the id as a string. Cards with no id are
+ * left out.
+ * @param {Array<Object>} images
+ * @returns {Map<string, Object>}
+ */
+export function indexCardsById(images) {
+  const byId = new Map();
+  for (const img of images || []) {
+    const id = toRaw(img)?.id;
+    if (id != null) byId.set(String(id), img);
+  }
+  return byId;
+}
+
+/**
+ * The grid's cards grouped by stack id, each group in grid order. Cards that
+ * are not in a stack are left out.
+ * @param {Array<Object>} images
+ * @returns {Map<string, Array<Object>>}
+ */
+export function groupCardsByStackId(images) {
+  const byStack = new Map();
+  for (const img of images || []) {
+    const row = toRaw(img);
+    if (row?.id == null) continue;
+    const stackId = getPictureStackId(row);
+    if (!stackId) continue;
+    const held = byStack.get(stackId);
+    if (held) held.push(img);
+    else byStack.set(stackId, [img]);
+  }
+  return byStack;
 }
 
 export function normalizeStackIdValue(stackId) {
@@ -80,15 +134,22 @@ export function selectNewestStackMember(members) {
   }, null);
 }
 
+/**
+ * The card each stack folds to: the member with the lowest stack_position,
+ * which is the server's cover. The list is in grid-sort order, so the first
+ * member met is the cover only by chance (#3709). Members without a position
+ * rank after those with one; ties keep the first met.
+ */
 export function buildStackLeaderMap(images) {
   const leaders = new Map();
+  const bestPosition = new Map();
   for (const img of images) {
     const stackId = getPictureStackId(img);
     if (!stackId || img?.id == null) continue;
-    // Preserve backend ordering by taking the first stack member encountered
-    // in the incoming list as the collapsed leader.
-    if (!leaders.has(stackId)) {
+    const position = getStackPositionValue(img) ?? Infinity;
+    if (!leaders.has(stackId) || position < bestPosition.get(stackId)) {
       leaders.set(stackId, String(img.id));
+      bestPosition.set(stackId, position);
     }
   }
   return leaders;

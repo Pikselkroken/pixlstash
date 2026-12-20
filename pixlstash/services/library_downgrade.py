@@ -1,9 +1,13 @@
-"""Taking a library back down to the last release, for dev and rc builds.
+"""Taking a library back down to PixlStash 2.0.4.
 
-A development build migrates the library forward on open, and the last release
-then refuses it ("last opened by a newer PixlStash"). This runs the newer
-migrations' ``downgrade()`` so the release opens it again. The new features'
-data goes with them: that is what a downgrade is.
+Every build migrates the library forward on open, and 2.0.4 then refuses it
+("last opened by a newer PixlStash"). This runs the newer migrations'
+``downgrade()`` so 2.0.4 opens it again. The new features' data goes with them:
+that is what a downgrade is.
+
+The target is fixed at 2.0.4, the last release that refuses every library newer
+than itself. Later releases are meant to open newer libraries as they are, so
+they are never a target.
 
 The server side, closing the library first and never reopening it, is
 :meth:`LibrarySwitchService.downgrade_active_library`.
@@ -27,33 +31,28 @@ from pixlstash.utils.sqlite_uri import sqlite_file_uri, sqlite_url
 
 logger = get_logger(__name__)
 
-# The last final release, and the head of pixlstash/migrations/versions at its
-# tag. Update both when a release ships:
-#   git ls-tree --name-only vX.Y.Z pixlstash/migrations/versions/ | sort | tail
+# The release a library is taken down to, and the head of
+# pixlstash/migrations/versions at its tag. Fixed: see the module docstring.
 # tests/test_library_switch.py checks the revision is in this tree.
 LAST_RELEASE = "2.0.4"
 LAST_RELEASE_REVISION = "0147_add_picture_set_building"
 
-# "2.1.0.dev.4", "2.1.0-dev.4", "2.1.0.dev4", "2.0.4rc1": the release part,
-# then a dev or rc marker.
-_DEV_OR_RC = re.compile(r"^(\d+)\.(\d+)\.(\d+)[.-]?(?:rc|dev)", re.IGNORECASE)
-
-
-def _release(version: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in version.split("."))
+# "2.1.0", "2.1.0.dev.4", "2.1.0-dev.4", "2.0.4rc1": the release part leads.
+_RELEASE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 
 
 def downgrade_target(version: str) -> Optional[str]:
     """The release a library can be taken down to from *version*, or None.
 
-    Only a dev or rc build of a version after the last release has one. A
-    final release, or an rc of the last release itself, has nothing to undo.
+    Any build of a version after 2.0.4 has one, final or not. 2.0.4 itself, an
+    rc of it, and an unreadable version have nothing to undo.
     """
-    match = _DEV_OR_RC.match(version or "")
+    match = _RELEASE.match(version or "")
     if not match:
         return None
     building = tuple(int(part) for part in match.groups())
-    return LAST_RELEASE if building > _release(LAST_RELEASE) else None
+    last = tuple(int(part) for part in LAST_RELEASE.split("."))
+    return LAST_RELEASE if building > last else None
 
 
 def downgrade_vault_file(vault_path: str) -> str:

@@ -37,6 +37,7 @@ from pixlstash.hub.registry import (
     resolve_path,
     validate_vault_folder,
 )
+from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import (
@@ -1201,6 +1202,16 @@ def prevalidate_opened_library(connection, library: Library) -> None:
     known = known_vault_revisions()
     unknown = [rev for rev in _opened_revision_rows(connection) if rev not in known]
     if unknown:
+        # A newer build's vault is still usable here when that build knew all
+        # of this one's revisions and left a floor this one knows (schema_compat).
+        try:
+            blocking = schema_compat.blocking_revisions(connection, known)
+        except Exception as exc:
+            raise HubBootstrapError(
+                f"Could not read the library's schema floor: {exc}"
+            ) from exc
+        if not blocking:
+            return
         raise HubBootstrapError(
             newer_library_message(
                 unknown, library=f'The library "{library.name}" ({library.path})'

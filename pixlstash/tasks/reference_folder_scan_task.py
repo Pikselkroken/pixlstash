@@ -26,6 +26,7 @@ from pixlstash.db_models.tag import (
     description_caption_content,
     is_tag_sentinel,
 )
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
@@ -33,6 +34,7 @@ from pixlstash.services.folder_structure_commit_service import root_import_answe
 from pixlstash.utils.caption_file_utils import (
     DEFAULT_DESCRIPTION_SUFFIX,
     DEFAULT_TAGS_SUFFIX,
+    REPLACEMENT_CHARACTER,
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
     attach_sidecars,
@@ -43,9 +45,12 @@ from pixlstash.utils.caption_file_utils import (
     read_caption_text,
     recorded_sidecar,
     resolve_typed_sidecar,
+    restore_misread_description,
+    restore_misread_tags,
     suffixes_collide,
     write_sidecar,
     writeback_path,
+    writeback_target,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils, THUMBNAIL_EXTENSION
 from pixlstash.utils.image_processing.video_utils import VideoUtils
@@ -101,8 +106,8 @@ def _is_supported_file(file_path: str) -> bool:
 
 
 def _changed_since_read(session: Session, update: dict) -> bool:
-    """Whether the picture's recorded sidecars or compared tags differ from
-    what the scan read for *update*."""
+    """Whether the picture's recorded sidecars, or the tags or description
+    compared, differ from what the scan read for *update*."""
     pic = session.get(Picture, update["pic_id"])
     if pic is None:
         return False
@@ -113,6 +118,8 @@ def _changed_since_read(session: Session, update: dict) -> bool:
         pic.description_file_mtime,
     )
     if recorded != update["read"]:
+        return True
+    if "read_description" in update and pic.description != update["read_description"]:
         return True
     if "read_tags" not in update:
         return False
@@ -843,8 +850,56 @@ class ReferenceFolderScanTask(BaseTask):
                     len(settling),
                 )
                 still_missing = []
-            # Each id carries the stored path the removal was decided on.
-            removals = [(pic.id, pic.file_path) for pic in still_missing]
+            # Each id carries the stored path the removal was decided on. The
+            # removal rests on the file being absent from a folder that could
+            # be read, and either can change after the walk: a file put back
+            # at the same path leaves the row unchanged, and a share that
+            # listed a folder short and then dropped makes every file in it
+            # read as deleted. Both are looked at again just before the write
+            # is queued. Here rather than inside the write: a stat on a hung
+            # share would hold up every write.
+            mounts = tuple(
+                os.path.normpath(os.path.join(resolved, relative))
+                for relative in recorded_mounts | found_mounts
+            )
+            removals: list[tuple[int, str]] = []
+            unplugged = 0
+            # A path that is gone, link included, is judged by its folder
+            # alone, so each folder is asked about once: on a share every ask
+            # lists the folder over the network. The ask comes after the last
+            # look in its folder, since a share that drops after the answer
+            # makes every later look in it find nothing.
+            vanished_by_folder: dict[str, list[tuple[Picture, str]]] = {}
+            for pic in still_missing:
+                on_disk = self._on_disk(pic.file_path)
+                # lexists, because the walk lists symlinked files, dangling
+                # ones included.
+                if os.path.lexists(on_disk):
+                    logger.info(
+                        "Reference folder %s: not deleting picture %d - its "
+                        "file is back at %s.",
+                        self._folder_path,
+                        pic.id,
+                        pic.file_path,
+                    )
+                    continue
+                vanished_by_folder.setdefault(os.path.dirname(on_disk), []).append(
+                    (pic, on_disk)
+                )
+            for vanished in vanished_by_folder.values():
+                _, on_disk = vanished[-1]
+                if file_location_is_unreachable(on_disk, (resolved,), mounts):
+                    unplugged += len(vanished)
+                    continue
+                removals.extend((pic.id, pic.file_path) for pic, _ in vanished)
+            if unplugged:
+                logger.warning(
+                    "Reference folder %s: %d vanished picture(s) became "
+                    "unreachable after the scan listed the folder; keeping "
+                    "their records.",
+                    self._folder_path,
+                    unplugged,
+                )
 
             def delete_removed(
                 session: Session, decisions: list[tuple[int, str]]
@@ -853,10 +908,8 @@ class ReferenceFolderScanTask(BaseTask):
                 # another writer has since repointed, such as the move-pictures
                 # route, may now name a live file, and deleting it by id would
                 # take its tags, score and sets with it. Only a row still at the
-                # path the scan read is deleted. The decision also rested on the
-                # file being absent, and a file put back at the same path leaves
-                # the row unchanged, so the path is looked at again. The next
-                # scan judges what is kept.
+                # path the scan read is deleted. The next scan judges what is
+                # kept.
                 ids = [pic_id for pic_id, _ in decisions]
                 locked = locked_picture_ids(session, ids)
                 if locked:
@@ -884,26 +937,34 @@ class ReferenceFolderScanTask(BaseTask):
                             pic.file_path,
                         )
                         continue
-                    # lexists, because the walk lists symlinked files, dangling
-                    # ones included.
-                    if os.path.lexists(self._on_disk(seen_path)):
-                        logger.info(
-                            "Reference folder %s: not deleting picture %d - its "
-                            "file is back at %s.",
-                            self._folder_path,
-                            pic_id,
-                            seen_path,
-                        )
-                        continue
                     session.delete(pic)
                     deleted.append(pic_id)
                 session.commit()
                 return deleted
 
             if removals:
+                # A file at a render's name may be a picture, as on a move above,
+                # and stays. Read before the rows go: one holding a removed
+                # picture's bytes is an owner's rename this pass could not follow.
+                pictures = self._db.run_immediate_read_task(
+                    pictures_at_renders,
+                    self._db.image_root,
+                    [stored for _, stored in removals],
+                )
                 removed_ids = self._db.run_task(
                     delete_removed, removals, priority=DBPriority.LOW
                 )
+                # What was cached for them goes too: a render left at the path is
+                # served for an older file put there later.
+                deleted = set(removed_ids)
+                for pic_id, old_path in removals:
+                    if pic_id in deleted:
+                        ImageUtils.remove_thumbnail(
+                            self._db.image_root,
+                            old_path,
+                            lambda stored: stored.casefold() in pictures,
+                            sibling=False,
+                        )
                 if self._revoke_removed is not None:
                     self._revoke_removed("picture", removed_ids)
                 for picture_id in removed_ids:
@@ -945,9 +1006,12 @@ class ReferenceFolderScanTask(BaseTask):
         #   write - when the folder syncs that type and a picture with content
         #           has no sidecar yet, the file is created on disk (export).
         # An empty sidecar is never created.
+        # A caption read in before files that are not UTF-8 were decoded
+        # properly still holds U+FFFD; its characters are restored from the
+        # file (`_restore_misread_captions`).
         tags_by_pic: dict[int, list[str]] = {}
-        if sync_tags:
-            tags_by_pic = self._fetch_folder_tags(folder_id)
+        if sync_tags or not self._is_root:
+            tags_by_pic = self._fetch_folder_tags(folder_id, misread_only=not sync_tags)
 
         caption_updates: list[dict] = []
         # The root reconciles an already-indexed picture only once the owner
@@ -986,22 +1050,37 @@ class ReferenceFolderScanTask(BaseTask):
                 sync=sync_descriptions,
                 export_content=description_caption_content(pic.description),
             )
+            self._restore_misread_captions(
+                update,
+                file_path,
+                pic,
+                tags_by_pic.get(pic.id, []),
+                sync_tags=sync_tags,
+                sync_descriptions=sync_descriptions,
+            )
             if len(update) > 1:
                 # What this read was made against, for the apply to compare.
                 # With sync off a changed tags file replaces the tags, edits
                 # made in PixlStash included, so only a synced folder's tags
-                # are compared.
+                # are compared. A restored caption was built from the picture's
+                # own, so it always is.
                 update["read"] = (
                     pic.tags_file,
                     pic.tags_file_mtime,
                     pic.description_file,
                     pic.description_file_mtime,
                 )
-                if sync_tags and "new_tags" in update:
+                restored = update.get("restored", ())
+                if "new_tags" in update and (
+                    sync_tags or SIDECAR_TYPE_TAGS in restored
+                ):
                     update["read_tags"] = sorted(tags_by_pic.get(pic.id, []))
+                if SIDECAR_TYPE_DESCRIPTION in restored:
+                    update["read_description"] = pic.description
                 caption_updates.append(update)
 
         caption_updated_picture_ids: list[int] = []
+        description_updated_picture_ids: list[int] = []
         if caption_updates:
 
             def apply_caption_updates(
@@ -1080,6 +1159,7 @@ class ReferenceFolderScanTask(BaseTask):
                                         picture_id=u["pic_id"], tag=TAG_PENDING_SENTINEL
                                     )
                                 )
+                        self._write_restored_captions(pic_db, u)
                         applied.append(u["pic_id"])
                     session.flush()
                 session.commit()
@@ -1089,6 +1169,12 @@ class ReferenceFolderScanTask(BaseTask):
             caption_updated_picture_ids = self._db.run_task(
                 apply_caption_updates, caption_updates, priority=DBPriority.LOW
             )
+            applied = set(caption_updated_picture_ids)
+            description_updated_picture_ids = [
+                u["pic_id"]
+                for u in caption_updates
+                if "new_description" in u and u["pic_id"] in applied
+            ]
             logger.info(
                 "Reference folder %s: reconciled sidecar data for %d existing pictures.",
                 self._folder_path,
@@ -1113,6 +1199,8 @@ class ReferenceFolderScanTask(BaseTask):
             "removed_count": len(removed_ids),
             "caption_updated_count": len(caption_updated_picture_ids),
             "caption_updated_picture_ids": caption_updated_picture_ids,
+            # The subset whose description was read in, for descriptions_changed.
+            "description_updated_picture_ids": description_updated_picture_ids,
             "imported_picture_ids": imported_picture_ids,
             "moved_picture_ids": moved_picture_ids,
             "external_moved_picture_ids": external_moved_picture_ids,
@@ -1141,12 +1229,16 @@ class ReferenceFolderScanTask(BaseTask):
             return path
         return os.path.relpath(path, self._resolved_path).replace(os.sep, "/")
 
-    def _fetch_folder_tags(self, folder_id: int) -> dict[int, list[str]]:
+    def _fetch_folder_tags(
+        self, folder_id: int, *, misread_only: bool = False
+    ) -> dict[int, list[str]]:
         """Return ``{picture_id: [tag, ...]}`` for this folder's pictures.
 
-        Used only when the folder exports tags, so the export step knows what to
-        write into newly-created sidecars.  Sentinel/placeholder tags are
-        excluded.  A single join avoids the SQLite bound-variable limit.
+        Tells the export step what to write into newly-created sidecars, and
+        `_restore_misread_captions` what a picture's tags are; with
+        *misread_only*, only pictures with a tag holding U+FFFD are read.
+        Sentinel/placeholder tags are excluded.  A single join avoids the
+        SQLite bound-variable limit.
         """
 
         def fetch(session: Session) -> dict[int, list[str]]:
@@ -1155,11 +1247,20 @@ class ReferenceFolderScanTask(BaseTask):
                 if folder_id is None
                 else Picture.reference_folder_id == folder_id
             )
-            rows = session.exec(
+            query = (
                 select(Tag.picture_id, Tag.tag)
                 .join(Picture, Tag.picture_id == Picture.id)
                 .where(owner)
-            ).all()
+            )
+            if misread_only:
+                query = query.where(
+                    Picture.id.in_(
+                        select(Tag.picture_id).where(
+                            Tag.tag.contains(REPLACEMENT_CHARACTER)
+                        )
+                    )
+                )
+            rows = session.exec(query).all()
             out: dict[int, list[str]] = {}
             for pic_id, tag in rows:
                 if tag and not is_tag_sentinel(tag):
@@ -1232,10 +1333,92 @@ class ReferenceFolderScanTask(BaseTask):
             target = writeback_path(file_path, sidecar_type, suffix, None)
             if target is None:
                 return
-            new_mtime = write_sidecar(target, export_content)
+            new_mtime = write_sidecar(target, export_content, self._resolved_path)
             if new_mtime is not None:
                 update[path_key] = target
                 update[mtime_key] = new_mtime
+
+    def _restore_misread_captions(
+        self,
+        update: dict,
+        file_path: str,
+        pic: Picture,
+        tags: list[str],
+        *,
+        sync_tags: bool,
+        sync_descriptions: bool,
+    ) -> None:
+        """Queue back the characters an earlier read of a sidecar lost.
+
+        Only for a recorded file `_reconcile_sidecar` had nothing to do for:
+        one that changed is read in whole instead. A caption the owner edited
+        while it was damaged was kept out of its file (`write_sidecar`), so a
+        synced one is queued to be written once it is applied.
+        """
+        for sidecar_type, stored_path, content, sync, restore, new_key in (
+            (
+                SIDECAR_TYPE_TAGS,
+                pic.tags_file,
+                tags,
+                sync_tags,
+                restore_misread_tags,
+                "new_tags",
+            ),
+            (
+                SIDECAR_TYPE_DESCRIPTION,
+                pic.description_file,
+                pic.description or "",
+                sync_descriptions,
+                restore_misread_description,
+                "new_description",
+            ),
+        ):
+            if f"{sidecar_type}_file" in update or (self._is_root and not sync):
+                continue
+            recorded = recorded_sidecar(file_path, stored_path)
+            if recorded is None:
+                continue
+            restored = restore(content, recorded, self._resolved_path)
+            if restored is None:
+                continue
+            update[new_key], edited = restored
+            update["file_path"] = file_path
+            update.setdefault("restored", {})[sidecar_type] = edited and sync
+
+    def _write_restored_captions(self, pic_db: Picture, update: dict) -> None:
+        """Write the captions `_restore_misread_captions` queued for *pic_db*.
+
+        Run with the restored captions set on *pic_db*, in the task that saves
+        them, so no edit can land between the two.
+        """
+        for sidecar_type, write_back in update.get("restored", {}).items():
+            logger.info(
+                "Picture %s: restored characters of its %s from %s",
+                pic_db.id,
+                sidecar_type,
+                getattr(pic_db, f"{sidecar_type}_file"),
+            )
+            if not write_back:
+                continue
+            if sidecar_type == SIDECAR_TYPE_TAGS:
+                content, suffix = ", ".join(update["new_tags"]), self._tags_suffix
+            else:
+                content, suffix = update["new_description"], self._description_suffix
+            path_key = f"{sidecar_type}_file"
+            target = writeback_target(
+                update["file_path"],
+                sidecar_type,
+                suffix,
+                getattr(pic_db, path_key),
+                getattr(pic_db, f"{path_key}_mtime"),
+                bool(content),
+            )
+            if target is None:
+                continue
+            new_mtime = write_sidecar(target, content, self._resolved_path)
+            if new_mtime is not None:
+                setattr(pic_db, path_key, target)
+                setattr(pic_db, f"{path_key}_mtime", new_mtime)
 
     def _carry_thumbnail(
         self,
