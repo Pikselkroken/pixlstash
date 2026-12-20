@@ -8,6 +8,7 @@ drops what they deleted - the same code path a reference folder gets, with
 ``Picture.file_path`` kept relative to the root.
 """
 
+import ntpath
 import os
 import shutil
 import tempfile
@@ -43,6 +44,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
+from pixlstash.utils.media_files import in_library_data_folder
 from pixlstash.utils.path_mapper import PathMapper
 
 # Same reasoning as tests/test_reference_folder_moves.py: the planner is live
@@ -548,6 +550,12 @@ def test_project_uploads_and_training_runs_are_never_the_owners_pictures(server)
     purge_scrapheap_pictures(server.vault, stale, include_protected=False)
     assert found() == owned
     assert os.path.isfile(upload) and os.path.isfile(sample)
+
+
+def test_a_picture_on_another_windows_drive_is_not_a_library_data_file(monkeypatch):
+    """The purge asks this of reference pictures too, which may be on any drive."""
+    monkeypatch.setattr(os.path, "relpath", ntpath.relpath)
+    assert not in_library_data_folder("D:\\Photos\\a.png", "C:\\Library")
 
 
 def test_the_root_scan_skips_the_picture_routes_cached_renders(server):

@@ -81,7 +81,11 @@ _LIBRARY_DATA_FOLDER = re.compile(
 
 def in_library_data_folder(path: str, root: str) -> bool:
     """True when *path* is, or lies under, such a folder of the library *root*."""
-    relative = os.path.relpath(path, root).replace(os.sep, "/")
+    try:
+        relative = os.path.relpath(path, root).replace(os.sep, "/")
+    except ValueError:
+        # Windows: a reference folder on another drive is never in the library.
+        return False
     return _LIBRARY_DATA_FOLDER.match(relative) is not None
 
 
