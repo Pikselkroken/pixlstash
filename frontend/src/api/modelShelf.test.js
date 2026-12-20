@@ -146,11 +146,13 @@ describe("api/modelShelf the rest of the wire", () => {
     });
   });
 
-  it("lookupBaseModelsOnline posts only the ids to the lookup route", async () => {
+  it("lookupBaseModelsOnline posts only the ids and outwaits the server", async () => {
     await lookupBaseModelsOnline([4, 5]);
-    expect(apiClient.post).toHaveBeenCalledWith("/models/base-model-lookup", {
-      ids: [4, 5],
-    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/models/base-model-lookup",
+      { ids: [4, 5] },
+      { timeout: 120_000 },
+    );
   });
 
   it("forgetModels posts to the forget route", async () => {

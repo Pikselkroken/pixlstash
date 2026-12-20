@@ -1785,6 +1785,18 @@ def test_favourites_are_marked_and_unmarked_per_kind(shelf_env):
     assert owner.get(f"{API}/favourites").json()["set"] == ["hand:3"]
 
 
+def test_a_whole_large_shelf_is_marked_favourite_in_one_write(shelf_env):
+    owner = shelf_env.owner
+    keys = [_h(f"large shelf {n:04d}") for n in range(1806)]
+    for favourite, expected in ((True, sorted(keys)), (False, [])):
+        r = owner.put(
+            f"{API}/favourites",
+            json={"kind": "model", "keys": keys, "favourite": favourite},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["model"] == expected
+
+
 def test_favourites_refuse_an_unknown_kind_and_an_empty_write(shelf_env):
     owner = shelf_env.owner
     for body in (
@@ -9127,6 +9139,17 @@ def test_clearing_reports_what_changed_not_what_was_sent(shelf_env):
     assert r.status_code == 200, r.text
     assert r.json()["cleared"] == [alice]
     assert _model_row(shelf_env, alice)["icon_sha256"] is None
+
+
+def test_clearing_takes_a_whole_large_shelf(shelf_env):
+    alice = shelf_env.model_ids["alice.safetensors"]
+    shelf_env.owner.post(
+        f"{API}/models/{alice}/icon", files={"file": ("a.png", _PNG, "image/png")}
+    )
+    ids = [*range(1_000_000, 1_001_805), alice]
+    r = shelf_env.owner.post(f"{API}/models/icons/clear", json={"ids": ids})
+    assert r.status_code == 200, r.text
+    assert r.json()["cleared"] == [alice]
 
 
 def test_clearing_leaves_the_stored_file_for_the_rows_still_using_it(shelf_env):

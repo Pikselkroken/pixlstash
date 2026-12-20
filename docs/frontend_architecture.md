@@ -6992,7 +6992,7 @@ the cover's id, and iterating rows would mark the cover and skip the other
 eleven versions. Set and clear have to agree about what a selection is.
 
 Because the route is per-model, no server cap can see the gesture, so the client
-carries both bounds: `MAX_MODELS_PER_ICON_SET` (500, the clear route's figure)
+carries both bounds: `MAX_MODELS_PER_ICON_SET` (500, as each model is one upload)
 refuses the write outright, and the uploads go out six at a time. A wider
 fan-out only queues behind the browser's ~6 sockets per origin while still
 burning the client's own 60 s timeout, which would report as failed writes the

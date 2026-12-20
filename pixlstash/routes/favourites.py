@@ -20,12 +20,9 @@ from fastapi import APIRouter, Body, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.model_shelf_service import MAX_MODELS_PER_EDIT
 
 logger = get_logger(__name__)
-
-# Ceiling on one write: a selection is what a person made, not a script. The
-# shelf's bulk verbs use the same figure.
-MAX_FAVOURITES_PER_WRITE = 500
 
 FavouriteKind = Literal["model", "workflow", "set"]
 
@@ -50,7 +47,7 @@ class FavouritesRequest(BaseModel):
     kind: FavouriteKind
     keys: list[FavouriteKey] = Field(
         min_length=1,
-        max_length=MAX_FAVOURITES_PER_WRITE,
+        max_length=MAX_MODELS_PER_EDIT,
         description="What to mark or unmark, by the kind's own key.",
     )
     favourite: bool = Field(description="True marks them, false unmarks them.")

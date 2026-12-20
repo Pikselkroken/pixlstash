@@ -42,14 +42,9 @@ from pixlstash.services.model_icons import (
     media_type_of,
     store_icon,
 )
+from pixlstash.services.model_shelf_service import MAX_MODELS_PER_EDIT
 
 logger = get_logger(__name__)
-
-# Ceiling on one clear. Mirrors the shelf's other bulk verbs rather than
-# inventing a number: a selection is what a person made, not a script. The
-# client's bulk *set* uses the same figure, enforced there rather than here
-# because a set is N single-model calls this route cannot correlate.
-MAX_MODELS_PER_CLEAR = 500
 
 
 class IconSetResponse(BaseModel):
@@ -191,10 +186,10 @@ def create_router(server) -> APIRouter:
         ids = list(dict.fromkeys(payload.ids))
         if not ids:
             raise HTTPException(status_code=400, detail="No models named.")
-        if len(ids) > MAX_MODELS_PER_CLEAR:
+        if len(ids) > MAX_MODELS_PER_EDIT:
             raise HTTPException(
                 status_code=400,
-                detail=f"At most {MAX_MODELS_PER_CLEAR} models in one clear.",
+                detail=f"At most {MAX_MODELS_PER_EDIT} models in one clear.",
             )
 
         placeholders = ",".join("?" for _ in ids)

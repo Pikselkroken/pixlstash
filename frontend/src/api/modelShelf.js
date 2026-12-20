@@ -147,6 +147,11 @@ export async function setAdapterAttachments(sha256, attachments) {
   );
 }
 
+// The server spends up to 90 s on one lookup (`CIVITAI_BUDGET_SECONDS`) and
+// finishes the question it is on, so the client's usual 60 s would report a slow
+// lookup as failed while the server is still filling models in.
+const LOOKUP_TIMEOUT_MS = 120_000;
+
 /**
  * Fill empty base models from Civitai, by each file's SHA-256 (#1517).
  *
@@ -160,7 +165,13 @@ export async function setAdapterAttachments(sha256, attachments) {
  *   not_asked: Array<number>}>}
  */
 export async function lookupBaseModelsOnline(ids) {
-  return unwrap(apiClient.post("/models/base-model-lookup", { ids }));
+  return unwrap(
+    apiClient.post(
+      "/models/base-model-lookup",
+      { ids },
+      { timeout: LOOKUP_TIMEOUT_MS },
+    ),
+  );
 }
 
 /**
