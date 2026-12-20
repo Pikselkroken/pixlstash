@@ -387,7 +387,7 @@ def _fake_vault_for_smart_score_completion(remaining_after_batch: int):
     emitted_events = []
 
     class _DB:
-        unprocessable_images = SimpleNamespace(active_suppressed_ids=lambda: set())
+        unprocessable_images = SimpleNamespace(active_suppressed_ids=set)
 
         @staticmethod
         def run_immediate_read_task(fn, *args, **kwargs):

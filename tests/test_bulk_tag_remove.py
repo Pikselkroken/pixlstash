@@ -1,4 +1,4 @@
-"""Tests for the bulk tag remove and the tag summary (#3323).
+"""Tests for the bulk tag add and remove and the tag summary (#3323).
 
 In-memory DB. The API, undo and authz sides are in ``test_operation_log.py`` and
 ``test_picture_mutation_scope.py``, which already build a server.
@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pixlstash.db_models import Picture, PictureSet, PictureSetMember, Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.services.bulk_tag_remove_service import (
+    add_tag_in_session,
     remove_tag_in_session,
     summarise_tags,
 )
@@ -140,4 +141,71 @@ def test_removing_a_penalised_tag_recomputes_the_anomaly_uncertainty():
         # No longer applied: the disagreement is the model's 0.9 itself.
         assert pic.anomaly_tag_uncertainty == 0.9
         # Its anomaly inputs moved, so the cached smart score is dropped.
+        assert pic.smart_score is None
+
+
+def _predict(session: Session, pid: int, tag: str, confidence: float) -> None:
+    session.add(
+        TagPrediction(
+            picture_id=pid,
+            tag=tag,
+            confidence=confidence,
+            model_version="test-v1",
+            predicted_at=datetime.now(timezone.utc),
+        )
+    )
+
+
+def test_adds_the_tag_to_every_picture_lacking_it_and_drops_the_sentinel():
+    with _session() as s:
+        ids = [_add(s, n, ["portrait", "__tag"]) for n in range(150)]
+        carrier = _add(s, 1000, ["output"])
+        _predict(s, ids[0], "output", 0.4)
+        s.commit()
+
+        touched, skipped = add_tag_in_session(s, [*ids, carrier], "output")
+        s.commit()
+
+        assert touched == sorted(ids)
+        assert skipped == []
+        for pid in ids:
+            assert _tags(s, pid) == {"portrait", "output"}
+        assert _tags(s, carrier) == {"output"}
+        # A content tag is labelled only where the tagger predicted it.
+        assert _label(s, ids[0], "output") == ("POS", "human")
+        assert _label(s, ids[1], "output") is None
+
+
+def test_a_locked_picture_does_not_gain_the_tag_and_is_reported():
+    with _session() as s:
+        free = _add(s, 1, ["portrait"])
+        frozen = _add(s, 2, ["portrait"])
+        _lock(s, frozen)
+        s.commit()
+
+        touched, skipped = add_tag_in_session(s, [free, frozen], "output")
+        s.commit()
+
+        assert touched == [free]
+        assert skipped == [frozen]
+        assert _tags(s, frozen) == {"portrait"}
+
+
+def test_adding_a_penalised_tag_records_a_pos_and_recomputes_the_uncertainty():
+    with _session() as s:
+        pid = _add(s, 1, ["portrait"])
+        _predict(s, pid, "malformed hand", 0.9)
+        pic = s.get(Picture, pid)
+        # Predicted at 0.9 but not applied: the disagreement is the 0.9 itself.
+        pic.anomaly_tag_uncertainty = 0.9
+        pic.smart_score = 3.5
+        s.commit()
+
+        add_tag_in_session(s, [pid], "malformed hand")
+        s.commit()
+        s.refresh(pic)
+
+        assert _label(s, pid, "malformed hand") == ("POS", "human")
+        # Applied and predicted at 0.9: the disagreement is 1 - 0.9.
+        assert pic.anomaly_tag_uncertainty == 1 - 0.9
         assert pic.smart_score is None

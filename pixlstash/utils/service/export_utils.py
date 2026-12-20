@@ -8,23 +8,24 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import unicodedata
 import zipfile
 from io import BytesIO
 
-from PIL import Image, PngImagePlugin
+from PIL import Image, ImageSequence, PngImagePlugin
 
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
 from pixlstash.db_models.picture_set import PictureSetMember
 from pixlstash.db_models.tag import description_caption_content
 from pixlstash.services.share_service import get_user_watermark_bytes
+from pixlstash.services.workflow_composition import shown_size
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
@@ -33,6 +34,11 @@ from sqlmodel import select
 
 
 logger = logging.getLogger(__name__)
+
+# Held by an export's last cancel check together with the change that follows
+# it, and by the cancel route while it reads the status and records the cancel.
+# So a cancel is either seen by that check or told it came too late.
+EXPORT_CANCEL_LOCK = threading.Lock()
 
 # Characters that must never survive into a zip member name. A member name is
 # interpreted as a *relative path* by the extracting tool, so a stored
@@ -72,6 +78,13 @@ _WINDOWS_DEVICE_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The longest name one folder entry may have: 255 UTF-16 units on NTFS, 255
+# bytes on ext4. A name of at most 255 UTF-8 bytes fits both.
+_MAX_NAME_BYTES = 255
+# A suffixed name keeps room for this many digits: more pictures than one
+# export can hold.
+_MAX_SUFFIX_DIGITS = 10
+
 # What ai-toolkit's data loader lists (``image_extensions`` in
 # ``toolkit/data_loader.py``). Anything else in a dataset folder is skipped
 # without a word, so a training dataset converts the rest to PNG (#2290).
@@ -81,6 +94,14 @@ TRAINER_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 # trains the transparent area as whatever colour sits under it (often black).
 # A training dataset flattens alpha onto this neutral grey instead.
 TRAINER_ALPHA_BACKGROUND = (128, 128, 128)
+
+# The formats Pillow writes every frame of. A reduced-size export re-encodes
+# an animated picture in one of these frame by frame; any other multi-frame
+# file (a phone's MPO JPEG, a multi-page TIFF) is written as its first frame.
+_ANIMATED_SAVE_FORMATS = frozenset({"GIF", "WEBP", "PNG"})
+
+# The palette index an animated GIF export keeps for a transparent pixel.
+_GIF_CLEAR_INDEX = 255
 
 # The export's own query parameters, which the listing must not read as
 # filters. The export routes' pre-check excludes the same ones.
@@ -134,14 +155,20 @@ def safe_archive_stem(name: str, fallback: str, *, is_extension: bool = False) -
     return candidate
 
 
-def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
+def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "") -> str:
     """Return a member-name stem no earlier member of this export has taken.
 
     Args:
         stem: The candidate stem, already through :func:`safe_archive_stem`.
-        claimed: Case-folded stem -> highest suffix tried for it. Updated in
-            place, so one dict per export run is the whole bookkeeping.
+        claimed: Case-folded stem -> highest suffix tried for it, and one such
+            count per cut head that long stems share. Updated in place, so one
+            dict per export run is the whole bookkeeping.
         sep: What goes between the stem and the suffix (``photo_2``).
+        ext: The longest extension the caller will add to the stem. A
+            suffixed stem is cut short so that stem and extension stay within
+            :data:`_MAX_NAME_BYTES`: a picture whose original name is already
+            near that limit would otherwise get a ``_2`` name the folder
+            cannot hold, and the export stops there.
 
     Returns:
         A stem that is free, ``stem`` itself the first time it is asked for.
@@ -170,14 +197,27 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
         return unicodedata.normalize("NFC", value).casefold()
 
     key = _key(stem)
-    suffix = claimed.get(key, 1)
+    # Leave room for the longest suffix an export can reach, so the cut does
+    # not move as the suffix grows. Cut on a byte count without splitting a
+    # multi-byte character.
+    room = _MAX_NAME_BYTES - len(f"{sep}{'9' * _MAX_SUFFIX_DIGITS}{ext}".encode())
+    head = stem.encode()[:room].decode("utf-8", "ignore")
+    # Stems that differ only past the cut get the same suffixed names, so they
+    # share one counter. It is kept under a key no stem can spell, because
+    # safe_archive_stem removes control characters.
+    counter = key if head == stem else f"\0{_key(head)}"
+    suffix = claimed.get(counter, 1)
     candidate = stem
     while _key(candidate) in claimed:
         suffix += 1
-        candidate = f"{stem}{sep}{suffix}"
-    claimed[key] = suffix
+        candidate = f"{head}{sep}{suffix}"
+    claimed[counter] = suffix
     claimed[_key(candidate)] = suffix
     return candidate
+
+
+class ExportCancelled(Exception):
+    """Raised inside an export when its starter asked to stop it (Abort)."""
 
 
 class _FolderSink:
@@ -362,21 +402,111 @@ class ExportUtils:
     def _write_image_to_zip(
         img, arcname, zip_file, ext=None, scale=1.0, save_kwargs=None
     ):
-        """Resize and write an image to a zip file, preserving metadata if possible."""
+        """Resize and write an image to a zip file, preserving metadata if possible.
+
+        An animated GIF, WebP or PNG keeps every frame, with its frame
+        durations and loop count.
+        """
         from io import BytesIO
 
-        if scale < 1.0:
-            new_width = max(1, int(img.width * scale))
-            new_height = max(1, int(img.height * scale))
-            img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         buffer = BytesIO()
         fmt = ext.lstrip(".").upper() if ext else (img.format or "PNG")
         if fmt == "JPG":
             fmt = "JPEG"
-        if save_kwargs is None:
-            save_kwargs = {}
+        save_kwargs = dict(save_kwargs or {})
+        if getattr(img, "is_animated", False) and fmt in _ANIMATED_SAVE_FORMATS:
+            img.seek(0)
+            loop = img.info.get("loop")
+            # An APNG can open on a still shown only where animation is not
+            # played: its first frame, which has no place in the timing.
+            poster = fmt == "PNG" and bool(img.info.get("default_image"))
+            frames, durations = ExportUtils._resized_frames(img, scale)
+            save_kwargs.update(
+                save_all=True,
+                append_images=frames[1:],
+                duration=durations[1:] if poster else durations,
+            )
+            if fmt == "PNG":
+                # Each frame is already the whole picture, so it replaces the
+                # one before: blending it over that again, as the source's
+                # own blend and disposal would, changes a translucent frame.
+                save_kwargs.update(
+                    default_image=poster,
+                    blend=PngImagePlugin.Blend.OP_SOURCE,
+                    disposal=PngImagePlugin.Disposal.OP_NONE,
+                )
+            if loop is not None:
+                save_kwargs["loop"] = loop
+            if fmt == "GIF" and frames[0].mode == "RGBA":
+                # Each frame is the whole picture, so clear the last one
+                # before drawing it: a pixel that turns transparent must not
+                # keep showing the frame before. Clearing needs a transparent
+                # index from the first frame on, even an opaque first frame,
+                # and palette optimisation would drop it there as unused.
+                frames = [ExportUtils._gif_frame(frame) for frame in frames]
+                save_kwargs.update(
+                    append_images=frames[1:],
+                    disposal=2,
+                    transparency=_GIF_CLEAR_INDEX,
+                    optimize=False,
+                )
+            img = frames[0]
+        elif scale < 1.0:
+            new_width = max(1, int(img.width * scale))
+            new_height = max(1, int(img.height * scale))
+            img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         img.save(buffer, format=fmt, **save_kwargs)
         zip_file.writestr(arcname, buffer.getvalue())
+
+    @staticmethod
+    def _gif_frame(frame):
+        """An RGBA frame as a GIF palette frame with a transparent index.
+
+        GIF transparency is one bit: a pixel under half opacity becomes
+        `_GIF_CLEAR_INDEX`, and the other 255 indices hold the frame's colours.
+        """
+        paletted = frame.convert("RGB").quantize(colors=_GIF_CLEAR_INDEX)
+        palette = paletted.getpalette() or []
+        paletted.putpalette(palette + [0] * (768 - len(palette)))
+        clear = frame.getchannel("A").point(lambda a: 255 if a < 128 else 0, "1")
+        paletted.paste(_GIF_CLEAR_INDEX, mask=clear)
+        paletted.info["transparency"] = _GIF_CLEAR_INDEX
+        return paletted
+
+    @staticmethod
+    def _resized_frames(img, scale):
+        """Every frame of animated *img*, scaled by *scale*, and its duration.
+
+        Pillow hands each frame over whole (earlier frames already drawn in),
+        so each is resized as a picture of its own. All frames share one mode,
+        RGBA when any of them has a transparent pixel and RGB otherwise, as
+        the PNG and WebP writers give every frame the first one's.
+
+        Args:
+            img: An open animated image.
+            scale: The export's resolution factor (1.0 keeps the size).
+
+        Returns:
+            ``(frames, durations)``: the frames in order, and each one's
+            display time in milliseconds (0 where the file gives none).
+        """
+        frames = []
+        durations = []
+        has_alpha = False
+        for frame in ImageSequence.Iterator(img):
+            rgba = frame.convert("RGBA")
+            # After the decode: the WebP reader sets a frame's duration then.
+            durations.append(frame.info.get("duration", 0))
+            if scale < 1.0:
+                rgba = rgba.resize(
+                    (max(1, int(rgba.width * scale)), max(1, int(rgba.height * scale))),
+                    resample=Image.LANCZOS,
+                )
+            has_alpha = has_alpha or rgba.getchannel("A").getextrema()[0] < 255
+            frames.append(rgba)
+        if not has_alpha:
+            frames = [frame.convert("RGB") for frame in frames]
+        return frames, durations
 
     @staticmethod
     def _needs_trainer_conversion(full_path, ext) -> bool:
@@ -474,10 +604,15 @@ class ExportUtils:
         Boxes are pixel ``xyxy``; when the export is downscaled the box
         coordinates and reported dimensions are scaled to match the exported
         image. Florence detections carry no confidence, so ``score`` defaults
-        to ``0.0``.
+        to ``0.0``. The dimensions are the picture's as shown, as the boxes
+        are.
         """
-        width = getattr(pic, "width", None)
-        height = getattr(pic, "height", None)
+        width, height = shown_size(
+            getattr(pic, "width", None),
+            getattr(pic, "height", None),
+            getattr(pic, "orientation", None),
+            getattr(pic, "format", None),
+        ) or (None, None)
         objects = []
         for det in detections:
             bbox = det.bbox
@@ -523,8 +658,14 @@ class ExportUtils:
 
         See docs/integration_architecture.md §11.1 for the contract.
         """
-        width = getattr(pic, "width", None) or 0
-        height = getattr(pic, "height", None) or 0
+        # The boxes are on the picture as shown, so they are normalised by
+        # its shown size.
+        width, height = shown_size(
+            getattr(pic, "width", None),
+            getattr(pic, "height", None),
+            getattr(pic, "orientation", None),
+            getattr(pic, "format", None),
+        ) or (0, 0)
 
         def _norm(value, size):
             return max(0, min(1000, int(round(value / size * 1000))))
@@ -558,7 +699,11 @@ class ExportUtils:
             "background": "",
             "elements": elements,
         }
-        zip_file.writestr(f"{name_stem}.json", json.dumps(caption, indent=2) + "\n")
+        # Ideogram's training tools expect compact, unescaped UTF-8 JSON.
+        zip_file.writestr(
+            f"{name_stem}.json",
+            json.dumps(caption, ensure_ascii=False, separators=(",", ":")),
+        )
 
     @staticmethod
     def _parse_export_params(request, background_data):
@@ -631,6 +776,10 @@ class ExportUtils:
             bbox_mode_d = "none"
         if export_type_d != Picture.ExportType.FULL:
             bbox_mode_d = "none"
+
+        # Imported here: predicate_filter imports pixlstash.utils.service,
+        # whose __init__ imports this module.
+        from pixlstash.utils.query.predicate_filter import is_truthy_flag
 
         only_deleted = (
             is_truthy_flag(request.query_params.get("only_deleted"))
@@ -788,7 +937,7 @@ class ExportUtils:
             ).all()
             return [int(r) if not isinstance(r, tuple) else int(r[0]) for r in rows]
 
-        return server.vault.db.run_task(_query, int(character_id))
+        return server.vault.db.run_immediate_read_task(_query, int(character_id))
 
     @staticmethod
     def _gather_export_pictures(server, request, task_id, background_data, params):
@@ -849,7 +998,7 @@ class ExportUtils:
                     select_fields=select_fields,
                 )
 
-            pics = server.vault.db.run_task(fetch_members, set_id)
+            pics = server.vault.db.run_immediate_read_task(fetch_members, set_id)
         elif background_data.get("character_id") is not None:
             character_id = background_data["character_id"]
             logger.debug("Exporting pictures for character %s", character_id)
@@ -857,7 +1006,7 @@ class ExportUtils:
                 server, character_id, only_deleted
             )
             if char_pic_ids:
-                pics = server.vault.db.run_task(
+                pics = server.vault.db.run_immediate_read_task(
                     Picture.find,
                     id=char_pic_ids,
                     select_fields=select_fields,
@@ -1007,6 +1156,51 @@ class ExportUtils:
         return feature_faces_by_pic, face_tags_by_face, detections_by_pic, total_items
 
     @staticmethod
+    def _remove_unfinished_zip(task_id, temp_export_dir) -> None:
+        """Remove the private folder of a ZIP export that will never be served.
+
+        A cancelled or failed task records no ``private_dir``, so no later
+        sweep removes this folder; a failure is logged rather than ignored.
+        """
+        if temp_export_dir is None:
+            return
+        try:
+            shutil.rmtree(temp_export_dir)
+        except OSError as exc:
+            logger.warning(
+                "Export task %s: could not remove the unfinished export folder "
+                "%s; it stays in the temp folder: %s",
+                task_id,
+                temp_export_dir,
+                exc,
+            )
+
+    @staticmethod
+    def _stop_if_cancelled(export_tasks, task_id, written: int, total: int) -> None:
+        """Raise :class:`ExportCancelled` once Abort has asked to stop the task.
+
+        Abort sets ``cancel_requested`` through ``POST
+        /pictures/export/cancel``. The writers check before each picture and
+        again after the last one, so a cancel taken while the last picture was
+        written still stops the ZIP from being published or the folder opened.
+        """
+        if export_tasks[task_id].get("cancel_requested"):
+            raise ExportCancelled(f"stopped after {written} of {total}")
+
+    @staticmethod
+    def _pass_last_cancel_point(export_tasks, task_id, total: int, **fields) -> None:
+        """Check for a cancel one last time, then record *fields* on the task.
+
+        Both happen under :data:`EXPORT_CANCEL_LOCK`, which the cancel route
+        also holds. A cancel that comes later reads the recorded fields and
+        answers that it came too late, so it is never accepted and then left
+        unseen.
+        """
+        with EXPORT_CANCEL_LOCK:
+            ExportUtils._stop_if_cancelled(export_tasks, task_id, total, total)
+            export_tasks[task_id].update(fields)
+
+    @staticmethod
     def _write_export_pictures(
         sink,
         server,
@@ -1046,6 +1240,7 @@ class ExportUtils:
         used_names: dict = {}
 
         for idx, pic in enumerate(pics, start=1):
+            ExportUtils._stop_if_cancelled(export_tasks, task_id, idx - 1, len(pics))
             full_path = server.vault.library_picture_path(
                 getattr(pic, "file_path", None)
             )
@@ -1065,7 +1260,12 @@ class ExportUtils:
                             is_extension=True,
                         )
                         file_ext = f".{file_ext.lstrip('.')}"
-                        name_stem = _unique_export_stem(orig_stem, used_names)
+                        # The .json sidecar shares the stem, so make room for it.
+                        name_stem = _unique_export_stem(
+                            orig_stem,
+                            used_names,
+                            ext=max(file_ext, ".json", key=len),
+                        )
                         arcname = f"{name_stem}{file_ext}"
                     else:
                         # Claimed from the same set as the original names: one
@@ -1194,6 +1394,8 @@ class ExportUtils:
                         continue
                     try:
                         with Image.open(full_path) as img:
+                            # Face boxes are on the picture as shown.
+                            img = exif_transposed(img)
                             base_name = f"image_{idx:05d}"
                             export_faces = export_type_d == Picture.ExportType.FACE
 
@@ -1371,7 +1573,7 @@ class ExportUtils:
                 )
             return len(near), others
 
-        near, others = server.vault.db.run_task(near_and_others)
+        near, others = server.vault.db.run_immediate_read_task(near_and_others)
         return {
             "count": len(ids),
             "clips": len(rows) - len(pics),
@@ -1650,20 +1852,30 @@ class ExportUtils:
                     face_tags_by_face,
                     detections_by_pic,
                 )
-
             zip_size = os.path.getsize(zip_path)
             logger.debug(
                 f"Export task {task_id}: ZIP file created with size {zip_size} bytes."
             )
 
-            export_tasks[task_id]["status"] = "completed"
-            export_tasks[task_id]["file_path"] = zip_path
-            export_tasks[task_id]["private_dir"] = temp_export_dir
+            # A cancel after this sees "completed" and drops the task with its
+            # private_dir, so the paths are recorded in the same step.
+            ExportUtils._pass_last_cancel_point(
+                export_tasks,
+                task_id,
+                len(pics),
+                file_path=zip_path,
+                private_dir=temp_export_dir,
+                status="completed",
+            )
+        except ExportCancelled as exc:
+            # Nobody will download a part-built ZIP, so it goes now.
+            export_tasks[task_id]["status"] = "cancelled"
+            logger.info("Export task %s cancelled: %s", task_id, exc)
+            ExportUtils._remove_unfinished_zip(task_id, temp_export_dir)
         except Exception as exc:
             export_tasks[task_id]["status"] = "failed"
-            if temp_export_dir is not None:
-                shutil.rmtree(temp_export_dir, ignore_errors=True)
             logger.error(f"Export task {task_id} failed: {exc}")
+            ExportUtils._remove_unfinished_zip(task_id, temp_export_dir)
 
     @staticmethod
     def generate_folder_export(server, request, task_id, export_tasks, background_data):
@@ -1727,6 +1939,11 @@ class ExportUtils:
                     face_tags_by_face,
                     detections_by_pic,
                 )
+            # Every picture is written. From here the folder is opened, which
+            # can take a while, and a cancel is answered as too late.
+            ExportUtils._pass_last_cancel_point(
+                export_tasks, task_id, len(pics), finishing=True
+            )
 
             logger.debug(
                 f"Export task {task_id}: {len(pics)} pictures written to {destination}."
@@ -1747,6 +1964,11 @@ class ExportUtils:
 
             export_tasks[task_id]["status"] = "completed"
             export_tasks[task_id]["opened"] = opened
+        except ExportCancelled as exc:
+            # The files already written stay: they are in a folder the person
+            # chose, and the app tells them so. The folder is not opened.
+            export_tasks[task_id]["status"] = "cancelled"
+            logger.info("Export task %s to %s cancelled: %s", task_id, destination, exc)
         except Exception as exc:
             export_tasks[task_id]["status"] = "failed"
             logger.error(f"Export task {task_id} failed: {exc}")

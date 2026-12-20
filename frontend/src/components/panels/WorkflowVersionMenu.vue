@@ -313,9 +313,14 @@ function onSurfaceKeydown(event) {
   openSub(version, target.parentElement, true);
 }
 
-/** ← backs out to the version's row; the parent's cursor never moves too. */
+/**
+ * ← or Escape backs out to the version's row; the parent's cursor never moves
+ * too. Escape is stopped here, so the `v-menu` (which closes on an Escape that
+ * reaches the window) never sees it; the next Escape, from the row, closes the
+ * menu.
+ */
 function subKeydown(event) {
-  if (event.key === "ArrowLeft") {
+  if (event.key === "ArrowLeft" || event.key === "Escape") {
     event.preventDefault();
     const wrap = event.currentTarget.parentElement;
     sub.value = null;
@@ -323,7 +328,11 @@ function subKeydown(event) {
   } else {
     onMenuKeydown(event);
   }
-  if (["ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+  if (
+    ["ArrowLeft", "Escape", "ArrowDown", "ArrowUp", "Home", "End"].includes(
+      event.key,
+    )
+  ) {
     event.stopPropagation();
   }
 }

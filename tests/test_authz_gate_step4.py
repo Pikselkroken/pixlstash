@@ -34,12 +34,20 @@ import tempfile
 import types
 
 import pytest
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from sqlmodel import select
 from starlette.testclient import TestClient
 
 from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.authz.policy import AccessPolicy, RoutePolicy
+from pixlstash.authz.membership import (
+    SIMILARITY_SOURCE_QUERY_PARAMS,
+    SIMILARITY_SOURCE_REFUSAL_DETAIL,
+)
+from pixlstash.authz.policy import (
+    AccessPolicy,
+    RoutePolicy,
+    validate_policy_declarations,
+)
 from pixlstash.db_models import Character, Face, Picture
 from pixlstash.server import Server
 from pixlstash.tasks.task_type import TaskType
@@ -423,6 +431,72 @@ def test_non_integer_scoped_id_fails_closed():
     assert client.get("/api/v1/step4-decoy/proj/UNASSIGNED/summary").status_code == 200
 
 
+# --- character_query_params: a named character id must be in scope -----------
+
+
+def test_character_query_params_checks_every_named_character():
+    """A resource-scoped token may name only a character it can see; a
+    non-numeric value is refused like an out-of-scope one, and every repeated
+    value is checked. A ``character`` token sees its own character, with no
+    database read."""
+    registry = {
+        ("GET", "/api/v1/step4-decoy/score"): RoutePolicy(
+            AccessPolicy.ANY_TOKEN,
+            character_query_params=("reference_character_id",),
+        ),
+    }
+    gate = AuthzGate(registry=registry, enforcing=True, auth=None, server=None)
+    client = TestClient(_decoy_app(gate, [("GET", "/score")]))
+    url = "/api/v1/step4-decoy/score"
+    char_7 = {"X-Test-Scope-Type": "character", "X-Test-Scope-Id": "7"}
+
+    r = client.get(url, params={"reference_character_id": "7"}, headers=char_7)
+    assert r.status_code == 200, r.text
+    for named in ("8", "abc", ["7", "8"]):
+        r = client.get(url, params={"reference_character_id": named}, headers=char_7)
+        assert r.status_code == 403, f"{named!r}: {r.status_code} {r.text}"
+    # Owner (no scope header) is not checked.
+    r = client.get(url, params={"reference_character_id": "8"})
+    assert r.status_code == 200, r.text
+
+
+def test_character_query_params_declaration_is_checked_at_boot():
+    """The gate checks only the names declared, so a bare string (read one
+    letter at a time) or a name the route does not read leaves the person
+    unchecked; either fails boot."""
+    bare = validate_policy_declarations(
+        {
+            ("GET", "/x"): RoutePolicy(
+                AccessPolicy.ANY_TOKEN, character_query_params="reference_character_id"
+            )
+        }
+    )
+    assert any("not a string" in problem for problem in bare), bare
+
+    def boot(names):
+        registry = {
+            ("GET", "/api/v1/step4-decoy/score"): RoutePolicy(
+                AccessPolicy.ANY_TOKEN, character_query_params=names
+            ),
+        }
+        gate = AuthzGate(registry=registry, enforcing=False, auth=None, server=None)
+        router = APIRouter()
+
+        @router.get("/score")
+        async def _score(reference_character_id: int = Query(...)):
+            return {"ok": True}
+
+        app = FastAPI()
+        app.include_router(
+            router, prefix="/api/v1/step4-decoy", dependencies=[Depends(gate)]
+        )
+        gate.enforce_startup(app)
+
+    boot(("reference_character_id",))
+    with pytest.raises(RuntimeError, match="'reference_charcter_id' is not a query"):
+        boot(("reference_charcter_id",))
+
+
 def test_anti_vacuity_guard_recognises_the_spa_catch_all():
     """Pin the guard that keeps this file honest (``tests/authz_guard.py``).
 
@@ -796,6 +870,15 @@ def test_integration_similarity_source_is_scope_checked(env):
             headers=scoped,
         )
         assert r.status_code == 403, f"mixed source list must 403 whole: {r.text}"
+
+        # An id past SQLite's 64 bits is refused like any other unknown source.
+        # The project token is the one whose set rule reads the database.
+        project_tok = _bearer(env["tokens"]["proj"])
+        for param in SIMILARITY_SOURCE_QUERY_PARAMS:
+            for headers in (scoped, project_tok):
+                r = anon.post(likeness_path, params={param: 2**63}, headers=headers)
+                assert r.status_code == 403, f"{param} past 64 bits: {r.text}"
+                assert r.json()["detail"] == SIMILARITY_SOURCE_REFUSAL_DETAIL
         r = anon.post(
             likeness_path, params={"source_set_id": env["set_id"]}, headers=scoped
         )
