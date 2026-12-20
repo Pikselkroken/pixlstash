@@ -91,7 +91,7 @@
                   v-else-if="catalogue.can_install && !entry.problem"
                   variant="primary"
                   size="sm"
-                  :disabled="running"
+                  :disabled="running || restarting"
                   :data-testid="`plugin-install-${entry.name}`"
                   @click="install(entry.name)"
                   >Install</AppButton
@@ -145,6 +145,7 @@
                   <AppButton
                     variant="secondary"
                     size="sm"
+                    :disabled="restarting"
                     data-testid="plugin-confirm-skip"
                     @click="install(entry.name, { skipPackages: true })"
                     >Skip packages</AppButton
@@ -152,6 +153,7 @@
                   <AppButton
                     variant="primary"
                     size="sm"
+                    :disabled="restarting"
                     data-testid="plugin-confirm-all"
                     @click="install(entry.name, { accept: changeKeys })"
                     >Install all</AppButton
@@ -190,11 +192,13 @@
             ><b>{{ pendingNames }}</b>
             {{ pending.length === 1 ? "loads" : "load" }} after a restart.</span
           >
+          <!-- A restart stops the server, and with it a running install. -->
           <AppButton
             v-if="desktop?.useAccelerator"
             variant="primary"
             size="sm"
             :loading="restarting"
+            :disabled="running"
             data-testid="plugins-restart"
             @click="restartNow"
             >Restart now</AppButton

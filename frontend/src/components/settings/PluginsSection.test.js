@@ -313,6 +313,57 @@ describe("PluginsSection", () => {
     expect(wrapper.find("[data-testid='plugins-restart']").exists()).toBe(false);
   });
 
+  it("does not restart while an install runs, nor install while it restarts", async () => {
+    // The desktop bridge is read when the pane's module loads.
+    let restarted;
+    window.pixlstashDesktop = {
+      listAccelerators: vi
+        .fn()
+        .mockResolvedValue({ bundled: { active: true } }),
+      useAccelerator: vi.fn(
+        () => new Promise((resolve) => (restarted = resolve)),
+      ),
+    };
+    vi.resetModules();
+    const { default: Pane } = await import("./PluginsSection.vue");
+    try {
+      getPluginInstall.mockResolvedValue(
+        idle({
+          status: "running",
+          name: "sepia",
+          pending_restart: ["Booru tagger"],
+        }),
+      );
+      let wrapper = mount(Pane, { props: { open: true }, ...globalOpts });
+      await flushPromises();
+      // A restart now would stop the server under the running install.
+      expect(
+        wrapper.find("[data-testid='plugins-restart']").attributes(),
+      ).toHaveProperty("disabled");
+      wrapper.unmount();
+
+      getPluginInstall.mockResolvedValue(
+        idle({ pending_restart: ["Booru tagger"] }),
+      );
+      wrapper = mount(Pane, { props: { open: true }, ...globalOpts });
+      await flushPromises();
+      await wrapper.find("[data-testid='plugins-restart']").trigger("click");
+      await flushPromises();
+      expect(
+        wrapper.find("[data-testid='plugin-install-sepia']").attributes(),
+      ).toHaveProperty("disabled");
+      restarted();
+      await flushPromises();
+      expect(
+        wrapper.find("[data-testid='plugin-install-sepia']").attributes(),
+      ).not.toHaveProperty("disabled");
+      wrapper.unmount();
+    } finally {
+      delete window.pixlstashDesktop;
+      vi.resetModules();
+    }
+  });
+
   it("shows why the catalogue could not be read", async () => {
     getPluginCatalogue.mockRejectedValue({
       response: { data: { detail: "Could not download the plugins repository." } },
