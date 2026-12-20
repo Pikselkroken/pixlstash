@@ -175,6 +175,38 @@ def test_a_variable_rate_tile_is_the_frame_at_its_moment(
         assert abs(_mean(frame) - _shade(expected[i])) < 4, (i, expected, _mean(frame))
 
 
+def _write_b_frame_avi(tmp_path) -> str:
+    """A 30-frame AVI with B-frames, whose last frame has no time."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    even = _write_clip(str(tmp_path / "even.mp4"), 30)
+    clip = str(tmp_path / "b-frames.avi")
+    cmd = [exe, "-y", "-loglevel", "error", "-i", even]
+    subprocess.run([*cmd, "-c:v", "mpeg4", "-q:v", "2", "-bf", "2", clip], check=True)
+    cap = cv2.VideoCapture(clip)
+    try:
+        times = []
+        while cap.grab():
+            times.append(cap.get(cv2.CAP_PROP_POS_MSEC))
+    finally:
+        cap.release()
+    assert len(times) == 30 and times[-1] == 0.0 < times[0], times
+    return clip
+
+
+@pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])
+def test_a_last_frame_without_a_time_stays_last(tmp_path, monkeypatch, read_through):
+    """An AVI with B-frames gives its last frame no time, which reads back as
+    0 ms. It is still the last tile, not the first."""
+    clip = _write_b_frame_avi(tmp_path)
+    if not read_through:
+        monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert len(frames) == STORYBOARD_FRAMES
+    for i, frame in enumerate(frames):
+        assert abs(_mean(frame) - _shade(min(3 * i, 29))) < 4, (i, _mean(frame))
+
+
 @pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))
 @pytest.mark.parametrize("margin_ms", [1000.0, 10.0])
 def test_frame_at_is_the_frame_on_screen_at_its_time(
