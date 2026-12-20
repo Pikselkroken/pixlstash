@@ -14,7 +14,7 @@
     :persistent="persistent"
     :transition="reducedMotion ? false : undefined"
     :aria-labelledby="title ? titleId : undefined"
-    :content-props="{ onKeydown: onTabKeydown }"
+    :content-props="{ onKeydown: onTabKeydown, onFocusin: onContentFocusin }"
     @update:model-value="(v) => !v && emit('close')"
     @keydown="onKeydown"
   >
@@ -128,6 +128,29 @@ watch(
   },
   { immediate: true },
 );
+
+// Vuetify tells a dialog that another one opened over it only in a later task.
+// Until then both of them keep focus in: a field that takes focus as the upper
+// dialog mounts is pulled back by the lower one, which the upper one answers,
+// until the stack runs out. So the lower one is not told of that first focus.
+let justOpened = false;
+
+watch(
+  () => props.open,
+  (open) => {
+    if (!open) return;
+    justOpened = true;
+    setTimeout(() => {
+      justOpened = false;
+    });
+  },
+  { immediate: true },
+);
+
+/** Vuetify's focus trap listens on the document, above the content box. */
+function onContentFocusin(e) {
+  if (justOpened) e.stopPropagation();
+}
 
 /**
  * Put focus back on the element that had it when the dialog opened, if it is

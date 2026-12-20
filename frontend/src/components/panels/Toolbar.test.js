@@ -44,7 +44,7 @@ const VMenuStub = {
     origin: { type: String, default: "" },
     activatorProps: { type: Object, default: () => ({}) },
   },
-  emits: ["update:modelValue"],
+  emits: ["update:modelValue", "afterEnter"],
   setup(props, { slots, emit }) {
     return () =>
       h(
@@ -87,8 +87,9 @@ const globalOpts = {
   },
 };
 
-function mountToolbar(props = {}, stubs = {}) {
+function mountToolbar(props = {}, stubs = {}, options = {}) {
   return mount(Toolbar, {
+    ...options,
     global: {
       ...globalOpts.global,
       stubs: { ...globalOpts.global.stubs, ...stubs },
@@ -785,6 +786,21 @@ describe("Toolbar - the Inbox's Added menu", () => {
       "false",
       "false",
     ]);
+  });
+
+  it("puts focus on the current period once the menu has entered", async () => {
+    // Not before: its transition hides it at first, and a browser drops focus
+    // on a hidden element.
+    await openInbox();
+    const wrapper = mountToolbar({}, {}, { attachTo: document.body });
+    await wrapper.find('[data-testid="inbox-period"]').trigger("click");
+    const current = wrapper.find('[data-testid="inbox-period-14d"]');
+    wrapper
+      .findAllComponents(VMenuStub)
+      .find((menu) => menu.element.contains(current.element))
+      .vm.$emit("afterEnter");
+    expect(document.activeElement).toBe(current.element);
+    wrapper.unmount();
   });
 
   it("picks a period, closes, and remembers it", async () => {

@@ -18,6 +18,7 @@ import * as components from "vuetify/components";
 import * as directives from "vuetify/directives";
 
 import AppDialog from "./AppDialog.vue";
+import AppInput from "./AppInput.vue";
 
 const vuetify = createVuetify({ components, directives });
 
@@ -152,6 +153,52 @@ describe("AppDialog focus", () => {
 
     expect(wrapper.vm.outer).toBe(false);
     expect(document.activeElement).toBe(opener);
+  });
+
+  // Save as recipe over the Run dialog: the name field takes focus as its
+  // dialog mounts, and the two focus traps passed it back and forth until the
+  // stack ran out. Typing then went to a button.
+  it("leaves focus in the field of a dialog that opens over another", async () => {
+    const errors = [];
+    const onError = (event) => {
+      event.preventDefault();
+      errors.push(event.message);
+    };
+    window.addEventListener("error", onError);
+    const wrapper = mount(
+      {
+        components: { AppDialog, AppInput },
+        data: () => ({ outer: false, inner: false }),
+        template: `
+          <div>
+            <AppDialog :open="outer" title="Outer">
+              <button class="inner-opener" type="button">Save as</button>
+            </AppDialog>
+            <AppDialog v-if="inner" open title="Inner">
+              <AppInput aria-label="Name" autofocus />
+            </AppDialog>
+          </div>`,
+      },
+      {
+        attachTo: document.body,
+        global: { plugins: [vuetify], stubs: { transition: false } },
+      },
+    );
+    mounted.push(wrapper);
+    await wrapper.setData({ outer: true });
+    await until(() => focusIsIn("Outer"), "the outer dialog to take focus");
+    document.querySelector(".inner-opener").focus();
+
+    await wrapper.setData({ inner: true });
+    const field = document.querySelector('[aria-label="Name"]');
+    expect(document.activeElement).toBe(field);
+
+    // The trap is back once the stack has settled.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    document.querySelector(".inner-opener").focus();
+    expect(focusIsIn("Inner")).toBe(true);
+    window.removeEventListener("error", onError);
+    expect(errors).toEqual([]);
   });
 
   // New project from the sidebar band's folded caret, and every other dialog a

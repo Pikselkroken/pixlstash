@@ -19,6 +19,7 @@ import * as vuetifyComponents from "vuetify/components";
 import * as vuetifyDirectives from "vuetify/directives";
 import { nextTick } from "vue";
 
+import { dropFocusWhileHidden } from "../../testing/hiddenFocus";
 import InfoPopover from "./InfoPopover.vue";
 
 const push = vi.fn();
@@ -51,7 +52,8 @@ function mountPopover() {
   return mount(InfoPopover, {
     props: { card: CARD },
     attachTo: document.body,
-    global: { plugins: [vuetify] },
+    // The menu's own transition decides when its content can take focus.
+    global: { plugins: [vuetify], stubs: { transition: false } },
     slots: {
       activator: `<template #activator="{ props }">
         <button v-bind="props" type="button">info</button>
@@ -65,14 +67,14 @@ const panel = () =>
 
 describe("InfoPopover accessibility", () => {
   it("focuses the named panel when ⓘ opens it", async () => {
+    const focusSpy = dropFocusWhileHidden();
     const wrapper = mountPopover();
     const activator = wrapper.find("button");
     expect(activator.attributes("aria-haspopup")).toBe("dialog");
     expect(panel()).toBeNull();
 
     await activator.trigger("click");
-    await nextTick();
-    await nextTick();
+    await vi.waitFor(() => expect(document.activeElement).toBe(panel()));
 
     const opened = panel();
     expect(opened).toBeTruthy();
@@ -82,6 +84,7 @@ describe("InfoPopover accessibility", () => {
     // arrive at the content rather than being stranded on the button.
     expect(document.activeElement).toBe(opened);
 
+    focusSpy.mockRestore();
     wrapper.unmount();
   });
 

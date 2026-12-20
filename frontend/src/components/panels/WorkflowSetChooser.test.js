@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia } from "pinia";
+import { h, ref } from "vue";
 
 const listFavourites = vi.fn();
 vi.mock("../../api/favourites", () => ({
@@ -12,6 +13,7 @@ vi.mock("../../api/favourites", () => ({
   setFavourites: vi.fn(),
 }));
 
+import { dropFocusWhileHidden } from "../../testing/hiddenFocus";
 import WorkflowSetChooser from "./WorkflowSetChooser.vue";
 
 // Vuetify is not installed in the test app; the menu renders its content inline.
@@ -155,4 +157,30 @@ describe("the checklist's keys", () => {
     expect(wrapper.emitted("add")).toHaveLength(1);
     wrapper.unmount();
   });
+});
+
+it("has focus in its field once the menu's transition shows it", async () => {
+  // Without it the first letter typed went to the page's own shortcuts.
+  const focusSpy = dropFocusWhileHidden();
+  const visibility = ref("hidden");
+  const MenuEntering = {
+    setup: (_props, { slots }) => {
+      setTimeout(() => (visibility.value = "visible"), 40);
+      return () =>
+        h("div", { style: { visibility: visibility.value } }, slots.default?.());
+    },
+  };
+  const wrapper = mount(WorkflowSetChooser, {
+    props: { open: true, sections: [SECTION], pick: true, label: "Add model" },
+    global: {
+      plugins: [createPinia()],
+      stubs: { VMenu: MenuEntering, VIcon: true, ModelMark: true, Segmented: true },
+    },
+    attachTo: document.body,
+  });
+  await vi.waitFor(() =>
+    expect(document.activeElement.getAttribute("role")).toBe("combobox"),
+  );
+  wrapper.unmount();
+  focusSpy.mockRestore();
 });

@@ -1,0 +1,1 @@
+- Fixed: focus now lands in the name field when Save as recipe opens over the Run dialog, and in the list when a menu such as Add LoRA or Kind opens. Before, the first letters typed were lost or went to a shortcut.

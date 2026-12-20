@@ -1,6 +1,9 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
+import { createVuetify } from "vuetify";
+import { VMenu } from "vuetify/components";
 
+import { dropFocusWhileHidden } from "../../testing/hiddenFocus";
 import KindMenu from "./KindMenu.vue";
 
 // A menu that opens: the activator's click toggles `v-model`, and the content
@@ -114,6 +117,24 @@ describe("KindMenu", () => {
     expect(
       wrapper.find("[data-testid='kind-menu-unknown']").attributes(),
     ).toHaveProperty("data-autofocus");
+  });
+
+  it("has focus on the suggestion once Vuetify's menu shows it", async () => {
+    const focusSpy = dropFocusWhileHidden();
+    const wrapper = mount(KindMenu, {
+      props: { fileKind: "unknown", kindText: "?", suggestedKind: "text_encoder" },
+      attachTo: document.body,
+      global: {
+        plugins: [createVuetify({ components: { VMenu } })],
+        stubs: { transition: false, "v-icon": true, Tooltip: true },
+      },
+    });
+    await open(wrapper);
+    await vi.waitFor(() =>
+      expect(document.activeElement.dataset.testid).toBe("kind-menu-suggested"),
+    );
+    wrapper.unmount();
+    focusSpy.mockRestore();
   });
 
   it("leaves Adapter… out where nothing can ask for the algorithm", async () => {
