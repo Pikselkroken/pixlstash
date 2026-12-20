@@ -67,9 +67,10 @@ _FIRST_FRAME_TIME = re.compile(r"\] n: *0 .*?pts_time:(-?\d+(?:\.\d+)?(?:e-?\d+)
 # The audio codecs each container a filtered video is written in takes as
 # they are, and the encoder for any other track: AAC in an MP4, and ffmpeg's
 # own Opus encoder in a WebM (``-strict -2``: it is in every build, libopus
-# is not).
+# is not). MP3 is encoded again for an MP4: ffmpeg refuses to write one below
+# 16 kHz there, the rate many old camera clips have.
 _COPYABLE_AUDIO = {
-    ".mp4": {"aac", "mp3", "ac3", "eac3", "alac", "opus"},
+    ".mp4": {"aac", "ac3", "eac3", "alac", "opus"},
     ".webm": {"opus", "vorbis"},
 }
 _AUDIO_ENCODER = {

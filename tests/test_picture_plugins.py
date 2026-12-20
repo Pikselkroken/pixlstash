@@ -517,6 +517,21 @@ def test_a_track_the_webm_cannot_hold_is_encoded_as_opus(tmp_path):
         os.remove(out)
 
 
+def test_a_low_rate_mp3_track_fits_an_mp4_output(tmp_path):
+    """An old camera clip has MP3 sound at 11 kHz, which ffmpeg does not copy
+    into an MP4. The sound is kept, and the filter run does not fail."""
+    source = str(tmp_path / "camera.avi")
+    _ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=12"),
+        *("-f", "lavfi", "-i", "sine=f=440:d=1:r=11025"),
+        *("-c:v", "mpeg4", "-c:a", "libmp3lame", source),
+    )
+    frames_only = _tone_clip(str(tmp_path / "frames.mp4"), sound=False)
+    out = ffmpeg_utils.add_source_audio(frames_only, source)
+    duration, _peaks = ffmpeg_utils.audio_peaks(out)
+    assert abs(duration - 1.0) < 0.15
+
+
 # ----------------------------------------------------------------------
 # Embedded metadata carried from the source file onto the plugin output
 # ----------------------------------------------------------------------
