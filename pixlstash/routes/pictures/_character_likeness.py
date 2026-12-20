@@ -38,9 +38,9 @@ from pixlstash.scoring import (
 from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT, numeric_id
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
+    fetch_assignment_scope,
     fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
-    fetch_scope_allowed_set_ids,
 )
 
 from ._faces import _DetectedFace
@@ -258,7 +258,7 @@ def register_routes(router, server):
             char_ids = [c.id for c in pic.characters] if pic.characters else []
             return {"character_ids": char_ids}
 
-        context = server.vault.db.run_task(fetch_picture_characters)
+        context = server.vault.db.run_immediate_read_task(fetch_picture_characters)
         if not context:
             raise HTTPException(status_code=404, detail="Picture not found")
 
@@ -277,15 +277,13 @@ def register_routes(router, server):
             return set(named), set(filed)
 
         if character_id == "UNASSIGNED":
-            named, filed = server.vault.db.run_task(fetch_assignments)
+            named, filed = server.vault.db.run_immediate_read_task(fetch_assignments)
             # A scoped token counts only the people and sets it can see
             # (``AssignmentScope``).
-            visible_characters = fetch_scope_allowed_character_ids(server, request)
-            visible_sets = fetch_scope_allowed_set_ids(server, request)
-            if visible_characters is not None:
-                named &= visible_characters
-            if visible_sets is not None:
-                filed &= visible_sets
+            scope = fetch_assignment_scope(server, request)
+            if scope is not None:
+                named &= scope.character_ids
+                filed &= scope.set_ids
             if named or filed:
                 # Eligibility-ineligible: a final answer, nothing more to compute.
                 return {
@@ -297,18 +295,17 @@ def register_routes(router, server):
 
         def fetch_face_ids(session):
             query = select(Face.id).where(Face.picture_id == pic_id)
-            if character_id == "UNASSIGNED":
-                # A face named as a person the token can see has returned
-                # above, so every face left is unassigned in its view.
-                pass
-            elif character_id and character_id != "ALL":
+            # UNASSIGNED keeps every face: one named as a person the token can
+            # see has returned above, so every face left is unassigned in its
+            # view.
+            if character_id and character_id not in ("ALL", "UNASSIGNED"):
                 person_id = numeric_id(character_id)
                 if person_id is None:
                     return []
                 query = query.where(Face.character_id == person_id)
             return session.exec(query).all()
 
-        face_ids = server.vault.db.run_task(fetch_face_ids)
+        face_ids = server.vault.db.run_immediate_read_task(fetch_face_ids)
         if not face_ids:
             if character_id and character_id not in ("ALL", "UNASSIGNED"):
                 # Ineligible: the requested character has no faces here. Final.
@@ -335,7 +332,7 @@ def register_routes(router, server):
                     is not None
                 )
 
-            extraction_done = server.vault.db.run_task(has_any_face)
+            extraction_done = server.vault.db.run_immediate_read_task(has_any_face)
             return {
                 "picture_id": pic_id,
                 "character_likeness": 0.0,

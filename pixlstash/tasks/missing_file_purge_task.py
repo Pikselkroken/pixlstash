@@ -196,11 +196,12 @@ class MissingFilePurgeTask(BaseTask):
             self._revoke_removed("picture", purged_ids)
         for picture_id in purged_ids:
             self._db.unprocessable_images.discard(picture_id)
-        # Nothing else removes a thumbnail once no row names it.
+        # Nothing else removes a thumbnail once no row names it. A file at the
+        # old sibling thumbnail's name stays: it may be another tool's.
         deleted = set(purged_ids)
         for pic in missing:
             if pic.id in deleted:
-                ImageUtils.remove_thumbnail(image_root, pic.file_path)
+                ImageUtils.remove_thumbnail(image_root, pic.file_path, sibling=False)
         purged = len(purged_ids)
         logger.info("MissingFilePurgeTask: purged %s picture record(s).", purged)
         return {"purged": purged, "repaired": repaired, "deferred": deferred}

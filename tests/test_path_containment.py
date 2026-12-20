@@ -1613,6 +1613,107 @@ def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
     assert outside_file.read_bytes() not in contents
 
 
+def test_the_location_view_check_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    from pixlstash.services import location_angles
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    (view,) = location_angles.check_restored(server, ok_id, [(ok_id, ok_id)])
+    assert view["restored_id"] == ok_id
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.check_restored(server, outside_id, [(ok_id, ok_id)])
+
+
+def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    from pixlstash.image_plugins.service import _load_input_images
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    ((_picture, _image, _format, read),) = _load_input_images(server, [ok_id])
+    assert read == str(ok)
+    with pytest.raises(ValueError, match="Picture file missing"):
+        _load_input_images(server, [outside_id])
+
+
+def test_the_location_shots_read_a_reference_video_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    from pixlstash.services import location_angles
+
+    read = []
+
+    def sharpest_frames(path, ends_on_picture=False):
+        read.append(path)
+        raise location_angles.ShotsNotFound("Stop after the read.")
+
+    monkeypatch.setattr(location_angles, "sharpest_frames", sharpest_frames)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.mp4"
+    ok.write_bytes(b"video")
+    outside_file = tmp_path / "outside" / "elsewhere.mp4"
+    outside_file.parent.mkdir()
+    outside_file.write_bytes(b"video")
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    with pytest.raises(location_angles.ShotsNotFound):
+        location_angles.frames_of_video(server, ok_id, 2)
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.frames_of_video(server, outside_id, 2)
+    assert read == [str(ok)]
+
+
+def test_the_things_view_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    from pixlstash.services import location_angles
+
+    read = []
+
+    def describe_regions(paths):
+        read.extend(paths)
+        return {}
+
+    monkeypatch.setattr(
+        server.vault,
+        "_engine",
+        types.SimpleNamespace(describe_regions=describe_regions),
+        raising=False,
+    )
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    assert location_angles.things_in_picture(server, ok_id) == []
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.things_in_picture(server, outside_id)
+    assert read == [str(ok)]
+
+
 # ---------------------------------------------------------------------------
 # The blocklists and the reachability verdicts read the rows as stored
 # ---------------------------------------------------------------------------
@@ -1988,3 +2089,56 @@ def test_an_owner_symlink_with_a_dotdot_row_is_not_served_outside_the_library(
         assert outside_file.read_bytes() not in refused.content
     finally:
         _cleanup(link)
+
+
+def test_rotate_reads_the_orientation_of_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    """Rotate reads a file's orientation only from inside the library: neither
+    the orientation it fills in for a new row nor the one it turns from.
+    Positive control: a reference picture's orientation is read, and the picture
+    is then declined as every reference picture is."""
+    from pixlstash.routes.pictures import _crud
+
+    folder = tmp_path / "refs"
+    ok = folder / "ok.jpg"
+    outside_new = tmp_path / "outside" / "new.jpg"
+    outside_known = tmp_path / "outside" / "known.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    for path in (ok, outside_new, outside_known):
+        path.parent.mkdir(exist_ok=True)
+        Image.new("RGB", (8, 8)).save(path, "JPEG", exif=exif.tobytes())
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    new_id = _add_picture(server, str(outside_new))
+    known_id = _add_picture(server, str(outside_known))
+
+    def _known_orientation(session):
+        session.get(Picture, known_id).orientation = 6
+        session.commit()
+
+    server.vault.db.run_task(_known_orientation)
+    read = []
+
+    def _read_orientation(path):
+        read.append(path)
+        return read_orientation(path)
+
+    monkeypatch.setattr(_crud, "read_orientation", _read_orientation)
+
+    resp = _log_in(server).post(
+        "/pictures/rotate",
+        json={"picture_ids": [ok_id, new_id, known_id], "direction": "cw"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["unsupported_picture_ids"] == [ok_id]
+    assert resp.json()["skipped_picture_ids"] == [new_id, known_id]
+    orientations = server.vault.db.run_immediate_read_task(
+        lambda session: {
+            pid: session.get(Picture, pid).orientation
+            for pid in (ok_id, new_id, known_id)
+        }
+    )
+    assert orientations == {ok_id: 6, new_id: None, known_id: 6}
+    assert read == [str(ok)]

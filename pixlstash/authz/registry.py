@@ -348,6 +348,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # #2458: the Folders tree, read from where pictures are filed. Names
     # folders relative to the library root, never a host path.
     ("GET", "/api/v1/library/folders"): RoutePolicy(_OWNER),
+    # #3831: the pictures one Folders-tree folder holds, for its Create set
+    # and Create person. Picture ids only, never a host path.
+    ("GET", "/api/v1/library/folders/pictures"): RoutePolicy(_OWNER),
     # #2807: the open library's playable video copies, counted and cleared
     # from Settings. Regenerable caches; no host path in either answer.
     ("GET", "/api/v1/library/video-copies"): RoutePolicy(_OWNER),
@@ -637,6 +640,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # ids, which no share token is ever scoped to. The favourites' tier.
     ("GET", "/api/v1/workflow-operations"): RoutePolicy(_OWNER),
     ("PUT", "/api/v1/workflow-operations/{operation}"): RoutePolicy(_OWNER),
+    # Reads the graph it is sent and which family the owner's shelf gives a
+    # model's name. Stores nothing; on the ComfyUI link key's list.
+    ("POST", "/api/v1/workflow-operations/{operation}/steps"): RoutePolicy(_OWNER),
     # The owner's verdicts on a set and on its members (workflow-set-verdicts
     # spec). Hub rows keyed by a combination of `model.id`s, which no share
     # token is ever scoped to, and the owner's own judgement about the
@@ -1066,6 +1072,8 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         "GET",
         "/api/v1/pictures/export",
     ): _LIST_AWARE,  # generate_zip scope-filters via fetch_scope_allowed
+    # The GET with its ids in the body; READ_SAFE.
+    ("POST", "/api/v1/pictures/export"): _LIST_AWARE,
     (
         "POST",
         "/api/v1/pictures/thumbnails",
@@ -1148,9 +1156,17 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # starter the task records (routes/pictures/_export.py, owned_export).
     ("GET", "/api/v1/pictures/export/status"): RoutePolicy(_ANY),
     ("GET", "/api/v1/pictures/export/download/{task_id}"): RoutePolicy(_ANY),
+    ("POST", "/api/v1/pictures/export/cancel/{task_id}"): RoutePolicy(
+        _OWNER,
+        justification="Stops a running export (Abort) or drops a finished one; POST not in READ_SAFE, so READ tokens are blocked; owner only. The handler still answers only the export's starter (owned_export), so the owner cannot stop a share token's export",
+    ),
     ("POST", "/api/v1/pictures/export/folder"): RoutePolicy(
         _LOOPBACK,
         justification="§16.3 RED LINE (#291): writes exported pictures straight onto the host disk and, once done, opens the destination in the host file manager (same host-GUI spawn as pictures/open-location, via pixlstash/utils/host_open.py); loopback-only, allow_remote_host_ops can NOT loosen it",
+    ),
+    ("POST", "/api/v1/pictures/export/folder/selection"): RoutePolicy(
+        _LOOPBACK,
+        justification="§16.3 RED LINE: POST /pictures/export/folder with the selection's ids in the body (#3496), the same host write and file-manager spawn; loopback-only, allow_remote_host_ops can NOT loosen it",
     ),
     ("POST", "/api/v1/pictures/share-copies"): RoutePolicy(
         _LOOPBACK,
@@ -1614,6 +1630,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Run a workflow's LLM text encoder on the owner's ComfyUI to rewrite a prompt; POST blocked for READ tokens; owner only",
     ),
+    ("POST", "/api/v1/item-sheets/prompt/embellish/{ask_id}/stop"): RoutePolicy(
+        _OWNER,
+        justification="Stop a prompt rewrite on the owner's ComfyUI; POST blocked for READ tokens; owner only",
+    ),
     ("POST", "/api/v1/item-sheets/shots/things"): RoutePolicy(
         _OWNER,
         justification="Name the things in a location's picture; POST blocked for READ tokens; owner only",
@@ -1621,6 +1641,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("POST", "/api/v1/item-sheets/shots/check"): RoutePolicy(
         _OWNER,
         justification="Check a location's restored views; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/item-sheets/turns"): RoutePolicy(
+        _OWNER,
+        justification="Turn a location's picture left or right and import it; POST blocked for READ tokens; owner only",
     ),
     # ── studio.py ───────────────────────────────────────────────────────────
     ("GET", "/api/v1/studio/overview"): RoutePolicy(
@@ -1670,6 +1694,22 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("PUT", "/api/v1/studio/favourites"): RoutePolicy(
         _OWNER,
         justification="Star a Studio item; PUT blocked for READ tokens; owner only",
+    ),
+    ("GET", "/api/v1/studio/figures"): RoutePolicy(
+        _OWNER,
+        justification="Whether the 3D-figure route's packages are installed; owner only. Under READ_BLOCKED_GET_PREFIXES too",
+    ),
+    ("POST", "/api/v1/studio/figures/install"): RoutePolicy(
+        _LOOPBACK,
+        justification="Runs pip on this host to install third-party code (the 3D-figure route's packages, hash-pinned wheels) onto the server's own import path: the host-shell class of POST /comfyui/pack/install, loopback only (§16.3)",
+    ),
+    ("POST", "/api/v1/studio/scenes/{scene_id}/figure-shoot"): RoutePolicy(
+        _OWNER,
+        justification="Shoot a scene with the 3D-figure route on the owner's ComfyUI; POST blocked for READ tokens; owner only",
+    ),
+    ("GET", "/api/v1/studio/figure-shoots/{job_id}"): RoutePolicy(
+        _OWNER,
+        justification="How a 3D-figure shoot is going; owner only. Under READ_BLOCKED_GET_PREFIXES too",
     ),
     # ── picture_sets.py ─────────────────────────────────────────────────────
     ("GET", "/api/v1/picture_sets"): _LIST_AWARE,
@@ -2001,6 +2041,13 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
             "targets (arbitrary vault pictures); owner-only read"
         ),
     ),
+    ("GET", "/api/v1/operations/{operation_id}/pictures"): RoutePolicy(
+        _OWNER,
+        justification=(
+            "Counts and picture ids of one undo step (arbitrary vault "
+            "pictures); owner-only read"
+        ),
+    ),
     ("POST", "/api/v1/operations/undo"): RoutePolicy(
         _OWNER, justification="Reverts metadata across the vault; owner-only write"
     ),
@@ -2259,6 +2306,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("POST", "/api/v1/workflows/{workflow_id}/inpaint-copy"): RoutePolicy(
         _OWNER,
         justification="Store a Crop & Stitch inpaint copy of a workflow's graph; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/workflows/{workflow_id}/face-detailer-copy"): RoutePolicy(
+        _OWNER,
+        justification="Store a face detailer copy of a workflow's graph; POST blocked for READ tokens; owner only",
     ),
     ("POST", "/api/v1/workflows/{workflow_id}/sheet-copy"): RoutePolicy(
         _OWNER,
@@ -2638,6 +2689,34 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         id_param="picture_id",
     ),
     ("POST", "/api/v1/pictures/{picture_id}/skin-detail/face-map"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
+    ),
+    ("GET", "/api/v1/pictures/{picture_id}/skin-detail/paint"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
+    ),
+    (
+        "PUT",
+        "/api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Save a person's body freckles on a picture; PUT blocked for READ tokens; owner only",
+    ),
+    (
+        "DELETE",
+        "/api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Delete a person's body freckles on a picture; DELETE blocked for READ tokens; owner only",
+    ),
+    # Lists nothing to a token scoped to a resource: the stack may hold pictures outside its scope.
+    ("GET", "/api/v1/pictures/{picture_id}/skin-detail/versions"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
+    ),
+    # Returns the original's id only when that picture is in the token's scope too.
+    ("GET", "/api/v1/pictures/{picture_id}/skin-detail/original"): RoutePolicy(
         _PIC,
         id_param="picture_id",
     ),

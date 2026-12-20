@@ -6,7 +6,7 @@ from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
 from pixlstash.db_models.picture import Picture
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import BaseDeferringFinder, SimpleMissingFinder

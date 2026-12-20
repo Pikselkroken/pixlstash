@@ -486,7 +486,7 @@ class InferenceEngine:
         interactive consumers (the review anomaly-region endpoint) must be able
         to bring it back without waiting for a tagging task to keep it resident.
         Downloads the model first if its files are missing, then loads it under
-        the shared init lock via the lifecycle manager.
+        the tagging init lock via the lifecycle manager.
 
         Returns:
             ``True`` if the tagger is enabled and ready for inference, ``False``

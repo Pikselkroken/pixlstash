@@ -71,9 +71,19 @@
     </div>
 
     <p v-if="peopleLoading" class="skin-detail__note">Reading the people on this picture…</p>
-    <p v-else-if="!people.length" class="skin-detail__note">
-      No one with a face on this picture has skin detail yet.
-    </p>
+    <template v-else-if="!people.length">
+      <!-- Skin detail is kept per person, so a face nobody is named on cannot take it. -->
+      <p class="skin-detail__note" data-testid="skin-detail-no-person">{{ noPersonText }}</p>
+      <button
+        v-if="faceCount != null && work?.id === picture?.id"
+        type="button"
+        class="skin-detail__action"
+        data-testid="skin-detail-name-faces"
+        @click="emit('name-faces')"
+      >
+        {{ faceCount ? "Name the person…" : "Add a face…" }}
+      </button>
+    </template>
 
     <template v-else-if="person">
       <!-- A native select answers in text; person ids are numbers. -->
@@ -84,9 +94,15 @@
         hide-label
         :options="personOptions"
         data-testid="skin-detail-person"
-        @update:model-value="(value) => (personId = Number(value))"
+        @update:model-value="onPersonPick"
       />
 
+      <div class="skin-detail__face-head">
+        <span class="section-label">Face</span>
+        <span class="skin-detail__chip" data-testid="skin-detail-scope">
+          {{ isResult ? "On this picture" : `Saved for ${person.name}` }}
+        </span>
+      </div>
       <SkinDetailSetBand
         ref="band"
         :sets="skin.sets.value"
@@ -114,7 +130,11 @@
       </template>
 
       <template v-else-if="selectedSet">
-        <ul class="skin-detail__rows" aria-label="Layers in this set" :aria-busy="previewBusy ? 'true' : 'false'">
+        <ul
+          class="skin-detail__rows"
+          aria-label="Layers in this set"
+          :aria-busy="previewBusy ? 'true' : 'false'"
+        >
           <li
             v-for="layer in members"
             :key="layer.id"
@@ -125,7 +145,34 @@
               <v-icon size="18" class="skin-detail__glyph" aria-hidden="true">{{
                 kindIcon(layer.kind)
               }}</v-icon>
-              <span class="skin-detail__name">{{ layer.name }}</span>
+              <span class="skin-detail__label">
+                <span class="skin-detail__name">{{ layer.name }}</span>
+                <!-- Takes back the last saved settings of this layer (its sliders, moles or count). -->
+                <button
+                  v-if="undoableSettings[layer.id]"
+                  type="button"
+                  class="skin-detail__edit"
+                  :aria-label="`Undo ${layer.name} settings`"
+                  :data-testid="`skin-detail-settings-undo-${layer.id}`"
+                  @click="undoSettings(undoableSettings[layer.id])"
+                >
+                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
+                  Undo
+                </button>
+                <!-- Takes back the last saved visibility change of this layer. -->
+                <button
+                  v-if="undoable[layer.id]"
+                  type="button"
+                  class="skin-detail__edit"
+                  :aria-label="`Undo ${layer.name} visibility, back to ${fmt(undoable[layer.id].before)}`"
+                  :data-testid="`skin-detail-undo-${layer.id}`"
+                  @click="undoStrength(undoable[layer.id])"
+                >
+                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
+                  Undo
+                  <Tooltip :text="`Back to ${fmt(undoable[layer.id].before)}`" activator="parent" :describe="false" />
+                </button>
+              </span>
               <span v-if="otherSetsOf(layer).length" class="skin-detail__shared">
                 <v-icon size="14" aria-hidden="true">mdi-link-variant</v-icon>
                 also in {{ otherSetsOf(layer).length }} {{ otherSetsOf(layer).length === 1 ? "set" : "sets" }}
@@ -173,10 +220,11 @@
                     type="button"
                     class="ctx-item ctx-item--danger"
                     role="menuitem"
+                    :data-testid="`skin-detail-delete-${layer.id}`"
                     @click="deleteLayer(layer)"
                   >
                     <span class="ctx-icon" aria-hidden="true"></span>
-                    <span class="ctx-label-text">Delete…</span>
+                    <span class="ctx-label-text">Delete {{ layer.name }}…</span>
                   </button>
                 </div>
               </v-menu>
@@ -214,6 +262,7 @@
                   :disabled="isHidden(layer)"
                   :data-testid="`skin-detail-strength-${layer.id}`"
                   @input="setDraft(layer.id, Number($event.target.value))"
+                  @change="commitStrength(layer, Number($event.target.value))"
                 />
                 <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
               </label>
@@ -221,20 +270,21 @@
             <SkinDetailLayerEditor
               v-if="editor?.layer.id === layer.id"
               :key="editor.key"
-              :layer="editor.layer"
+              :layer="editorLayer"
               :kind="editor.layer.kind"
               :character-id="person.id"
-              :picture-id="picture?.id ?? null"
+              :picture-id="work?.id ?? null"
               :picture-src="pictureSrc"
               :set-name="selectedSet.name"
               :other-sets="otherSetsOf(editor.layer)"
               :limits="skin.limits.value"
-              :saving="saving"
+              :unsaved="layerUnsaved(layer.id)"
+              :save-error="layerSaveError(layer.id)"
               @draft="onEditorDraft"
-              @save="saveEditor"
+              @baseline="onEditorBaseline"
+              @settle="settleEditor"
               @copy="copyForSet(editor.layer)"
               @reshuffle="reshuffleEditor"
-              @cancel="closeEditor"
             />
           </li>
         </ul>
@@ -242,13 +292,111 @@
           {{ selectedSet.name }} has no layers yet. Use Add layer at the top to add one.
         </p>
 
-        <div v-if="changed" class="skin-detail__changed" role="status">
-          <span>Changed for this run.</span>
-          <button type="button" class="skin-detail__action" data-testid="skin-detail-save-set" @click="saveDraftsToSet">
-            Save to {{ selectedSet.name }}
-          </button>
+        <!-- Body: freckles on the skin inside the area, on this picture only. The look is the face freckle layer's
+             own values, read here and never edited here. The area is saved only while it is edited. -->
+        <div class="skin-body" data-testid="skin-body">
+          <div class="skin-body__head">
+            <span class="skin-body__title">
+              <span class="section-label">Body</span>
+              <button type="button" class="skin-body__help" aria-label="About body freckles" data-testid="skin-body-help">
+                <Tooltip :text="bodyHelp" activator="parent" />
+                <v-icon size="14" aria-hidden="true">mdi-help-circle-outline</v-icon>
+              </button>
+            </span>
+            <span class="skin-detail__chip" data-testid="skin-body-scope">This picture only</span>
+          </div>
+          <template v-if="!bodyLayer">
+            <p class="skin-detail__note">
+              Body freckles copy the face freckles. {{ person.name }} has none yet.
+            </p>
+            <AppButton size="sm" on-dark block data-testid="skin-body-new-layer" @click="startFreckles">
+              New freckle layer…
+            </AppButton>
+          </template>
+          <template v-else>
+            <p v-if="people.length > 1" class="skin-detail__note" data-testid="skin-body-several">
+              Mark only {{ person.name }}'s body.
+            </p>
+
+            <div v-if="body" class="skin-body__area" data-testid="skin-body-area">
+              <div class="skin-body__line">
+                <button
+                  type="button"
+                  class="skin-detail__eye"
+                  data-testid="skin-body-eye"
+                  :aria-pressed="body.hidden ? 'true' : 'false'"
+                  aria-label="Hide the body freckles"
+                  @click="toggleBodyHidden"
+                >
+                  <v-icon size="16" aria-hidden="true">{{ body.hidden ? "mdi-eye-off-outline" : "mdi-eye-outline" }}</v-icon>
+                  <Tooltip
+                    :text="body.hidden ? 'Show the body freckles' : 'Hide the body freckles'"
+                    activator="parent"
+                    :describe="false"
+                  />
+                </button>
+                <span class="skin-detail__name" data-testid="skin-body-area-text">{{
+                  body.hidden ? "1 area · hidden" : "1 area"
+                }}</span>
+              </div>
+              <div class="skin-body__actions">
+                <AppButton
+                  v-if="!editingArea && body.selection"
+                  size="sm"
+                  on-dark
+                  data-testid="skin-body-edit-area"
+                  @click="editArea"
+                >
+                  Edit area
+                </AppButton>
+                <AppButton v-if="editingArea" size="sm" on-dark data-testid="skin-body-done" @click="endAreaEdit">
+                  Done
+                </AppButton>
+                <AppButton size="sm" on-dark data-testid="skin-body-delete" @click="deleteBody">Delete…</AppButton>
+              </div>
+            </div>
+            <p v-if="editingArea" class="skin-detail__note" data-testid="skin-body-editing">
+              Marks change the area until Done.
+            </p>
+            <template v-else-if="!body">
+              <AppButton
+                variant="secondary"
+                size="sm"
+                on-dark
+                block
+                icon-left="brush"
+                :disabled="!markHas"
+                data-testid="skin-body-fill"
+                @click="fillBody"
+              >
+                Fill the selection with freckles
+              </AppButton>
+              <p v-if="bodyEmptyText" class="skin-detail__note" data-testid="skin-body-hint">
+                {{ bodyEmptyText }}
+              </p>
+            </template>
+
+            <details class="skin-body__look" data-testid="skin-body-look">
+              <summary class="skin-body__fold">
+                <v-icon size="16" class="skin-body__chev" aria-hidden="true">mdi-chevron-right</v-icon>
+                <span class="skin-detail__name">{{ bodyLayer.name }}</span>
+              </summary>
+              <dl class="skin-body__values">
+                <template v-for="[label, value] in bodyLook" :key="label">
+                  <dt>{{ label }}</dt>
+                  <dd>{{ value }}</dd>
+                </template>
+              </dl>
+              <AppButton v-if="lookInSet" size="sm" on-dark block data-testid="skin-body-change-look" @click="changeLook">
+                Change…
+              </AppButton>
+            </details>
+          </template>
         </div>
 
+        <!-- Apply and what it says sit in the panel's foot, under the scroll area. Drawn here until there is one. -->
+        <Teleport :to="foot" :disabled="!foot">
+        <div class="skin-detail__foot">
         <p v-if="previewing" class="skin-detail__preview" role="status" data-testid="skin-detail-preview-label">
           Previewing {{ selectedSet.name }} · not applied
         </p>
@@ -269,12 +417,17 @@
           size="sm"
           block
           icon-left="auto-fix"
-          :disabled="!members.length || (!toDraw.length && people.length < 2)"
+          :disabled="!canApply"
           data-testid="skin-detail-apply"
           @click="apply"
         >
-          Apply
+          Apply as a new picture
         </AppButton>
+        <p v-if="isResult" class="skin-detail__note" data-testid="skin-detail-apply-note">
+          {{ resultChanged ? "Adds a picture to this stack · this one stays" : "Off until something changes" }}
+        </p>
+        </div>
+        </Teleport>
       </template>
 
     </template>
@@ -303,7 +456,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
 import { VIcon, VMenu } from "vuetify/components";
 import AppButton from "../widgets/AppButton.vue";
 import AppSelect from "../widgets/AppSelect.vue";
@@ -318,42 +471,78 @@ import { listPictureFaces, pictureMediaUrl } from "../../api/pictures.js";
 import { getCharacterName } from "../../api/characters.js";
 import {
   copySkinLayer,
+  deleteSkinPaint,
   getSkinDetail,
+  getSkinDetailOriginal,
+  getSkinPaint,
+  patchSkinLayer,
   previewSkinDetail,
+  putSkinPaint,
 } from "../../api/skinDetail.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import {
-  changedLayerIds,
   deletePlan,
   kindIcon,
   layersOfSet,
   otherSetsOf as otherSetsOfPure,
   peopleParam,
   strengthRange,
-  strengthsOf,
 } from "../../utils/skinDetail.js";
 import { errorMessage } from "../../utils/apiError.js";
 import { useNoticeStore } from "../../stores/useNoticeStore.js";
 
 /**
  * @prop picture - the open picture `{id, format}`.
+ * @prop paint - the Mark where tools (`usePaintSelection`): its selection is a body area while it is edited.
+ * @prop facesKey - the Lightbox's faces on the picture, as `faceId:personId`
+ *   joined by commas. A face drawn, named or unnamed there reads the people again.
+ * @prop foot - the panel's foot, an element outside its scroll area: Apply is drawn there.
  * @emits run-plugin - the Lightbox's plugin request (`skin_detail`, compare).
  * @emits preview - `{url, label}` while a set is previewed, or null. The
  *   Lightbox draws it over the picture; the URL is an object URL from the api.
  * @emits preview-busy - true while a preview is being drawn, false once it
  *   lands, fails or is no longer wanted. The Lightbox shows it over the picture.
+ * @emits name-faces - the person asked to name a face, or add one. The
+ *   Lightbox opens its faces panel.
  */
 const props = defineProps({
   picture: { type: Object, default: null },
+  paint: { type: Object, default: null },
+  facesKey: { type: String, default: "" },
+  foot: { type: Object, default: null },
 });
-const emit = defineEmits(["run-plugin", "preview", "preview-busy"]);
+const emit = defineEmits(["run-plugin", "preview", "preview-busy", "name-faces"]);
 
 const { confirm } = useConfirm();
 const noticeStore = useNoticeStore();
 
 const band = ref(null);
 const people = ref([]);
+/** The picture's body areas, one entry per person who has one (saved on the original). */
+const paints = ref([]);
+/** The person's body area on the picture in view: {layer_id, selection, hidden}, or null. */
+const body = ref(null);
+/** The picture the body area was read for: a save or a Mark change is only for that picture. */
+const bodyFor = ref(null);
+let bodyTimer = null;
+/** The area is being edited: Mark changes are saved after a pause. */
+const editingArea = ref(false);
+/** The picture's body areas have been read (so "no body freckles here" is a reading, not a wait). */
+const paintsLoaded = ref(false);
+/** A save waiting for the pause: the picture, person and area it was made for. */
+let pendingBody = null;
+/** The result's seed (its set, hidden layers and strengths) waits for its sets to load. */
+let seedPending = false;
 const peopleLoading = ref(false);
+/** Faces found on the picture drawn on, named or not; null when they could not be read. */
+const faceCount = ref(null);
+const noPersonText = computed(() => {
+  if (faceCount.value == null) return "Couldn't read the faces on this picture.";
+  if (!faceCount.value) return "No face was found on this picture. Skin detail needs a face that belongs to a person.";
+  // A skin-detail result is drawn on its original, whose faces the Lightbox does not show here.
+  if (work.value?.id !== props.picture?.id) return "Skin detail belongs to a person. Name the person on a face of the original picture to add it.";
+  return `Skin detail belongs to a person. Name the person on ${faceCount.value === 1 ? "this face" : "a face"} to add it.`;
+});
 const personId = ref(null);
 const person = computed(() => people.value.find((p) => p.id === personId.value) ?? null);
 const personOptions = computed(() => people.value.map((p) => ({ label: p.name, value: p.id })));
@@ -362,7 +551,15 @@ const skin = useSkinDetail(computed(() => personId.value));
 const selectedSetId = ref(null);
 const selectedSet = computed(() => skin.sets.value.find((s) => s.id === selectedSetId.value) ?? null);
 const members = computed(() => layersOfSet(selectedSet.value, skin.layers.value));
-// Add layer sits in the section's heading, so it shows only where the layer rows do.
+/** The people spec the open picture was drawn with, when it is a skin-detail result; null for an ordinary picture. */
+const resultSpec = ref(null);
+const isResult = computed(() => resultSpec.value !== null);
+/** The people whose skin detail the user changed on the open result. Until there is one, nothing is previewed over the
+ * result and Apply is off: it would make the same picture twice. The result itself never changes. */
+const changedPeople = ref([]);
+const resultChanged = computed(() => changedPeople.value.length > 0);
+// Add layer sits in the section's heading, so it shows only where the layer rows do. On a result too: the
+// layer is the person's, and the result is previewed with it.
 const canAddLayer = computed(() => !peopleLoading.value && !!person.value && !skin.loadError.value && !!selectedSet.value);
 const otherSetLayers = computed(() =>
   skin.layers.value.filter(
@@ -370,23 +567,32 @@ const otherSetLayers = computed(() =>
   ),
 );
 const unsetLayers = computed(() => skin.layers.value.filter((l) => !l.set_ids.length));
+/** The picture the section draws on: the original when the open picture is a skin-detail result, so a change
+ * is drawn on the original and not over the old marks. Null until it is known. */
+const work = ref(null);
 const pictureSrc = computed(() =>
-  props.picture?.id ? pictureMediaUrl(props.picture.id, props.picture.format || "jpg") : "",
+  work.value?.id ? pictureMediaUrl(work.value.id, work.value.format || "jpg") : "",
 );
 const saving = ref(false);
 const root = ref(null);
-/** The layer open for editing: {key, layer, fresh}. `fresh` is a layer just added, which Cancel takes back. */
+/** The layer open for editing: {key, layer}. */
 const editor = ref(null);
+/** The open layer as the list holds it now, so a save or a reshuffle reaches the editor. */
+const editorLayer = computed(() => {
+  if (!editor.value) return null;
+  return skin.layers.value.find((l) => l.id === editor.value.layer.id) ?? editor.value.layer;
+});
 /** The open layer's unsaved settings, drawn by the preview: {layerId, settings}. */
 const layerDraft = ref(null);
 const setDialog = ref({ open: false, mode: "new", set: null, copy: false });
 const deleteDialog = ref({ open: false, set: null, plan: { surviving: [], onlyHere: [] } });
 
-/** Strength drafts for the selected set, changed for this run only. */
+/** Strengths the slider shows ahead of the set: while it is dragged, and until its save lands. */
 const drafts = ref({});
-const changed = computed(
-  () => !!selectedSet.value && changedLayerIds(strengthsOf(selectedSet.value), drafts.value).length > 0,
-);
+/** The last saved strength change per layer of the selected set, for its row's Undo: layerId -> save. */
+const undoable = ref({});
+/** The last saved settings change per layer, for the row's Undo: layerId -> {layerId, name, before}. */
+const undoableSettings = ref({});
 const previewing = ref(false);
 /** A preview is asked for and has not landed yet. */
 const previewBusy = ref(false);
@@ -408,6 +614,13 @@ const alreadyOnText = computed(() => {
 const toDraw = computed(() =>
   members.value.filter((l) => !isHidden(l) && (reapply.value || !applied.value.includes(l.id))),
 );
+/** Apply has something to draw: a layer, a body area, or another person's. On a result, only once it was changed. */
+const canApply = computed(
+  () =>
+    members.value.length > 0 &&
+    (toDraw.value.length > 0 || people.value.length > 1 || (!!body.value?.selection && !body.value.hidden)) &&
+    (!isResult.value || resultChanged.value),
+);
 // Drawing again is asked for one picture, person and set at a time.
 watch(
   () => [props.picture?.id, personId.value, selectedSetId.value],
@@ -427,12 +640,14 @@ function otherSetsOf(layer) {
   return otherSetsOfPure(layer, selectedSetId.value, skin.sets.value);
 }
 function setDraft(layerId, value) {
+  noteUserChange();
   drafts.value = { ...drafts.value, [layerId]: value };
 }
 function isHidden(layer) {
   return hidden.value.includes(layer.id);
 }
 function toggleHidden(layerId) {
+  noteUserChange();
   hidden.value = hidden.value.includes(layerId)
     ? hidden.value.filter((id) => id !== layerId)
     : [...hidden.value, layerId];
@@ -442,19 +657,51 @@ function toggleHidden(layerId) {
 
 // Only the newest reading of the picture's people may set them or end the loading state.
 let peopleSeq = 0;
+/** A face changed in the Lightbox while the people were being read: read them again once that lands. */
+let rereadAfterLoad = false;
 
-async function loadPeople() {
+/** A face change may read the same picture's people again: once they were read
+ * for the picture on screen (not a result's original), or the last read failed. */
+function mayReread() {
+  return faceCount.value == null || work.value?.id === props.picture?.id;
+}
+
+/** `again` reads the same picture's people once more: what is on screen stays
+ * until the answer lands, the person in view stays chosen if still there, and
+ * a body area being edited is left alone. */
+async function loadPeople(again = false) {
+  if (!again) {
+    // The picture is being left: what was edited for it is saved first.
+    flushBodySave();
+    changedPeople.value = [];
+  }
   const seq = (peopleSeq += 1);
-  const id = props.picture?.id;
-  people.value = [];
-  personId.value = null;
-  if (!id) {
+  const shown = props.picture;
+  if (!again) {
+    people.value = [];
+    personId.value = null;
+    work.value = null;
+    faceCount.value = null;
+    rereadAfterLoad = false;
+    paints.value = [];
+    body.value = null;
+    bodyFor.value = null;
+    paintsLoaded.value = false;
+    editingArea.value = false;
+    pendingBody = null;
+    clearTimeout(bodyTimer);
+    resultSpec.value = null;
+    seedPending = false;
+  }
+  if (!shown?.id) {
     peopleLoading.value = false;
     return;
   }
-  peopleLoading.value = true;
+  if (!again) peopleLoading.value = true;
   try {
-    const faces = await listPictureFaces(id);
+    const origin = await getSkinDetailOriginal(shown.id);
+    const target = origin?.original_id ? { id: origin.original_id, format: origin.format } : shown;
+    const faces = await listPictureFaces(target.id);
     const list = Array.isArray(faces) ? faces : (faces?.faces ?? []);
     const ids = [...new Set(list.map((f) => f.character_id).filter((c) => c != null))];
     const named = await Promise.all(
@@ -469,24 +716,64 @@ async function loadPeople() {
       }),
     );
     if (seq !== peopleSeq) return;
+    work.value = target;
+    faceCount.value = list.length;
     people.value = named;
-    personId.value = named[0]?.id ?? null;
+    if (origin?.original_id) {
+      // A result: its layers are the ones it was drawn with, on this picture.
+      resultSpec.value = origin.people ?? {};
+      seedPending = true;
+      personId.value = named.find((p) => String(p.id) in resultSpec.value)?.id ?? named[0]?.id ?? null;
+    } else {
+      personId.value = named.some((p) => p.id === personId.value) ? personId.value : (named[0]?.id ?? null);
+      // Read once per picture: a face change does not touch the areas, and reading them again would drop an edit.
+      if (!paintsLoaded.value) void loadPaints(target.id, seq);
+    }
   } catch (e) {
     if (seq !== peopleSeq) return;
     console.error("Couldn't list the faces of this picture", e);
     people.value = [];
+    faceCount.value = null;
   } finally {
     if (seq === peopleSeq) peopleLoading.value = false;
+  }
+  if (seq === peopleSeq && rereadAfterLoad && mayReread()) {
+    rereadAfterLoad = false;
+    loadPeople(true);
   }
 }
 
 watch(() => props.picture?.id, () => loadPeople(), { immediate: true });
+
+// A face drawn, named, unnamed or deleted in the Lightbox reads the people
+// again; a change during the first read waits for it to land. The faces of a
+// picture just stepped to share no face id with the last picture's, so their
+// arrival reads nothing. A skin-detail result reads its original's faces,
+// which the Lightbox does not show, so its faces read nothing either.
+watch(
+  () => props.facesKey,
+  (key, old) => {
+    const ids = (k) => (k ? k.split(",").map((entry) => entry.split(":")[0]) : []);
+    const before = ids(old);
+    const now = ids(key);
+    if (before.length && now.length && !before.some((id) => now.includes(id))) return;
+    if (peopleLoading.value) {
+      rereadAfterLoad = true;
+      return;
+    }
+    if (mayReread()) loadPeople(true);
+  },
+);
 
 // The selected set follows the person's sets: the first one when the chosen
 // set is gone (deleted, or another person's).
 watch(
   () => skin.sets.value,
   (sets) => {
+    if (seedPending && sets.length) {
+      seedPending = false;
+      if (seedFromResult(sets)) return;
+    }
     if (!sets.some((s) => s.id === selectedSetId.value)) {
       selectedSetId.value = sets[0]?.id ?? null;
     }
@@ -495,14 +782,27 @@ watch(
 );
 
 watch(personId, () => {
+  flushBodySave();
+  editingArea.value = false;
+  flushStrengths();
+  flushLayers();
+  undoable.value = {};
+  undoableSettings.value = {};
   selectedSetId.value = null;
   drafts.value = {};
   hidden.value = [];
   editor.value = null;
   layerDraft.value = null;
+  // On a result each person's set, eyes and strengths are the ones it was drawn with, also when switched back to.
+  seedPending = isResult.value;
+  syncBody();
 });
 
 watch(selectedSetId, () => {
+  flushStrengths();
+  flushLayers();
+  undoable.value = {};
+  undoableSettings.value = {};
   drafts.value = {};
   hidden.value = [];
   editor.value = null;
@@ -511,35 +811,330 @@ watch(selectedSetId, () => {
 
 // ---- set choice ------------------------------------------------------------
 
+async function onPersonPick(value) {
+  // What was changed on a result for the person in view stays in its spec while another is looked at.
+  if (isResult.value && resultChanged.value && selectedSet.value) resultSpec.value = await buildPeople();
+  personId.value = Number(value);
+}
+
 function chooseSet(set) {
+  noteUserChange();
   selectedSetId.value = set.id;
+}
+
+// ---- body freckles: this picture only -------------------------------------
+//
+// The body area is saved only while it is being edited: after Fill, or Edit area, until Done or until the
+// Skin pane closes. A Mark change made under Change or Face never writes it, and an empty Mark never clears it.
+// Only Delete… removes it, and the eye hides it.
+
+/** Debounce of a body area's save while the Mark changes, ms. */
+const BODY_SAVE_MS = 400;
+/** The person's freckle layers: the looks the body takes its freckles from. */
+const freckleLayers = computed(() => skin.layers.value.filter((l) => l.kind === "freckles"));
+/** The look the body takes: the set's freckle layer, else the person's first. */
+const bodyLayer = computed(
+  () => members.value.find((l) => l.kind === "freckles") ?? freckleLayers.value[0] ?? null,
+);
+/** The look's layer is in the set on screen, so its editor (which opens under the set's rows) can be shown. */
+const lookInSet = computed(() => !!bodyLayer.value && members.value.some((l) => l.id === bodyLayer.value.id));
+/** The Mark where has a selection. */
+const markHas = computed(() => !!props.paint?.hasSelection?.value);
+
+/** A dial's value in words: a range is two numbers. */
+function dialText(value) {
+  if (Array.isArray(value)) return value.map((v) => fmt(v)).join(" to ");
+  if (typeof value === "number") return fmt(value);
+  return value == null || value === "" ? null : String(value);
+}
+/** The look the body copies, read from the face freckle layer (the body has no sliders of its own). */
+const bodyLook = computed(() => {
+  const layer = bodyLayer.value;
+  if (!layer) return [];
+  const inSet = selectedSet.value?.layers.find((m) => m.layer_id === layer.id);
+  const rows = [
+    ["Colour", layer.colours ?? layer.colour],
+    ["Amount", layer.amount],
+    ["Size", layer.sizes_mm ?? layer.size],
+    ["Darkness", layer.darkness],
+    ["Edges", layer.edges],
+    ["Strength", inSet ? drafts.value[layer.id] ?? inSet.strength : null],
+  ];
+  return rows.map(([label, value]) => [label, label === "Strength" ? fmt(value) : dialText(value)]).filter(([, v]) => v);
+});
+
+/** The "?" beside Body: what would otherwise be paragraphs in the block. */
+const bodyHelp = computed(() => {
+  const name = person.value?.name;
+  return [
+    `Body freckles copy ${name}'s face freckles.`,
+    "They stay on this picture: the body has no landmarks to carry them to another one.",
+    people.value.length > 1 && `They land only on skin that matches ${name}'s face, and another person's skin may match too.`,
+    editingArea.value && "Clearing the marks keeps the saved area.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+});
+
+/** Under Fill while the picture has no body area: why Fill is off, else that there is none (once that is read). */
+const bodyEmptyText = computed(() => {
+  if (!markHas.value) return "Mark an area above first.";
+  return paintsLoaded.value && !isResult.value ? "No body freckles on this picture." : "";
+});
+
+/** The body area a person has on this picture: the result's own, or the saved entry on the original. */
+function bodyFrom(characterId) {
+  if (characterId == null) return null;
+  if (resultSpec.value) {
+    const paint = resultSpec.value[String(characterId)]?.paint;
+    return paint ? { layer_id: paint.layer_id, selection: paint.selection ?? null, hidden: !!paint.hidden } : null;
+  }
+  const entry = paints.value.find((p) => p.character_id === characterId);
+  return entry ? { layer_id: entry.layer_id, selection: entry.selection ?? null, hidden: !!entry.hidden } : null;
+}
+
+/** Reads the body area of the person in view, as the picture now holds it. */
+function syncBody() {
+  body.value = bodyFrom(personId.value);
+  bodyFor.value = work.value?.id ?? null;
+}
+
+/** Only the newest reading of the picture's body areas may set them. */
+async function loadPaints(pictureId, seq) {
+  try {
+    const list = await getSkinPaint(pictureId);
+    if (seq !== peopleSeq) return;
+    paints.value = list;
+    paintsLoaded.value = true;
+    syncBody();
+  } catch (e) {
+    if (seq !== peopleSeq) return;
+    console.error(`Couldn't read the body freckle areas of picture ${pictureId}`, e);
+    noticeStore.error(errorMessage(e, "Couldn't read the body freckle area on this picture."), {
+      key: "skin-paint-read",
+    });
+  }
+}
+
+/** Saves a body area for a picture and person, in its turn on the save queue. The change was noted when it was made:
+ * this may run because the person was switched, with another one in view. */
+function savePaint(pictureId, characterId, payload) {
+  return queueSave(() =>
+    attemptSave(async () => {
+      const entry = await putSkinPaint(pictureId, characterId, payload);
+      if (work.value?.id === pictureId) {
+        paints.value = [...paints.value.filter((p) => p.character_id !== characterId), entry];
+      }
+    }),
+  );
+}
+
+/** Saves one area for the picture and person it was made for. The area lives on the original, so an area filled
+ * or edited on a result is saved there too; hiding or deleting it on a result changes the result only. */
+function saveBodyFor(target, characterId, next) {
+  if (!target?.id || characterId == null || bodyFor.value !== target.id) return;
+  const layerId = next.layer_id ?? bodyLayer.value?.id ?? null;
+  if (layerId == null || !next.selection) return;
+  return savePaint(target.id, characterId, { layer_id: layerId, selection: next.selection, hidden: !!next.hidden });
+}
+
+/** Sets the body area and saves it now. */
+function commitBody(next) {
+  body.value = next;
+  return saveBodyFor(work.value, personId.value, next);
+}
+
+/** Saves the area waiting for the pause, now: when editing stops, or the person changes. */
+function flushBodySave() {
+  clearTimeout(bodyTimer);
+  bodyTimer = null;
+  const pending = pendingBody;
+  pendingBody = null;
+  if (pending) saveBodyFor(pending.target, pending.characterId, pending.next);
+}
+
+/** Saves an edited area after a pause, for the picture and person it is on now. */
+function scheduleBodySave(next) {
+  clearTimeout(bodyTimer);
+  pendingBody = { target: work.value, characterId: personId.value, next };
+  bodyTimer = setTimeout(flushBodySave, BODY_SAVE_MS);
+}
+
+/** Editing the area: the Mark is the area while it is on, and an empty Mark keeps the saved area. */
+watch(
+  // Only while the area is being edited: a Mark made for a Change never reaches the area.
+  () => (editingArea.value ? [props.paint?.hasSelection?.value, props.paint?.selection?.value] : null),
+  () => {
+    if (!body.value || bodyFor.value == null || bodyFor.value !== work.value?.id) return;
+    if (!markHas.value) return;
+    // Entering the edit, the Mark already is the area: nothing changed, nothing is saved.
+    if (JSON.stringify(body.value.selection) === JSON.stringify(props.paint.selection.value)) return;
+    body.value = { ...body.value, selection: props.paint.selection.value };
+    noteUserChange();
+    scheduleBodySave(body.value);
+  },
+  { deep: true },
+);
+
+/** Fill the selection with freckles: the Mark becomes the area, and it is editable until Done. */
+function fillBody() {
+  if (!markHas.value || !bodyLayer.value || body.value) return;
+  editingArea.value = true;
+  noteUserChange();
+  flushBodySave();
+  commitBody({ layer_id: bodyLayer.value.id, selection: props.paint.selection.value, hidden: false });
+}
+
+/** Edit area: the saved area goes back into the Mark where tools, and marks change it until Done. */
+function editArea() {
+  if (!body.value?.selection || !props.paint) return;
+  editingArea.value = true;
+  props.paint.loadSelection(body.value.selection);
+}
+
+/** Done (or the Skin pane closing) stops editing. What was saved stays. */
+function endAreaEdit() {
+  if (!editingArea.value) return;
+  editingArea.value = false;
+  flushBodySave();
+}
+
+/** The eye: hides the area on the picture, or shows it again. The area itself is kept. */
+function toggleBodyHidden() {
+  if (!body.value) return;
+  noteUserChange();
+  if (isResult.value) {
+    // The result's own area, hidden: the original's is not changed.
+    body.value = { ...body.value, hidden: !body.value.hidden };
+    return;
+  }
+  flushBodySave();
+  commitBody({ ...body.value, hidden: !body.value.hidden });
+}
+
+/** Delete…: asks first; the area goes from this picture only. */
+async function deleteBody(event) {
+  const who = person.value;
+  if (!body.value || !who) return;
+  const trigger = event?.currentTarget ?? null;
+  const ok = await confirm({
+    title: "Delete the body freckles?",
+    message: "They leave this picture. Other pictures are not changed, and the look on the face layer stays.",
+    confirmLabel: "Delete freckles",
+    danger: true,
+  });
+  // The trigger is focused again once the confirm has closed (it leaves the page if the area went).
+  await nextTick();
+  if (!ok) {
+    trigger?.focus?.();
+    return;
+  }
+  noteUserChange();
+  clearTimeout(bodyTimer);
+  bodyTimer = null;
+  pendingBody = null;
+  editingArea.value = false;
+  if (isResult.value) {
+    if (personId.value === who.id) body.value = null;
+    root.value?.querySelector('[data-testid="skin-body-fill"]')?.focus?.();
+    return;
+  }
+  const target = work.value;
+  const characterId = who.id;
+  await runSave(async () => {
+    if (!target?.id) return;
+    await deleteSkinPaint(target.id, characterId);
+    if (work.value?.id === target.id) {
+      paints.value = paints.value.filter((p) => p.character_id !== characterId);
+    }
+  });
+  // Only for the person it was deleted for: a switch of person meanwhile keeps its own area.
+  if (personId.value === characterId) body.value = null;
+  root.value?.querySelector('[data-testid="skin-body-fill"]')?.focus?.();
+}
+
+function changeLook() {
+  if (lookInSet.value) toggleEditor(bodyLayer.value);
+}
+
+/** The body fill a preview or an apply sends for the person in view: nothing when off or with no area. */
+function bodyParam() {
+  const area = body.value;
+  if (!area?.selection) return null;
+  const layerId = area.layer_id ?? bodyLayer.value?.id ?? null;
+  return layerId == null ? null : { layer_id: layerId, selection: area.selection, hidden: !!area.hidden };
+}
+
+/** Another person's saved body area, sent with the picture's sets (the one in view is bodyParam). */
+function savedBodyParam(characterId) {
+  const entry = paints.value.find((p) => p.character_id === characterId);
+  if (!entry || entry.hidden || !entry.selection || entry.layer_id == null) return null;
+  return { layer_id: entry.layer_id, selection: entry.selection };
+}
+
+/**
+ * A result's own state, for the layers the section shows: its set, the layers
+ * on it, the strengths it was drawn with and its body area. Read in the next
+ * tick, after the set's watchers have cleared the drafts.
+ */
+function seedFromResult(sets) {
+  const entry = resultSpec.value?.[String(personId.value)];
+  if (!entry || !sets.some((s) => s.id === entry.set_id)) return false;
+  selectedSetId.value = entry.set_id;
+  void nextTick(() => {
+    hidden.value = (entry.hidden ?? []).map(Number);
+    drafts.value = Object.fromEntries(
+      Object.entries(entry.strengths ?? {}).map(([id, value]) => [id, Number(value)]),
+    );
+  });
+  return true;
 }
 
 // ---- preview and apply -----------------------------------------------------
 
-/** The people map for a preview or an apply: every person with a set on this
- * picture. The one in view uses its drafts; the others use their first set at
- * its saved strengths. */
+/** The people map for a preview or an apply: every person with a set on this picture. The one in view
+ * uses its drafts; the others use their first set at their saved strengths. On a result the others are as the
+ * result was drawn. A hidden body area is sent with `hidden: true`, so the result keeps it without drawing it. */
 async function buildPeople() {
   const picks = [];
-  if (person.value && selectedSet.value) {
+  const me = person.value?.id;
+  // Looking at someone a result was drawn without does not add them to it.
+  const left = isResult.value && !(String(me) in resultSpec.value) && !changedPeople.value.includes(me);
+  if (person.value && selectedSet.value && !left) {
     picks.push({
       characterId: person.value.id,
       set: { ...selectedSet.value, layers: membersWithDrafts() },
     });
   }
-  for (const p of people.value) {
-    if (p.id === person.value?.id) continue;
-    const data = await getSkinDetail(p.id);
-    const first = data.sets?.[0];
-    if (first) picks.push({ characterId: p.id, set: first });
+  if (!isResult.value) {
+    for (const p of people.value) {
+      if (p.id === me) continue;
+      const data = await getSkinDetail(p.id);
+      const first = data.sets?.[0];
+      if (first) picks.push({ characterId: p.id, set: first });
+    }
   }
   const out = peopleParam(picks);
   // Only layers still in the set: the server refuses a layer that is not.
   const off = members.value.filter((l) => isHidden(l)).map((l) => String(l.id));
-  const mine = out[String(person.value?.id)];
+  const mine = out[String(me)];
   if (mine && off.length) mine.hidden = off;
   if (mine && reapply.value) mine.reapply = true;
+  if (isResult.value) {
+    for (const [key, entry] of Object.entries(resultSpec.value ?? {})) {
+      if (key !== String(me)) out[key] = entry;
+    }
+  } else {
+    for (const key of Object.keys(out)) {
+      if (Number(key) === me) continue;
+      const paint = savedBodyParam(Number(key));
+      if (paint) out[key].paint = paint;
+    }
+  }
+  if (mine) {
+    const paint = bodyParam();
+    if (paint) mine.paint = paint;
+  }
   return out;
 }
 
@@ -562,14 +1157,28 @@ function clearPreview() {
   emit("preview", null);
 }
 
+
+/** The user changed what the picture shows of a person. A result is previewed only from then on, never for what
+ * loading it sets. */
+function noteUserChange(who = personId.value) {
+  if (!isResult.value || changedPeople.value.includes(who)) return;
+  changedPeople.value = [...changedPeople.value, who];
+}
+
 async function refreshPreview() {
   const seq = (previewSeq += 1);
-  if (!props.picture?.id || !selectedSet.value || !members.value.length) {
+  if (!work.value?.id || !selectedSet.value || !members.value.length) {
+    clearPreview();
+    return;
+  }
+  // A step to a result starts this pause before the picture is known to be one, and an unchanged result needs no
+  // preview: it is its own.
+  if (isResult.value && !resultChanged.value) {
     clearPreview();
     return;
   }
   // Read now: the answer is labelled with what was asked, not with what is chosen when it lands.
-  const pictureId = props.picture.id;
+  const pictureId = work.value.id;
   const label = selectedSet.value.name;
   const draft = layerDraft.value;
   try {
@@ -596,7 +1205,8 @@ async function refreshPreview() {
   }
 }
 
-watch(previewBusy, (busy) => emit("preview-busy", busy));
+// Told again for each picture: the Lightbox starts every picture as not busy.
+watch([previewBusy, () => props.picture?.id], () => emit("preview-busy", previewBusy.value));
 
 watch(
   () => [
@@ -608,8 +1218,11 @@ watch(
     JSON.stringify(hidden.value),
     reapply.value,
     skin.layers.value,
+    JSON.stringify(body.value),
+    changedPeople.value,
   ],
   () => {
+    if (isResult.value && !resultChanged.value) return;
     clearTimeout(previewTimer);
     // An answer still out was asked for what is no longer chosen: it must not land.
     previewSeq += 1;
@@ -620,9 +1233,10 @@ watch(
 );
 
 async function apply() {
-  if (!props.picture?.id || !members.value.length) return;
+  if (!work.value?.id || !members.value.length) return;
   let people;
   try {
+    await saveChain;
     people = await buildPeople();
   } catch (e) {
     console.error("Couldn't read the skin detail sets to apply", e);
@@ -633,7 +1247,9 @@ async function apply() {
   }
   emit("run-plugin", {
     pluginName: "skin_detail",
-    pictureIds: [props.picture.id],
+    // Drawn on the original; the result opens beside the picture on screen.
+    pictureIds: [work.value.id],
+    shownId: props.picture.id,
     parameters: { people: JSON.stringify(people) },
     stack: true,
     compare: true,
@@ -641,6 +1257,9 @@ async function apply() {
 }
 
 onUnmounted(() => {
+  flushStrengths();
+  flushLayers();
+  flushBodySave();
   clearTimeout(previewTimer);
   // A preview still in flight must not land (and leak its object URL) after this.
   previewSeq += 1;
@@ -650,22 +1269,122 @@ onUnmounted(() => {
 
 // ---- strengths -------------------------------------------------------------
 
-async function saveDraftsToSet() {
+// A strength is saved when the slider is let go. Keyboard steps each fire a change, so a burst on one
+// layer is saved once, STRENGTH_SAVE_MS after the last step, and its row's Undo goes back to before the burst.
+const STRENGTH_SAVE_MS = 500;
+/** Strengths let go of and not saved yet: layerId -> {setId, layerId, name, value, before, timer}. */
+const pendingStrengths = new Map();
+/** Saves queued or in flight and not landed yet: layerId -> the save. A drag made meanwhile starts from its value. */
+const queuedStrengths = new Map();
+// Every save runs after the one before it lands. A membership save sends the whole set, read when it
+// runs, so two saves in flight cannot each put back the strength the other changed.
+let saveChain = Promise.resolve();
+
+function queueSave(job) {
+  const next = saveChain.then(job);
+  saveChain = next.catch((e) => console.error("A skin detail save failed unexpectedly", e));
+  return next;
+}
+
+function commitStrength(layer, value) {
+  // On a result the slider is its own draft: the set it came from is not changed.
+  if (isResult.value) return;
   const set = selectedSet.value;
   if (!set) return;
-  const ok = await runSave(() =>
-    skin.saveSet(set.id, {
-      layers: members.value.map((l) => ({
-        layer_id: l.id,
-        strength: drafts.value[l.id] ?? l.strength,
+  const queued = queuedStrengths.get(layer.id);
+  const pending = pendingStrengths.get(layer.id) ?? {
+    setId: set.id,
+    layerId: layer.id,
+    name: layer.name,
+    before: queued?.setId === set.id ? queued.value : layer.strength,
+  };
+  clearTimeout(pending.timer);
+  pending.value = value;
+  pending.timer = setTimeout(() => saveStrength(pending), STRENGTH_SAVE_MS);
+  pendingStrengths.set(layer.id, pending);
+}
+
+/** Saves every strength still waiting, now: before the set or person changes, or the section goes. */
+function flushStrengths() {
+  for (const pending of [...pendingStrengths.values()]) saveStrength(pending);
+}
+
+/** The slider shows the set's strength again, unless it has been moved since. */
+function dropDraft(setId, layerId) {
+  if (selectedSetId.value !== setId || pendingStrengths.has(layerId)) return;
+  const { [layerId]: _saved, ...rest } = drafts.value;
+  drafts.value = rest;
+}
+
+/** Saves one layer's strength in its set and offers Undo; answers whether it was saved. `before` null
+ * is the Undo itself, which also replaces a change to that layer still waiting to be saved. */
+function saveStrength({ setId, layerId, name, value, before }) {
+  clearTimeout(pendingStrengths.get(layerId)?.timer);
+  pendingStrengths.delete(layerId);
+  const queued = { setId, value };
+  queuedStrengths.set(layerId, queued);
+  return queueSave(async () => {
+    try {
+      return await writeStrength({ setId, layerId, name, value, before });
+    } finally {
+      if (queuedStrengths.get(layerId) === queued) queuedStrengths.delete(layerId);
+    }
+  });
+}
+
+/** The save itself, run in its turn on the queue. */
+async function writeStrength({ setId, layerId, name, value, before }) {
+  const set = skin.sets.value.find((s) => s.id === setId);
+  if (!set?.layers.some((m) => m.layer_id === layerId)) {
+    console.warn(
+      `Skin detail: not saving ${name} (layer ${layerId}) at ${value}: it is no longer in set ${setId}.`,
+    );
+    dropDraft(setId, layerId);
+    return false;
+  }
+  const ok = await attemptSave(() =>
+    skin.saveSet(setId, {
+      layers: set.layers.map((m) => ({
+        layer_id: m.layer_id,
+        strength: m.layer_id === layerId ? value : m.strength,
       })),
     }),
   );
-  if (ok) drafts.value = {};
+  // Saved, or not and the error says so: either way the slider shows what the set holds.
+  dropDraft(setId, layerId);
+  if (!ok || before == null || before === value) return ok;
+  // The row's Undo is the only one: no notice for a save that worked.
+  if (selectedSetId.value === setId) {
+    undoable.value = { ...undoable.value, [layerId]: { setId, layerId, name, value, before } };
+  }
+  return true;
 }
 
-/** Saves a membership change, keeping the user's message on failure. */
-async function runSave(run) {
+/** Puts a layer back to its strength before `saved`, from the Undo on its row. */
+async function undoStrength(saved) {
+  const ok = await saveStrength({ ...saved, value: saved.before, before: null });
+  // A failed Undo keeps its button to try again (the error notice says why), and a newer save's Undo stays.
+  if (!ok || undoable.value[saved.layerId] !== saved) return;
+  const { [saved.layerId]: _done, ...rest } = undoable.value;
+  undoable.value = rest;
+  // The row's Undo button goes with it: the layer's slider takes the focus.
+  nextTick(() => root.value?.querySelector(`[data-testid="skin-detail-strength-${saved.layerId}"]`)?.focus());
+}
+
+/** Saves a change to the person in view after any save still out. On a result it counts as a change to that person,
+ * whoever is in view once it lands, and not on another picture opened meanwhile. */
+function runSave(run) {
+  const who = personId.value;
+  const pictureId = props.picture?.id;
+  return queueSave(async () => {
+    const ok = await attemptSave(run);
+    if (ok && props.picture?.id === pictureId) noteUserChange(who);
+    return ok;
+  });
+}
+
+/** Runs one save in its turn, keeping the user's message on failure. */
+async function attemptSave(run) {
   saving.value = true;
   try {
     await run();
@@ -686,24 +1405,55 @@ function savedMembership(change = (l) => l.strength) {
 
 // ---- layer editor ----------------------------------------------------------
 
-function openEditor(layer, fresh = false) {
-  editor.value = { key: `layer-${layer.id}-${Date.now()}`, layer, fresh };
-  layerDraft.value = null;
+/** The last saved settings per layer, as the editor opened or saved them: the Undo goes back to these. */
+const savedBodies = new Map();
+/** Settings waiting for a pause, the slider let go, or the pane closing: layerId -> {characterId, name, body, before, timer, undo}. */
+const pendingLayers = new Map();
+/** Layers with a change not saved yet, waiting or in flight. The editor takes no values from the layer then. */
+const unsavedLayers = reactive(new Set());
+/** The editor's error line for a layer whose save failed while its pane is open: {layerId, text}. */
+const layerError = ref(null);
+
+function layerUnsaved(layerId) {
+  return unsavedLayers.has(layerId);
 }
 
-/** Edit again folds the sliders away without saving. It never takes a just-added layer back: only Cancel does. */
+function layerSaveError(layerId) {
+  return layerError.value?.layerId === layerId ? layerError.value.text : "";
+}
+
+/** A failed save shows in the editor's line while its pane is open, else as a notice. */
+function showLayerError(layerId, text) {
+  if (editor.value?.layer.id === layerId) layerError.value = { layerId, text };
+  else noticeStore.error(text, { key: "skin-detail-layer-save" });
+}
+
+function openEditor(layer) {
+  // Opening another layer closes this one: its changes are saved, not thrown away.
+  if (editor.value) void saveLayerSettings(editor.value.layer.id);
+  editor.value = { key: `layer-${layer.id}-${Date.now()}`, layer };
+  layerDraft.value = null;
+  layerError.value = null;
+}
+
+/** Folding the open layer saves what it has changed. */
 function toggleEditor(layer) {
   if (editor.value?.layer.id !== layer.id) {
     openEditor(layer);
     return;
   }
-  editor.value = null;
-  layerDraft.value = null;
+  void closeEditor();
 }
 
-function onEditorDraft(settings) {
-  const layer = editor.value?.layer;
-  if (layer) layerDraft.value = { layerId: layer.id, settings };
+/** Closing the pane saves any change at once; the pane's Undo can still take it back. */
+async function closeEditor() {
+  const current = editor.value;
+  editor.value = null;
+  if (!current) return;
+  const layerId = current.layer.id;
+  await saveLayerSettings(layerId);
+  if (layerDraft.value?.layerId === layerId && !pendingLayers.has(layerId)) layerDraft.value = null;
+  focusEdit(layerId);
 }
 
 function focusEdit(layerId) {
@@ -714,54 +1464,122 @@ function focusEdit(layerId) {
   });
 }
 
-/** Cancel: a layer just added goes again, so Add then Cancel leaves the set as it was. */
-async function closeEditor() {
-  const current = editor.value;
-  editor.value = null;
-  layerDraft.value = null;
-  if (!current) return;
-  if (current.fresh) {
-    await runSave(() => skin.removeLayer(current.layer.id));
-    focusBand();
-  } else {
-    focusEdit(current.layer.id);
-  }
+/** A change to the open layer's settings: drawn by the preview at once, and saved once the changes pause. */
+function onEditorDraft(settings) {
+  const layer = editor.value?.layer;
+  if (!layer) return;
+  noteUserChange();
+  layerDraft.value = { layerId: layer.id, settings };
+  const pending = pendingLayers.get(layer.id) ?? {
+    characterId: personId.value,
+    name: layer.name,
+    // The settings before this burst of changes: what the row's Undo goes back to.
+    before: savedBodies.get(layer.id) ?? null,
+    body: null,
+    timer: null,
+    undo: false,
+  };
+  clearTimeout(pending.timer);
+  pending.body = settings;
+  pending.timer = setTimeout(() => saveLayerSettings(layer.id), STRENGTH_SAVE_MS);
+  pendingLayers.set(layer.id, pending);
+  unsavedLayers.add(layer.id);
 }
 
-/** Saves the layer's settings, and its visibility in this set where the slider moved it. Other rows keep
- * their drafts and their place. */
-async function saveEditor({ body }) {
-  const current = editor.value;
-  const set = selectedSet.value;
-  if (!current || !set || saving.value) return;
-  const id = current.layer.id;
-  const strength = drafts.value[id];
-  const ok = await runSave(async () => {
-    await skin.saveLayer(id, body);
-    if (strength != null && strength !== strengthsOf(set)[id]) {
-      await skin.saveSet(set.id, {
-        layers: savedMembership((l) => (l.id === id ? strength : l.strength)),
-      });
-    }
-  });
-  if (ok) {
-    const { [id]: _saved, ...rest } = drafts.value;
-    drafts.value = rest;
-    editor.value = null;
-    layerDraft.value = null;
-    focusEdit(id);
+/** The editor reports the settings it shows as the saved ones: when it opens, and when the layer is read again. */
+function onEditorBaseline(settings) {
+  const layerId = editor.value?.layer.id;
+  if (layerId != null && !unsavedLayers.has(layerId)) savedBodies.set(layerId, settings);
+}
+
+/** A slider let go: its settings are saved now, not after the pause. */
+function settleEditor() {
+  const layerId = editor.value?.layer.id;
+  if (layerId != null) void saveLayerSettings(layerId);
+}
+
+/**
+ * Saves a layer's pending settings in their turn on the save queue. Resolves whether they were saved (true
+ * when nothing was pending). The person is the one the change was made for, not the one in view now.
+ */
+function saveLayerSettings(layerId) {
+  const pending = pendingLayers.get(layerId);
+  if (!pending) return Promise.resolve(true);
+  clearTimeout(pending.timer);
+  pendingLayers.delete(layerId);
+  if (Array.isArray(pending.body.moles) && !pending.body.moles.length) {
+    unsavedLayers.delete(layerId);
+    showLayerError(layerId, `Add at least one mole to save ${pending.name}. Its last saved moles stay.`);
+    return Promise.resolve(false);
   }
+  return queueSave(async () => {
+    let ok = false;
+    try {
+      await patchSkinLayer(pending.characterId, layerId, pending.body);
+      ok = true;
+    } catch (e) {
+      console.error(`Couldn't save the settings of ${pending.name} (layer ${layerId})`, e);
+      showLayerError(layerId, errorMessage(e, "Couldn't save that. Please try again."));
+    }
+    if (ok) {
+      savedBodies.set(layerId, pending.body);
+      if (layerError.value?.layerId === layerId) layerError.value = null;
+      // Undo goes back to the settings before this burst, unless this save is the Undo itself.
+      if (pending.before != null && !pending.undo && JSON.stringify(pending.before) !== JSON.stringify(pending.body)) {
+        undoableSettings.value = { ...undoableSettings.value, [layerId]: { layerId, name: pending.name, before: pending.before } };
+      }
+    }
+    // Cleared before the list is read again, so the editor takes the saved values from it.
+    if (!pendingLayers.has(layerId)) unsavedLayers.delete(layerId);
+    if (ok) await skin.load();
+    return ok;
+  });
+}
+
+/** Saves every layer's pending settings now: before the person or set changes, or the section goes. */
+function flushLayers() {
+  for (const layerId of [...pendingLayers.keys()]) void saveLayerSettings(layerId);
+}
+
+/** Drops a layer's pending settings: the layer is being deleted. */
+function dropLayerPending(layerId) {
+  clearTimeout(pendingLayers.get(layerId)?.timer);
+  pendingLayers.delete(layerId);
+  unsavedLayers.delete(layerId);
+}
+
+/** Puts a layer's settings back to what they were before its last burst of changes. */
+async function undoSettings(saved) {
+  const { layerId } = saved;
+  noteUserChange();
+  clearTimeout(pendingLayers.get(layerId)?.timer);
+  pendingLayers.set(layerId, {
+    characterId: personId.value,
+    name: saved.name,
+    body: saved.before,
+    before: null,
+    timer: null,
+    undo: true,
+  });
+  unsavedLayers.add(layerId);
+  const { [layerId]: _taken, ...rest } = undoableSettings.value;
+  undoableSettings.value = rest;
+  const ok = await saveLayerSettings(layerId);
+  if (ok && !pendingLayers.has(layerId) && layerDraft.value?.layerId === layerId) layerDraft.value = null;
 }
 
 async function reshuffleEditor() {
   const layer = editor.value?.layer;
   if (!layer) return;
+  // The settings written before the reshuffle go first, so it moves the moles it was given.
+  await saveLayerSettings(layer.id);
   await runSave(() => skin.saveLayer(layer.id, { reshuffle: true }));
 }
 
 async function copyForSet(layer) {
   const set = selectedSet.value;
   if (!layer || !set) return;
+  await saveLayerSettings(layer.id);
   let copy = null;
   const ok = await runSave(async () => {
     copy = await copySkinLayer(personId.value, layer.id, { replaceInSet: set.id });
@@ -775,10 +1593,7 @@ async function copyForSet(layer) {
 async function removeFromSet(layer) {
   const set = selectedSet.value;
   if (!set || saving.value) return;
-  if (editor.value?.layer.id === layer.id) {
-    editor.value = null;
-    layerDraft.value = null;
-  }
+  if (editor.value?.layer.id === layer.id) await closeEditor();
   const ok = await runSave(() =>
     skin.saveSet(set.id, {
       layers: savedMembership().filter((m) => m.layer_id !== layer.id),
@@ -807,7 +1622,7 @@ async function addAndEdit(body) {
   const ok = await runSave(async () => {
     layer = await skin.addLayer({ ...body, set_id: set.id });
   });
-  if (ok && layer?.id != null) openEditor(layer, true);
+  if (ok && layer?.id != null) openEditor(layer);
 }
 
 const startMoles = () => addAndEdit({ kind: "moles", moles: [] });
@@ -894,7 +1709,9 @@ async function deleteLayer(layer) {
     confirmLabel: "Delete layer",
     danger: true,
   });
-  if (ok && (await runSave(() => skin.removeLayer(layer.id)))) focusBand();
+  if (!ok) return;
+  dropLayerPending(layer.id);
+  if (await runSave(() => skin.removeLayer(layer.id))) focusBand();
 }
 
 // Keep the list's deep watcher from holding a stale editor.
@@ -902,13 +1719,14 @@ watch(
   () => skin.layers.value,
   () => {
     if (editor.value?.layer && !skin.layers.value.some((l) => l.id === editor.value.layer.id)) {
+      dropLayerPending(editor.value.layer.id);
       editor.value = null;
       layerDraft.value = null;
     }
   },
 );
 
-defineExpose({ apply, chooseSet, buildPeople, drafts });
+defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
 </script>
 
 <!-- Not scoped: the preview is drawn by the Lightbox, over its picture. -->
@@ -951,12 +1769,32 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
 </style>
 
 <style scoped>
+/* The lightbox panel is dark in both themes, so the section's ink and fields are too. The foot is outside the
+   section once it is in the panel's, so it takes them itself. */
+.skin-detail,
+.skin-detail__foot {
+  --v-theme-on-surface: var(--v-theme-on-dark-surface);
+  --v-theme-input-background: var(--v-theme-dark-surface);
+  --hover-wash: rgba(var(--v-theme-on-dark-surface), 0.16);
+}
+
 .skin-detail {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   /* Section spacing from the Quick changes above it. */
   margin-top: var(--space-6);
+}
+
+.skin-detail__foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* An icon takes the theme's ink again, so the person field's chevron is inked here. */
+.skin-detail :deep(.app-select__chevron) {
+  color: rgba(var(--v-theme-on-dark-surface), 0.5);
 }
 
 .skin-detail__note,
@@ -1021,8 +1859,16 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   opacity: var(--opacity-text-secondary);
 }
 
-.skin-detail__name {
+/* The name, then the row's Undo right after it; the rest of the line sits at the end. */
+.skin-detail__label {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.skin-detail__name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1115,14 +1961,6 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   cursor: pointer;
 }
 
-.skin-detail__changed {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  font-size: var(--text-xs);
-}
-
 /* The heading row: the label, then Add layer at its end. */
 .skin-detail__title {
   display: flex;
@@ -1180,7 +2018,148 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   flex: 1;
 }
 
+.skin-detail__edit:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+/* The face's heading over the set band, and the chip that says whose look or whose picture it is. */
+.skin-detail__face-head,
+.skin-body__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.skin-detail__chip {
+  display: inline-flex;
+  align-items: center;
+  height: var(--tag-h-xs);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background-color: rgb(var(--v-theme-dark-surface));
+  color: rgb(var(--v-theme-on-dark-surface));
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* The body block: ruled off from the face layers above. */
+.skin-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding-top: var(--space-5);
+  border-top: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
+}
+
+/* The "?" of Mark where (PaintToolbox), on this heading. */
+.skin-body__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.skin-body__help {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+  cursor: help;
+}
+
+.skin-body__area {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* The look the body copies: a box folded to its name. */
+.skin-body__look {
+  padding: 0 var(--space-3);
+  border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
+  border-radius: var(--radius-sm);
+}
+
+/* Vuetify's `box-sizing: inherit` is lost through `::details-content`, so a full-width button would overflow. */
+.skin-body__look > * {
+  box-sizing: border-box;
+}
+
+.skin-body__look[open] {
+  padding-bottom: var(--space-3);
+}
+
+.skin-body__fold {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h-sm);
+  margin: 0 calc(-1 * var(--space-3));
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  list-style: none;
+  cursor: pointer;
+}
+
+.skin-body__fold::-webkit-details-marker {
+  display: none;
+}
+
+.skin-body__fold:hover {
+  background: var(--hover-wash);
+}
+
+.skin-body__chev {
+  transition: transform var(--dur-2) var(--ease-standard);
+}
+
+.skin-body__look[open] .skin-body__chev {
+  transform: rotate(90deg);
+}
+
+.skin-body__line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h-sm);
+}
+
+.skin-body__actions {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.skin-body__actions .app-btn {
+  flex: 1;
+}
+
+/* Two label and value pairs a row. */
+.skin-body__values {
+  display: grid;
+  grid-template-columns: max-content 1fr max-content 1fr;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0 var(--space-3);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+.skin-body__values dt {
+  opacity: var(--opacity-text-secondary);
+}
+
+.skin-body__values dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
 .skin-detail__action:focus-visible,
+.skin-body__help:focus-visible,
+.skin-body__fold:focus-visible,
 .skin-detail__add:focus-visible,
 .skin-detail__edit:focus-visible,
 .skin-detail__more:focus-visible,

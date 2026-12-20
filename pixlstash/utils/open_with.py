@@ -141,12 +141,12 @@ def editors_first(apps: list[OpenWithApp]) -> list[OpenWithApp]:
 
 
 def launch(app: OpenWithApp, file_path: str) -> None:
-    """Start *app* on *file_path* and return at once.
+    """Start *app* on *file_path*; return once it has been handed the file.
 
-    Fire and forget: a single-instance editor hands the file to its running
-    copy and the spawned process exits, so its exit says nothing about the
-    edit. The child gets its own session, so closing PixlStash never takes the
-    editor with it.
+    Fire and forget on macOS and Linux: a single-instance editor hands the file
+    to its running copy and the spawned process exits, so its exit says nothing
+    about the edit. The child gets its own session, so closing PixlStash never
+    takes the editor with it. On Windows the helper is waited for (below).
 
     Raises:
         OSError: The launcher could not be started.
@@ -154,7 +154,12 @@ def launch(app: OpenWithApp, file_path: str) -> None:
     if sys.platform == "darwin":
         _spawn(["open", "-a", app.id, file_path])
     elif sys.platform.startswith("win"):
-        _spawn(
+        # Waited for, not detached (#3316): spawned with DETACHED_PROCESS the
+        # helper never started the app, while run to completion it does, in a
+        # few seconds. The app is the shell's own child and outlives it. Its
+        # exit status is Invoke's HRESULT, so a failure is a refusal here
+        # rather than a notice saying the app opened.
+        out = _run_tool(
             _powershell_argv(),
             env={
                 "PIXL_HELPER_SOURCE": _WINDOWS_HELPER_SOURCE,
@@ -163,6 +168,8 @@ def launch(app: OpenWithApp, file_path: str) -> None:
                 "PIXL_HANDLER": app.id,
             },
         )
+        if out is None:
+            raise OSError(f"The Windows shell could not start {app.name}")
     else:
         _spawn(["gio", "launch", app.launch, file_path])
 

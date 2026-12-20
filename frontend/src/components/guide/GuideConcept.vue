@@ -85,6 +85,7 @@
     <GuideArticle
       v-else-if="view === 'docs'"
       :concept="concept"
+      :focus-task="focusTask"
       @first="openFirst"
     />
 
