@@ -150,10 +150,13 @@
   display: none;
 }
 
+/* The bar's class raises the buttons above the global
+   `.bar-btn.bar-btn--icon { display: flex }` in App.css, which has the same
+   specificity and loads later. */
 @container lbbar (max-width: 820px) {
-  .lightbox-segmentation-btn,
-  .lightbox-compare-btn,
-  .lightbox-fullscreen-btn {
+  .lightbox-topbar .lightbox-segmentation-btn,
+  .lightbox-topbar .lightbox-compare-btn,
+  .lightbox-topbar .lightbox-fullscreen-btn {
     display: none;
   }
 

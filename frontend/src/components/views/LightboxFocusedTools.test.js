@@ -299,6 +299,22 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(wrapper.find(".lightbox-position").text()).toBe(before);
   });
 
+  it("gives Escape back to the lightbox once the ⋯ menu is closed", async () => {
+    const wrapper = await openMeasured();
+    await openMenu(wrapper);
+    const row = wrapper.find(".lightbox-overflow .ctx-item").element;
+    press("Escape", { target: row });
+    await flush();
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(false);
+    expect(wrapper.emitted("close")).toBeUndefined();
+
+    const trigger = wrapper.find(".lightbox-overflow .tbo-trigger").element;
+    expect(document.activeElement).toBe(trigger);
+    press("Escape", { target: trigger });
+    await flush();
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
   it("hides each folded button in the rung that shows the ⋯", async () => {
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(
@@ -316,9 +332,10 @@ describe("the lightbox toolbar on a narrow column", () => {
     expect(block(".lightbox-topbar-tools")).toMatch(/overflow-x: auto;/);
     const rung = block("@container lbbar (max-width: 820px)");
     for (const folded of [
-      ".lightbox-segmentation-btn",
-      ".lightbox-compare-btn",
-      ".lightbox-fullscreen-btn",
+      // With the bar's class: the button's own loses to App.css's `.bar-btn`.
+      ".lightbox-topbar .lightbox-segmentation-btn",
+      ".lightbox-topbar .lightbox-compare-btn",
+      ".lightbox-topbar .lightbox-fullscreen-btn",
       ".lightbox-overflow",
     ]) {
       expect(rung, folded).toContain(folded);
