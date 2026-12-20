@@ -73,6 +73,7 @@ from pixlstash.db_models import (
     PictureStack,
     Tag,
     TagPrediction,
+    is_tag_sentinel,
 )
 from pixlstash.db_models.operation import (
     STATUS_APPLIED,
@@ -2467,6 +2468,106 @@ def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:
     return sorted(live - moved)
 
 
+def _keep_later_memberships(
+    session: Session, state: dict[str, dict], replaced: dict[str, dict]
+) -> dict[str, dict]:
+    """Return *state* with the tags, sets and projects added or removed since.
+
+    These facets are recorded as whole lists, but a tagger run, a caption-file
+    sync or a picture joining a stack changes them without an operation.
+    Writing the recorded list back would drop what those added, so a restore
+    reverses only the difference between the two recorded sides.
+
+    The pending-tagging sentinel is not put back once the picture has tags
+    written since: it has been tagged, or waits under a newer sentinel.
+
+    Args:
+        session: Pre-opened DB session.
+        state: The recorded side being restored.
+        replaced: The same operations' other side, which the restore takes away.
+
+    Returns:
+        A copy of *state*. A list recorded on one side only is left as it is.
+    """
+    kept = {picture_id: dict(facets or {}) for picture_id, facets in state.items()}
+    for facet, owner, item in (
+        (FACET_TAGS, Tag.picture_id, Tag.tag),
+        (FACET_SETS, PictureSetMember.picture_id, PictureSetMember.set_id),
+        (
+            FACET_PROJECTS,
+            PictureProjectMember.picture_id,
+            PictureProjectMember.project_id,
+        ),
+    ):
+        present: dict[str, set] = {
+            picture_id: set()
+            for picture_id, facets in kept.items()
+            if facets.get(facet) is not None
+            and (replaced.get(picture_id) or {}).get(facet) is not None
+        }
+        if not present:
+            continue
+        scope = scope_id_subquery(
+            session,
+            [int(picture_id) for picture_id in present],
+            name="_pixlstash_restored_list_ids",
+        )
+        for picture_id, value in session.exec(
+            select(owner, item).where(owner.in_(scope))
+        ).all():
+            present[str(int(picture_id))].add(value)
+        for picture_id, current in present.items():
+            facets = kept[picture_id]
+            wanted, left = set(facets[facet]), set(replaced[picture_id][facet])
+            added, later = wanted - left, current - left - wanted
+            if facet == FACET_TAGS and later:
+                added = {tag for tag in added if not is_tag_sentinel(tag)}
+            result = (current - (left - wanted)) | added
+            facets[facet] = sorted(result)
+    _settle_main_projects(session, state, kept)
+    return kept
+
+
+def _settle_main_projects(
+    session: Session, recorded: dict[str, dict], kept: dict[str, dict]
+) -> None:
+    """Point the main project in *kept* at one the picture ends up in.
+
+    The recorded main project may be one the picture has left since. Where the
+    projects come out as recorded, the recorded main project is kept as it is.
+
+    Args:
+        session: Pre-opened DB session.
+        recorded: The recorded side being restored.
+        kept: The state that will be written; changed in place.
+    """
+    projects: dict[str, set[int]] = {}
+    main_only: list[int] = []
+    for picture_id, facets in kept.items():
+        if facets.get(FACET_PROJECTS) is not None:
+            if set(facets[FACET_PROJECTS]) != set(recorded[picture_id][FACET_PROJECTS]):
+                projects[picture_id] = set(facets[FACET_PROJECTS])
+        elif FACET_PROJECTS not in facets and facets.get(FACET_PROJECT_ID) is not None:
+            projects[picture_id] = set()
+            main_only.append(int(picture_id))
+    if main_only:
+        scope = scope_id_subquery(
+            session, main_only, name="_pixlstash_restored_main_project_ids"
+        )
+        for picture_id, project_id in session.exec(
+            select(
+                PictureProjectMember.picture_id, PictureProjectMember.project_id
+            ).where(PictureProjectMember.picture_id.in_(scope))
+        ).all():
+            projects[str(int(picture_id))].add(int(project_id))
+    for picture_id, members in projects.items():
+        picture = session.get(Picture, int(picture_id))
+        if picture is None:
+            continue
+        if kept[picture_id].get(FACET_PROJECT_ID, picture.project_id) not in members:
+            kept[picture_id][FACET_PROJECT_ID] = min(members, default=None)
+
+
 def _restore(
     session: Session,
     operations: list[Operation],
@@ -2524,6 +2625,11 @@ def _restore(
             # they are returned and announced like any other restore target.
             touched.update(int(pid) for pid in _loads(operation.target_ids, []))
             continue
+        state = _keep_later_memberships(
+            session,
+            state,
+            _loads(operation.after_state if to_before else operation.before_state, {}),
+        )
         touched.update(
             apply_state_in_session(
                 session,
