@@ -83,7 +83,7 @@ describe('driverRunsCuda13', () => {
     assert.equal(driverRunsCuda13('581.57'), true);
   });
 
-  it('withholds it on an older branch, where cu132 torch cannot initialise CUDA', () => {
+  it('withholds it on an older branch, where the CUDA 13 libraries cannot initialise CUDA', () => {
     assert.equal(driverRunsCuda13('570.133.07'), false);
     assert.equal(driverRunsCuda13('576.88'), false);
   });
@@ -99,5 +99,11 @@ describe('gpuUpgrades', () => {
   it('offers cu132 but never the retired cu128, even when it is forced', () => {
     const hw: Hardware = { os: 'linux', arch: 'x64', accelerators: ['cu132', 'cu128', 'cpu'] };
     assert.deepEqual(gpuUpgrades(hw, 'cpu'), ['cu132']);
+  });
+
+  it('never offers rocm, which is retired with nothing to replace it', () => {
+    // RETIRED_ACCELS maps rocm to null, so a truthiness check would offer it.
+    const hw: Hardware = { os: 'linux', arch: 'x64', accelerators: ['rocm', 'cpu'] };
+    assert.deepEqual(gpuUpgrades(hw, 'cpu'), []);
   });
 });

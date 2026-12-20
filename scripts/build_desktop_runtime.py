@@ -3,15 +3,17 @@
 
 Unlike the old hosted "compute backend" tarballs, this runtime is **bundled into
 the installer** (electron-builder ``extraResources``) and ships a fully-working
-CPU env on Windows/Linux, or a Metal env on macOS (the default PyPI macOS torch
-includes MPS). GPU acceleration (CUDA/ROCm) is *not* baked in - the desktop app
-adds it on first use as a PYTHONPATH overlay by pip-installing the heavy wheels
-straight from PyPI / PyTorch. So we host nothing.
+CPU env on Windows/Linux, or a Metal env on macOS. Every model runs on ONNX
+Runtime (JoyCaption on a llama.cpp child process), so the env carries no PyTorch.
+NVIDIA GPU support is *not* baked in - the desktop app adds it on first use as a
+PYTHONPATH overlay by pip-installing ``onnxruntime-gpu`` and its CUDA wheels
+straight from PyPI. So we host nothing.
 
 This produces ``<output-dir>/python`` (a relocatable standalone CPython with the
-``pixlstash`` wheel + all deps + CPU/Metal torch) and ``<output-dir>/runtime.json``
-recording the pinned torch/torchvision/onnxruntime versions the GPU overlay must
-match. Run on a **native runner** so the platform wheels are correct.
+``pixlstash`` wheel + all deps + the CPU onnxruntime) and
+``<output-dir>/runtime.json`` recording the accelerator and the bundled
+onnxruntime version. Run on a **native runner** so the platform wheels are
+correct.
 
 Example:
     python scripts/build_desktop_runtime.py \
@@ -46,13 +48,6 @@ PBS_TRIPLES = {
     ("mac", "x64"): "x86_64-apple-darwin",
     ("mac", "arm64"): "aarch64-apple-darwin",
     ("win", "x64"): "x86_64-pc-windows-msvc",
-}
-
-# torch install source per bundled accelerator. ``None`` => default PyPI (macOS
-# wheels already include Metal/MPS). Mirrors TORCH_INDEX in electron/src/config.ts.
-TORCH_INDEX = {
-    "cpu": "https://download.pytorch.org/whl/cpu",
-    "metal": None,
 }
 
 # onnxruntime flavour bundled per accelerator (always the CPU build; the GPU
@@ -185,8 +180,8 @@ def interpreter(python_dir: Path, target_os: str) -> Path:
 
 
 def pip_install(py: Path, args: list[str], cache_dir: Path) -> None:
-    # A persistent pip cache (not --no-cache-dir) so the multi-hundred-MB torch
-    # wheels are downloaded once and reused on every later build. The cache is
+    # A persistent pip cache (not --no-cache-dir) so the large wheels (such as
+    # onnxruntime) are downloaded once and reused on every later build. The cache is
     # separate from the installed env, so this never bloats the shipped runtime.
     cmd = [
         str(py),
@@ -204,30 +199,15 @@ def pip_install(py: Path, args: list[str], cache_dir: Path) -> None:
 def populate_env(py: Path, wheel: Path, accel: str, cache_dir: Path) -> None:
     pip_install(py, ["--upgrade", "pip", "setuptools", "wheel"], cache_dir)
 
-    # 1. torch/torchvision FIRST from the accelerator-specific index. Step 3
-    #    holds them to these exact builds, so the wheel install does not pull
-    #    a different build over them.
-    torch_args = ["torch", "torchvision"]
-    index = TORCH_INDEX[accel]
-    if index:
-        torch_args += ["--index-url", index]
-    pip_install(py, torch_args, cache_dir)
-
-    # 2. The matching onnxruntime flavour (CPU; GPU is added on demand).
+    # 1. The matching onnxruntime flavour (CPU; GPU is added on demand).
     pip_install(py, [ONNX_PACKAGE[accel]], cache_dir)
 
-    # 3. The PixlStash wheel + remaining deps from PyPI. Only torch and
-    #    torchvision may come from the PyTorch index: its copies of their
-    #    dependencies lag PyPI (filelock and setuptools with known
-    #    advisories). So every dependency is re-resolved from PyPI (eager),
-    #    with torch and torchvision held to the exact builds from step 1.
-    pins = cache_dir / "torch-pins.txt"
-    pins.write_text(
-        "".join(f"{d}=={installed_version(py, d)}\n" for d in ("torch", "torchvision"))
-    )
+    # 2. The PixlStash wheel + remaining deps, all from PyPI. Every dependency
+    #    is re-resolved to its newest allowed version (eager), so the bundle
+    #    never keeps an older copy that a previous step happened to pull in.
     pip_install(
         py,
-        ["--upgrade", "--upgrade-strategy", "eager", "-c", str(pins), str(wheel)],
+        ["--upgrade", "--upgrade-strategy", "eager", str(wheel)],
         cache_dir,
     )
 
@@ -262,7 +242,7 @@ def compile_bytecode(py: Path, python_dir: Path, target_os: str) -> None:
     /opt for the .deb), so the interpreter can never write a bytecode
     cache on first launch either -- without this, EVERY launch pays to
     parse and compile the full dependency tree (pixlstash + FastAPI +
-    torch + everything else, 10k+ modules) from source. Measured on a
+    onnxruntime + everything else, thousands of modules) from source. Measured on a
     real installed .deb's bundled runtime: ~2.2s to import pixlstash.app
     with no cache vs ~0.7s precompiled -- most of the app's cold-boot time.
 
@@ -304,11 +284,12 @@ def compile_bytecode(py: Path, python_dir: Path, target_os: str) -> None:
 # worst prefix the runtime gets moved under is the OLD UNINSTALLER's atomic
 # rename during an update: %TEMP%\ns?????.tmp\old-install\resources\python\...
 # - about 90 characters with a 20-character Windows user name. 259 - 90, with
-# margin, gives the 150 budget. torch blows this today: its dist-info ships
-# vendored license texts nested ~190 characters deep
+# margin, gives the 150 budget. torch, which the runtime used to bundle, blew
+# it: its dist-info shipped vendored license texts nested ~190 characters deep
 # (…\kineto\…\dynolog\…\prometheus-cpp\…\civetweb\…\duktape-1.5.2\LICENSE.txt),
 # which made the 1.7.0-rc.5 uninstaller's rename overflow MAX_PATH, abort with
-# exit code 2, and hard-fail every subsequent over-the-top update.
+# exit code 2, and hard-fail every subsequent over-the-top update. The check
+# stays as a guard, so the next package that does this fails the build instead.
 MAX_RELATIVE_PATH = 150
 
 
@@ -317,7 +298,7 @@ def flatten_deep_license_trees(python_dir: Path) -> None:
 
     Files whose path relative to ``python_dir`` exceeds ``MAX_RELATIVE_PATH``
     are only tolerated inside a ``*.dist-info/licenses`` tree (vendored license
-    texts - torch is the known offender). Each offending top-level subtree under
+    texts - torch was the known offender). Each offending top-level subtree under
     ``licenses/`` is concatenated into a single ``<subtree>-CONSOLIDATED.txt``
     beside it (every text is kept, with its original relative path as a header,
     so license compliance is preserved) and the deep tree is removed. This makes
@@ -420,7 +401,7 @@ def main() -> int:
         "--reuse-env",
         action="store_true",
         help="Fast path: reinstall ONLY the PixlStash wheel into the existing "
-        "env, skipping the CPython download and the torch/onnxruntime install. "
+        "env, skipping the CPython download and the onnxruntime install. "
         "For quick local iteration on app code; do a full build (omit this) when "
         "dependencies change.",
     )
@@ -438,7 +419,7 @@ def main() -> int:
 
     if args.reuse_env and python_dir.is_dir():
         # Only the app changed: overwrite the pixlstash package in place and keep
-        # the (expensive) CPython + torch install. Seconds instead of minutes.
+        # the (expensive) CPython + dependency install. Seconds instead of minutes.
         py = interpreter(python_dir, args.os)
         log("reuse-env: reinstalling only the PixlStash wheel")
         pip_install(py, ["--force-reinstall", "--no-deps", str(args.wheel)], cache_dir)
@@ -462,16 +443,15 @@ def main() -> int:
 
     # Both branches, Windows only: a runtime must never ship over-long paths
     # (MAX_PATH breaks installs/updates - see flatten_deep_license_trees).
-    # macOS/Linux have no such limit and their torch builds legitimately ship
-    # deep non-license paths (e.g. ARM64 KleidiAI headers under
-    # torch/include/kai/ukernels/), so the check would only false-positive there.
+    # macOS/Linux have no such limit, and packages may legitimately ship deep
+    # non-license paths there (the torch the runtime used to bundle had ARM64
+    # KleidiAI headers under torch/include/kai/ukernels/), so the check would
+    # only false-positive there.
     if args.os == "win":
         flatten_deep_license_trees(python_dir)
 
     runtime = {
         "accel": args.accel,
-        "torch": installed_version(py, "torch"),
-        "torchvision": installed_version(py, "torchvision"),
         "onnxruntime": installed_version(py, ONNX_PACKAGE[args.accel]),
     }
     (out / "runtime.json").write_text(json.dumps(runtime, indent=2) + "\n")

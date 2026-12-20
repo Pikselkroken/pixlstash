@@ -74,6 +74,7 @@ import {
   Accel,
   ACCEL_LABELS,
   RuntimeInfo,
+  backendDevice,
   backendsRoot,
   bundledInterpreter,
   defaultBackendsRoot,
@@ -223,8 +224,9 @@ let runtime: RuntimeInfo | null = null;
 // Debug/CI override: fake the GPU hardware probe so the backend-download/overlay
 // flow can be exercised on a machine without the matching GPU. Validated against
 // the Accel enum (invalid values are ignored with a warning); it only flips which
-// accelerator detectHardware() reports - it never feeds the install index, which
-// stays pinned to the hardcoded TORCH_INDEX map. Parsed once at startup.
+// accelerator detectHardware() reports - it never feeds the install index or
+// package, which stay pinned to the hardcoded ONNX_PACKAGE and ORT_GPU_PIN maps.
+// Parsed once at startup.
 const forcedBackend: Accel | null = parseForcedBackend();
 if (forcedBackend) {
   console.warn(
@@ -991,7 +993,7 @@ async function moveDir(from: string, to: string): Promise<void> {
 
 /**
  * Change where GPU overlays are stored, moving any already-installed overlay to
- * the new location so the multi-GB torch download isn't re-fetched (the `--target`
+ * the new location so the multi-GB GPU download isn't re-fetched (the `--target`
  * install has no hard-coded base path, so it survives the move). When an overlay
  * is *active* the live Python process holds its files open, so we stop the backend
  * before moving and relaunch it on the new path afterwards; an inactive overlay
@@ -1040,13 +1042,13 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
   if (moveError) throw moveError;
 }
 
-/** The pixlstash inference device for an accelerator (GPU overlays → cuda). */
+/**
+ * The pixlstash inference device for an accelerator (see backendDevice).
+ * rocm is not among them: it is retired and never launched (see RETIRED_ACCELS).
+ */
 function deviceFor(accel: Accel | null): string | undefined {
   if (isDevBackend()) return undefined; // dev uses the developer's own env/config
-  const a = accel ?? bundledAccel();
-  if (a === 'cu132' || a === 'cu128' || a === 'rocm') return 'cuda';
-  if (a === 'metal') return 'auto';
-  return 'cpu';
+  return backendDevice(accel ?? bundledAccel(), hardware?.accelerators ?? []);
 }
 
 /**
@@ -1558,6 +1560,11 @@ async function boot(): Promise<void> {
       throw new Error('Bundled runtime is missing or unreadable (packaging error).');
     }
 
+    // An overlay retired with nothing to replace it (the ROCm one, which held
+    // only PyTorch) is switched off and deleted before anything launches, so
+    // the app runs on the bundled env. Never throws.
+    await manager.retireUnreplaced();
+
     if (!existsSync(serverConfigPath())) {
       // First run: collect the library folder + compute choice before starting.
       // The setup window commits the config (via setup:commit) and then boots.
@@ -1953,7 +1960,7 @@ function registerIpc(): void {
       // `unknown` for the two path fields: their TypeScript types are erased at
       // run time and both become destinations - `imageRoot` is written into the
       // server config as the library, `installLocation` becomes backendsRoot()
-      // and a 2.5 GB download lands under it.
+      // and the GPU runtime download lands under it.
       choices: {
         imageRoot: unknown;
         useGpu: boolean;
@@ -2032,7 +2039,6 @@ function registerIpc(): void {
         installOverlay: (accel) =>
           manager.installOverlay(
             accel,
-            runtime as RuntimeInfo,
             (p) => mainWindow?.webContents.send('install:progress', p),
             app.getVersion(),
           ),
@@ -2397,7 +2403,6 @@ function registerIpc(): void {
     try {
       await manager.installOverlay(
         accel,
-        runtime,
         (p) => mainWindow?.webContents.send('install:progress', p),
         app.getVersion(),
       );

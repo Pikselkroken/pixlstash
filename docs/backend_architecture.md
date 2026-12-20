@@ -250,15 +250,19 @@ Background processing is **data-driven**: each task type has a *finder* that que
 
 | Capability | Library |
 |------------|---------|
-| Deep learning | **PyTorch** ≥ 2.10, **torchvision** ≥ 0.25 |
 | Image-text embeddings | CLIP ViT-B-32 (laion2b_s34b_b79k) on **onnxruntime**, from Immich's pinned ONNX export; text cleaned by **ftfy** and tokenized by **tokenizers** |
-| Model loading | **transformers** ≥ 5.3, **accelerate** ≥ 1.13 |
-| Inference runtime | **onnxruntime** ≥ 1.24 |
+| Inference runtime | **onnxruntime** ≥ 1.24; on NVIDIA, **onnxruntime-gpu** with CUDA's and cuDNN's libraries (below) |
+| Graph building | **onnx** ≥ 1.24 writes the graphs built from a checkpoint's weights; **safetensors** ≥ 0.8 reads those weights into numpy |
+| Captioning (JoyCaption) | **llama.cpp**'s `llama-server`, a pinned build run as a child process |
 | Face detection | **insightface** ≥ 0.7.3 |
 | Text embeddings | SBERT all-MiniLM-L6-v2 on **onnxruntime**, tokenized by **tokenizers** ≥ 0.22 |
 | Segmentation | SegFormer (ADE20K B5, clothes B2, face B3) and facexlib's BiSeNet face parser on **onnxruntime**, as graphs built from their own weights (*Networks built as ONNX graphs* below) |
 | Depth | Depth-Anything-V2-Small and Apple Depth Pro on **onnxruntime**, from the onnx-community exports (`inference/depth.py`) |
 | Anomaly tagging | The PixlStash tagger (DINOv3 ViT-B/16 and a linear head) on **onnxruntime**, as a graph built from its own weights (*Networks built as ONNX graphs* below) |
+
+**No PyTorch.** PyTorch, torchvision, transformers and accelerate are not dependencies, and CI fails if a dependency brings torch back (`.github/actions/setup-backend`). A third-party plugin that needs them installs them itself. The code still copes with a torch a plugin loaded: the cache flush and the out-of-memory classifier look it up in `sys.modules` and never import it.
+
+**CUDA's libraries.** Torch used to load CUDA, cuBLAS and cuDNN into the process, and ONNX Runtime's CUDA provider found them there. Now `StartupChecks._check_device_and_vram` calls `accelerator.load_cuda_libraries` once, before the first session, when the device is CUDA and the provider is compiled in. It runs `onnxruntime.preload_dlls()`, which loads them from the `nvidia` wheels next to the onnxruntime package (`onnxruntime-gpu[cuda,cudnn]`, or the desktop's GPU download) and otherwise from the system library path (the GPU Docker image). Then it opens the provider library itself; if that fails, the start-up warning names the missing library and the fix. Opening the library starts no CUDA context.
 
 #### ML import discipline — these libraries are imported *inside functions*
 

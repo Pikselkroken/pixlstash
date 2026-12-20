@@ -8236,7 +8236,6 @@
     "tests/test_install_type_buckets.py::test_every_workflow_declares_itself_dev[record-test-durations.yml]": 0.01,
     "tests/test_install_type_buckets.py::test_every_workflow_declares_itself_dev[release-test-issues.yml]": 0.0,
     "tests/test_install_type_buckets.py::test_every_workflow_declares_itself_dev[release-version.yml]": 0.0,
-    "tests/test_install_type_buckets.py::test_every_workflow_declares_itself_dev[rocm-overlay-install.yml]": 0.0,
     "tests/test_install_type_buckets.py::test_every_workflow_declares_itself_dev[template-suggestions.yml]": 0.0,
     "tests/test_install_type_buckets.py::test_every_workflow_declares_itself_dev[windows-installer.yml]": 0.01,
     "tests/test_install_type_buckets.py::test_every_workflow_declares_itself_dev[windows-signing-test.yml]": 0.0,

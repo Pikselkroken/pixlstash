@@ -22,17 +22,60 @@ export type Accel = 'cpu' | 'cu132' | 'cu128' | 'rocm' | 'metal';
 export const ACCEL_VALUES: readonly Accel[] = ['cpu', 'cu132', 'cu128', 'rocm', 'metal'];
 
 /**
- * Accelerators that are no longer offered or installed, each mapped to the one
- * that replaced it. A retired overlay already on disk still launches, shows in
- * Settings (Use / Remove) and is deleted once its replacement is installed and
- * running; it is never installed afresh.
+ * Accelerators that are no longer offered or installed, each mapped to what
+ * replaced it. Neither kind is ever installed afresh.
+ *
+ * An accelerator mapped to another one keeps working: its overlay on disk
+ * still launches, shows in Settings (Use / Remove) and is deleted once its
+ * replacement is installed and running.
+ *
+ * An accelerator mapped to `null` has nothing left to install, and the bundled
+ * env replaces it. Its overlay on disk is useless, so it is never launched:
+ * `BackendManager.retireUnreplaced` switches it off and deletes it at start-up,
+ * and the app runs on the bundled env.
  *
  * cu128: PyTorch stopped publishing to the cu128 index at torch 2.11, so the
  * overlay could no longer match the bundled torch (#2755).
+ *
+ * rocm: the overlay held only the ROCm build of PyTorch, and PixlStash no
+ * longer uses PyTorch. AMD GPUs now run JoyCaption through llama.cpp's Vulkan
+ * build, and the ONNX models on the CPU. That stays so until there is an
+ * onnxruntime-migraphx overlay.
  */
-export const RETIRED_ACCELS: Partial<Record<Accel, Accel>> = {
+export const RETIRED_ACCELS: Partial<Record<Accel, Accel | null>> = {
   cu128: 'cu132',
+  rocm: null,
 };
+
+/** True when `accel` is retired: never offered and never installed. */
+export function isRetired(accel: Accel): boolean {
+  return Object.prototype.hasOwnProperty.call(RETIRED_ACCELS, accel);
+}
+
+/**
+ * True when `accel` is retired with nothing to replace it: its overlay must not
+ * be launched, and the bundled env runs instead.
+ */
+export function isRetiredWithoutReplacement(accel: Accel): boolean {
+  return isRetired(accel) && RETIRED_ACCELS[accel] === null;
+}
+
+/**
+ * The inference device the backend is started with, for the runtime that runs.
+ *
+ * An NVIDIA overlay is `cuda` and Apple's Metal is `auto`. The CPU runtime is
+ * `cpu`, except on a host with an AMD GPU: there it is `auto`, so the backend
+ * reads the host itself, as a pip install does, and finds the GPU. The ONNX
+ * models then run on the CPU (the CPU runtime has no AMD provider) and
+ * JoyCaption on the GPU through llama.cpp's Vulkan build. With `cpu`,
+ * JoyCaption would run on the CPU too.
+ */
+export function backendDevice(accel: Accel, hostAccelerators: readonly Accel[]): string {
+  if (accel === 'cu132' || accel === 'cu128') return 'cuda';
+  if (accel === 'metal') return 'auto';
+  if (accel === 'cpu' && hostAccelerators.includes('rocm')) return 'auto';
+  return 'cpu';
+}
 
 /** A staging path beside `target` that nobody can guess ahead of the save. */
 function randomStagingPath(target: string): string {
@@ -119,7 +162,7 @@ export function requireAccel(value: unknown): Accel {
  * Without that check `backend:setLocation` reaches `moveDir`, which
  * `rm(..., { recursive: true, force: true })`s `<renderer-chosen root>/<accel>`
  * (item 13 validated the last segment, not the root), and `setup:commit` writes
- * a config naming an arbitrary `imageRoot` and downloads a 2.5 GB runtime into
+ * a config naming an arbitrary `imageRoot` and downloads a GPU runtime of over 1 GB into
  * an arbitrary `installLocation`.
  *
  * Session-scoped and additive on purpose: it records what was offered in this
@@ -277,9 +320,10 @@ export function requireServerSettings(value: unknown): ServerSettings {
  *
  * SECURITY: the value is validated against the {@link Accel} enum and anything
  * else is rejected (returns `null` after a warning). This flag must NEVER feed an
- * install index - the download still resolves only through the hardcoded
- * {@link TORCH_INDEX} map keyed by the validated `Accel`, so an arbitrary string
- * can never become an arbitrary-wheel-install vector. Returns the validated
+ * install index or a package name - the download still resolves only through
+ * the hardcoded {@link ONNX_PACKAGE} and {@link ORT_GPU_PIN} maps keyed by the
+ * validated `Accel`, so an arbitrary string can never become an
+ * arbitrary-wheel-install vector. Returns the validated
  * `Accel`, or `null` when no (valid) override is present.
  */
 export function parseForcedBackend(
@@ -306,12 +350,12 @@ export function parseForcedBackend(
  * Written by scripts/build_desktop_runtime.py to resources/runtime.json and
  * read at boot. The bundled env always works offline (CPU on Windows/Linux,
  * Metal on macOS); GPU accelerators are added on demand as PYTHONPATH overlays.
+ * The bundle carries no PyTorch: every model runs on ONNX Runtime.
  */
 export interface RuntimeInfo {
   /** Accelerator the bundled env ships with: 'cpu' (win/linux) or 'metal' (mac). */
   accel: Accel;
-  torch: string;
-  torchvision: string;
+  /** The bundled CPU `onnxruntime` version. */
   onnxruntime: string;
 }
 
@@ -319,38 +363,20 @@ export const ACCEL_LABELS: Record<Accel, string> = {
   cpu: 'CPU',
   cu132: 'NVIDIA GPU (CUDA 13)',
   cu128: 'NVIDIA GPU (CUDA 12.8, replaced by CUDA 13)',
-  rocm: 'AMD GPU (ROCm, experimental)',
+  rocm: 'AMD GPU (ROCm, no longer offered)',
   metal: 'Apple Silicon (Metal)',
-};
-
-/**
- * torch install index per accelerator; `null` means default PyPI (macOS wheels
- * already include Metal/MPS). Mirrors TORCH_INDEX in build_desktop_runtime.py.
- */
-export const TORCH_INDEX: Record<Accel, string | null> = {
-  cpu: 'https://download.pytorch.org/whl/cpu',
-  // The newest CUDA index PyTorch publishes a run of releases to (2.12-2.15 at
-  // the time of #2755; cu134 had 2.15.0 alone). Move on when the bundled torch
-  // is no longer published here, or the overlay falls back to an older torch.
-  cu132: 'https://download.pytorch.org/whl/cu132',
-  cu128: 'https://download.pytorch.org/whl/cu128', // retired: never installed
-  // ROCm is experimental and Linux-only. rocm7.1 is the index that publishes the
-  // same torch version line as the bundled CPU build; older rocmX.Y indexes lag
-  // several torch releases behind. Keep this in step with the bundled torch when
-  // it moves (the install-time fallback in BackendManager handles minor drift).
-  rocm: 'https://download.pytorch.org/whl/rocm7.1',
-  metal: null,
 };
 
 /**
  * onnxruntime distribution per accelerator. Only `onnxruntime-gpu` (CUDA) needs
  * an overlay; the others reuse the CPU `onnxruntime` already in the bundled env.
+ * The overlay installs it from PyPI, with no other package index.
  */
 export const ONNX_PACKAGE: Record<Accel, string> = {
   cpu: 'onnxruntime',
   cu132: 'onnxruntime-gpu',
   cu128: 'onnxruntime-gpu',
-  rocm: 'onnxruntime', // onnxruntime-migraphx needs system MIGraphX - bundled CPU ORT.
+  rocm: 'onnxruntime', // retired; onnxruntime-migraphx needs system MIGraphX.
   metal: 'onnxruntime',
 };
 
@@ -365,12 +391,13 @@ export const ONNX_PACKAGE: Record<Accel, string> = {
  * since insightface imports onnxruntime inside pixlstash's startup import chain
  * the entire backend exits code 1 (live incident, 2026-07-20, on cu128).
  *
- * cu132: 1.32.0, verified over a cu132 overlay (torch 2.13.0+cu132) with
- * insightface's detection and recognition models both on
- * CUDAExecutionProvider. From 1.28 a missing CUDA library degrades to the CPU
- * provider with a warning instead of failing the import; the CUDA libraries
- * themselves come from torch's nvidia wheels, which torch loads before any
- * session is created, plus the ones only ORT needs, from its `[cuda]` extra.
+ * cu132: 1.32.0, verified over a cu132 overlay with insightface's detection
+ * and recognition models both on CUDAExecutionProvider. From 1.28 a missing
+ * CUDA library degrades to the CPU provider with a warning instead of failing
+ * the import. The CUDA libraries themselves come from the package's own `cuda`
+ * and `cudnn` extras (the CUDA runtime, NVRTC, cuFFT, cuRAND, cuDNN and, via
+ * cuDNN, cuBLAS). pip puts them in the overlay's `nvidia/` folder next to
+ * `onnxruntime/`, which is where `onnxruntime.preload_dlls()` looks for them.
  * cu128 (retired): 1.26.0, the last CUDA-12 release; kept for the record, as a
  * retired accel is never installed.
  *
@@ -383,6 +410,29 @@ export const ORT_GPU_PIN: Partial<Record<Accel, string>> = {
   cu132: '1.32.0',
   cu128: '1.26.0',
   // rocm: no entry - ONNX_PACKAGE.rocm is the bundled CPU 'onnxruntime'.
+};
+
+/**
+ * The CUDA wheels an overlay's `onnxruntime-gpu[cuda,cudnn]` brings, pinned to
+ * exact builds. The extras only give ranges (`~=13.0`), and cuBLAS and nvJitLink
+ * come in with no range at all, so without these every install took whatever
+ * NVIDIA last published. Pinned, a new upload cannot reach an install until it
+ * is pinned here. Resolved from PyPI for 1.32.0; the same builds on Linux and
+ * Windows. cuRAND is matched by its first three parts: its four-part version
+ * reads as a network address to the push scan, and 10.4.5 has one build.
+ * Every accel in {@link ORT_GPU_PIN} that is installed needs an entry -
+ * {@link buildOverlayPipArgs} throws if one is missing.
+ */
+export const ORT_GPU_CUDA_PINS: Partial<Record<Accel, readonly string[]>> = {
+  cu132: [
+    'nvidia-cublas==13.11.0.59',
+    'nvidia-cuda-nvrtc==13.5.79',
+    'nvidia-cuda-runtime==13.5.76',
+    'nvidia-cudnn-cu13==9.29.0.40',
+    'nvidia-cufft==12.5.0.65',
+    'nvidia-curand==10.4.5.*',
+    'nvidia-nvjitlink==13.5.79',
+  ],
 };
 
 /**
@@ -532,7 +582,8 @@ export function setBackendsRoot(dir: string | null): void {
 
 /**
  * Writable overlay holding on-demand GPU wheels, one directory per accelerator,
- * injected via PYTHONPATH so its torch/onnxruntime shadow the bundled CPU build.
+ * injected via PYTHONPATH so its onnxruntime-gpu and CUDA libraries are used
+ * instead of the bundled CPU build.
  * Lives under {@link backendsRoot} so the multi-GB download can follow the app's
  * install location (Windows) or a folder the user picked.
  */

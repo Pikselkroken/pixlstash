@@ -24,6 +24,7 @@ Apple machine would guard nothing on the branch that has to stay green.
 """
 
 import logging
+import sys
 import types
 
 import numpy as np
@@ -1095,3 +1096,69 @@ def test_an_integrated_amd_gpu_is_not_a_gpu_to_run_on(monkeypatch, cards, rocm, 
     assert host.rocm is rocm
     assert tuple(gpu.name for gpu in host.amd) == kept
     assert accelerator.available_accelerator(host) == (CUDA if rocm else None)
+
+
+# ---------------------------------------------------------------------------
+# Loading CUDA's libraries for ONNX Runtime
+# ---------------------------------------------------------------------------
+
+
+def _ort_package(root, provider_bytes=None, preload=None):
+    """A stand-in onnxruntime package at *root*, with its CUDA provider file."""
+    capi = root / "onnxruntime" / "capi"
+    capi.mkdir(parents=True)
+    if provider_bytes is not None:
+        (capi / "libonnxruntime_providers_cuda.so").write_bytes(provider_bytes)
+    module = types.SimpleNamespace(__file__=str(root / "onnxruntime" / "__init__.py"))
+    if preload is not None:
+        module.preload_dlls = preload
+    return module
+
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="names the Linux library"
+)
+
+
+@linux_only
+def test_a_cpu_build_has_no_cuda_provider_to_load(tmp_path):
+    ort = _ort_package(tmp_path)
+
+    assert "not in this onnxruntime build" in accelerator.load_cuda_libraries(ort)
+
+
+@linux_only
+def test_a_provider_that_cannot_load_says_why(tmp_path, caplog):
+    """What ``preload_dlls`` printed goes to the log; the loader's own error,
+    which names the missing library, is the answer."""
+
+    def preload():
+        print("Failed to load libcublasLt.so.13: not found")
+
+    ort = _ort_package(tmp_path, provider_bytes=b"not a library", preload=preload)
+
+    with caplog.at_level("INFO"):
+        reason = accelerator.load_cuda_libraries(ort)
+
+    assert reason and "libonnxruntime_providers_cuda.so" in reason
+    assert "preload_dlls: Failed to load libcublasLt.so.13" in caplog.text
+
+
+@linux_only
+def test_a_provider_that_loads_is_ready_even_when_preloading_fails(tmp_path, caplog):
+    """A failing preload is not the verdict: the system path may still have
+    the libraries, as in the GPU Docker image."""
+    # Python itself has libm mapped, so a copy of it is a library that loads.
+    mapped = open("/proc/self/maps", encoding="utf-8").read().splitlines()
+    libm = next(line.split()[-1] for line in mapped if line.endswith("/libm.so.6"))
+    with open(libm, "rb") as fh:
+        library = fh.read()
+
+    def preload():
+        raise RuntimeError("Invalid parameter of directory")
+
+    ort = _ort_package(tmp_path, provider_bytes=library, preload=preload)
+
+    with caplog.at_level("WARNING"):
+        assert accelerator.load_cuda_libraries(ort) is None
+    assert "preload_dlls() failed: Invalid parameter of directory" in caplog.text

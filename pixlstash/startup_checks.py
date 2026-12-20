@@ -26,6 +26,7 @@ from pixlstash.utils.accelerator import (
     is_accelerated,
     device_display_name,
     device_memory,
+    load_cuda_libraries,
     normalise_device,
     read_host,
     resolve_device,
@@ -550,6 +551,18 @@ class StartupChecks:
             )
             # Don't return - continue with the VRAM check: the arbiter and
             # JoyCaption's own GPU build still need the card's figures.
+        else:
+            # Compiled in is not loadable: the provider links CUDA's own
+            # libraries, which nothing else in the process loads now that
+            # torch is gone. Loaded here, before the first session.
+            missing = load_cuda_libraries(ort)
+            if missing is not None:
+                outcome.warnings.append(
+                    "ONNX Runtime's CUDA provider cannot load its CUDA "
+                    f"libraries ({missing}). The models will run on CPU. Fix "
+                    "with: pip install 'onnxruntime-gpu[cuda,cudnn]', or "
+                    "install CUDA and cuDNN on the system."
+                )
 
         # Unified memory has no "free VRAM" to read: the GPU shares one pool
         # with the OS and every other process, and any instant reading of it is

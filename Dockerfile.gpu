@@ -21,8 +21,8 @@ RUN npm run build
 
 
 # ── Stage 2: Build Python venv with all dependencies ─────────────────────────
-# Use the CUDA image so torch can link against the right CUDA version at build
-# time, but we only copy the finished venv into the final stage.
+# The CUDA image, so the check below can find CUDA's libraries; only the
+# finished venv is copied into the final stage.
 FROM nvidia/cuda:13.2.1-cudnn-runtime-ubuntu24.04 AS python-builder
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -49,28 +49,15 @@ ENV PATH="/opt/venv/bin:$PATH"
 
 RUN pip install --no-cache-dir --upgrade pip wheel setuptools
 
-# PyTorch for CUDA 13.2, the same CUDA as the base image and the desktop's
-# NVIDIA overlay (TORCH_INDEX.cu132 in electron/src/config.ts), at the torch CI
-# tests (requirements.txt) and the torchvision built for it. The 13.2 base
-# makes the container need driver 595+ (NVIDIA_REQUIRE_CUDA=cuda>=13.2).
-# Installed before the rest so nothing pulls in a CPU-only torch.
-RUN pip install --no-cache-dir \
-    torch==2.13.0 \
-    torchvision==0.28.0 \
-    --index-url https://download.pytorch.org/whl/cu132
-
-# Everything else: pyproject.toml's dependencies, less torch, torchvision and
-# onnxruntime. Only torch and torchvision may come from the PyTorch index: its
-# copies of their dependencies lag PyPI (filelock and setuptools with known
-# advisories). So this re-resolves every dependency from PyPI (eager), with
-# torch and torchvision held to the exact builds installed above.
+# pyproject.toml's dependencies from PyPI, less onnxruntime, which the CUDA
+# build below replaces. No PyTorch: every model runs on ONNX Runtime, and CUDA
+# and cuDNN come from the base image. The 13.2 base makes the container need
+# driver 595+ (NVIDIA_REQUIRE_CUDA=cuda>=13.2).
 COPY pyproject.toml /tmp/pyproject.toml
 RUN python -c "import tomllib; print('\\n'.join(tomllib.load(open('/tmp/pyproject.toml', 'rb'))['project']['dependencies']))" \
-        | grep -v -E '^(torch|torchvision|onnxruntime)([~=<>! ]|$)' > /tmp/deps.txt \
-    && pip freeze | grep -E '^torch(vision)?==' > /tmp/torch-pins.txt \
-    && pip install --no-cache-dir --upgrade --upgrade-strategy eager -r /tmp/deps.txt \
-        -c /tmp/torch-pins.txt \
-    && rm /tmp/pyproject.toml /tmp/deps.txt /tmp/torch-pins.txt
+        | grep -v -E '^onnxruntime([~=<>! ]|$)' > /tmp/deps.txt \
+    && pip install --no-cache-dir -r /tmp/deps.txt \
+    && rm /tmp/pyproject.toml /tmp/deps.txt
 
 # onnxruntime-gpu for CUDA inference, a CUDA 13 build like the base image (the
 # desktop pins the same, ORT_GPU_PIN.cu132 in electron/src/config.ts). It goes

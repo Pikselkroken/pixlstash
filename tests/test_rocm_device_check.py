@@ -98,6 +98,39 @@ def test_a_cuda_host_with_the_cpu_onnx_runtime_is_told_the_models_run_on_cpu(
     assert "PyTorch" not in warning
 
 
+def test_cuda_libraries_that_cannot_load_are_named_with_the_fix(patch_runtime):
+    """The provider is compiled in, but CUDA's own libraries are not in the
+    process: without torch nothing else loads them, and every session would
+    fall back to the CPU without a word."""
+    patch_runtime(
+        NVIDIA,
+        fake_ort(["CUDAExecutionProvider", "CPUExecutionProvider"]),
+        cuda_libraries="libcublasLt.so.13: cannot open shared object file",
+    )
+    outcome = StartupCheckOutcome()
+    _checks("auto")._check_device_and_vram(outcome)
+
+    (warning,) = outcome.warnings
+    assert "libcublasLt.so.13" in warning
+    assert "The models will run on CPU." in warning
+    assert "onnxruntime-gpu[cuda,cudnn]" in warning
+
+
+def test_cuda_libraries_are_not_loaded_where_the_provider_is_absent(
+    patch_runtime, monkeypatch
+):
+    from pixlstash import startup_checks
+
+    patch_runtime(NVIDIA, fake_ort(["CPUExecutionProvider"]))
+    asked = []
+    monkeypatch.setattr(
+        startup_checks, "load_cuda_libraries", lambda ort: asked.append(ort)
+    )
+    _checks("auto")._check_device_and_vram(StartupCheckOutcome())
+
+    assert asked == []
+
+
 def test_a_blackwell_card_is_named_when_onnx_runtime_cannot_use_it(patch_runtime):
     blackwell = Host(nvidia=(Gpu("RTX 5090", 32_000, 30_000, "GPU-b", (12, 0)),))
     patch_runtime(blackwell, fake_ort(["CPUExecutionProvider"]))

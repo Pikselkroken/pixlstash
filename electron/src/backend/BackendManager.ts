@@ -7,28 +7,25 @@ import {
   Accel,
   ACCEL_LABELS,
   ONNX_PACKAGE,
+  ORT_GPU_CUDA_PINS,
   ORT_GPU_PIN,
   RETIRED_ACCELS,
-  RuntimeInfo,
-  TORCH_INDEX,
   activeAccelPath,
   bundledInterpreter,
   installLogPath,
   isAccel,
+  isRetired,
+  isRetiredWithoutReplacement,
   overlayDir,
   overlayMarkerPath,
   pipIndexUrl,
 } from '../config';
 
-/** Drop a PEP 440 local version label: "2.12.0+cpu" → "2.12.0". */
-function basePep440(version: string): string {
-  return version.split('+')[0];
-}
-
 /**
- * Condense a verbose pip "Downloading <wheel> (820.3 MB)" line into
- * "Downloading torch (820.3 MB)" - just the package name (no version/platform
- * tags or %-encoding) and the size, for a readable, short progress caption.
+ * Condense a verbose pip "Downloading <wheel> (475.2 MB)" line into
+ * "Downloading nvidia_cudnn_cu13 (475.2 MB)" - just the package name (no
+ * version/platform tags or %-encoding) and the size, for a readable, short
+ * progress caption.
  */
 function prettyDownload(line: string): string {
   const m = line.match(/^Downloading\s+(\S+)/i);
@@ -46,8 +43,8 @@ export interface InstallProgress {
   fraction: number;
   /**
    * Bytes of wheels pip has finished fetching, and the bytes it has announced
-   * so far. pip names each wheel's size as it starts it ("Downloading torch
-   * (820.3 MB)") and, over a pipe, says nothing more until the next one - so
+   * so far. pip names each wheel's size as it starts it ("Downloading
+   * onnxruntime_gpu (239.1 MB)") and, over a pipe, says nothing more until the next one - so
    * "how far through the download are we" is answerable, where "how far through
    * this file" is not. The total grows as new wheels are announced, which is
    * why `bytesDone` is what advances and the pair is reported rather than a
@@ -57,7 +54,7 @@ export interface InstallProgress {
   bytesTotal: number;
 }
 
-/** Bytes named in a pip "Downloading … (820.3 MB)" line, or 0. */
+/** Bytes named in a pip "Downloading … (239.1 MB)" line, or 0. */
 export function announcedBytes(line: string): number {
   const match = line.match(/\(([\d.]+)\s*([KMG]?B)\)/i);
   if (!match) return 0;
@@ -67,7 +64,12 @@ export function announcedBytes(line: string): number {
 
 export interface OverlayMeta {
   accel: Accel;
-  torch: string;
+  /**
+   * The `onnxruntime-gpu` version installed. Absent on overlays written by an
+   * app version that installed PyTorch into the overlay; those carried a
+   * `torch` field instead, and {@link planOverlayPrune} removes their torch.
+   */
+  onnxruntimeGpu?: string;
   installedAt: string;
   /**
    * The app version whose bundled env this overlay was pruned against. The
@@ -88,96 +90,103 @@ export interface DistInfo {
   dirName: string;
 }
 
-/** GPU accelerators that can be layered on top of the bundled CPU/Metal env. */
+/**
+ * GPU accelerators that can be layered on top of the bundled CPU/Metal env, plus
+ * the retired ones whose overlays may still be on disk (see RETIRED_ACCELS).
+ */
 export const OVERLAY_ACCELS: Accel[] = ['cu132', 'cu128', 'rocm'];
+
+/** The only package index an overlay installs from, unless the user set a mirror. */
+const PYPI_INDEX = 'https://pypi.org/simple';
 
 /**
  * Build the `pip install` argument list for a GPU overlay. Pure (no I/O) so the
- * install contract is unit-testable: which index-url is used, how torch/
- * torchvision are pinned, and the exact-match-vs-lagging-index fallback.
+ * install contract is unit-testable: which index is used and which package is
+ * pinned to which version.
  *
- * The index ALWAYS comes from the hardcoded {@link TORCH_INDEX} map keyed by the
- * validated `Accel` - never from caller-supplied data. `availableTorch` is the
- * public torch versions the index publishes (newest first), used only to decide
- * between an exact pin and the lagging-index fallback; it can never introduce a
- * new index.
+ * The overlay exists only to give ONNX Runtime the NVIDIA GPU, so it installs one
+ * requirement, `onnxruntime-gpu[cuda,cudnn]==<pin>`, and pins the CUDA wheels it
+ * brings (see {@link ORT_GPU_CUDA_PINS}). Its `cuda` and `cudnn`
+ * extras bring the CUDA runtime, NVRTC, cuFFT, cuRAND, cuDNN and (through cuDNN)
+ * cuBLAS wheels, which pip puts in the overlay's `nvidia/` folder next to
+ * `onnxruntime/`. That is where `onnxruntime.preload_dlls()` looks for them.
+ *
+ * The packages and their versions ALWAYS come from the hardcoded
+ * {@link ONNX_PACKAGE}, {@link ORT_GPU_PIN} and {@link ORT_GPU_CUDA_PINS} maps
+ * keyed by the validated `Accel` - never from caller-supplied data. The index is
+ * PyPI, or the user's own PIXLSTASH_PIP_INDEX_URL mirror. `--index-url` replaces
+ * an index-url from a pip config file, but pip still adds any extra-index-url or
+ * find-links the user configured themselves; the exact pins above are what
+ * keep those from choosing a different build.
  *
  * @param accel       the (validated) overlay accelerator
- * @param info        the bundled runtime versions to stay ABI-compatible with
  * @param constraints path to the pip constraints file
  * @param dir         the overlay --target directory
- * @param availableTorch public torch versions on the index (newest first); empty
- *                        when the index couldn't be queried
  * @param userIndexUrl  optional corporate-mirror pip index (PIXLSTASH_PIP_INDEX_URL)
  */
 export function buildOverlayPipArgs(
   accel: Accel,
-  info: RuntimeInfo,
   constraints: string,
   dir: string,
-  availableTorch: readonly string[],
   userIndexUrl: string | undefined,
-): { args: string[]; usedFallback: boolean } {
-  const args = [SAFE_PATH, '-m', 'pip', 'install', '--no-cache-dir', '--target', dir, '-c', constraints];
-  const index = TORCH_INDEX[accel];
-  if (index) {
-    args.push('--index-url', index, '--extra-index-url', userIndexUrl ?? 'https://pypi.org/simple');
-  } else if (userIndexUrl) {
-    args.push('--index-url', userIndexUrl);
+): string[] {
+  if (ONNX_PACKAGE[accel] !== 'onnxruntime-gpu') {
+    // The other accelerators use the bundled CPU onnxruntime, so there is no
+    // GPU package to put in an overlay for them.
+    throw new Error(`${accel} has no GPU package to install`);
   }
-  // Pin torch to the bundled *public* version, dropping the +cpu/+cu132 local
-  // tag (the GPU index serves its own local build). If the GPU index lags the
-  // bundled CPU build - its torch version isn't published there yet - fall back
-  // to the index's newest and let pip choose the matching torchvision. The
-  // overlay fully shadows the bundled torch, so an exact version match isn't
-  // required, only a self-consistent torch+torchvision pair.
-  const torchWant = basePep440(info.torch);
-  let usedFallback = false;
-  if (availableTorch.length && !availableTorch.includes(torchWant)) {
-    usedFallback = true;
-    args.push(`torch==${availableTorch[0]}`, 'torchvision');
-  } else {
-    args.push(`torch==${torchWant}`, `torchvision==${basePep440(info.torchvision)}`);
+  // NOT the bundle's ORT version: onnxruntime-gpu has a CUDA-flavor axis the
+  // version number doesn't express - PyPI serves one flavor per release, and a
+  // build of the wrong CUDA generation cannot load its CUDA provider (1.27.0
+  // over a CUDA 12 stack even ImportErrored and killed the backend at startup;
+  // live incident 2026-07-20). Pin per accel to a build of that accel's CUDA
+  // generation instead - see ORT_GPU_PIN in config.ts.
+  const ortPin = ORT_GPU_PIN[accel];
+  if (!ortPin) {
+    // A new GPU accel was mapped to onnxruntime-gpu without recording which
+    // CUDA generation it needs. Falling back to the bundle version is exactly
+    // the incident above, so fail loudly at install time instead.
+    throw new Error(`No onnxruntime-gpu pin recorded for ${accel} - add it to ORT_GPU_PIN`);
   }
-  if (ONNX_PACKAGE[accel] === 'onnxruntime-gpu') {
-    // NOT the bundle's ORT version: onnxruntime-gpu has a CUDA-flavor axis the
-    // version number doesn't express - PyPI serves one flavor per release, and a
-    // build of the wrong CUDA generation cannot load its CUDA provider (1.27.0
-    // over a CUDA 12 stack even ImportErrored and killed the backend at startup;
-    // live incident 2026-07-20). Pin per accel to a build of that accel's CUDA
-    // generation instead - see ORT_GPU_PIN in config.ts.
-    const ortPin = ORT_GPU_PIN[accel];
-    if (!ortPin) {
-      // A new GPU accel was mapped to onnxruntime-gpu without recording which
-      // CUDA generation it needs. Falling back to the bundle version is exactly
-      // the incident above, so fail loudly at install time instead.
-      throw new Error(`No onnxruntime-gpu pin recorded for ${accel} - add it to ORT_GPU_PIN`);
-    }
-    // [cuda] because ORT needs CUDA libraries torch does not always bring: the
-    // Linux torch 2.16 wheel has no nvidia-curand, and without it ORT's CUDA
-    // provider cannot load and every ONNX model runs on the CPU.
-    args.push(`onnxruntime-gpu[cuda]==${ortPin}`);
+  const cudaPins = ORT_GPU_CUDA_PINS[accel];
+  if (!cudaPins) {
+    // Without them pip takes whatever CUDA wheels NVIDIA last published.
+    throw new Error(`No CUDA wheel pins recorded for ${accel} - add them to ORT_GPU_CUDA_PINS`);
   }
-  return { args, usedFallback };
+  return [
+    SAFE_PATH,
+    '-m',
+    'pip',
+    'install',
+    '--no-cache-dir',
+    '--target',
+    dir,
+    '-c',
+    constraints,
+    '--index-url',
+    userIndexUrl ?? PYPI_INDEX,
+    `onnxruntime-gpu[cuda,cudnn]==${ortPin}`,
+    ...cudaPins,
+  ];
 }
 
 /**
  * Reduce a `pip freeze` of the bundled env to the pins usable as overlay
  * install constraints. Dropped, two kinds:
- *  - torch/torchvision/onnxruntime: owned by the overlay itself, so the bundle's
- *    CPU pins must not constrain them.
+ *  - onnxruntime/onnxruntime-gpu: the overlay replaces the bundle's CPU build,
+ *    so the bundle's pin must not constrain it.
  *  - Build tooling (setuptools/pip/wheel): constraining these serves no runtime
- *    alignment purpose, and the CUDA torch wheels declare `setuptools<82` - with
- *    the bundled env frozen at setuptools>=82 the constraint made every overlay
- *    install ResolutionImpossible (seen live 2026-07-20: bundled 83.0.0 vs
- *    torch 2.11.0+cu128). pip is free to put a satisfying setuptools in the
- *    overlay instead, which is the long-standing installed state anyway.
+ *    alignment purpose, and it once broke every install. The CUDA torch wheels
+ *    the overlay used to install declared `setuptools<82`, and with the bundled
+ *    env frozen at setuptools>=82 every overlay install was ResolutionImpossible
+ *    (seen live 2026-07-20: bundled 83.0.0 vs torch 2.11.0+cu128). pip is free
+ *    to put a satisfying setuptools in the overlay instead.
  * Constraints files also reject direct references (`pkg @ url` / local paths -
  * e.g. the pixlstash wheel) and option/comment lines, so only plain
  * `name==version` pins survive.
  */
 export function filterConstraintsFreeze(frozen: string): string {
-  const drop = /^(torch|torchvision|onnxruntime|onnxruntime-gpu|setuptools|pip|wheel)(==|@|\s|$)/i;
+  const drop = /^(onnxruntime|onnxruntime-gpu|setuptools|pip|wheel)(==|@|\s|$)/i;
   const kept = frozen
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -217,30 +226,44 @@ export function normalizeDistName(name: string): string {
  * {@link planOverlayPrune} for why that matters.
  *
  * Prefix-matched rather than exact, because the CUDA stack is one wheel per
- * library (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`, ...) and its membership
- * changes with every torch release.
+ * library (`nvidia-cublas`, `nvidia-cudnn-cu13`, ...) and its membership
+ * changes with the onnxruntime-gpu release.
  */
-export const OVERLAY_OWNED_PREFIXES = [
-  'torch',
-  'torchvision',
-  'onnxruntime-gpu',
-  'nvidia-',
-  'triton',
-  'pytorch-triton',
-];
+export const OVERLAY_OWNED_PREFIXES = ['onnxruntime-gpu', 'nvidia-'];
+
+/**
+ * Distributions an overlay held while PixlStash ran PyTorch, and no longer
+ * holds: PyTorch and its Triton compiler. Nothing imports them now, and the
+ * bundle no longer has them either, so without this list a stale overlay would
+ * keep gigabytes of them, and put an old torch on the backend's PYTHONPATH.
+ * Prefix-matched like {@link OVERLAY_OWNED_PREFIXES}, so the ROCm build
+ * (`pytorch-triton-rocm`) goes too.
+ */
+export const OVERLAY_RETIRED_PREFIXES = ['torch', 'torchvision', 'triton', 'pytorch-triton'];
+
+/** True when `name` matches one of `prefixes`, compared as normalized names. */
+function matchesPrefix(name: string, prefixes: readonly string[]): boolean {
+  const key = normalizeDistName(name);
+  return prefixes.some((p) => key === p || key.startsWith(p));
+}
 
 /** True when `name` is a distribution the overlay is *for*, not a duplicate. */
 export function overlayOwns(name: string): boolean {
-  const key = normalizeDistName(name);
-  return OVERLAY_OWNED_PREFIXES.some((p) => key === p || key.startsWith(p));
+  return matchesPrefix(name, OVERLAY_OWNED_PREFIXES);
+}
+
+/** True when `name` is a distribution an older overlay held and must now lose. */
+export function overlayRetires(name: string): boolean {
+  return matchesPrefix(name, OVERLAY_RETIRED_PREFIXES);
 }
 
 /**
  * Decide which of an overlay's distributions must be deleted.
  *
  * `pip install --target` writes the *whole* dependency closure into the overlay,
- * not just the GPU wheels: torch alone drags in typing_extensions, numpy, sympy,
- * networkx, jinja2, filelock, fsspec and more. ServerProcess then prepends the
+ * not just the GPU wheels: onnxruntime-gpu drags in numpy, protobuf, packaging
+ * and flatbuffers, and the torch older overlays held dragged in typing_extensions,
+ * sympy, networkx, jinja2, filelock, fsspec and more. ServerProcess then prepends the
  * overlay to PYTHONPATH, so every one of those copies shadows the bundled env's
  * own - for no benefit, since the constraints file pinned them to the bundle's
  * versions in the first place.
@@ -251,9 +274,11 @@ export function overlayOwns(name: string): boolean {
  * anyio raise `ImportError: cannot import name 'sentinel'`, killing the backend
  * in the fastapi import chain. `sentinel` exists only in 4.16+.
  *
- * So: keep what the overlay owns (torch and the GPU stack), keep anything the
- * bundle does not have at all, delete the rest. That is the state the overlay
- * would have if pip could install *only* the wheels we asked it for.
+ * So: delete what older overlays held and no overlay holds now (PyTorch, see
+ * {@link OVERLAY_RETIRED_PREFIXES}), keep what the overlay owns (onnxruntime-gpu
+ * and the CUDA stack), keep anything the bundle does not have at all, delete the
+ * rest. That is the state the overlay would have if pip could install *only* the
+ * wheels we asked it for.
  *
  * Pure (no I/O) so the rule is unit-testable without a filesystem.
  */
@@ -265,7 +290,8 @@ export function planOverlayPrune(
   const keep: DistInfo[] = [];
   for (const dist of overlayDists) {
     const key = normalizeDistName(dist.name);
-    if (overlayOwns(key) || !bundled.has(key)) keep.push(dist);
+    if (overlayRetires(key)) remove.push(dist);
+    else if (overlayOwns(key) || !bundled.has(key)) keep.push(dist);
     else remove.push(dist);
   }
   return { remove, keep };
@@ -363,10 +389,10 @@ export async function launchWithOverlayFallback(
 
 /**
  * Manages the on-demand GPU wheel overlays. The bundled env (CPU on Windows/
- * Linux, Metal on macOS) always works; this installs torch/onnxruntime-gpu for a
- * discrete GPU into a `userData/backends/<accel>` directory that ServerProcess
- * injects via PYTHONPATH. Nothing is hosted by us - wheels come from PyPI and
- * PyTorch's index.
+ * Linux, Metal on macOS) always works; this installs onnxruntime-gpu and its
+ * CUDA libraries for an NVIDIA GPU into a `<backendsRoot>/<accel>` directory
+ * that ServerProcess injects via PYTHONPATH. Nothing is hosted by us - wheels
+ * come from PyPI.
  */
 export class BackendManager {
   async isInstalled(accel: Accel): Promise<boolean> {
@@ -386,16 +412,14 @@ export class BackendManager {
     return out;
   }
 
+  /**
+   * The overlay the backend launches with, or null for the bundled env. An
+   * overlay retired with nothing to replace it reads as null, so it is never
+   * launched even when the state file still names it.
+   */
   async getActiveAccel(): Promise<Accel | null> {
-    try {
-      const state = JSON.parse(await readFile(activeAccelPath(), 'utf8'));
-      // isAccel, not `typeof === 'string'`: this value becomes a path segment
-      // under backendsRoot() and lands on the backend's PYTHONPATH, so a file
-      // holding anything but a known accelerator is treated as "no overlay".
-      return isAccel(state.accel) ? state.accel : null;
-    } catch {
-      return null;
-    }
+    const accel = await this.storedActiveAccel();
+    return accel && !isRetiredWithoutReplacement(accel) ? accel : null;
   }
 
   async setActiveAccel(accel: Accel | null): Promise<void> {
@@ -403,12 +427,60 @@ export class BackendManager {
       await rm(activeAccelPath(), { force: true });
       return;
     }
+    if (isRetiredWithoutReplacement(accel)) {
+      throw new Error(
+        `${ACCEL_LABELS[accel]} is no longer offered; PixlStash runs on the built-in runtime instead`,
+      );
+    }
     await writeFile(activeAccelPath(), JSON.stringify({ accel }, null, 2));
   }
 
   async remove(accel: Accel): Promise<void> {
     await rm(overlayDir(accel), { recursive: true, force: true });
-    if ((await this.getActiveAccel()) === accel) await this.setActiveAccel(null);
+    if ((await this.storedActiveAccel()) === accel) await this.setActiveAccel(null);
+  }
+
+  /**
+   * Switch off and delete every overlay retired with nothing to replace it (see
+   * RETIRED_ACCELS), so the app runs on the bundled env. Such an overlay holds
+   * gigabytes nothing uses, and launching it would only put stale packages on
+   * the backend's PYTHONPATH. Call it before the backend starts. Never throws:
+   * a leftover directory is never launched, so it must not stop the app.
+   * Returns the accelerators whose overlay or active state was cleared.
+   */
+  async retireUnreplaced(): Promise<Accel[]> {
+    const cleared: Accel[] = [];
+    for (const accel of OVERLAY_ACCELS) {
+      if (!isRetiredWithoutReplacement(accel)) continue;
+      const dir = overlayDir(accel);
+      try {
+        const wasActive = (await this.storedActiveAccel()) === accel;
+        if (wasActive) await this.setActiveAccel(null);
+        // Only a folder PixlStash's install marked is deleted. The overlay
+        // folder can be one the owner picked, so a bare `<root>/rocm` may be
+        // theirs. An unmarked one is left alone; it is never launched anyway.
+        let present = true;
+        try {
+          await access(overlayMarkerPath(accel));
+        } catch {
+          present = false;
+        }
+        if (present) await rm(dir, { recursive: true, force: true });
+        if (wasActive || present) {
+          cleared.push(accel);
+          console.log(
+            `[overlay] retired ${accel} overlay cleared (was active: ${wasActive}, ` +
+              `removed ${present ? dir : 'nothing'}); running on the bundled env`,
+          );
+        }
+      } catch (e) {
+        console.warn(
+          `[overlay] could not clear the retired ${accel} overlay at ${dir}: ${(e as Error).message}. ` +
+            'It is never launched; Settings still offers Remove for it.',
+        );
+      }
+    }
+    return cleared;
   }
 
   /**
@@ -419,7 +491,7 @@ export class BackendManager {
    * failing an install that worked, and Settings still offers Remove for it.
    */
   async removeReplaced(accel: Accel): Promise<void> {
-    for (const [old, by] of Object.entries(RETIRED_ACCELS) as [Accel, Accel][]) {
+    for (const [old, by] of Object.entries(RETIRED_ACCELS) as [Accel, Accel | null][]) {
       if (by !== accel || !(await this.isInstalled(old))) continue;
       try {
         await this.remove(old);
@@ -431,29 +503,34 @@ export class BackendManager {
   }
 
   /**
-   * Install the GPU wheels for `accel` into a PYTHONPATH overlay, pinned to the
-   * bundled torch/onnxruntime versions so they stay ABI-compatible with the
-   * bundled env. torch/torchvision come from the accelerator index; their shared
-   * pure-Python deps are pinned to the bundled versions via a constraints file,
-   * so only the genuinely-new GPU/CUDA wheels are downloaded. Streams pip output
-   * to onProgress; marks + activates the overlay on success. Throws on failure.
+   * Install the GPU wheels for `accel` into a PYTHONPATH overlay: onnxruntime-gpu
+   * at its per-accelerator pin, with its CUDA libraries (see
+   * {@link buildOverlayPipArgs}). Their shared pure-Python deps are pinned to the
+   * bundled versions via a constraints file, so only the genuinely-new GPU/CUDA
+   * wheels are downloaded. Streams pip output to onProgress; marks + activates
+   * the overlay on success. Throws on failure.
    */
   async installOverlay(
     accel: Accel,
-    info: RuntimeInfo,
     onProgress: (p: InstallProgress) => void,
     appVersion: string,
   ): Promise<OverlayMeta> {
     if (!OVERLAY_ACCELS.includes(accel)) {
       throw new Error(`${accel} is provided by the bundled runtime, not an overlay`);
     }
-    const replacement = RETIRED_ACCELS[accel];
-    if (replacement) {
+    if (isRetired(accel)) {
+      const replacement = RETIRED_ACCELS[accel];
       throw new Error(
-        `${ACCEL_LABELS[accel]} is no longer installed; install ${ACCEL_LABELS[replacement]} instead`,
+        replacement
+          ? `${ACCEL_LABELS[accel]} is no longer installed; install ${ACCEL_LABELS[replacement]} instead`
+          : `${ACCEL_LABELS[accel]} is no longer installed; PixlStash runs on the built-in runtime instead`,
       );
     }
+    // Built before the directory is wiped, so an accelerator with nothing to
+    // install fails without deleting anything.
     const dir = overlayDir(accel);
+    const constraints = join(dir, 'constraints.txt');
+    const args = buildOverlayPipArgs(accel, constraints, dir, pipIndexUrl());
     await rm(dir, { recursive: true, force: true });
     await mkdir(dir, { recursive: true });
 
@@ -464,29 +541,8 @@ export class BackendManager {
       bytesDone: 0,
       bytesTotal: 0,
     });
-    const constraints = join(dir, 'constraints.txt');
     const bundled = await this.bundledFreeze();
     await writeFile(constraints, bundled.constraints);
-
-    const index = TORCH_INDEX[accel];
-    const available = index ? await this.indexVersions('torch', index) : [];
-    const { args, usedFallback } = buildOverlayPipArgs(
-      accel,
-      info,
-      constraints,
-      dir,
-      available,
-      pipIndexUrl(),
-    );
-    if (usedFallback) {
-      onProgress({
-        bytesDone: 0,
-        bytesTotal: 0,
-        phase: 'prepare',
-        message: `torch ${basePep440(info.torch)} isn't on the GPU index; using ${available[0]}`,
-        fraction: -1,
-      });
-    }
 
     await this.runPip(args, onProgress);
 
@@ -501,7 +557,7 @@ export class BackendManager {
 
     const meta: OverlayMeta = {
       accel,
-      torch: info.torch,
+      onnxruntimeGpu: ORT_GPU_PIN[accel],
       installedAt: new Date().toISOString(),
       appVersion,
     };
@@ -602,7 +658,10 @@ export class BackendManager {
    *
    * An overlay whose marker predates pruning has no `appVersion` at all, which
    * reads as stale and gets the same repair - that is how already-installed
-   * overlays are fixed.
+   * overlays are fixed. The same repair removes the PyTorch an overlay from
+   * before the move to ONNX Runtime still holds (see
+   * {@link OVERLAY_RETIRED_PREFIXES}): the first launch of a newer app always
+   * finds a different `appVersion`.
    *
    * Never throws: a failed repair must not stop the app from launching, since a
    * broken overlay still falls back to the bundled env.
@@ -634,8 +693,24 @@ export class BackendManager {
   }
 
   /**
+   * The accelerator the state file names, retired or not, or null when there is
+   * none. {@link getActiveAccel} is what decides whether it is launched.
+   */
+  private async storedActiveAccel(): Promise<Accel | null> {
+    try {
+      const state = JSON.parse(await readFile(activeAccelPath(), 'utf8'));
+      // isAccel, not `typeof === 'string'`: this value becomes a path segment
+      // under backendsRoot() and lands on the backend's PYTHONPATH, so a file
+      // holding anything but a known accelerator is treated as "no overlay".
+      return isAccel(state.accel) ? state.accel : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * `pip freeze` of the bundled env, as both the install constraints (minus the
-   * torch/onnx packages, which are overridden per accelerator) and the version
+   * onnxruntime packages, which the overlay replaces) and the version
    * map the post-install prune compares against. One capture serves both, so the
    * pins and the prune can never disagree about what the bundle holds.
    */
@@ -649,31 +724,6 @@ export class BackendManager {
       throw new Error('Could not read the bundled environment (pip freeze returned nothing)');
     }
     return { constraints: filterConstraintsFreeze(frozen), versions };
-  }
-
-  /** Public (local-tag-stripped) versions of `pkg` on `index`, newest first. */
-  private async indexVersions(pkg: string, index: string): Promise<string[]> {
-    try {
-      const out = await this.capture(bundledInterpreter(), [
-        SAFE_PATH,
-        '-m',
-        'pip',
-        'index',
-        'versions',
-        pkg,
-        '--index-url',
-        index,
-      ]);
-      const line = out.split(/\r?\n/).find((l) => /available versions:/i.test(l));
-      if (!line) return [];
-      return line
-        .replace(/.*available versions:\s*/i, '')
-        .split(',')
-        .map((v) => basePep440(v.trim()))
-        .filter(Boolean);
-    } catch {
-      return [];
-    }
   }
 
   /**

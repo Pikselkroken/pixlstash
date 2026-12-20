@@ -45,7 +45,6 @@ from pixlstash.utils.accelerator import (
     is_accelerated,
     normalise_device,
     resolve_device,
-    supports_fp16,
 )
 from tests.utils import fake_ort
 
@@ -132,9 +131,7 @@ def test_metal_is_an_alias_for_mps_not_a_fourth_device():
     ids=["cuda", "mps", "cpu"],
 )
 def test_accelerator_capabilities_are_answered_per_device(device, accelerated):
-    """fp16 is an accelerator property here; the CPU path stays fp32."""
     assert is_accelerated(device) is accelerated
-    assert supports_fp16(device) is accelerated
 
 
 # ---------------------------------------------------------------------------

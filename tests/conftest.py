@@ -484,12 +484,17 @@ def patch_runtime(monkeypatch):
     off this machine's actual hardware. ``startup_checks`` passes the host down
     to the accelerator probes, which is what lets a CPU-only runner verify a
     CUDA, ROCm or Metal host. Call the returned function with
-    ``(host, ort_mod)``, where *host* is an ``accelerator.Host``.
+    ``(host, ort_mod)``, where *host* is an ``accelerator.Host``. A fake
+    runtime has no CUDA libraries to load, so they are taken to load; pass
+    *cuda_libraries* as the reason they cannot to say otherwise.
     """
 
-    def apply(host, ort_mod):
+    def apply(host, ort_mod, cuda_libraries=None):
         monkeypatch.setattr(startup_checks, "_host_mod", host)
         monkeypatch.setattr(startup_checks, "_ort_mod", ort_mod)
+        monkeypatch.setattr(
+            startup_checks, "load_cuda_libraries", lambda ort: cuda_libraries
+        )
 
     return apply
 

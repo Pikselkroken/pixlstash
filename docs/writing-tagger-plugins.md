@@ -55,8 +55,8 @@ also runs the plugin over one picture with your defaults and prints what came ba
 
 It asks your `needs_download()` first and stops if you answer yes, so a check does not
 start a multi-gigabyte fetch nobody asked for — but that is a courtesy and not a
-guarantee. If your `init()` downloads (which is what `from_pretrained_local_first` does,
-and therefore what the shipped captioners do), it downloads here too. Fetch models from
+guarantee. If your `init()` downloads (which is what `from_pretrained_local_first` does),
+it downloads here too. Fetch models from
 **Settings → Auto-tagging** first if you would rather it did not.
 
 It reports two severities and only one of them is a refusal. A **problem** — it did not
@@ -277,6 +277,11 @@ Whatever your plugin imports must already be installed in the environment PixlSt
 in — `pip install llama-cpp-python`, and so on. PixlStash does not read a manifest and
 will not install anything for you; a missing import simply shows up as that plugin's load
 error. Say what you need in your plugin's own README.
+
+**PixlStash does not install PyTorch, transformers, torchvision or accelerate.** Its own
+models run on ONNX Runtime. A plugin that loads a PyTorch model brings them itself, as
+any other dependency. `from_pretrained_local_first` (in `pixlstash.utils.model_utils`)
+still works with a transformers class you pass it; it does not import transformers.
 
 ## 8. Licensing
 

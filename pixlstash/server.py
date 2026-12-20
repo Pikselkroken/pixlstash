@@ -1748,11 +1748,11 @@ class Server(
 
         # Inference-device override. The Electron desktop launches the backend
         # with its own --server-config and selects the device by which runtime is
-        # active: the bundled env ships CPU-only torch, GPU wheels are added on
-        # demand as overlays. It passes the active runtime's device via
-        # PIXLSTASH_DEFAULT_DEVICE so the backend uses what the runtime actually
-        # provides, regardless of the config's default_device (which can't know
-        # whether torch is the CPU build or a GPU overlay). General-purpose: a
+        # active: the bundled env ships CPU-only ONNX Runtime, and the NVIDIA
+        # GPU build is added on demand as an overlay. It passes the active
+        # runtime's device via PIXLSTASH_DEFAULT_DEVICE so the backend uses what
+        # the runtime actually provides, regardless of the config's
+        # default_device (which can't know which build is active). General-purpose: a
         # Docker deploy can use it too. Blank/unset leaves the config untouched.
         _device_override = (
             os.environ.get("PIXLSTASH_DEFAULT_DEVICE", "").strip().lower()

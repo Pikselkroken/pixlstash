@@ -29,9 +29,13 @@ classified; those functions read it from :mod:`sys.modules` and never import
 it.
 """
 
+import contextlib
+import ctypes
 import glob
+import io
 import os
 import platform
+import sys
 from dataclasses import dataclass
 
 from pixlstash.pixl_logging import get_logger
@@ -415,30 +419,6 @@ def is_accelerated(device) -> bool:
         ``True`` for a known accelerator.
     """
     return normalise_device(device) in {name for name, _ in _ACCELERATOR_PROBES}
-
-
-def supports_fp16(device) -> bool:
-    """Return whether half precision is worth using on *device*.
-
-    CUDA: long-standing behaviour, unchanged. MPS: adopted on measurement, not
-    on principle. Over 3 fresh processes per dtype in alternating order, batch
-    8, fp16 ran at 208 ms/image against fp32's 266 (**1.28x**) and held 1319 MB
-    of device memory against 2347 MB (**-44 %**, byte-identical across every
-    replicate). Accuracy was checked on raw scores rather than on thresholded
-    tags, because confidences are stored and feed the anomaly penalty: over 291
-    (image, label) pairs the largest fp16-vs-fp32 difference was 0.0019 and not
-    one label moved as much as 0.01, so the thresholded tags are identical too.
-    Both halves matter, but on a unified-memory machine the **headroom** is the
-    one that decides whether the batch a machine can afford is the batch that
-    OOMs it. CPU stays fp32; half precision there is slower, not faster.
-
-    Args:
-        device: Device string or ``torch.device``.
-
-    Returns:
-        ``True`` when the caller should run the model in fp16.
-    """
-    return normalise_device(device) in (CUDA, MPS)
 
 
 def empty_accelerator_cache(device=None) -> bool:
@@ -907,6 +887,52 @@ def runs_on_cpu(providers: list) -> bool:
 #: recommended working set. It is deliberately *above* the recommendation, and
 #: on an 8 GiB machine 1.7x lands above physical RAM.
 MPS_DEFAULT_MEMORY_FRACTION = 1.7
+
+
+def load_cuda_libraries(ort) -> str | None:
+    """Load the CUDA libraries ONNX Runtime's CUDA provider links against.
+
+    Without torch nothing else puts them in the process. ``preload_dlls``
+    (onnxruntime 1.21 and later) loads them from the ``nvidia`` wheels beside
+    the onnxruntime package, which ``onnxruntime-gpu[cuda,cudnn]`` and the
+    desktop's GPU download install, and otherwise from the system's library
+    path, which is where the GPU Docker image has them. It prints what it
+    could not load, so its output is sent to the log.
+
+    Then the provider library itself is opened, which fails naming any library
+    still missing. Opening it starts no CUDA context, so this costs no GPU
+    memory. Call once, before the first CUDA session.
+
+    Args:
+        ort: The ``onnxruntime`` module.
+
+    Returns:
+        ``None`` when the CUDA provider can load, else why it cannot.
+    """
+    preload = getattr(ort, "preload_dlls", None)
+    if preload is not None:
+        printed = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(printed):
+                preload()
+        except Exception as exc:
+            logger.warning("onnxruntime.preload_dlls() failed: %s", exc)
+        for line in printed.getvalue().splitlines():
+            if line.strip():
+                logger.info("onnxruntime.preload_dlls: %s", line.strip())
+    name = (
+        "onnxruntime_providers_cuda.dll"
+        if sys.platform == "win32"
+        else "libonnxruntime_providers_cuda.so"
+    )
+    library = os.path.join(os.path.dirname(ort.__file__), "capi", name)
+    if not os.path.isfile(library):
+        return f"{name} is not in this onnxruntime build"
+    try:
+        ctypes.CDLL(library)
+    except OSError as exc:
+        return str(exc)
+    return None
 
 
 def clamp_accelerator_memory(device, budget_mb: int | None) -> bool:

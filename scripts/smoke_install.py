@@ -44,7 +44,7 @@ logger = logging.getLogger("smoke_install")
 
 # The server binds before it is ready to answer, so every check polls rather
 # than sleeping a fixed amount. A warm local venv answers in ~6 s; the ceiling
-# is headroom for a cold runner (first-import of torch dominates), not an
+# is headroom for a cold runner (first imports dominate), not an
 # expectation of how long boot should take.
 READY_TIMEOUT_S = 240
 SHUTDOWN_TIMEOUT_S = 60

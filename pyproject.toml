@@ -74,13 +74,16 @@ dependencies = [
     # urlencoded bodies).
     "python-multipart>=0.0.31",
     "onnxruntime>=1.24.3",
-    # The SBERT and CLIP text encoders' tokenizer. The floor is transformers 5.x's own.
-    "tokenizers>=0.22.0",
+    # The SBERT, CLIP and Florence-2 tokenizers. The floor is transformers 5.x's
+    # own. Ceiling: tokenizers 1.0 removed Tokenizer.encode, which Florence-2
+    # calls; transformers held it below 0.24 until it was dropped.
+    "tokenizers>=0.22.0,<0.24",
     # CLIP's text cleaning, as open_clip did it before tokenizing.
     "ftfy>=6.3.1",
     # Model downloads. Imported directly; it used to come only through
-    # transformers. The floor is transformers 5.x's own.
-    "huggingface_hub>=1.5.0",
+    # transformers. The floor is transformers 5.x's own, and so is the ceiling:
+    # a new major version is not taken unseen.
+    "huggingface_hub>=1.5.0,<3",
     # 2.33.0 is the first release outside GHSA-gc5v-m9x4-r6x2.
     "requests>=2.33.0",
     # requests accepts urllib3 releases older than 2.8.0. Body reads
@@ -88,10 +91,12 @@ dependencies = [
     # first release outside GHSA-vxq7-64xx-v4gw (an unbounded chunk-size line)
     # and GHSA-gh4c-6fx4-qh6g (a chunked deflate body that loops forever).
     "urllib3>=2.8.0,<3",
-    "accelerate~=1.15",
-    "transformers~=5.12",
-    "torch~=2.12",
-    "torchvision~=0.27",
+    # The graph builder (inference/graphs/) writes ONNX models from a
+    # checkpoint's own weights: the PixlStash tagger, SegFormer, the face parser.
+    "onnx>=1.24.0",
+    # Those checkpoints' weights, read into numpy. It used to come only
+    # through transformers.
+    "safetensors>=0.8.0",
     "insightface>=0.7.3",
     "rapidfuzz>=3.14.3",
     "tqdm>=4.67.3",

@@ -45,7 +45,7 @@ jobs:
       # `load: true` exports the built image into the docker daemon, so the
       # layers land on disk a second time on top of the buildx cache. The
       # published CPU image is ~1 GB compressed / ~3 GB unpacked, which fits a
-      # stock runner comfortably — but the buildx cache for a torch-sized image
+      # stock runner comfortably — but the buildx cache for an image this size
       # does not leave much room beside it, and once buildx has filled the disk
       # the failure is a confusing mid-layer write error rather than an honest
       # "no space left". `large-packages` is left off deliberately: it costs a
