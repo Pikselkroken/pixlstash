@@ -37,7 +37,16 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import delete, select
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import (
+    Character,
+    CharacterProjectMember,
+    Face,
+    Picture,
+    PictureSet,
+    PictureSetMember,
+    PictureSetProjectMember,
+)
+from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
@@ -1408,6 +1417,80 @@ def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
         contents = [zf.read(name) for name in zf.namelist()]
     assert ok.read_bytes() in contents
     assert outside_file.read_bytes() not in contents
+
+
+def test_the_project_export_holds_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """The project ZIP takes a person's and a set's pictures from a reference
+    folder too, and still leaves out a file outside the library's folders.
+    Two people or two sets whose names make the same folder name each get one."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    rf_id = _add_reference_folder(server, str(folder))
+    picture_ids = [
+        _add_picture(server, str(ok), rf_id),
+        _add_picture(server, str(outside_file)),
+    ]
+
+    def _file_under_project(session):
+        project = Project(name="Export refs")
+        session.add(project)
+        session.flush()
+        for face_index, (person_name, set_name) in enumerate(
+            [("Ada/B", "Trip/1"), ("Ada:B", "Trip:1")]
+        ):
+            person = Character(name=person_name)
+            picture_set = PictureSet(name=set_name)
+            session.add_all([person, picture_set])
+            session.flush()
+            session.add_all(
+                [
+                    CharacterProjectMember(
+                        character_id=person.id, project_id=project.id
+                    ),
+                    PictureSetProjectMember(
+                        set_id=picture_set.id, project_id=project.id
+                    ),
+                ]
+            )
+            for picture_id in picture_ids:
+                session.add_all(
+                    [
+                        Face(
+                            picture_id=picture_id,
+                            face_index=face_index,
+                            character_id=person.id,
+                        ),
+                        PictureSetMember(set_id=picture_set.id, picture_id=picture_id),
+                    ]
+                )
+        session.commit()
+        return project.id
+
+    project_id = server.vault.db.run_task(_file_under_project)
+    owner = _log_in(server)
+    try:
+        resp = owner.get(f"/projects/{project_id}/export")
+    finally:
+        owner.close()
+
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        pictures = [(n, zf.read(n)) for n in zf.namelist() if "/pictures/" in n]
+    assert sorted(pictures) == [
+        (f"Export refs/{member}", ok.read_bytes())
+        for member in (
+            "characters/Ada_B (1)/pictures/Ada_B_001.png",
+            "characters/Ada_B/pictures/Ada_B_001.png",
+            "picture_sets/Trip_1 (1)/pictures/Trip_1_001.png",
+            "picture_sets/Trip_1/pictures/Trip_1_001.png",
+        )
+    ]
 
 
 def test_the_location_view_check_reads_a_reference_picture_and_not_an_outside_one(

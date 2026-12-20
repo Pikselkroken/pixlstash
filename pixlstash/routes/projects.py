@@ -873,6 +873,27 @@ def create_router(server) -> APIRouter:
                     return candidate
                 i += 1
 
+        def _write_picture(sink, file_path: str, member_stem: str) -> None:
+            """Add one picture's file to the archive, or log why it is left out."""
+            full = server.vault.library_picture_path(file_path)
+            if full is None or not os.path.isfile(full):
+                logger.warning(
+                    "Project %s export: left out %s, its file is not available",
+                    project_id,
+                    file_path,
+                )
+                return
+            ext = os.path.splitext(file_path)[1].lower()
+            try:
+                sink.write(full, f"{member_stem}{ext}")
+            except OSError as exc:
+                logger.warning(
+                    "Project %s export: could not add %s: %s",
+                    project_id,
+                    file_path,
+                    exc,
+                )
+
         def gather(session: Session, pid: int):
             project = session.get(Project, pid)
             if project is None:
@@ -985,9 +1006,14 @@ def create_router(server) -> APIRouter:
                 ),
             )
 
-            # Characters
+            # Characters. Two names can come out of _safe alike ("A/B", "A:B"),
+            # and one folder for both loses pictures when the ZIP is extracted.
+            used_char_dirs: set = set()
             for char in characters_data:
-                char_dir = f"{root}/characters/{_safe(char['name'])}"
+                char_dir = (
+                    f"{root}/characters/"
+                    f"{_unique_name(used_char_dirs, _safe(char['name']))}"
+                )
                 zf.writestr(
                     f"{char_dir}/character.json",
                     json.dumps(char, indent=2),
@@ -997,26 +1023,19 @@ def create_router(server) -> APIRouter:
                     for i, file_path in enumerate(
                         char_pictures.get(char["id"], []), start=1
                     ):
-                        try:
-                            full = resolve_path_within(
-                                server.vault.image_root, file_path
-                            )
-                        except ValueError:
-                            continue
-                        if not os.path.isfile(full):
-                            continue
-                        ext = os.path.splitext(file_path)[1].lower()
-                        fname = f"{char_slug}_{i:03d}{ext}"
-                        try:
-                            pictures_sink.write(full, f"{char_dir}/pictures/{fname}")
-                        except OSError as exc:
-                            logger.debug(
-                                "Failed to add character picture to export ZIP: %s", exc
-                            )
+                        _write_picture(
+                            pictures_sink,
+                            file_path,
+                            f"{char_dir}/pictures/{char_slug}_{i:03d}",
+                        )
 
             # Picture sets
+            used_set_dirs: set = set()
             for pset in picture_sets_data:
-                set_dir = f"{root}/picture_sets/{_safe(pset['name'])}"
+                set_dir = (
+                    f"{root}/picture_sets/"
+                    f"{_unique_name(used_set_dirs, _safe(pset['name']))}"
+                )
                 zf.writestr(
                     f"{set_dir}/pictureset.json",
                     json.dumps(pset, indent=2),
@@ -1026,22 +1045,11 @@ def create_router(server) -> APIRouter:
                     for i, file_path in enumerate(
                         set_pictures.get(pset["id"], []), start=1
                     ):
-                        try:
-                            full = resolve_path_within(
-                                server.vault.image_root, file_path
-                            )
-                        except ValueError:
-                            continue
-                        if not os.path.isfile(full):
-                            continue
-                        ext = os.path.splitext(file_path)[1].lower()
-                        fname = f"{set_slug}_{i:03d}{ext}"
-                        try:
-                            pictures_sink.write(full, f"{set_dir}/pictures/{fname}")
-                        except OSError as exc:
-                            logger.debug(
-                                "Failed to add picture set image to export ZIP: %s", exc
-                            )
+                        _write_picture(
+                            pictures_sink,
+                            file_path,
+                            f"{set_dir}/pictures/{set_slug}_{i:03d}",
+                        )
 
             # Attachments
             if include_attachments:
