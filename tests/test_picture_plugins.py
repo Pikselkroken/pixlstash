@@ -1360,7 +1360,7 @@ def test_two_user_plugins_with_one_name_keep_the_first_and_are_not_errors():
 
 
 def test_loading_image_plugins_does_not_wait_for_a_model_load():
-    """A model load holds MODEL_CONSTRUCTION_LOCK for the whole download; the
+    """A model load holds MODEL_CONSTRUCTION_LOCK while it builds the model; the
     image plugins import no ML library, so loading them must not wait on it."""
     from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
 

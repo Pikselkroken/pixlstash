@@ -18,6 +18,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import huggingface_hub
 import pytest
 
@@ -27,6 +28,7 @@ from pixlstash.tagger_plugins.joycaption import JoyCaptionService
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
 from pixlstash.tagger_plugins.sbert import SBertService
 from pixlstash.tagger_plugins.wd14 import WD14Service
+from pixlstash.utils import model_utils
 from pixlstash.utils.accelerator import CUDA, available_accelerator
 from pixlstash.utils.model_utils import loaded_module
 
@@ -235,7 +237,7 @@ def test_a_sentence_transformer_load_holds_the_construction_lock(monkeypatch):
         sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=_fake)
     )
 
-    load_sentence_transformer("some/model", device="cpu", local_files_only=True)
+    load_sentence_transformer("some/model", device="cpu")
 
     assert seen == [True]
 
@@ -298,6 +300,8 @@ def test_a_first_sentence_transformer_download_does_not_hold_the_construction_lo
     cached = _fake_hub(monkeypatch, seen)
 
     def _fake(model_name, local_files_only=False, **kwargs):
+        if local_files_only and not cached:
+            raise OSError("not cached")
         stage = "build" if local_files_only else "download"
         seen.append((stage, _lock_held_by_another_thread()))
         return object()
@@ -310,6 +314,45 @@ def test_a_first_sentence_transformer_download_does_not_hold_the_construction_lo
 
     assert seen == [("list", False), ("download", False), ("build", True)]
     assert cached == ["sentence-transformers/all-MiniLM-L6-v2"]
+
+
+@pytest.mark.parametrize("loader", ["transformers", "sentence_transformers"])
+def test_a_load_that_fails_offline_names_the_model_and_both_errors(
+    monkeypatch, caplog, loader
+):
+    """Wrong if only the network error is left: the files may be on disk and
+    damaged, and nothing would say so."""
+
+    def _offline(*args, **kwargs):
+        raise httpx.ConnectError("Connection refused")
+
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", _offline)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _offline)
+
+    def _damaged(*args, **kwargs):
+        raise OSError("model.safetensors is damaged")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sentence_transformers",
+        SimpleNamespace(SentenceTransformer=_damaged),
+    )
+
+    with caplog.at_level("INFO"), pytest.raises(OSError) as raised:
+        if loader == "transformers":
+            model_utils.from_pretrained_local_first(
+                SimpleNamespace(from_pretrained=_damaged), "example/model"
+            )
+        else:
+            model_utils.load_sentence_transformer("example/model")
+
+    message = str(raised.value)
+    assert "example/model" in message
+    assert "model.safetensors is damaged" in message
+    assert "Connection refused" in message
+    assert isinstance(raised.value.__cause__, httpx.ConnectError)
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("example/model" in m and "is damaged" in m for m in logged), logged
 
 
 def test_a_studio_segformer_load_is_not_inside_the_import_lock(monkeypatch):

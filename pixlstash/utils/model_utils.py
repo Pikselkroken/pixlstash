@@ -7,9 +7,10 @@ import platform
 import re
 import sys
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -17,6 +18,8 @@ if TYPE_CHECKING:
 from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
+
+_Model = TypeVar("_Model")
 
 #: Held for the construction of every PyTorch model in this process.
 #:
@@ -129,27 +132,64 @@ def _download_repo(repo_id: str, revision: str | None) -> None:
     snapshot_download(repo_id, revision=revision, ignore_patterns=ignore)
 
 
+def _build_local_first(
+    repo_id: str, revision: str | None, build: Callable[[], _Model]
+) -> _Model:
+    """Build a Hub model from the local cache, downloading its files on a miss.
+
+    ``build`` must read local files only and takes ``MODEL_CONSTRUCTION_LOCK``
+    itself. The download runs between two builds, outside the lock, so other
+    loads wait for a build and never for a download.
+
+    Any ``OSError`` from the first build counts as a miss: transformers raises
+    a plain one for a file that is not cached. It raises the same type for a
+    file that is cached and cannot be read, so the error is logged, and
+    repeated if the download fails too.
+
+    Args:
+        repo_id: Hub model id to download on a miss.
+        revision: Branch, tag or commit to fetch; ``None`` for the default
+            branch.
+        build: Builds the model from the local cache.
+
+    Raises:
+        OSError: The files could not be loaded or downloaded. It names the
+            model and gives both reasons.
+    """
+    try:
+        return build()
+    except OSError as exc:
+        # The text only: the exception's traceback would keep a half-built
+        # model in memory through the download.
+        local_error = str(exc)
+    logger.info(
+        "Could not load %s from local files (%s). Downloading it...",
+        repo_id,
+        local_error,
+    )
+    try:
+        _download_repo(repo_id, revision)
+    except Exception as exc:
+        raise OSError(
+            f"Could not load the model {repo_id} from local files "
+            f"({local_error}), and could not download it ({exc})"
+        ) from exc
+    return build()
+
+
 def from_pretrained_local_first(cls, model_name, **kwargs):
     """Load a HuggingFace model/processor from local cache when possible.
 
-    Tries ``local_files_only=True`` first so no network requests are made
-    when the model is already cached. On the first run, when the files are
-    not there yet, it downloads them outside ``MODEL_CONSTRUCTION_LOCK`` and
-    then builds from the cache under the lock, so other loads wait for the
-    build and never for the download.
-
-    Any ``OSError`` from the local-only load counts as a miss: transformers
-    raises a plain one for a file that is not cached. The SBERT and CLIP loads
-    read a miss the same way.
+    Builds with ``local_files_only=True`` so no network requests are made when
+    the model is already cached. See :func:`_build_local_first` for the first
+    run and for what a failure raises.
     """
-    try:
+
+    def build():
         with MODEL_CONSTRUCTION_LOCK:
             return cls.from_pretrained(model_name, local_files_only=True, **kwargs)
-    except OSError:
-        logger.info("Downloading %s for the first time...", model_name)
-    _download_repo(model_name, kwargs.get("revision"))
-    with MODEL_CONSTRUCTION_LOCK:
-        return cls.from_pretrained(model_name, local_files_only=True, **kwargs)
+
+    return _build_local_first(model_name, kwargs.get("revision"), build)
 
 
 @contextmanager
@@ -192,29 +232,26 @@ def locked_ml_import():
 def load_sentence_transformer(model_name: str, **kwargs) -> SentenceTransformer:
     """Load a SentenceTransformer model, suppressing benign load warnings.
 
-    Without ``local_files_only=True`` the files are downloaded first, outside
-    ``MODEL_CONSTRUCTION_LOCK``, and the model is then built from the cache
-    under the lock. A bare name such as ``"all-MiniLM-L6-v2"`` is fetched from
-    the ``sentence-transformers`` organisation, as SentenceTransformer itself
-    resolves it.
+    Loads from the local cache when possible, as
+    :func:`from_pretrained_local_first` does. A bare name such as
+    ``"all-MiniLM-L6-v2"`` is fetched from the ``sentence-transformers``
+    organisation, as SentenceTransformer itself resolves it.
 
     Args:
         model_name: Hub id or bare sentence-transformers model name.
-        **kwargs: Passed to ``SentenceTransformer`` (``device``, ``revision``,
-            ``local_files_only``).
+        **kwargs: Passed to ``SentenceTransformer`` (``device``, ``revision``).
     """
-    if not kwargs.get("local_files_only"):
-        repo_id = (
-            model_name if "/" in model_name else f"sentence-transformers/{model_name}"
-        )
-        _download_repo(repo_id, kwargs.get("revision"))
-        kwargs["local_files_only"] = True
-    with MODEL_CONSTRUCTION_LOCK, quiet_transformers_load_report():
-        # Local import: see _transformers_logging() for why the ML stack is not
-        # imported at module scope.
-        from sentence_transformers import SentenceTransformer
 
-        return SentenceTransformer(model_name, **kwargs)
+    def build():
+        with MODEL_CONSTRUCTION_LOCK, quiet_transformers_load_report():
+            # Local import: see _transformers_logging() for why the ML stack is
+            # not imported at module scope.
+            from sentence_transformers import SentenceTransformer
+
+            return SentenceTransformer(model_name, local_files_only=True, **kwargs)
+
+    repo_id = model_name if "/" in model_name else f"sentence-transformers/{model_name}"
+    return _build_local_first(repo_id, kwargs.get("revision"), build)
 
 
 def loaded_module(name: str) -> ModuleType | None:
