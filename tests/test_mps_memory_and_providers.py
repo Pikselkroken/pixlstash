@@ -877,3 +877,23 @@ def test_device_memory_telemetry_is_silent_without_an_accelerator(monkeypatch):
 
     assert collect_vram_from_torch(payload) is False
     assert payload == {}
+
+
+@pytest.mark.parametrize(
+    "system, node_exists, expected",
+    [("Linux", True, True), ("Linux", False, False), ("Darwin", True, False)],
+    ids=["linux-amd", "linux-other", "mac"],
+)
+def test_an_amd_host_is_known_by_its_rocm_driver(
+    system, node_exists, expected, monkeypatch
+):
+    """WD14 names the ONNX Runtime build to install from this, so an AMD box
+    is not sent to the NVIDIA one. It must answer without torch."""
+    monkeypatch.setattr(accelerator.platform, "system", lambda: system)
+    monkeypatch.setattr(
+        accelerator.os.path,
+        "exists",
+        lambda path: node_exists and path == "/dev/kfd",
+    )
+
+    assert accelerator.is_amd_gpu_host() is expected

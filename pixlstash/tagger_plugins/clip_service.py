@@ -21,6 +21,7 @@ from typing import Optional
 import numpy as np
 from PIL import Image
 
+from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
 from pixlstash.utils.accelerator import (
     coreml_cache_dir,
     is_accelerated,
@@ -167,7 +168,9 @@ def _load_sessions(device: str):
     providers = onnx_execution_providers(
         device,
         ort.get_available_providers(),
-        cuda_options={"cudnn_conv_algo_search": "HEURISTIC"},
+        cuda_options=VramBudget(device).ort_cuda_provider_options(
+            ORT_ARENA_SHARE["clip"]
+        ),
         coreml_cache=_coreml_cache() if is_accelerated(device) else None,
     )
     visual = ort.InferenceSession(visual_path, providers=providers)

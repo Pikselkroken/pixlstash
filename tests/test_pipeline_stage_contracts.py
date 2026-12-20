@@ -141,6 +141,8 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         "inference/anime_face_detector.py",
         "studio_figures/figures.py",
         "studio_figures/swap.py",
+        "tagger_plugins/clip_service.py",
+        "tagger_plugins/sbert.py",
         "tagger_plugins/wd14.py",
         "tasks/face_extraction_task.py",
         "utils/insightface_landmarks.py",
@@ -166,6 +168,9 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         for rel, entries in by_file.items()
     }
     assert kinds["tagger_plugins/wd14.py"] == ["ladder"], kinds
+    # Search's two encoders: each half of CLIP is a session, SBERT is one.
+    assert kinds["tagger_plugins/clip_service.py"] == ["ladder", "ladder"], kinds
+    assert kinds["tagger_plugins/sbert.py"] == ["ladder"], kinds
     assert kinds["inference/anime_face_detector.py"] == ["ladder"], kinds
     assert kinds["tasks/face_extraction_task.py"] == ["cpu", "cuda-budgeted"], kinds
     assert kinds["utils/insightface_landmarks.py"] == ["cpu"], kinds
@@ -189,6 +194,13 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         "the budget's options have to reach the ladder, or WD14's arena is "
         "unbounded with nothing at the session to show it"
     )
+    # CLIP and SBERT pick through the ladder too, handed the budget's options
+    # for their (uncapped) share, so a cap set there reaches them.
+    for rel, share in (("clip_service.py", "clip"), ("sbert.py", "sbert")):
+        source = (PACKAGE / "tagger_plugins" / rel).read_text()
+        assert "providers = onnx_execution_providers(" in source, rel
+        assert "cuda_options=VramBudget(device).ort_cuda_provider_options(" in source
+        assert f'ORT_ARENA_SHARE["{share}"]' in source, rel
     # The drawn-face detector's one site goes through the same ladder, handed
     # the engine's budget.
     anime_source = (PACKAGE / "inference" / "anime_face_detector.py").read_text()
@@ -223,18 +235,19 @@ def test_the_wd14_session_says_so_when_it_did_not_get_the_accelerator(monkeypatc
     )
 
     # The session asked for CUDA and got CPU: that must be said out loud.
+    monkeypatch.setattr(wd14_module, "is_amd_gpu_host", lambda: False)
     service._ort_sess = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
     service._warn_if_the_session_fell_back_to_cpu()
     assert len(warnings) == 1, warnings
     assert "CPUExecutionProvider" in warnings[0]
     assert "onnxruntime-gpu" in warnings[0][-1]
 
-    # ROCm torch also says "cuda": it must not be sent to the NVIDIA wheel.
-    monkeypatch.setattr(wd14_module.torch.version, "hip", "6.4", raising=False)
+    # ROCm also says "cuda": an AMD host must not be sent to the NVIDIA wheel.
+    monkeypatch.setattr(wd14_module, "is_amd_gpu_host", lambda: True)
     service._warn_if_the_session_fell_back_to_cpu()
     assert "onnxruntime-migraphx" in warnings[-1][-1], warnings[-1]
     assert "onnxruntime-gpu" not in warnings[-1][-1]
-    monkeypatch.setattr(wd14_module.torch.version, "hip", None, raising=False)
+    monkeypatch.setattr(wd14_module, "is_amd_gpu_host", lambda: False)
     warnings.pop()
 
     # The positive control: a session that did get CUDA stays quiet, or the

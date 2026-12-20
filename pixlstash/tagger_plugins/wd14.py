@@ -11,7 +11,6 @@ import threading
 
 import numpy as np
 import onnxruntime as ort
-import torch
 from tqdm import tqdm
 
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
@@ -20,6 +19,7 @@ from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import (
     CUDA,
     coreml_cache_dir,
+    is_amd_gpu_host,
     is_accelerated,
     normalise_device,
     onnx_execution_providers,
@@ -173,7 +173,7 @@ class WD14Service:
             preloaded_map: Optional ``{str_path: preprocessed_array}``
                 mapping for images already pre-processed by
                 :meth:`ImageLoadingDatasetPrepper._preprocess_image`.
-                These bypass the DataLoader.
+                These bypass the loader threads.
 
         Returns:
             Dict mapping each path to its list of tags.
@@ -203,7 +203,7 @@ class WD14Service:
         # enabled meant every image was decoded on the calling thread. It also
         # duplicated a fallback that already exists: `_run_dataloader` passes a
         # timeout whenever workers are in play, so a stalled worker surfaces as
-        # a RuntimeError and is retried at num_workers=0 rather than hanging.
+        # a RuntimeError and is retried on the calling thread rather than hanging.
         worker_count = min(
             inference_batch_size,
             os.cpu_count() // 2 or 1,
@@ -220,7 +220,7 @@ class WD14Service:
             all_results,
         )
 
-        # Run DataLoader-based inference on remaining paths.
+        # Load the remaining paths on threads and run inference on them.
         b_imgs, failed = self._run_dataloader(
             remaining_paths,
             stop_event,
@@ -339,8 +339,8 @@ class WD14Service:
             return
         if normalise_device(self._device) != CUDA:
             remedy = "pip install --upgrade onnxruntime"
-        elif getattr(torch.version, "hip", None):
-            # ROCm torch answers as "cuda"; the NVIDIA wheel is no use here.
+        elif is_amd_gpu_host():
+            # ROCm also answers as "cuda"; the NVIDIA wheel is no use here.
             remedy = (
                 "pip uninstall -y onnxruntime && pip install onnxruntime-migraphx "
                 "(needs MIGraphX from your ROCm install)"
@@ -444,10 +444,6 @@ class WD14Service:
         return result
 
     @staticmethod
-    def _collate_fn_remove_corrupted(batch: list) -> list:
-        return [x for x in batch if x is not None]
-
-    @staticmethod
     def _flatten_data_entry(data_entry) -> list:
         flat_data = []
         for item in data_entry:
@@ -534,7 +530,10 @@ class WD14Service:
         worker_count: int,
         out_results: dict,
     ):
-        from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
+        from pixlstash.image_loading_dataset_prepper import (
+            ImageLoadingDatasetPrepper,
+            iter_batches,
+        )
 
         if not remaining_paths:
             return [], False
@@ -546,14 +545,10 @@ class WD14Service:
         )
 
         def make_loader(workers, timeout):
-            dataset = ImageLoadingDatasetPrepper(remaining_paths)
-            return torch.utils.data.DataLoader(
-                dataset,
-                batch_size=inference_batch_size,
-                shuffle=False,
-                num_workers=workers,
-                collate_fn=self._collate_fn_remove_corrupted,
-                drop_last=False,
+            return iter_batches(
+                ImageLoadingDatasetPrepper(remaining_paths),
+                inference_batch_size,
+                workers=workers,
                 timeout=timeout,
             )
 

@@ -38,6 +38,10 @@ ORT_ARENA_SHARE = {
     # None: the drawn-face detector is a 12 MB YOLOv8 nano run one picture at
     # a time at 640 px, so its arena stays small - InsightFace's case.
     "anime_face": None,
+    # None: CLIP runs one image or one text at a time (its export takes a
+    # batch of one) and SBERT 32 short texts, so both arenas stay small.
+    "clip": None,
+    "sbert": None,
 }
 
 #: WD14's **process** VRAM in MiB: everything the tagger costs the card once

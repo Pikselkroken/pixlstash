@@ -386,6 +386,25 @@ def is_apple_silicon() -> bool:
     return platform.system() == "Darwin" and platform.machine() == "arm64"
 
 
+#: ROCm's compute device node. The ``amdgpu`` kernel driver creates it on any
+#: Linux host with an AMD GPU that ROCm can drive; nothing else does.
+_ROCM_COMPUTE_NODE = "/dev/kfd"
+
+
+def is_amd_gpu_host() -> bool:
+    """Return whether this is a Linux host with an AMD GPU that ROCm can drive.
+
+    Asked of the driver rather than of torch, so it answers in a process that
+    never loads torch. Used to name the right ONNX Runtime build when a GPU
+    session fell back to the CPU: an AMD box must not be told to install the
+    NVIDIA one.
+
+    Returns:
+        ``True`` when ROCm's compute device node exists.
+    """
+    return platform.system() == "Linux" and os.path.exists(_ROCM_COMPUTE_NODE)
+
+
 def physical_memory_mb() -> int:
     """Return this machine's installed RAM in MiB, or ``0`` when unreadable.
 

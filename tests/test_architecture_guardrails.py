@@ -3030,17 +3030,18 @@ def test_server_import_pulls_no_ml_libraries():
 
 
 def test_ml_import_probe_has_teeth():
-    """Meta-check: the probe must actually DETECT a module that loads torch.
+    """Meta-check: the probe must actually DETECT a module that loads an ML library.
 
     Without this, `test_server_import_pulls_no_ml_libraries` could pass simply
     because the probe never observes anything. `wd14` deliberately keeps its
-    module-scope ML imports (it is off the server's import path), so it is a
-    stable positive control.
+    module-scope `onnxruntime` import (it is off the server's import path), so
+    it is a stable positive control. It no longer imports torch, which is on
+    its way out of the runtime, so torch is not what is asked for.
     """
     loaded = _ml_modules_loaded_by("pixlstash.tagger_plugins.wd14")
-    assert "torch" in loaded and "onnxruntime" in loaded, (
+    assert "onnxruntime" in loaded, (
         "the ML-import probe failed to notice a module that definitely imports "
-        f"torch and onnxruntime; it reported {loaded}"
+        f"onnxruntime; it reported {loaded}"
     )
 
 

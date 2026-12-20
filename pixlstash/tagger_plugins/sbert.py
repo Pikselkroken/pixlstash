@@ -15,6 +15,7 @@ import threading
 
 import numpy as np
 
+from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
 from pixlstash.utils.accelerator import (
     MPS,
     is_accelerated,
@@ -67,7 +68,13 @@ def _load_encoder(device: str):
         # CoreML compiles a graph per input shape, and every batch of texts has
         # a new length. The model is 90 MB; the CPU is the safer place on a Mac.
         device = "cpu"
-    providers = onnx_execution_providers(device, ort.get_available_providers())
+    providers = onnx_execution_providers(
+        device,
+        ort.get_available_providers(),
+        cuda_options=VramBudget(device).ort_cuda_provider_options(
+            ORT_ARENA_SHARE["sbert"]
+        ),
+    )
     session = ort.InferenceSession(onnx_path, providers=providers)
     if is_accelerated(device) and session.get_providers()[0] == "CPUExecutionProvider":
         logger.warning(
