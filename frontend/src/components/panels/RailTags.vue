@@ -1462,21 +1462,18 @@ const query = computed(() => normaliseTag(draft.value));
 const suggestions = computed(() => {
   if (!query.value) return [];
   const coverage = new Map(
-    applied.value.map((t) => [t.name.toLowerCase(), t.count]),
+    applied.value.map((t) => [normaliseTag(t.name), t.count]),
   );
   const total = totalWithTagData.value;
   return library.value
     .filter((item) => {
-      const tag = String(item?.tag || "").toLowerCase();
-      return (
-        normaliseTag(item?.tag).startsWith(query.value) &&
-        coverage.get(tag) !== total
-      );
+      const tag = normaliseTag(item?.tag);
+      return tag.startsWith(query.value) && coverage.get(tag) !== total;
     })
     .sort((a, b) => (b.count || 0) - (a.count || 0))
     .slice(0, SUGGESTIONS)
     .map((item) => {
-      const on = coverage.get(item.tag.toLowerCase());
+      const on = coverage.get(normaliseTag(item.tag));
       return {
         tag: item.tag,
         note: on ? `${on}/${total}` : (item.count || 0).toLocaleString(),

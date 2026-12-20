@@ -1125,6 +1125,26 @@ describe("the library's tag list", () => {
     expect(optionTexts(wrapper)).toEqual(["film noir2Tab"]);
   });
 
+  it("offers no other spelling of a tag the whole selection has", async () => {
+    notifySessionReset("test");
+    vi.mocked(listTags).mockResolvedValueOnce([
+      { tag: "long hair", count: 9 },
+      { tag: "long_hair", count: 4 },
+      { tag: "long_sleeves", count: 2 },
+    ]);
+    bulkFetchTags.mockReset().mockResolvedValue([
+      { id: 1, tags: [{ id: 11, tag: "long hair" }] },
+      { id: 2, tags: [{ id: 21, tag: "long_hair" }] },
+    ]);
+    const wrapper = await mountTags([1, 2]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    await input.setValue("long");
+    await flush();
+
+    expect(optionTexts(wrapper)).toEqual(["long_sleeves2Tab"]);
+  });
+
   it("keeps a just-added tag when the mount's older read lands last", async () => {
     let answerMount;
     vi.mocked(listTags)

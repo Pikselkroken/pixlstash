@@ -36,8 +36,9 @@ class CaptionUtils:
     def sanitise_tag(tag: str) -> str:
         """Return a human-readable form of a WD14 tag.
 
-        Replaces underscores with spaces and strips surrounding whitespace,
-        preserving the original tag vocabulary that diffusion users expect.
+        The stored form of ``normalise_tag``, so a tag a model writes is the
+        same string as that tag typed by hand. Underscores become spaces, and
+        the tag vocabulary that diffusion users expect is kept.
 
         Args:
             tag: Raw WD14 tag string, e.g. ``'1girl'`` or ``'open_mouth'``.
@@ -45,7 +46,7 @@ class CaptionUtils:
         Returns:
             Sanitised tag string, e.g. ``'open mouth'``.
         """
-        return tag.replace("_", " ").strip().lower()
+        return normalise_tag(tag)
 
     @staticmethod
     def build_tag_caption(picture, tag_format: str = "spaces") -> str:
