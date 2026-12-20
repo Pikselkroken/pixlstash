@@ -1663,7 +1663,10 @@ Four properties are load-bearing:
 - **Installing never deletes before it has the replacement.** The copy is staged
   as `_<name>.installing` beside the destination and moved into place, so a copy
   that fails part-way leaves the previous plugin intact; the leading underscore
-  keeps the staging entry out of both registries' scans. Installing a plugin
+  keeps the staging entry out of both registries' scans. The old copy is moved
+  into a `_replaced-…` folder beside it, not deleted, until the new one is in
+  place, and is moved back if that fails. `remove` works the same way, so a
+  plugin whose file cannot be deleted stays whole. Installing a plugin
   over itself (`install <the installed path> --force`, which a tab-completion
   makes easy) is refused outright rather than deleting the only copy.
 

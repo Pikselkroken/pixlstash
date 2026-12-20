@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as metadata_version
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Iterator
 from urllib.parse import urlparse
 
@@ -713,6 +713,50 @@ def plan_install(root: Path, *, strict: bool = False) -> InstallPlan:
     )
 
 
+@contextmanager
+def _set_aside(paths: list[Path], folder: Path) -> Iterator[None]:
+    """Move *paths* out of use for the block, and delete them once it succeeds.
+
+    A delete can stop part-way, on a file Windows has open or may not remove,
+    and then leaves half a plugin. A rename is all or nothing, so the old
+    plugin goes back whole when a move or the block itself fails. The folder
+    they wait in starts with an underscore, which no plugin scan reads.
+    """
+    if not paths:
+        yield
+        return
+    aside = Path(mkdtemp(prefix="_replaced-", dir=folder))
+    moved: list[Path] = []
+    try:
+        for path in paths:
+            path.replace(aside / path.name)
+            moved.append(path)
+        yield
+    except BaseException:
+        for path in moved:
+            try:
+                (aside / path.name).replace(path)
+            except OSError as exc:
+                logger.error(
+                    "Could not put %s back. The plugin is kept at %s: %s",
+                    path,
+                    aside / path.name,
+                    exc,
+                )
+        if not any(aside.iterdir()):
+            aside.rmdir()
+        raise
+    try:
+        shutil.rmtree(aside)
+    except OSError as exc:
+        logger.warning(
+            "The old plugin files in %s are no longer used but could not all "
+            "be deleted. Delete that folder yourself: %s",
+            aside,
+            exc,
+        )
+
+
 def install(plan: InstallPlan, *, force: bool = False) -> None:
     """Copy the planned source into place, refusing to clobber by accident."""
     # Both shapes are checked, not just the one being written: a plugin that
@@ -759,12 +803,8 @@ def install(plan: InstallPlan, *, force: bool = False) -> None:
         else:
             shutil.copy2(plan.source, staged)
 
-        for path in existing:
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink()
-        staged.replace(plan.destination)
+        with _set_aside(existing, plan.destination.parent):
+            staged.replace(plan.destination)
     except OSError as exc:
         if staged.exists():
             shutil.rmtree(staged, ignore_errors=True) if staged.is_dir() else (
@@ -1421,8 +1461,9 @@ def resolve_removal(name: str, kind: str | None = None) -> tuple[str, Path]:
 
 
 def remove(path: Path) -> None:
-    """Delete an installed plugin file or folder."""
-    if path.is_dir():
-        shutil.rmtree(path)
-    else:
-        path.unlink()
+    """Delete an installed plugin file or folder, or leave it whole and raise."""
+    try:
+        with _set_aside([path], path.parent):
+            pass
+    except OSError as exc:
+        raise PluginError(f"could not remove {path}: {exc}") from exc

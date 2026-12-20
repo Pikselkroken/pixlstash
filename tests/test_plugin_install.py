@@ -189,6 +189,73 @@ def test_a_failed_copy_leaves_the_previous_plugin_in_place(
     assert "My Filter" in installed.read_text(encoding="utf-8")
 
 
+def _file_in_use(monkeypatch, folder: Path) -> None:
+    """Make *folder* behave as on Windows while something in it is open.
+
+    The folder cannot be renamed, and a delete removes the other files before
+    it stops.
+    """
+    real_rmtree, real_replace = plugin_install.shutil.rmtree, Path.replace
+
+    def rmtree(path, *args, **kwargs):
+        if Path(path) == folder:
+            (folder / "__init__.py").unlink()
+            raise PermissionError(13, "in use", str(folder / "model.bin"))
+        return real_rmtree(path, *args, **kwargs)
+
+    def replace(self, target):
+        if self == folder:
+            raise PermissionError(13, "in use", str(folder))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(plugin_install.shutil, "rmtree", rmtree)
+    monkeypatch.setattr(Path, "replace", replace)
+
+
+def test_a_replace_that_cannot_clear_the_old_plugin_leaves_it_whole(
+    tmp_path, plugin_root, monkeypatch
+):
+    """The old folder used to be half deleted, and the new copy thrown away."""
+    user = plugin_root / "tagger-plugins" / "user"
+    installed = user / "my_captioner"
+    _write(installed / "__init__.py", CAPTIONER)
+    _write(installed / "model.bin", "weights")
+    folder = tmp_path / "pkg"
+    _write(folder / "__init__.py", CAPTIONER + "\n# newer\n")
+    _file_in_use(monkeypatch, installed)
+
+    assert _install(folder, "--force") == cli.EXIT_REFUSED
+    assert (installed / "__init__.py").read_text(encoding="utf-8") == CAPTIONER
+    assert (installed / "model.bin").is_file()
+    assert [entry.name for entry in user.iterdir()] == ["my_captioner"]
+
+
+def test_a_new_plugin_that_cannot_be_moved_in_puts_the_old_one_back(
+    tmp_path, plugin_root, monkeypatch
+):
+    user = plugin_root / "tagger-plugins" / "user"
+    _write(user / "my_captioner" / "__init__.py", CAPTIONER)
+    _write(user / "my_captioner.py", CAPTIONER)
+    folder = tmp_path / "pkg"
+    _write(folder / "__init__.py", CAPTIONER + "\n# newer\n")
+    real_replace = Path.replace
+
+    def replace(self, target):
+        if self.name.endswith(".installing"):
+            raise PermissionError(13, "in use", str(self))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+
+    assert _install(folder, "--force") == cli.EXIT_REFUSED
+    assert sorted(entry.name for entry in user.iterdir()) == [
+        "my_captioner",
+        "my_captioner.py",
+    ]
+    installed = user / "my_captioner" / "__init__.py"
+    assert installed.read_text(encoding="utf-8") == CAPTIONER
+
+
 def test_force_replaces_the_other_shape_too(tmp_path, plugin_root):
     """A folder install must not leave the old single-module behind."""
     stale = plugin_root / "tagger-plugins" / "user" / "my_captioner.py"
@@ -871,6 +938,20 @@ def test_remove_deletes_a_folder(plugin_root):
     _write(installed / "__init__.py", CAPTIONER)
     assert cli.main(["plugins", "remove", "my_captioner", "--yes"]) == cli.EXIT_OK
     assert not installed.exists()
+
+
+def test_a_remove_that_cannot_finish_leaves_the_plugin_whole(
+    plugin_root, monkeypatch, capsys
+):
+    installed = plugin_root / "tagger-plugins" / "user" / "my_captioner"
+    _write(installed / "__init__.py", CAPTIONER)
+    _write(installed / "model.bin", "weights")
+    _file_in_use(monkeypatch, installed)
+
+    assert cli.main(["plugins", "remove", "my_captioner", "--yes"]) == cli.EXIT_REFUSED
+    assert "could not remove" in capsys.readouterr().err
+    assert (installed / "__init__.py").is_file()
+    assert [entry.name for entry in installed.parent.iterdir()] == ["my_captioner"]
 
 
 def test_remove_says_the_built_in_comes_back(plugin_root, capsys):
