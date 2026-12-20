@@ -1192,12 +1192,14 @@ async function startFromSetup(accel: Accel | null, navigate: boolean): Promise<v
 /**
  * Ask, when the start window closes with the server still starting (a library
  * upgrade holds the window open), whether to keep waiting or quit. `settled`
- * closes the box when the start ends another way while it is up. It is attached
- * to the window when there is one: on macOS a box without a parent blocks the
- * main process, and with it the polling and the server's log pipes.
+ * closes the box when the start ends another way while it is up. With no window
+ * (on macOS the user can close it and leave the app running) the start just
+ * goes on, and the question waits for the next deadline: a box without a parent
+ * blocks the main process there, and with it the polling and the log pipes.
  */
 async function askKeepWaiting(settled: AbortSignal): Promise<boolean> {
-  const options: Electron.MessageBoxOptions = {
+  if (!mainWindow) return true;
+  const result = await dialog.showMessageBox(mainWindow, {
     type: 'question',
     title: 'PixlStash',
     message: 'PixlStash is still starting',
@@ -1209,10 +1211,7 @@ async function askKeepWaiting(settled: AbortSignal): Promise<boolean> {
     cancelId: 1,
     noLink: true,
     signal: settled,
-  };
-  const result = mainWindow
-    ? await dialog.showMessageBox(mainWindow, options)
-    : await dialog.showMessageBox(options);
+  });
   if (settled.aborted) return false;
   if (result.response === 1) app.quit();
   return result.response === 0;
