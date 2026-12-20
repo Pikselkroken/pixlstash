@@ -73,6 +73,8 @@ import piexif
 from PIL import Image, ImageOps, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.atomic_write import replace_file
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -185,6 +187,7 @@ def read_orientation(file_path: str) -> int:
     :data:`ORIENTATION_NORMAL`, which is what the decoders assume anyway.
     """
     try:
+        require_regular_file(file_path)
         with Image.open(file_path) as img:
             value = (img.getexif() or {}).get(ORIENTATION_TAG, ORIENTATION_NORMAL)
     except Exception as exc:
@@ -254,10 +257,20 @@ def exif_transposed(img: Image.Image) -> Image.Image:
     """``ImageOps.exif_transpose(img)``, or a copy of *img* as stored and
     without its EXIF block when that does not parse, as for an image without
     one. A block that parses but does not write back gives a turned copy whose
-    block holds no tags. Pillow raises on the first ``getexif()`` of an image
-    only, so call this before anything else reads the EXIF of *img*."""
+    block holds no tags."""
     try:
         exif = img.getexif()
+        # Pillow parses the block once per image and answers every later
+        # getexif() from that parse, so only the first read raises, and its
+        # JPEG reader may have made that read on open. A fresh parse of the
+        # bytes getexif() reads raises whatever read them first.
+        raw = img.info.get("exif")
+        if raw is None and "Raw profile type exif" in img.info:
+            raw = bytes.fromhex(
+                "".join(img.info["Raw profile type exif"].split("\n")[3:])
+            )
+        if raw is not None:
+            Image.Exif().load(raw)
     except EXIF_PARSE_ERRORS as exc:
         _warn_exif_does_not_parse(img, exc)
         copy = img.copy()
@@ -376,7 +389,7 @@ def write_orientation(file_path: str, orientation: int) -> None:
             # descriptor rather than the name. Nothing can be substituted for a
             # descriptor we already hold.
             _carry_file_identity(file_path, temp_path, handle.fileno())
-        os.replace(temp_path, file_path)
+        replace_file(temp_path, file_path)
     except Exception:
         # Leaving a stray temp beside a user's photo would show up in their
         # folder and in the next scan, so clean up before re-raising.
@@ -541,7 +554,7 @@ def _png_with_orientation(data: bytes, orientation: int) -> bytes:
     and everything else. Only the ``eXIf`` chunk is replaced, and it is placed
     before the first ``IDAT`` as the spec requires.
     """
-    payload = _exif_payload(orientation)
+    payload = _png_exif_body(data, orientation)
     out = bytearray(data[: len(_PNG_SIGNATURE)])
     written = False
 
@@ -562,3 +575,34 @@ def _png_with_orientation(data: bytes, orientation: int) -> bytes:
     if not written:
         raise ValueError("Not a usable PNG: no IDAT chunk to place an eXIf before")
     return bytes(out)
+
+
+def _png_exif_body(data: bytes, orientation: int) -> bytes:
+    """The body of the ``eXIf`` chunk that gives the PNG *data* *orientation*.
+
+    The PNG's own block is edited, so every other tag is kept, as in a JPEG.
+    A PNG without one, or whose block does not parse or write back, gets the
+    orientation alone. The body is the TIFF block without the ``Exif`` prefix
+    that opens a JPEG's block: an ``eXIf`` chunk does not carry it, and piexif,
+    which dates the picture, cannot read a chunk that does.
+    """
+    existing = next(
+        (body for chunk_type, body in _iter_png_chunks(data) if chunk_type == b"eXIf"),
+        None,
+    )
+    exif = Image.Exif()
+    try:
+        if existing is not None:
+            exif.load(existing)
+        exif[ORIENTATION_TAG] = orientation
+        block = exif.tobytes()
+    # OverflowError: tobytes() follows a sub-IFD offset too large to seek to.
+    except EXIF_PARSE_ERRORS + EXIF_WRITE_ERRORS + (OverflowError,) as exc:
+        logger.warning(
+            "EXIF in a rotated PNG does not parse or write back (%s: %s); "
+            "it keeps the orientation alone",
+            type(exc).__name__,
+            exc,
+        )
+        block = _exif_payload(orientation)
+    return block.removeprefix(b"Exif\x00\x00")

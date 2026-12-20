@@ -52,7 +52,8 @@ export async function listTokens() {
  * returned ONCE, in this response - it cannot be read back later.
  *
  * @param {Object} body - `scope`, optional `description`, `resource_type`,
- *   `resource_id`, `expires_at`, `include_attachments`, `watermark`.
+ *   `resource_id`, `expires_at`, `include_attachments`, `watermark`,
+ *   `strip_metadata` (on for a new share link unless sent false).
  * @returns {Promise<Object>} the response body, whose `token` is the secret.
  */
 export async function createToken(body) {
@@ -62,7 +63,7 @@ export async function createToken(body) {
 /**
  * Patch a token's editable settings.
  * @param {number|string} id
- * @param {Object} body - only the keys to change (e.g. `{ watermark }`).
+ * @param {Object} body - only the keys to change (`watermark`, `strip_metadata`).
  * @returns {Promise<Object>} the response body.
  */
 export async function patchToken(id, body) {

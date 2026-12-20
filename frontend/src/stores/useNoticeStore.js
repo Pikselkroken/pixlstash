@@ -14,7 +14,7 @@ import { computed, ref } from "vue";
 //                           unseen (the very bug this store exists to prevent)
 //   §9.3 pause/resume     - WCAG 2.2.1, with remaining-time bookkeeping
 //   §9.4 action contract  - invoking an action dismisses unless it returns
-//                           false; any notice with an action is sticky
+//                           false; a notice with an action gets a longer window
 //   §9.5 empty text       - refused and logged, not rendered as a blank card
 //
 // Everything the store deliberately does NOT grow: a title, a second action, or
@@ -23,10 +23,10 @@ import { computed, ref } from "vue";
 
 const LEVELS = new Set(["info", "success", "warning", "error"]);
 
-// Default auto-dismiss (ms) per level (spec §6). An error gets the longest
-// window, not a sticky one: a card that never leaves piles up behind the next
-// attempt. The hover / focus / hidden-tab pause (§9.3) keeps it up while it is
-// being read, and a caller passing `timeout: 0` still gets a sticky card.
+// Default auto-dismiss (ms) per level (spec §6). No notice is ever sticky
+// (#3668): a card that never leaves piles up behind the next one and has to be
+// closed by hand. The hover / focus / hidden-tab pause (§9.3) keeps a card up
+// while it is being read, and its countdown bar shows how long it has left.
 export const DEFAULT_TIMEOUTS = {
   info: 4000,
   success: 3000,
@@ -44,34 +44,45 @@ const READ_TIME_BASE_MS = 2000;
 const READ_TIME_PER_CHAR_MS = 60;
 const READ_TIME_CEILING_MS = 12000;
 
+// Spec §6 rule 1 - the default window for a card with an action. Long enough to
+// reach the button by mouse or keyboard; hover and focus pause it from there.
+export const ACTION_TIMEOUT_MS = 10000;
+
 /**
- * Effective auto-dismiss for a notice, in ms. `0` means sticky.
- * Exported for unit tests and for callers that need to reason about it.
+ * Effective auto-dismiss for a notice, in ms. Always positive: no notice is
+ * sticky (#3668). Exported for unit tests and for callers that need to reason
+ * about it.
  *
  * @param {Object} options
  * @param {number} options.baseTimeout - the level default or an explicit override.
  * @param {string} options.text - the message (drives the reading-time floor).
- * @param {boolean} options.hasAction - an action makes a notice sticky by DEFAULT.
+ * @param {boolean} options.hasAction - an action raises the default window to
+ *   `ACTION_TIMEOUT_MS`.
  * @param {boolean} options.explicit - `baseTimeout` came from the caller, not from
  *   the level default. An explicit window outranks the action rule and is not
  *   capped by the reading-time ceiling - see below.
- * @returns {number} milliseconds, or 0 for sticky.
+ * @param {string} [options.level='info'] - the level whose default replaces a
+ *   window that is not a positive number.
+ * @returns {number} milliseconds, always > 0.
  */
 export function resolveTimeout({
   baseTimeout,
   text = "",
   hasAction = false,
   explicit = false,
+  level = "info",
 }) {
-  // An explicit 0 still means sticky, whoever asked for it.
-  if (explicit && (!baseTimeout || baseTimeout <= 0)) return 0;
+  // A window of 0 or less used to mean sticky. That is gone: such a card had
+  // to be closed by hand (#3668). Fall back to the level's default instead.
+  const valid = Number.isFinite(baseTimeout) && baseTimeout > 0;
+  let base = valid
+    ? baseTimeout
+    : (DEFAULT_TIMEOUTS[level] ?? DEFAULT_TIMEOUTS.info);
   // §6 rule 1: a 3s window to hit "Undo" fails WCAG 2.2.1 and common sense, so
-  // an action defaults to sticky. It is a DEFAULT, not a law: a card whose
-  // sentence is about the current state should not outlive that state, and a
-  // long window with the hover/focus pause (§9.3) satisfies 2.2.1 on its own.
-  // The caller has to say so deliberately.
-  if (hasAction && !explicit) return 0;
-  if (!baseTimeout || baseTimeout <= 0) return 0;
+  // an action gets a longer default window. A caller may still choose its own.
+  if (hasAction && !(explicit && valid)) {
+    base = Math.max(base, ACTION_TIMEOUT_MS);
+  }
   // The ceiling caps the COMPUTED reading time. It must not cap a window the
   // caller chose on purpose - that is how a deliberate 30s instruction card
   // silently became 12s.
@@ -79,7 +90,7 @@ export function resolveTimeout({
     READ_TIME_CEILING_MS,
     READ_TIME_BASE_MS + READ_TIME_PER_CHAR_MS * text.length,
   );
-  return Math.max(baseTimeout, readingTime);
+  return Math.max(base, readingTime);
 }
 
 export const useNoticeStore = defineStore("notice", () => {
@@ -123,7 +134,7 @@ export const useNoticeStore = defineStore("notice", () => {
       notice.countdown = {
         run: nextRun++,
         ms: remaining,
-        from: notice.timeout > 0 ? remaining / notice.timeout : 1,
+        from: remaining / notice.timeout,
       };
     }
   }
@@ -134,11 +145,11 @@ export const useNoticeStore = defineStore("notice", () => {
 
   /**
    * Start (or restart) a visible notice's countdown from its banked `remaining`.
-   * No-op for sticky notices, paused notices, and notices that aren't visible.
+   * No-op for paused notices and notices that aren't visible.
    */
   function startTimer(id) {
     const notice = notices.value.find((n) => n.id === id);
-    if (!notice || notice.timeout <= 0) return;
+    if (!notice) return;
     if (!isVisible(id)) return; // §9.2 - never run a timer off-screen.
     const entry = timers.get(id) ?? {
       handle: null,
@@ -222,7 +233,6 @@ export const useNoticeStore = defineStore("notice", () => {
   function reconcileTimers() {
     const visibleIds = new Set(visible.value.map((n) => n.id));
     for (const notice of notices.value) {
-      if (notice.timeout <= 0) continue;
       const entry = timers.get(notice.id);
 
       if (visibleIds.has(notice.id)) {
@@ -298,9 +308,10 @@ export const useNoticeStore = defineStore("notice", () => {
    * @param {Object} opts
    * @param {'info'|'success'|'warning'|'error'} [opts.level='info']
    * @param {string} opts.text - the message. Empty text is refused (§9.5).
-   * @param {number} [opts.timeout] - auto-dismiss ms; 0 = sticky. Defaults per
-   *   level, then raised by the reading-time floor. An `action` forces 0 unless
-   *   this is passed explicitly, which overrides that default (§6 rule 1).
+   * @param {number} [opts.timeout] - auto-dismiss ms. Defaults per level, then
+   *   raised by the reading-time floor. An `action` raises the default to
+   *   `ACTION_TIMEOUT_MS` unless this is passed explicitly (§6 rule 1). A value
+   *   of 0 or less is ignored: no notice is sticky (#3668).
    * @param {{label: string, handler: Function}} [opts.action] - single optional
    *   action. Invoking it dismisses the notice unless the handler returns false.
    * @param {{icon: string, label: string}} [opts.badge] - a small glyph in
@@ -342,14 +353,14 @@ export const useNoticeStore = defineStore("notice", () => {
       text: message,
       hasAction,
       explicit,
+      level: safeLevel,
     });
 
     // §9.1 - coalesce onto a live notice with the same key. Without a key,
     // §5's rule: the same level and the same text is the same card. A notice
     // carrying an action is left out of that, because a repeat would replace
     // its handler and the first card's Undo would quietly act on the second;
-    // so is one with a different window, or a repeat would turn a card its
-    // caller made sticky into one that expires.
+    // so is one with a different window its caller chose.
     const existing =
       key != null
         ? notices.value.find((n) => n.key === key)
@@ -381,14 +392,12 @@ export const useNoticeStore = defineStore("notice", () => {
       // `globallyPaused` independently.)
       const wasPaused = timers.get(existing.id)?.paused === true;
       clearTimer(existing.id);
-      if (resolved > 0) {
-        timers.set(existing.id, {
-          handle: null,
-          remaining: resolved,
-          startedAt: 0,
-          paused: wasPaused,
-        });
-      }
+      timers.set(existing.id, {
+        handle: null,
+        remaining: resolved,
+        startedAt: 0,
+        paused: wasPaused,
+      });
       reconcileTimers();
       return existing.id;
     }

@@ -138,7 +138,9 @@ from pixlstash.services.stack_membership import (
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
+    InteractiveRescoreRegistry,
     invalidate_on_anchor_change,
+    invalidate_on_anomaly_change,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -368,7 +370,11 @@ def _upsert_verdict(
 
 
 def apply_metadata_union_in_session(
-    session: Session, picture_ids: list[int], stack_id: int
+    session: Session,
+    picture_ids: list[int],
+    stack_id: int,
+    registry: Optional[InteractiveRescoreRegistry] = None,
+    origin_client_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Union tags, membership, score and (where safe) characters across a stack.
 
@@ -381,6 +387,11 @@ def apply_metadata_union_in_session(
         picture_ids: The stack's members.
         stack_id: The stack they were just placed in; the project / set union
             reconciles over the whole stack, not only over the group.
+        registry: The vault's interactive rescore registry, when a user's
+            action runs the union. A member whose smart score the tag copy
+            clears is refreshed in the asking tab as soon as it is scored
+            again, rather than when the whole scoring backlog finishes.
+        origin_client_id: The asking tab, recorded with each such member.
 
     Returns:
         A summary of what changed, for the action receipt.
@@ -412,10 +423,18 @@ def apply_metadata_union_in_session(
         tags_by_picture.setdefault(int(picture_id), set()).add(str(tag))
         union.add(str(tag))
     tags_added = 0
-    for picture_id in picture_ids:
-        for tag in sorted(union - tags_by_picture.get(picture_id, set())):
-            session.add(Tag(picture_id=picture_id, tag=tag))
-            tags_added += 1
+    # A copied flaw tag lets the scorer charge that member's prediction for it.
+    with invalidate_on_anomaly_change(
+        session,
+        picture_ids,
+        context="union duplicate tags",
+        registry=registry,
+        origin_client_id=origin_client_id,
+    ):
+        for picture_id in picture_ids:
+            for tag in sorted(union - tags_by_picture.get(picture_id, set())):
+                session.add(Tag(picture_id=picture_id, tag=tag))
+                tags_added += 1
 
     # --- Score: lift every member to the highest rating in the group ---
     pictures = session.exec(select(Picture).where(Picture.id.in_(picture_ids))).all()
@@ -604,17 +623,23 @@ def _dry_run_summary_in_session(
     row cannot disagree because a scan landed between two queries.
 
     The union is **not** run to work this out - nothing is written and no
-    membership is reconciled. Each figure is derived from the planned verdict:
-    the cover is the group's stored preselection, and a cover "gains" a facet
+    membership is reconciled. Each figure is derived from the planned verdicts,
+    replayed in the run's order: a group whose members an earlier group will
+    have put in one stack is skipped by the run and counted nowhere, and a group
+    an earlier group will have partly stacked takes the cover that stack keeps.
+    Any other group's cover is its stored preselection. A cover "gains" a facet
     when some other member of its group already carries something the cover does
     not (which is exactly what :func:`apply_metadata_union_in_session` would then
-    copy onto it).
+    copy onto it), and a cover from outside the group's members gains nothing.
+    Each applied group's union is replayed as well, so a group sharing members
+    with an earlier one is measured against what they will carry by then.
 
     Returns:
         ``groups_by_tier`` (always keyed by every tier, zero-filled),
         ``pictures``, ``covers_gaining_tags``, ``covers_gaining_score`` and
         ``covers_gaining_metadata`` (the union of the previous two - the row the
-        design's dialog promises).
+        design's dialog promises). The cover figures count distinct covers, since
+        two groups can share one.
 
         ``pictures`` counts the **distinct stack-expanded** set the run would
         move (B4): a group that folds an existing stack in reparents that
@@ -628,7 +653,7 @@ def _dry_run_summary_in_session(
     """
     summary: dict[str, Any] = {
         "groups_by_tier": {tier.value: 0 for tier in DedupTier},
-        "groups": len(groups),
+        "groups": 0,
         "pictures": 0,
         "covers_gaining_tags": 0,
         "covers_gaining_score": 0,
@@ -738,12 +763,37 @@ def _dry_run_summary_in_session(
         if not is_tag_sentinel(tag):
             tags_by_picture[int(picture_id)].add(str(tag))
 
+    # The run's stacking replayed in plan order over stack units (a stack, or a
+    # loose picture as ``-id``, the unit ``live_groups_filter`` counts): an
+    # applied group merges its members' units into one, and that unit keeps the
+    # group's cover in front.
+    parent_unit: dict[int, int] = {}
+    kept_cover: dict[int, int] = {}
+
+    def root_unit(picture_id: int) -> int:
+        stack_id = stack_by_picture.get(picture_id)
+        unit = stack_id if stack_id is not None else -picture_id
+        while unit in parent_unit:
+            # Path halving, so a whole-vault plan keeps its chains short.
+            parent_unit[unit] = parent_unit.get(parent_unit[unit], parent_unit[unit])
+            unit = parent_unit[unit]
+        return unit
+
     # Accumulated DISTINCT, not summed per group: two groups can each name a
     # picture of the same stack, and both would then fold that whole stack in.
     # Summing would promise its members twice.
     moved: set[int] = set()
+    tag_gainers: set[int] = set()
+    score_gainers: set[int] = set()
     for group in groups:
         member_ids = members_by_group.get(int(group.id), [])
+        roots = list(dict.fromkeys(root_unit(pid) for pid in member_ids))
+        if len(roots) < 2:
+            # The run skips it (:func:`_still_poses_a_decision`). Every picture
+            # it names is already in ``moved``, through the group that merged
+            # its units.
+            continue
+        summary["groups"] += 1
         summary["groups_by_tier"][str(group.tier)] = (
             summary["groups_by_tier"].get(str(group.tier), 0) + 1
         )
@@ -752,24 +802,43 @@ def _dry_run_summary_in_session(
             stack_id = stack_by_picture.get(pid)
             if stack_id is not None:
                 moved.update(members_by_stack.get(stack_id, ()))
-        cover_id = int(group.cover_picture_id or (member_ids[0] if member_ids else 0))
-        if cover_id not in member_ids:
-            # A frozen preselection is moved by the verdict rather than failing
-            # it, so the preview has to move it too or the group silently drops
-            # out of the "covers gaining metadata" row.
-            if not member_ids:
-                continue
-            cover_id = member_ids[0]
-        others = [pid for pid in member_ids if pid != cover_id]
-        gains_tags = any(
-            tags_by_picture[pid] - tags_by_picture[cover_id] for pid in others
+        # The run's cover: the cover an earlier group kept on the first of this
+        # group's units it stacked (:func:`_touched_stack_leader`), else the
+        # preselection.
+        cover_id = next(
+            (kept_cover[root] for root in roots if root in kept_cover), None
         )
-        gains_score = any(
-            int(scores.get(pid) or 0) > int(scores.get(cover_id) or 0) for pid in others
-        )
-        summary["covers_gaining_tags"] += int(gains_tags)
-        summary["covers_gaining_score"] += int(gains_score)
-        summary["covers_gaining_metadata"] += int(gains_tags or gains_score)
+        if cover_id is None:
+            cover_id = int(group.cover_picture_id or member_ids[0])
+            if cover_id not in member_ids:
+                # A frozen preselection is moved by the verdict rather than
+                # failing it, so the preview has to move it too or the group
+                # silently drops out of the "covers gaining metadata" row.
+                cover_id = member_ids[0]
+        for root in roots[1:]:
+            parent_unit[root] = roots[0]
+        kept_cover[roots[0]] = cover_id
+        # A kept cover from another group is not a member: the union runs over
+        # this group's members only, so it gains nothing.
+        if cover_id in member_ids:
+            others = [pid for pid in member_ids if pid != cover_id]
+            if any(tags_by_picture[pid] - tags_by_picture[cover_id] for pid in others):
+                tag_gainers.add(cover_id)
+            if any(
+                int(scores.get(pid) or 0) > int(scores.get(cover_id) or 0)
+                for pid in others
+            ):
+                score_gainers.add(cover_id)
+        # The union itself: every member takes every member's tags and the best
+        # score, as :func:`apply_metadata_union_in_session` writes them.
+        union_tags = set().union(*(tags_by_picture[pid] for pid in member_ids))
+        best_score = max(int(scores.get(pid) or 0) for pid in member_ids)
+        for pid in member_ids:
+            tags_by_picture[pid] = set(union_tags)
+            scores[pid] = best_score
+    summary["covers_gaining_tags"] = len(tag_gainers)
+    summary["covers_gaining_score"] = len(score_gainers)
+    summary["covers_gaining_metadata"] = len(tag_gainers | score_gainers)
     summary["pictures"] = len(moved)
     return summary
 
@@ -786,6 +855,7 @@ def apply_stack_verdict_in_session(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    registry: Optional[InteractiveRescoreRegistry] = None,
     commit: bool = True,
 ) -> VerdictResult:
     """Stack a group's members and remember the decision.
@@ -809,6 +879,9 @@ def apply_stack_verdict_in_session(
         source: WS-envelope source, likewise read from the request (§21 origin
             discipline: never from a contextvar, which is dead on this thread).
         origin_client_id: WS-envelope per-tab origin, likewise.
+        registry: Receives the members whose score
+            :func:`apply_metadata_union_in_session` clears, once the verdict
+            is recorded.
 
     Returns:
         The :class:`VerdictResult` behind the action receipt. ``skipped`` names
@@ -929,7 +1002,13 @@ def apply_stack_verdict_in_session(
     undo_targets = _undo_targets(session, included)
     before = _capture_state(session, undo_targets)
     stack_id = _stack_members(session, included, cover_id)
-    union = apply_metadata_union_in_session(session, included, stack_id)
+    # Recording the operation can still refuse the verdict (409, a stale batch
+    # id), and the rollback then restores the scores the union cleared, so its
+    # members reach `registry` only once the verdict is recorded.
+    staged = InteractiveRescoreRegistry()
+    union = apply_metadata_union_in_session(
+        session, included, stack_id, staged, origin_client_id
+    )
     _upsert_verdict(
         session,
         signature=signature,
@@ -959,6 +1038,8 @@ def apply_stack_verdict_in_session(
     )
     if commit:
         session.commit()
+    if registry is not None:
+        registry.record(staged.snapshot().keys(), origin_client_id)
     logger.info(
         "[dedup-verdict] stacked %d picture(s) (%d named by the group) into "
         "stack %s (cover=%s, excluded=%s, signature=%s, batch=%s)",
@@ -1213,6 +1294,24 @@ def _recorded_stack_state(operation: Operation, signature: str) -> dict[str, dic
     return state
 
 
+def _members_of_stacks(session: Session, stack_state: dict[str, dict]) -> list[int]:
+    """The current members of every stack *stack_state* puts a picture into."""
+    stack_ids = {
+        int(facets[operation_log_service.FACET_STACK]["id"])
+        for facets in stack_state.values()
+        if isinstance(facets[operation_log_service.FACET_STACK], dict)
+        and facets[operation_log_service.FACET_STACK].get("id") is not None
+    }
+    if not stack_ids:
+        return []
+    return [
+        int(picture_id)
+        for picture_id in session.exec(
+            select(Picture.id).where(Picture.stack_id.in_(stack_ids))
+        ).all()
+    ]
+
+
 def reopen_verdict_in_session(
     session: Session,
     signature: str,
@@ -1307,13 +1406,19 @@ def reopen_verdict_in_session(
         stack_state = _recorded_stack_state(operation, signature)
         target_ids = sorted(int(pid) for pid in stack_state)
         clear_batch = batch_id or new_batch_id()
-        before = _capture_state(session, target_ids)
+        # The recorded state leaves out members the verdict only renumbered,
+        # and the restore renumbers them back, so the clear's own snapshot
+        # covers every stack it can touch, as the verdict's did.
+        capture_ids = _undo_targets(
+            session, target_ids + _members_of_stacks(session, stack_state)
+        )
+        before = _capture_state(session, capture_ids)
         # apply_state_in_session is the same guarded sink undo uses: the
         # locked-set freeze applies (423 rather than a half-cleared stack) and
         # a vanished picture is skipped with a warning, exactly as a restore
         # would.
         vacated: set[int] = set()
-        operation_log_service.apply_state_in_session(
+        touched = operation_log_service.apply_state_in_session(
             session,
             stack_state,
             "clear a duplicate decision",
@@ -1323,6 +1428,7 @@ def reopen_verdict_in_session(
         operation_log_service.delete_emptied_stacks(session, vacated)
         unstacked = target_ids
         event_ids.update(target_ids)
+        event_ids.update(touched)
 
     row.reopened_at = datetime.now(timezone.utc)
     if clear_batch:
@@ -1336,7 +1442,7 @@ def reopen_verdict_in_session(
         session.add(group)
 
     if clear_batch:
-        after = _capture_state(session, target_ids)
+        after = _capture_state(session, capture_ids)
         recorded = _record_operation(
             session,
             op_type=OP_TYPE_REOPEN,
@@ -1566,6 +1672,81 @@ def restore_reopens_in_session(
     )
 
 
+def _still_poses_a_decision(session: Session, group_id: int) -> bool:
+    """Whether a group an auto-stack request planned is still in the queue.
+
+    A request plans its groups once and applies them in order, and stacking one
+    group can fold every stack a later group spans into one. The later group
+    then poses no decision and has left the queue, and applying it would record
+    a verdict and an operation for a decision nobody was shown, so the run
+    skips it and reports nothing for it. The test is the queue's own filter,
+    restricted to this group's member rows.
+    """
+    still = session.exec(
+        select(DedupGroup.id)
+        .where(DedupGroup.id == group_id, live_groups_filter(group_id))
+        .limit(1)
+    ).first()
+    return still is not None
+
+
+def _touched_stack_leader(
+    session: Session, group_id: int, batch_id: str
+) -> Optional[int]:
+    """The cover for a planned group an earlier group in the run partly stacked.
+
+    Stacking puts the cover at position 0, and a planned group's own cover is
+    its preselection. Once an earlier group in the run has stacked one of its
+    live members, the leader of that stack is the cover the earlier group kept,
+    so the later group passes it instead. As the leader of a stack the verdict
+    folds in, it is a legal cover. With several touched stacks, the one holding
+    the group's first touched member in member order wins.
+
+    The touched stacks are read from the run's stacked verdicts rather than
+    from what this request applied: the dialog pages a long run over several
+    requests under one batch id, and an earlier page's stack is touched too.
+    Only live verdicts count: an undo of the run reopens them, and what they
+    stacked is then undone.
+
+    Args:
+        session: The run's session.
+        group_id: The planned group.
+        batch_id: The run's batch id.
+
+    Returns:
+        The leader's picture id, or ``None`` when no live member was touched and
+        the group keeps its preselection.
+    """
+    stacked_in_run = (
+        select(DedupVerdict.id)
+        .where(
+            DedupVerdict.stack_id == Picture.stack_id,
+            DedupVerdict.batch_id == batch_id,
+            DedupVerdict.verdict == VERDICT_STACKED,
+            DedupVerdict.reopened_at.is_(None),
+        )
+        .exists()
+    )
+    stack_id = session.exec(
+        select(Picture.stack_id)
+        .join(DedupGroupMember, DedupGroupMember.picture_id == Picture.id)
+        .where(
+            DedupGroupMember.group_id == group_id,
+            Picture.deleted.is_(False),
+            stacked_in_run,
+        )
+        .order_by(DedupGroupMember.position)
+        .limit(1)
+    ).first()
+    if stack_id is None:
+        return None
+    return session.exec(
+        select(Picture.id).where(
+            Picture.stack_id == stack_id, Picture.stack_position == 0
+        )
+    ).first()
+
+
 def bulk_auto_stack_in_session(
     session: Session,
     scope: Optional[DedupScope] = None,
@@ -1576,6 +1757,7 @@ def bulk_auto_stack_in_session(
     source: str = "external",
     origin_client_id: Optional[str] = None,
     skip_signatures: Optional[Iterable[str]] = None,
+    registry: Optional[InteractiveRescoreRegistry] = None,
 ) -> dict[str, Any]:
     """Stack every unresolved **exact** group under one batch id.
 
@@ -1606,14 +1788,24 @@ def bulk_auto_stack_in_session(
         skip_signatures: Groups to leave out. A paged run passes the ones an
             earlier page failed on: a refused group stays unresolved, so it
             would otherwise head every later page.
+        registry: Passed to :func:`apply_stack_verdict_in_session`.
+
+    Raises:
+        HTTPException: ``409`` before anything is written when ``batch_id``
+            already has rows and another change is newer than them (see
+            :func:`~pixlstash.services.operation_log_service.enforce_batch_is_latest`).
+            A dry run writes nothing and is not checked.
 
     Returns:
-        The batch id, the counts, and a per-group outcome for **every** group the
-        run considered: ``results`` for the applied ones and ``failures`` for the
-        rest, each carrying an ``outcome`` of :data:`BULK_REASON_APPLIED`,
-        :data:`BULK_REASON_BLOCKED` or :data:`BULK_REASON_FAILED`. The batch id is
-        always present, so a partially applied run always hands back its undo
-        handle.
+        The batch id, the counts, and a per-group outcome for every group the
+        run tried to apply: ``results`` for the applied ones and ``failures``
+        for the rest, each carrying an ``outcome`` of
+        :data:`BULK_REASON_APPLIED`, :data:`BULK_REASON_BLOCKED` or
+        :data:`BULK_REASON_FAILED`. A group skipped by
+        :func:`_still_poses_a_decision` has no outcome, so a limited page can
+        hold fewer than ``limit`` of them while more groups remain. The batch id
+        is always present, so a partially applied run always hands back its
+        undo handle.
     """
     scope = scope or DedupScope()
     query = select(DedupGroup).where(
@@ -1627,9 +1819,9 @@ def bulk_auto_stack_in_session(
         # where the badge and the button said 3. The 59 extra posed no decision
         # (`_stack_members` reuses their existing stack, so nothing is created),
         # and 21 of them would have had their curated cover replaced, because
-        # this path passes no cover and the group's preselection is forced to
-        # stack_position 0. One filter, so the count, the button and the run
-        # cannot disagree.
+        # this path passes no cover to a group no earlier group in the run
+        # touched, and the group's preselection is forced to stack_position 0.
+        # One filter, so the count, the button and the run cannot disagree.
         live_groups_filter(),
     )
     predicate = scope.picture_predicate()
@@ -1657,32 +1849,48 @@ def bulk_auto_stack_in_session(
     if dry_run:
         summary = _dry_run_summary_in_session(session, groups)
         # `member_count` is the group's stored total and counts frozen members the
-        # run will skip. The summary already excludes them, so the top-level
-        # figure is taken from there rather than recomputed and disagreeing.
+        # run will skip, and the planned `groups` include groups it will skip.
+        # The summary leaves both out, so the top-level figures are taken from
+        # there rather than recomputed and disagreeing.
         picture_total = int(summary["pictures"])
         return {
             "dry_run_summary": summary,
             "batch_id": batch_id,
             "dry_run": True,
-            "groups": len(groups),
+            "groups": int(summary["groups"]),
             "pictures": picture_total,
             "scope": scope.as_dict(),
             "results": [],
         }
 
+    # Checked once before the loop: the per-group handler below would count the
+    # recorder's refusal as a blocked group and carry on with the next one.
+    operation_log_service.enforce_batch_is_latest(session, batch_id)
     batch_id = batch_id or new_batch_id()
     results: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     event_picture_ids: set[int] = set()
     for group in groups:
+        if not _still_poses_a_decision(session, int(group.id)):
+            logger.info(
+                "[dedup-verdict] auto-stack skipped group %s (batch=%s): an "
+                "earlier group in this run folded its members into one stack",
+                group.signature,
+                batch_id,
+            )
+            continue
         try:
             result = apply_stack_verdict_in_session(
                 session,
                 group.signature,
+                cover_picture_id=_touched_stack_leader(
+                    session, int(group.id), batch_id
+                ),
                 batch_id=batch_id,
                 actor=actor,
                 source=source,
                 origin_client_id=origin_client_id,
+                registry=registry,
             )
         except (DedupVerdictError, HTTPException) as exc:
             # One unstackable group must never abort the run: every earlier group
@@ -1771,12 +1979,26 @@ def _notify_pictures_changed(
     """
     if not picture_ids:
         return
+    ids = sorted({int(pid) for pid in picture_ids})
     vault.notify(
         EventType.CHANGED_PICTURES,
         {
-            "picture_ids": sorted({int(pid) for pid in picture_ids}),
+            "picture_ids": ids,
             "origin_client_id": origin_client_id,
             "change_kind": "updated",
+            "source": source,
+        },
+    )
+    # A stack verdict gives every member the union of the stack's sets, and a
+    # card's set tabs read ``set_ids``, which the event above does not lead the
+    # grid to re-read (#3701).
+    vault.notify(
+        EventType.CHANGED_PICTURES,
+        {
+            "picture_ids": ids,
+            "origin_client_id": origin_client_id,
+            "change_kind": "updated",
+            "fields": ["set_ids"],
             "source": source,
         },
     )
@@ -1807,6 +2029,7 @@ def apply_stack_verdict(
         actor,
         source,
         origin_client_id,
+        registry=vault.interactive_rescore_registry,
     )
     _notify_pictures_changed(vault, result.event_picture_ids, origin_client_id, source)
     return result
@@ -1845,13 +2068,15 @@ def apply_verdict_batch_in_session(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    registry: Optional[InteractiveRescoreRegistry] = None,
 ) -> dict[str, Any]:
     """Apply one frontend bulk gesture as one transaction and undo unit.
 
     A shared batch id alone cannot make several HTTP requests one history unit:
-    another client can record between requests, producing ``A1(X), B, A2(X)``
-    and a correctly stale-rejected batch. Keeping the whole gesture in one DB
-    task makes its operation rows contiguous and commits all verdicts or none.
+    once another client records between requests, the recorder refuses the
+    later request (409) rather than split the batch around that change. Keeping
+    the whole gesture in one DB task makes its operation rows contiguous and
+    commits all verdicts or none.
     """
     if not actions:
         raise DedupVerdictError("a verdict batch needs at least one action")
@@ -1859,6 +2084,11 @@ def apply_verdict_batch_in_session(
     batch_id = batch_id or new_batch_id()
     results: list[VerdictResult] = []
     event_picture_ids: set[int] = set()
+    # The union records a member whose score it clears before the commit. A
+    # later refused action rolls that score back, and nothing would then take
+    # the member out of the registry, so the actions record into a staging
+    # registry that is handed over only after the commit.
+    staged = InteractiveRescoreRegistry()
     try:
         for action in actions:
             verdict = action["verdict"]
@@ -1872,6 +2102,7 @@ def apply_verdict_batch_in_session(
                     actor,
                     source,
                     origin_client_id,
+                    registry=staged,
                     commit=False,
                 )
             elif verdict == VERDICT_KEEP_SEPARATE:
@@ -1892,6 +2123,8 @@ def apply_verdict_batch_in_session(
     except Exception:
         session.rollback()
         raise
+    if registry is not None:
+        registry.record(staged.snapshot().keys(), origin_client_id)
 
     return {
         "batch_id": batch_id,
@@ -1916,6 +2149,7 @@ def apply_verdict_batch(
         actor,
         source,
         origin_client_id,
+        registry=vault.interactive_rescore_registry,
     )
     event_picture_ids = report.pop("event_picture_ids", [])
     _notify_pictures_changed(vault, event_picture_ids, origin_client_id, source)
@@ -1984,6 +2218,7 @@ def bulk_auto_stack(
         source,
         origin_client_id,
         list(skip_signatures or []),
+        registry=vault.interactive_rescore_registry,
     )
     if not report.get("dry_run"):
         event_picture_ids = report.pop("event_picture_ids", [])

@@ -142,6 +142,7 @@ from pixlstash.services.workflow_run_service import (
     MISSING_NODES,
     Reason,
     apply_prompts,
+    set_expression,
     bypass_missing_loras,
     place_recipe_loras,
     repair,
@@ -221,7 +222,6 @@ from pixlstash.services.comfyui_service import (
 from pixlstash.services.inpaint_conversion import convert_to_inpaint
 from pixlstash.services.outpaint_conversion import (
     FILL_MODEL,
-    convert_to_outpaint,
     fill_outpaint_graph,
 )
 from pixlstash.services.model_shelf_service import people_who_fit, shelf_uuid
@@ -301,6 +301,7 @@ _WORKFLOW_WRITE_ROUTES = (
     # whole library the way the run route does, and write a file.
     ("POST", "/api/v1/workflows/{workflow_id}/duplicate"),
     ("POST", "/api/v1/workflows/{workflow_id}/inpaint-copy"),
+    ("POST", "/api/v1/workflows/{workflow_id}/face-detailer-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/sheet-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/outpaint-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/fixed-copy"),
@@ -1477,7 +1478,7 @@ def _extensions_answer(monkeypatch, answer, loader=None):
     ``GET /object_info/PixlStashCheckpointLoader`` (*loader*; ``{}``, no such
     class, by default)."""
 
-    def fake_get(url, timeout):
+    def fake_get(url, timeout, allow_redirects=True, proxies=None):
         got = answer
         if "/object_info/" in url:
             got = {} if loader is None else loader
@@ -2627,6 +2628,7 @@ _COMFYUI_SCOPE_REQUESTS = {
     ("GET", f"{API}/picture_sets"): (f"{API}/picture_sets", None),
     ("GET", f"{API}/characters"): (f"{API}/characters", None),
     ("GET", f"{API}/sort_mechanisms"): (f"{API}/sort_mechanisms", None),
+    ("GET", f"{API}/studio/overview"): (f"{API}/studio/overview", None),
     ("GET", f"{API}/pictures"): (f"{API}/pictures", None),
     ("GET", f"{API}/pictures/count"): (f"{API}/pictures/count", None),
     ("GET", f"{API}/pictures/comfyui_models"): (
@@ -2669,6 +2671,10 @@ _COMFYUI_SCOPE_REQUESTS = {
     ("POST", f"{API}/comfyui/workflows/convert"): (
         f"{API}/comfyui/workflows/convert",
         {},
+    ),
+    ("POST", f"{API}/workflow-operations/{{operation}}/steps"): (
+        f"{API}/workflow-operations/inpaint/steps",
+        {"graph": {}},
     ),
     ("GET", f"{API}/pictures/search"): (f"{API}/pictures/search", None),
     ("GET", f"{API}/pictures/{{id}}/metadata"): (
@@ -2715,6 +2721,13 @@ _COMFYUI_SCOPE_REFUSED = (
     ("DELETE", f"{API}/pictures/{{id}}", f"{API}/pictures/{_NO_ROW}", None),
     ("DELETE", f"{API}/picture_sets/{{id}}", f"{API}/picture_sets/{_NO_ROW}", None),
     ("DELETE", f"{API}/characters/{{id}}", f"{API}/characters/{_NO_ROW}", None),
+    # Beside the steps it may ask for: what each operation's menu lists.
+    (
+        "PUT",
+        f"{API}/workflow-operations/{{operation}}",
+        f"{API}/workflow-operations/inpaint",
+        {},
+    ),
     # Settings.
     ("GET", f"{API}/users/me/config", f"{API}/users/me/config", None),
     ("PATCH", f"{API}/users/me/config", f"{API}/users/me/config", {}),
@@ -2737,6 +2750,14 @@ _COMFYUI_SCOPE_REFUSED = (
     # A sibling of the admitted count, with its policy and its prefix: the
     # admission is that one route, not the listing family.
     ("GET", f"{API}/pictures/stats", f"{API}/pictures/stats", None),
+    # The Studio's overview is admitted, not the Studio: a scene is another
+    # route under the same prefix.
+    (
+        "GET",
+        f"{API}/studio/scenes/{{scene_id}}",
+        f"{API}/studio/scenes/{_NO_ROW}",
+        None,
+    ),
     # The shape of an admitted template (a character's field), another route.
     (
         "GET",
@@ -6436,6 +6457,31 @@ def test_the_face_detailer_takes_the_runs_prompt_before_the_expression():
     assert graph["pos"]["inputs"]["text"] == "thebaker"
 
 
+@pytest.mark.parametrize(
+    "name", [FACE_DETAILER_FILE, "Krea 2 Face Detailer (PixlStash).json"]
+)
+def test_a_typed_expression_replaces_the_describer(name):
+    """The words take the description's place, and the vision model leaves.
+
+    Wrong if the describer or its own text encoder is still in the graph: it
+    would be loaded, and judged missing, for an answer nothing reads."""
+    with open(
+        os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, name), encoding="utf-8"
+    ) as handle:
+        graph = json.load(handle)
+    assert "describe" in graph
+    assert set_expression(graph, "wide grin,\n eyes half closed")
+    assert graph["period"]["inputs"]["string"] == "wide grin, eyes half closed"
+    assert graph["join"]["inputs"]["string_b"] == ["period", 0]
+    assert not {"describe", "trim", "firm", "firmness", "kclip"} & set(graph)
+    # What draws the face is all still there, its own text encoder included.
+    assert {"clip", "crop", "pos", "sample", "save"} <= set(graph)
+    # A workflow that names no such input is left as it was.
+    bare = {k: v for k, v in graph.items() if k != "pixlstash_expression_input"}
+    kept = json.loads(json.dumps(bare))
+    assert not set_expression(bare, "a frown") and bare == kept
+
+
 def test_declared_default_pins_match_the_clients():
     """`DEFAULT_PINS` is what the Run form asks for with no pins stored; the
     seeded pins must keep exactly those, or a built-in's form loses rows."""
@@ -6568,6 +6614,115 @@ def test_a_built_in_a_release_changed_is_updated_as_a_new_version(
     # Idempotent: the next start finds the copy holding the file.
     comfyui_module.list_builtin_workflows(hub)
     assert len(workflow_versions.list_versions(hub, key)) == 2
+
+
+def test_a_release_that_only_declares_a_type_updates_the_built_in(
+    workflow_env, tmp_path, monkeypatch
+):
+    """The Z-Image Face Detailer was filed before its file declared it a
+    detailer. Wrong if that copy stays an inpaint card ("Not a face detailer"
+    on the Detail face menu), or if a start with nothing new writes a version.
+    """
+    name = "Z-Image Face Detailer (PixlStash).json"
+    path = _shipped_builtin(tmp_path, monkeypatch, name)
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    older = {k: v for k, v in declared.items() if k != "pixlstash_workflow_type"}
+    path.write_text(json.dumps(older), encoding="utf-8")
+    (key,) = comfyui_module.list_builtin_workflows(hub)
+    assert _by_key(_cards(owner))[key]["type"] == "inpaint"
+
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    comfyui_module.list_builtin_workflows(hub)
+    assert _by_key(_cards(owner))[key]["type"] == "detailer"
+    assert [v["source"] for v in workflow_versions.list_versions(hub, key)] == [
+        workflow_versions.FROM_RELEASE,
+        "builtin",
+    ]
+
+    comfyui_module.list_builtin_workflows(hub)
+    assert len(workflow_versions.list_versions(hub, key)) == 2
+
+    # The owner's save that changes only those keys is theirs: the graph
+    # hashes the same, and the next start must not store the file back.
+    edited = {
+        k: v
+        for k, v in manual_document(hub, key).items()
+        if k != "pixlstash_workflow_type"
+    }
+    comfyui_module.store_over_workflow(hub, key, edited, "mcp", expected_version=2)
+    comfyui_module.list_builtin_workflows(hub)
+    assert [v["source"] for v in workflow_versions.list_versions(hub, key)][0] == "mcp"
+    assert _by_key(_cards(owner))[key]["type"] == "inpaint"
+
+
+def test_a_key_only_release_skips_a_save_made_meanwhile_and_follows_a_revert(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Wrong if an owner's key-only save made while start-up reads the copy is
+    buried under the release, or if the release is withheld once the owner
+    went back to the version filed."""
+    name = "Z-Image Face Detailer (PixlStash).json"
+    path = _shipped_builtin(tmp_path, monkeypatch, name)
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    older = {k: v for k, v in declared.items() if k != "pixlstash_workflow_type"}
+    path.write_text(json.dumps(older), encoding="utf-8")
+    (key,) = comfyui_module.list_builtin_workflows(hub)
+    path.write_text(json.dumps(declared), encoding="utf-8")
+
+    real_written = comfyui_module._keys_start_up_wrote
+
+    def save_meanwhile(hub_, workflow_id):
+        monkeypatch.setattr(comfyui_module, "_keys_start_up_wrote", real_written)
+        edited = {
+            k: v
+            for k, v in manual_document(hub, key).items()
+            if k != "pixlstash_parameters"
+        }
+        comfyui_module.store_over_workflow(hub, key, edited, "mcp", expected_version=1)
+        return real_written(hub_, workflow_id)
+
+    monkeypatch.setattr(comfyui_module, "_keys_start_up_wrote", save_meanwhile)
+    comfyui_module.list_builtin_workflows(hub)
+    sources = [v["source"] for v in workflow_versions.list_versions(hub, key)]
+    assert sources == ["mcp", "builtin"]
+
+    # The owner's save stays theirs at the next start too.
+    comfyui_module.list_builtin_workflows(hub)
+    assert len(workflow_versions.list_versions(hub, key)) == 2
+
+    # Back to the version filed, the copy is untouched again.
+    with hub.transaction() as conn:
+        workflow_versions.restore_version(conn, key, 1)
+    comfyui_module.list_builtin_workflows(hub)
+    assert workflow_versions.list_versions(hub, key)[0]["source"] == (
+        workflow_versions.FROM_RELEASE
+    )
+    assert _by_key(_cards(owner))[key]["type"] == "detailer"
+
+
+def test_no_shipped_built_in_gets_a_version_at_a_second_start(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Wrong if any shipped file's own keys read as changed against the copy
+    just filed from it: that built-in would gain a version at every start."""
+    hub = workflow_env.server.hub
+    _builtin_folder(
+        tmp_path,
+        monkeypatch,
+        {
+            entry: entry
+            for entry in os.listdir(REAL_BUILTIN_DIR)
+            if entry.endswith(".json")
+        },
+    )
+    filed = comfyui_module.list_builtin_workflows(hub)
+    assert filed
+    comfyui_module.list_builtin_workflows(hub)
+    assert {key: len(workflow_versions.list_versions(hub, key)) for key in filed} == {
+        key: 1 for key in filed
+    }
 
 
 def test_a_built_in_the_owner_edited_keeps_their_graph_after_a_release(
@@ -6748,15 +6903,18 @@ def test_a_built_in_the_owner_edited_keeps_its_graph_through_the_rename(
         "Inpaint-MiniMax-H3-Image-nvfp4-TE.json",
         "Sheet-MiniMax-H3-Image-nvfp4-TE.json",
         "Sheet-MiniMax-H3-Image-Reference-nvfp4-TE.json",
+        "Upscale-2x-RealESRGAN.json",
+        "RealESRGAN Upscale 2x.json",
     ],
 )
 def test_a_retired_built_in_is_hidden_once_and_an_unhide_sticks(
     workflow_env, tmp_path, monkeypatch, retired
 ):
     """A retired built-in the owner never edited is hidden when a release stops
-    shipping it: the Edit and the NVFP4 text-encoder twins. Wrong if a later
-    start hides it again over the owner's choice to show it, or if it is hidden
-    before the release retires it."""
+    shipping it: the Edit, the NVFP4 text-encoder twins and the RealESRGAN
+    upscale under both its names. Wrong if a later start hides it again over
+    the owner's choice to show it, or if it is hidden before the release
+    retires it."""
     hub, owner = workflow_env.server.hub, workflow_env.owner
     builtin = _builtin_folder(
         tmp_path,
@@ -6769,6 +6927,10 @@ def test_a_retired_built_in_is_hidden_once_and_an_unhide_sticks(
     _fill_builtin_folder(builtin, {})
     assert comfyui_module.list_builtin_workflows(hub) == []
     assert _detail(owner, wid)["hidden"] is True
+    # Hidden in every library on the hub, not only the one open at start-up.
+    with monkeypatch.context() as other:
+        other.setattr(workflow_env.server.vault, "_library_uuid", _h("another"))
+        assert _detail(owner, wid)["hidden"] is True
 
     assert (
         owner.patch(f"{API}/workflows/{wid}", json={"hidden": False}).status_code == 200
@@ -6796,6 +6958,36 @@ def test_a_retired_built_in_the_owner_edited_is_left_on_the_page(
     assert comfyui_module.list_builtin_workflows(hub) == []
     assert _detail(owner, wid)["hidden"] is False
     assert manual_document(hub, wid)["6"]["inputs"]["prompt"] == "the owner's words"
+
+
+def test_a_built_in_retired_in_one_library_is_hidden_in_every_library(
+    workflow_env, tmp_path, monkeypatch
+):
+    """An earlier retire hid the copy only in the library open at start-up and
+    re-keyed its row ``retired:``. Wrong if another library still shows it
+    after the next start."""
+    hub, owner, vault = (
+        workflow_env.server.hub,
+        workflow_env.owner,
+        workflow_env.server.vault,
+    )
+    name = "MiniMax-H3-Image-Edit.json"
+    builtin = _builtin_folder(
+        tmp_path, monkeypatch, {name: "MiniMax H3 Image T2I (PixlStash).json"}
+    )
+    (wid,) = comfyui_module.list_builtin_workflows(hub)
+    workflow_group_writes.set_group_attributes(
+        hub, wid, hidden=True, library_uuid=vault.library_uuid
+    )
+    with hub.transaction() as conn:
+        workflow_origin.move(conn, "builtin", name, f"retired:{name}")
+
+    _fill_builtin_folder(builtin, {})
+    assert comfyui_module.list_builtin_workflows(hub) == []
+    assert _detail(owner, wid)["hidden"] is True
+    with monkeypatch.context() as other:
+        other.setattr(vault, "_library_uuid", _h("another-library"))
+        assert _detail(owner, wid)["hidden"] is True
 
 
 def test_a_built_in_whose_store_fails_on_the_hub_is_logged_and_the_rest_listed(
@@ -7528,6 +7720,26 @@ def test_a_cover_carries_the_stored_crop_rectangle_or_nothing(workflow_env):
             lambda session: write(session, dict.fromkeys(rectangle, None)),
             priority=DBPriority.IMMEDIATE,
         )
+
+
+def test_the_grid_names_the_workflow_each_retired_id_became(workflow_env):
+    """A tab whose socket was down missed the regroup's ``renamed`` map; the
+    grid it re-reads carries the same mapping, so its selection follows."""
+    hub = workflow_env.server.hub
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO workflow_id_successor (workflow_id, successor_id) "
+            "VALUES ('auto:test-retired', 'auto:test-heir')"
+        )
+    try:
+        grid = workflow_env.owner.get(f"{API}/workflows").json()
+        assert grid["successors"]["auto:test-retired"] == "auto:test-heir"
+    finally:
+        with hub.transaction() as conn:
+            conn.execute(
+                "DELETE FROM workflow_id_successor "
+                "WHERE workflow_id = 'auto:test-retired'"
+            )
 
 
 def test_a_hidden_card_is_counted_never_listed_and_still_opens(workflow_env):
@@ -8263,6 +8475,7 @@ def test_no_scoped_token_can_write_a_workflow_card(workflow_env):
         ),
         ("POST", f"{API}/workflows/{BUSY_WF}/duplicate", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/inpaint-copy", None),
+        ("POST", f"{API}/workflows/{BUSY_WF}/face-detailer-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/sheet-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/outpaint-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/fixed-copy", None),
@@ -8399,6 +8612,12 @@ _EVERY_WORKFLOW_ROUTE = (
         "POST",
         "/workflows/{workflow_id}/inpaint-copy",
         f"/workflows/{BUSY_WF}/inpaint-copy",
+        None,
+    ),
+    (
+        "POST",
+        "/workflows/{workflow_id}/face-detailer-copy",
+        f"/workflows/{BUSY_WF}/face-detailer-copy",
         None,
     ),
     (
@@ -14631,6 +14850,325 @@ def test_a_selection_on_a_file_that_is_not_a_picture_is_refused_first(i2i):
     assert i2i.uploads == [] and i2i.submitted == []
 
 
+def _face(box, **own) -> dict:
+    return {
+        "selection": {"steps": [{"tool": "rect", "mode": "new", "box": box}]},
+        **own,
+    }
+
+
+def test_several_faces_are_one_prompt_each_starting_from_the_one_before(i2i):
+    """Three faces are one submission that saves one picture: each pass loads
+    its own mask, and draws on the picture of the pass before it.
+
+    Wrong if three prompts are queued, if a later pass reads the original
+    picture (the faces before it would be lost), or if two faces share a mask.
+    """
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces.png")
+    seen = _uploads_with_pixels(i2i)
+    steps = topology_node_labels(structural_document(i2i.graph))["3"]
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "values": [{"slot_label": steps, "input_name": "steps", "value": 11}],
+            "faces": [
+                _face([0, 0, 0.5, 1]),
+                _face(
+                    [0.5, 0, 0.5, 1],
+                    values=[{"slot_label": steps, "input_name": "steps", "value": 22}],
+                ),
+                _face([0.25, 0, 0.5, 1]),
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["status"], r.json()["runs"]) == ("success", 1), r.json()
+    assert len(i2i.submitted) == 1
+    graph = i2i.submitted[0]["graph"]
+    masks = [upload["pixels"][0, :, 3] == 0 for upload in seen]
+    assert [list(np.flatnonzero(mask)) for mask in masks] == [
+        list(range(0, 10)),
+        list(range(10, 20)),
+        list(range(5, 15)),
+    ]
+    samplers = ["3", "face2-3", "face3-3"]
+    loaders = ["5", "face2-5", "face3-5"]
+    assert [graph[node]["inputs"]["image"] for node in loaders] == [
+        upload["name"] for upload in seen
+    ]
+    assert [graph[node]["inputs"]["noise_mask"] for node in samplers] == [
+        [loader, 1] for loader in loaders
+    ]
+    assert [graph[node]["inputs"]["latent_image"] for node in samplers] == [
+        ["5", 0],
+        ["3", 0],
+        ["face2-3", 0],
+    ]
+    # A face's own value wins over the request's, for that face alone.
+    assert [graph[node]["inputs"]["steps"] for node in samplers] == [11, 22, 11]
+    # One checkpoint loader for all three, and one picture saved.
+    assert [
+        node
+        for node, held in graph.items()
+        if held["class_type"] == "CheckpointLoaderSimple"
+    ] == ["1"]
+    [saver] = [n for n, held in graph.items() if held["class_type"] == "SaveImage"]
+    assert graph[saver]["inputs"]["images"] == ["face3-3", 0]
+    # What the poller is told: the saved node alone is imported.
+    assert i2i.outputs[0][3] == [saver]
+
+
+def test_several_faces_take_the_skin_detail_drawn_again(i2i, monkeypatch):
+    """Detail faces on a skin-detail result: the poller gets the spec to draw on
+    the one finished picture beside the faces' nodes, and a spec that is not
+    one is refused before any face's picture is uploaded."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    followed = []
+    monkeypatch.setattr(
+        workflows_routes,
+        "_process_comfyui_outputs",
+        lambda *args, **kwargs: followed.append(kwargs),
+    )
+    body = {
+        "picture_ids": [_real_picture(i2i.server, i2i.tmp_path, "faces-skin.png")],
+        "target": RUN_WF,
+        "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+    }
+    bad = i2i.owner.post(f"{API}/workflows/run", json={**body, "skin_detail": "[]"})
+    assert bad.status_code == 422, bad.text
+    assert i2i.uploads == [] and i2i.submitted == []
+    spec = {"3": {"set_id": 1}}
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json={**body, "skin_detail": json.dumps(spec)}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "success", r.json()
+    [kwargs] = followed
+    assert kwargs["skin_detail"] == spec and len(kwargs["face_nodes"]) == 2
+
+
+def test_one_face_that_cannot_run_stops_them_all_before_an_upload(i2i):
+    """Nothing here reads MASK, so every face is refused: one group, the reason
+    said once, nothing uploaded or queued."""
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-unread.png")
+    body = {
+        "picture_ids": [picture],
+        "target": RUN_WF,
+        "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+    }
+    r = i2i.owner.post(f"{API}/workflows/run", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "refused", r.json()
+    [group] = r.json()["groups"]
+    assert [reason["code"] for reason in group["reasons"]] == ["mask_not_read"]
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_several_faces_need_a_workflow_that_saves_one_picture(i2i):
+    """With two savers there is no one picture for the next face to start from:
+    refused with the reason, while one face still runs."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    i2i.graph["9"] = json.loads(json.dumps(i2i.graph["4"]))
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-two-savers.png")
+    both = [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])]
+    refused = _preflight(i2i.owner, picture_ids=[picture], target=RUN_WF, faces=both)
+    assert refused["ok"] is False and refused["runs"] == 0, refused
+    [reason] = refused["groups"][0]["reasons"]
+    assert reason["code"] == "faces_not_chained" and "one picture" in reason["message"]
+    one = _preflight(
+        i2i.owner,
+        picture_ids=[picture],
+        target=RUN_WF,
+        selection=both[0]["selection"],
+    )
+    assert one["ok"] is True, one
+
+
+def test_a_face_takes_only_what_its_saved_picture_is_made_from(i2i):
+    """A preview beside the saver is not repeated per face, nor is anything else
+    the saved picture does not come from: it would be written once per face."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    i2i.graph["8"] = {"class_type": "PreviewImage", "inputs": {"images": ["5", 0]}}
+    info = {**I2I_OBJECT_INFO, "PreviewImage": {"input": {"required": {}}}}
+    i2i.monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url: (json.loads(json.dumps(info)), None),
+    )
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-preview.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+        },
+    )
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert [n for n, held in graph.items() if held["class_type"] == "PreviewImage"] == [
+        "face1-done"
+    ]
+
+
+def test_keeping_the_seed_keeps_it_for_every_face(i2i):
+    """`keep` is the picture's own seed on each face, not only the first one's:
+    wrong if a later face samples with the workflow graph's seed."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-keep.png")
+    own = json.loads(json.dumps(i2i.graph))
+    own["3"]["inputs"]["seed"] = 4242
+    i2i.monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda *args, **kwargs: (own, []),
+    )
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "seed_mode": "keep",
+            # Named, so the run is of this picture and not once per selection.
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": picture,
+                }
+            ],
+            "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+        },
+    )
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert [graph[n]["inputs"]["seed"] for n in ("3", "face2-3")] == [4242, 4242]
+
+
+def test_the_cap_on_runs_counts_every_face(i2i):
+    """Each face is a whole pass: 101 pictures of 2 faces is past the 200 one
+    request starts, and 100 is not."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-many.png")
+    body = {
+        "picture_ids": [picture],
+        "target": RUN_WF,
+        "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+    }
+    half = workflows_routes.MAX_RUNS_PER_REQUEST // 2
+    url = f"{API}/workflows/run/preflight"
+    assert i2i.owner.post(url, json={**body, "count": half}).status_code == 200
+    r = i2i.owner.post(url, json={**body, "count": half + 1})
+    assert r.status_code == 400 and "2 faces" in r.json()["detail"], r.text
+
+
+def test_a_typed_expression_reaches_the_graph_or_is_flagged(i2i):
+    """The pre-flight says whether the graph takes one; a run writes each
+    face's own, and one the graph has no place for is said, never dropped."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-expression.png")
+    body = {"picture_ids": [picture], "target": RUN_WF}
+    faces = [
+        _face([0, 0, 0.5, 1], expression="wide grin"),
+        _face([0.5, 0, 0.5, 1]),
+    ]
+    [group] = _preflight(i2i.owner, **body, faces=faces)["groups"]
+    assert group["prompt"]["expression_settable"] is False
+    assert {"code": "expression_not_applied"} in group["flags"]
+
+    i2i.graph["3"]["inputs"]["wording"] = "as it is"
+    i2i.graph["pixlstash_expression_input"] = {"node": "3", "input": "wording"}
+    [group] = _preflight(i2i.owner, **body, faces=faces)["groups"]
+    assert group["prompt"]["expression_settable"] is True
+    assert {"code": "expression_not_applied"} not in group["flags"]
+    r = i2i.owner.post(f"{API}/workflows/run", json={**body, "faces": faces})
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert [graph[node]["inputs"]["wording"] for node in ("3", "face2-3")] == [
+        "wide grin",
+        "as it is",
+    ]
+
+
+@pytest.mark.parametrize(
+    "name", [FACE_DETAILER_FILE, "Krea 2 Face Detailer (PixlStash).json"]
+)
+def test_a_shipped_detailer_runs_several_faces_as_it_declares(i2i, name):
+    """The built-in as filed, through the run route: the prompt goes before the
+    expression, and a typed expression takes the describer's place.
+
+    The file says where both go in its own top-level keys. Wrong if they are
+    lost on the way to the run: the prompt then replaces the joined text, the
+    expression with it, and a typed one has nowhere to go."""
+    workflow = comfyui_module.store_builtin_workflow(
+        i2i.server.hub, name, os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, name)
+    )
+    # No ComfyUI to ask: run unchecked, as the owner can choose to.
+    i2i.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (None, "not reachable")
+    )
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-shipped.png")
+    body = {
+        "picture_ids": [picture],
+        "target": workflow,
+        "allow_unchecked": True,
+        "prompt": "thebaker, a portrait",
+        "faces": [
+            _face([0, 0, 0.5, 1], expression="wide grin"),
+            _face([0.5, 0, 0.5, 1]),
+        ],
+    }
+    [group] = _preflight(i2i.owner, **body)["groups"]
+    assert group["prompt"]["expression_settable"] is True, group
+    assert group["prompt"]["positive_text"].startswith("Close-up photograph")
+    r = i2i.owner.post(f"{API}/workflows/run", json=body)
+    assert r.json()["status"] == "success", r.text
+    graph = i2i.submitted[0]["graph"]
+    assert not [key for key in graph if key.startswith("pixlstash_")]
+    for node in ("join", "face2-join"):
+        assert graph[node]["inputs"]["string_a"] == "thebaker, a portrait"
+    assert graph["pos"]["inputs"]["text"] == ["join", 0]
+    assert graph["period"]["inputs"]["string"] == "wide grin"
+    assert "describe" not in graph
+    assert graph["face2-period"]["inputs"]["string"] == ["face2-firmness", 0]
+    assert graph["face2-describe"]["class_type"] == "TextGenerateV2"
+    assert graph["face2-crop"]["inputs"]["image"] == ["stitch_face", 0]
+
+
+@pytest.mark.parametrize("taken", ["face2-3", "face1-done"])
+def test_a_workflow_already_using_a_faces_node_name_is_refused(i2i, taken):
+    """The passes' nodes are named ``face<k>-<id>``. A workflow with a node of
+    that name would lose it to the next face's, and run a wrong prompt."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    # Read by the sampler, so it is in every pass.
+    i2i.graph[taken] = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "realvisxl.safetensors", "which": taken},
+    }
+    i2i.graph["3"]["inputs"]["model"] = [taken, 0]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-named.png")
+    body = {"picture_ids": [picture], "target": RUN_WF}
+    faces = [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])]
+    refused = _preflight(i2i.owner, **body, faces=faces)
+    [reason] = refused["groups"][0]["reasons"]
+    assert reason["code"] == "faces_not_chained" and taken in reason["message"]
+    assert _preflight(i2i.owner, **body, selection=faces[0]["selection"])["ok"]
+
+
+def test_faces_carry_their_own_selections_on_one_picture(i2i):
+    pictures = [_real_picture(i2i.server, i2i.tmp_path, f"f{n}.png") for n in (1, 2)]
+    faces = [_face([0, 0, 0.5, 1])]
+    for body in (
+        {"picture_ids": pictures, "faces": faces},
+        {"picture_ids": pictures[:1], "faces": faces, "selection": LEFT_HALF},
+    ):
+        r = i2i.owner.post(f"{API}/workflows/run", json={"target": RUN_WF, **body})
+        assert r.status_code == 422, r.text
+
+
 def test_a_masked_upload_still_names_the_picture_it_was_made_from():
     """A replay reads what a run loaded off the upload name (`_made_from`); the
     selection's digest on it must not hide the picture's content."""
@@ -15756,6 +16294,7 @@ def test_the_prompt_lands_in_the_graph_and_not_in_the_stored_document(runnable):
     assert group["prompt"] == {
         "positive_settable": True,
         "negative_settable": False,
+        "expression_settable": False,
         "positive_text": "the saved prompt",
         "enhancer": False,
         "enhancer_on": False,
@@ -19103,15 +19642,138 @@ def test_converting_to_inpainting_stores_a_new_workflow_beside_the_original(i2i)
     )
 
 
-def test_converting_an_inpaint_workflow_is_refused_with_its_reason(i2i):
-    """422 with the transform's reason, and nothing is stored."""
-    graph = convert_to_inpaint(_full_i2i_graph())
+def test_a_conversion_that_fails_says_why_and_stores_nothing(i2i):
+    """422 with the transform's reason, and no half-made copy."""
+    graph = _full_i2i_graph()
+    graph["20"] = json.loads(json.dumps(graph["3"]))
+    graph["20"]["inputs"]["latent_image"] = ["3", 0]
+    graph["7"]["inputs"]["samples"] = ["20", 0]
     i2i.graph = graph
     stored = _manual_ids(i2i)
-    r = i2i.owner.post(f"{API}/workflows/{RUN_WF}/inpaint-copy")
+    r = i2i.owner.post(
+        f"{API}/workflows/{RUN_WF}/inpaint-copy", json={"name": "Two passes"}
+    )
     assert r.status_code == 422, r.text
-    assert r.json()["detail"] == "This workflow already inpaints."
+    assert "2 passes" in r.json()["detail"]
     assert _manual_ids(i2i) == stored
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "duplicate",
+        "inpaint-copy",
+        "outpaint-copy",
+        "face-detailer-copy",
+        "sheet-copy",
+    ],
+)
+def test_a_copy_takes_the_name_it_is_given(i2i, route):
+    """The name typed is the copy's, a blank one is as none, and a name past
+    the cap or a key nobody reads is refused before anything is stored."""
+    graph = _full_i2i_graph()
+    if route == "sheet-copy":
+        graph["8"] = {
+            "class_type": "TextEncodeQwenImageEditPlus",
+            "inputs": {"clip": ["1", 1], "image1": ["5", 0], "prompt": "x"},
+        }
+    i2i.graph = graph
+    url = f"{API}/workflows/{RUN_WF}/{route}"
+    r = i2i.owner.post(url, json={"name": "Garden repaint (mine)"})
+    assert r.status_code == 201, r.text
+    assert r.json()["name"] == "Garden repaint (mine)"
+    card = _by_key(_cards(i2i.owner, "?include_one_offs=true"))[r.json()["workflow_id"]]
+    assert card["name"] == "Garden repaint (mine)"
+    unnamed = i2i.owner.post(url).json()["name"]
+    assert i2i.owner.post(url, json={"name": "  "}).json()["name"] == unnamed
+    stored = _manual_ids(i2i)
+    for body in ({"name": "x" * 201}, {"nmae": "typo"}):
+        assert i2i.owner.post(url, json=body).status_code == 422
+    assert _manual_ids(i2i) == stored
+
+
+def test_a_copy_for_a_face_detailer_is_one_once_it_inpaints(i2i):
+    """Only a file says it is a face detailer, and no graph ComfyUI saves can.
+    Wrong if the copy counts as one before it inpaints, if a save from ComfyUI
+    loses what it is, or if a copy for another operation says it."""
+    owner = i2i.owner
+    i2i.graph = _full_i2i_graph()
+    i2i.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda *a, **k: (I2I_OBJECT_INFO, None)
+    )
+    url = f"{API}/workflows/{RUN_WF}/duplicate"
+    made = owner.post(url, json={"operation": "face_detailer"}).json()["workflow_id"]
+    other = owner.post(url, json={"operation": "inpaint"}).json()["workflow_id"]
+
+    def kind(workflow_id):
+        return _by_key(_cards(owner, "?include_one_offs=true"))[workflow_id]["type"]
+
+    assert (kind(made), kind(other)) == ("img2img", "img2img")
+    inpaints = convert_to_inpaint(_full_i2i_graph())
+    for workflow_id in (made, other):
+        r = owner.put(
+            f"{API}/workflows/{workflow_id}/graph",
+            json={"workflow": inpaints, "source": "comfyui"},
+        )
+        assert r.status_code == 200, r.text
+    assert (kind(made), kind(other)) == ("detailer", "inpaint")
+
+
+def test_converting_to_a_face_detailer_stores_one_detail_face_lists(i2i):
+    """A workflow built around FaceDetailer: the copy's card is a detailer, its
+    Run form has the redraw strength, and the original stands."""
+    i2i.graph = {
+        "1": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": "realvisxl.safetensors"},
+        },
+        "2": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"clip": ["1", 1], "text": "a face"},
+        },
+        "5": {"class_type": "LoadImage", "inputs": {"image": "example.png"}},
+        "7": {
+            "class_type": "UltralyticsDetectorProvider",
+            "inputs": {"model_name": "bbox/face_yolov8m.pt"},
+        },
+        "8": {
+            "class_type": "FaceDetailer",
+            "inputs": {
+                "image": ["5", 0],
+                "model": ["1", 0],
+                "clip": ["1", 1],
+                "vae": ["1", 2],
+                "positive": ["2", 0],
+                "negative": ["2", 0],
+                "bbox_detector": ["7", 0],
+                "seed": 5,
+                "steps": 22,
+                "cfg": 6.5,
+                "sampler_name": "euler",
+                "scheduler": "karras",
+                "denoise": 0.45,
+            },
+        },
+        "4": {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": "out", "images": ["8", 0]},
+        },
+    }
+    owner = i2i.owner
+    graph_before = owner.get(f"{API}/workflows/{RUN_WF}/graph").json()
+    r = owner.post(f"{API}/workflows/{RUN_WF}/face-detailer-copy")
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["name"].endswith(" (face detailer)")
+    written = _written(i2i, body)
+    classes = {node["class_type"] for node in written.values() if "class_type" in node}
+    assert "InpaintCropImproved" in classes and "FaceDetailer" not in classes
+    card = _by_key(_cards(owner, "?include_one_offs=true"))[body["workflow_id"]]
+    assert (card["manual"], card["type"]) == (True, "detailer")
+    detail = owner.get(f"{API}/workflows/{body['workflow_id']}").json()["card"]
+    denoise = [d for d in detail["defaults"] if d["input_name"] == "denoise"]
+    assert [d["name"] for d in denoise] == ["Redraw strength"]
+    assert owner.get(f"{API}/workflows/{RUN_WF}/graph").json() == graph_before
 
 
 def test_a_sheet_copy_draws_on_its_own_canvas_and_says_it_takes_a_reference(i2i):
@@ -19273,13 +19935,13 @@ def test_an_extension_on_the_fill_copy_reaches_its_pad(i2i):
     assert (sides, pad["inputs"]["feathering"]) == ([16, 0, 0, 8], 12)
 
 
-def test_converting_an_outpaint_workflow_to_outpainting_is_refused(i2i):
-    i2i.graph = convert_to_outpaint(_full_i2i_graph())
-    stored = _manual_ids(i2i)
+def test_an_inpaint_workflow_converts_to_outpainting(i2i):
+    """No workflow is refused for what it already is."""
+    i2i.graph = convert_to_inpaint(_full_i2i_graph())
     r = i2i.owner.post(f"{API}/workflows/{RUN_WF}/outpaint-copy")
-    assert r.status_code == 422, r.text
-    assert r.json()["detail"] == "This workflow already outpaints."
-    assert _manual_ids(i2i) == stored
+    assert r.status_code == 201, r.text
+    card = _by_key(_cards(i2i.owner, "?include_one_offs=true"))[r.json()["workflow_id"]]
+    assert card["type"] == "outpaint"
 
 
 # ---------------------------------------------------------------------------
@@ -22287,6 +22949,103 @@ def test_the_runs_pictures_are_linked_to_the_person(runnable, person_lora):
             project_before,
         )
         assert announced == [EventType.CHANGED_CHARACTERS, EventType.CHANGED_FACES]
+    finally:
+        server.vault.db.run_task(clear)
+        runnable.owner.delete(f"{API}/characters/{other}")
+
+
+def test_an_edit_names_the_face_where_its_source_shows_the_person(
+    runnable, person_lora
+):
+    """Detail face on the smaller of two people: their LoRA's name goes on the
+    face where the source shows them, not on the larger face beside it. A
+    source of another size says nothing about where anyone is."""
+    server, picture_id = runnable.server, runnable.picture_id
+    created = runnable.owner.post(f"{API}/characters", json={"name": "Someone"})
+    assert created.status_code == 200, created.text
+    other = created.json()["character"]["id"]
+    small, large = [100, 100, 200, 200], [600, 100, 900, 400]
+    source_ids: list[int] = []
+    before: dict = {}
+
+    def seed(session, source_size):
+        picture = session.get(Picture, picture_id)
+        before.setdefault(
+            "fields",
+            (
+                picture.width,
+                picture.height,
+                picture.source_picture_id,
+                picture.pending_character_id,
+            ),
+        )
+        source = Picture(
+            file_path=f"source_{len(source_ids)}.png",
+            width=source_size[0],
+            height=source_size[1],
+            deleted=False,
+        )
+        session.add(source)
+        session.commit()
+        source_ids.append(source.id)
+        session.add(
+            Face(
+                picture_id=source.id,
+                face_index=0,
+                character_id=person_lora,
+                bbox=small,
+            )
+        )
+        session.add(
+            Face(picture_id=source.id, face_index=1, character_id=other, bbox=large)
+        )
+        session.exec(delete(Face).where(Face.picture_id == picture_id))
+        picture.width, picture.height = 1000, 500
+        picture.source_picture_id = source.id
+        picture.pending_character_id = person_lora
+        session.add(picture)
+        # The person's face is neither the first nor the largest.
+        session.add(Face(picture_id=picture_id, face_index=0, bbox=large))
+        session.add(Face(picture_id=picture_id, face_index=1, bbox=small))
+        session.commit()
+
+    def faces(session):
+        return {
+            face.face_index: face.character_id
+            for face in session.exec(
+                select(Face).where(Face.picture_id == picture_id)
+            ).all()
+        }
+
+    def clear(session):
+        ids = [picture_id, *source_ids]
+        session.exec(delete(Face).where(Face.picture_id.in_(ids)))
+        picture = session.get(Picture, picture_id)
+        if "fields" in before:
+            # Before the sources go: the picture's source is a foreign key.
+            (
+                picture.width,
+                picture.height,
+                picture.source_picture_id,
+                picture.pending_character_id,
+            ) = before["fields"]
+            session.add(picture)
+        session.flush()
+        session.exec(delete(Picture).where(Picture.id.in_(source_ids)))
+        session.commit()
+
+    try:
+        server.vault.db.run_task(lambda session: seed(session, (1000, 500)))
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
+        assert server.vault.db.run_task(faces) == {0: None, 1: person_lora}
+
+        server.vault.db.run_task(lambda session: seed(session, (2000, 1000)))
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
+        assert server.vault.db.run_task(faces) == {0: person_lora, 1: None}
     finally:
         server.vault.db.run_task(clear)
         runnable.owner.delete(f"{API}/characters/{other}")
@@ -29558,8 +30317,6 @@ def test_a_layout_that_cannot_be_kept_never_fails_the_save(saving):
 
 
 def test_a_hub_failure_while_writing_a_layout_never_fails_the_save(saving):
-    import sqlite3
-
     r = _put_graph(saving, saving.manual, _strength(0.7), editor=_editor())
     assert r.status_code == 200, r.text
 

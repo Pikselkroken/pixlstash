@@ -66,8 +66,6 @@ def hub_path(tmp_path):
 @pytest.fixture
 def library_uuid(hub_path):
     """A registered library, so tokens have something to be stamped with."""
-    import sqlite3
-
     value = "33333333-3333-4333-8333-333333333333"
     conn = sqlite3.connect(hub_path)
     try:
@@ -1210,7 +1208,7 @@ class TestLoosePermissionsAreReportedOnce:
     def test_a_world_writable_folder_is_warned_about_once(
         self, tmp_path, monkeypatch, caplog
     ):
-        monkeypatch.setattr(trusted_sqlite, "_notices_logged", set())
+        monkeypatch.setattr(trusted_sqlite, "_notices_logged", {})
         directory = tmp_path / "lib"
         directory.mkdir()
         os.chmod(directory, 0o777)
@@ -1234,7 +1232,7 @@ class TestLoosePermissionsAreReportedOnce:
     def test_a_mode_loosened_again_after_it_was_tightened_is_warned_about_again(
         self, tmp_path, monkeypatch, caplog
     ):
-        monkeypatch.setattr(trusted_sqlite, "_notices_logged", set())
+        monkeypatch.setattr(trusted_sqlite, "_notices_logged", {})
         directory = tmp_path / "lib"
         directory.mkdir(mode=0o700)
         # The vault sits below the hub's folder, as the scratch library does,
@@ -1289,8 +1287,6 @@ class TestAuthServiceOnTheHub:
     def test_the_owner_row_lands_in_the_hub_file_not_a_vault(self, auth, hub_path):
         auth.ensure_user()
 
-        import sqlite3
-
         conn = sqlite3.connect(hub_path)
         try:
             count = conn.execute("SELECT COUNT(*) FROM user").fetchone()[0]
@@ -1304,8 +1300,6 @@ class TestAuthServiceOnTheHub:
         auth.ensure_user()
         auth.set_username("owner")
         auth.set_password_hash(bcrypt.hash("correct horse battery staple"))
-
-        import sqlite3
 
         conn = sqlite3.connect(hub_path)
         try:
@@ -1492,8 +1486,6 @@ def test_hub_schema_carries_every_column_the_user_model_declares(hub_path):
     every ``SELECT user.*`` against the hub breaks at runtime. This fails at
     the moment the model changes instead.
     """
-    import sqlite3
-
     conn = sqlite3.connect(hub_path)
     try:
         columns = {row[1] for row in conn.execute("PRAGMA table_info('user')")}
@@ -1506,8 +1498,6 @@ def test_hub_schema_carries_every_column_the_user_model_declares(hub_path):
 
 def test_hub_schema_carries_every_column_the_token_model_declares(hub_path):
     """Same contract for ``UserToken``, plus the hub-only ``library_id``."""
-    import sqlite3
-
     conn = sqlite3.connect(hub_path)
     try:
         columns = {row[1] for row in conn.execute("PRAGMA table_info('usertoken')")}

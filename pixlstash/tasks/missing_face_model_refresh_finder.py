@@ -19,7 +19,7 @@ from sqlalchemy.orm import selectinload
 
 from pixlstash.db_models import Picture
 from pixlstash.db_models.face import Face
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import BaseTaskFinder
 from .face_model_refresh_task import FaceModelRefreshTask
@@ -75,9 +75,9 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
         )
 
     @staticmethod
-    def _fetch_stale_pack_pictures(
-        session: Session, current_pack: str, suppressed_ids=None
-    ):
+    def stale_pack_filter(current_pack: str) -> tuple:
+        """The pictures owing a refresh to *current_pack*, as WHERE terms; the
+        Tasks row counts the same ones."""
         # A picture is stale if any of its faces *carries an embedding* produced by
         # a different pack (or has no recorded pack - defensive; the 0053 migration
         # backfills pre-existing rows to buffalo_l so NULL should not normally
@@ -98,11 +98,16 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
             )
             .distinct()
         )
-        stmt = select(Picture).where(Picture.id.in_(stale_face_subq))
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        return (Picture.id.in_(stale_face_subq),)
+
+    @staticmethod
+    def _fetch_stale_pack_pictures(
+        session: Session, current_pack: str, suppressed_ids: set[int] | None = None
+    ):
+        stmt = select(Picture).where(
+            *MissingFaceModelRefreshFinder.stale_pack_filter(current_pack)
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(selectinload(Picture.faces))
             .order_by(Picture.id)
