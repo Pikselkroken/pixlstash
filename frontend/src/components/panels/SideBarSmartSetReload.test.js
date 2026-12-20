@@ -9,11 +9,12 @@
 // The harness is SideBarReviewRowMenu's: the same module mocks and a shallow
 // mount.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 
 const apiGet = vi.fn();
+const apiPatch = vi.fn();
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref: makeRef } = await import("vue");
@@ -21,7 +22,7 @@ vi.mock("../../utils/apiClient", async () => {
     apiClient: {
       get: (...args) => apiGet(...args),
       post: vi.fn().mockResolvedValue({ data: {} }),
-      patch: vi.fn().mockResolvedValue({ data: {} }),
+      patch: (...args) => apiPatch(...args),
       put: vi.fn().mockResolvedValue({ data: {} }),
       delete: vi.fn().mockResolvedValue({ data: {} }),
     },
@@ -60,6 +61,7 @@ vi.mock("vue-router", () => ({
 
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useGridStore } from "../../stores/useGridStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import SideBar from "./SideBar.vue";
 
 const SMART = {
@@ -109,6 +111,8 @@ beforeEach(() => {
   setActivePinia(createPinia());
   window.localStorage.clear();
   apiGet.mockReset();
+  apiPatch.mockReset();
+  apiPatch.mockResolvedValue({ data: {} });
 });
 
 describe("smart-set actions read the grid again (#2148)", () => {
@@ -140,5 +144,53 @@ describe("smart-set actions read the grid again (#2148)", () => {
     const wrapper = await mountSidebar();
     expect(await gridReloads(() => wrapper.vm.projectDeleted(4))).toBe(1);
     expect(await gridReloads(() => wrapper.vm.projectDeleted(3))).toBe(1);
+  });
+});
+
+// A refused change used to reach the console only, so the menu closed and the
+// row stayed as it was with no reason given.
+describe("a refused change to a set or person says why", () => {
+  const ADA = { id: 5, name: "Ada", project_ids: [] };
+  const errors = () =>
+    useNoticeStore()
+      .notices.filter((n) => n.level === "error")
+      .map((n) => n.text);
+  const refuse = (status, detail) =>
+    apiPatch.mockRejectedValue({ response: { status, data: { detail } } });
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("names a locked set whose projects cannot change", async () => {
+    const wrapper = await mountSidebar();
+    wrapper.vm.menuProjectId = 3;
+    refuse(423, { code: "set_locked", sets: [{ id: 8, name: "Frozen" }] });
+    await wrapper.vm.toggleSetProjectMembership(LOCKED_SMART.id);
+    expect(errors()).toEqual([
+      "Couldn't change the projects of Frozen. It is locked; unlock it first.",
+    ]);
+  });
+
+  it.each([
+    ["a set's lock", (vm) => vm.toggleSetLock(PLAIN), "Couldn't lock Picks."],
+    [
+      "a set's icon",
+      (vm) => vm.applySetAppearance(PLAIN.id, "star", null),
+      "Couldn't change how that set looks.",
+    ],
+    [
+      "a person's projects",
+      (vm) => vm.toggleCharacterProjectMembership(ADA.id),
+      "Couldn't change the projects of Ada.",
+    ],
+  ])("says %s was not saved", async (_, act, text) => {
+    const wrapper = await mountSidebar();
+    useEntityListsStore().lists.characters = [ADA];
+    wrapper.vm.menuProjectId = 3;
+    refuse(500, "The library is busy.");
+    await act(wrapper.vm);
+    expect(errors()).toEqual([`${text} The library is busy.`]);
   });
 });

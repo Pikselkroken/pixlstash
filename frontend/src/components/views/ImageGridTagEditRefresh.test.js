@@ -10,6 +10,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { ref } from "vue";
 
 import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
 import { useWsStore } from "../../stores/useWsStore.js";
 
@@ -67,6 +68,11 @@ vi.mock("vue-router", () => ({
     replace: vi.fn(),
     currentRoute: ref({ query: {} }),
   }),
+}));
+
+// The retag question has its own tests; here it is always answered yes.
+vi.mock("../../composables/confirmRetag", () => ({
+  confirmRetag: () => Promise.resolve(true),
 }));
 
 import ImageGrid from "./ImageGrid.vue";
@@ -181,5 +187,31 @@ describe("a descriptions_changed event", () => {
 
   it("re-reads no card when it names more than fifty", async () => {
     expect(await metadataReadsAfter(ids(51))).toBe(0);
+  });
+});
+
+describe("tagging or describing a selection that the server refuses", () => {
+  it.each([
+    ["handleAutoTag", "Couldn't tag those pictures."],
+    [
+      "handleGenerateDescription",
+      "Couldn't write descriptions for those pictures.",
+    ],
+  ])("%s says why", async (handler, text) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const wrapper = mountGrid();
+    await vi.advanceTimersByTimeAsync(3000);
+    wrapper.vm.selectedImageIds = [7];
+    apiPost.mockRejectedValue({
+      response: { status: 400, data: { detail: "That model is not installed." } },
+    });
+    const done = wrapper.vm[handler]();
+    await vi.advanceTimersByTimeAsync(100);
+    await done;
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      `${text} That model is not installed.`,
+    ]);
+    wrapper.unmount();
+    vi.restoreAllMocks();
   });
 });

@@ -139,6 +139,7 @@ import { useGridStore } from "../../stores/useGridStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { errorDetail } from "../../utils/apiError";
+import { isLockedRefusal } from "../../utils/dedup";
 import { buildLine, liveBuildRuns } from "../../utils/trainingSetBuild";
 import { smartSetDescription } from "../../utils/smartSets";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -2599,6 +2600,9 @@ async function applySetAppearance(setId, icon, color) {
     refreshSidebar();
   } catch (e) {
     console.error("Failed to update set appearance", e);
+    noticeStore.error(`Couldn't change how that set looks. ${noticeDetail(e)}`, {
+      key: "set-appearance-error",
+    });
   }
   closeSidebarCtxMenu();
 }
@@ -2618,6 +2622,10 @@ async function toggleSetLock(set) {
     lockedSetsStore.fetch();
   } catch (e) {
     console.error("Failed to toggle set lock", e);
+    noticeStore.error(
+      `Couldn't ${set.locked ? "unlock" : "lock"} ${set.name}. ${noticeDetail(e)}`,
+      { key: "set-lock-error" },
+    );
   }
 }
 
@@ -4903,6 +4911,10 @@ async function toggleCharacterProjectMembership(charId) {
     fetchSidebarData();
   } catch (e) {
     console.error("Failed to update character project membership:", e);
+    noticeStore.error(
+      `Couldn't change the projects of ${char.name}. ${noticeDetail(e)}`,
+      { key: "character-project-error" },
+    );
   }
 }
 
@@ -4925,6 +4937,12 @@ async function toggleSetProjectMembership(setId) {
     fetchSidebarData();
   } catch (e) {
     console.error("Failed to update set project membership:", e);
+    noticeStore.error(
+      isLockedRefusal(e)
+        ? `Couldn't change the projects of ${set.name}. It is locked; unlock it first.`
+        : `Couldn't change the projects of ${set.name}. ${noticeDetail(e)}`,
+      { key: "set-project-error" },
+    );
   }
 }
 

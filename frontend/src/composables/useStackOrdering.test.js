@@ -18,8 +18,10 @@ import { useStackOrdering } from "./useStackOrdering.js";
 import {
   createStack,
   listStackPictures,
+  removeStackMembers,
   setStackMemberPosition,
 } from "../api/stacks";
+import { useNoticeStore } from "../stores/useNoticeStore";
 import { useSortStore } from "../stores/useSortStore";
 import {
   resetShareDragForTests,
@@ -702,5 +704,64 @@ describe("useStackOrdering: dropping pictures onto a stack (#3324)", () => {
 
     stack.handleStackReorderDragOver({ id: 31 }, drag([30], { protectedBody: true }));
     expect(stack.stackAddHoverId.value).toBe(null);
+  });
+});
+
+describe("useStackOrdering: a refused stack says why", () => {
+  const locked = {
+    response: {
+      status: 423,
+      data: { detail: { code: "set_locked", sets: [{ id: 4, name: "Finals" }] } },
+    },
+  };
+  const loose = (id, extra = {}) => ({ id, stack_id: null, ...extra });
+  const errors = () =>
+    useNoticeStore()
+      .notices.filter((n) => n.level === "error")
+      .map((n) => n.text);
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    createStack.mockReset();
+    removeStackMembers.mockReset();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("names the locked set when a selection cannot be stacked", async () => {
+    createStack.mockRejectedValue(locked);
+    const stack = makeStack([loose(1), loose(2)]);
+    stack.selection.value = [1, 2];
+    await stack.createStackFromSelection();
+    expect(errors()).toHaveLength(1);
+    expect(errors()[0]).toContain("Couldn't stack those pictures.");
+    expect(errors()[0]).toContain("'Finals'");
+    expect(stack.selection.value).toEqual([1, 2]);
+  });
+
+  it("says how many groups were stacked, and reads the grid again", async () => {
+    useSortStore().selectedSort = "LIKENESS_GROUPS";
+    createStack
+      .mockResolvedValueOnce({ id: 9, picture_ids: [1, 2] })
+      .mockRejectedValueOnce(locked);
+    const stack = makeStack(
+      [1, 2, 3, 4].map((id) => loose(id, { stackIndex: id < 3 ? 0 : 1 })),
+    );
+    stack.selection.value = [1, 2, 3, 4];
+    await stack.createStacksFromSelectedGroups();
+    expect(createStack).toHaveBeenCalledTimes(2);
+    expect(errors()).toHaveLength(1);
+    expect(errors()[0]).toContain("Stacked 1 group, then stopped.");
+    expect(errors()[0]).toContain("'Finals'");
+    expect(stack.refetch).toHaveBeenCalled();
+  });
+
+  it("says so when unstacking fails for a reason other than a lock", async () => {
+    removeStackMembers.mockRejectedValue(new Error("Network Error"));
+    const stack = makeStack([member(1, 0, { stackCount: 2 }), member(2, 1)]);
+    stack.selection.value = [2];
+    await stack.removeSelectedFromStack();
+    expect(errors()).toEqual([
+      "Could not remove these from the stack: Network Error",
+    ]);
   });
 });
