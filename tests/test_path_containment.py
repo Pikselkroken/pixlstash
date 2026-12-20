@@ -1424,7 +1424,8 @@ def test_the_project_export_holds_a_reference_picture_and_not_an_outside_one(
 ):
     """The project ZIP takes a person's and a set's pictures from a reference
     folder too, and still leaves out a file outside the library's folders.
-    Two people or two sets whose names make the same folder name each get one."""
+    Two people, sets or attachments whose names are one path on Windows or macOS
+    stay apart."""
     folder = tmp_path / "refs"
     folder.mkdir()
     ok = folder / "ok.png"
@@ -1442,7 +1443,7 @@ def test_the_project_export_holds_a_reference_picture_and_not_an_outside_one(
         session.add(project)
         session.flush()
         for face_index, (person_name, set_name) in enumerate(
-            [("Ada/B", "Trip/1"), ("Ada:B", "Trip:1")]
+            [("Ada/B", "Trip/a"), ("ada:b", "trip:A")]
         ):
             person = Character(name=person_name)
             picture_set = PictureSet(name=set_name)
@@ -1475,20 +1476,32 @@ def test_the_project_export_holds_a_reference_picture_and_not_an_outside_one(
     project_id = server.vault.db.run_task(_file_under_project)
     owner = _log_in(server)
     try:
+        for name in ("Notes.txt", "notes.txt"):
+            added = owner.post(
+                f"/projects/{project_id}/attachments",
+                files={"file": (name, name.encode(), "text/plain")},
+            )
+            assert added.status_code in (200, 201), added.text
         resp = owner.get(f"/projects/{project_id}/export")
     finally:
         owner.close()
 
     assert resp.status_code == 200, resp.text
     with zipfile.ZipFile(BytesIO(resp.content)) as zf:
-        pictures = [(n, zf.read(n)) for n in zf.namelist() if "/pictures/" in n]
+        members = {n: zf.read(n) for n in zf.namelist()}
+    attachments = {n: data for n, data in members.items() if "/attachments/" in n}
+    assert attachments == {
+        "Export refs/attachments/Notes.txt": b"Notes.txt",
+        "Export refs/attachments/notes (1).txt": b"notes.txt",
+    }
+    pictures = [(n, data) for n, data in members.items() if "/pictures/" in n]
     assert sorted(pictures) == [
         (f"Export refs/{member}", ok.read_bytes())
         for member in (
-            "characters/Ada_B (1)/pictures/Ada_B_001.png",
             "characters/Ada_B/pictures/Ada_B_001.png",
-            "picture_sets/Trip_1 (1)/pictures/Trip_1_001.png",
-            "picture_sets/Trip_1/pictures/Trip_1_001.png",
+            "characters/ada_b (1)/pictures/ada_b_001.png",
+            "picture_sets/Trip_a/pictures/Trip_a_001.png",
+            "picture_sets/trip_A (1)/pictures/trip_A_001.png",
         )
     ]
 

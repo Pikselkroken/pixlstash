@@ -3,6 +3,7 @@ import mimetypes
 import os
 import re
 import tempfile
+import unicodedata
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -855,9 +856,17 @@ def create_router(server) -> APIRouter:
             return safe_archive_stem(slug, "unnamed")
 
         def _unique_name(used: set, name: str) -> str:
-            """Return a deduplicated variant of name, updating used in-place."""
-            if name not in used:
-                used.add(name)
+            """Return a deduplicated variant of name, updating used in-place.
+
+            Names that differ only in letter case or Unicode form count as the
+            same: Windows and macOS extract them to one path.
+            """
+
+            def _key(value: str) -> str:
+                return unicodedata.normalize("NFC", value).casefold()
+
+            if _key(name) not in used:
+                used.add(_key(name))
                 return name
             stem, _, ext = name.rpartition(".")
             if not stem:
@@ -868,8 +877,8 @@ def create_router(server) -> APIRouter:
             i = 1
             while True:
                 candidate = f"{stem} ({i}){ext_dot}"
-                if candidate not in used:
-                    used.add(candidate)
+                if _key(candidate) not in used:
+                    used.add(_key(candidate))
                     return candidate
                 i += 1
 
