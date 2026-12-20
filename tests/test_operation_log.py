@@ -57,6 +57,7 @@ from pixlstash.server import Server
 from pixlstash.services import operation_log_service, tag_prediction_service
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils.service.label_ledger import record_human_label
 from tests.utils import bearer_client, mint_read_token, upload_pictures_and_wait
 
 API = "/api/v1"
@@ -3180,6 +3181,45 @@ def test_a_retag_replaces_model_tags_and_keeps_tags_other_writers_added(client, 
         "via_route": _raw_tags(server, via_route),
         "beside_sentinel": _raw_tags(server, beside_sentinel),
     } == {"via_route": expected, "beside_sentinel": expected}
+
+
+def _human_label(server, picture_id, tag, state):
+    """A person's decision recorded under *tag* as an older build spelled it."""
+
+    def _write(session):
+        record_human_label(session, picture_id, tag, state)
+        session.commit()
+
+    server.vault.db.run_task(_write)
+
+
+def test_a_tag_respelled_and_then_removed_stays_removed_after_a_retag(client, server):
+    """The label is on the older spelling, and the removal is of the stored one."""
+    picture_id = _upload(client)
+    _tagger_write(server, picture_id, ["Raw Shots"])
+    _human_label(server, picture_id, "Raw Shots", "POS")
+
+    resp = client.patch(f"{API}/pictures/{picture_id}", json={"tags": ["Raw Shots"]})
+    assert resp.status_code == 200, resp.text
+    _tagger_write(server, picture_id, ["woman"])
+    assert _raw_tags(server, picture_id) == ["raw shots", "woman"]
+
+    tags = client.get(f"{API}/pictures/{picture_id}/tags").json()["tags"]
+    tag_id = next(t["id"] for t in tags if t["tag"] == "raw shots")
+    resp = client.delete(f"{API}/pictures/{picture_id}/tags/{tag_id}")
+    assert resp.status_code == 200, resp.text
+    _tagger_write(server, picture_id, ["woman", "raw shots"])
+
+    assert _raw_tags(server, picture_id) == ["woman"]
+
+
+def test_a_rejected_tag_in_an_older_spelling_still_stops_the_model(client, server):
+    picture_id = _upload(client)
+    _human_label(server, picture_id, "cafe\u0301", "NEG")
+
+    _tagger_write(server, picture_id, ["caf\u00e9", "woman"])
+
+    assert _raw_tags(server, picture_id) == ["woman"]
 
 
 def test_a_task_that_read_the_picture_before_a_retag_writes_nothing(client, server):

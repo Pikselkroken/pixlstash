@@ -43,6 +43,7 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
@@ -724,24 +725,29 @@ class TagTask(BaseTask):
         # manually-added 'watermark' the model has no vocabulary for - and a tag the
         # user rejected (NEG) is never re-applied. Without this, re-tagging silently
         # drops a human-accepted tag that the model doesn't emit.
-        human_pos_by_pic: dict[int, set[str]] = {}
-        human_neg_by_pic: dict[int, set[str]] = {}
+        #
+        # Tags are compared in their normal form, because a library keeps the
+        # spellings stored before typed tags were normalised. One tag can then
+        # have a label per spelling, and the latest decision is the one that
+        # holds. SQLite sorts a missing labeled_at first, so it counts as oldest.
+        human_by_pic: dict[int, dict[str, tuple[str, str]]] = {}
         human_rows = session.exec(
             select(
                 TagPrediction.picture_id,
                 TagPrediction.tag,
                 TagPrediction.label_state,
-            ).where(
+            )
+            .where(
                 TagPrediction.picture_id.in_(list(existing_picture_ids)),
                 TagPrediction.label_source == "human",
                 TagPrediction.label_state.in_(["POS", "NEG"]),
             )
+            .order_by(TagPrediction.labeled_at, TagPrediction.id)
         ).all()
         for pid, tag_val, state in human_rows:
             if tag_val is None:
                 continue
-            target = human_pos_by_pic if state == "POS" else human_neg_by_pic
-            target.setdefault(pid, set()).add(tag_val)
+            human_by_pic.setdefault(pid, {})[normalise_tag(tag_val)] = (state, tag_val)
 
         # The tagger never deletes a tag it did not write (#1357). Every writer of
         # a retag sentinel either creates the picture or deletes all of its Tag
@@ -772,17 +778,23 @@ class TagTask(BaseTask):
                 continue
             existing = existing_tags_map.get(pic_id, set())
             # A human NEG vetoes the model's call; a human POS is re-applied.
-            effective_tags = set(update.get("tags") or [])
-            effective_tags -= human_neg_by_pic.get(pic_id, set())
-            effective_tags |= human_pos_by_pic.get(pic_id, set())
+            # Keyed by normal form, so a tag the picture or the model holds in
+            # another spelling is not added a second time.
+            effective = {normalise_tag(t): t for t in update.get("tags") or []}
+            for key, (state, spelling) in human_by_pic.get(pic_id, {}).items():
+                if state == "NEG":
+                    effective.pop(key, None)
+                else:
+                    effective.setdefault(key, spelling)
 
-            tags_to_add = effective_tags - existing
+            held = {normalise_tag(t) for t in existing if not is_tag_sentinel(t)}
+            tags_to_add = {t for key, t in effective.items() if key not in held}
             if not tags_to_add and not any(is_tag_sentinel(t) for t in existing):
                 continue
             preserved = {
                 t
                 for t in existing
-                if not is_tag_sentinel(t) and t not in effective_tags
+                if not is_tag_sentinel(t) and normalise_tag(t) not in effective
             }
             if preserved:
                 preserved_by_pic[pic_id] = len(preserved)

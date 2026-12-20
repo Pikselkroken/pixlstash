@@ -123,6 +123,18 @@ def remove_tag_in_session(
     return touched, sorted(locked)
 
 
+def _spellings(session: Session, model, scope, tag: str) -> set[str]:
+    """*tag* and each spelling of it that *model*'s rows hold for the scoped pictures."""
+    wanted = normalise_tag(tag)
+    return {tag} | {
+        stored
+        for stored in session.exec(
+            select(model.tag).where(model.picture_id.in_(scope)).distinct()
+        ).all()
+        if not is_tag_sentinel(stored) and normalise_tag(stored) == wanted
+    }
+
+
 def pictures_lacking(
     session: Session, picture_ids: Iterable[int], tag: str
 ) -> list[int]:
@@ -132,16 +144,8 @@ def pictures_lacking(
     tag, such as "UPPERx" stored before typed tags were normalised.
     """
     scope = scope_id_subquery(session, picture_ids, name="_pixlstash_bulk_tag_ids")
-    wanted = normalise_tag(tag)
-    spellings = {tag} | {
-        stored
-        for stored in session.exec(
-            select(Tag.tag).where(Tag.picture_id.in_(scope)).distinct()
-        ).all()
-        if not is_tag_sentinel(stored) and normalise_tag(stored) == wanted
-    }
     carrying = select(Tag.picture_id).where(
-        Tag.picture_id.in_(scope), Tag.tag.in_(spellings)
+        Tag.picture_id.in_(scope), Tag.tag.in_(_spellings(session, Tag, scope, tag))
     )
     return sorted(
         int(pid)
@@ -214,7 +218,10 @@ def add_tag_in_session(
         else:
             labelled = session.exec(
                 select(TagPrediction.picture_id).where(
-                    TagPrediction.picture_id.in_(scope), TagPrediction.tag == tag
+                    TagPrediction.picture_id.in_(scope),
+                    TagPrediction.tag.in_(
+                        _spellings(session, TagPrediction, scope, tag)
+                    ),
                 )
             ).all()
         record_human_labels(session, [(pid, tag) for pid in labelled], POS)

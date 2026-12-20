@@ -236,6 +236,18 @@ def test_a_picture_holding_an_older_spelling_of_the_tag_does_not_gain_it_again()
         assert _tags(s, fresh) == {"portrait", "upperx", "café"}
 
 
+def test_adding_a_tag_predicted_in_an_older_spelling_records_a_pos():
+    with _session() as s:
+        pid = _add(s, 1, ["portrait"])
+        _predict(s, pid, "Raw Shots", 0.4)
+        s.commit()
+
+        add_tag_in_session(s, [pid], "raw shots")
+        s.commit()
+
+        assert _label(s, pid, "raw shots") == ("POS", "human")
+
+
 def test_adding_a_penalised_tag_records_a_pos_and_recomputes_the_uncertainty():
     with _session() as s:
         pid = _add(s, 1, ["portrait"])
