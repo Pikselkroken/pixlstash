@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import tempfile
+import tomllib
 import warnings
 from pathlib import Path
 
@@ -2341,11 +2342,10 @@ def _parse_requirements_pins(environment: dict | None = None) -> dict:
 
 def _parse_pyproject_specifiers(environment: dict | None = None) -> dict:
     """``{canonical name: SpecifierSet}`` for every runtime dependency."""
-    import tomli
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
 
-    data = tomli.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     specs = {}
     for entry in data["project"]["dependencies"]:
         req = Requirement(entry)

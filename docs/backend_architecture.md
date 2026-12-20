@@ -350,7 +350,7 @@ way to tell whether the source had sound.
 | HTTP client | **httpx** ≥ 0.28, **requests** |
 | GPU monitor | **nvidia-ml-py** |
 | Config dirs | **platformdirs** |
-| Logging | **colorlog** |
+| Logging | Standard `logging`; colours from **uvicorn**'s `ColourizedFormatter` |
 
 **Python**: 3.11+
 

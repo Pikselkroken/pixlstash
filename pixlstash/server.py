@@ -11,6 +11,7 @@ import socket
 import asyncio
 import threading
 import time
+import tomllib
 from functools import lru_cache
 from pathlib import Path
 from importlib.metadata import PackageNotFoundError, version as package_version
@@ -1910,10 +1911,6 @@ class Server(
     def _get_version(self):
         # Prefer pyproject.toml when running from the repo so that the version
         # is always authoritative and never stale from an old editable install.
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib
         pyproject_path = os.path.join(
             os.path.dirname(os.path.dirname(__file__)), "pyproject.toml"
         )

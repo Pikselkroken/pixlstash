@@ -69,8 +69,6 @@ dependencies = [
     # Trash and the freedesktop.org one — none of which is a directory you can
     # correctly write to by hand.
     "send2trash>=2.1.0",
-    "tomli>=2.4.0",
-    "colorlog>=6.10.1",
     # Starlette parses every form body with python-multipart. Releases before
     # 0.0.31 have published advisories, among them GHSA-pp6c-gr5w-3c5g
     # (unbounded part headers) and GHSA-5rvq-cxj2-64vf (quadratic parsing of
@@ -114,7 +112,6 @@ dependencies = [
     # 7.0.0 shares one inotify thread per process, and an exception in any
     # watch's callback kills it: every watcher then goes deaf until restart.
     "watchdog>=4.0.0,<7",
-    "click~=8.1.8",
     "zstandard>=0.23.0",
 ]
 
