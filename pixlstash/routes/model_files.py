@@ -111,6 +111,7 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial,
     file_digest,
+    name_is_registered,
     publish_no_clobber,
     require_space,
     resolve_subfolder,
@@ -1351,10 +1352,7 @@ def create_router(server) -> APIRouter:
                     f"{relpath} already exists in {folder['path']}. Nothing was added."
                 ),
             )
-        if server.hub.fetchone(
-            "SELECT 1 FROM model_file WHERE model_folder_id = ? AND relpath = ?",
-            (folder["id"], relpath),
-        ):
+        if name_is_registered(server.hub, folder["id"], relpath):
             raise HTTPException(
                 status_code=409,
                 detail=(

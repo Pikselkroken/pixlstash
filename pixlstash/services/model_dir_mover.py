@@ -50,7 +50,11 @@ from typing import Callable, Optional
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.model_folder_scanner import _LIKE_ESCAPE, STATE_PRESENT
+from pixlstash.services.model_folder_scanner import (
+    _LIKE_ESCAPE,
+    STATE_PRESENT,
+    STATES_WITHOUT_FILE,
+)
 from pixlstash.services.model_mover import (
     PARTIAL_SUFFIX,
     STATUS_CANCELLED,
@@ -63,6 +67,7 @@ from pixlstash.services.model_mover import (
     discard_partial_tree,
     file_digest,
     refuse_junctions,
+    release_name,
     require_as_planned,
     require_space,
     resolve_subfolder,
@@ -313,7 +318,11 @@ def plan_directory_move(
                 status_code=409,
             )
 
-    stale = rows_under(hub.fetchall, destination_folder_id, new_subpath)
+    stale = [
+        row
+        for row in rows_under(hub.fetchall, destination_folder_id, new_subpath)
+        if row["state"] not in STATES_WITHOUT_FILE
+    ]
     if stale:
         raise MoveRefused(
             f"{stale[0]['relpath']} is still registered in the destination with "
@@ -381,12 +390,14 @@ def _repoint(hub: HubDatabase, plan: DirectoryMovePlan) -> int:
         )
         for row in rows:
             relpath = row["relpath"]
+            new_relpath = new_prefix + relpath[len(old_prefix) :]
+            release_name(conn, plan.destination_folder_id, new_relpath)
             cursor = conn.execute(
                 "UPDATE model_file SET model_folder_id = ?, relpath = ? "
                 "WHERE model_folder_id = ? AND relpath = ?",
                 (
                     plan.destination_folder_id,
-                    new_prefix + relpath[len(old_prefix) :],
+                    new_relpath,
                     plan.source_folder_id,
                     relpath,
                 ),

@@ -63,7 +63,9 @@ from pixlstash.services.model_mover import (
     discard_partial,
     file_digest,
     file_signature,
+    name_is_registered,
     publish_no_clobber,
+    release_name,
     require_as_planned,
     require_space,
     unlink_source,
@@ -327,10 +329,7 @@ class RunImporter:
                     f"{relpath} already exists in the destination folder. "
                     "Nothing was imported."
                 )
-            if self._hub.fetchone(
-                "SELECT 1 FROM model_file WHERE model_folder_id = ? AND relpath = ?",
-                (destination_folder_id, relpath),
-            ):
+            if name_is_registered(self._hub, destination_folder_id, relpath):
                 raise MoveRefused(
                     f"{relpath} is already registered in the destination folder. "
                     "Try again once its next scan has caught up."
@@ -551,6 +550,7 @@ class RunImporter:
             # writer took it, and ``DO UPDATE`` would repoint *their* row at
             # this file. Let the UNIQUE raise and let ``_import_one`` fail the
             # file closed.
+            release_name(conn, destination_folder_id, relpath)
             conn.execute(
                 "INSERT INTO model_file (model_id, model_folder_id, relpath, "
                 "state, seen_at, file_mtime) VALUES (?, ?, ?, ?, ?, ?)",

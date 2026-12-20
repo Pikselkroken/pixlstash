@@ -115,7 +115,11 @@ from typing import Callable, Optional
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.model_folder_scanner import STATE_PRESENT, TAKEN_FROM_KINDS
+from pixlstash.services.model_folder_scanner import (
+    STATE_PRESENT,
+    STATES_WITHOUT_FILE,
+    TAKEN_FROM_KINDS,
+)
 from pixlstash.utils.path_utils import is_junction, real_path, resolve_path_within
 
 logger = get_logger(__name__)
@@ -344,6 +348,31 @@ def relpath_dir(relpath: str) -> str:
     backslashes; a subpath arrives with ``/``. Both are compared in this form.
     """
     return posixpath.dirname(relpath.replace(os.sep, "/"))
+
+
+def name_is_registered(hub: HubDatabase, folder_id: int, relpath: str) -> bool:
+    """Whether a row holds this name for a file that is, or may still be, there.
+
+    A row whose file is gone does not hold it: see :data:`STATES_WITHOUT_FILE`.
+    """
+    row = hub.fetchone(
+        "SELECT state FROM model_file WHERE model_folder_id = ? AND relpath = ?",
+        (folder_id, relpath),
+    )
+    return row is not None and row["state"] not in STATES_WITHOUT_FILE
+
+
+def release_name(conn: sqlite3.Connection, folder_id: int, relpath: str) -> None:
+    """Drop the row of a file that is gone, so the file now there can be named.
+
+    Call it in the transaction that writes the new row. Any other row stays, and
+    the new one then fails on the primary key.
+    """
+    conn.execute(
+        "DELETE FROM model_file WHERE model_folder_id = ? AND relpath = ? "
+        "AND state IN (?, ?)",
+        (folder_id, relpath, *STATES_WITHOUT_FILE),
+    )
 
 
 def same_device(source_path: str, destination_dir: str) -> bool:
@@ -1408,19 +1437,13 @@ class ModelMover:
                 f"{destination_relpath} already exists in the destination "
                 "folder. Nothing was moved."
             )
-        existing = self._hub.fetchone(
-            "SELECT model_id FROM model_file WHERE model_folder_id = ? AND relpath = ?",
-            (destination_folder_id, destination_relpath),
-        )
-        if existing is not None:
-            # A row with no file: stale. Repointing onto its key would violate
-            # UNIQUE(model_folder_id, relpath) at commit time, and when the row
-            # belongs to a different model it would also delete that model's
-            # only known location. Let a rescan clear it instead.
+        if name_is_registered(self._hub, destination_folder_id, destination_relpath):
+            # A row that says there is a file, or whose folder was unplugged
+            # when the scan last looked. The next scan settles which.
             raise MoveRefused(
-                f"{destination_relpath} is registered to model "
-                f"{existing['model_id']} in the destination folder. Try again "
-                "once that folder's next scan has caught up."
+                f"{destination_relpath} is already registered in the "
+                "destination folder. Try again once that folder's next scan has "
+                "caught up."
             )
 
     # -- execution --------------------------------------------------------
@@ -1761,6 +1784,7 @@ class ModelMover:
         now = _utcnow()
         mtime = os.stat(move.destination_path).st_mtime_ns
         with self._hub.transaction() as conn:
+            release_name(conn, plan.destination_folder_id, move.destination_relpath)
             if delete_source:
                 cursor = conn.execute(
                     "UPDATE model_file SET model_folder_id = ?, relpath = ?, "

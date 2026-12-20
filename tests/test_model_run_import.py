@@ -594,6 +594,25 @@ def test_a_name_already_in_the_destination_is_refused_before_anything_copies(she
     assert models(shelf["hub"]) == {}
 
 
+def test_a_run_can_be_imported_again_after_its_files_were_deleted(shelf):
+    """The scan keeps a ``missing`` row for each deleted file, for good."""
+    importer = RunImporter(shelf["hub"])
+    importer.import_run(str(shelf["run_dir"]), shelf["destination_id"], steps=[None])
+    os.unlink(shelf["destination_dir"] / "Clementine.safetensors")
+    with shelf["hub"].transaction() as conn:
+        conn.execute("UPDATE model_file SET state = 'missing'")
+
+    report = importer.import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None]
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_IMPORTED]
+    assert (shelf["destination_dir"] / "Clementine.safetensors").exists()
+    assert [
+        row["state"] for row in shelf["hub"].fetchall("SELECT state FROM model_file")
+    ] == ["present"]
+
+
 def test_a_file_that_lands_on_the_destination_name_mid_copy_is_not_overwritten(
     shelf, monkeypatch
 ):
@@ -665,7 +684,7 @@ def test_a_destination_row_registered_mid_copy_fails_the_file_and_leaves_it_alon
                 conn.execute(
                     "INSERT INTO model_file (model_id, model_folder_id, relpath, "
                     "state, seen_at) VALUES (?, ?, 'Clementine.safetensors', "
-                    "'missing', '2026-08-09T00:00:00+00:00')",
+                    "'present', '2026-08-09T00:00:00+00:00')",
                     (gatecrasher["model_id"], shelf["destination_id"]),
                 )
         return real_digest(path)
@@ -685,7 +704,7 @@ def test_a_destination_row_registered_mid_copy_fails_the_file_and_leaves_it_alon
     assert row["model_id"] == gatecrasher["model_id"], (
         "the import repointed a location row it did not create"
     )
-    assert row["state"] == "missing", "the racing writer's row was rewritten"
+    assert row["state"] == "present", "the racing writer's row was rewritten"
     assert list(models(hub)) == ["Clementine.safetensors"], (
         "the failed import left a content row behind"
     )

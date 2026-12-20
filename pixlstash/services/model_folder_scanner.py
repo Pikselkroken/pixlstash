@@ -93,6 +93,11 @@ STATE_UNREACHABLE = "unreachable"
 # the fact away on the next walk of the folder.
 STATE_REMOVED = "removed"
 
+# A row in one of these has no file behind it, and no sweep deletes it. So it
+# does not hold its name: a file that lands there takes the row over, whether a
+# scan finds it or PixlStash puts it there.
+STATES_WITHOUT_FILE = (STATE_MISSING, STATE_REMOVED)
+
 # What the shelf catalogues. **A tuple, and every consumer asks this rather
 # than spelling an extension**: "is this a model file" is one question with one
 # answer, and the upload rule, the folder picker and the model-ghost judgement

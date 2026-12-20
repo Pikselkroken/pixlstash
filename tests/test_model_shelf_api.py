@@ -9222,6 +9222,27 @@ def test_a_loose_file_lands_in_the_managed_store_and_is_listed_without_a_rescan(
     assert "loose.safetensors" in _names(listed)
 
 
+def test_a_file_can_be_added_again_after_it_was_deleted(shelf_env, loose_file):
+    """The scan keeps a ``missing`` row for the deleted file, for good."""
+    add = {"json": {"path": str(loose_file.source)}}
+    r = shelf_env.owner.post(f"{API}/model-files", **add)
+    assert r.status_code == 200, r.text
+    (loose_file.store / "loose.safetensors").unlink()
+    hub = shelf_env.server.hub
+    ModelFolderScanner(hub).scan_folder(
+        loose_file.store_id, str(loose_file.store), "managed"
+    )
+
+    r = shelf_env.owner.post(f"{API}/model-files", **add)
+    assert r.status_code == 200, r.text
+    assert (loose_file.store / "loose.safetensors").exists()
+    rows = hub.fetchall(
+        "SELECT state FROM model_file WHERE model_folder_id = ?",
+        (loose_file.store_id,),
+    )
+    assert [row["state"] for row in rows] == ["present"]
+
+
 def test_a_file_already_inside_a_registered_folder_is_refused_not_duplicated(
     shelf_env, loose_file
 ):
