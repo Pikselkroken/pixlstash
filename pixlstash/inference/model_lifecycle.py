@@ -45,6 +45,7 @@ class ModelLifecycleManager:
         the lock, so no other model load waits behind the download. Files that
         are only out of date are updated once, by the engine build or else by
         the first load: without a network each load would wait for it again.
+        A load that comes during the download waits for it.
 
         Args:
             wd14_service: :class:`WD14Service` instance.
@@ -58,12 +59,8 @@ class ModelLifecycleManager:
         """
         if use_wd14 and not wd14_service.is_loaded() and wd14_service.needs_download():
             wd14_service.download()
-        if (
-            use_pixlstash_tagger
-            and not pixlstash_tagger_service.is_loaded()
-            and pixlstash_tagger_service.download_due()
-        ):
-            pixlstash_tagger_service.download()
+        if use_pixlstash_tagger and not pixlstash_tagger_service.is_loaded():
+            pixlstash_tagger_service.download_if_due()
         pixlstash_tagger_failed = False
         with self._tagging_init_lock:
             if use_wd14:

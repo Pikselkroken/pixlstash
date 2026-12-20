@@ -236,6 +236,10 @@ class PixlStashTaggerService:
         # Set by the first `download()`: files from another revision are
         # asked for once, not again at each load after an idle unload.
         self._update_tried = False
+        # Held over the check and the download in `download_if_due`, so a
+        # second load waits for the files instead of loading the old ones.
+        # Never the load lock: a download must not hold up an unload.
+        self._download_lock = threading.Lock()
 
     # ------------------------------------------------------------------ #
     # State queries
@@ -295,6 +299,12 @@ class PixlStashTaggerService:
         if self.files_missing():
             return True
         return not self._update_tried and self.needs_download()
+
+    def download_if_due(self) -> None:
+        """Call :meth:`download` if :meth:`download_due`; a second caller waits."""
+        with self._download_lock:
+            if self.download_due():
+                self.download()
 
     def needs_download(self) -> bool:
         """Return True if the model or meta file must be (re-)downloaded.

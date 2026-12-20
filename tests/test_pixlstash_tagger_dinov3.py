@@ -6,6 +6,7 @@ strictly) and the token-to-grid reshape Grad-CAM depends on.
 """
 
 import json
+import threading
 
 import pytest
 import torch
@@ -154,6 +155,55 @@ def test_an_outdated_tagger_asks_for_its_update_once(model_dir, monkeypatch):
     (folder / PIXLSTASH_TAGGER_FILENAME).unlink()
     assert not manager.ensure_tagging_ready(None, service, False, True)
     assert asked == [PIXLSTASH_TAGGER_FILENAME] * 2
+
+
+def test_a_second_load_waits_for_the_update_in_progress(model_dir, monkeypatch):
+    """Wrong if it loads the old files meanwhile: the tagger then keeps the
+    old model after the update, while its metadata names the new one."""
+    folder, _ = model_dir
+    downloading = threading.Event()
+    release = threading.Event()
+    loaded_during_download = threading.Event()
+
+    def slow_offline(**kwargs):
+        downloading.set()
+        assert release.wait(10), "the test never released the download"
+        raise ConnectionError("no network")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", slow_offline)
+    service = PixlStashTaggerService(
+        device="cpu", model_dir=str(folder), batch_size_fn=lambda: 2
+    )
+    load = service.init_or_cpu_fallback
+
+    def watched_load():
+        if downloading.is_set() and not release.is_set():
+            loaded_during_download.set()
+        return load()
+
+    monkeypatch.setattr(service, "init_or_cpu_fallback", watched_load)
+    manager = ModelLifecycleManager("cpu")
+    results = []
+
+    def ready():
+        results.append(manager.ensure_tagging_ready(None, service, False, True))
+
+    first = threading.Thread(target=ready)
+    first.start()
+    second = threading.Thread(target=ready)
+    try:
+        assert downloading.wait(5), "the update was never asked for"
+        second.start()
+        # Without a fix the second call reaches the load at once.
+        assert not loaded_during_download.wait(2), "loaded the old files meanwhile"
+    finally:
+        release.set()
+        first.join(10)
+        if second.ident is not None:
+            second.join(10)
+
+    assert results == [True, True]
+    assert service.is_loaded()
 
 
 def test_patch_tokens_land_on_their_grid_cell_for_a_non_square_input():
