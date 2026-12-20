@@ -1308,7 +1308,9 @@ class AiToolkitPlugin(TrainerBackend):
         job_name = os.path.basename(handle.save_root)
         final_path = os.path.join(handle.save_root, f"{job_name}.safetensors")
         stamped: list[tuple[float, str]] = []
-        for path in glob.glob(os.path.join(handle.save_root, "*.safetensors")):
+        # Escaped: a folder name with brackets in it is not a pattern.
+        save_root = glob.escape(handle.save_root)
+        for path in glob.glob(os.path.join(save_root, "*.safetensors")):
             try:
                 stamped.append((os.path.getmtime(path), path))
             except FileNotFoundError:
@@ -1338,9 +1340,8 @@ class AiToolkitPlugin(TrainerBackend):
         samples_dir = os.path.join(handle.save_root, "samples")
         if not os.path.isdir(samples_dir):
             return []
-        return sorted(
-            f for f in glob.glob(os.path.join(samples_dir, "*")) if os.path.isfile(f)
-        )
+        pattern = os.path.join(glob.escape(samples_dir), "*")
+        return sorted(f for f in glob.glob(pattern) if os.path.isfile(f))
 
     # ------------------------------------------------------------------
     # Private helpers: Job table (status / step / speed + cancel)

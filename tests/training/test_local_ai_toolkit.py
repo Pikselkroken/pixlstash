@@ -1072,6 +1072,20 @@ def test_scan_checkpoints_survives_a_checkpoint_pruned_mid_scan(tmp_path, monkey
     assert final is None
 
 
+def test_a_run_in_a_folder_with_brackets_lists_its_checkpoints_and_samples(tmp_path):
+    save_root = tmp_path / "loras [new]" / "run"
+    (save_root / "samples").mkdir(parents=True)
+    checkpoint = save_root / "run_000000100.safetensors"
+    sample = save_root / "samples" / "1700000000__000000100_0.jpg"
+    checkpoint.write_bytes(b"x")
+    sample.write_bytes(b"x")
+    handle = SimpleNamespace(save_root=str(save_root))
+    backend = make_backend()
+
+    assert backend._scan_checkpoints(handle) == ([str(checkpoint)], None)
+    assert backend._scan_samples(handle) == [str(sample)]
+
+
 def test_a_loss_that_is_not_finite_is_flagged_in_the_curve(tmp_path):
     """A diverged step logs ``inf`` or NaN (stored as NULL): it keeps its place, flagged."""
     handle = AiToolkitPlugin.handle_for(str(tmp_path / "work"), "fake-loss-run", "loss")
