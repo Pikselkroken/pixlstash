@@ -4441,6 +4441,12 @@ async function onCharacterDrop(characterId, event) {
   ) {
     // Our own drag-out dropped back: the window-level handler says so.
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
+    // Thread the drop target into the staging session so the backend associates
+    // every imported picture with this character on commit (no client results[]).
+    // Read before the walk, which another project can be opened during.
+    const options = { characterId };
+    if (selectedProjectId.value != null)
+      options.projectId = selectedProjectId.value;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
       {
@@ -4455,11 +4461,6 @@ async function onCharacterDrop(characterId, event) {
     // The window's handler puts the model files on the shelf.
     const pictures = files.filter((file) => !isModelFile(file));
     if (!pictures.length) return;
-    // Thread the drop target into the staging session so the backend associates
-    // every imported picture with this character on commit (no client results[]).
-    const options = { characterId };
-    if (selectedProjectId.value != null)
-      options.projectId = selectedProjectId.value;
     imageImporterRef.value?.startImport(pictures, options);
     return;
   }
