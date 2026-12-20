@@ -1551,11 +1551,9 @@ def register_routes(router, server):
         folders += [""] * (len(file) - len(folders))
         current_folder = ""
 
-        def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
-            """Write already-read media bytes into the staging dir (zip entries)."""
-            if not data:
-                return False
-            if len(staged_files) >= _STAGING_MAX_FILES:
+        def _check_file_limit(adding: int = 1) -> None:
+            """Refuse more staged files than one session may hold."""
+            if len(staged_files) + adding > _STAGING_MAX_FILES:
                 raise HTTPException(
                     status_code=413,
                     detail=(
@@ -1563,6 +1561,12 @@ def register_routes(router, server):
                         f"{_STAGING_MAX_FILES:,} files"
                     ),
                 )
+
+        def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
+            """Write already-read media bytes into the staging dir (zip entries)."""
+            if not data:
+                return False
+            _check_file_limit()
             dest_path = os.path.join(staging_dir, f"{uuid.uuid4()}{ext}")
             try:
                 with open(dest_path, "wb") as out:
@@ -1689,6 +1693,7 @@ def register_routes(router, server):
                     "Staging %s: no valid media in zip %s", staging_id, zip_name
                 )
                 return False
+            _check_file_limit(len(unreadable))
             staged_files.extend(
                 {
                     "file_path": None,
@@ -1790,14 +1795,7 @@ def register_routes(router, server):
                 )
                 skipped.append(upload.filename)
                 continue
-            if len(staged_files) >= _STAGING_MAX_FILES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=(
-                        f"Staging session exceeds the maximum of "
-                        f"{_STAGING_MAX_FILES:,} files"
-                    ),
-                )
+            _check_file_limit()
             dest_name = f"{uuid.uuid4()}{ext}"
             dest_path = os.path.join(staging_dir, dest_name)
             written = 0

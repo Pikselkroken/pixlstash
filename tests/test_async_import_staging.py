@@ -1041,6 +1041,26 @@ def test_an_unreadable_picture_in_a_zip_fails_alone(owner_server, fault):
     assert r.status_code == 400, r.text
 
 
+def test_unreadable_pictures_in_a_zip_count_towards_the_file_limit(
+    owner_server, monkeypatch
+):
+    """Two readable pictures and one damaged one are three files."""
+    srv, client = owner_server
+    bundle = _broken_zip_bytes("bad checksum", (1,))
+    for limit, answer in ((2, 413), (3, 200)):
+        monkeypatch.setattr(import_routes, "_STAGING_MAX_FILES", limit)
+        staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+            "staging_id"
+        ]
+        r = client.post(
+            f"{API}/pictures/import/staging/{staging_id}/files",
+            files=[("file", ("bundle.zip", bundle))],
+        )
+        assert r.status_code == answer, r.text
+        assert len(srv.staging_sessions[staging_id]["staged_files"]) <= limit
+        client.delete(f"{API}/pictures/import/staging/{staging_id}")
+
+
 def test_a_picture_in_a_zip_that_cannot_be_written_counts_as_failed(
     owner_server, monkeypatch
 ):
