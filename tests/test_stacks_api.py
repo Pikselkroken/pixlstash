@@ -352,6 +352,34 @@ def test_reorder_needs_only_the_live_members_of_a_stack_with_a_scrapheaped_one()
         gc.collect()
 
 
+def test_reading_a_stack_names_only_its_live_members():
+    """A stack read counts what ``/stacks/{id}/pictures`` lists.
+
+    Skin detail scrapheaps each earlier result and keeps it in the stack. The
+    lightbox reads the stack's count from ``picture_ids`` and hid its stack
+    arrows while that count disagreed with the members it could show.
+    """
+    temp_dir, client, server = _setup_direct()
+    try:
+        stack_id, ids = _make_stack_directly(server, 3, deleted_positions={1})
+        live = [ids[0], ids[2]]
+
+        resp = client.get(f"/stacks/{stack_id}")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"] == live
+
+        resp = client.get(f"/pictures/{ids[0]}/stack")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"] == live
+
+        resp = client.get(f"/stacks/{stack_id}/pictures")
+        assert [row["id"] for row in resp.json()] == live
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def _insert_loose(server, kinds):
     """Insert unstacked pictures, one per entry of *kinds* (``"video"``/``"still"``)."""
 
@@ -435,6 +463,45 @@ def _capture_stack_events(server) -> list[dict]:
 
     server.vault.notify = record
     return emitted
+
+
+def test_stacking_names_the_pictures_whose_set_tabs_may_change():
+    """Stacking gives every member the union of the stack's sets, so the
+    routes that stack name the members for a ``set_ids`` re-read (#3701)."""
+    temp_dir, client, server = _setup_direct()
+    try:
+        emitted: list[dict] = []
+        original = server.vault.notify
+
+        def record(event_type, data=None):
+            if (
+                event_type == EventType.CHANGED_PICTURES
+                and isinstance(data, dict)
+                and data.get("fields") == ["set_ids"]
+            ):
+                emitted.append(data)
+            return original(event_type, data)
+
+        server.vault.notify = record
+        a, b, c = _insert_loose(server, ["still"] * 3)
+
+        resp = client.post(
+            "/stacks", json={"picture_ids": [a, b]}, headers={"X-Client-Id": "tab-1"}
+        )
+        assert resp.status_code == 200, resp.text
+        assert [e["picture_ids"] for e in emitted] == [sorted([a, b])]
+        assert emitted[0]["origin_client_id"] == "tab-1"
+        emitted.clear()
+
+        resp = client.post(
+            f"/stacks/{resp.json()['id']}/members", json={"picture_ids": [c]}
+        )
+        assert resp.status_code == 200, resp.text
+        assert [e["picture_ids"] for e in emitted] == [sorted([a, b, c])]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
 
 
 def test_the_stacks_routes_announce_every_picture_whose_stack_changed():

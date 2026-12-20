@@ -1,0 +1,106 @@
+name: Dependency audit
+
+# Checks what PixlStash installs against published security advisories, weekly
+# and on demand, and writes the result into ONE open issue titled "Dependency
+# audit": created by the first run, edited by every run after it. No gate: an
+# advisory blocks nobody, it shows up in that issue.
+#
+# Python: the environment the backend CI jobs install (setup-backend, which
+# installs `.[test,dev]` from pyproject.toml's ranges), not requirements.txt,
+# whose pins are not what CI, Docker or the installer install. npm: the
+# lockfile the frontend build installs from, without its dev packages.
+#
+# Installing runs dependency code, so the audit job can only read. The job that
+# writes the issue checks out nothing and installs nothing.
+
+permissions: {}
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 05:53 UTC every Monday: off the hour, and clear of the ROCm check's slot.
+    - cron: '53 5 * * 1'
+
+# One run at a time, whatever started it: two overlapping runs could each find
+# no audit issue and each create one.
+concurrency:
+  group: dependency-audit
+  cancel-in-progress: false
+
+env:
+  # Every PixlStash this workflow boots reports itself as ours, never as a real
+  # install (Server.DEV_MACHINE_ENV_VAR; guarded by tests/test_install_type_buckets.py).
+  PIXLSTASH_TELEMETRY_DEV: '1'
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04 # pinned: setup-backend's ffmpeg install, see the note on `checks` in ci.yml
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      report: ${{ steps.audit.outputs.report }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-backend
+
+      # Both tools exit 1 for a finding as for an error, so neither stops the
+      # job: the output and the exit status go into the issue.
+      - name: Audit
+        id: audit
+        run: |
+          set -euo pipefail
+          # pip-audit gets a venv of its own, so it does not join the audited set.
+          python -m venv "$RUNNER_TEMP/pip-audit"
+          "$RUNNER_TEMP/pip-audit/bin/python" -m pip install --quiet pip-audit
+          pip_rc=0
+          PIPAPI_PYTHON_LOCATION="$(command -v python)" \
+            "$RUNNER_TEMP/pip-audit/bin/pip-audit" -s osv -f markdown --progress-spinner off \
+            > "$RUNNER_TEMP/pip-audit.md" 2>&1 || pip_rc=$?
+          npm_rc=0
+          (cd frontend && npm audit --omit=dev) > "$RUNNER_TEMP/npm-audit.txt" 2>&1 || npm_rc=$?
+          report="$RUNNER_TEMP/report.md"
+          {
+            echo "Updated by the Dependency audit workflow: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo "## Python: the environment CI installs (pip-audit, OSV), exit status $pip_rc"
+            echo
+            cat "$RUNNER_TEMP/pip-audit.md"
+            echo
+            echo "## npm: frontend/package-lock.json without dev packages (npm audit), exit status $npm_rc"
+            echo
+            echo '```text'
+            cat "$RUNNER_TEMP/npm-audit.txt"
+            echo '```'
+          } > "$report"
+          delimiter="EOF_$(openssl rand -hex 16)"
+          { echo "report<<$delimiter"; cat "$report"; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
+
+  report:
+    needs: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Update the audit issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REPORT: ${{ needs.audit.outputs.report }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$REPORT" > report.md
+          # Only an issue this workflow opened, so a person's issue with the
+          # same title is never overwritten.
+          number=$(gh issue list --state open --author app/github-actions \
+            --search 'in:title "Dependency audit"' --json number,title \
+            --jq 'map(select(.title == "Dependency audit")) | .[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file report.md
+          else
+            gh issue create --title "Dependency audit" --body-file report.md
+          fi

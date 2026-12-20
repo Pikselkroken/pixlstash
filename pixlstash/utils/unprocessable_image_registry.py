@@ -27,16 +27,32 @@ import threading
 import time
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
 # Read failures that can clear without the file changing, so the picture is
-# retried rather than held. Windows refuses a file another program has open
-# with EACCES, and tells it apart only by winerror 32 (a sharing violation).
+# retried rather than held: the machine short of file handles or memory, or a
+# network mount or device failing for a moment (EIO, ESTALE, ETIMEDOUT, EBUSY).
+# Windows refuses a file another program has open with EACCES, and tells it
+# apart only by winerror 32 (a sharing violation).
 _TRANSIENT_READ_ERRNOS = frozenset(
-    {errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN, errno.EINTR}
+    {
+        errno.EMFILE,
+        errno.ENFILE,
+        errno.ENOMEM,
+        errno.EAGAIN,
+        errno.EINTR,
+        errno.EIO,
+        errno.ESTALE,
+        errno.ETIMEDOUT,
+        errno.EBUSY,
+    }
 )
 _ERROR_SHARING_VIOLATION = 32
+# The server out of file handles: the process's state, not the picture's, so
+# a read that fails this way is retried without counting against the picture.
+_OUT_OF_FILE_HANDLES_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE})
 
 #: Stands in for the (mtime, size) of an entry that has no signature because
 #: its file could not be stat'd at all. Its own object, not ``None``: ``None``
@@ -68,9 +84,10 @@ def _location_is_unreachable(
 
 
 def read_error_is_transient(exc: BaseException) -> bool:
-    """True when *exc* is one of the read failures above."""
+    """True when *exc* is one of the read failures above, or a MemoryError."""
     return (
-        getattr(exc, "errno", None) in _TRANSIENT_READ_ERRNOS
+        isinstance(exc, MemoryError)
+        or getattr(exc, "errno", None) in _TRANSIENT_READ_ERRNOS
         or getattr(exc, "winerror", None) == _ERROR_SHARING_VIOLATION
     )
 
@@ -109,9 +126,11 @@ class UnprocessableImageRegistry:
     # the staleness only ever delays a *retry* - never a suppression.
     ACTIVE_CACHE_TTL_S = 5.0
 
-    # How many reads of one picture may fail for a reason that clears by itself
-    # (:func:`read_error_is_transient`) before it is held like any unreadable
-    # file. A file another program keeps open fails that way on every read.
+    # How many reads of one picture in a row may fail for a reason that clears
+    # by itself (:func:`read_error_is_transient`) before it is held like any
+    # unreadable file. A file another program keeps open fails that way on every
+    # read; a good read in between (:meth:`read_succeeded`) starts the count again.
+    # Running out of file handles is not counted (`retry_after_read_error`).
     TRANSIENT_MISS_LIMIT = 3
 
     def __init__(self, max_entries: int = MAX_ENTRIES) -> None:
@@ -121,13 +140,18 @@ class UnprocessableImageRegistry:
         self._entries: dict[int, tuple[str, int, int]] = {}
         # (monotonic time, ids) of the last full re-validation, or None.
         self._active_cache: "tuple[float, frozenset[int]] | None" = None
-        # picture_id -> reads that failed for a reason that clears by itself.
+        # picture_id -> reads in a row that failed for a reason that clears by
+        # itself.
         self._transient_misses: dict[int, int] = {}
+        # Whether the current shortage of file handles has had its warning.
+        self._out_of_handles_reported = False
         # Reads ``(roots, mount_points)`` (see `use_library_locations`), the
         # last answer, and when it was read.
         self._read_library_locations = None
         self._library_locations: "tuple[tuple[str, ...], tuple[str, ...]]" = ((), ())
         self._library_locations_read_at: "float | None" = None
+        # Says whether a picture has moved from a path (see `use_moves`).
+        self._moved_from = None
 
     @staticmethod
     def _stat_signature(file_path: str) -> "tuple[int, int] | None":
@@ -150,6 +174,36 @@ class UnprocessableImageRegistry:
                 ``Vault.reference_folder_mount_points``. It reads the database.
         """
         self._read_library_locations = read_locations
+
+    def use_moves(self, moved_from) -> None:
+        """Tell a file that moved from one that is gone.
+
+        Args:
+            moved_from: ``(picture_id, file_path) -> bool``: whether the picture
+                is, or is being, moved away from that path. It reads the
+                database.
+        """
+        self._moved_from = moved_from
+
+    def _has_moved(self, picture_id: "int | None", file_path: str) -> bool:
+        """Whether *file_path* is empty because PixlStash moved the picture.
+
+        Only asked of a file that is not there: one that is there and cannot be
+        read is the file's own failure, whatever moved before.
+        """
+        if self._moved_from is None or picture_id is None or os.path.lexists(file_path):
+            return False
+        try:
+            return bool(self._moved_from(int(picture_id), file_path))
+        except Exception as exc:
+            logger.warning(
+                "UnprocessableImageRegistry: could not read whether picture %s "
+                "moved from %s, so it is taken as gone: %s",
+                picture_id,
+                file_path,
+                exc,
+            )
+            return False
 
     def location_is_unreachable(self, file_path: str) -> bool:
         """Whether *file_path*'s location is missing or empty, judged by the
@@ -186,14 +240,46 @@ class UnprocessableImageRegistry:
         Only an error that can clear by itself (:func:`read_error_is_transient`)
         is retried, and only until :attr:`TRANSIENT_MISS_LIMIT` reads of the
         picture have failed that way. After that the answer is ``False`` and the
-        caller holds the picture.
+        caller holds the picture. A read that failed because the server is out
+        of file handles is retried every time and not counted.
         """
         if not read_error_is_transient(error):
             return False
         pid = int(picture_id)
+        if getattr(error, "errno", None) in _OUT_OF_FILE_HANDLES_ERRNOS:
+            # Every read of every task fails this way until handles are free,
+            # so one warning per shortage; a read that works ends it.
+            with self._lock:
+                reported = self._out_of_handles_reported
+                self._out_of_handles_reported = True
+            if reported:
+                logger.debug(
+                    "UnprocessableImageRegistry: %s cannot be read while the "
+                    "server is out of file handles (%s); picture id=%s will be "
+                    "read again.",
+                    file_path,
+                    error,
+                    pid,
+                )
+            else:
+                logger.warning(
+                    "UnprocessableImageRegistry: %s cannot be read while the "
+                    "server is out of file handles (%s); picture id=%s will be "
+                    "read again. Until a read works, other reads that fail this "
+                    "way are logged at debug level.",
+                    file_path,
+                    error,
+                    pid,
+                )
+            return True
         with self._lock:
             misses = self._transient_misses.get(pid, 0) + 1
-            self._transient_misses[pid] = misses
+            # Capped like the marks: a picture left out is read again each time.
+            if (
+                pid in self._transient_misses
+                or len(self._transient_misses) < self._max_entries
+            ):
+                self._transient_misses[pid] = misses
         if misses >= self.TRANSIENT_MISS_LIMIT:
             return False
         logger.warning(
@@ -206,6 +292,12 @@ class UnprocessableImageRegistry:
             self.TRANSIENT_MISS_LIMIT,
         )
         return True
+
+    def read_succeeded(self, picture_id: int) -> None:
+        """Start *picture_id*'s count of failed reads again after a read that worked."""
+        with self._lock:
+            self._transient_misses.pop(int(picture_id), None)
+            self._out_of_handles_reported = False
 
     def mark_unprocessable(
         self,
@@ -250,6 +342,7 @@ class UnprocessableImageRegistry:
         if error is None:
             # Most loaders return None for any failure, so the reason is read here.
             try:
+                require_regular_file(file_path)
                 with open(file_path, "rb") as handle:
                     handle.read(1)
             except OSError as exc:
@@ -335,7 +428,8 @@ class UnprocessableImageRegistry:
     def hold_if_unreachable(
         self, picture_id: "int | None", file_path: "str | None", *, reason: str = ""
     ) -> bool:
-        """Hold *picture_id* if its file's location is gone; ``True`` if it is.
+        """Hold *picture_id* if its file's location is gone; ``True`` if it is,
+        or if the picture has moved from *file_path*.
 
         The question every stage asks before it writes a "nothing here" value
         for a file it could not read. ``True`` means skip the picture and write
@@ -343,6 +437,9 @@ class UnprocessableImageRegistry:
         registry is full. In the last case it is not held, so the next sweep
         picks it again, but writing a sentinel would still be wrong. The
         location is listed once, which on a dead mount is one timeout.
+
+        A picture PixlStash moved after the stage read its path is not held
+        either: the next sweep reads it at the new one.
 
         Args:
             picture_id: The picture whose file could not be read.
@@ -352,7 +449,7 @@ class UnprocessableImageRegistry:
         if not file_path:
             return False
         if not self.location_is_unreachable(str(file_path)):
-            return False
+            return self._has_moved(picture_id, str(file_path))
         if picture_id is not None:
             self._hold_unreachable(int(picture_id), str(file_path), reason)
         return True
@@ -464,8 +561,9 @@ class UnprocessableImageRegistry:
     def discard(self, picture_id: "int | None") -> None:
         """Forget *picture_id*, as when the picture is deleted.
 
-        SQLite can give a deleted picture's id to the next picture added, and a
-        hold left behind would keep that picture out of every finder.
+        A row delete never frees its id (``sqlite_autoincrement``), but after a full
+        restore the next picture added can take a deleted picture's id, and a hold
+        left behind would keep that picture out of every finder.
         """
         if picture_id is None:
             return

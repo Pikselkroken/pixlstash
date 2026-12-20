@@ -58,8 +58,11 @@ vi.mock("../../utils/apiClient", () => ({
   isReadOnly: { value: false },
 }));
 
+const getStackMock = vi.fn(async () => null);
+
 vi.mock("../../api/stacks", () => ({
   listStackPictures: vi.fn(async () => ({ pictures: [] })),
+  getStack: (...a) => getStackMock(...a),
 }));
 
 enableAutoUnmount(afterEach);
@@ -186,5 +189,48 @@ describe("Lightbox steps to a finished run's picture", () => {
     await flush();
     expect(shownId(wrapper)).toBe(9);
     expect(wrapper.emitted("show-picture")).toBeUndefined();
+  });
+});
+
+// A filter run (Skin detail's blemish layer) stacks its result with the picture
+// it was made from. The frozen snapshot still has that picture unstacked, and
+// the result's grid row carries no count, so the stack chip had nothing to
+// agree on and stayed hidden until something else re-read the stack.
+describe("Lightbox shows the stack chip on a result that stacked itself", () => {
+  it("re-reads the stack so the original and the result both join it", async () => {
+    setActivePinia(createPinia());
+    getStackMock.mockClear();
+    getMock.mockImplementation(async (url) => {
+      if (url.includes("/metadata")) return { data: { tags: [] } };
+      if (url.includes("id=32")) {
+        return { data: [{ id: 32, stack_id: "s2", tags: [] }] };
+      }
+      return { data: [] };
+    });
+    getStackMock.mockImplementation(async () => ({
+      id: "s2",
+      picture_ids: [7, 32],
+    }));
+    const wrapper = await openLightboxOn(7, [
+      { id: 7, tags: [] },
+      { id: 9, tags: [] },
+    ]);
+    wrapper.vm.showPicture(32);
+    await flush();
+    await flush();
+    await flush();
+    expect(shownId(wrapper)).toBe(32);
+    expect(getStackMock).toHaveBeenCalledWith("s2");
+    expect(wrapper.find(".lightbox-stack-chip").text()).toContain(
+      "2 of 2 in this stack",
+    );
+
+    // The chip's previous arrow reaches the original, now a member too.
+    await wrapper.find(".lightbox-stack-chip-step").trigger("click");
+    await flush();
+    expect(shownId(wrapper)).toBe(7);
+    expect(wrapper.find(".lightbox-stack-chip").text()).toContain(
+      "1 of 2 in this stack",
+    );
   });
 });
