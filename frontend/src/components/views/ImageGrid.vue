@@ -51,7 +51,7 @@
     @character-created="emit('refresh-sidebar')"
     @run-recipe="openRunForPicture"
     @use-as-input="runWorkflowOnPicture"
-    @show-picture="moveLightboxTo"
+    @show-picture="followLightboxStep"
     @delete-picture="handleLightboxDelete"
     @edit-more-options="openRunFromEditTab"
   />
@@ -6826,12 +6826,26 @@ function _pushLightboxRoute(id) {
 // Moving the open lightbox is two writes, not one: the id the lightbox renders
 // from AND the `?overlay=` query the lightbox is addressable by (§7). It is
 // moved by opening one, a plugin run creating a picture, a ComfyUI run stacking
-// one, and every step the lightbox takes by itself (`show-picture`). A move that
-// only wrote the id left the URL pointing at the previous picture, so a reload
+// one, and every step the lightbox takes by itself (`followLightboxStep`). A
+// move that only wrote the id left the URL pointing at the previous picture, so a reload
 // or a shared link went back to it.
 function moveLightboxTo(id) {
+  _pushStepRoute.cancel();
   lightboxImageId.value = id;
   _pushLightboxRoute(id);
+}
+
+// A held arrow key or a spun wheel takes many steps a second, and Firefox and
+// Safari refuse an address written that often: the router then loads the page
+// again. So the address waits for the picture the reader stops on. Opening,
+// closing and leaving the grid drop a write still waiting.
+const LIGHTBOX_STEP_ROUTE_MS = 250;
+const _pushStepRoute = debounce(_pushLightboxRoute, LIGHTBOX_STEP_ROUTE_MS);
+onUnmounted(_pushStepRoute.cancel);
+
+function followLightboxStep(id) {
+  lightboxImageId.value = id;
+  _pushStepRoute(id);
 }
 
 // A run belongs to the app (the backend follows it, the Tasks tab shows it on
@@ -6887,6 +6901,7 @@ function _isLightboxReturnDestination(path) {
 }
 
 function _removeLightboxRoute(returnToOrigin) {
+  _pushStepRoute.cancel();
   _lightboxRoutePushPending = true;
   _lightboxRouter
     .replace(
