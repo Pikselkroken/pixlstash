@@ -2284,3 +2284,73 @@ def test_an_abandoned_first_import_gives_the_folder_back(
         "the folder must be exactly as found: pictures untouched, and no "
         "database or thumbnails left behind"
     )
+
+
+def test_a_reference_commit_organised_later_can_be_finished(owner_env, monkeypatch):
+    """ "Finish organising…" after "Organise later" on an added folder.
+
+    The deferred commit registered the folder and its scan ran on to the end.
+    The retry is a new commit over that row, and it used to be refused as if
+    the folder belonged to somebody else.
+    """
+    import threading
+
+    from pixlstash.db_models.reference_folder import ReferenceFolder
+    from pixlstash.services import (
+        folder_structure_commit_service as commit_service_module,
+    )
+
+    owner, server = owner_env["owner"], owner_env["server"]
+    root = os.path.join(owner_env["tmp"], "reference-organised-later")
+    _make_tree(root, {"Trips": ["a.jpg", "b.jpg"]})
+    read_task_id = owner.post(_READ, json={"path": root}).json()["task_id"]
+    assert _drain_read(owner, read_task_id)["status"] == "completed"
+
+    reached, proceed = threading.Event(), threading.Event()
+    real_stage = commit_service_module.record_commit_stage
+
+    def held_stage(srv, task_id, stage, *args, **kwargs):
+        result = real_stage(srv, task_id, stage, *args, **kwargs)
+        if stage == "indexing":
+            reached.set()
+            assert proceed.wait(30), "the test never released the commit"
+        return result
+
+    monkeypatch.setattr(commit_service_module, "record_commit_stage", held_stage)
+    started = owner.post(_COMMIT, json={"task_id": read_task_id, "assignments": []})
+    assert started.status_code == 200, started.text
+    assert reached.wait(30), "the commit never reached indexing"
+    stopped = owner.request(
+        "DELETE",
+        _COMMIT,
+        params={"task_id": started.json()["task_id"], "stop": "defer"},
+    )
+    proceed.set()
+    assert stopped.status_code == 200, stopped.text
+    assert _settled_status(owner, started.json()["task_id"])["status"] == "deferred"
+    monkeypatch.undo()
+
+    def last_scanned(session):
+        row = session.exec(
+            select(ReferenceFolder).where(
+                ReferenceFolder.folder == os.path.realpath(root)
+            )
+        ).first()
+        return row.last_scanned if row is not None else None
+
+    deadline = time.monotonic() + 60
+    while server.vault.db.run_immediate_read_task(last_scanned) is None:
+        assert time.monotonic() < deadline, "the folder's scan never finished"
+        time.sleep(0.05)
+
+    resumed = owner.post(
+        _COMMIT,
+        json={
+            "task_id": read_task_id,
+            "assignments": [{"relative_path": "Trips", "kind": "set"}],
+        },
+    )
+    assert resumed.status_code == 200, resumed.text
+    body = _drain_commit(owner, resumed.json()["task_id"], timeout_s=60.0)
+    assert body["status"] == "completed", body
+    assert body["result"]["sets_created"] == 1

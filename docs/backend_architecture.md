@@ -9538,7 +9538,7 @@ is not a conflict with itself.
 
 What does still differ is the answer to **an existing row at the same path**.
 `create_reference_folder` 409s outright. `register_reference_folder` reuses one
-in exactly two shapes, and refuses every other:
+in exactly three shapes, and refuses every other:
 
 - the row has never completed a scan (`last_scanned is None`) — a commit that
   registered the folder and crashed before the first scan finished; nothing has
@@ -9551,7 +9551,11 @@ in exactly two shapes, and refuses every other:
   transaction — so this is a commit interrupted *after* its scan completed, and
   finishing it is the entire purpose of the record. Refusing it (which is what
   the `last_scanned` test alone did) wedged the record `pending` for ever:
-  every start-up resumed it and failed identically.
+  every start-up resumed it and failed identically;
+- the newest earlier reference-mode record at this root is `deferred` and got
+  past `registering`: the owner pressed "Organise later" after the folder was
+  registered, so none of its mapping ran, and "Finish organising…" is a new
+  commit (a new `task_id`) over that same row.
 
 Anything else — an unrelated pre-existing reference folder, or an earlier
 *settled* commit of this same path from a since-cancelled read run again — is
