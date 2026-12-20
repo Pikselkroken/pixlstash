@@ -429,11 +429,14 @@ def capture_state_in_session(session: Session, picture_ids) -> dict[str, dict]:
             "label_confidence": label_confidence,
         }
 
-    smart_sets = dict(
-        session.exec(
+    # A plain set stores JSON ``null`` here, which ``IS NOT NULL`` also matches.
+    smart_sets = {
+        set_id: smart
+        for set_id, smart in session.exec(
             select(PictureSet.id, PictureSet.smart).where(PictureSet.smart.is_not(None))
         ).all()
-    )
+        if smart
+    }
     for picture_id, set_id, smart_auto in session.exec(
         select(
             PictureSetMember.picture_id,
@@ -2756,7 +2759,8 @@ def _emit(
         _notify(event, updated, "updated", updated_fields)
     # A card's set tabs read `set_ids`, which is listing-only like
     # `stack_count` below, so a set change is named in an event of its own.
-    if FACET_SETS in facets:
+    # A redo of a claim can put a row back with the smart-set mark alone.
+    if facets & {FACET_SETS, FACET_SMART_SETS}:
         _notify(EventType.CHANGED_PICTURES, updated, "updated", ["set_ids"])
     _notify(EventType.CHANGED_PICTURES, scrapheaped, "removed")
     _notify(EventType.CHANGED_PICTURES, restored, "restored")
