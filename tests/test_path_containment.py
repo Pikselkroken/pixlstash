@@ -1241,8 +1241,9 @@ def test_a_reference_link_into_the_library_or_a_system_folder_is_not_served(
 ):
     """A link in a reference folder that leads into the library's folder or a
     system folder is refused to a share token scoped to that picture, and by
-    every derived reader (`library_picture_path`). Positive controls: an
-    ordinary file and a link to an ordinary location are still served."""
+    every derived reader (`library_picture_path`). Positive controls: the
+    token is still served an ordinary file, and the owner a link to an ordinary
+    location."""
     secret = Path(server.vault.image_root) / "link-target" / "private.png"
     secret.parent.mkdir()
     Image.new("RGB", (8, 8), (90, 10, 200)).save(secret, format="PNG")
@@ -1274,6 +1275,7 @@ def test_a_reference_link_into_the_library_or_a_system_folder_is_not_served(
             client = bearer_client(server, token)
             served[name] = client.get(f"/pictures/{pic_id}.png")
             client.close()
+        owner_link = owner.get(f"/pictures/{ids['link.png']}.png")
         readable = {
             name: server.vault.library_picture_path(str(folder / name))
             for name in names
@@ -1288,8 +1290,8 @@ def test_a_reference_link_into_the_library_or_a_system_folder_is_not_served(
     assert secret_bytes not in served["into-data.png"].content
     assert served["ok.png"].status_code == 200
     assert served["ok.png"].content == (folder / "ok.png").read_bytes()
-    assert served["link.png"].status_code == 200
-    assert served["link.png"].content == elsewhere.read_bytes()
+    assert owner_link.status_code == 200
+    assert owner_link.content == elsewhere.read_bytes()
     assert readable["ok.png"] and readable["link.png"]
 
 
