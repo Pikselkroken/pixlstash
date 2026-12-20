@@ -1071,8 +1071,11 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
 
   // Refill when the local page runs dry but the review still has pending.
   async function refillWhenDry(id) {
+    // A decision still being saved would come back in the page as pending.
+    await Promise.all((undoStacks.value[id] || []).map((e) => e.written));
     const row = sessions.value.find((x) => x.id === id);
-    if (!queueFor(id).items.length && (row?.progress?.pending ?? 0) > 0) {
+    const queue = queueFor(id);
+    if (!queue.items.length && !queue.loading && (row?.progress?.pending ?? 0) > 0) {
       await fetchQueue(id);
     }
   }
