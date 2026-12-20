@@ -222,15 +222,14 @@ def test_character_thumbnail_endpoint():
             best_pic = server.vault.db.run_task(
                 lambda session: session.get(Picture, best_face.picture_id)
             )
-            from pixlstash.utils.image_processing.face_utils import FaceUtils
-
             bbox = best_face.bbox
             logger.info(
                 f"Cropping bbox: {bbox} from picture {best_pic.file_path} with description {best_pic.description}"
             )
-            crop_img = FaceUtils.crop_face_bbox_exact(
-                os.path.join(server.vault.image_root, best_pic.file_path), bbox
-            )
+            with Image.open(
+                os.path.join(server.vault.image_root, best_pic.file_path)
+            ) as source:
+                crop_img = source.crop(bbox)
             # Save both images for manual inspection
             outdir = os.path.join(
                 os.path.dirname(__file__), "..", "tmp", "face_thumbnails"

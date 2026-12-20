@@ -509,14 +509,16 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
             "ByteDance-Seed/SeedVR2-7B",
         ],
     },
-    # Ideogram's one open-weights release (its own fp8 and nf4 files, a
-    # Comfy-Org repackage, LoRAs). Ideogram 3.0 below is cloud-only.
+    # Ideogram's open-weights releases (its own fp8, nf4 and int8 files, a
+    # Comfy-Org repackage, LoRAs), 4.6 among them: its files already read as
+    # Ideogram 4, and `ideogram4.6` is the arch ai-toolkit writes into a 4.6
+    # LoRA's header. Ideogram 3.0 below is cloud-only.
     "Ideogram 4": {
         "family": "ideogram",
         "modality": "image",
         "mark": ["IDEO", "4"],
         "maker": "Ideogram",
-        "aliases": ["ideogram4", "ideogram v4"],
+        "aliases": ["ideogram4", "ideogram v4", "ideogram4.6"],
     },
     # --- Closed / API-only -----------------------------------------------------
     # Recorded so an image can be tagged with its origin. family='closed' is the

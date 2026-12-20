@@ -4,9 +4,11 @@ The design's first performance rule is that the queue never blocks on a full
 pass: it opens with whatever has been found so far, behind a "scanned N of M"
 banner. This task is what makes that true.
 
-* **Tier 1** runs first and in one shot. It is an indexed ``GROUP BY``, so it
-  completes in milliseconds and the queue is never empty while the slow tiers
-  work.
+* **Tier 1** runs first. Its duplicated keys are read once on a concurrent
+  reader, because that ``GROUP BY`` reads every live picture row in the scope.
+  The groups are then built and persisted one page of keys per writer slice
+  (:func:`~pixlstash.services.dedup_tier_service.page_exact_keys`), so the
+  queue fills while the slow tiers work and edits go through between pages.
 * **Tier 2** iterates the candidate buckets built by
   :func:`~pixlstash.services.dedup_tier_service.build_near_buckets`, persisting
   and committing after **each bucket**. A bucket's groups are visible in the
@@ -28,6 +30,7 @@ import time
 from datetime import datetime, timezone
 from typing import Optional
 
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -82,7 +85,7 @@ class DedupScanTask(BaseTask):
         # work is still running, so exposing scanned_pictures here would render
         # a false "N / N" completion for an active task.
         self._processed_count = 0
-        self._total_count = 2  # indexed exact setup + finalisation
+        self._total_count = 2  # exact tier + finalisation
 
     def _run_task(self):
         start = time.time()
@@ -97,32 +100,64 @@ class DedupScanTask(BaseTask):
                 scope_id=initial["scope_id"],
             )
             total_pictures = int(initial["total_pictures"])
-            found = int(initial["groups_found"])
             signatures_by_tier: dict[str, set[str]] = {
-                DedupTier.EXACT.value: set(initial.get("exact_signatures", [])),
+                DedupTier.EXACT.value: set(),
                 DedupTier.NEAR.value: set(),
                 DedupTier.EMBEDDING.value: set(),
             }
+            # The key read covers the whole scope, so it runs on a reader. The
+            # next writer slice checks for a cancel before it starts.
+            keys = self._db.run_immediate_read_task(
+                dedup_tier_service.find_exact_keys_in_session, scope
+            )
+            pages = dedup_tier_service.page_exact_keys(keys)
+            # One phase per page of exact keys (one when there are none),
+            # optional embedding and finalisation. Initialise for every
+            # persisted tier combination. The public TierPolicy currently
+            # requires embedding => near, but task resume must not turn that
+            # API invariant into an unbound local if an old or manually
+            # repaired row contains exact+embedding only.
+            exact_phases = max(1, len(pages))
+            total_phases = exact_phases + 1 + int(policy.embedding_enabled)
+            self._set_task_progress(0, total_phases)
+            found = 0
+            for index, page in enumerate(pages, start=1):
+                persisted = self._run_low_slice(
+                    DedupScanTask._persist_exact_page_slice,
+                    self._scan_id,
+                    page,
+                    scope,
+                    found,
+                    total_pictures
+                    if not policy.near_enabled and index == len(pages)
+                    else None,
+                )
+                found += int(persisted["unresolved"])
+                signatures_by_tier[DedupTier.EXACT.value].update(
+                    persisted["signatures"]
+                )
+                self._set_task_progress(index, total_phases)
+            exact_found = found
             incomplete_tiers: set[str] = set()
             partial_reasons: list[str] = []
-            # Initialise for every persisted tier combination. The public
-            # TierPolicy currently requires embedding => near, but task resume
-            # must not turn that API invariant into an unbound local if an old
-            # or manually repaired row contains exact+embedding only.
-            total_phases = 2 + int(policy.embedding_enabled)
-            self._set_task_progress(1, total_phases)
+            self._set_task_progress(exact_phases, total_phases)
 
             if policy.near_enabled:
-                buckets = self._run_low_slice(
+                buckets = self._db.run_immediate_read_task(
+                    dedup_tier_service.build_near_buckets, scope
+                )
+                self._run_low_slice(
                     DedupScanTask._prepare_near_slice,
                     self._scan_id,
-                    scope,
+                    len(buckets),
                 )
-                # exact setup + near setup + one phase per bucket + optional
+                # exact pages + near setup + one phase per bucket + optional
                 # embedding + finalisation. With zero buckets this still leaves
                 # distinct setup/final phases and never reports terminal early.
-                total_phases = 3 + len(buckets) + int(policy.embedding_enabled)
-                self._set_task_progress(2, total_phases)
+                total_phases = (
+                    exact_phases + 2 + len(buckets) + int(policy.embedding_enabled)
+                )
+                self._set_task_progress(exact_phases + 1, total_phases)
                 if any(bucket.oversized for bucket in buckets):
                     incomplete_tiers.add(DedupTier.NEAR.value)
                     partial_reasons.append(
@@ -141,7 +176,7 @@ class DedupScanTask(BaseTask):
                         index,
                         len(buckets),
                         total_pictures,
-                        int(initial["groups_found"]),
+                        exact_found,
                         pair_cache,
                         seen_pictures,
                         pair_cap_reported,
@@ -154,12 +189,11 @@ class DedupScanTask(BaseTask):
                     if result["incomplete"]:
                         incomplete_tiers.add(DedupTier.NEAR.value)
                         partial_reasons.extend(result["partial_reasons"])
-                    self._set_task_progress(2 + index, total_phases)
+                    self._set_task_progress(exact_phases + 1 + index, total_phases)
 
             if policy.embedding_enabled:
-                in_scope = self._run_low_slice(
-                    DedupScanTask._embedding_scope_slice,
-                    scope,
+                in_scope = self._db.run_immediate_read_task(
+                    DedupScanTask._embedding_scope_read, scope
                 )
                 forest = dedup_tier_service.dedup_sweep_service._LikenessForest()
                 cursor = (-1, -1)
@@ -194,14 +228,22 @@ class DedupScanTask(BaseTask):
                     )
                 self._set_task_progress(total_phases - 1, total_phases)
 
+            # The obsolete groups are chosen on a reader and deleted in the
+            # finish slice, in one commit with the terminal status, so a cancel
+            # that arrives in between retires nothing.
+            obsolete_group_ids = self._db.run_immediate_read_task(
+                DedupScanTask._obsolete_groups_read,
+                self._scan_id,
+                signatures_by_tier,
+                incomplete_tiers,
+            )
             summary = self._run_low_slice(
                 DedupScanTask._finish_scan_slice,
                 self._scan_id,
                 total_pictures,
                 found,
                 scope.key,
-                signatures_by_tier,
-                incomplete_tiers,
+                obsolete_group_ids,
                 partial_reasons,
             )
             self._set_task_progress(self._total_count, self._total_count)
@@ -324,7 +366,7 @@ class DedupScanTask(BaseTask):
 
     @staticmethod
     def _start_scan_slice(session: Session, scan_id: int) -> dict:
-        """Initialise a scan and publish tier 1 in one bounded indexed slice."""
+        """Prune stale groups, count the scope and mark the scan running."""
         scan = session.get(DedupScan, scan_id)
         if scan is None:
             raise ValueError(f"DedupScan {scan_id} no longer exists")
@@ -332,11 +374,11 @@ class DedupScanTask(BaseTask):
         scope = DedupScanTask._scope_for(scan)
 
         dedup_tier_service.prune_stale_groups_in_session(session)
-        total_query = select(Picture.id).where(Picture.deleted.is_(False))
+        total_query = select(func.count(Picture.id)).where(Picture.deleted.is_(False))
         predicate = scope.picture_predicate()
         if predicate is not None:
             total_query = total_query.where(predicate)
-        total_pictures = len(session.exec(total_query).all())
+        total_pictures = session.exec(total_query).one()
 
         scan.status = SCAN_RUNNING
         scan.total_pictures = total_pictures
@@ -349,40 +391,53 @@ class DedupScanTask(BaseTask):
         scan.updated_at = datetime.now(timezone.utc)
         session.add(scan)
         session.commit()
-
-        exact_groups = dedup_tier_service.find_exact_groups_in_session(session, scope)
-        found = dedup_tier_service.persist_groups_in_session(
-            session, exact_groups, scan_id
-        )
-        scan = session.get(DedupScan, scan_id)
-        scan.groups_found = found
-        scan.scanned_pictures = total_pictures if not policy.near_enabled else 0
-        scan.updated_at = datetime.now(timezone.utc)
-        session.add(scan)
-        session.commit()
         return {
             "policy": policy.as_dict(),
             "scope_type": scope.scope_type.value,
             "scope_id": scope.scope_id,
             "total_pictures": total_pictures,
-            "groups_found": found,
-            "exact_signatures": [group.signature for group in exact_groups],
         }
 
     @staticmethod
-    def _prepare_near_slice(
-        session: Session, scan_id: int, scope: DedupScope
-    ) -> list[dedup_tier_service.NearBucket]:
-        """Build bounded candidate buckets and publish their total."""
-        buckets = dedup_tier_service.build_near_buckets(session, scope)
+    def _persist_exact_page_slice(
+        session: Session,
+        scan_id: int,
+        keys: list[dedup_tier_service.ExactKey],
+        scope: DedupScope,
+        found_before: int,
+        scanned_pictures: Optional[int],
+    ) -> dict:
+        """Build and persist one page of exact groups and publish the count."""
+        groups = dedup_tier_service.build_exact_groups_for_keys_in_session(
+            session, keys, scope
+        )
+        unresolved = dedup_tier_service.persist_groups_in_session(
+            session, groups, scan_id
+        )
         scan = session.get(DedupScan, scan_id)
         if scan is None:
             raise ValueError(f"DedupScan {scan_id} no longer exists")
-        scan.total_buckets = len(buckets)
+        scan.groups_found = found_before + unresolved
+        if scanned_pictures is not None:
+            scan.scanned_pictures = scanned_pictures
         scan.updated_at = datetime.now(timezone.utc)
         session.add(scan)
         session.commit()
-        return buckets
+        return {
+            "unresolved": unresolved,
+            "signatures": [group.signature for group in groups],
+        }
+
+    @staticmethod
+    def _prepare_near_slice(session: Session, scan_id: int, total_buckets: int) -> None:
+        """Publish how many candidate buckets the near tier will compare."""
+        scan = session.get(DedupScan, scan_id)
+        if scan is None:
+            raise ValueError(f"DedupScan {scan_id} no longer exists")
+        scan.total_buckets = total_buckets
+        scan.updated_at = datetime.now(timezone.utc)
+        session.add(scan)
+        session.commit()
 
     @staticmethod
     def _run_near_bucket_slice(
@@ -474,7 +529,7 @@ class DedupScanTask(BaseTask):
         }
 
     @staticmethod
-    def _embedding_scope_slice(
+    def _embedding_scope_read(
         session: Session, scope: DedupScope
     ) -> Optional[set[int]]:
         """Return a plain live-id filter for a scoped embedding scan."""
@@ -533,26 +588,38 @@ class DedupScanTask(BaseTask):
         }
 
     @staticmethod
+    def _obsolete_groups_read(
+        session: Session,
+        scan_id: int,
+        signatures_by_tier: dict[str, set[str]],
+        incomplete_tiers: set[str],
+    ) -> list[int]:
+        """Return the ids of this scan's groups that its complete tiers dropped."""
+        scan = session.get(DedupScan, scan_id)
+        if scan is None:
+            raise ValueError(f"DedupScan {scan_id} no longer exists")
+        return dedup_tier_service.obsolete_scan_group_ids_in_session(
+            session,
+            scan_id,
+            signatures_by_tier,
+            set(json.loads(scan.tiers or "[]")) - set(incomplete_tiers),
+        )
+
+    @staticmethod
     def _finish_scan_slice(
         session: Session,
         scan_id: int,
         total_pictures: int,
         found: int,
         scope_key: str,
-        signatures_by_tier: dict[str, set[str]],
-        incomplete_tiers: set[str],
+        obsolete_group_ids: list[int],
         partial_reasons: list[str],
     ) -> dict:
         scan = session.get(DedupScan, scan_id)
         if scan is None:
             raise ValueError(f"DedupScan {scan_id} no longer exists")
-        requested_tiers = set(json.loads(scan.tiers or "[]"))
-        complete_tiers = requested_tiers - set(incomplete_tiers)
-        retired = dedup_tier_service.retire_obsolete_scan_groups_in_session(
-            session,
-            scan_id,
-            signatures_by_tier,
-            complete_tiers,
+        retired = dedup_tier_service.delete_scan_groups_in_session(
+            session, scan_id, obsolete_group_ids
         )
         unique_reasons = list(dict.fromkeys(partial_reasons))
         scan.status = SCAN_PARTIAL if unique_reasons else SCAN_COMPLETE
@@ -584,11 +651,11 @@ class DedupScanTask(BaseTask):
 
         dedup_tier_service.prune_stale_groups_in_session(session)
 
-        total_query = select(Picture.id).where(Picture.deleted.is_(False))
+        total_query = select(func.count(Picture.id)).where(Picture.deleted.is_(False))
         predicate = scope.picture_predicate()
         if predicate is not None:
             total_query = total_query.where(predicate)
-        total_pictures = len(session.exec(total_query).all())
+        total_pictures = session.exec(total_query).one()
 
         scan.status = SCAN_RUNNING
         scan.total_pictures = total_pictures
@@ -749,11 +816,12 @@ class DedupScanTask(BaseTask):
 
         scan = session.get(DedupScan, scan_id)
         complete_tiers = set(json.loads(scan.tiers or "[]")) - incomplete_tiers
-        retired = dedup_tier_service.retire_obsolete_scan_groups_in_session(
+        retired = dedup_tier_service.delete_scan_groups_in_session(
             session,
             scan_id,
-            signatures_by_tier,
-            complete_tiers,
+            dedup_tier_service.obsolete_scan_group_ids_in_session(
+                session, scan_id, signatures_by_tier, complete_tiers
+            ),
         )
         unique_reasons = list(dict.fromkeys(partial_reasons))
         scan.status = SCAN_PARTIAL if unique_reasons else SCAN_COMPLETE

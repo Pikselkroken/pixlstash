@@ -19,7 +19,6 @@ import hashlib
 import io
 import json
 import os
-import struct
 import shutil
 import sqlite3
 import sys
@@ -28,6 +27,7 @@ import threading
 import time
 import types
 import zipfile
+from pathlib import Path
 
 import psutil
 import pytest
@@ -45,7 +45,7 @@ from pixlstash.services import comfyui_service
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils.service.export_utils import ExportUtils
-from tests.utils import ReadRecorder
+from tests.utils import ReadRecorder, write_safetensors
 
 
 # ---------------------------------------------------------------------------
@@ -1246,6 +1246,7 @@ def test_a_runs_snapshot_reads_back_and_exports_what_it_trained_on():
         r = owner.get(f"/training/jobs/{job_id}/snapshot/export")
         assert r.status_code == 200, r.text
         assert "My_run_dataset.zip" in r.headers["content-disposition"]
+        assert r.headers["x-content-type-options"] == "nosniff"
         with zipfile.ZipFile(io.BytesIO(r.content)) as archive:
             assert sorted(archive.namelist()) == [
                 "image_00001.png",
@@ -1633,6 +1634,7 @@ def test_list_presets_offers_only_what_the_saved_checkout_can_run(tmp_path):
         assert others == {
             "chroma1-base": False,
             "flux2-klein-9b-base": False,
+            "ideogram-4-6": False,
             "krea2-raw": False,
             "minimax-h3-image": False,
             "minimax-h3-image-model": False,
@@ -1999,6 +2001,7 @@ def test_resolve_previews_the_run_and_every_recipes_fit():
                 for pid, label in (
                     ("chroma1-base", "Chroma1 Base"),
                     ("flux2-klein-9b-base", "FLUX.2 Klein 9B Base"),
+                    ("ideogram-4-6", "Ideogram 4.6"),
                     ("krea2-raw", "Krea 2 Raw"),
                     ("minimax-h3-image", "MiniMax H3 · from stills"),
                     ("minimax-h3-image-model", "MiniMax H3 Image"),
@@ -3451,11 +3454,7 @@ def test_delete_job_removes_its_dataset_and_work_dir_never_the_shelf_run():
 
 def _whole_checkpoint(path, step):
     """A tensorless safetensors that records its step, as ai-toolkit's do."""
-    header = json.dumps(
-        {"__metadata__": {"training_info": json.dumps({"step": step})}}
-    ).encode()
-    with open(path, "wb") as fh:
-        fh.write(struct.pack("<Q", len(header)) + header)
+    write_safetensors(Path(path), {}, {"training_info": json.dumps({"step": step})})
 
 
 def test_a_stopped_run_is_offered_its_kept_steps_and_trained_longer():

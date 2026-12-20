@@ -181,6 +181,10 @@ class PictureImportTask(BaseTask):
         self._processed_count = 0
         self.outcomes: list[dict] = []
         self._stop_event = threading.Event()
+        # Set by the vault once it has announced the imported pictures. The
+        # task is COMPLETED before that (BaseTask.run, then the runner's
+        # callbacks), so the staging status waits for this to say "completed".
+        self.announced = threading.Event()
         # The planner this import holds, so a renewal reaches the same one.
         self._yield_planner = None
         self._library_lease_release = library_lease_release
@@ -412,6 +416,7 @@ class PictureImportTask(BaseTask):
                     source_file_path=file_path,
                     pixel_sha=pixel_sha,
                     subfolder=subfolder,
+                    move_source=True,
                 )
                 create_s.append(time.perf_counter() - create_started)
                 pic.imported_at = datetime.now(timezone.utc)

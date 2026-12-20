@@ -61,9 +61,11 @@ PixlStash is designed to be served from **one origin**: the FastAPI server hosts
 
 **Colour filter and colour summary (#2151).** `colour=<swatch>:<min_percent>` (repeatable, ANDed) on `GET /pictures`, `/pictures/count`, `/pictures/search`, `/pictures/stats` and `/pictures/likeness-groups`: swatches are `red, orange, yellow, green, teal, blue, purple, pink, brown, white, grey, black`, percent 0-100. An unknown swatch or malformed entry is HTTP 422. `GET /pictures/{id}/metadata` returns `colour_shares`: a list of 12 numbers in that swatch order, summing to 100, or null when not computed or unreadable.
 
-**Tags of a large selection (#3323).** `POST /pictures/tags/summary` takes `{picture_ids}` with no cap and answers `{total, tags: [{tag, count, locked}]}`: how many of the pictures carry each tag, and how many of those a locked set freezes. `POST /pictures/tags/bulk_remove` takes `{picture_ids, tag}` (and `X-Operation-Batch-Id`) and answers `{status, count, picture_ids, skipped_locked}`; it records the human NEG for each removal and is one undo step. `bulk_fetch` keeps its 200-id cap for per-picture tag ids. The rail (`useSelectionTags`) reads the summary past 100 selected and removes through `bulk_remove` at any size.
+**Tags of a large selection (#3323).** `POST /pictures/tags/summary` takes `{picture_ids}` with no cap and answers `{total, tags: [{tag, count, locked}]}`: how many of the pictures carry each tag, and how many of those a locked set freezes. `POST /pictures/tags/bulk_remove` takes `{picture_ids, tag}` (and `X-Operation-Batch-Id`) and answers `{status, count, picture_ids, skipped_locked}`; it records the human NEG for each removal and is one undo step. `POST /pictures/tags/bulk_add` takes the same body and answers the same shape for the pictures that lacked the tag; it drops each one's pending-retag sentinel, records a human POS where the tag is in the tagger's label space, and is one undo step. `bulk_fetch` keeps its 200-id cap for per-picture tag ids. The rail (`useSelectionTags`) reads the summary past 100 selected, removes through `bulk_remove` and adds through `bulk_add` (one request per tag) at any size.
 
 **Date filter.** `created_from` (inclusive) and `created_before` (exclusive) on the same routes as `colour`, each an ISO 8601 date or instant matched against `created_at`; a malformed one is HTTP 422. The grid sends instants: the user's local midnight of the From day and of the day after To (`dateFilterParams` in `useFilterStore.js`), so both picked days are included in the user's own time zone.
+
+**Random sort (#3822).** `sort=RANDOM` with an optional integer `sort_seed` on `GET /pictures`, `/pictures/stream` and `/pictures/count`; a non-integer seed is HTTP 422, an omitted one is seed 0. The same seed gives the same order on every page, and Random lists every stack member as its own row even under `fields=grid` or `stack_leaders_only=true`. The grid draws the seed in `useSortStore.randomSeed` each time Random is picked or Shuffle is pressed (the sort bar's direction button, which shuffles under Random), sends it on the stream, the count and the id list, and turns off stack folding in the grid (`loadFoldsStacks`) and in the lightbox filmstrip (`foldsStacks` prop). A client that sends no seed, such as the ComfyUI picker, gets the stable seed-0 order.
 
 ### 2.1 The `/dedup` contract
 
@@ -345,6 +347,10 @@ or the request is a 400, the same rule the `/dedup/*` routes and the
 (`pixlstash/utils/request_origin.py::require_client_batch_id`). Omit it and the
 server mints an `srv-…`. It is the undo handle, so an unvalidated one lets a
 caller graft its rows into another batch and reverse more than the user did.
+Whichever way it is sent, a request that would add to a batch after another
+undoable change was recorded is refused with **409** before it writes anything,
+since the batch would no longer be one undo step; the requests already applied
+stay one undo step. A dry run writes nothing and is not refused.
 
 Shapes and rules the frontend depends on:
 
@@ -423,10 +429,12 @@ number as its stack badge.
   metadata refresh the SPA uses for every other `updated` event cannot repair a
   badge. See §8.2 for the branch that consumes it.
 - **`set_ids` rides the same `fields=grid` projection (#3320)** and is also
-  listing-only. The SPA keeps it current from its own membership calls
+  listing-only. The SPA patches it at once from its own membership calls
   (`onSetMembershipChange`), not from the per-card metadata refresh. A
-  resource-scoped token reads it as `null`. An undo of a membership change does
-  not update it until the next fetch.
+  resource-scoped token reads it as `null`. Every membership change (the set
+  routes, a set's deletion, a smart set's refresh, an applied move, and the
+  undo and redo of any of them) also sends an `updated` event of its own with
+  `fields: ["set_ids"]`, naming the pictures whose sets changed; see §8.2.
 - **The undo and the redo announce it back**, from
   `operation_log_service._emit`. The surviving members carry no facet diff and
   are therefore not even in the operation's picture list, so they are resolved
@@ -435,6 +443,23 @@ number as its stack badge.
   `fields: ["stack_count"]` announcement. That rule is general, not
   keep-cover-only's: any lifecycle move changes the live count of every stack it
   touched.
+- **The stacks routes announce membership** (#3681): `POST /stacks` (create,
+  append, merge), `POST /stacks/{id}/members` and `DELETE /stacks/{id}/members`
+  (remove, dissolve) emit `CHANGED_PICTURES` with
+  `fields: ["stack_count", "stack_id"]`, `change_kind: "updated"` and the
+  request's origin envelope. The ids are every row of the affected stack,
+  Scrapheap members included: for a create, the resulting stack; for a removal,
+  the stack as it was before the change. `stack_id` tells the SPA that cards must
+  fold or appear, which a badge patch cannot do (§8.2).
+- **The reorder routes announce `fields: ["stack_position"]`** (#4015):
+  `PATCH /stacks/{id}/order`, `PATCH /stacks/{id}/members/{picture_id}` and a
+  heart that changes a cover (`POST /pictures/favourite`), with the request's
+  origin. A move that changes nothing sends nothing. An undo or redo that
+  restores a stack sends `["stack_count", "stack_id"]` with
+  `origin_client_id: null`, so the tab that pressed it re-reads its grid too.
+- **The SPA reorders with `PATCH /stacks/{id}/members/{picture_id}` only**, one
+  picture at a time. Sending the whole order from the screen wrote an old order
+  back over a newer one (#4015). `/order` stays for API clients.
 
 **The frontend consumer (shipped).** `api/stacks.js` owns both URLs
 (`previewKeepCoverOnly` / `keepCoverOnly`); the copy and the two selection
@@ -747,7 +772,7 @@ and a `409` means the set changed and nothing was forgotten.
 
 | Route | Purpose | Response |
 |---|---|---|
-| `GET /api/v1/workflows?include_hidden=&include_one_offs=` | The Workflows grid: one entry per WORKFLOW, in cover-rank order (#1623) | `{cards: [WorkflowCard], one_offs, hidden}`. An entry is `{id, name, type, type_label, reference_inputs, sheet_layout, imported, manual, from_name, origin_category, built_in, versions, version, version_at, hidden, models, loras, picture_count, rating, rating_counts, covers, saved_recipe_count, defaults, base_topology, topologies, specials, variant_count, last_used, created_at, changed_at, rank, ghosts, model_ghosts, recipe_values, default_recipe}`. `id` is the workflow id, opaque to the client: `auto:<64 hex>` (a digest of its core and its base-model families) for an automatic workflow, or `manual:<uuid hex>` for a **manual** one - a stored document of its own (imported, a built-in, a duplicate, fixed copy, clone, LoRA edit or extracted recipe), never grouped with another. `type` is `txt2img`, `img2img`, `inpaint`, `outpaint`, `upscale`, `video` (a graph that saves a video or animation, whatever its latent; tested first), `detailer` (a manual workflow whose file declares it, `"pixlstash_workflow_type": "detailer"`: the face detailers Detail face lists, which their nodes alone read as `inpaint`) or null, and `type_label` is it in words (`Video`). `reference_inputs` is how many pictures a **manual** workflow's graph reads as a reference while every sampler starts from an empty latent (so a run can draw at a size of its own from them: what a character sheet drawn from a reference needs, #2679); 0 for an automatic workflow, whose edges are not stored. `sheet_layout` is whether a **manual** workflow's graph encodes its prompt with ComfyUI-PixlStash's Layout Text Encode, so it draws a character sheet's layout prompt as regions on any model (what `sheet-copy` makes of a text-to-image workflow); false for an automatic one. `manual: bool` says which (the card's "Manual" badge), and `from_name: string | null` names the workflow or recipe a manual one was made from, as it was called then ("from <name>"; null for an import). `built_in: bool` says the workflow is one PixlStash ships, stored from its built-in file (a `builtin` origin row); the outfit, location and prop sheet steps list those first. `origin_category` is the Workflows view's origin filter: `comfyui` for a manual workflow an earlier build pulled from ComfyUI's saved workflows (`origin` `pull`; nothing is pulled since #1854, so no new workflow gets it, and it is how the ones left behind are listed together to select and delete), `pictures` for an automatic one, `own` for every other manual one (import, inbox, built-in, duplicate, fixed copy, clone, chain edit, extract). `versions` is how many versions of a manual workflow's document are kept (a graph saved over a workflow is a new version of it, never a new workflow; version 1 and the newest 49 are kept), `version` the current one's number (numbers are never reused, so past 50 it is more than `versions`) and `version_at` when it was stored; `1`, `1` and null for an automatic workflow. A manual workflow has `topologies: []`, `base_topology: null` and `variant_count: 0`; its `models` and `loras` are read off its document (a slot carries no `slot_label` there), and its counts, rating, covers and `recipe_values` are the pictures its own runs made (`picture.run_workflow_id`), which no automatic workflow counts while it lives. Its default recipe is its document's own values, addressed by its own slot labels (never `core:`). **Every figure is the whole workflow's**: counts, rating, covers, `ghosts` and `model_ghosts` over every variant of every topology in it; `models` and `loras` are its **base card's** slots (the base topology - one this library has kept pictures of, then most stages, then LoRA loaders, then kept pictures, so per library - and its busiest card), and a LoRA slot carries no `name`, because which LoRA fills it is the recipe's business. Where those slots hold no base-model slot at all (the slot list is cached per topology off one variant, and a blank or pre-#1416 shelf loader leaves none), the base model named by most of the workflow's variants (a shelf id the shelf no longer holds names none) is added with no `slot_label`; a base-model slot whose name is null (forgotten) is left as it is. `recipe_values: {checkpoints: [{name, pictures}], loras: [{name, pictures}]}` is what the workflow's kept pictures used, most used first, each `name` spelled as the picture listing's `comfyui_model` / `comfyui_lora` filters take it, so `GET /pictures?workflow=<id>&comfyui_model=<name>` lists exactly the pictures counted. `topologies` (sorted) is every graph shape the workflow holds. `default_recipe` and `defaults` are **null and empty on this route** (the recipe samples stored runs per workflow) and filled on the detail route and every write's answer. **Gone since #1623**: `key`, `member_keys`, `members`, `stack_id`, `stack_size`, `differs_by`, `differs_by_detail`, `topology_hash`, `recipe_loras` and each slot's `mark`. An automatic workflow with no picture and no saved recipe whose every file data step 7 made a live manual workflow is that manual workflow's twin and is **never listed or counted** (#1720); it still opens on the detail route. The two flags widen what is LISTED, never what is counted: `one_offs` and `hidden` (decided per workflow, `hidden` from `workflow_group_attr`) are taken over the same sets whatever the flags say. `hidden` on an entry is true on this route only for one `include_hidden` let in, and **on the detail route it is always the workflow's own state**. **`name` is never null**: the owner's name, else the workflow FILE of its base card (else of any of its cards) without its extension, else `"<model>: <Type> + <post-processing>"` built from the base card's base models as the model shelf names them (every named slot of its first base kind, joined ` + ` and each name once, so a Wan 2.2 pair reads `Wan 2.2 High + Wan 2.2 Low: Video`; which loader holds which file is never claimed), else `"<Type> + <post-processing>"`, else `"Workflow"`; generated names that collide first gain the core traits not every one of them shares (` + Two-Pass`, ` + Refine`, ` + Model per Pass`, ` + Likeness Gate`, ` + 2 References`; #1722), and whatever still collides is numbered `(2)`, `(3)`, the workflows the grid draws by default first and then in id order, so the one on screen is never "(2)" of a hidden sibling or a one-off. **Two names that differ only by their stages collide** (`Text to Image` and `Text to Image + Upscale`): a stage is on or off per run, so the trait is what tells them apart. A name that does not collide never carries a trait, and a typed negative prompt is never one (core rule v5 groups it with a zeroed one). `specials` is the base topology's, from `upscale`, `face_detailer`, `seed_variance` and `intermediate_save` (the last two are never printed in a generated name): null is "not read yet", `[]` is "read, has none". Every slot carries `title`, the shelf's name for the file, which a client shows in preference to `name`. Every slot also carries `filename`, the value its recipe recorded (null on a recipe's LoRA slot and where nothing was recorded, but kept on a shelf loader whose id the shelf no longer holds, whose `name` is null), spelled as `default_recipe.models[].filename` spells it, so a client matches a recipe model to its slot by that value rather than by a derived name. A shelf loader's slot (`checkpoint_id`) is named by the shelf file its id names, never by the id, and its `name` is null (forgotten) once the shelf does not hold it. `covers` are `{url, picture_id, thumbnail_width, thumbnail_height, square_crop_x, square_crop_y, square_crop_side, superseded}`, `url` API-relative, the crop fields independently nullable |
+| `GET /api/v1/workflows?include_hidden=&include_one_offs=` | The Workflows grid: one entry per WORKFLOW, in cover-rank order (#1623) | `{cards: [WorkflowCard], one_offs, hidden, successors}`. `successors` is `{[retired id]: id}` from `workflow_id_successor`: what every `renamed` map of `workflows_changed` said, so a tab whose socket was down follows its selection on the re-read. An entry is `{id, name, type, type_label, reference_inputs, sheet_layout, imported, manual, from_name, origin_category, built_in, versions, version, version_at, hidden, models, loras, picture_count, rating, rating_counts, covers, saved_recipe_count, defaults, base_topology, topologies, specials, variant_count, last_used, created_at, changed_at, rank, ghosts, model_ghosts, recipe_values, default_recipe}`. `id` is the workflow id, opaque to the client: `auto:<64 hex>` (a digest of its core and its base-model families) for an automatic workflow, or `manual:<uuid hex>` for a **manual** one - a stored document of its own (imported, a built-in, a duplicate, fixed copy, clone, LoRA edit or extracted recipe), never grouped with another. `type` is `txt2img`, `img2img`, `inpaint`, `outpaint`, `upscale`, `video` (a graph that saves a video or animation, whatever its latent; tested first), `detailer` (a manual workflow whose file declares it, `"pixlstash_workflow_type": "detailer"`: the face detailers Detail face lists, which their nodes alone read as `inpaint`) or null, and `type_label` is it in words (`Video`). `reference_inputs` is how many pictures a **manual** workflow's graph reads as a reference while every sampler starts from an empty latent (so a run can draw at a size of its own from them: what a character sheet drawn from a reference needs, #2679); 0 for an automatic workflow, whose edges are not stored. `sheet_layout` is whether a **manual** workflow's graph encodes its prompt with ComfyUI-PixlStash's Layout Text Encode, so it draws a character sheet's layout prompt as regions on any model (what `sheet-copy` makes of a text-to-image workflow); false for an automatic one. `manual: bool` says which (the card's "Manual" badge), and `from_name: string | null` names the workflow or recipe a manual one was made from, as it was called then ("from <name>"; null for an import). `built_in: bool` says the workflow is one PixlStash ships, stored from its built-in file (a `builtin` origin row); the outfit, location and prop sheet steps list those first. `origin_category` is the Workflows view's origin filter: `comfyui` for a manual workflow an earlier build pulled from ComfyUI's saved workflows (`origin` `pull`; nothing is pulled since #1854, so no new workflow gets it, and it is how the ones left behind are listed together to select and delete), `pictures` for an automatic one, `own` for every other manual one (import, inbox, built-in, duplicate, fixed copy, clone, chain edit, extract). `versions` is how many versions of a manual workflow's document are kept (a graph saved over a workflow is a new version of it, never a new workflow; version 1 and the newest 49 are kept), `version` the current one's number (numbers are never reused, so past 50 it is more than `versions`) and `version_at` when it was stored; `1`, `1` and null for an automatic workflow. A manual workflow has `topologies: []`, `base_topology: null` and `variant_count: 0`; its `models` and `loras` are read off its document (a slot carries no `slot_label` there), and its counts, rating, covers and `recipe_values` are the pictures its own runs made (`picture.run_workflow_id`), which no automatic workflow counts while it lives. Its default recipe is its document's own values, addressed by its own slot labels (never `core:`). **Every figure is the whole workflow's**: counts, rating, covers, `ghosts` and `model_ghosts` over every variant of every topology in it; `models` and `loras` are its **base card's** slots (the base topology - one this library has kept pictures of, then most stages, then LoRA loaders, then kept pictures, so per library - and its busiest card), and a LoRA slot carries no `name`, because which LoRA fills it is the recipe's business. Where those slots hold no base-model slot at all (the slot list is cached per topology off one variant, and a blank or pre-#1416 shelf loader leaves none), the base model named by most of the workflow's variants (a shelf id the shelf no longer holds names none) is added with no `slot_label`; a base-model slot whose name is null (forgotten) is left as it is. `recipe_values: {checkpoints: [{name, pictures}], loras: [{name, pictures}]}` is what the workflow's kept pictures used, most used first, each `name` spelled as the picture listing's `comfyui_model` / `comfyui_lora` filters take it, so `GET /pictures?workflow=<id>&comfyui_model=<name>` lists exactly the pictures counted. `topologies` (sorted) is every graph shape the workflow holds. `default_recipe` and `defaults` are **null and empty on this route** (the recipe samples stored runs per workflow) and filled on the detail route and every write's answer. **Gone since #1623**: `key`, `member_keys`, `members`, `stack_id`, `stack_size`, `differs_by`, `differs_by_detail`, `topology_hash`, `recipe_loras` and each slot's `mark`. An automatic workflow with no picture and no saved recipe whose every file data step 7 made a live manual workflow is that manual workflow's twin and is **never listed or counted** (#1720); it still opens on the detail route. The two flags widen what is LISTED, never what is counted: `one_offs` and `hidden` (decided per workflow, `hidden` from `workflow_group_attr`) are taken over the same sets whatever the flags say. `hidden` on an entry is true on this route only for one `include_hidden` let in, and **on the detail route it is always the workflow's own state**. **`name` is never null**: the owner's name, else the workflow FILE of its base card (else of any of its cards) without its extension, else `"<model>: <Type> + <post-processing>"` built from the base card's base models as the model shelf names them (every named slot of its first base kind, joined ` + ` and each name once, so a Wan 2.2 pair reads `Wan 2.2 High + Wan 2.2 Low: Video`; which loader holds which file is never claimed), else `"<Type> + <post-processing>"`, else `"Workflow"`; generated names that collide first gain the core traits not every one of them shares (` + Two-Pass`, ` + Refine`, ` + Model per Pass`, ` + Likeness Gate`, ` + 2 References`; #1722), and whatever still collides is numbered `(2)`, `(3)`, the workflows the grid draws by default first and then in id order, so the one on screen is never "(2)" of a hidden sibling or a one-off. **Two names that differ only by their stages collide** (`Text to Image` and `Text to Image + Upscale`): a stage is on or off per run, so the trait is what tells them apart. A name that does not collide never carries a trait, and a typed negative prompt is never one (core rule v5 groups it with a zeroed one). `specials` is the base topology's, from `upscale`, `face_detailer`, `seed_variance` and `intermediate_save` (the last two are never printed in a generated name): null is "not read yet", `[]` is "read, has none". Every slot carries `title`, the shelf's name for the file, which a client shows in preference to `name`. Every slot also carries `filename`, the value its recipe recorded (null on a recipe's LoRA slot and where nothing was recorded, but kept on a shelf loader whose id the shelf no longer holds, whose `name` is null), spelled as `default_recipe.models[].filename` spells it, so a client matches a recipe model to its slot by that value rather than by a derived name. A shelf loader's slot (`checkpoint_id`) is named by the shelf file its id names, never by the id, and its `name` is null (forgotten) once the shelf does not hold it. `covers` are `{url, picture_id, thumbnail_width, thumbnail_height, square_crop_x, square_crop_y, square_crop_side, superseded}`, `url` API-relative, the crop fields independently nullable |
 | `GET /api/v1/workflows/{workflow_id}` | One workflow opened | `{card, notes, hidden, variants: [WorkflowVariant], pins, graph_base_models, model_fixes, kind_offers}`. `card` carries `default_recipe: {sampled, models: [{address, kind, filename, provenance, shelf_filename}], loras: [{asset, filename, sha256, strength, provenance}], values: [WorkflowDefault], stages: {stage: bool}}` and `defaults` = its `values`. An address is `<slot_label>/<input_name>`, the slot label a `core:<label>` every topology of the workflow shares or a base-topology label for a stage node; `provenance` is `best`, `all` or `edited`; on a shelf loader (`checkpoint_id`) `filename` is the shelf row id a run writes back and `shelf_filename` the file it names, `(model no longer on the shelf)` when the shelf has no such row, or null when the row has no file to name (and on every other loader); `stages` names each optional stage the base graph has and whether the recipe runs it, and `stage_details: {stage: text}` says which kind a stage is where it can be several (`upscale`: "Upscale model (4x-ultrasharp)", "Ultimate SD Upscale (…)", "Latent upscale and second pass", "Resize"); the Workflow tab shows it as a tooltip on the stage's name and the Run popup beside its checkbox. `variants` is every variant of every topology; a variant's `assets: [{widget, name, shelf_filename}]` keep the recorded value as `name`, and on a shelf loader `shelf_filename` names the file the id names, as on the default recipe. `pins` (`workflow_group_pins`) is `null` when nobody has pinned and `[]` when everything is unpinned. `graph_base_models` is filled only when `models` name no base model, read off the base card's runnable graph; a shelf loader's id there is served as the file it names; for a row the shelf no longer holds or holds without a file, the file the same node names in the source picture's editor `workflow` graph; else the same `(model no longer on the shelf)` / `(unnamed shelf model)` words. `model_fixes` are the base topology's. `kind_offers: [{address, model_id, file_kind, suggested_kind, suggested_by, suggested_fields}]` (#1962) are the default-recipe loaders whose shelf model the shelf files as a checkpoint or Unclassified while every workflow loads it as the kind that loader takes, until a person decides its kind. A malformed id is a 422 (a card key included), an unknown one a 404 |
 | `GET /api/v1/workflows/{workflow_id}/pictures?limit=` | Ids for one workflow's pictures, newest first | `[int]` |
 
@@ -797,7 +822,7 @@ stacker's `lora_name_1` and `lora_name_2` are two slots), `values:
 `destination: {set_id?, project_id?, character_id?}`, `character_id`,
 `character_ids`, `inputs:
 [{slot_label, input_name, picture_id}]`, `replay`, `stack`, `selection`,
-`extend` and `allow_unchecked`.
+`extend`, `expression`, `faces` and `allow_unchecked`.
 
 **`selection` is where on the picture the run changes** (the lightbox Edit
 tab's Paint tools): `{version: 1, steps: [...], refine: {grow, feather,
@@ -816,6 +841,26 @@ is not a run: it is the built-in `crop` image plugin (`POST
 /pictures/plugins/crop`, `parameters: {left, top, width, height}` as fractions),
 so a crop and an inpaint are each one small JSON request and can be saved and
 repeated as they are.
+
+**`faces` redraws several faces of the one picture in turn** (Detail faces):
+`[{selection, add_loras?, values?, prompt?, expression?}]`, up to 20, in run
+order. Each face is the request with its own fields over it: its `values` win
+at the same address, its `add_loras` come before the request's, and its
+`prompt` and `expression` stand in for the request's. Never with a request
+`selection` or `extend` (422). It is **one prompt, one run and one picture**
+(`services/face_passes.py`): the answer has one group speaking for every face
+and one prompt per `count`, and nothing runs unless every face can. A workflow
+that does not save exactly one picture is refused with `faces_not_chained`. An
+`upscale` is applied once, to the finished picture. While it runs, the label
+`GET /workers/progress` serves counts the face ("Detail faces · face 2 of 3").
+Where a face fails, the run ends `failed`, its `message` names the face, and
+its `picture_ids` hold the picture with the faces before it, if any. Open in
+ComfyUI takes no `faces` (400).
+
+**`expression` is what a face detailer draws the face with**, in place of the
+description it writes from the face. A group's `prompt.expression_settable`
+says the graph takes one (`pixlstash_expression_input`); on one that does not,
+it is flagged `expression_not_applied` and the run goes ahead.
 
 **`extend` is how far the run extends the picture** (the Edit tab's Extend
 tool): `{left, top, right, bottom, feather}`, pixels of the upright picture,
@@ -836,7 +881,9 @@ whole answer, whatever the LoRAs say (`[]` is nobody): the Run popup's
 *Pictures are of* list, which the owner can shorten or add to. Left out, the
 people whose LoRAs the graph loads are linked, or else `character_id`, the
 older single person, for a graph whose LoRAs name nobody. One person is linked
-as a drop onto a person links them (their largest face, once faces are read);
+as a drop onto a person links them (their largest face, once faces are read;
+on a same-size edit of a picture, such as Detail face, the face where the
+source shows them);
 several are each given the face they look most like, strongest pair first,
 once faces are read, and anyone left without one takes the largest face nobody
 took. Neither is
@@ -983,6 +1030,8 @@ Seven rules the client must not re-derive:
    `mask_not_read: {message}` (a `selection` on a card that reads no mask),
    `extend_not_read: {message}` (an `extend` on a card with no pad on the
    picture's loader),
+   `faces_not_chained: {message}` (`faces` on a card that does not save exactly
+   one picture made from the one it is given),
    `missing_choices: {choices: [{node_id, class_type, field, value, options,
    replacement}]}` - a `sampler_name` or `scheduler` this ComfyUI does not
    list, `replacement` being `euler` / `simple` when listed, else the first
@@ -1042,7 +1091,8 @@ Seven rules the client must not re-derive:
    stage off for the run: its nodes are bypassed on the run's copy and what
    only they read is pruned. A card that has no such stage runs unchanged; one
    whose stage cannot be taken out (a FaceDetailer's mask or pipe is read, a
-   hires fix in pixel space, or ComfyUI is unreachable) is
+   hires fix in pixel space, a SeedVR2 node that feeds a sampler, or ComfyUI
+   is unreachable) is
    `stage_not_skippable`, never a full run. A resize that prepares an img2img
    input is not the upscale stage and stays. `seed_variance` (a
    SeedVarianceEnhancer on the conditioning) is a stage too, taken out with
@@ -1062,8 +1112,10 @@ Seven rules the client must not re-derive:
    not even off the shelf through a ComfyUI-PixlStash loader; the loader
    keeps its file), and `prompt_not_applied` with its `side` (a
    `prompt` or `negative` the request sent that the graph has no place for;
-   said, never dropped). Each resolved group also carries `prompt:
-   {positive_settable, negative_settable, positive_text}`: whether a prompt
+   said, never dropped); `expression_not_applied` is the same for an
+   `expression`. Each resolved group also carries `prompt:
+   {positive_settable, negative_settable, expression_settable,
+   positive_text}`: whether a prompt
    has anywhere to go, and the graph's own positive prompt before the
    request's was written. The Run popup offers no prompt box where
    `positive_settable` is false, and opens an otherwise empty box on
@@ -1230,8 +1282,9 @@ exports and duplicates like any other:
 |---|---|---|
 | `GET /api/v1/workflows/{workflow_id}/export` | The workflow as a file to give away: its base graph with its default recipe applied - values and models written, LoRA loaders outside the recipe and stages it runs without bypassed where ComfyUI says how - then scrubbed, keeping the default recipe's LoRA slots (a loader that could not be bypassed is emptied) | `{filename, workflow, removed: [string], source: "file" \| "picture" \| "instance"}`; a loader taken out is reported as `"LoRA slots that are part of the look"` |
 | `GET /api/v1/workflows/{workflow_id}/graph` | The workflow's one graph (a manual workflow's stored document, an automatic one's base card's graph) with its default recipe applied (values, LoRAs, stages, models, model fixes), as the owner would save it; **Run is this plus a count, a seed roll, the saver swap, the repairs and the import.** Built by Run's own `_plan(..., opening=True)` so the two cannot drift. It is built from the version PixlStash has stored, whatever the workflow's origin: ComfyUI is not asked for a newer one. What opens is linked to the workflow: a save of the file it is opened as comes back as the workflow's next version (`PUT …/graph`, #1852), and anything else in ComfyUI reaches PixlStash only when the owner hands it over (import, the watched inbox, the node's *Export to PixlStash*). Stated the other way round, the five things Run adds are what Open leaves out, each so the graph survives a save in ComfyUI or because a read must have no side effect: a ComfyUI-PixlStash saver is not swapped for `SaveImage`, the batch size is not pinned to 1 (there is no count), the picture inputs keep the graph's own values (filling them uploads pictures into ComfyUI's input folder), the repair registry does not run (a missing LoRA's loader stays for the owner to fix), and a graph Run would refuse is answered anyway. **When no graph could be built** (an editor document that will not convert) the answer is a 409 whose `detail` names the reason code and then the converter's sentence, whatever the workflow's origin; a graph nested too deeply to walk is a 409 too, as for Export. The seed is a parameter like the rest - the default recipe's, else the graph's own - and only a seed still null (a stored recipe's) gets a fresh one, so `seedless` is always false; credential widgets are blanked. For *Open in ComfyUI*: the Workflow tab opens the configured ComfyUI at `?pixlstash_workflow=<workflow_id>`; the ComfyUI-PixlStash node (`web/js/open_workflow.js`) strips the param so a reload does not refetch, fetches this through `/pixlstash/workflow_graph` with its configured API token, which must be an owner token (a scoped or READ token gets 403). It asks with `waiting=true&all_stages=true` and opens **`editor`**, the layout the workflow was last saved from ComfyUI with, when the answer has one **and it is that graph**: `app.loadGraphData`, `workflow`'s values written over the canvas node by node, then the canvas converted (`graphToPrompt`) and compared with `workflow`, nodes, links and values (`differsFrom`). PixlStash sends a layout only while `workflow` is wired as the graph the layout arrived with, but it stored the two on the saver's word, so this check at the moment of use is what binds them; a layout that fails it is dropped for `workflow` through `app.loadApiJson`, auto-arranged, as a workflow with no layout is. It then links the canvas to the workflow, **automatic or manual** (`extra.pixlstash_workflow_id`), and to the file it is about to become (`extra.pixlstash_file`), puts the loader for people where **`people_loader`** says (`{model: {node_id, output}, clip, rewires: [{node_id, field, type}], places: [{model, clip, rewires}], reason}`: `plan_lora_insertion`'s splice, one loader per entry of `places`, which holds several where the graph loads the same model several times; `model`, `clip` and `rewires` repeat the one place for a node from before `places`, and beside several places `model` is null and `reason` tells that node to update rather than let it place the first alone; `null` where the Run popup would show no Person field and on an open without `?pixlstash_nodes=true`, since the loader is a ComfyUI-PixlStash node, a `reason` and no `model` where the graph cannot be spliced, which the node toasts; a loader the layout kept is reused, with nobody picked), saves the tab as `pixlstash/<name>.json` in ComfyUI's workflows so Ctrl+S asks for no filename, and warns on `forgotten` (its `seedless` branch cannot fire any more). **A save of that file is sent back** (`web/js/save_workflow.js`, on the workflow store's `saveWorkflow` action) through `/pixlstash/workflows/save` to `PUT …/graph` below, **and of no other canvas**: ComfyUI writes `extra` into every picture a canvas makes and every duplicate of its tab, so the id alone names a workflow and authorises no save; a canvas whose path is not its `pixlstash_file` is told so and sends nothing (the menu's *Save to PixlStash* is the reader saying they mean it). An older node (no `save_workflow.js`; `GET /comfyui/pixlstash-node`'s `saves_back` false) opens a copy that never comes back, and the Workflow tab's button says *Open a copy in ComfyUI* for it. The answer no longer carries `comfyui_file`, `needs_conversion` or `detail`; a node that still reads them finds no `comfyui_file` and uses `workflow`. **`?pixlstash_nodes=true` puts ComfyUI-PixlStash nodes in place of stock ones** (`swap_in_pack_nodes`), last and only where this ComfyUI lists the pack's class: `SaveImage` becomes `PixlStashPictureSaver` and `SaveVideo` `PixlStashVideoSaver` on the same inputs, so a picture or video queued by hand in ComfyUI comes back to PixlStash (a setting the pack's saver does not take, such as a current Save Video's `codec`, is left to that saver's default; a wire it has no place for keeps the stock saver), and a core single-slot LoRA loader, a `VAELoader` or a `CLIPLoader` whose file the shelf holds a copy of becomes `PixlStashAdapterLoader`, `PixlStashVAELoader` or `PixlStashCLIPLoader`, keyed by its digest (the VAE and CLIP loaders on a model fix's terms, `run_service.plan_pixlstash_swap`: a CLIP on a `device` other than the default, of a `type` the pack's loader does not list, or a GGUF file stays). Ids and wiring are kept, and a title that was only the stock node's name becomes the new node's. The node sends it on every open unless the link also carries `pixlstash_original=1`, which the Workflow tab's *Open original in ComfyUI* (the More menu) adds; without the parameter the graph holds the workflow's own nodes, which is what the MCP server's export and an older node get. **Without it the answer also carries `shelf_only`** (#1950): the files the graph names that this ComfyUI does not list and the open with the parameter would load off the shelf (`_with_pack_nodes` tried on a copy, Load Image left out so no picture is fetched), so the node can say why ComfyUI shows them missing and point at the adapted open; empty with the parameter and where ComfyUI could not be asked. **The picture loader and the checkpoint loader go in with whose their id is** (#1912): each names a row by an id that starts at 1 in every library and on every shelf, so an id alone is not trusted in a graph read back out of a picture (#1521), and a picture queued from the opened graph is one the workflow may run from next. `LoadImage` becomes `PixlStashPictureLoader` on `picture_ids` and `library` (the library's uuid), naming the picture where the library is known to hold it: one pinned to the input (Fixed), else a file a run uploaded, whose name carries the picture's content, else a file in ComfyUI's input folder (or the `[output]`/`[temp]` folder its name is annotated with) whose content the library holds (fetched through ComfyUI's `/view` and hashed as a picture's `pixel_sha` is). Anywhere else it goes in empty (`picture_ids` blank, `library` set), even where ComfyUI holds the file: that loader then picks pictures by its own sort until the owner browses for one. `CheckpointLoaderSimple` and `UNETLoader` become `PixlStashCheckpointLoader` on `checkpoint_id` and `shelf` (the shelf's own id, `GET /checkpoints`' `shelf`), a `UNETLoader`'s `weight_dtype` cast carried onto the loader's own `weight_dtype` (a pack whose loader has no such widget, or a cast wired in from another node, keeps the stock node), only where the shelf holds one row of that file with a copy present **and ComfyUI is on this computer** (`comfyui_link_service.locate`), since that loader cannot fetch a file. Neither goes in on a pack whose node has no widget for whose the id is. The node's own pickers write the same two widgets, from what the two lists they already read say: `GET /pictures` names its library in the `X-PixlStash-Library` response header, for the owner and ComfyUI's link key only (a share link is not told), and `GET /checkpoints` answers `shelf`. Neither is a route the link key did not already reach. **A layout is matched whichever of a pair each node is** (`SWAPPED_CLASSES`: the stock node, or the one put in its place): which it is follows the shelf, the library and the pins on the day, so the layout is kept under the stock classes and the node that opens it replaces one with the other on the canvas before its check (`open_workflow.js::swapNodes`). `PUT …/graph` compares what it is sent with the stored graph as it opens with these nodes too, with numbers read as a canvas writes them (a default the swap wrote as `1.0` comes back `1`), so a canvas saved untouched stores no version, and a run of a graph that holds the pack's savers submits the stock ones again (`swap_pixlstash_savers`). `?waiting=true` applies the workflow's unsaved changes (#1849), so what opens is the unsaved graph (changes made before the workflow got another version are left out, and `waiting_applied` says so; `GET …/changes` says the same beforehand as `stale`, from the one test); `?all_stages=true` leaves in a stage the default recipe runs without, for a graph that will be saved back with `PUT …/graph`. `?run=<opening>` answers instead the graph the Run popup held for this workflow (`POST /workflows/run/opening`): the other parameters do not apply to it, and it is `404` once it is no longer held or for any other workflow | `{name, workflow, source, seedless, forgotten, shelf_only, version, waiting_applied, editor, people_loader}`; `workflow` is always the graph, and `version` is what `PUT …/graph` takes back as `read_version`. `editor`: the layout kept from the last save from ComfyUI, else, for a manual workflow imported from an editor file, that file (from the newest version holding it, back to the last save from ComfyUI, so a Save in PixlStash does not take it away); or null (neither, or the graph is wired otherwise now). `people_loader`: where the loader for people goes, `{model, clip, rewires, places, reason}`, or null for no loader |
-| `POST /api/v1/workflows/{workflow_id}/duplicate` | A second copy of the base graph, as a new manual workflow. `?version=n` copies that kept version of its graph instead (#1792), named `… (version n)`; the workflow stays on the version it has | `201 {name, workflow_id}`: the manual workflow's name and id (`from_name` on its card names the source); `404` for a version it does not keep |
+| `POST /api/v1/workflows/{workflow_id}/duplicate` | A second copy of the base graph, as a new manual workflow. `?version=n` copies that kept version of its graph instead (#1792), named `… (version n)`; the workflow stays on the version it has. An optional body `{name, operation}` names it, and says which operation it is to be changed for (§2.3c). The three conversions below take `{name}` | `201 {name, workflow_id}`: the manual workflow's name and id (`from_name` on its card names the source); `404` for a version it does not keep |
 | `POST /api/v1/workflows/{workflow_id}/inpaint-copy` | The base graph rewritten to inpaint with Crop & Stitch (#2446), as a new manual workflow named `… (inpaint)`; the original is not changed | `201 {name, workflow_id}`; `422 {detail}` with the reason a graph cannot be converted, which the grid shows as its error |
+| `POST /api/v1/workflows/{workflow_id}/face-detailer-copy` | The base graph rewritten so Detail face can run it: around an Impact Pack detailer node, its model, prompts and sampler settings redrawing the face box the run sends; any other graph converted as `inpaint-copy` does. A new manual workflow of type `detailer` named `… (face detailer)`; the original is not changed | `201 {name, workflow_id}`; `422 {detail}` with the reason a graph cannot be converted |
 | `POST /api/v1/workflows/{workflow_id}/sheet-copy` | The base graph of an image-edit workflow rewritten to draw on a canvas of its own size, its picture a reference only (#2679), or of a text-to-image workflow rewritten to encode its prompt with ComfyUI-PixlStash's Layout Text Encode (its card's `sheet_layout`), as a new manual workflow named `… (sheet)`; the original is not changed | `201 {name, workflow_id}`; `422 {detail}` with the reason a graph cannot be converted |
 | `POST /api/v1/workflows/{workflow_id}/outpaint-copy` | An outpaint graph (`ImagePadForOutpaint`, every side 0, feather 40; the original pasted back): Qwen Image 2.1 or FLUX.2 Klein 9B for a source of that family, else FLUX.1 Fill carrying the source's positive prompt, as a new manual workflow named `… (outpaint)`; the original is not changed | `201 {name, workflow_id}`; `422 {detail}` with the reason a graph cannot be converted |
 | `POST /api/v1/workflows/{workflow_id}/fixed-copy` | A copy with this ComfyUI's repairs applied, as a new manual workflow. No frontend caller since #1850, when the Run popup's *Save fixed workflow* went | `201 {name, workflow_id, changes}`, `workflow_id` the new manual one; 409 nothing to fix; 503 no ComfyUI |
@@ -1755,6 +1808,27 @@ in the Workflows screen.
   that still fit, with the default moved to the front.
 - Both routes are `owner_only`, per hub (workflow ids are per hub).
 
+**Making a workflow fit.** A row that does not fit, and lacks more than a model,
+has a button that works on a copy and asks for its name first.
+
+- *Convert* posts `{name}` to `inpaint-copy`, `outpaint-copy`,
+  `face-detailer-copy` or `sheet-copy`,
+  then checks the copy by the rule above. A copy that fits, or only lacks a
+  model, goes on the end of `listed`. One that does not is deleted again.
+- A 409 or a 422 is the change failing. Its `detail` is the reason shown, and
+  the button becomes *Clone & edit* until the workflow's version or
+  `changed_at` moves. Any other error leaves *Convert* in place.
+- *Clone & edit* posts `{name, operation}` to `duplicate` and opens ComfyUI at
+  `?pixlstash_workflow=<id>&pixlstash_guide=<operation>&pixlstash_guide_why=<reason>`.
+  The operations with no converter start on it.
+- The ComfyUI-PixlStash pack then posts the canvas, `{graph}`, to
+  `POST /workflow-operations/{operation}/steps` as it changes. The answer is
+  `{label, title, steps: [{id, title, text, done, node_id, hint, wire_from,
+  wire_to}], guide_path}`. The pack ticks the last step, `save`, itself. A
+  graph past 2000 nodes is a 413, one that will not read a 422.
+- `guide_path` is the Guide's entry on the address the pack already has. The
+  Guide's concept pages open without signing in (`Root.vue`).
+
 ### 2.4 The `/libraries` contract
 
 Six routes, and the split between them is a locality split rather than a
@@ -1768,7 +1842,7 @@ read/write one.
 | `PATCH /libraries/{library_uuid}` | `local_owner_only` | `{ name }` → the library |
 | `DELETE /libraries/{library_uuid}` | `local_owner_only` | `{ status, library, inert_share_links }` |
 | `POST /libraries/active` | `local_owner_only` | `{ uuid }` → the library |
-| `POST /libraries/active/downgrade` | `loopback_owner_only` | no body → `{ version, library, backup }`; dev and rc builds only (`GET /version`'s `downgrade_to`) |
+| `POST /libraries/active/downgrade` | `loopback_owner_only` | no body → `{ version, library, backup }`; every build after 2.0.4 (`GET /version`'s `downgrade_to`) |
 
 **`can_manage` is the single gate the frontend reads.** The listing is
 `owner_only` so the Settings tab renders for any owner; every management verb is
@@ -2104,8 +2178,8 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 - `groups`: position order. `tag_count` counts every tag filed in the group, library or not.
 - `tags`: **only** tags some picture carries (sentinels excluded), name → group id. A
   filed tag no picture carries is not here; read it from the listing.
-- `ungrouped_count`: library tags with no filing. `all_count`: distinct known tags,
-  filed or in the library.
+- `ungrouped_count`: tags some picture outside the Scrapheap carries, with no filing.
+  `all_count`: distinct known tags, filed or in the library.
 
 **The listing** (`GET /tag_groups/tags`):
 
@@ -2113,8 +2187,9 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 {"total": 114066, "tags": [{"tag": "arisel uwu", "count": 18, "group_id": 3}]}
 ```
 
-- `group=<id>`: every tag filed there; `count` is the library's pictures carrying the
-  tag (0 when none). `group=none`: library tags with no filing (`group_id` null).
+- `group=<id>`: every tag filed there; `count` is the pictures outside the Scrapheap
+  carrying the tag (0 when none). `group=none`: library tags with no filing
+  (`group_id` null).
   `group=all`: the union, with `group_id` null for an unfiled tag.
 - `q`: case-insensitive substring (max 200 characters). `total` counts every match,
   not the page. `sort=pictures`: count descending, then name; `sort=name`: name ascending.
@@ -2248,8 +2323,19 @@ set list adds `smart.custom` and `smart.refused` (why the listing refused the
 set's filter on its last refresh, so the set stops changing; null otherwise). `PATCH /picture_sets/{id}` with
 `{"smart_reset": true}` is *Reset to automatic* (423 while locked). Members are
 ordinary members, so every other set route is unchanged; membership changes
-made by the refresh arrive as `CHANGED_PICTURES` with `source: "smart_set"` and
-no `origin_client_id`, which refreshes the sidebar like another tab's edit.
+made by the refresh arrive as `CHANGED_PICTURES` with `source: "smart_set"`
+(an `external` envelope). A refresh that a request ran (create, `PATCH` of the
+set, `DELETE /projects/{id}`) carries that request's `origin_client_id`, so the
+acting tab takes it for its own echo and shows no "View changed externally"
+pill. That tab reads the grid again itself after the actions whose new members
+it cannot know: Reset to automatic, unlocking a smart set, changing its
+projects, deleting any project (the set list may already have been read
+again without it), and saving a smart set (new or existing) in the editor.
+The grid holds a read asked for inside its 1200 ms refresh window until the
+window ends, so two quick actions both get one, and a realtime reload skipped
+because the grid was scrolled does not cancel a read held with it. A
+background refresh has no `origin_client_id`, so every tab treats it
+as an external change.
 Backend: the *Smart sets* paragraph in §5 of the backend document.
 
 ### 2.11 The character sheets contract
@@ -2333,22 +2419,27 @@ backend §8.3.
 ```
 Layer = { id, character_id, name, kind: "moles"|"freckles"|"blemishes",
           set_ids: [set id...],                 // [] = Not in a set
-          amount, nose, size, uneven, colour,   // freckles only
-          colour_swatches: ["#rrggbb" x 101],   // freckles only: the colour dial's mark per 0.01 step
+          amount, nose, size, uneven, colour, edges, paler,   // freckles only
+          sizes_mm, darkness, colours,          // freckles only: [low, high] ends
+          colour_swatches: ["#rrggbb" x 251],   // freckles only: the colour dial's mark per 0.01 step, 0 to 2.5
           moles: [{id, u, v, d_mm, part}],      // moles only
           blemishes: [{id, kind, u, v, d_mm, seed, part}], seed,   // blemishes only
+          light_angle,                          // blemishes only: degrees; null on a layer saved before it
           created_at, updated_at }
 Set   = { id, character_id, name, colour: int,  // index into the set palette
           layers: [{layer_id, strength}],       // display order
           created_at, updated_at }
 Limits = { strength: {freckles: [min,max,default], moles: [...], blemishes: [...]},
-           freckles: {amount: [...], nose: [...], size: [...], uneven: [...], colour: [...]},
+           freckles: {amount: [...], nose: [...], size: [...], uneven: [...], colour: [...], edges: [...], paler: [...],
+                      sizes_mm: [min, max, [low, high]], darkness: [...], colours: [...]},
+           freckle_presets: {subtle: {...}, medium: {...}, full: {...}},   // slider values; subtle = defaults
+           blemishes: {light_angle: [...]},
            moles_d_mm: [min, max, default], max_moles, max_blemishes,
            blemish_count: [min, max, default] }
 ```
 
 `part` is a plain name for where a mark sits. Strength and dial ranges are the
-core's (`STRENGTH_LIMITS`, `FRECKLE_LIMITS`), and they are returned, not
+core's (`STRENGTH_LIMITS`, `FRECKLE_LIMITS`, `BLEMISH_LIMITS`), and they are returned, not
 repeated by the client. A mole's `d_mm` is a diameter in mm of skin.
 
 **Routes** (all under `/api/v1`; reads are character-scoped, writes owner only,
@@ -2361,10 +2452,15 @@ the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
 | PATCH | `/characters/{character_id}/skin-detail/sets/{set_id}` | Set. Body `{name?, colour?, layers?: [{layer_id, strength}]}`; `layers` replaces the list |
 | DELETE | `/characters/{character_id}/skin-detail/sets/{set_id}?delete_layers=true\|false` | `{deleted_set, deleted_layers: [ids]}`; `true` also deletes layers used by no other set |
 | POST | `/characters/{character_id}/skin-detail/layers` | 201 Layer. Freckles and blemishes take an optional `seed`; a freckle map is made on the server from stored numbers in about a second, with no picture. Optional `set_id` adds the layer to that set at the kind's default strength |
-| PATCH | `/characters/{character_id}/skin-detail/layers/{layer_id}` | Layer. Body `{name?, amount?, nose?, size?, uneven?, colour?, moles?, count?, reshuffle?}` |
+| PATCH | `/characters/{character_id}/skin-detail/layers/{layer_id}` | Layer. Body `{name?, amount?, nose?, size?, uneven?, colour?, edges?, paler?, sizes_mm?, darkness?, colours?, moles?, count?, reshuffle?, light_angle?}` (the three ends are `[low, high]`). A blemish layer saved before the light rule takes it when `light_angle` is set |
 | POST | `/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | 201 Layer. Body `{name?, replace_in_set?: set id}` |
 | DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
-| POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?}` (freckles), `{moles: [{u, v, d_mm}]}` or `{count}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
+| POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?, edges?, paler?, sizes_mm?, darkness?, colours?}` (freckles), `{moles: [{u, v, d_mm}]}` (moles) or `{count?, light_angle?}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
+| GET | `/pictures/{picture_id}/skin-detail/original` | `{original_id, format, people}`: the picture a skin-detail result was drawn on and the `people` it was drawn with (null for a result made before they were kept); all null for any other picture, `original_id` null to a token that cannot see the original, and `people` null to any resource-scoped token |
+| GET | `/pictures/{picture_id}/skin-detail/versions` | `{original_id, stack_id, versions: [{picture_id}]}`: the pictures in its stack made from the same original, the original first, then the results in the order they were made. Empty for a picture outside a stack and for a resource-scoped token |
+| GET | `/pictures/{picture_id}/skin-detail/paint` | `{paint: [{character_id, layer_id, selection, hidden}]}`: each person's body freckles on the picture. `selection` is the Mark where document (`{version, steps, refine}`); `layer_id` is null once that layer is deleted. A resource-scoped token gets `[]` |
+| PUT | `/pictures/{picture_id}/skin-detail/paint/{character_id}` | The entry. Body `{layer_id, selection, hidden?}`; the layer must be that person's freckle layer (404 another person's, 422 another kind). Owner only |
+| DELETE | `/pictures/{picture_id}/skin-detail/paint/{character_id}` | 204, or 404 when the person has none there. Owner only |
 | POST | `/pictures/{picture_id}/skin-detail/face-map` | `{face_id, bbox, to_picture: [{x, y, d_px}], to_map: [{u, v, d_mm, part}]}`. Body `{character_id, face_id?, to_picture?: [{u, v, d_mm}], to_map?: [{x, y, d_px}]}` (picture pixels) |
 
 A layer or set id is always looked up under the person in the path. Another
@@ -2375,9 +2471,42 @@ re-read the person's skin detail.
 
 **Errors** are `{detail: "a plain sentence"}`.
 
+**A layer already on the picture is not drawn again** unless that person's
+entry has `reapply: true`, in the preview and in the plugin's `people`. The
+preview's `X-Skin-Detail-Applied` header lists the named people's layer ids
+already on the picture (comma-separated, empty for none).
+
+**A run draws on the original.** `POST /pictures/plugins/skin_detail` swaps a
+skin-detail result for the picture it was drawn on before it runs. The earlier
+results stay: nothing goes to the Scrapheap by itself. The preview and
+the face map draw the picture in their path, so the client asks
+`…/skin-detail/original` first and sends them the original.
+
 **The preview's people map** uses the same keys as the plugin's `people`
 parameter, so a preview and a saved "Apply" draw the same pixels. A person with
 no face on the picture is ignored.
+
+**Body freckles** are a person's entry's `paint: {layer_id, selection, hidden?}`
+in the preview and the plugin's `people`: the selection is filled on
+the picture's skin of the face's colour, in that freckle layer's look, unless
+`hidden` (kept in the spec, so a result keeps its area while it is hidden). The
+client saves the area with the original (`…/skin-detail/paint`). A preview
+names at most 32 people; the plugin's `people` text is at most 1,000,000
+characters.
+
+**A result's file never changes.** The plugin run keeps its `people` with each
+result. On a result the Edit tab reads them from `…/original` and draws each
+change as a preview of the original; Apply makes a new picture.
+
+**Comparing versions.** When the two pictures of a Lightbox comparison are both
+in `…/skin-detail/versions`, it lists them all in two trays (frontend §8, *Skin
+detail*). The trays' button sends the ones going in one `DELETE /pictures`, so one
+Undo brings them all back.
+
+**Detail face, then the skin detail.** A workflow run's `skin_detail` (the
+people spec as JSON text) makes the server draw it on each output of the
+source's size, as a skin-detail result over it. The client runs Detail face on
+a result's original, so the face is detailed without its freckles.
 
 ---
 
@@ -2422,7 +2551,7 @@ All frontend code **must** route HTTP traffic through this client; bypassing it 
 On app mount, the SPA calls:
 
 - `GET /api/v1/login` — determines whether registration is needed.
-- `GET /api/v1/check-session` — validates the current cookie; on `401`, the SPA renders the login screen.
+- `GET /api/v1/check-session` — validates the current cookie; on `401`, the SPA renders the login screen. Its answer is `{status, epoch}`: `epoch` is the updates socket's (§7), read before the tab's first reads (and again right after a login), so the first socket can tell a library switch that landed before it opened.
 - `GET /api/v1/users/me/config` (or equivalent) — fetches the user's settings (`sessionContext` ref).
   `ai_toolkit_repo_path` / `ai_toolkit_python` are host paths: they are `null`
   unless the request passes the §16.3 local rule, and `ai_toolkit_configured`
@@ -2484,7 +2613,7 @@ Two endpoints, both under the API prefix:
 ### Lifecycle (`/ws/updates`)
 
 1. Frontend opens the socket after auth succeeds.
-2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose reconnected socket brings a different epoch has missed one of them and reloads. A full restore replaces it once its drain has closed every socket, not when it starts, so a tab that reconnects in between reloads once, when the drain closes it. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
+2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose reconnected socket brings a different epoch has missed one of them and reloads. The first socket compares its epoch with the one `GET /check-session` gave before the tab's first reads, and reloads on a difference too (a share session has no such check and only records it). A full restore replaces it once its drain has closed every socket, not when it starts, so a tab that reconnects in between reloads once, when the drain closes it. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
 3. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend stores them with the connection but does not use them to choose what to push (see **Backend filtering** below).
 4. The server pushes JSON events as state changes occur.
 5. On `close`, the SPA auto-reconnects after 2 s (`updatesReconnectTimer`).
@@ -2523,7 +2652,7 @@ The backend's [EventType](../pixlstash/event_types.py) enum names are **not** se
 | `source` | `"ui"` \| `"external"` | Coarse origin class. `"ui"` = an attributable owner action through the SPA; `"external"` = work that originated outside the UI (watch/reference folders, external API writes, background ML finishers, externally-run ComfyUI). Defaults to `"external"`. |
 | `origin_client_id` | `string` \| `null` | The `X-Client-Id` of the originating tab, or `null` for background/external work. **The primary signal** — a tab recognises the echo of its own change by matching this against its own id. |
 | `picture_ids` | `number[]` | Affected picture ids. |
-| `fields` | `string[]` (optional) | Columns that changed (e.g. `["smart_score"]`); drives the silent-vs-sort-changed decision. Omitted for edits that may affect any view (user edits, imports). Four values are **not** columns and name a routing class instead: `detections` and `faces` (card content; a face redetect's event also carries `new_faces`, the count of faces it added), `pixels` (the picture's own bytes were rewritten — see §8.3) and `stack_count` (the stack's live member count, derived by the listing endpoint and re-read by its own targeted call). See §8.2. |
+| `fields` | `string[]` (optional) | Columns that changed (e.g. `["smart_score"]`); drives the silent-vs-sort-changed decision. Omitted for edits that may affect any view (user edits, imports). Five values are **not** columns and name a routing class instead: `detections` and `faces` (card content; a face redetect's event also carries `new_faces`, the count of faces it added), `pixels` (the picture's own bytes were rewritten — see §8.3), `stack_count` (the stack's live member count, derived by the listing endpoint and re-read by its own targeted call) and `set_ids` (the sets the picture is in, a listing value re-read the same way). See §8.2. |
 | `change_kind` | `"added"` \| `"updated"` \| `"removed"` \| `"restored"` (optional) | Set at the emit site where cheap (`removed` on deletes is free; `added` is implicit for `picture_imported`). **Omitted entirely when unset** — the SPA infers `added` for `picture_imported` and falls back to `updated` otherwise. `"restored"` is a scrapheap comeback (undo of a move, or `POST /pictures/scrapheap/restore`): the card returns, but the picture is **not** new to the vault, so the sidebar must not raise its NEW marker for it. The value set is a closed allowlist on **both** ends — `WsBroadcasterMixin.CHANGE_KINDS` and `resolveChangeKind` — and each silently degrades an unknown kind (the backend drops the field, the SPA falls back to `updated`), so the two move together or not at all. |
 
 Per-type payload specifics (all carry the envelope fields above):
@@ -2532,9 +2661,9 @@ Per-type payload specifics (all carry the envelope fields above):
 |-------------|---------|---------------|--------------------|
 | `pictures_changed` | Picture metadata/score/quality updated | optional `fields: string[]` | Routed through the decision rule (§8.2). When `fields` is present and **none** of the named fields affect the SPA's current sort/filters (e.g. `["smart_score"]` under a date sort), a same-view change is applied silently or ignored. Omit `fields` for changes that may affect any view (user edits) so the SPA always reconciles. |
 | `picture_imported` | New picture entered the vault (ComfyUI, watch folder, API) | — | Slick in-place insert for the initiating tab, targeted insert for a foreign owner tab, or the **"New pictures"** pill for external imports (§8.2). |
-| `characters_changed` | Character created/updated/deleted or face reassigned | — | Refresh sidebar (character list) |
+| `characters_changed` | Character created/updated/deleted or face reassigned | — | Refresh sidebar (character list), and the Studio's overview while the Studio is shown |
 | `tags_changed` | Tags or tag predictions changed | `picture_ids: number[]` | Bump `wsTagUpdate` so affected grid cards re-render |
-| `descriptions_changed` | Picture descriptions/captions changed | `picture_ids: number[]` | Refresh affected descriptions |
+| `descriptions_changed` | A picture's description changed. Every server path that writes one sends it with the changed ids: a caption run, a description saved or read in from its file through `PATCH /pictures/{id}`, a reset to "Generating description" (one picture or many), a reference folder's metadata import and its scan reading in a changed description file, a change to a person's name, description or projects clearing the descriptions of their pictures, and the undo or redo of an edit | `picture_ids: number[]` | Refresh affected descriptions. The grid's rail and an open lightbox hold their picture's description apart from the card and re-read it on this event (the rail also on `tags_changed`). Grid cards show no description: above 50 ids the grid re-reads no card |
 | `plugin_progress` | Image plugin run progress; with `plugin: "ComfyUI"`, how a run ended (`status` `completed` or `failed`, `run_id` `comfyui-<prompt_id>`, `workflow_id` the workflow that ran; a `failed` one carries the sentence to show in `message`, naming the node that failed and why, and `stopped: true` when the run was interrupted or taken off ComfyUI's queue; a `completed` one carries `notice`, null or the sentence saying it made a picture the library already had, counted only for pictures imported before the run began so a watched output folder's import of the run's own file is not one) | `plugin`, `progress`, `total`, `picture_id` | Update `wsPluginProgress` for the plugin progress UI (not for `plugin: "ai-toolkit"`, a training run, whose progress is its lease's row in the Tasks tab); for a ComfyUI run `App.vue` asks `useTasksStore` for a poll at once, so the run's row goes with its ending (the row itself is `GET /workers/progress`'s `runs`), raises a failure as a notice (and a `completed` run's `notice` as an info one), and records it on its workflow (`useRunDialogStore.failures`), which the workflow's card and the Workflow tab show until it is dismissed or run again |
 | `vram_oom` | A GPU task ran out of VRAM: emitted before each retry, then once more to close the sequence | `attempt` (the attempt this frame is about, 1-based), `max_attempts`, `gave_up`, `recovered`, `task_type` (diagnostic only), `other_processes` (`[{name, used_mb}]`, who else is on the card where NVML can say; the broadcaster dropped it until the VRAM arbiter landed) | One keyed notice (`vram-oom`), updated in place by the later frames. Exactly one closing frame: `recovered` (that attempt succeeded) or `gave_up` (the sequence ended without the work). **`gave_up` with `attempt < max_attempts` is an early stop** — the task died of something else, or the app is shutting down — and the SPA promises no later retry for it; only an exhausted sequence says the work will be tried again. The retry frames carry an explicit timeout longer than the backend's pause, or the card would expire between frames and stop coalescing. |
 | `resource_lease` | A VRAM lease changed state, PixlStash's own GPU work was paused to make room, or a lease carries a new warning (§11.3) | `lease_id`, `tenant` (`pixlstash` \| `comfyui` \| `aitoolkit`), `label`, `kind`, `state`, `change` (`waiting` \| `granted` \| `released` \| `preempted` \| `warning`), `worker_type`, `run_id`, `workflow_id`, `code`, `text` | Re-poll `GET /workers/progress` (its `resources` block is the state). `change: "warning"` with `code: "vram_oom_exclusive"` raises a warning notice with Undo (`PATCH /workflows/{workflow_id}` `{exclusive: false}`); with `code: "aitoolkit_memory_not_released"` (a trainer exited and its processes kept GPU memory, #2120) a warning notice with the event's `text`; `preempted` stays quiet. Machine-level: never filtered by the grid view, and it does not wake the work planner |
@@ -2558,7 +2687,7 @@ Per-type payload specifics (all carry the envelope fields above):
 
 ### 8.1 Client id & origin attribution
 
-Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). It is:
+Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). It is:
 
 - stored in `useWsStore` and mirrored into `apiClient.js` module scope (to dodge Pinia-init timing);
 - sent on **every mutating HTTP request** as the `X-Client-Id` header (≤200 chars — an oversized value is **dropped, not truncated**, so a crafted long value can never collide with a legitimate short one);
@@ -2581,8 +2710,8 @@ The picture-event policy lives in [`useGridRealtimeSync.js`](../frontend/src/com
    - `updated` with known fields that are **invisible** to the current sort/filter → **ignored** (e.g. a background `smart_score` recompute under a date sort) to avoid a per-card `/metadata` + thumbnail **refetch storm** for values that aren't even displayed.
 4. **Unrecognised shape** (e.g. a bulk sort/filter-defining change) → a rare, **logged** full-reload fallback.
 
-Two field classes are decided **before** the origin dispatch, because for both
-of them the origin makes no difference to what has to happen:
+Three field classes are decided **before** the origin dispatch, because for
+all of them the origin makes no difference to what has to happen:
 
 - **Card-content fields** (`detections`, `faces`, `pixels`) → never a pill and never a
   reshuffle. `detections` and `faces` take a targeted per-card `refreshGridImage`; `pixels`
@@ -2607,12 +2736,22 @@ of them the origin makes no difference to what has to happen:
   repair a stack badge. Uniform across origins for the same reason `restored`
   is: the acting tab has no optimistic local copy of a server-computed count,
   and an undo (Ctrl+Z, the toolbar, the lightbox) has no local grid op at all.
+  With `stack_id` in the list the membership moved: the acting tab still takes
+  the badge patch (it refetches after its own write), even under the
+  stack-time sort, another UI tab re-reads its grid in place (deferred under the
+  lightbox), and an external change raises the "View changed externally" pill.
+  `stack_position` is a reorder: the same for every other tab, and nothing at
+  all for the acting one, which already shows it.
 
   There is no `MAX_TARGETED_UPDATE` escalation here, deliberately: one read is
   not a fetch storm, and the reload it would escalate to is precisely what must
   not happen while a ghost window is open.
+- **Set facets** (`set_ids`) → **one batched** `refreshSetIds(ids)` read
+  (`POST /picture_sets/membership`) that rewrites the named cards' set tabs,
+  for every origin, so this tab's own undo lands too. Only the tabs change, so
+  it is not deferred under an open lightbox.
 
-Both require **every** named field to be in the class. Mixed fields fall through
+All three require **every** named field to be in the class. Mixed fields fall through
 to the ordinary dispatch, so a cover that also gained a score still gets the
 sort treatment its own (separate) announcement carries.
 
@@ -2790,7 +2929,10 @@ top, and its zip members in their folder inside the archive.
 are kept (inserted, and added to the drop's set, character and project); the files it never reached are counted
 in `cancelled_count` and removed with the staging dir. The import then ends as `completed`, so the client keeps
 polling and lands the run. Once the task has ended (polled or not) the DELETE answers 409. This drives the grid's arriving
-tiles; the pictures still arrive through the `CHANGED_PICTURES` broadcast, not this list.
+tiles; the pictures still arrive through the `CHANGED_PICTURES` broadcast, not this list. While the commit request
+itself is still checking the session, the status reads `committing` and the DELETE also answers 409, so a client whose
+commit got no answer keeps polling instead of discarding the files being handed off; a refused commit puts the session
+back to `staging`, with the refusal's `detail` in the status's `error`.
 
 **Both status endpoints are `OWNER_ONLY`** (corrected 2026-08-01; they were
 `ANY_TOKEN`). The table above is the reason: `results[].picture_id`,
@@ -2945,7 +3087,7 @@ PixlStash's own tasks appear as `light` leases (one per running GPU task, `worke
 
 **Workflow cards** carry `vram: {need_mb, measured_runs, exclusive, exclusive_source, exclusive_at, trend, peaks}` (peaks on the detail read only, each with the `pixels` it was measured at); `PATCH /workflows/{id}` takes `exclusive`, and `forget_vram_peaks: true`, the GPU memory section's Reset. The owner's `auto_exclusive_after_oom` rides `GET`/`PATCH /users/me/config`.
 
-**PixlStash's GPU.** `GET /compute/gpus` (local owner) lists each GPU with `used_by`, the one `selected` (`auto` or a UUID), the one `resolved` (in use now) and `auto_reason`; `PATCH /compute/gpu {gpu}` stores the choice and answers `restart_required: true`. The desktop restarts through the runtime-switch path; a headless install is restarted by its operator.
+**PixlStash's GPU.** `GET /compute/gpus` (local owner) lists each GPU with `used_by`, the one `selected` (`auto` or a UUID), the one `resolved` (in use now) and `auto_reason` (which says no GPU is used when the loaded torch has no CUDA); `PATCH /compute/gpu {gpu}` stores the choice and answers `restart_required: true`. The desktop restarts through the runtime-switch path; a headless install is restarted by its operator.
 
 ### 11.4 A failed automatic snapshot
 
@@ -2964,6 +3106,7 @@ the poll the app already runs is the path.
 - Updates use `PATCH` against the user-config endpoint with **partial** payloads (only changed fields).
 - The SPA applies updates **optimistically** to local refs and reconciles on response. Failed updates revert and surface a toast.
 - Hidden tags, sort, columns, theme, watermark settings, smart-score penalised tags, etc. are all part of this object — keep the field names identical on both sides.
+- **The Random sort is saved as its seed** (#3822), so the order is the same after a restart. `random_sort_seed` is an integer while the sort is Random and null otherwise; PATCH null to clear it, and a bad value is HTTP 400. `sort` keeps the last other sort, because an older build rejects a stored `RANDOM`. It is on the server because the desktop window gets a new port, and so an empty `localStorage`, on every launch.
 
 ---
 
@@ -3512,6 +3655,9 @@ Body: `{ "scope": {…}, "dry_run": true, "batch_id": null, "limit": null, "skip
 and writes nothing. Send `dry_run: false` to apply. The dialog applies in pages of
 `limit` groups under one `cli-` `batch_id` (one undo), passing earlier pages'
 failed signatures in `skip_signatures` so a refused group is not picked again.
+A page can report fewer than `limit` groups while more remain (a skipped group,
+below, reports nothing), so the dialog stops at the first page that reports no
+group it has not seen.
 
 Dry run:
 
@@ -3531,7 +3677,10 @@ Dry run:
 `dry_run_summary` is derived from the **same** snapshot as the top-level counts in
 a single read, so the dialog's figures can never disagree with each other. The
 union is not executed to produce them and nothing is written; a cover "gains" a
-facet when some other member of its group carries something it does not.
+facet when some other member of its group carries something it does not. The
+figures follow the run's order: a group the run will skip is not counted, and a
+group applied under an earlier group's cover is measured against that cover
+(both below).
 
 **`pictures` is the distinct stack-expanded set the run would move** (design
 B4), not the groups' member counts: a group that folds an existing stack in
@@ -3556,12 +3705,20 @@ the queue no matter how confident they look. Every group in the run shares one
 `batch_id`, so N stacks reverse with a single `POST
 /operations/batches/{batch_id}/undo`.
 
-**Every group is accounted for under exactly one `outcome`** — `applied`,
-`blocked` (a guard refused it, in practice a locked picture set at 423) or
-`failed` (it could not be resolved at all). One bad group never aborts the run,
-and **the `batch_id` is returned even on a partially applied run**, so work that
-did happen always comes back with its undo handle. Show `blocked` groups to the
-user: they are still in the queue awaiting an individual decision.
+**Every group the run tries is accounted for under exactly one `outcome`** —
+`applied`, `blocked` (a guard refused it, in practice a locked picture set at
+423) or `failed` (it could not be resolved at all). One bad group never aborts
+the run, and **the `batch_id` is returned even on a partially applied run**, so
+work that did happen always comes back with its undo handle. Show `blocked`
+groups to the user: they are still in the queue awaiting an individual decision.
+
+A request plans its groups once and applies them in order. When stacking one
+group folds every stack a later group spans into one, the later group has left
+the queue, so the run skips it and reports it in neither `results` nor
+`failures`. When an earlier group under the same `batch_id`, on this page or an
+earlier one, stacked only part of a later group, so a member is still outside
+that stack, the later group is applied with that stack's current leader as its
+cover, and the cover the earlier group kept stays in front.
 
 ### Not in this API
 
@@ -4215,8 +4372,8 @@ carry the whole consent and the client must show all three:
   present it as a failure.
 - `cross_volume_count` — pictures sitting across a mount point from where the
   layout would put them. **Those cannot be moved at all**: the destination is
-  claimed with `os.link` and then `os.replace`, and both refuse to cross a
-  device, so they are refused in the plan rather than attempted. They are also
+  claimed with `os.link` and then `os.replace` (on Windows, `os.rename`), and
+  each refuses to cross a device, so they are refused in the plan rather than attempted. They are also
   in `skipped_counts` as `destination_other_volume`, they are not in
   `picture_count`, and they stay exactly where they are. Non-zero is worth
   saying out loud before the run — it is the one case where "make it all match"
@@ -4473,6 +4630,14 @@ available on `/`. **Either shape must name somewhere INSIDE the folder**: a
 shape carrying a `.` or `..` segment — selects the folder root instead, the
 same refusal an out-of-tree absolute path has always got.
 
+**A `?path=` ending in `/**` takes the folder and every folder below it**
+(`PredicateFilter.file_path_prefix_predicates`, `SUBTREE_SUFFIX`), on every
+route that reads `file_path_prefix`. Without it a folder filter shows only the
+folder's own files. The Media sidebar's Folders tree sends it for a plain
+folder (#3830): the path is relative to the library root, as library pictures
+are stored, and the row's count covers the whole sub-tree. Both separators
+match between levels, for rows older code wrote with `\`.
+
 **`?face=with_face|without_face`** is the face facet, additive like
 `?stack_state=` — an absent or unrecognised value leaves
 `useFilterStore.faceBboxFilter` alone.
@@ -4540,8 +4705,10 @@ never composes a prompt: it asks the scene for one.
 | Run | `POST /workflows/run` | `inputs` filled in order from `references`, one per non-fixed picture input the pre-flight names |
 | Follow | `POST /studio/scenes/{id}/runs` | the run keys the run answered with |
 | Read | `GET /studio/scenes/{id}` | files ended runs as `takes`; `ended` says `completed`, `failed` or `lost` |
+| 3D figures | `GET /studio/figures`, `POST /studio/figures/install` (loopback owner), `POST /studio/scenes/{id}/figure-shoot` → `{job_id}`, `GET /studio/figure-shoots/{job_id}` | when the picked still workflow is the built-in *Qwen-Image 2.1 3D Figures Scene*: the server runs the whole chain (`pixlstash/studio_figures/`) and files the one finished picture as a take; the client polls the job's `state`, `step`, `notes` and reloads the scene when it ends. 409 until installed or while a shoot runs; 422 names what the scene lacks |
 | Items | `PUT`/`DELETE /studio/items/{set_id}` | a set as an outfit, location or prop; the sheet dialog calls `PUT` for each set it makes |
 | Favourites | `PUT /studio/favourites` | `{kind, item_id, favourite}` |
 | New location | `POST /character-sheets/prompt` (`kind: location`, `single: true`), run *MiniMax H3 Image T2I* (`hold`, four), then More angles from the chosen one; *Use* creates the set | the client orders the runs and makes the set; the server writes the wide prompt from the place, which the owner sees read-only and changes through the place before a draw or a redraw of the four |
-| Embellish | `GET /workflows/{id}/export` of *Krea 2 Scene*, else *Qwen-Image 2.1 Sheet*, for its text encoder loader, then `POST /item-sheets/prompt/embellish` `{loader, prompt}` → `{prompt}` | offered only when the loader's `type` names a chat-LLM encoder; the server runs it through ComfyUI's Generate Text (`services/prompt_llm.py`), 409 when it cannot |
+| Embellish | `GET /workflows/{id}/export` of *Krea 2 Scene*, else *Qwen-Image 2.1 Sheet*, for its text encoder loader, then `POST /item-sheets/prompt/embellish` `{loader, prompt}` → `{prompt}` | offered only when the loader's `type` names a chat-LLM encoder; the server runs it through ComfyUI's Generate Text (`services/prompt_llm.py`), 409 when it cannot. The request carries an `ask_id`; while it waits the button reads *Abort*, which sends `POST /item-sheets/prompt/embellish/{ask_id}/stop` to take the prompt off ComfyUI's queue or interrupt it, and the request then answers 409 |
 | More angles | `POST /item-sheets/shots/prompt` (1-4 shots; `last_picture` for two pictures, run on *…First and Last* with `ends_on_picture` on the frames call), run *MiniMax H3 Location Shots* with its duration (the `value` of the node titled *duration*, from `GET /workflows/{id}/form-inputs`) set to the prompt's `seconds`, `POST /item-sheets/shots`, run *MiniMax H3 Restore a Frame* per frame (`hold`), `POST /item-sheets/shots/check` | the client orders the runs; the server writes the prompt, finds the frames and checks the views |
+| More angles, Qwen-Image 2.1 | `POST /item-sheets/turns` (`sides`: `left`, `right` or both; no timeout, the first call reads the camera), then run *Qwen-Image 2.1 Location Turn* (`hold`) on each turned picture it imported | the server turns the picture; the client runs the outpaints, keeps the views and sends the turned pictures to the Scrapheap |

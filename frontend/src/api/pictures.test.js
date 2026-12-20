@@ -33,6 +33,7 @@ import {
   getExportStatus,
   downloadExport,
   downloadPicture,
+  runPicturePlugin,
 } from "./pictures";
 
 beforeEach(() => {
@@ -196,6 +197,16 @@ describe("api/pictures", () => {
     ]);
   });
 
+  it("listPictureFaces asks for likeness only with a face to compare", async () => {
+    apiClient.get.mockResolvedValue({ data: {} });
+    await listPictureFaces(42, { sourceFaceId: undefined });
+    await listPictureFaces(42, { sourceFaceId: 9 });
+    expect(apiClient.get.mock.calls).toEqual([
+      ["/pictures/42/faces"],
+      ["/pictures/42/faces?source_face_id=9"],
+    ]);
+  });
+
   it("getThumbnails POSTs the id batch", async () => {
     apiClient.post.mockResolvedValue({ data: {} });
     await getThumbnails(["1", "2"]);
@@ -240,6 +251,7 @@ describe("api/pictures", () => {
     await purgeScrapheap({ includeProtected: true, confirmToken: "tok-a" });
     expect(apiClient.delete).toHaveBeenCalledWith("/pictures/scrapheap", {
       data: { include_protected: true, confirm_token: "tok-a" },
+      timeout: 0,
     });
   });
 
@@ -252,6 +264,7 @@ describe("api/pictures", () => {
         confirm_token: "tok-b",
         picture_ids: [3],
       },
+      timeout: 0,
     });
   });
 
@@ -263,6 +276,7 @@ describe("api/pictures", () => {
     await purgeScrapheap({});
     expect(apiClient.delete).toHaveBeenCalledWith("/pictures/scrapheap", {
       data: { include_protected: false, confirm_token: undefined },
+      timeout: 0,
     });
   });
 
@@ -272,15 +286,29 @@ describe("api/pictures", () => {
     expect(apiClient.post).toHaveBeenCalledWith(
       "/pictures/scrapheap/restore",
       undefined,
+      { timeout: 0 },
     );
   });
 
   it("restoreScrapheap scopes to the given ids", async () => {
     apiClient.post.mockResolvedValue({ data: {} });
     await restoreScrapheap([3]);
-    expect(apiClient.post).toHaveBeenCalledWith("/pictures/scrapheap/restore", {
-      picture_ids: [3],
-    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/pictures/scrapheap/restore",
+      { picture_ids: [3] },
+      { timeout: 0 },
+    );
+  });
+
+  // A model plugin's first run downloads its weights inside this request.
+  it("runPicturePlugin waits for a long plugin run", async () => {
+    apiClient.post.mockResolvedValue({ data: { created_picture_ids: [9] } });
+    await runPicturePlugin("remove background", { picture_ids: [3] });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/pictures/plugins/remove%20background",
+      { picture_ids: [3] },
+      { timeout: 0 },
+    );
   });
 
   it("startExport appends the selection query", async () => {
@@ -311,7 +339,7 @@ describe("api/pictures", () => {
     const result = await downloadExport("/pictures/export/download/t1");
     expect(apiClient.get).toHaveBeenCalledWith(
       "/pictures/export/download/t1",
-      { responseType: "blob" },
+      { responseType: "blob", timeout: 0 },
     );
     expect(result).toEqual({ blob, filename: "trip.zip" });
   });
@@ -346,7 +374,7 @@ describe("api/pictures", () => {
 
     expect(apiClient.get).toHaveBeenCalledWith(
       "/pictures/42.jpg?v=pixel-hash",
-      { responseType: "blob" },
+      { responseType: "blob", timeout: 0 },
     );
     expect(result).toBe(blob);
   });

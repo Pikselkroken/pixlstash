@@ -1,5 +1,6 @@
 // Pictures the realtime path slots into the grid (`insertGridImagesById`, the
-// add events of other tabs and the "New pictures" pill), checked on the wire.
+// add events of other tabs and the "New pictures" pill) or reads again in
+// place, checked on the wire.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
@@ -167,6 +168,57 @@ describe("a picture the realtime path inserts", () => {
   });
 });
 
+describe("a card the realtime path reads again", () => {
+  // A caption run sends a description event per picture, and the grid's rows
+  // can move while that picture's metadata read is out.
+  const shown = (wrapper) =>
+    wrapper.vm.allGridImages.map((img) => String(img?.id));
+
+  async function describeWhileRemoving(removedId) {
+    let answerMetadata;
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (u.startsWith("/pictures/102/metadata")) {
+        return new Promise((resolve) => {
+          answerMetadata = resolve;
+        });
+      }
+      if (u.includes("id=101")) {
+        return Promise.resolve({
+          data: [{ id: 101 }, { id: 102 }, { id: 103 }],
+        });
+      }
+      return Promise.resolve({ data: { pictures: [], count: 0, total: 0 } });
+    });
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    await wrapper.vm.insertGridImagesById([101, 102, 103]);
+    await settle(wrapper);
+    // With no sort chosen the grid is newest id first.
+    expect(shown(wrapper)).toEqual(["103", "102", "101"]);
+
+    useWsStore().wsDescriptionUpdate = { key: 1, pictureIds: [102] };
+    await settle(wrapper);
+    wrapper.vm.removeImagesById([removedId]);
+    answerMetadata({ data: { id: 102, description: "a beach" } });
+    await settle(wrapper);
+    return wrapper;
+  }
+
+  it("lands on its own card when a card above it leaves during the read", async () => {
+    const wrapper = await describeWhileRemoving(103);
+    expect(shown(wrapper)).toEqual(["102", "101"]);
+    expect(wrapper.vm.allGridImages[0].description).toBe("a beach");
+    wrapper.unmount();
+  });
+
+  it("is dropped when its own card leaves during the read", async () => {
+    const wrapper = await describeWhileRemoving(102);
+    expect(shown(wrapper)).toEqual(["103", "101"]);
+    wrapper.unmount();
+  });
+});
+
 describe("a picture the realtime path inserts into a filtered view", () => {
   // The id read goes through the view's own listing, which applies `id=`
   // alongside every filter, so a picture the view does not show comes back
@@ -279,6 +331,29 @@ describe("the New pictures pill", () => {
     expect(wrapper.emitted("load-pending-imports")).toBeUndefined();
     wrapper.unmount();
   });
+
+  it("loads the new pictures when the grid shows none of them", async () => {
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("id=200")
+          ? { data: [{ id: 200, created_at: "2026-01-01T00:00:00Z" }] }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+    const wrapper = mountGrid({
+      stubs: { AppButton: { template: "<button><slot /></button>" } },
+    });
+    await settle(wrapper);
+    await wrapper.vm.insertGridImagesById([200]);
+    useWsStore().addPendingExternalImportIds([300, 301]);
+    await settle(wrapper);
+
+    await wrapper.find('[data-testid="pending-imports-pill"]').trigger("click");
+
+    expect(wrapper.emitted("load-pending-imports")).toHaveLength(1);
+    expect(wrapper.emitted("load-sort-changed")).toBeUndefined();
+    wrapper.unmount();
+  });
 });
 
 describe("the View changed externally pill", () => {
@@ -350,6 +425,45 @@ describe("the re-read after missed updates", () => {
     expect(
       urls.some((url) => url.startsWith("/pictures/count?stack_leaders_only")),
     ).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("a closed stack's deck edges", () => {
+  it("sit beside the picture's box and before it, never inside it", async () => {
+    // Inside the picture's box the edges are clipped by a cropped cover, so
+    // they can only paint over the cover (the reported bug) or vanish behind
+    // it. Before it, in the card's padding, DOM order puts them behind the
+    // cover and the padding gives them room to peek out.
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).startsWith("/pictures/search")
+          ? {
+              data: [
+                { id: 1, stack_id: 7, stack_position: 0, stack_count: 5 },
+                { id: 2 },
+              ],
+            }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+    const wrapper = mountGrid();
+    useSearchStore().searchQuery = "beach";
+    await settle(wrapper);
+
+    expect(wrapper.findAll(".thumbnail-card")).toHaveLength(2);
+    const edges = wrapper.findAll(".thumbnail-stack-edges");
+    expect(edges, "only the stack's cover draws deck edges").toHaveLength(1);
+    const holder = edges[0].element;
+    expect(holder.parentElement.classList.contains("thumbnail-card")).toBe(
+      true,
+    );
+    expect(
+      holder.nextElementSibling?.classList.contains("thumbnail-container"),
+    ).toBe(true);
+    expect(
+      wrapper.find(".thumbnail-container .thumbnail-stack-edges").exists(),
+    ).toBe(false);
     wrapper.unmount();
   });
 });

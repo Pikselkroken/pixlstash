@@ -30,6 +30,7 @@ from pixlstash.utils.service.filter_helpers import (
 )
 from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
+    inbox_character_id,
     is_truthy_flag,
     numeric_id,
 )
@@ -113,6 +114,9 @@ def find_pictures_by_text(
     sort = None
     descending = True
     min_score_raw = None
+    max_score = None
+    smart_score_bucket = None
+    resolution_bucket = None
     unscored = False
     favourite_only = False
     colour_filter = []
@@ -144,6 +148,9 @@ def find_pictures_by_text(
         _predicate_filter = PredicateFilter.from_query_params(request)
         format = _predicate_filter.format or []
         min_score_raw = query_params.pop("min_score", None)
+        max_score = _predicate_filter.max_score
+        smart_score_bucket = _predicate_filter.smart_score_bucket
+        resolution_bucket = _predicate_filter.resolution_bucket
         unscored = _predicate_filter.unscored
         favourite_only = _predicate_filter.favourite_only
         colour_filter = _predicate_filter.colour_filter or []
@@ -156,8 +163,9 @@ def find_pictures_by_text(
         stack_state = _predicate_filter.stack_state
         # A search in the Inbox searches the Inbox: the unassigned view
         # (both halves) added within its period, as the listing reads it.
-        if request.query_params.get("inbox") is not None:
-            character_id = "UNASSIGNED"
+        inbox = request.query_params.get("inbox")
+        character_id = inbox_character_id(inbox, character_id)
+        if inbox is not None:
             unassigned_by = None
             imported_since = _predicate_filter.imported_since
     min_score = int(min_score_raw) if min_score_raw is not None else None
@@ -476,6 +484,9 @@ def find_pictures_by_text(
             only_deleted=only_deleted,
             candidate_ids=list(candidate_ids) if candidate_ids else None,
             min_score=min_score,
+            max_score=max_score,
+            smart_score_bucket=smart_score_bucket,
+            resolution_bucket=resolution_bucket,
             unscored=unscored,
             favourite_only=favourite_only,
             colour_filter=colour_filter or None,
@@ -515,6 +526,9 @@ def find_pictures_by_text(
             only_deleted=only_deleted,
             id=list(score_map.keys()),
             min_score=min_score,
+            # Beside a range, unscored adds the unrated to it; alone it is the
+            # unrated only, so dropping the range here would drop rated matches.
+            max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
             colour_filter=colour_filter or None,

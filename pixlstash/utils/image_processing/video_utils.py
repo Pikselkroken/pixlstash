@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -229,6 +230,7 @@ class VideoUtils:
         if os.path.splitext(file_path)[1].lower() != ".gif":
             return False
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 # is_animated only looks for a second frame; n_frames walks
                 # the whole file.
@@ -260,6 +262,7 @@ class VideoUtils:
         container, and a file that cannot be parsed, answers ``{}``.
         """
         try:
+            require_regular_file(file_path)
             with open(file_path, "rb") as handle:
                 file_size = os.fstat(handle.fileno()).st_size
                 if handle.read(4) == _EBML_MAGIC:
@@ -381,7 +384,20 @@ class VideoUtils:
         A released capture reads as one that did not open, which callers
         already handle. Opening decodes one frame to probe the stream; the
         check spares every read after it.
+
+        Anything but a regular file, such as a named pipe, is not opened at
+        all: opening a pipe waits for a writer.
         """
+        try:
+            require_regular_file(file_path)
+        except FileNotFoundError as exc:
+            # A file gone since it was listed is routine; callers already
+            # handle the capture that did not open.
+            logger.debug("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
+        except OSError as exc:
+            logger.warning("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
         cap = cv2.VideoCapture(file_path, *args)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -583,7 +599,7 @@ class VideoUtils:
         Returns:
             List of PIL.Image objects.
         """
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         if not cap.isOpened():
             return []
 

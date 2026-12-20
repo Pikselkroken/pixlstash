@@ -214,9 +214,8 @@ export function importRelativePath(file) {
 
 function _fileDedupKey(file) {
   // A walked file is told apart by its place in the drop, so `a/x.png` and
-  // `b/x.png` are both kept. The leading `/` is dropped so a top-level file
-  // the drop also lists as `dataTransfer.files` still counts once.
-  const name = importRelativePath(file).replace(/^\/+/, "") || file?.name || "";
+  // `b/x.png` are both kept.
+  const name = importRelativePath(file) || file?.name || "";
   const size = Number.isFinite(file?.size) ? file.size : 0;
   const lastModified = Number.isFinite(file?.lastModified)
     ? file.lastModified
@@ -395,13 +394,21 @@ export async function extractSupportedImportFilesFromDataTransfer(
     }
 
     if (typeof item.getAsFile === "function") {
-      fallbackFiles.push(item.getAsFile());
+      const file = item.getAsFile();
+      // A null here means the browser gave no file for this item. Pushing it
+      // would make the fallback below look non-empty and skip dataTransfer.files.
+      if (file) fallbackFiles.push(file);
     }
   }
 
   // Capture dataTransfer.files synchronously before any awaits (final fallback
-  // for browsers that expose no items list at all).
-  const directFiles = Array.from(dataTransfer.files || []);
+  // for browsers that expose no items list at all). It lists the top-level
+  // items again, a file the walk could not read included, so it is used only
+  // when the items gave nothing.
+  const directFiles =
+    webkitEntries.length || fallbackFiles.length
+      ? []
+      : Array.from(dataTransfer.files || []);
 
   // --- All synchronous DataTransfer access is done. Now we can safely await.
   // ---
@@ -515,7 +522,7 @@ export function getPictureId(id) {
  * token here and could not express the one edit that needs it.
  *
  * It has to be derivable from a *grid* record, because that is what the
- * lightbox opens on and what `prefetchFullImage` / `preloadAdjacentImages`
+ * lightbox opens on and what `prefetchFullImage` / `lightboxWindow`
  * build their warm-up URLs from. All three must agree on the URL or the
  * lightbox reads a stale prefetch out of the memory cache, which is exactly
  * the bug this replaced: `pixel_sha` is not in the grid projection and only
