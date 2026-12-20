@@ -24,6 +24,7 @@ from pixlstash.work_planner import WorkPlanner
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.db_models.tag import Tag
 from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import (
     TaskType,
@@ -1753,6 +1754,28 @@ def test_the_import_folder_list_says_a_folder_the_system_will_not_list_cannot_be
         "denied": (False, _CANNOT_READ_REASON),
         "plain": (False, None),
     }
+
+
+def test_a_watched_caption_files_tags_are_a_persons(tmp_path, monkeypatch):
+    """#3910: Reset tags keeps the tags that came from a caption file."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "cat.png")
+    (watch / "cat.txt").write_text("cat, black cat, whiskers")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+        tags = server.vault.db.run_task(
+            lambda s: {row.tag: row.source for row in s.exec(select(Tag))}
+        )
+
+    assert tags == {"cat": "human", "black cat": "human", "whiskers": "human"}
 
 
 def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(

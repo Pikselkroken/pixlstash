@@ -468,7 +468,7 @@ def test_reset_tags_removes_the_taggers_tags_and_older_ones(ledger):
 
     def seed(session):
         session.add(Tag(picture_id=pic_id, tag="rt-model", source="model"))
-        # NULL: a tag from before the source was recorded, or a sidecar's.
+        # NULL: a tag from before the source was recorded.
         session.add(Tag(picture_id=pic_id, tag="rt-older", source=None))
         session.commit()
 

@@ -19,6 +19,7 @@ from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     TAG_SENTINEL_ESCAPE_CHAR,
     TAG_SENTINEL_LIKE_PATTERN,
+    TAG_SOURCE_HUMAN,
     Tag,
 )
 from pixlstash.pixl_logging import get_logger
@@ -582,7 +583,9 @@ class PictureImportTask(BaseTask):
                 tags = caption_tags(pic)
                 if tags:
                     for tag_str in tags:
-                        session.add(Tag(picture_id=pic.id, tag=tag_str))
+                        session.add(
+                            Tag(picture_id=pic.id, tag=tag_str, source=TAG_SOURCE_HUMAN)
+                        )
                 else:
                     session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
             fresh_ids = {id(pic) for pic in fresh}
@@ -608,7 +611,9 @@ class PictureImportTask(BaseTask):
                 )
                 for tag_str in tags:
                     if tag_str not in existing:
-                        session.add(Tag(picture_id=pic.id, tag=tag_str))
+                        session.add(
+                            Tag(picture_id=pic.id, tag=tag_str, source=TAG_SOURCE_HUMAN)
+                        )
             session.commit()
             for pic in fresh:
                 session.refresh(pic)

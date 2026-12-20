@@ -982,13 +982,15 @@ def local_import_pictures(
             session.flush()
             # Sidecar tags land as real tags; a picture without any waits for
             # the tagger under the sentinel, as the scan's `_insert_pictures` does.
-            session.add_all(
-                Tag(picture_id=pic.id, tag=tag)
-                for pic in built
-                for tag in (
-                    getattr(pic, "_sidecar_tags", None) or [TAG_PENDING_SENTINEL]
-                )
-            )
+            for pic in built:
+                sidecar_tags = getattr(pic, "_sidecar_tags", None)
+                if sidecar_tags:
+                    session.add_all(
+                        Tag(picture_id=pic.id, tag=tag, source=TAG_SOURCE_HUMAN)
+                        for tag in sidecar_tags
+                    )
+                else:
+                    session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
             session.commit()
             return [pic.id for pic in built] + list(taken.values())
 

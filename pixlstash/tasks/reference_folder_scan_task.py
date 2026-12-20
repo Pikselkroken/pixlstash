@@ -23,6 +23,7 @@ from pixlstash.db_models.reference_folder import (
 from pixlstash.db_models.tag import (
     Tag,
     TAG_PENDING_SENTINEL,
+    TAG_SOURCE_HUMAN,
     description_caption_content,
     is_tag_sentinel,
 )
@@ -71,6 +72,7 @@ from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.reference_folder_validator import folder_unreadable
+from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
@@ -1145,20 +1147,9 @@ class ReferenceFolderScanTask(BaseTask):
                         session.add(pic_db)
                         if "new_tags" in u:
                             # Replace tags - an empty list means all tags were removed.
-                            session.exec(
-                                delete(Tag).where(Tag.picture_id == u["pic_id"])
+                            replace_tags_from_caption_file(
+                                session, u["pic_id"], u["new_tags"]
                             )
-                            tags = u["new_tags"]
-                            if tags:
-                                session.add_all(
-                                    [Tag(picture_id=u["pic_id"], tag=t) for t in tags]
-                                )
-                            else:
-                                session.add(
-                                    Tag(
-                                        picture_id=u["pic_id"], tag=TAG_PENDING_SENTINEL
-                                    )
-                                )
                         self._write_restored_captions(pic_db, u)
                         applied.append(u["pic_id"])
                     session.flush()
@@ -1693,7 +1684,9 @@ class ReferenceFolderScanTask(BaseTask):
                 sidecar_tags = getattr(pic, "_sidecar_tags", None)
                 if sidecar_tags and pic.id is not None:
                     for tag_str in sidecar_tags:
-                        sidecar_tags_to_add.append(Tag(picture_id=pic.id, tag=tag_str))
+                        sidecar_tags_to_add.append(
+                            Tag(picture_id=pic.id, tag=tag_str, source=TAG_SOURCE_HUMAN)
+                        )
                 elif pic.id is not None:
                     sentinel_tags_to_add.append(
                         Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL)

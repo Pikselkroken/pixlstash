@@ -5,10 +5,18 @@ import os
 import re
 from collections.abc import Collection
 
+from sqlalchemy import delete
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models.tag import description_caption_content, is_tag_sentinel
+from pixlstash.db_models.tag import (
+    TAG_PENDING_SENTINEL,
+    TAG_SOURCE_HUMAN,
+    TAG_SOURCE_MODEL,
+    Tag,
+    description_caption_content,
+    is_tag_sentinel,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.caption_file_utils import (
@@ -128,6 +136,37 @@ def serialize_tag_objects(tags: list | None, empty_sentinel: str = "") -> list[d
             continue
         items.append({"id": getattr(tag, "id", None), "tag": tag.tag})
     return items
+
+
+def replace_tags_from_caption_file(
+    session: Session, pic_id: int, tags: list[str]
+) -> None:
+    """Make *tags*, read from a caption file, the picture's only tags.
+
+    A caption file's tags count as added by a person, so Reset tags keeps them.
+    PixlStash writes the tagger's tags to the same files, so a tag the picture
+    holds from the tagger stays the tagger's. An empty list leaves the picture
+    waiting to be tagged.
+    """
+    model_tags = set(
+        session.exec(
+            select(Tag.tag).where(
+                Tag.picture_id == pic_id, Tag.source == TAG_SOURCE_MODEL
+            )
+        ).all()
+    )
+    session.exec(delete(Tag).where(Tag.picture_id == pic_id))
+    if not tags:
+        session.add(Tag(picture_id=pic_id, tag=TAG_PENDING_SENTINEL))
+        return
+    session.add_all(
+        Tag(
+            picture_id=pic_id,
+            tag=tag,
+            source=TAG_SOURCE_MODEL if tag in model_tags else TAG_SOURCE_HUMAN,
+        )
+        for tag in tags
+    )
 
 
 def normalize_hidden_tags(value):
@@ -390,7 +429,14 @@ def sync_picture_sidecar(
                             for row in gone:
                                 session.delete(row)
                             session.add_all(
-                                [Tag(picture_id=_pic_id, tag=t) for t in added]
+                                [
+                                    Tag(
+                                        picture_id=_pic_id,
+                                        tag=t,
+                                        source=TAG_SOURCE_HUMAN,
+                                    )
+                                    for t in added
+                                ]
                             )
                             session.flush()
                         _, fresh_tags = _read_tags(session, _pic_id)

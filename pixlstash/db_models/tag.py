@@ -59,9 +59,11 @@ TAG_SENTINEL_LIKE_PATTERN = r"\_\_tag%"
 TAG_SENTINEL_ESCAPE_CHAR = "\\"
 
 # Who put a tag on a picture (``Tag.source``). Reset tags removes the tagger's
-# rows and the rows of unknown origin, and keeps the ones a person added.
-# NULL means unknown: a row written before migration 0175, a sidecar or caption
-# file's tag, and a tag that undo or redo put back.
+# rows and the rows of unknown origin, and keeps the ones a person added. A tag
+# read from a caption file counts as a person's, unless the picture already
+# holds it from the tagger: PixlStash writes those tags to the same files.
+# NULL means unknown: a row written before migration 0175, or a tag that undo
+# put back from an operation recorded before it.
 TAG_SOURCE_MODEL = "model"
 TAG_SOURCE_HUMAN = "human"
 

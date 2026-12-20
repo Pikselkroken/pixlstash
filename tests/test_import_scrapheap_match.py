@@ -1052,9 +1052,12 @@ def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch
     assert _picture_ids(srv) == scanned
 
     tags = srv.vault.db.run_task(
-        lambda s: set(s.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
+        lambda s: {
+            row.tag: row.source
+            for row in s.exec(select(Tag).where(Tag.picture_id == scanned[0]))
+        }
     )
-    assert tags == {"hat", "sky"}, tags
+    assert tags == {"hat": "human", "sky": "human"}, tags
 
 
 def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):

@@ -16,7 +16,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL, TAG_SOURCE_HUMAN
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -510,7 +510,13 @@ class WatchFolderImportTask(BaseTask):
                     sidecar_tags = getattr(pic, "_sidecar_tags", None)
                     if sidecar_tags and pic.id is not None:
                         for tag_str in sidecar_tags:
-                            session.add(Tag(picture_id=pic.id, tag=tag_str))
+                            session.add(
+                                Tag(
+                                    picture_id=pic.id,
+                                    tag=tag_str,
+                                    source=TAG_SOURCE_HUMAN,
+                                )
+                            )
                     else:
                         session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
                 session.commit()

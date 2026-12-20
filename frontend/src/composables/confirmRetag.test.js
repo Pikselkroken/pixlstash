@@ -22,6 +22,9 @@ describe("confirmRetag", () => {
       "Tags you add or confirm yourself are kept",
     );
     expect(activeConfirm.value.options.message).toContain(
+      "so are tags read from caption files",
+    );
+    expect(activeConfirm.value.options.message).toContain(
       "from before this version",
     );
     resolveConfirm(false);

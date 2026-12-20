@@ -468,7 +468,7 @@ def reset_pictures_tags(
                     .where(not_human_labeled())
                 )
                 # A tag a person added stays. NULL is a row from before
-                # Tag.source existed, or a sidecar's, and goes as it always did.
+                # Tag.source existed, and goes as it always did.
                 session.exec(
                     delete(Tag).where(
                         Tag.picture_id.in_(present),
