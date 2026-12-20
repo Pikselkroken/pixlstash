@@ -1365,6 +1365,56 @@ def test_the_one_shot_import_keeps_each_zip_folders_caption(owner_server):
     _assert_each_folder_kept_its_caption(srv, "fd-one-shot-zip.png")
 
 
+def _staged_upload(client, files):
+    _open_stage_commit(
+        client,
+        lambda c, sid: c.post(
+            f"{API}/pictures/import/staging/{sid}/files", files=files
+        ),
+    )
+
+
+def _one_shot_upload(client, files):
+    r = client.post(f"{API}/pictures/import", files=files)
+    assert r.status_code == 200, r.text
+    assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
+
+
+@pytest.mark.parametrize("zipped", [False, True], ids=["files", "zip"])
+@pytest.mark.parametrize(
+    "importer", [_staged_upload, _one_shot_upload], ids=["staged", "one-shot"]
+)
+def test_an_uploaded_caption_gives_every_tag_whatever_its_encoding(
+    owner_server, importer, zipped
+):
+    """A caption saved by Windows Notepad starts with a byte order mark or is
+    Windows-1252. The mark used to cost the first tag and the encoding its
+    accented letters, and a tag of four words or with brackets was left out."""
+    srv, client = owner_server
+    _read_captions(srv)
+    caption = "ohwx man, café, hand on own hip, hatsune miku (cosplay)"
+    tree = {
+        "mark.png": _sized_png(31, (9, 1, 1)),
+        "mark.txt": caption.encode("utf-8-sig"),
+        "ansi.png": _sized_png(33, (9, 1, 2)),
+        "ansi.txt": caption.encode("cp1252"),
+    }
+    if zipped:
+        tree = {"captions.zip": _zip_bytes(tree)}
+
+    importer(
+        client,
+        [
+            ("file", (name, data, "application/octet-stream"))
+            for name, data in tree.items()
+        ],
+    )
+
+    for name, width in (("mark.png", 31), ("ansi.png", 33)):
+        tags = _tags_for(srv, _pictures_by_width(srv, name)[width])
+        assert tags == set(caption.split(", ")), name
+
+
 def test_a_zip_dropped_in_a_folder_takes_captions_from_that_folder(owner_server):
     srv, client = owner_server
     _read_captions(srv)
