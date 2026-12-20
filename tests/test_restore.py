@@ -6169,6 +6169,27 @@ def test_restoring_a_picture_a_locked_set_holds_is_refused(server):
     assert _get_picture(server, pic).description == "written after the snapshot"
 
 
+def test_a_batch_names_the_locked_set_that_kept_a_picture_back(server):
+    """The batch answers 200, so its report is the only word of the refusal."""
+    owner = _owner(server)
+    set_id = _new_set(owner, "Finished album")
+    held = _imported_picture(server, "lock_batch_held.jpg")
+    free = _imported_picture(server, "lock_batch_free.jpg")
+    _file_in_set(owner, set_id, held)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _set_locked(owner, set_id, True)
+
+    r = owner.post(
+        f"/api/v1/snapshots/{cp.id}/restore/batch",
+        json={"resources": [{"type": "picture", "id": pid} for pid in (held, free)]},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["errors"] == [
+        f"picture/{held}: A locked set freezes this (Finished album). "
+        "Unlock it to restore."
+    ]
+
+
 def test_restoring_a_set_over_its_locked_live_row_is_refused(server):
     """A locked set's own fields are frozen: restoring the set may not rename it."""
     owner = _owner(server)

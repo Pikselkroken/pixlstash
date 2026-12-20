@@ -8,11 +8,13 @@ import { setActivePinia, createPinia } from "pinia";
 
 const {
   executeRestore,
+  executeRestoreBatch,
   previewRestore,
   previewRestoreBatch,
   reloadAfterFullRestore,
 } = vi.hoisted(() => ({
   executeRestore: vi.fn(),
+  executeRestoreBatch: vi.fn(),
   previewRestore: vi.fn(async () => ({ snapshot: { id: 7 }, summary: {} })),
   previewRestoreBatch: vi.fn(),
   reloadAfterFullRestore: vi.fn(),
@@ -20,6 +22,7 @@ const {
 
 vi.mock("../../api/snapshots", () => ({
   executeRestore,
+  executeRestoreBatch,
   previewRestore,
   previewRestoreBatch,
 }));
@@ -238,5 +241,76 @@ describe("RestoreConfirmDialog: a preview read for an earlier pick", () => {
     later.resolve(previewOf(SNAPSHOTS[1], 222));
     await flushPromises();
     expect(wrapper.find(".restore-preview-cp-label").text()).toBe("fake-after");
+  });
+});
+
+describe("RestoreConfirmDialog: a restore of selected pictures", () => {
+  beforeEach(() => {
+    executeRestoreBatch.mockReset();
+    previewRestoreBatch.mockReset();
+    previewRestoreBatch.mockResolvedValue(previewOf(SNAPSHOTS[0], 2));
+  });
+
+  async function openOnTwoPictures() {
+    const wrapper = mount(RestoreConfirmDialog, {
+      props: {
+        open: false,
+        snapshotId: 5,
+        resources: [
+          { type: "picture", id: 1 },
+          { type: "picture", id: 2 },
+        ],
+      },
+      global: { stubs },
+    });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    await restoreButton(wrapper).trigger("click");
+    await flushPromises();
+    return wrapper;
+  }
+
+  it("stays open and says what was left out", async () => {
+    executeRestoreBatch.mockResolvedValue({
+      upserted_count: 1,
+      errors: ["picture/2: fake-reason"],
+    });
+    const wrapper = await openOnTwoPictures();
+
+    expect(wrapper.text()).toContain("picture/2: fake-reason");
+    expect(wrapper.emitted("update:open")).toBeUndefined();
+    // The page still refreshes for the part that was restored.
+    expect(wrapper.emitted("confirmed")).toHaveLength(1);
+  });
+
+  it("closes when everything was restored", async () => {
+    executeRestoreBatch.mockResolvedValue({ upserted_count: 2, errors: [] });
+    const wrapper = await openOnTwoPictures();
+
+    expect(wrapper.emitted("update:open")).toEqual([[false]]);
+    expect(wrapper.emitted("confirmed")).toHaveLength(1);
+  });
+
+  it("shows a failure that follows the question about missing parents", async () => {
+    executeRestoreBatch
+      .mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: {
+            detail: { code: "missing_dependencies", missing: { projects: [3] } },
+          },
+        },
+      })
+      .mockRejectedValueOnce({
+        response: { status: 500, data: { detail: "fake-restore-failed" } },
+      });
+    const wrapper = await openOnTwoPictures();
+    await wrapper
+      .findAllComponents(AppButton)
+      .find((button) => button.text().includes("Yes"))
+      .trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("fake-restore-failed");
   });
 });

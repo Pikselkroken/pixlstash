@@ -9,6 +9,7 @@ mixins can import them without any circular dependency.
 from dataclasses import dataclass, field
 from typing import Optional
 
+from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 
@@ -115,8 +116,12 @@ def failure_detail(exc: Exception) -> str:
     SQLAlchemy's text quotes the statement and its bound values (paths,
     labels), so a database error answers with a fixed sentence and the log
     keeps the text. Other errors keep theirs: the restore's refusals are
-    written for the person reading them.
+    written for the person reading them. A locked set's refusal carries the
+    sets instead of a sentence, so it is written out here.
     """
+    if isinstance(exc, HTTPException) and isinstance(exc.detail, dict):
+        names = ", ".join(entry["name"] for entry in exc.detail["sets"])
+        return f"A locked set freezes this ({names}). Unlock it to restore."
     return _DATABASE_FAILED if isinstance(exc, SQLAlchemyError) else str(exc)
 
 

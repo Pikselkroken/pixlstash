@@ -64,6 +64,11 @@ let previewSeq = 0;
 // Restore execution state.
 const restoring = ref(false);
 const restoreError = ref("");
+/**
+ * What a per-resource restore left out, one sentence each. The server answers
+ * 200 with these in the report, so an answer alone is not a success.
+ */
+const restoreFailures = ref([]);
 
 // Show/hide the per-resource diff table.
 const showDiffTable = ref(false);
@@ -122,6 +127,7 @@ watch(
       previewError.value = "";
       restoring.value = false;
       restoreError.value = "";
+      restoreFailures.value = [];
       showDiffTable.value = false;
       fullVaultAcknowledged.value = false;
       missingDependencies.value = null;
@@ -167,6 +173,8 @@ async function fetchPreview(cpId) {
 function selectSnapshot(cp) {
   if (!cp.is_compatible) return;
   selectedSnapshotId.value = cp.id;
+  restoreError.value = "";
+  restoreFailures.value = [];
   fullVaultAcknowledged.value = false;
   missingDependencies.value = null;
   fetchPreview(cp.id);
@@ -185,6 +193,7 @@ async function handleRestore(opts = {}) {
   const { confirmRestoreDependencies = false } = opts;
   restoring.value = true;
   restoreError.value = "";
+  restoreFailures.value = [];
   if (!confirmRestoreDependencies) {
     // Fresh attempt - clear any stale missing-deps prompt.
     missingDependencies.value = null;
@@ -221,6 +230,11 @@ async function handleRestore(opts = {}) {
       return;
     }
     emit("confirmed", report);
+    if (report?.errors?.length) {
+      missingDependencies.value = null;
+      restoreFailures.value = report.errors;
+      return;
+    }
     dialogOpen.value = false;
   } catch (err) {
     const detail = err?.response?.data?.detail;
@@ -261,6 +275,8 @@ async function handleRestore(opts = {}) {
       // The dialog is already gone - surface the failure on the store banner.
       store.error = message;
     } else {
+      // The message shows beside the normal actions, which the prompt replaces.
+      missingDependencies.value = null;
       restoreError.value = message;
     }
   } finally {
@@ -392,6 +408,15 @@ const canRestore = computed(
           </ul>
           Restore them too, or cancel and pick a different snapshot?
         </div>
+      </div>
+
+      <div v-if="restoreFailures.length" class="restore-failures" role="alert">
+        This could not be restored:
+        <ul class="restore-failures-list">
+          <li v-for="(failure, i) in restoreFailures" :key="i">
+            {{ failure }}
+          </li>
+        </ul>
       </div>
 
       <!-- Back button (only when we came through the picker) -->
@@ -574,7 +599,7 @@ const canRestore = computed(
           {{ restoreError }}
         </div>
         <AppButton variant="secondary" @click="dialogOpen = false">
-          Cancel
+          {{ restoreFailures.length ? "Close" : "Cancel" }}
         </AppButton>
         <AppButton
           variant="danger"
@@ -791,6 +816,18 @@ const canRestore = computed(
 .restore-inline-error {
   font-size: var(--text-xs);
   color: rgb(var(--v-theme-surface-error));
+}
+
+.restore-failures {
+  font-size: var(--text-xs);
+  color: rgb(var(--v-theme-surface-error));
+}
+
+.restore-failures-list {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-5);
+  max-height: 220px;
+  overflow-y: auto;
 }
 
 .restore-footer-error {
