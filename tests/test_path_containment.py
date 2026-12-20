@@ -1783,6 +1783,48 @@ def test_a_share_recipient_is_not_sent_a_file_a_link_leads_to_outside_the_librar
     assert kept["range"].content == targets["in"][:4]
 
 
+def test_a_share_recipient_is_sent_the_whole_picture_for_a_range_too_long_to_read(
+    server,
+):
+    """A ``Range`` number of more digits than ``int`` accepts is a header the
+    server cannot read, so both share routes send the whole picture. Positive
+    control: a range it can read is answered with those bytes alone."""
+    picture = Path(server.vault.image_root) / "long-range.png"
+    _write_png(str(picture))
+    pid = _add_picture(server, str(picture), format="PNG")
+    digits = "9" * 5000
+
+    owner = _log_in(server)
+    token = mint_read_token(
+        owner,
+        "long range",
+        resource_type="picture",
+        resource_id=pid,
+        watermark=False,
+        strip_metadata=False,
+    )
+    recipient = bearer_client(server, token)
+    anonymous = TestClient(server.api)
+    # The share link is absolute, so the conftest leaves the path unprefixed.
+    routes = (
+        (recipient, f"/pictures/{pid}.png"),
+        (anonymous, f"http://testserver/share/{token}.png"),
+    )
+    try:
+        for client, url in routes:
+            part = client.get(url, headers={"Range": "bytes=0-3"})
+            assert part.status_code == 206, url
+            assert part.content == picture.read_bytes()[:4], url
+            for span in (f"{digits}-", f"0-{digits}", f"-{digits}"):
+                whole = client.get(url, headers={"Range": f"bytes={span}"})
+                assert whole.status_code == 200, url
+                assert whole.content == picture.read_bytes(), url
+    finally:
+        anonymous.close()
+        recipient.close()
+        owner.close()
+
+
 def test_a_share_recipient_is_not_sent_a_cached_render_of_a_file_outside_the_library(
     server, tmp_path
 ):

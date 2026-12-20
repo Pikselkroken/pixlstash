@@ -187,7 +187,9 @@ def _read_chunks(handle: BinaryIO, size: int) -> Iterator[bytes]:
             yield chunk
 
 
-_ONE_RANGE = re.compile(r"bytes=(\d*)-(\d*)")
+# Twenty digits count past any file's size; ``int`` raises on a number of
+# thousands of them.
+_ONE_RANGE = re.compile(r"bytes=(\d{0,20})-(\d{0,20})")
 
 
 def _requested_span(request: Request, size: int) -> tuple[int, int] | None:
