@@ -43,7 +43,11 @@ import zstandard
 from tqdm import tqdm
 
 from pixlstash.hub.registry import VAULT_FILENAME, Library
-from pixlstash.utils.media_files import is_cached_render, is_supported_media_file
+from pixlstash.utils.media_files import (
+    in_library_data_folder,
+    is_cached_render,
+    is_supported_media_file,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
@@ -368,6 +372,8 @@ def _orphaned_media(
         relative = os.path.relpath(absolute, library_root)
         top = relative.split(os.sep, 1)[0]
         if top.startswith(".") or top in ("snapshots", "tmp"):
+            continue
+        if in_library_data_folder(absolute, library_root):
             continue
         if not is_supported_media_file(absolute):
             continue

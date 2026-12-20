@@ -65,6 +65,7 @@ def vault(tmp_path):
     _touch(os.path.join(root, "2026/05/31/orphan_thumb.webp"))
     _touch(os.path.join(root, "2026/05/31/orphan.caption"))
     _touch(os.path.join(root, "stray.bin"))
+    _touch(os.path.join(root, "training/2024/stray.jpg"))
 
     # System content that must be ignored.
     _touch(os.path.join(root, "vault.db-wal"))
@@ -72,6 +73,10 @@ def vault(tmp_path):
     _touch(os.path.join(root, ".ref_thumbs/ref_thumb.webp"))
     _touch(os.path.join(root, ".pixlstash-thumbnails/keep_0123456789abcdef_thumb.webp"))
     _touch(os.path.join(root, "tmp/set_thumbnails/cache.webp"))
+    _touch(os.path.join(root, "projects/3/attachments/notes.pdf"))
+    _touch(os.path.join(root, f"training/{'0a' * 16}/output/lora.safetensors"))
+    _touch(os.path.join(root, ".pixlstash-share/batch/shared.jpg"))
+    _touch(os.path.join(root, ".staging/upload.part"))
     return root
 
 
@@ -85,6 +90,7 @@ def test_detects_exactly_the_orphans(vault):
         os.path.join("2026", "05", "31", "orphan_thumb.webp"),
         os.path.join("2026", "05", "31", "orphan.caption"),
         "stray.bin",
+        os.path.join("training", "2024", "stray.jpg"),
     }, f"unexpected orphan set: {orphans}"
 
 

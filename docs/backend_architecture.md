@@ -7148,7 +7148,10 @@ and updates `file_path` on the existing row instead.
   The empty-library screen keeps a way back in ("Import them…") because a
   dismissed offer would otherwise leave the library empty for good. The walk
   prunes dot-directories and `_ROOT_INTERNAL_DIRS` (`snapshots`, `tmp`), the same set
-  `folder_structure_commit_service.LIBRARY_OWN_FOLDERS` refuses to import. A file
+  `folder_structure_commit_service.LIBRARY_OWN_FOLDERS` refuses to import, and the
+  folders `media_files.in_library_data_folder` names: a project's uploads
+  (`projects/<id>/attachments`) and a training run (`training/<uuid>`). Those two go by
+  shape, because `projects` and `training` may also be the owner's folders. A file
   younger than `_ROOT_SETTLE_S` is on disk but neither new nor removed: PixlStash's
   own imports write the file before the row, so a young file belongs to whoever
   is writing it, and a removal seen alongside young files is deferred a scan so

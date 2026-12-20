@@ -6,7 +6,9 @@ three answers have to agree: a folder the picker calls "1,200 pictures" is the
 folder the scanner is about to index.
 """
 
+import glob
 import os
+import re
 
 from pixlstash.hub.registry import LIBRARY_MADE_ENTRIES
 from pixlstash.pixl_logging import get_logger
@@ -67,6 +69,30 @@ _UNVERSIONED_RENDER_SUFFIXES = ("_watermarked", "_oriented")
 LIBRARY_OWN_FOLDERS = tuple(
     name for name in LIBRARY_MADE_ENTRIES if not name.startswith(".")
 )
+
+#: Folders deeper under a library's own root that hold PixlStash's data: a
+#: project's uploaded files (``projects/<id>/attachments``) and a training run
+#: (``training/<run uuid>``). Matched by shape, because ``projects`` and
+#: ``training`` are ordinary names for a folder of the owner's pictures.
+_LIBRARY_DATA_FOLDER = re.compile(
+    r"(?:projects/[0-9]+/attachments|training/[0-9a-f]{32})(?:/|$)"
+)
+
+
+def in_library_data_folder(path: str, root: str) -> bool:
+    """True when *path* is, or lies under, such a folder of the library *root*."""
+    relative = os.path.relpath(path, root).replace(os.sep, "/")
+    return _LIBRARY_DATA_FOLDER.match(relative) is not None
+
+
+def library_data_folders(root: str) -> set[str]:
+    """Every such folder now on disk, for a walk that takes a set to skip."""
+    return {
+        path
+        for pattern in ("projects/*/attachments", "training/*")
+        for path in glob.glob(os.path.join(glob.escape(root), *pattern.split("/")))
+        if in_library_data_folder(path, root)
+    }
 
 
 def is_pixlstash_thumbnail(name_or_path: str) -> bool:
@@ -167,7 +193,9 @@ def _walkable(dirpath: str, root: str, dirnames: list[str]) -> list[str]:
     return [
         name
         for name in dirnames
-        if not is_hidden_entry(name) and not (at_root and name in LIBRARY_OWN_FOLDERS)
+        if not is_hidden_entry(name)
+        and not (at_root and name in LIBRARY_OWN_FOLDERS)
+        and not in_library_data_folder(os.path.join(dirpath, name), root)
     ]
 
 

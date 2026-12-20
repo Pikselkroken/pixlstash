@@ -30,6 +30,7 @@ from pixlstash.db_models.picture_move import PictureMove
 from pixlstash.server import Server
 from pixlstash.services import folder_structure_commit_service as commit_service
 from pixlstash.services import move_reconciliation_service
+from pixlstash.services.folder_structure_service import FolderStructureRead
 from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
@@ -502,6 +503,51 @@ def test_the_root_scan_never_indexes_what_pixlstash_writes_itself(server):
 
     for folder in (".pixlstash-thumbnails", ".staging", "snapshots", "tmp"):
         assert _managed(server, f"{folder}/") == [], folder
+
+
+def test_project_uploads_and_training_runs_are_never_the_owners_pictures(server):
+    """Both hold PixlStash's own files in the library folder. A scan listed them
+    as pictures, and deleting such a picture for good deleted the file."""
+    root = server.vault.image_root
+    run = "0123456789abcdef0123456789abcdef"
+    upload = _make_image(os.path.join(root, "projects/3/attachments/u.png"), (70, 1, 1))
+    sample = _make_image(os.path.join(root, f"training/{run}/probe/s.png"), (70, 2, 2))
+    # The owner's own folders may carry the same names.
+    owned = ["projects/3/mine.png", "training/2024/mine.png"]
+    for shade, path in enumerate(owned):
+        _make_image(os.path.join(root, path), (70, 3, shade))
+
+    def found():
+        return sorted(
+            p.file_path
+            for prefix in ("projects/", "training/")
+            for p in _managed(server, prefix)
+        )
+
+    for top in ("projects", "training"):
+        folder = os.path.join(root, top)
+        read = FolderStructureRead(
+            folder, exclude=commit_service.library_own_folders(root), in_library=True
+        ).run()
+        assert (read["folder_count"], read["picture_count"]) == (2, 1), top
+        commit_service.local_import_pictures(server, folder, expected_pictures=1)
+    assert found() == owned
+    _run_root_scan(server)
+    assert found() == owned
+
+    # An older version already listed them: the row goes, the file stays.
+    stale = [
+        _insert_managed(
+            server,
+            os.path.relpath(path, root),
+            deleted=True,
+            deleted_at=datetime.now(timezone.utc),
+        )
+        for path in (upload, sample)
+    ]
+    purge_scrapheap_pictures(server.vault, stale, include_protected=False)
+    assert found() == owned
+    assert os.path.isfile(upload) and os.path.isfile(sample)
 
 
 def test_the_root_scan_skips_the_picture_routes_cached_renders(server):
