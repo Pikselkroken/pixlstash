@@ -119,24 +119,39 @@ export function useGridScoring({
     guestScoreMap.value = updated;
   }
 
-  // Picture id -> its newest save, so an older click's refusal leaves it alone.
-  const newestGuestSave = new Map();
+  // Picture id -> its running saves and the newest score the server has taken.
+  const guestSaves = new Map();
 
-  /** Show a guest's stars at once, and put the old ones back on a refusal. */
+  /** Show a guest's stars at once, and put the saved ones back on a refusal. */
   async function _saveGuestScore(id, newScore, setCookie) {
-    const save = Symbol(id);
-    newestGuestSave.set(id, save);
-    const before = guestScoreMap.value.get(id);
+    const saves = guestSaves.get(id) ?? {
+      clicks: 0,
+      running: 0,
+      savedClick: 0,
+      saved: guestScoreMap.value.get(id),
+    };
+    guestSaves.set(id, saves);
+    const click = ++saves.clicks;
+    saves.running++;
     _showGuestScore(id, newScore);
     try {
       await _submitGuestScores({ [String(id)]: newScore }, setCookie);
+      if (click > saves.savedClick) {
+        saves.savedClick = click;
+        saves.saved = newScore;
+      }
     } catch (err) {
       console.error("Failed to submit guest score:", id, newScore, err);
-      if (newestGuestSave.get(id) === save) _showGuestScore(id, before);
       noticeStore.error(`Couldn't set that score. ${errorDetail(err)}`, {
         key: "score-set",
       });
       return;
+    } finally {
+      // Quick clicks overlap, so only the last answer settles what is shown.
+      if (--saves.running === 0) {
+        guestSaves.delete(id);
+        if (saves.savedClick !== saves.clicks) _showGuestScore(id, saves.saved);
+      }
     }
     if (isScoreSortActive()) debouncedFetchAllGridImages({ force: true });
   }
