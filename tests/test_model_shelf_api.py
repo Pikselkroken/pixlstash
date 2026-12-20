@@ -9004,6 +9004,67 @@ def test_a_cover_pick_whose_model_leaves_the_stack_meanwhile_moves_nothing(
             conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
 
 
+def test_a_refused_cover_pick_does_not_undo_a_later_one(shelf_env, monkeypatch):
+    """Two cover picks overlap and the first one is refused: the run's set ends
+    on the second pick's LoRA alone, not also back on the one it left."""
+    server = shelf_env.server
+    alice = shelf_env.model_ids["alice.safetensors"]
+    bob = shelf_env.model_ids["bob.safetensors"]
+    dana = shelf_env.model_ids["dana.safetensors"]
+    the_set = [{"entity_type": "set", "entity_id": shelf_env.set_id}]
+    _attach(server, ADAPTER_WITH_BASE, "set", shelf_env.set_id)
+    with server.hub.transaction() as conn:
+        run_id = conn.execute(
+            "INSERT INTO training_run (uuid, library_uuid, name, status, set_id, "
+            "created_at) VALUES ('overlap-run', ?, 'Overlap run', 'completed', ?, "
+            "'2026-08-01T00:00:00Z')",
+            (server.vault.library_uuid, shelf_env.set_id),
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET stack_id = ?, stack_position = 2 WHERE id = ?",
+            (STACK_ID, bob),
+        )
+        conn.execute(
+            "UPDATE model SET training_run_id = ? WHERE stack_id = ?",
+            (run_id, STACK_ID),
+        )
+    first_moved, second_done = threading.Event(), threading.Event()
+    real_set_cover = vault_module.set_cover
+
+    def first_refused(hub, stack_id, model_id):
+        if model_id != dana:
+            return real_set_cover(hub, stack_id, model_id)
+        first_moved.set()
+        # Refused once the second pick is done, or after a second when the
+        # second pick waits for this one to finish.
+        second_done.wait(timeout=1.0)
+        raise stack_detector.StackRefused("left the stack", reason="not_a_member")
+
+    def pick_first():
+        with pytest.raises(stack_detector.StackRefused):
+            server.vault.choose_stack_cover(STACK_ID, dana)
+
+    monkeypatch.setattr(vault_module, "set_cover", first_refused)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(pick_first)
+            assert first_moved.wait(timeout=10.0)
+            server.vault.choose_stack_cover(STACK_ID, bob)
+            second_done.set()
+            first.result(timeout=10.0)
+
+        rows = shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        attached = {row["id"]: row["attachments"] for row in rows}
+        assert (attached[alice], attached[dana], attached[bob]) == ([], [], the_set)
+    finally:
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET training_run_id = NULL WHERE training_run_id = ?",
+                (run_id,),
+            )
+            conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
+
+
 def test_choosing_a_cover_that_is_not_in_the_stack_is_a_404(shelf_env):
     """A member of somebody else's run is a wrong address, and writes nothing."""
     bob = shelf_env.model_ids["bob.safetensors"]

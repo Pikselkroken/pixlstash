@@ -278,23 +278,26 @@ def _cover_run_model(vault, run: dict, rows, target) -> list[int]:
     Returns:
         The stack's member ids in their new order, cover first.
     """
-    # The attachment before the cover, so a refused move leaves the cover
-    # where it was too.
-    before = []
-    if target["sha256"]:
-        # Every other model of the run, not the cover of the target's
-        # stack: a final already on the shelf keeps the stack it was in.
-        others = {row["sha256"] for row in rows} - {target["sha256"], None}
-        before = _move_trained_attachment(vault, run, others, target["sha256"])
-    try:
-        return set_cover(vault._hub, target["stack_id"], target["id"])
-    except Exception:
-        # set_cover commits nothing when it raises: refused because the model
-        # left its stack after the caller read it (another request unstacked
-        # or released it), or the hub stayed locked. The run's set or
-        # character goes back to the models that held it.
-        _put_back_trained_attachment(vault, run, before)
-        raise
+    # One pick at a time: a refused pick puts the attachment back as it found
+    # it, which would undo a pick that moved it in the meantime.
+    with vault._cover_pick_lock:
+        # The attachment before the cover, so a refused move leaves the cover
+        # where it was too.
+        before = []
+        if target["sha256"]:
+            # Every other model of the run, not the cover of the target's
+            # stack: a final already on the shelf keeps the stack it was in.
+            others = {row["sha256"] for row in rows} - {target["sha256"], None}
+            before = _move_trained_attachment(vault, run, others, target["sha256"])
+        try:
+            return set_cover(vault._hub, target["stack_id"], target["id"])
+        except Exception:
+            # set_cover commits nothing when it raises: refused because the
+            # model left its stack after the caller read it (another request
+            # unstacked or released it), or the hub stayed locked. The run's
+            # set or character goes back to the models that held it.
+            _put_back_trained_attachment(vault, run, before)
+            raise
 
 
 def _uncovered_run_lora(hub, run_id: int):
@@ -550,6 +553,9 @@ class Vault:
         self._last_aggressive_unload_at = 0.0
         # Two progress polls can reach the sweep at once; one queues it.
         self._aggressive_unload_lock = threading.Lock()
+        # Two cover picks of a trained run, one after the other; see
+        # `_cover_run_model`.
+        self._cover_pick_lock = threading.Lock()
         self._idle_release_stop = threading.Event()
         self._idle_release_thread: threading.Thread | None = None
         self._keep_models_in_memory = True
