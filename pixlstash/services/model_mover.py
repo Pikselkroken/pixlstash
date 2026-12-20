@@ -1744,12 +1744,11 @@ class ModelMover:
         **The predicate is the source key and nothing else**, deliberately.
         ``model_file`` is ``PRIMARY KEY (model_folder_id, relpath)``, so the key
         already matches at most one row and adding ``model_id`` cannot narrow a
-        real ambiguity - it can only *miss*. It would, too:
-        :class:`~pixlstash.tasks.checkpoint_hash_task.CheckpointHashTask` folds
-        duplicate checkpoints by rewriting ``model_file.model_id`` to the
-        survivor, it runs on the task runner outside ``SHELF_IO_LOCK``, and
-        hashing a large checkpoint overlaps a multi-minute copy easily. The row
-        is still there and still names this file; only its model was
+        real ambiguity - it can only *miss*. Duplicate checkpoints are folded by
+        rewriting ``model_file.model_id`` to the survivor.
+        :class:`~pixlstash.tasks.checkpoint_hash_task.CheckpointHashTask` waits
+        for ``SHELF_IO_LOCK`` to do that, but this key does not rely on it. The
+        row is still there and still names this file; only its model was
         consolidated. Failing on that would discard a finished copy and report a
         legitimate move failed.
 

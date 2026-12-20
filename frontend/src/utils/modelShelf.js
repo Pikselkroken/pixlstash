@@ -1947,16 +1947,18 @@ export function stackReceipt(grouped, failed) {
  *
  * @param {number} released - stacks dissolved.
  * @param {number} failed - stacks the server refused.
+ * @param {string} [reason] - why, in the server's words, if it said.
  * @returns {string}
  */
-export function unstackReceipt(released, failed) {
+export function unstackReceipt(released, failed, reason = "") {
   const stacks = (n) => `${n.toLocaleString()} ${n === 1 ? "stack" : "stacks"}`;
+  const why = reason ? ` ${reason}` : "";
   if (!released) {
     return failed
-      ? `Nothing was ungrouped. ${stacks(failed)} could not be, and the files are unchanged.`
+      ? `Nothing was ungrouped. ${stacks(failed)} could not be, and the files are unchanged.${why}`
       : "Nothing to ungroup.";
   }
-  const note = failed ? ` ${stacks(failed)} could not be ungrouped.` : "";
+  const note = failed ? ` ${stacks(failed)} could not be ungrouped.${why}` : "";
   return `Ungrouped ${stacks(released)}; the files are still on the shelf.${note}`;
 }
 
@@ -1972,20 +1974,22 @@ export function unstackReceipt(released, failed) {
  * @param {number} released - members taken out.
  * @param {number} dissolved - runs that stopped existing as a result.
  * @param {number} failed - members the server refused.
+ * @param {string} [reason] - why, in the server's words, if it said.
  * @returns {string}
  */
-export function releaseReceipt(released, dissolved, failed) {
+export function releaseReceipt(released, dissolved, failed, reason = "") {
   const files = (n) => `${n.toLocaleString()} ${n === 1 ? "file" : "files"}`;
   const runs = (n) => `${n.toLocaleString()} ${n === 1 ? "run" : "runs"}`;
+  const why = reason ? ` ${reason}` : "";
   if (!released) {
     return failed
-      ? `Nothing was taken out. ${files(failed)} could not be, and the runs are unchanged.`
+      ? `Nothing was taken out. ${files(failed)} could not be, and the runs are unchanged.${why}`
       : "Nothing to take out.";
   }
   const gone = dissolved
     ? ` ${runs(dissolved)} had a single file left and stopped being a run.`
     : "";
-  const note = failed ? ` ${files(failed)} could not be taken out.` : "";
+  const note = failed ? ` ${files(failed)} could not be taken out.${why}` : "";
   return `Took ${files(released)} out; still on the shelf.${gone}${note}`;
 }
 

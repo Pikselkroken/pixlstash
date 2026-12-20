@@ -1119,6 +1119,9 @@ describe("unstackReceipt", () => {
       "Nothing was ungrouped. 2 stacks could not be, and the files are unchanged.",
     );
     expect(unstackReceipt(0, 0)).toBe("Nothing to ungroup.");
+    expect(unstackReceipt(1, 1, "An import is running.")).toBe(
+      "Ungrouped 1 stack; the files are still on the shelf. 1 stack could not be ungrouped. An import is running.",
+    );
   });
 });
 
@@ -1150,6 +1153,9 @@ describe("releaseReceipt", () => {
       "Nothing was taken out. 2 files could not be, and the runs are unchanged.",
     );
     expect(releaseReceipt(0, 0, 0)).toBe("Nothing to take out.");
+    expect(releaseReceipt(1, 0, 1, "An import is running.")).toBe(
+      "Took 1 file out; still on the shelf. 1 file could not be taken out. An import is running.",
+    );
   });
 });
 

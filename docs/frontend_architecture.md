@@ -7152,7 +7152,10 @@ one gesture from taking the role back. *Take out of this run*
 (`DELETE /model-stacks/{id}/members/{model_id}`) is the single-file counterpart
 to Ungroup and *is* confirmed for the same reason Ungroup is, plus one of its
 own — a run left with a single file dissolves entirely, which the prompt says
-and `releaseReceipt` reports. Both are gated on the selection being members
+and `releaseReceipt` reports. Removing and ungrouping are 409s while a move, an
+import or a delete runs, so several are sent **one after another** (together
+they would refuse each other) and the receipt ends with the server's reason.
+Both are gated on the selection being members
 rather than a whole run (a whole run is Ungroup's business), both are listed
 **disabled with their reason** on a selection that is neither, and the cover
 verb refuses the cover itself with *"This file already stands for its run"*.

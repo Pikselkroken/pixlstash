@@ -36,12 +36,15 @@ They surface folder ids, not paths.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.services.stack_detector import (
     MAX_MEMBERS_PER_STACK,
     MIN_GROUP_SIZE,
@@ -58,6 +61,31 @@ logger = get_logger(__name__)
 # The ceiling is imported, not redeclared: `apply_stack` widens the set when
 # fusing, so it owns the only count that is authoritative. This route's check
 # below is the cheap early one on what the caller actually sent.
+
+
+@contextmanager
+def _shelf_slot() -> Iterator[None]:
+    """Hold the shelf's one I/O slot while a stack may be deleted.
+
+    A run import makes its stack first and adds its files one by one, so a
+    stack deleted between two of them leaves the rest nothing to join.
+
+    Raises:
+        HTTPException: 409 when a move, an import or a delete holds the slot.
+    """
+    if not SHELF_IO_LOCK.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "A move, an import or a delete is already running. Taking "
+                "files out of a stack now could leave a running import without "
+                "the stack it is filling. Try again when it has finished."
+            ),
+        )
+    try:
+        yield
+    finally:
+        SHELF_IO_LOCK.release()
 
 
 class ProposedMemberResponse(BaseModel):
@@ -296,7 +324,8 @@ def create_router(server) -> APIRouter:
             "to a stack are taken, and their stacks are absorbed *whole* and "
             "then removed - so stacking two stacks yields one. Without it (the "
             "default) an already-stacked model is refused, which is what the "
-            "proposals flow needs."
+            "proposals flow needs. A fuse is a 409 while a move, an import or a "
+            "delete is running, because it deletes the stacks it absorbs."
         ),
         tags=["model_shelf"],
         response_model=ApplyStackResponse,
@@ -320,12 +349,13 @@ def create_router(server) -> APIRouter:
                 status_code=400, detail="A stack needs at least two models."
             )
         try:
-            stack_id = apply_stack(
-                server.hub,
-                unique_ids,
-                (payload.name or "").strip() or None,
-                fuse=payload.fuse,
-            )
+            with _shelf_slot() if payload.fuse else nullcontext():
+                stack_id = apply_stack(
+                    server.hub,
+                    unique_ids,
+                    (payload.name or "").strip() or None,
+                    fuse=payload.fuse,
+                )
         except StackRefused as exc:
             # 409 rather than 400: the request was well formed and was refused by
             # the state of the shelf, which is what the receipt has to say.
@@ -347,7 +377,9 @@ def create_router(server) -> APIRouter:
             "shelf as the individual adapters they always were.\n\n"
             "**Nothing on disk is touched** - this writes two hub columns and "
             "deletes one row; no file is moved, renamed or unlinked. Unknown "
-            "`stack_id` is a 404 and nothing is written.\n\n"
+            "`stack_id` is a 404 and nothing is written. A 409 while a move, an "
+            "import or a delete is running: the import may be filling the stack."
+            "\n\n"
             "The released models become *loose*, so "
             "`GET /model-stacks/proposals` may offer to regroup them. That is "
             "not a bug: they are still files whose names look like one subject. "
@@ -359,7 +391,8 @@ def create_router(server) -> APIRouter:
     def delete_stack(request: Request, stack_id: int):
         server.auth.ensure_secure_when_required(request)
         try:
-            released = unstack(server.hub, stack_id)
+            with _shelf_slot():
+                released = unstack(server.hub, stack_id)
         except StackRefused as exc:
             # 404 rather than the 409 the apply uses: this one is "that stack is
             # not there", which is a wrong address rather than a shelf that
@@ -421,7 +454,8 @@ def create_router(server) -> APIRouter:
             "unlinked. The released model becomes *loose*, so "
             "`GET /model-stacks/proposals` may offer to regroup it, exactly as "
             "after an unstack. A `model_id` that is not in this stack is a 404 "
-            "and nothing is written."
+            "and nothing is written. A 409 while a move, an import or a delete "
+            "is running: the import may be filling the stack."
         ),
         tags=["model_shelf"],
         response_model=RemoveMemberResponse,
@@ -429,7 +463,8 @@ def create_router(server) -> APIRouter:
     def delete_stack_member(request: Request, stack_id: int, model_id: int):
         server.auth.ensure_secure_when_required(request)
         try:
-            released, dissolved = remove_member(server.hub, stack_id, model_id)
+            with _shelf_slot():
+                released, dissolved = remove_member(server.hub, stack_id, model_id)
         except StackRefused as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return RemoveMemberResponse(released=released, dissolved=dissolved)
