@@ -3485,7 +3485,10 @@ def test_reference_folder_explicit_reimport_covers_a_file_still_settling(server)
         pixel_sha = ImageUtils.calculate_hash_from_file_path(abs_path)
         _add_deleted_log(server, abs_path, pixel_sha=pixel_sha, file_removed=False)
 
-        folder_id = _add_ref_folder(server, ref_dir, pending_reimport=True)
+        # Scanned before: a folder's first scan waits for nothing.
+        folder_id = _add_ref_folder(
+            server, ref_dir, pending_reimport=True, last_scanned=1.0
+        )
         assert _run_ref_scan(server, folder_id, ref_dir)["new_count"] == 0
 
         old = os.stat(abs_path).st_mtime - 600

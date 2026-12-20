@@ -45,10 +45,6 @@ def _make_tree(root: str, spec: dict) -> None:
             path = os.path.join(folder, name)
             if os.path.splitext(name)[1].lower() in (".jpg", ".jpeg", ".png"):
                 Image.new("RGB", (16, 16), (32, 64, 96)).save(path)
-                # Past the reference scan's settle window, so the commit
-                # indexes it.
-                old = time.time() - 600
-                os.utime(path, (old, old))
             else:
                 with open(path, "w") as fh:
                     fh.write("a caption")

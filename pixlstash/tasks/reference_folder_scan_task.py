@@ -260,7 +260,7 @@ class ReferenceFolderScanTask(BaseTask):
             if self._is_root:
                 settings = session.exec(select(LibrarySettings)).first()
                 if settings is None:
-                    return (None, None, False, False, False, None, None)
+                    return (None, None, False, False, False, None, None, False)
                 return (
                     settings.tags_suffix,
                     settings.description_suffix,
@@ -269,6 +269,7 @@ class ReferenceFolderScanTask(BaseTask):
                     False,
                     settings.layout,
                     settings.layout_unfiled,
+                    False,
                 )
             rf = session.get(ReferenceFolder, folder_id)
             if rf is None:
@@ -281,6 +282,7 @@ class ReferenceFolderScanTask(BaseTask):
                 bool(rf.pending_reimport),
                 rf.layout,
                 rf.layout_unfiled,
+                rf.last_scanned is None,
             )
 
         config = self._db.run_task(fetch_folder_config, priority=DBPriority.LOW)
@@ -292,7 +294,8 @@ class ReferenceFolderScanTask(BaseTask):
             pending_reimport,
             layout_text,
             layout_unfiled,
-        ) = config or (None, None, False, False, False, None, None)
+            scan_requested,
+        ) = config or (None, None, False, False, False, None, None, False)
         # v1.11 Phase 5: only a laid-out root has a vocabulary a folder name
         # can contradict, so only a laid-out root's moves are worth queuing for
         # reconciliation at all (see move_reconciliation_service.record_pending_reviews).
@@ -516,7 +519,10 @@ class ReferenceFolderScanTask(BaseTask):
             fetch_deleted_path_shas, priority=DBPriority.LOW
         )
 
-        if not self._is_root:
+        # A folder's first scan takes every file: a folder mapping is applied to
+        # what that scan indexed, so a file left for later would miss it.
+        first_scan = scan_requested and not existing_by_path
+        if not self._is_root and not first_scan:
             for path in disk_paths - existing_by_path.keys():
                 try:
                     if _last_write(path) > settle_before:

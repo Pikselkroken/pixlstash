@@ -330,6 +330,24 @@ def test_a_new_file_is_indexed_once_it_has_settled(server, tmp_path):
     assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
 
 
+def test_the_first_scan_indexes_a_file_still_settling(server, tmp_path):
+    """A folder mapping is applied to what the first scan indexed. Wrong if that
+    scan leaves a young file for later: it would miss its project and tags."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(
+        os.path.join(folder_dir, "young.png"), (10, 20, 30), settled=False
+    )
+
+    def _never_scanned(session: Session):
+        session.get(ReferenceFolder, folder_id).last_scanned = None
+        session.commit()
+
+    server.vault.db.run_task(_never_scanned)
+    _run_scan(server, folder_id, folder_dir)
+    assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
+
+
 def test_a_new_file_dated_in_the_future_is_indexed(server, tmp_path, monkeypatch):
     """A camera with a wrong clock dates its files ahead. Wrong if the scan
     waits for that date instead of for the copy to settle."""
