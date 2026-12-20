@@ -9,9 +9,6 @@
       <div class="shelf-head">
         <span class="section-label">{{ col.title }}</span>
         <span class="shelf-count">{{ col.items.length }}</span>
-        <span v-if="col.kind === 'cast' && narrowed && !find" class="shelf-note"
-          >Favourites and this scene's project; Find for everyone</span
-        >
         <AppInput
           v-if="col.kind === 'cast'"
           v-model="find"
@@ -114,8 +111,6 @@ const props = defineProps({
   propCounts: { type: Map, default: () => new Map() },
   /** The kind of a box being dragged off the stage over the shelf, or "". */
   landing: { type: String, default: "" },
-  /** The lists are narrowed (Any project) until something is typed in Find. */
-  narrowed: { type: Boolean, default: false },
 });
 const emit = defineEmits(["add", "recast", "new", "drag"]);
 
@@ -200,15 +195,6 @@ function onDragStart(event, kind, id) {
   flex: none;
   margin-left: auto;
   width: 180px;
-}
-
-.shelf-note {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-xs);
-  opacity: var(--opacity-text-secondary);
 }
 
 .shelf-grid {

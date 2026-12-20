@@ -213,6 +213,8 @@ class FolderScanResult:
     unreadable: int = 0
     missing: int = 0
     unreachable: int = 0
+    # Links skipped because their targets are in a system directory.
+    skipped_links: int = 0
     skipped: bool = False
     # Files left for a later scan because they are still being written: an
     # in-flight sibling (``foo.safetensors.part``) or a safetensors shorter
@@ -518,7 +520,7 @@ class ModelFolderScanner:
             if not self._is_readable(path):
                 continue
             known = self._known_files(folder_id)
-            for abs_path, relpath in self._walk(path, set()):
+            for abs_path, relpath in self._walk(path, set(), set()):
                 if os.path.basename(relpath).lower() in names and relpath not in known:
                     found.append((folder_id, abs_path, relpath))
         return found
@@ -548,6 +550,7 @@ class ModelFolderScanner:
         known = self._known_files(folder_id)
         result = FolderScanResult(folder_id=folder_id, path=path, state=STATE_PRESENT)
         blocked: set[str] = set()
+        skipped_links: set[str] = set()
 
         # Materialised so the caller can be told how many files there are before
         # the first (potentially multi-GB) hash starts. Listing costs a stat per
@@ -555,7 +558,8 @@ class ModelFolderScanner:
         # and a caller with no denominator has nothing to show for the expensive
         # one. Only ``.safetensors`` files are yielded, so the list is small even
         # for a folder of 1,800 adapters.
-        files = list(self._walk(path, blocked))
+        files = list(self._walk(path, blocked, skipped_links))
+        result.skipped_links = len(skipped_links)
         if not files and not blocked and self._is_empty_dir(path):
             # An unmounted drive often leaves its mount point behind, empty and
             # readable. Sweeping that would mark every model missing and hash
@@ -639,7 +643,7 @@ class ModelFolderScanner:
             return False
 
     @staticmethod
-    def _walk(root: str, blocked: set[str]):
+    def _walk(root: str, blocked: set[str], skipped_links: set[str]):
         """Yield ``(abs_path, relpath)`` for every model file under *root*.
 
         Symlinks are not followed (``os.walk`` default), so a folder that links
@@ -653,6 +657,8 @@ class ModelFolderScanner:
         listing errors by default, which would make an unplugged mount under a
         registered folder indistinguishable from a deletion - the one thing
         this module promises never to do.
+
+        A skipped link also goes into *skipped_links*, for the scan to count.
         """
 
         def on_error(exc: OSError) -> None:
@@ -685,6 +691,7 @@ class ModelFolderScanner:
                             target,
                         )
                     blocked.add(os.path.relpath(abs_path, root))
+                    skipped_links.add(os.path.relpath(abs_path, root))
                     continue
                 yield abs_path, os.path.relpath(abs_path, root)
 

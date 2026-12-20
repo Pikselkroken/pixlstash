@@ -15,6 +15,7 @@ Applying is deterministic: the same layers, strengths, picture and landmarks giv
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -27,11 +28,20 @@ import cv2
 import numpy as np
 
 from . import geometry as G
-from .colour import EPS, NoEdgesError, edge_sigma, lin64, srgb
+from .colour import (
+    EPS,
+    HairFinderError,
+    NoEdgesError,
+    NoSkinLightError,
+    edge_sigma,
+    lin64,
+    srgb,
+)
 from .layers import (
     BLEMISH_KINDS,
     BLEMISH_LIMITS,
     FRECKLE_LIMITS,
+    FRECKLE_RANGES,
     KINDS,
     MAX_BLEMISHES,
     MAX_MOLES,
@@ -39,10 +49,17 @@ from .layers import (
     STRENGTH_LIMITS,
     draw_blemishes,
     draw_freckles,
+    face_tone,
     default_rule,
+    hairline_row,
+    keep_on_skin,
+    fade_in_nostrils,
+    fade_on_brow_hair,
+    NOT_SKIN_CLASSES,
     draw_moles,
     freckle_dials,
     light_angle,
+    tone_colour,
 )
 
 logger = logging.getLogger(__name__)
@@ -146,9 +163,11 @@ def check_layer(layer):
         raise ValueError(f"layer schema {layer.get('schema')!r} is not {LAYER_SCHEMA}")
     rule = layer.get("draw")
     shape = RULES[kind]
-    if kind == "freckles" and isinstance(rule, dict) and "dials" not in rule:
-        # Saved before the size, uneven and colour dials: those draw at FRECKLE_LEGACY with today's numbers.
-        shape = {k: v for k, v in shape.items() if k != "dials"}
+    if kind == "freckles" and isinstance(rule, dict):
+        # Saved before the size, uneven and colour dials (they draw at FRECKLE_LEGACY with today's numbers), or
+        # before the centre rule or the hairline fade (drawn as it was then).
+        late = {"dials", "centre", "hairline", "measured", "haze", "bunch", "underside", "nose_fit", "tone"} - set(rule)  # fmt: skip
+        shape = {k: v for k, v in shape.items() if k not in late}
     if kind == "blemishes" and isinstance(rule, dict) and "light" not in rule:
         # Saved before the light rule: drawn as it was then.
         shape = {k: v for k, v in shape.items() if k != "light"}
@@ -162,6 +181,19 @@ def check_layer(layer):
             v = dials[k]
             if not _number(v) or not lo <= v <= hi:
                 raise ValueError(f"freckles.{k} = {v!r} outside {lo}..{hi}")
+        for k, (lo, hi, _) in FRECKLE_RANGES.items():
+            v = layer.get(k)
+            if v is None:
+                continue
+            if not (
+                isinstance(v, (list, tuple))
+                and len(v) == 2
+                and all(_number(x) for x in v)
+                and lo <= v[0] <= v[1] <= hi
+            ):
+                raise ValueError(
+                    f"freckles.{k} = {v!r} must be two numbers, low end first, within {lo}..{hi}"
+                )
         seeds = layer.get("seeds") or {}
         for k in ("nose", "face", "face_thin", "map_thin"):
             if not _seed(seeds.get(k)):
@@ -185,6 +217,10 @@ def check_layer(layer):
         for m in moles:
             _check_place(m, f"mole {m.get('id')}")
     else:
+        lo, hi, default = BLEMISH_LIMITS["size_scale"]
+        scale = layer.get("size_scale", default)
+        if not _number(scale) or not lo <= scale <= hi:
+            raise ValueError(f"blemishes.size_scale = {scale!r} outside {lo}..{hi}")
         angle = light_angle(layer)
         lo, hi, _ = BLEMISH_LIMITS["light_angle"]
         if angle is not None and not lo <= angle <= hi:
@@ -327,15 +363,52 @@ class ArrayCache:
             self._bytes = 0
 
 
-def _content_key(img, face):
-    """A digest of the pixels drawn on and of everything the drawing reads of the fitted face."""
+def _picture_key(img):
+    """A digest of a picture's pixels."""
     h = hashlib.blake2b(digest_size=16)
     h.update(repr(img.shape).encode())
     h.update(np.ascontiguousarray(img).data)
+    return h.hexdigest()
+
+
+def _content_key(img, face, picture=None):
+    """A digest of the pixels drawn on and of everything the drawing reads of the fitted face. picture: img's
+    _picture_key, when the caller has it."""
+    h = hashlib.blake2b(digest_size=16)
+    h.update((picture or _picture_key(img)).encode())
     for a in (face.pts, face.z, face.X):
         h.update(np.ascontiguousarray(a, np.float64).data)
     h.update(repr((face.width, face.yaw, face.px_per_mm)).encode())
     return h.hexdigest()
+
+
+def face_blur(img, face, rule):
+    """The face's blur (edge_sigma) in its region of img, as a freckle layer is drawn with it."""
+    return _measurer(img, face)(False, rule)
+
+
+def freckle_tone(img, face, rule, cache=None, picture=None):
+    """The share of their colour a freckle layer's freckles gain on this face (layers.tone_colour), from its skin on
+    img: the picture as it was before anything was drawn on it. With a cache it is made once for a picture, face and
+    rule, and every later draw of any layer, at any setting, reads it. picture: img's _picture_key, when the caller has
+    it. 1 for a rule without a tone entry."""
+    if "tone" not in rule:
+        return 1.0
+    key = None
+    if cache is not None:
+        key = ("tone", _content_key(img, face, picture), json.dumps([rule["tone"], rule["picture_skin"]], sort_keys=True))  # fmt: skip
+        hit = cache.get(key)
+        if hit is not None:
+            return hit[0]
+    box = _crop_box(face, img.shape)
+    if box is None:
+        return 1.0
+    x0, y0, x1, y1 = box
+    part = np.ascontiguousarray(img[y0:y1, x0:x1])
+    tone = tone_colour(rule, face_tone(part, _moved(face, x0, y0), rule["picture_skin"]))  # fmt: skip
+    if cache is not None:
+        cache.put(key, (tone,))
+    return tone
 
 
 def _measurer(img, face):
@@ -355,7 +428,38 @@ def _measurer(img, face):
     return face_blur
 
 
-def draw_face(img, face, stack, cache=None, face_blur=None, base=None):
+def parse_hair(img, face, classes):
+    """(H, W) bool: where the face parser sees one of classes (face_parser.parse_hair)."""
+    # Local: torch and the parser's weights load only for a layer that fades to the hairline.
+    from . import face_parser
+
+    return face_parser.parse_hair(img, face, classes)
+
+
+def _hair_measurer(img, face):
+    """The parser's hair on img and its hairline row (layers.hairline_row), for a hairline rule; each measured
+    once."""
+    found = {}
+
+    def hair(rule):
+        key = json.dumps(rule, sort_keys=True)
+        if key not in found:
+            mask = parse_hair(img, face, rule["classes"])
+            row = (
+                rule["character_row"]
+                if "character_row" in rule
+                else hairline_row(mask, face, img.shape, rule)
+            )
+            found[key] = (mask, row)
+        return found[key]
+
+    return hair
+
+
+def draw_face(
+    img, face, stack, cache=None, face_blur=None, base=None, hair=None, not_skin=None,
+    tone=None,
+):  # fmt: skip
     """Every layer of the stack drawn alone on one face, then combined. Returns (picture, records).
 
     cache: an optional ArrayCache. A layer drawn before on the same pixels and face, with the same dict and
@@ -363,19 +467,36 @@ def draw_face(img, face, stack, cache=None, face_blur=None, base=None):
     face_blur: how the face's blur is measured, (rounded, rule) -> sigma. None measures it on img.
     base: the cache key of everything the drawing reads besides the layer (None: img and face). A caller that
     measures the blur elsewhere names what it read there too.
+    hair: how the hair is measured, rule -> (mask on img, hairline row). None measures it on img.
+    not_skin: () -> where the face parser sees no skin on img, which freckles are kept off. None parses img,
+    once, for the first freckle layer.
+    tone: rule -> freckle_tone. None measures it on img.
     """
     if cache is not None and base is None:
         base = _content_key(img, face)
     if face_blur is None:
         face_blur = _measurer(img, face)
+    if hair is None:
+        hair = _hair_measurer(img, face)
+    if tone is None:
+        tone = functools.partial(freckle_tone, img, face, cache=cache)
+    if not_skin is None:
+        parsed = []
+
+        def not_skin():
+            if not parsed:
+                parsed.append(parse_hair(img, face, NOT_SKIN_CLASSES))
+            return parsed[0]
 
     drawn, records = [], []
     for entry in stack:
         layer, strength = entry.layer, entry.strength
         kind = layer["kind"]
         key = None
+        # Read before the drawing is looked up: the colour is part of what was drawn.
+        colour = tone(layer["draw"]) if kind == "freckles" else 1.0
         if cache is not None:
-            key = (base, json.dumps(layer, sort_keys=True), float(strength))
+            key = (base, json.dumps(layer, sort_keys=True), float(strength), colour)
             hit = cache.get(key)
             if hit is not None:
                 out, cover, rec = hit
@@ -384,7 +505,12 @@ def draw_face(img, face, stack, cache=None, face_blur=None, base=None):
                 continue
         if kind == "freckles":
             s_face = face_blur(False, layer["draw"]["face_blur"])
-            out, rec = draw_freckles(img, face, layer, entry.maps, strength, s_face)
+            hl = layer["draw"].get("hairline")
+            if hl is not None and "character_hairline" in layer:
+                hl = dict(hl, character_row=layer["character_hairline"])
+            out, rec = draw_freckles(img, face, layer, entry.maps, strength, s_face,
+                                     None if hl is None else hair(hl), colour)  # fmt: skip
+            out = keep_on_skin(img, out, not_skin(), face)
             cover = None
         else:
             s_face = face_blur(True, layer["draw"]["face_blur"])
@@ -394,7 +520,8 @@ def draw_face(img, face, stack, cache=None, face_blur=None, base=None):
             cache.put(key, (out, cover, rec))
         drawn.append((kind, out, cover))
         records.append(dict(kind=kind, **rec))
-    return compose(img, drawn), records
+    out = fade_on_brow_hair(img, compose(img, drawn), face)
+    return fade_in_nostrils(img, out, face), records
 
 
 def _crop_box(face, shape):
@@ -421,20 +548,28 @@ def _moved(face, dx, dy):
     return G.Face(pts, face.z, face.width, face.yaw, X, face.px_per_mm)
 
 
-def draw_face_cropped(img, face, stack, cache=None):
+def draw_face_cropped(img, face, stack, cache=None, original=None, pictures=(None, None)):  # fmt: skip
     """draw_face on the part of the picture around the face, pasted back. The pixels outside it are unchanged,
     as draw_face leaves them, and a large picture costs no more than its face does.
 
     The face's blur is still measured on the whole picture: its edge finder follows a connected edge however far
-    it runs, so an edge cut by the crop could change it. With a cache, the blur and each layer's drawing are kept
-    under a digest of the whole picture and the face, and the crop's box."""
+    it runs, so an edge cut by the crop could change it. So is the hair: the parser reads a square much larger
+    than the crop. With a cache, the blur, the hair and each layer's drawing are kept under a digest of the whole
+    picture and the face, and the crop's box.
+
+    original: the picture before anything was drawn on it, which the skin's tone is measured on (None: img). Faces
+    drawn earlier change img with every setting; the original stays, so the tone is measured once. pictures: the
+    _picture_key of img and of original, when the caller has them."""
+    if original is None:
+        original, pictures = img, (pictures[0], pictures[0])
+    tone = functools.partial(freckle_tone, original, face, cache=cache, picture=pictures[1])  # fmt: skip
     box = _crop_box(face, img.shape)
     if box is None:
-        return draw_face(img, face, stack, cache)
+        return draw_face(img, face, stack, cache, tone=tone)
     x0, y0, x1, y1 = box
     measure = _measurer(img, face)
     # The whole picture and the face: a layer's drawing reads the crop and the blur measured on the whole.
-    whole = _content_key(img, face) if cache is not None else None
+    whole = _content_key(img, face, pictures[0]) if cache is not None else None
 
     def face_blur(rounded, rule):
         if cache is None:
@@ -446,16 +581,63 @@ def draw_face_cropped(img, face, stack, cache=None):
             cache.put(key, hit)
         return hit[0]
 
+    measure_hair = _hair_measurer(img, face)
+
+    def hair(rule):
+        if cache is None:
+            mask, row = measure_hair(rule)
+        else:
+            key = ("hair", whole, json.dumps(rule, sort_keys=True))
+            hit = cache.get(key)
+            if hit is None:
+                hit = measure_hair(rule)
+                cache.put(key, hit)
+            mask, row = hit
+        return mask[y0:y1, x0:x1], row
+
+    parsed = []
+
+    def not_skin():
+        if not parsed:
+            key = ("not skin", whole)
+            hit = cache.get(key) if cache is not None else None
+            if hit is None:
+                hit = (parse_hair(img, face, NOT_SKIN_CLASSES),)
+                if cache is not None:
+                    cache.put(key, hit)
+            parsed.append(hit[0][y0:y1, x0:x1])
+        return parsed[0]
+
     part = np.ascontiguousarray(img[y0:y1, x0:x1])
     drawn, records = draw_face(
-        part, _moved(face, x0, y0), stack, cache, face_blur, base=(whole, box)
+        part,
+        _moved(face, x0, y0),
+        stack,
+        cache,
+        face_blur,
+        base=(whole, box),
+        hair=hair,
+        not_skin=not_skin,
+        tone=tone,
     )
     out = img.copy()
     out[y0:y1, x0:x1] = drawn
     return out, records
 
 
-def apply(img, faces, stack, face_shape=None, cache=None):
+def _skip_reason(exc):
+    """Why a face was left as it was, in fixed words. The reason is returned to the client, and the error's own text
+    can name server files (the parser's path, OpenCV's source), so that text goes to the log only."""
+    if isinstance(exc, NoEdgesError):
+        return "it shows no edges to measure its blur on."
+    if isinstance(exc, NoSkinLightError):
+        return "too little of its skin is visible to read the light on it."
+    if isinstance(exc, HairFinderError):
+        return "the hair finder could not be used. The server log says why."
+    return "it could not be measured. The server log says why."
+
+
+def apply(img, faces, stack, face_shape=None, cache=None, original=None):
     """The picture with the stack drawn on each face.
 
     Args:
@@ -464,10 +646,12 @@ def apply(img, faces, stack, face_shape=None, cache=None):
         stack: StackEntry list; the order does not change the result.
         face_shape: optional own face shape for the fit (None: the average face).
         cache: optional ArrayCache, so a layer drawn before on the same face is not drawn again.
+        original: the picture before anyone's layers were drawn on it, when img already has some (None: img). The
+            skin's tone is measured on it, so it is measured once however often the layers change.
 
     Returns:
         (picture, ApplyReport). A face that cannot be fitted or measured is left as it was, logged, and
-        listed in the report's ``skipped``.
+        listed in the report's ``skipped`` with a fixed reason (``_skip_reason``).
 
     Raises:
         ValueError: a layer or strength outside what was approved, or a freckle layer without its maps.
@@ -481,15 +665,21 @@ def apply(img, faces, stack, face_shape=None, cache=None):
     out = img
     if not stack:
         return out, report
+    if original is None:
+        original = img
+    pic = _picture_key(original) if cache is not None else None
     for f in faces:
         try:
             face = G.fit_face(f.lm68, f.lm106, face_shape)
-            out, records = draw_face_cropped(out, face, stack, cache)
-        except (NoEdgesError, ValueError, np.linalg.LinAlgError, cv2.error) as exc:
+            out, records = draw_face_cropped(out, face, stack, cache, original,
+                                             (pic if out is original else None, pic))  # fmt: skip
+        except (ValueError, np.linalg.LinAlgError, cv2.error) as exc:
             logger.warning(
                 "Skin detail: face %s (bbox %s) left as it was: %s", f.ref, f.bbox, exc
             )
-            report.skipped.append(dict(ref=f.ref, bbox=f.bbox, reason=str(exc)))
+            report.skipped.append(
+                dict(ref=f.ref, bbox=f.bbox, reason=_skip_reason(exc))
+            )
             continue
         report.drawn.append(dict(ref=f.ref, records=records))
     return out, report
@@ -508,6 +698,7 @@ __all__ = [
     "ArrayCache",
     "FaceLandmarks",
     "StackEntry",
+    "face_blur",
     "apply",
     "check_layer",
     "check_strength",

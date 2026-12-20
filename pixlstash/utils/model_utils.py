@@ -83,23 +83,73 @@ def env_float(name: str, default: float | None) -> float | None:
         return default
 
 
+#: Weight files the PyTorch loaders never read: TensorFlow, Flax, Rust, ONNX,
+#: OpenVINO, TFLite and Core ML copies. Hub repos often ship several of these
+#: next to the PyTorch weights; all-MiniLM-L6-v2 has about 1 GB of them beside
+#: a 91 MB model.
+_OTHER_RUNTIME_WEIGHTS = (
+    "*.h5",
+    "*.msgpack",
+    "*.ot",
+    "*.onnx",
+    "*.onnx_data",
+    "*.tflite",
+    "*.mlmodel",
+    "onnx/*",
+    "openvino/*",
+    "coreml/*",
+)
+
+#: A repo with one of these reads its weights from safetensors, and its
+#: ``*.bin`` files are an old copy transformers would not open.
+_SAFETENSORS_WEIGHTS = {"model.safetensors", "model.safetensors.index.json"}
+
+
+def _download_repo(repo_id: str, revision: str | None) -> None:
+    """Fetch a Hub repo into the local cache without building anything.
+
+    Runs outside ``MODEL_CONSTRUCTION_LOCK``: a download can take minutes, and
+    other loads must not wait for it. The files land in the same cache a
+    ``local_files_only=True`` load reads. Skips the weight formats a PyTorch
+    load never reads, and the ``*.bin`` copy when the repo has safetensors.
+
+    Args:
+        repo_id: Hub model id, such as ``"florence-community/Florence-2-base"``.
+        revision: Branch, tag or commit to fetch; ``None`` for the default
+            branch.
+    """
+    # Local import: huggingface_hub is only needed on a first download, and
+    # importing it would add to every consumer's start-up.
+    from huggingface_hub import list_repo_files, snapshot_download
+
+    ignore = list(_OTHER_RUNTIME_WEIGHTS)
+    files = list_repo_files(repo_id, revision=revision)
+    if any(f.rsplit("/", 1)[-1] in _SAFETENSORS_WEIGHTS for f in files):
+        ignore.append("*.bin")
+    snapshot_download(repo_id, revision=revision, ignore_patterns=ignore)
+
+
 def from_pretrained_local_first(cls, model_name, **kwargs):
     """Load a HuggingFace model/processor from local cache when possible.
 
     Tries ``local_files_only=True`` first so no network requests are made
-    when the model is already cached.  Falls back to a normal (online) load
-    only on the first run, when the files aren't present yet.
+    when the model is already cached. On the first run, when the files are
+    not there yet, it downloads them outside ``MODEL_CONSTRUCTION_LOCK`` and
+    then builds from the cache under the lock, so other loads wait for the
+    build and never for the download.
 
     Any ``OSError`` from the local-only load counts as a miss: transformers
     raises a plain one for a file that is not cached. The SBERT and CLIP loads
     read a miss the same way.
     """
-    with MODEL_CONSTRUCTION_LOCK:
-        try:
+    try:
+        with MODEL_CONSTRUCTION_LOCK:
             return cls.from_pretrained(model_name, local_files_only=True, **kwargs)
-        except OSError:
-            logger.info("Downloading %s for the first time...", model_name)
-            return cls.from_pretrained(model_name, **kwargs)
+    except OSError:
+        logger.info("Downloading %s for the first time...", model_name)
+    _download_repo(model_name, kwargs.get("revision"))
+    with MODEL_CONSTRUCTION_LOCK:
+        return cls.from_pretrained(model_name, local_files_only=True, **kwargs)
 
 
 @contextmanager
@@ -139,14 +189,32 @@ def locked_ml_import():
         yield
 
 
-def load_sentence_transformer(*args, **kwargs) -> SentenceTransformer:
-    """Load a SentenceTransformer model, suppressing benign load warnings."""
+def load_sentence_transformer(model_name: str, **kwargs) -> SentenceTransformer:
+    """Load a SentenceTransformer model, suppressing benign load warnings.
+
+    Without ``local_files_only=True`` the files are downloaded first, outside
+    ``MODEL_CONSTRUCTION_LOCK``, and the model is then built from the cache
+    under the lock. A bare name such as ``"all-MiniLM-L6-v2"`` is fetched from
+    the ``sentence-transformers`` organisation, as SentenceTransformer itself
+    resolves it.
+
+    Args:
+        model_name: Hub id or bare sentence-transformers model name.
+        **kwargs: Passed to ``SentenceTransformer`` (``device``, ``revision``,
+            ``local_files_only``).
+    """
+    if not kwargs.get("local_files_only"):
+        repo_id = (
+            model_name if "/" in model_name else f"sentence-transformers/{model_name}"
+        )
+        _download_repo(repo_id, kwargs.get("revision"))
+        kwargs["local_files_only"] = True
     with MODEL_CONSTRUCTION_LOCK, quiet_transformers_load_report():
         # Local import: see _transformers_logging() for why the ML stack is not
         # imported at module scope.
         from sentence_transformers import SentenceTransformer
 
-        return SentenceTransformer(*args, **kwargs)
+        return SentenceTransformer(model_name, **kwargs)
 
 
 def loaded_module(name: str) -> ModuleType | None:
