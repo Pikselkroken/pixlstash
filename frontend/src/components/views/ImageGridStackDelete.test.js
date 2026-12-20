@@ -308,4 +308,24 @@ describe("deleting pictures from a stack", () => {
     expect(leaders(5).map((p) => String(p.id))).toEqual(["1300", "1100"]);
     expect(shownIds()).toEqual(["1300", "1100"]);
   });
+
+  it("drops a stack from a person's view when its only picture of that person is deleted", async () => {
+    // Only a picture inside the stack shows person 5, so it is the stack's row
+    // in that view although it is not the cover.
+    for (const p of pictures) p.characters = p.stack_id == null ? [5] : [];
+    pictures.find((p) => p.id === 1199).characters = [5];
+    useSelectionStore().selectedCharacter = 5;
+    const grid = await mountGrid();
+    expect(shownIds()).toEqual(["1300", "1199", "1100"]);
+    const header = wrapper.vm.allGridImages.find((img) => img.stack_id === 22);
+    await grid.toggleStackExpand(header);
+    await flushPromises();
+    expect(shownIds()).toHaveLength(11);
+
+    await deleteOne(1199);
+    // Past the undo window: the ghost is gone from the grid.
+    await settle(20000);
+    expect(leaders(5).map((p) => String(p.id))).toEqual(["1300", "1100"]);
+    expect(shownIds()).toEqual(["1300", "1100"]);
+  }, 30000);
 });

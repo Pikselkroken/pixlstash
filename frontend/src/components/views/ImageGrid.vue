@@ -10027,15 +10027,20 @@ async function collapseGhostedImages(ids) {
  * every other member of an open stack off screen until a reload. Only for
  * pictures that left the library: the held members are the whole stack, not
  * this view's part of it, so after a picture only leaves the view (a person or
- * a set taken off it) the next member may not belong here.
+ * a set taken off it) the next member may not belong here. For the same
+ * reason only a row that led its held list hands it on. A filtered view, such
+ * as a person's, lists a stack by its first member in the view, and when that
+ * is not the cover, the next held member may not be in the view either.
  *
  * @param {Array<Object>} rows - the fetched rows.
  * @param {(img: Object) => boolean} isRemoved
  * @param {Map<string, {ids: Array<string>, images: Array<Object>}>} members -
  *   the held member lists, without the removed pictures.
+ * @param {Map<string, {ids: Array<string>, images: Array<Object>}>} heldBefore -
+ *   the same lists before the removal.
  * @returns {Array<Object>}
  */
-function withoutRemovedRows(rows, isRemoved, members) {
+function withoutRemovedRows(rows, isRemoved, members, heldBefore) {
   const listed = new Set(
     rows.filter((img) => !isRemoved(img)).map(getPictureStackId),
   );
@@ -10043,6 +10048,9 @@ function withoutRemovedRows(rows, isRemoved, members) {
     if (!isRemoved(img)) return [img];
     const stackId = getPictureStackId(img);
     if (!stackId || listed.has(stackId)) return [];
+    const before = heldBefore.get(stackId);
+    const leader = before?.ids?.[0] ?? before?.images?.[0]?.id;
+    if (leader == null || String(leader) !== String(img.id)) return [];
     const entry = members.get(stackId);
     const images = entry?.images ?? [];
     const firstId = entry?.ids?.[0];
@@ -10076,8 +10084,9 @@ function removeImagesById(imageIds, { leftLibrary = false } = {}) {
   allGridImages.value = rawRows(allGridImages.value).filter(
     (img) => !removeId(img),
   );
+  const heldBefore = expandedStackMembers.value;
   const nextMembers = new Map();
-  for (const [stackId, entry] of expandedStackMembers.value.entries()) {
+  for (const [stackId, entry] of heldBefore.entries()) {
     const ids = Array.isArray(entry?.ids) ? entry.ids : [];
     const images = Array.isArray(entry?.images) ? entry.images : [];
     const nextIds = ids.filter((id) => !dIds.has(getPictureId(id)));
@@ -10090,7 +10099,7 @@ function removeImagesById(imageIds, { leftLibrary = false } = {}) {
   if (Array.isArray(lastFetchedGridImages.value)) {
     const rows = rawRows(lastFetchedGridImages.value);
     lastFetchedGridImages.value = leftLibrary
-      ? withoutRemovedRows(rows, removeId, nextMembers)
+      ? withoutRemovedRows(rows, removeId, nextMembers, heldBefore)
       : rows.filter((img) => !removeId(img));
   }
   selectedImageIds.value = selectedImageIds.value.filter(
