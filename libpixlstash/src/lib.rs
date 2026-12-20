@@ -24,5 +24,6 @@ pub mod pillow;
 pub mod preprocess;
 #[cfg(feature = "python")]
 pub mod python;
+mod simd;
 
 pub use image::{Image, ImageError};

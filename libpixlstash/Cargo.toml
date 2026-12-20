@@ -2,7 +2,7 @@
 name = "libpixlstash"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "GPL-3.0-only"
 description = "PixlStash's image and ML preprocessing, byte for byte as Pillow and OpenCV do it"
 repository = "https://github.com/pikselkroken/pixlstash"

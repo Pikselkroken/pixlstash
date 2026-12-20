@@ -7,8 +7,8 @@
 //! - [`clip_preprocess`] reproduces `pixlstash.tagger_plugins.clip_service.preprocess_image`.
 //! - [`wd14_preprocess`] reproduces `ImageLoadingDatasetPrepper.preprocess_image`.
 
-use crate::image::{Image, ImageError, check_side};
-use crate::opencv::resize_area;
+use crate::image::{Image, ImageError, Rows};
+use crate::opencv::resize_area_rows;
 use crate::pillow::{Filter, resize, resize_nearest};
 
 /// The side of CLIP's square input.
@@ -25,12 +25,13 @@ pub const CLIP_MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
 pub const CLIP_STD: [f32; 3] = [0.268_629_54, 0.261_302_58, 0.275_777_11];
 /// The side of WD14's square input.
 pub const WD14_IMAGE_SIZE: usize = 448;
-/// The longest side WD14 pads to a square: a 3 GiB buffer at most.
+/// The longest side WD14 pads to a square.
 ///
-/// The square can hold far more than [`crate::image::MAX_PIXELS`]: a
-/// 20000 x 5000 panorama opens in Pillow and pads to 400 million pixels, and
-/// the Python code tags it. A strip of one pixel by a million would need
-/// 3 TiB, which cannot be allocated, and Rust aborts the process on that.
+/// The square is never built: the resize reads it a row at a time (see
+/// [`PaddedBgr`]). But the resize still visits every one of its pixels, and a
+/// 20000 x 5000 panorama, which Pillow opens and the Python code tags, pads to
+/// 400 million. A strip of one pixel by a million would pad to a trillion and
+/// keep the CPU busy for hours. This side bounds that work at about a second.
 pub const WD14_MAX_PADDED_SIDE: usize = 1 << 15;
 
 /// Resize so the short side is [`CLIP_IMAGE_SIZE`], as torchvision's `Resize`
@@ -94,6 +95,71 @@ pub fn clip_preprocess(img: &Image, nearest: bool) -> Result<Vec<f32>, ImageErro
     Ok(out)
 }
 
+/// WD14's square: a colour image in BGR order, centred on white, made a row
+/// at a time as the resize asks for it.
+///
+/// The Python code builds the BGR copy and the padded square whole, and for a
+/// 12-megapixel photo those copies took longer than the resize itself.
+struct PaddedBgr<'a> {
+    img: &'a Image,
+    side: usize,
+    pad_l: usize,
+    pad_t: usize,
+    /// One white row, handed out for the padding above and below.
+    white: Vec<u8>,
+}
+
+impl<'a> PaddedBgr<'a> {
+    /// Centre `img`, which has 3 channels, on a white square. The offsets
+    /// round down, as Python's `//` does.
+    fn new(img: &'a Image) -> Self {
+        let side = img.width().max(img.height());
+        PaddedBgr {
+            img,
+            side,
+            pad_l: (side - img.width()) / 2,
+            pad_t: (side - img.height()) / 2,
+            white: vec![255; side * 3],
+        }
+    }
+}
+
+impl Rows for PaddedBgr<'_> {
+    fn width(&self) -> usize {
+        self.side
+    }
+
+    fn height(&self) -> usize {
+        self.side
+    }
+
+    fn channels(&self) -> usize {
+        3
+    }
+
+    fn row<'a>(&'a self, y: usize, scratch: &'a mut Vec<u8>) -> &'a [u8] {
+        let Some(sy) = y
+            .checked_sub(self.pad_t)
+            .filter(|&sy| sy < self.img.height())
+        else {
+            return &self.white;
+        };
+        scratch.clear();
+        scratch.resize(self.side * 3, 255);
+        let start = self.pad_l * 3;
+        let pixels = &mut scratch[start..start + self.img.width() * 3];
+        for (dst, src) in pixels
+            .chunks_exact_mut(3)
+            .zip(self.img.row(sy).chunks_exact(3))
+        {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+        }
+        scratch
+    }
+}
+
 /// WD14's preprocessing of one colour image: RGB to BGR, padded to a square
 /// with white, centred, and shrunk to `size` with OpenCV's area resize.
 ///
@@ -108,26 +174,13 @@ pub fn wd14_preprocess(img: &Image, size: usize) -> Result<Vec<f32>, ImageError>
     if img.channels() != 3 {
         return Err(ImageError::Channels(img.channels()));
     }
-    let bgr = img.reversed_channels();
-    let (w, h) = (bgr.width(), bgr.height());
-    let side = w.max(h);
-    if side > WD14_MAX_PADDED_SIDE {
+    if img.width().max(img.height()) > WD14_MAX_PADDED_SIDE {
         return Err(ImageError::Size {
-            width: w,
-            height: h,
+            width: img.width(),
+            height: img.height(),
         });
     }
-    let pad_l = (side - w) / 2;
-    let pad_t = (side - h) / 2;
-    let mut square = vec![255u8; side * side * 3];
-    for y in 0..h {
-        let start = ((y + pad_t) * side + pad_l) * 3;
-        square[start..start + w * 3].copy_from_slice(bgr.row(y));
-    }
-    // Not Image::new: the square may be above MAX_PIXELS, as above.
-    check_side(side, side)?;
-    let square = Image::from_parts(side, side, 3, square);
-    let resized = resize_area(&square, size, size)?;
+    let resized = resize_area_rows(&PaddedBgr::new(img), size, size)?;
     Ok(resized.data().iter().map(|&v| f32::from(v)).collect())
 }
 

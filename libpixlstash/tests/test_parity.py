@@ -265,3 +265,78 @@ def test_a_strided_view_is_read_in_logical_order():
 def test_bad_input_is_a_value_error(call):
     with pytest.raises(ValueError):
         call()
+
+
+def _batch_pictures() -> list[Image.Image]:
+    """Pictures of different sizes and modes, so threads finish out of order."""
+    rng = np.random.default_rng(7)
+    pictures = [
+        Image.fromarray(rng.integers(0, 256, (h, w, 3), np.uint8))
+        for h, w in [(1200, 900), (37, 401), (224, 224), (500, 1999), (3, 3)]
+    ]
+    pictures.append(Image.fromarray(rng.integers(0, 256, (300, 260), np.uint8)))
+    pictures.append(Image.fromarray(rng.integers(0, 256, (90, 640, 4), np.uint8)))
+    pictures.append(pictures[0].convert("P", palette=Image.ADAPTIVE, colors=12))
+    return pictures
+
+
+@pytest.mark.parametrize("threads", [None, 1, 3, 64])
+def test_clip_batch_is_each_picture_in_order(threads):
+    pictures = _batch_pictures()
+    inputs = [_clip_input(p) for p in pictures]
+    batch = libpixlstash.clip_preprocess_batch(
+        [pixels for pixels, _ in inputs],
+        nearest=[nearest for _, nearest in inputs],
+        threads=threads,
+    )
+    assert batch.shape == (len(pictures), 3, 224, 224)
+    for i, picture in enumerate(pictures):
+        np.testing.assert_array_equal(batch[i], clip_preprocess_py(picture))
+
+
+@pytest.mark.parametrize("threads", [None, 1, 3])
+def test_wd14_batch_is_each_picture_in_order(threads):
+    pictures = [p for p in _batch_pictures() if p.mode == "RGB"]
+    batch = libpixlstash.wd14_preprocess_batch(
+        [np.asarray(p) for p in pictures], threads=threads
+    )
+    assert batch.shape == (len(pictures), 448, 448, 3)
+    for i, picture in enumerate(pictures):
+        np.testing.assert_array_equal(
+            batch[i], ImageLoadingDatasetPrepper.preprocess_image(picture)
+        )
+
+
+def test_an_empty_batch_is_an_empty_array():
+    assert libpixlstash.clip_preprocess_batch([]).shape == (0, 3, 224, 224)
+    assert libpixlstash.wd14_preprocess_batch([], size=32).shape == (0, 32, 32, 3)
+
+
+def test_a_bad_picture_names_its_place_in_the_batch():
+    good = np.zeros((40, 40, 3), np.uint8)
+    grey = np.zeros((40, 40), np.uint8)
+    with pytest.raises(ValueError, match="picture 2:"):
+        libpixlstash.wd14_preprocess_batch([good, good, grey, good, grey], threads=2)
+    with pytest.raises(ValueError, match="picture 1:") as raised:
+        libpixlstash.clip_preprocess_batch([good, "not an array"])
+    assert isinstance(raised.value.__cause__, TypeError)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: libpixlstash.clip_preprocess_batch(
+            [np.zeros((4, 4), np.uint8)], threads=0
+        ),
+        lambda: libpixlstash.clip_preprocess_batch(
+            [np.zeros((4, 4), np.uint8)], nearest=[True, False]
+        ),
+        lambda: libpixlstash.wd14_preprocess_batch(
+            [np.zeros((4, 4, 3), np.uint8)], size=0
+        ),
+    ],
+    ids=["zero-threads", "flags-length", "zero-size"],
+)
+def test_bad_batch_arguments_are_value_errors(call):
+    with pytest.raises(ValueError):
+        call()

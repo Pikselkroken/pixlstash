@@ -143,12 +143,16 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   with Pillow, OpenCV and the backend's own preprocessing, including the CLIP
   reference images. The `libpixlstash` workflow runs it with the Rust unit
   tests, clippy and rustfmt.
-- `libpixlstash/benches/bench_preprocess.py` compares speed. Single-threaded
-  Rust is about as fast as Pillow and multi-threaded OpenCV on large pictures,
-  and slower than OpenCV on WD14 for small ones.
+- `libpixlstash/benches/bench_preprocess.py` compares speed, per picture and
+  as throughput. Pillow's passes use vector instructions, with an AVX2 build
+  chosen at run time. WD14 reads its padded square a row at a time instead of
+  building it. Threads go across pictures (the `_batch` functions), not inside
+  one. See the crate's README for why.
 - Not done:
+  - Reading numpy's buffer in place. The copy in holds the GIL and costs about
+    as much as CLIP's resize on a 12-megapixel photo, which limits the batch
+    functions on large pictures.
   - Decoding. JPEG must match libjpeg-turbo's output exactly, so it stays in
     Pillow for now.
   - Wiring into the backend and shipping the native wheel with the desktop
     app.
-  - Threads, for the large-picture case.

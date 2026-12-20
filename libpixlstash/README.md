@@ -18,6 +18,9 @@ switch can be made knowing the stored vectors, tags and scores stay valid.
 | `preprocess::clip_preprocess` | `clip_service.preprocess_image`: CLIP's resize, crop and normalisation |
 | `preprocess::wd14_preprocess` | `ImageLoadingDatasetPrepper.preprocess_image`: WD14's padding and resize |
 
+From Python, `clip_preprocess_batch` and `wd14_preprocess_batch` prepare a
+list of pictures into one array, several pictures at a time.
+
 Decoding is not here yet. Pillow decodes JPEG with libjpeg-turbo, and a
 different decoder gives slightly different pixels, so decoding needs its own
 proof before it moves.
@@ -25,9 +28,32 @@ proof before it moves.
 Sizes are limited where Pillow limits them: an image may have at most
 178,956,970 pixels (twice Pillow's `MAX_IMAGE_PIXELS`) and a side of at most
 2^20. WD14 pads pictures with a long side of up to 32,768 pixels, whatever the
-pixel count of the square. Anything larger is a `ValueError`. Without these
-limits a request for an impossible size would abort the process, because Rust
-does not return an error when an allocation fails.
+pixel count of the square: it never builds the square, but reads it a row at a
+time. Anything larger is a `ValueError`. Without these limits a request for an
+impossible size would abort the process, because Rust does not return an error
+when an allocation fails.
+
+## Speed: vectors within a picture, threads across pictures
+
+- **Vector instructions.** Pillow's two passes are integer dot products. They
+  are written so the compiler vectorises them, and built twice on x86-64: for
+  any x86-64 CPU, and for AVX2, chosen at run time (`src/simd.rs`). The base
+  x86-64 set has no 32-bit vector multiply, so AVX2 more than halves them.
+  Integer sums do not depend on their order, so both builds give Pillow's
+  bytes; a test compares them. OpenCV's area resize sums floats, whose result
+  depends on the order, so it keeps OpenCV's order and stays scalar. It is
+  still a little faster than OpenCV on one thread.
+- **No copies WD14 does not need.** The Python code copies the picture to BGR
+  and then onto a white square before resizing. Here the resize reads the
+  square a row at a time, swapping and padding each row as it goes.
+- **Threads across pictures, not within one.** One picture's work is a few
+  milliseconds, and pictures are independent. So the batch functions give each
+  thread a whole picture, and each function releases the GIL, so the backend's
+  own loader threads run side by side too. Splitting one picture across
+  threads would add coordination for no gain in throughput.
+- **Not yet:** the picture is copied in from numpy while the GIL is held. For
+  a 12-megapixel photo that copy is about as long as CLIP's resize, and it
+  queues the batch's threads behind each other.
 
 ## Why byte for byte
 

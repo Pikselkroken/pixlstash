@@ -4,12 +4,20 @@ Run after building the module into the environment, from the repository root::
 
     python libpixlstash/benches/bench_preprocess.py
 
-Each step is timed on one thread for the same pictures, best of several runs,
-so the figures compare the code rather than the machine's load. OpenCV uses
-its own threads for a resize; the "1 thread" column turns those off.
+The first table times one picture at a time, best of several runs, so the
+figures compare the code rather than the machine's load. OpenCV uses its own
+threads for a resize; the "1 thread" column turns those off. libpixlstash uses
+one thread per picture.
+
+The second table is throughput: a batch of pictures prepared one after
+another, then several at a time on a thread per core. Python's several at a
+time is a thread pool, as the backend's WD14 loader uses; Pillow, OpenCV and
+libpixlstash all release the GIL while they work.
 """
 
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import libpixlstash
@@ -25,6 +33,7 @@ SIZES = {
     "thumbnail 512x512": (512, 512),
 }
 REPEATS = 7
+BATCH = 16
 
 
 def best(function, *args) -> float:
@@ -41,9 +50,7 @@ def main() -> None:
     rng = np.random.default_rng(0)
     print(f"{'picture':22} {'step':6} {'python':>9} {'py 1 thread':>12} {'rust':>8}")
     for label, (h, w) in SIZES.items():
-        yy, xx = np.mgrid[0:h, 0:w]
-        pixels = np.stack([xx % 256, yy % 256, (xx + yy) % 256], -1).astype(np.uint8)
-        pixels ^= rng.integers(0, 16, pixels.shape, np.uint8)
+        pixels = _pictures(rng, h, w)
         picture = Image.fromarray(pixels)
         cv2.setNumThreads(-1)
         clip_py = best(clip_preprocess_py, picture)
@@ -57,6 +64,52 @@ def main() -> None:
         print(
             f"{label:22} {'WD14':6} {wd14_py:8.1f}  {wd14_py_1:11.1f}  {wd14_rs:7.1f}"
         )
+
+    throughput(rng)
+
+
+def _pictures(rng, h: int, w: int) -> np.ndarray:
+    yy, xx = np.mgrid[0:h, 0:w]
+    pixels = np.stack([xx % 256, yy % 256, (xx + yy) % 256], -1).astype(np.uint8)
+    return pixels ^ rng.integers(0, 16, pixels.shape, np.uint8)
+
+
+def throughput(rng) -> None:
+    """Pictures per second for a batch, one at a time and several at a time."""
+    cores = os.cpu_count() or 1
+    print(f"\nthroughput, {BATCH} pictures, pictures per second ({cores} threads)")
+    print(
+        f"{'picture':22} {'step':6} {'python':>9} {'py pool':>9} {'rust':>8} {'rust batch':>11}"
+    )
+    cv2.setNumThreads(-1)
+    pool = ThreadPoolExecutor(max_workers=cores)
+    for label, (h, w) in SIZES.items():
+        pixels = [_pictures(rng, h, w) for _ in range(BATCH)]
+        pictures = [Image.fromarray(p) for p in pixels]
+        rate = lambda ms: BATCH / ms * 1000  # noqa: E731
+        for step, py_fn, rs_fn, rs_batch in (
+            (
+                "CLIP",
+                clip_preprocess_py,
+                libpixlstash.clip_preprocess,
+                libpixlstash.clip_preprocess_batch,
+            ),
+            (
+                "WD14",
+                ImageLoadingDatasetPrepper.preprocess_image,
+                libpixlstash.wd14_preprocess,
+                libpixlstash.wd14_preprocess_batch,
+            ),
+        ):
+            serial_py = best(lambda: [py_fn(p) for p in pictures])
+            pooled_py = best(lambda: list(pool.map(py_fn, pictures)))
+            serial_rs = best(lambda: [rs_fn(p) for p in pixels])
+            batch_rs = best(lambda: rs_batch(pixels))
+            print(
+                f"{label:22} {step:6} {rate(serial_py):9.0f} {rate(pooled_py):9.0f} "
+                f"{rate(serial_rs):8.0f} {rate(batch_rs):11.0f}"
+            )
+    pool.shutdown()
 
 
 if __name__ == "__main__":

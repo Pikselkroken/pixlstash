@@ -221,11 +221,15 @@ impl Image {
         if self.channels == 1 {
             return self.clone();
         }
-        let data = self
-            .data
-            .chunks_exact(self.channels)
-            .flat_map(|p| p.iter().rev().copied())
-            .collect();
+        let mut data = vec![0u8; self.data.len()];
+        for (dst, src) in data
+            .chunks_exact_mut(self.channels)
+            .zip(self.data.chunks_exact(self.channels))
+        {
+            for (d, &s) in dst.iter_mut().zip(src.iter().rev()) {
+                *d = s;
+            }
+        }
         Image {
             width: self.width,
             height: self.height,
@@ -247,6 +251,41 @@ impl Image {
             channels,
             data,
         }
+    }
+}
+
+/// Rows of an image, read one at a time.
+///
+/// A resize that reads its source through this can read an image that is
+/// never built whole, such as WD14's padded square: each row is made when it
+/// is asked for.
+pub(crate) trait Rows {
+    /// Pixels per row.
+    fn width(&self) -> usize;
+    /// Number of rows.
+    fn height(&self) -> usize;
+    /// Samples per pixel.
+    fn channels(&self) -> usize;
+    /// Row `y`, `width * channels` samples. A source that has to make the row
+    /// writes it into `scratch` and returns that; others ignore `scratch`.
+    fn row<'a>(&'a self, y: usize, scratch: &'a mut Vec<u8>) -> &'a [u8];
+}
+
+impl Rows for Image {
+    fn width(&self) -> usize {
+        self.width
+    }
+
+    fn height(&self) -> usize {
+        self.height
+    }
+
+    fn channels(&self) -> usize {
+        self.channels
+    }
+
+    fn row<'a>(&'a self, y: usize, _scratch: &'a mut Vec<u8>) -> &'a [u8] {
+        Image::row(self, y)
     }
 }
 

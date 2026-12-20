@@ -19,6 +19,7 @@
 //! passes. Do not "improve" any of it.
 
 use crate::image::{Image, ImageError, check_size};
+use crate::simd::Isa;
 
 /// The resampling filters Pillow offers for 8-bit images, less nearest
 /// neighbour, which Pillow carries out with a different code path.
@@ -201,34 +202,78 @@ fn resample_horizontal(
     offset: usize,
     rows: usize,
     coeffs: &Coefficients,
+    isa: Isa,
 ) -> Image {
     match src.channels() {
-        1 => horizontal::<1>(src, out_width, offset, rows, coeffs),
-        3 => horizontal::<3>(src, out_width, offset, rows, coeffs),
-        _ => horizontal::<4>(src, out_width, offset, rows, coeffs),
+        1 => horizontal::<1, 16>(src, out_width, offset, rows, coeffs, isa),
+        3 => horizontal::<3, 24>(src, out_width, offset, rows, coeffs, isa),
+        _ => horizontal::<4, 32>(src, out_width, offset, rows, coeffs, isa),
     }
 }
 
-/// [`resample_horizontal`] for `CN` channels, so the channel loop unrolls.
-fn horizontal<const CN: usize>(
+/// [`resample_horizontal`] for `CN` channels, summing `LANES` samples at a
+/// time.
+///
+/// Pillow sums each output pixel tap by tap, `CN` samples at a time. Here
+/// each tap's weight is repeated for each of its channels, so a pixel's
+/// window becomes one dot product of `xmax * CN` samples, taken `LANES` at a
+/// time: wide enough for vector instructions (see [`crate::simd`]). `LANES` is a
+/// multiple of `CN`, so lane `j` always holds channel `j % CN`.
+///
+/// The sums are integers, and integer addition does not depend on its order,
+/// so the result is Pillow's to the bit. The additions wrap, as the hardware
+/// does: the total fits an `i32` whatever the order, so a partial sum that
+/// wrapped comes back.
+fn horizontal<const CN: usize, const LANES: usize>(
     src: &Image,
     out_width: usize,
     offset: usize,
     rows: usize,
     coeffs: &Coefficients,
+    isa: Isa,
 ) -> Image {
-    let mut out = vec![0u8; out_width * rows * CN];
     let half = 1i32 << (PRECISION_BITS - 1);
+    // Per output pixel: the weights repeated per channel, padded with zeros
+    // to whole chunks of LANES samples.
+    let chunks = (coeffs.ksize * CN).div_ceil(LANES);
+    let stride = chunks * LANES;
+    let mut expanded = vec![0i32; out_width * stride];
+    let mut used = vec![0usize; out_width];
+    for xx in 0..out_width {
+        let (_, xmax) = coeffs.bounds[xx];
+        let k = &coeffs.weights[xx * coeffs.ksize..xx * coeffs.ksize + xmax];
+        let dst = &mut expanded[xx * stride..(xx + 1) * stride];
+        for (t, &w) in k.iter().enumerate() {
+            dst[t * CN..(t + 1) * CN].fill(w);
+        }
+        used[xx] = (xmax * CN).div_ceil(LANES);
+    }
+
+    let line_len = src.width() * CN;
+    let mut out = vec![0u8; out_width * rows * CN];
     for (yy, out_line) in out.chunks_exact_mut(out_width * CN).enumerate() {
         let line = src.row(yy + offset);
         for (xx, out_px) in out_line.chunks_exact_mut(CN).enumerate() {
             let (xmin, xmax) = coeffs.bounds[xx];
-            let k = &coeffs.weights[xx * coeffs.ksize..xx * coeffs.ksize + xmax];
-            let pixels = &line[xmin * CN..(xmin + xmax) * CN];
+            let start = xmin * CN;
+            let n = used[xx];
             let mut ss = [half; CN];
-            for (px, &w) in pixels.chunks_exact(CN).zip(k) {
-                for c in 0..CN {
-                    ss[c] += i32::from(px[c]) * w;
+            if start + n * LANES <= line_len {
+                let pixels = &line[start..start + n * LANES];
+                let weights = &expanded[xx * stride..xx * stride + n * LANES];
+                let acc = isa.dot::<LANES>(pixels, weights);
+                for (j, &a) in acc.iter().enumerate() {
+                    ss[j % CN] = ss[j % CN].wrapping_add(a);
+                }
+            } else {
+                // Near the right edge the padded window would run past the
+                // row: sum tap by tap, as Pillow does.
+                let k = &coeffs.weights[xx * coeffs.ksize..xx * coeffs.ksize + xmax];
+                let pixels = &line[start..start + xmax * CN];
+                for (px, &w) in pixels.chunks_exact(CN).zip(k) {
+                    for c in 0..CN {
+                        ss[c] = ss[c].wrapping_add(i32::from(px[c]) * w);
+                    }
                 }
             }
             for c in 0..CN {
@@ -244,7 +289,7 @@ fn horizontal<const CN: usize>(
 /// Pillow sums each output sample down its column. This sums whole rows at a
 /// time, which reads memory in order. Integer sums do not depend on their
 /// order, so the bytes are the same.
-fn resample_vertical(src: &Image, out_height: usize, coeffs: &Coefficients) -> Image {
+fn resample_vertical(src: &Image, out_height: usize, coeffs: &Coefficients, isa: Isa) -> Image {
     let channels = src.channels();
     let stride = src.width() * channels;
     let mut out = vec![0u8; stride * out_height];
@@ -255,9 +300,7 @@ fn resample_vertical(src: &Image, out_height: usize, coeffs: &Coefficients) -> I
         let k = &coeffs.weights[yy * coeffs.ksize..yy * coeffs.ksize + ymax];
         acc.fill(half);
         for (y, &w) in k.iter().enumerate() {
-            for (a, &v) in acc.iter_mut().zip(src.row(y + ymin)) {
-                *a += i32::from(v) * w;
-            }
+            isa.mul_add_row(&mut acc, src.row(y + ymin), w);
         }
         for (slot, &a) in out_line.iter_mut().zip(&acc) {
             *slot = clip8(a);
@@ -383,6 +426,17 @@ pub fn resample(
     height: usize,
     filter: Filter,
 ) -> Result<Image, ImageError> {
+    resample_with(src, width, height, filter, Isa::detect())
+}
+
+/// [`resample`] with the kernels of `isa`, so the tests can run both builds.
+fn resample_with(
+    src: &Image,
+    width: usize,
+    height: usize,
+    filter: Filter,
+    isa: Isa,
+) -> Result<Image, ImageError> {
     check_size(width, height)?;
     // Pillow's default box is the whole image, as floats.
     let bbox = [0f32, 0f32, src.width() as f32, src.height() as f32];
@@ -439,6 +493,7 @@ pub fn resample(
                 ybox_first,
                 ybox_last - ybox_first,
                 h,
+                isa,
             ));
         }
         if need_vertical {
@@ -447,16 +502,17 @@ pub fn resample(
                 current.as_ref().unwrap_or(src),
                 height,
                 v,
+                isa,
             ));
         }
     } else {
         if need_vertical {
             let v = vertical.as_ref().expect("computed above");
-            current = Some(resample_vertical(src, height, v));
+            current = Some(resample_vertical(src, height, v, isa));
         }
         if let Some(h) = &horizontal {
             let input = current.as_ref().unwrap_or(src);
-            current = Some(resample_horizontal(input, width, 0, height, h));
+            current = Some(resample_horizontal(input, width, 0, height, h, isa));
         }
     }
     Ok(current.unwrap_or_else(|| src.clone()))
@@ -465,6 +521,40 @@ pub fn resample(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_portable_and_detected_kernels_give_the_same_bytes() {
+        // On a CPU with AVX2 this compares the two builds; elsewhere both
+        // calls run the portable one.
+        let mut s = 99u32;
+        for &(w, h, cn, ow, oh) in &[
+            (4000, 7, 3, 298, 7),
+            (301, 250, 1, 37, 40),
+            (97, 503, 4, 200, 31),
+            (640, 480, 3, 1280, 960),
+        ] {
+            let data = (0..w * h * cn)
+                .map(|_| {
+                    s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (s >> 24) as u8
+                })
+                .collect();
+            let img = Image::new(w, h, cn, data).unwrap();
+            for filter in [
+                Filter::Box,
+                Filter::Bilinear,
+                Filter::Hamming,
+                Filter::Bicubic,
+                Filter::Lanczos,
+            ] {
+                assert_eq!(
+                    resample_with(&img, ow, oh, filter, Isa::portable()).unwrap(),
+                    resample_with(&img, ow, oh, filter, Isa::detect()).unwrap(),
+                    "{w}x{h}x{cn} to {ow}x{oh} {filter:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn clip8_matches_pillows_table() {

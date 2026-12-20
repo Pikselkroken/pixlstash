@@ -24,7 +24,7 @@
 //! paths (checked against `cv2` with both switched off), so the plain C++ is
 //! what is ported.
 
-use crate::image::{Image, ImageError, check_size};
+use crate::image::{Image, ImageError, Rows, check_size};
 
 /// OpenCV's `cvRound` for a `double` or `float`: round half to even, as the
 /// SSE conversion it compiles to does.
@@ -62,10 +62,29 @@ fn saturate_i16(v: f32) -> i16 {
 ///
 /// [`ImageError::Size`] for a zero or oversized target side.
 pub fn resize_area(src: &Image, width: usize, height: usize) -> Result<Image, ImageError> {
+    if (width, height) == (src.width(), src.height()) {
+        check_size(width, height)?;
+        return Ok(src.clone());
+    }
+    resize_area_rows(src, width, height)
+}
+
+/// [`resize_area`] for a source read row by row, which need never exist
+/// whole.
+pub(crate) fn resize_area_rows<R: Rows>(
+    src: &R,
+    width: usize,
+    height: usize,
+) -> Result<Image, ImageError> {
     check_size(width, height)?;
     let (sw, sh) = (src.width(), src.height());
     if (width, height) == (sw, sh) {
-        return Ok(src.clone());
+        let mut out = Vec::with_capacity(sw * sh * src.channels());
+        let mut scratch = Vec::new();
+        for y in 0..sh {
+            out.extend_from_slice(src.row(y, &mut scratch));
+        }
+        return Ok(Image::from_parts(sw, sh, src.channels(), out));
     }
     // cv::resize hands hal::resize these, and hal::resize recomputes the
     // destination size from them.
@@ -105,23 +124,26 @@ pub fn resize_area(src: &Image, width: usize, height: usize) -> Result<Image, Im
 }
 
 /// `resizeAreaFast_<uchar, int>`: the source is shrunk by whole numbers.
-fn area_fast(src: &Image, width: usize, height: usize, scale_x: usize, scale_y: usize) -> Image {
+///
+/// Its sums are integers, so the order of the additions does not matter.
+fn area_fast<R: Rows>(
+    src: &R,
+    width: usize,
+    height: usize,
+    scale_x: usize,
+    scale_y: usize,
+) -> Image {
     let cn = src.channels();
     let (sw, sh) = (src.width() * cn, src.height());
-    let data = src.data();
-    let src_step = sw;
     let area = scale_x * scale_y;
     let scale = 1.0f32 / area as f32;
     let dwidth1 = (src.width() / scale_x) * cn;
     let dw = width * cn;
-    // Element offsets of a block's pixels from its top-left sample.
-    let ofs: Vec<usize> = (0..scale_y)
-        .flat_map(|sy| (0..scale_x).map(move |sx| sy * src_step + sx * cn))
-        .collect();
     let xofs: Vec<usize> = (0..dw).map(|i| scale_x * (i / cn) * cn + i % cn).collect();
     // OpenCV's vector op: 2 x 2 blocks of 1, 3 or 4 channels, with rounding.
     let fast_mode = scale_x == 2 && scale_y == 2 && (cn == 1 || cn == 3 || cn == 4);
 
+    let mut scratch = vec![Vec::new(); scale_y];
     let mut out = vec![0u8; dw * height];
     for dy in 0..height {
         let d = &mut out[dy * dw..(dy + 1) * dw];
@@ -129,24 +151,35 @@ fn area_fast(src: &Image, width: usize, height: usize, scale_x: usize, scale_y: 
         if sy0 >= sh {
             continue; // the row stays 0
         }
+        // The block's rows; fewer at the bottom edge.
+        let rows: Vec<&[u8]> = scratch
+            .iter_mut()
+            .take(scale_y.min(sh - sy0))
+            .enumerate()
+            .map(|(i, s)| src.row(sy0 + i, s))
+            .collect();
         let w = if sy0 + scale_y <= sh { dwidth1 } else { 0 };
-        let row0 = sy0 * src_step;
         let mut dx = 0;
         if fast_mode && w > 0 {
-            let row1 = row0 + src_step;
+            let (r0, r1) = (rows[0], rows[1]);
             while dx < w {
                 let index = (dx / cn) * cn * 2 + dx % cn;
-                let s = u32::from(data[row0 + index])
-                    + u32::from(data[row0 + index + cn])
-                    + u32::from(data[row1 + index])
-                    + u32::from(data[row1 + index + cn]);
+                let s = u32::from(r0[index])
+                    + u32::from(r0[index + cn])
+                    + u32::from(r1[index])
+                    + u32::from(r1[index + cn]);
                 d[dx] = ((s + 2) >> 2) as u8;
                 dx += 1;
             }
         }
         while dx < w {
-            let base = row0 + xofs[dx];
-            let sum: i32 = ofs.iter().map(|&o| i32::from(data[base + o])).sum();
+            let base = xofs[dx];
+            let mut sum = 0i32;
+            for row in &rows {
+                for sx in 0..scale_x {
+                    sum += i32::from(row[base + sx * cn]);
+                }
+            }
             d[dx] = saturate_u8(sum as f32 * scale);
             dx += 1;
         }
@@ -155,17 +188,13 @@ fn area_fast(src: &Image, width: usize, height: usize, scale_x: usize, scale_y: 
             let sx0 = xofs[dx];
             let mut sum = 0i32;
             let mut count = 0i32;
-            for sy in 0..scale_y {
-                if sy0 + sy >= sh {
-                    break;
-                }
-                let row = (sy0 + sy) * src_step + sx0;
+            for row in &rows {
                 let mut sx = 0;
                 while sx < scale_x * cn {
                     if sx0 + sx >= sw {
                         break;
                     }
-                    sum += i32::from(data[row + sx]);
+                    sum += i32::from(row[sx0 + sx]);
                     count += 1;
                     sx += cn;
                 }
@@ -222,7 +251,7 @@ fn area_table(ssize: usize, dsize: usize, cn: usize, scale: f64) -> Vec<Decimate
 }
 
 /// `resizeArea_<uchar, float>`: any shrink that is not by whole numbers.
-fn area(src: &Image, width: usize, height: usize, scale_x: f64, scale_y: f64) -> Image {
+fn area<R: Rows>(src: &R, width: usize, height: usize, scale_x: f64, scale_y: f64) -> Image {
     let cn = src.channels();
     let dw = width * cn;
     let xtab = area_table(src.width(), width, cn, scale_x);
@@ -235,10 +264,11 @@ fn area(src: &Image, width: usize, height: usize, scale_x: f64, scale_y: f64) ->
             *slot = saturate_u8(v);
         }
     };
+    let mut scratch = Vec::new();
     let mut prev_dy = ytab[0].di;
     for entry in &ytab {
         let beta = entry.alpha;
-        let row = src.row(entry.si);
+        let row = src.row(entry.si, &mut scratch);
         buf.fill(0.0);
         match cn {
             1 => accumulate_row::<1>(row, &xtab, &mut buf),
@@ -279,8 +309,8 @@ const COEF_SCALE: i32 = 1 << COEF_BITS;
 
 /// `INTER_AREA` when either side grows: OpenCV's fixed-point linear resize,
 /// with the weights computed the area way.
-fn linear_area_mode(
-    src: &Image,
+fn linear_area_mode<R: Rows>(
+    src: &R,
     width: usize,
     height: usize,
     scale_x: f64,
@@ -361,10 +391,11 @@ fn linear_area_mode(
     };
 
     let mut out = vec![0u8; dw * height];
+    let mut scratch = Vec::new();
     for dy in 0..height {
         let sy0 = yofs[dy];
-        let s0 = hresize(src.row(clip(sy0, 0, sh) as usize));
-        let s1 = hresize(src.row(clip(sy0 + 1, 0, sh) as usize));
+        let s0 = hresize(src.row(clip(sy0, 0, sh) as usize, &mut scratch));
+        let s1 = hresize(src.row(clip(sy0 + 1, 0, sh) as usize, &mut scratch));
         let b0 = i32::from(ibeta[dy * 2]);
         let b1 = i32::from(ibeta[dy * 2 + 1]);
         // The `VResizeLinear` specialisation for 8 bits, which drops four bits
