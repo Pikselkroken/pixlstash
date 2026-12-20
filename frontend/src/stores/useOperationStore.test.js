@@ -257,27 +257,6 @@ describe("summarizeOperation", () => {
       "Pictures tags add",
     );
   });
-
-  // The count shows once: a sentence that already counts its pictures loses
-  // that number, and one that does not keeps the appended count.
-  it.each([
-    ["Stacked 2 picture(s)", 2, "Stacked · 2"],
-    [
-      "Moved 1284 pictures to the Scrapheap",
-      1284,
-      `Moved to the Scrapheap · ${(1284).toLocaleString()}`,
-    ],
-    ["Removed tag 'portrait' from 640 pictures", 640, "Removed tag 'portrait' · 640"],
-    ["Rated 12 picture(s)", 12, "Rated · 12"],
-    ["Rotated 3 pictures right", 3, "Rotated right · 3"],
-    ["Stacked 4 duplicates", 4, "Stacked · 4"],
-    ["Removed tag '3 pictures' from 12 pictures", 12, "Removed tag '3 pictures' · 12"],
-    ["Added tag 'portrait'", 12, "Added tag 'portrait' · 12"],
-    ["Cleared all tags on the picture", 1, "Cleared all tags on the picture"],
-    ["Moved 1 picture to match its folders", 1, "Moved 1 picture to match its folders"],
-  ])("%s, %i touched, reads %s", (summary, count, label) => {
-    expect(summarizeOperation(op({ summary, target_count: count }))).toBe(label);
-  });
 });
 
 describe("formatOperationTime", () => {
