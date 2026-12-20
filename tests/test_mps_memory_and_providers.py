@@ -58,6 +58,7 @@ from pixlstash.utils.accelerator import (
     normalise_device,
     onnx_execution_providers,
     resolve_device,
+    runs_on_cpu,
 )
 from pixlstash.utils.vram_utils import (
     empty_device_cache,
@@ -479,6 +480,22 @@ def test_forcing_cpu_pins_the_cpu_provider():
         CPU, ["CoreMLExecutionProvider", "CPUExecutionProvider"]
     )
     assert providers == ["CPUExecutionProvider"]
+
+
+@pytest.mark.parametrize(
+    "providers, expected",
+    [
+        (["CPUExecutionProvider"], True),
+        ([], True),
+        ([("CUDAExecutionProvider", {}), "CPUExecutionProvider"], False),
+        (["CoreMLExecutionProvider", "CPUExecutionProvider"], False),
+    ],
+    ids=["cpu", "empty", "cuda", "coreml-by-name"],
+)
+def test_a_session_runs_on_the_cpu_only_when_the_cpu_comes_first(providers, expected):
+    """An accelerated list ends in the CPU as its fallback, so the CPU's
+    memory settings are for lists that start with it."""
+    assert runs_on_cpu(providers) is expected
 
 
 def test_the_coreml_cache_lives_under_the_user_cache_directory():

@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import onnxruntime as ort
 import pytest
 from PIL import Image
 
@@ -143,6 +144,37 @@ def base_model():
         spec["model"], list(runtime.ONNX_FILES), spec["revision"]
     )
     return runtime.Florence2Onnx(paths, ["CPUExecutionProvider"], spec["stage_depths"])
+
+
+@pytest.mark.parametrize(
+    "providers, lean",
+    [
+        (["CPUExecutionProvider"], True),
+        ([("CUDAExecutionProvider", {}), "CPUExecutionProvider"], False),
+        ([("CoreMLExecutionProvider", {}), "CPUExecutionProvider"], False),
+    ],
+    ids=["cpu", "cuda", "coreml"],
+)
+def test_cpu_sessions_run_without_the_arena_and_the_memory_pattern(providers, lean):
+    """Both kept memory for every shape the decoder saw: 9.5 GB for eight
+    pictures on the base model, against 4.3 GB without them."""
+    options = runtime._session_options(ort, providers)
+
+    assert options.enable_cpu_mem_arena is not lean
+    assert options.enable_mem_pattern is not lean
+
+
+def test_every_session_of_a_cpu_model_is_lean(base_model):
+    sessions = [
+        base_model._vision,
+        base_model._embed,
+        base_model._encoder,
+        base_model._decoder,
+    ]
+    for session in sessions:
+        options = session.get_session_options()
+        assert options.enable_cpu_mem_arena is False
+        assert options.enable_mem_pattern is False
 
 
 def _close_enough(got, want, size: tuple[int, int]) -> bool:

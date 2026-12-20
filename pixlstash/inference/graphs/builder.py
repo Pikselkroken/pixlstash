@@ -33,14 +33,18 @@ class GraphBuilder:
     the way the PyTorch ``forward`` they copy does. Weights are numpy arrays
     in PyTorch's layout; each method converts them where ONNX wants another.
 
+    The weights go straight into the model being built, so the builder holds
+    one copy of them. A list of tensors handed to ``helper.make_graph`` and
+    then ``helper.make_model`` would be copied twice more, and the checker
+    a third time: for the 86M-parameter tagger, 1 GB on top of its 344 MB.
+
     Attributes:
         nodes: The graph's nodes, in order.
-        initializers: The graph's constant tensors.
     """
 
     def __init__(self) -> None:
         self.nodes: list[onnx.NodeProto] = []
-        self.initializers: list[onnx.TensorProto] = []
+        self._model = onnx.ModelProto()
         self._inputs: list[onnx.ValueInfoProto] = []
         self._outputs: list[onnx.ValueInfoProto] = []
         self._ids = itertools.count()
@@ -73,7 +77,9 @@ class GraphBuilder:
         if array.dtype == np.float64:
             array = array.astype(np.float32)
         name = name or f"c{next(self._ids)}"
-        self.initializers.append(numpy_helper.from_array(array, name))
+        self._model.graph.initializer.add().CopyFrom(
+            numpy_helper.from_array(array, name)
+        )
         return name
 
     def op(self, op_type: str, *inputs: str, **attributes) -> str:
@@ -83,13 +89,19 @@ class GraphBuilder:
         return out
 
     def model(self, name: str) -> onnx.ModelProto:
-        """The finished model, checked by ONNX's own checker."""
-        graph = helper.make_graph(
-            self.nodes, name, self._inputs, self._outputs, self.initializers
-        )
-        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)])
+        """The finished model, checked by ONNX's own checker.
+
+        The builder hands its model over and starts again empty, so call this
+        once, after the last layer.
+        """
+        model, self._model = self._model, onnx.ModelProto()
         model.ir_version = 8
-        onnx.checker.check_model(model)
+        model.opset_import.append(helper.make_opsetid("", OPSET))
+        model.graph.name = name
+        model.graph.node.extend(self.nodes)
+        model.graph.input.extend(self._inputs)
+        model.graph.output.extend(self._outputs)
+        onnx.checker.check_model(_skeleton(model))
         return model
 
     # ------------------------------------------------------------------
@@ -277,6 +289,27 @@ class Weights:
                 f"{len(unused)} tensor(s) in the weight file are not part of "
                 f"this network, such as {unused[:3]}"
             )
+
+
+def _skeleton(model: onnx.ModelProto) -> onnx.ModelProto:
+    """*model* with each initializer turned into a graph input of its shape.
+
+    The checker serialises the model it checks and parses it again in C++, two
+    copies of every weight. The weights are written by ``from_array`` and
+    cannot disagree with their own shapes, so it checks the graph without them.
+    """
+    skeleton = onnx.ModelProto()
+    skeleton.ir_version = model.ir_version
+    skeleton.opset_import.extend(model.opset_import)
+    skeleton.graph.name = model.graph.name
+    skeleton.graph.node.extend(model.graph.node)
+    skeleton.graph.input.extend(model.graph.input)
+    skeleton.graph.output.extend(model.graph.output)
+    skeleton.graph.input.extend(
+        helper.make_tensor_value_info(tensor.name, tensor.data_type, tensor.dims)
+        for tensor in model.graph.initializer
+    )
+    return skeleton
 
 
 def session(model: onnx.ModelProto, providers: list, options=None):

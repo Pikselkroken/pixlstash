@@ -26,7 +26,7 @@ import onnx
 from PIL import Image
 
 from pixlstash.inference.graphs.builder import GraphBuilder, Weights, session
-from pixlstash.utils.accelerator import SHAPE_COMPILING_PROVIDERS
+from pixlstash.utils.accelerator import SHAPE_COMPILING_PROVIDERS, runs_on_cpu
 
 #: The trainer's normalisation (torchvision's ImageNet values).
 IMAGE_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -34,6 +34,11 @@ IMAGE_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 #: ``nn.LayerNorm``'s default, which the trainer's head uses.
 HEAD_LAYER_NORM_EPS = 1e-5
+
+#: Pictures per run on the CPU. Each layer holds its attention scores for the
+#: whole batch: 650 MB for eight 576 px pictures, twice over around the
+#: softmax. The CPU runs two at a time no slower per picture than eight.
+CPU_BATCH = 2
 
 
 def prefix_tokens(config: dict) -> int:
@@ -43,6 +48,11 @@ def prefix_tokens(config: dict) -> int:
 
 class Dinov3Tagger:
     """A loaded tagger checkpoint: its session and its head's weights.
+
+    On the CPU the session runs without ONNX Runtime's memory arena and
+    without prepacked weights. The arena keeps the largest batch's memory for
+    good, and prepacking keeps a second copy of every weight. Neither made the
+    tagger faster on the CPU; together they cost 1.8 GB.
 
     Attributes:
         config: The checkpoint's config.
@@ -62,7 +72,9 @@ class Dinov3Tagger:
         self._prefix = prefix_tokens(config)
         self._patch = int(config["patch_size"])
         self._rope: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
-        self._session = session(build_dinov3_tagger(config, tensors), providers)
+        self._session = session(
+            build_dinov3_tagger(config, tensors), providers, _options(providers)
+        )
 
     @classmethod
     def from_files(
@@ -102,8 +114,12 @@ class Dinov3Tagger:
         if pad_to is not None and pad_to > count:
             padding = np.zeros((pad_to - count, *values.shape[1:]), values.dtype)
             values = np.concatenate([values, padding])
-        (logits,) = self._session.run(["logits"], self._feed(values))
-        return logits[:count]
+        step = CPU_BATCH if runs_on_cpu(self.providers) else len(values)
+        parts = [
+            self._session.run(["logits"], self._feed(values[start : start + step]))[0]
+            for start in range(0, len(values), step)
+        ]
+        return np.concatenate(parts)[:count]
 
     def cam(self, values: np.ndarray, label: int) -> np.ndarray:
         """The Grad-CAM map of one label for one picture, ``(rows, cols)``.
@@ -434,3 +450,16 @@ def _rotate(
     rotated = g.op("Concat", g.op("Neg", second_half), first_half, axis=-1)
     turned = g.op("Add", g.op("Mul", patches, cos), g.op("Mul", rotated, sin))
     return g.op("Concat", head, turned, axis=2)
+
+
+def _options(providers: list):
+    """``SessionOptions`` for the CPU's memory, or ``None`` on a device."""
+    if not runs_on_cpu(providers):
+        return None
+    # Local import: see backend_architecture §3, "ML import discipline".
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.enable_cpu_mem_arena = False
+    options.add_session_config_entry("session.disable_prepacking", "1")
+    return options

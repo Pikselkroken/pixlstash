@@ -790,6 +790,22 @@ def without_shape_compiling(providers: list) -> list:
     return kept or ["CPUExecutionProvider"]
 
 
+def runs_on_cpu(providers: list) -> bool:
+    """Whether ONNX Runtime will run a session over *providers* on the CPU.
+
+    That is when the CPU comes first: an accelerated list ends in it only as
+    the fallback for ops the accelerator lacks. A caller then picks
+    ``SessionOptions`` for the CPU's memory rather than a device's.
+
+    Args:
+        providers: A list from :func:`onnx_execution_providers`.
+    """
+    if not providers:
+        return True
+    first = providers[0]
+    return (first if isinstance(first, str) else first[0]) == "CPUExecutionProvider"
+
+
 #: torch's own default MPS high-water mark, as a multiple of Metal's
 #: recommended working set. It is deliberately *above* the recommendation, and
 #: on an 8 GiB machine 1.7x lands above physical RAM.

@@ -34,7 +34,7 @@ from pixlstash.inference import depth
 from pixlstash.inference.graphs import float16
 from pixlstash.inference.graphs import dinov3
 from pixlstash.inference.graphs.bisenet import build_bisenet
-from pixlstash.inference.graphs.builder import session
+from pixlstash.inference.graphs.builder import GraphBuilder, session
 from pixlstash.inference.graphs.segformer import build_segformer, upsample_argmax
 
 REFERENCE = Path(__file__).parent / "regression" / "onnx_graphs_reference.json"
@@ -203,6 +203,33 @@ def test_dinov3_tagger_drops_the_padding_it_adds(reference):
     assert np.allclose(padded, tagger.logits(x), atol=1e-5)
 
 
+def test_dinov3_tagger_runs_the_cpu_in_pairs_without_the_arena_or_prepacking(
+    reference, monkeypatch
+):
+    """On the CPU a batch of eight held 1.3 GB of attention scores, the arena
+    kept it, and prepacking copied every weight. Pairs give the same logits."""
+    case, tensors = _dinov3(reference)
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, CPU)
+    options = tagger._session.get_session_options()
+    assert options.enable_cpu_mem_arena is False
+    assert options.get_session_config_entry("session.disable_prepacking") == "1"
+
+    x = seeded_input([5, 3, 64, 64], 22)
+    (whole,) = tagger._session.run(["logits"], tagger._feed(x))
+    run = tagger._session.run
+    batches = []
+
+    def recording(names, feed):
+        batches.append(len(feed["pixel_values"]))
+        return run(names, feed)
+
+    monkeypatch.setattr(tagger._session, "run", recording)
+    logits = tagger.logits(x)
+
+    assert batches == [2, 2, 1]
+    assert np.allclose(logits, whole, atol=1e-5)
+
+
 def test_a_dinov3_checkpoint_with_a_weight_left_over_is_refused(reference):
     case, tensors = _dinov3(reference)
     tensors["classifier.1.weight"] = np.zeros((2,), np.float32)
@@ -241,6 +268,36 @@ def test_dinov3_pixel_values_are_normalised_rgb_in_channel_order():
     assert values.dtype == np.float32
     expected = (np.array(colour) / 255.0 - dinov3.IMAGE_MEAN) / dinov3.IMAGE_STD
     assert np.allclose(values[0, :, 7, 11], expected, atol=1e-6)
+
+
+# The builder ---------------------------------------------------------------
+
+
+def test_the_builder_hands_over_its_one_copy_of_the_weights():
+    """The builder writes each weight into the model once and keeps none."""
+    g = GraphBuilder()
+    x = g.input("x", [1, 2])
+    weight = g.const(np.array([[1.0, 2.0], [3.0, 4.0]], np.float32))
+    g.output(g.op("MatMul", x, weight), "y", [1, 2])
+
+    model = g.model("matmul")
+
+    assert [t.name for t in model.graph.initializer] == [weight]
+    assert len(g._model.graph.initializer) == 0
+    (y,) = session(model, CPU).run(None, {"x": np.ones((1, 2), np.float32)})
+    assert y.tolist() == [[4.0, 6.0]]
+
+
+def test_the_builder_still_checks_a_graph_it_checks_without_the_weights():
+    """The checker sees each weight as an input of its shape, so a node that
+    reads a value nothing defines still fails before ONNX Runtime sees it."""
+    g = GraphBuilder()
+    x = g.input("x", [1, 2])
+    g.const(np.ones((2, 2), np.float32))
+    g.output(g.op("MatMul", x, "nowhere"), "y", [1, 2])
+
+    with pytest.raises(onnx.checker.ValidationError, match="nowhere"):
+        g.model("broken")
 
 
 # float16 -----------------------------------------------------------------

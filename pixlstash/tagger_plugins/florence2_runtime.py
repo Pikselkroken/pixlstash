@@ -22,6 +22,8 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image
 
+from pixlstash.utils.accelerator import runs_on_cpu
+
 logger = logging.getLogger(__name__)
 
 #: The files one variant needs, in the order :class:`Florence2Onnx` takes them.
@@ -355,7 +357,7 @@ class Florence2Onnx:
         from tokenizers import Tokenizer
 
         vision, embed, encoder, decoder, tokenizer = paths
-        vision_options = ort.SessionOptions()
+        vision_options = _session_options(ort, providers)
         # The session reads these when it is built; keep them alive with it.
         self._scale_values = []
         for name, scale in channel_attention_scales(stage_depths).items():
@@ -366,9 +368,21 @@ class Florence2Onnx:
             vision, sess_options=vision_options, providers=providers
         )
         text_providers = text_providers or providers
-        self._embed = ort.InferenceSession(embed, providers=text_providers)
-        self._encoder = ort.InferenceSession(encoder, providers=text_providers)
-        self._decoder = ort.InferenceSession(decoder, providers=text_providers)
+        self._embed = ort.InferenceSession(
+            embed,
+            sess_options=_session_options(ort, text_providers),
+            providers=text_providers,
+        )
+        self._encoder = ort.InferenceSession(
+            encoder,
+            sess_options=_session_options(ort, text_providers),
+            providers=text_providers,
+        )
+        self._decoder = ort.InferenceSession(
+            decoder,
+            sess_options=_session_options(ort, text_providers),
+            providers=text_providers,
+        )
         self._tokenizer = Tokenizer.from_file(tokenizer)
         names = [i.name for i in self._decoder.get_inputs()]
         self._past_names = [n for n in names if n.startswith("past_key_values.")]
@@ -587,3 +601,23 @@ class Florence2Onnx:
         # The best finished beam per picture, cut to the longest of them.
         length = decoder_prompt_len + int(generated[:, 0].max())
         return sequences[:, 0, :length]
+
+
+def _session_options(ort, providers: list):
+    """``SessionOptions`` for one Florence-2 session over *providers*.
+
+    On the CPU the session runs without ONNX Runtime's memory arena and its
+    memory pattern. Both keep memory sized for every shape seen so far, and
+    the decoder sees a new shape at every step. With them, the base model
+    took 9.5 GB for a batch of eight pictures; without them, 4.3 GB, at about
+    the same speed.
+
+    Args:
+        ort: The ``onnxruntime`` module, which the caller imports.
+        providers: The session's provider list.
+    """
+    options = ort.SessionOptions()
+    if runs_on_cpu(providers):
+        options.enable_cpu_mem_arena = False
+        options.enable_mem_pattern = False
+    return options
