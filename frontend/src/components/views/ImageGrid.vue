@@ -5072,7 +5072,11 @@ async function runRotate(pictureIds, direction) {
   if (!failure || turned) {
     // The note is armed immediately before the refresh that narrates the
     // action, so the two arrive together.
-    operationStore.noteNextReceipt(ROTATE_OP_TYPE, rotateSkipNote(outcome));
+    operationStore.noteNextReceipt(
+      ROTATE_OP_TYPE,
+      rotateSkipNote(outcome),
+      batchId,
+    );
     operationStore.refresh();
   }
   if (failure) {

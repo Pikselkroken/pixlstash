@@ -267,6 +267,8 @@ describe("a rotate spanning multiple requests", () => {
     // One receipt counts what all three requests left alone.
     expect(note).toHaveBeenCalledTimes(1);
     expect(note.mock.calls[0][1]).toContain("3 left as they are");
+    // The batch lets the note reach a pill an early request already raised.
+    expect(note.mock.calls[0][2]).toBe(batchIds[0]);
     expect(turnedCards()).toBe(447);
     expect(wrapper.vm.rotatingIconFor({ id: 450 })).toBeNull();
   });

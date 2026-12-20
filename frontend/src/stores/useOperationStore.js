@@ -638,13 +638,30 @@ export const useOperationStore = defineStore("operation", () => {
    * the note and the operation it describes arrive together. A blank note
    * clears any armed one rather than queueing an empty sentence.
    *
+   * An action sent as several requests under one batch can be narrated by a
+   * picture event before its last request answers. Given that batch, a note
+   * arriving after its pill is up is written onto the pill instead.
+   *
    * @param {string} opType - the dotted op type the note belongs to.
    * @param {string} note - the sentence, already worded for the user.
+   * @param {string|null} [batchId=null] - the action's batch, if it has one.
    * @returns {void}
    */
-  function noteNextReceipt(opType, note) {
+  function noteNextReceipt(opType, note, batchId = null) {
     const text = String(note ?? "").trim();
-    pendingReceiptNote = text ? { opType: String(opType ?? ""), note: text } : null;
+    const type = String(opType ?? "");
+    const live = receipt.value;
+    if (
+      batchId != null &&
+      live?.mode === "did" &&
+      live.batchId === batchId &&
+      live.opType === type
+    ) {
+      receipt.value = { ...live, note: text };
+      pendingReceiptNote = null;
+      return;
+    }
+    pendingReceiptNote = text ? { opType: type, note: text } : null;
   }
 
   /**
@@ -663,6 +680,8 @@ export const useOperationStore = defineStore("operation", () => {
       entry.batchId != null &&
       live.batchId === entry.batchId &&
       live.level === entry.level;
+    // The pill's second sentence belongs to the whole batch.
+    if (grew && !entry.note && live.note) entry.note = live.note;
     receipt.value = entry;
     armReceiptTimer(entry.durationMs);
     if (!grew) {
