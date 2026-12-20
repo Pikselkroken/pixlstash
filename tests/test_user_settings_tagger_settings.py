@@ -172,6 +172,43 @@ def test_patch_rejects_unknown_param():
         apply_user_config_patch(user, patch)
 
 
+@pytest.mark.parametrize(
+    "plugin, param, value, message",
+    [
+        # 35 typed for 0.35: no tag could ever reach it.
+        ("wd14", "threshold", 35, "Confidence threshold must be between 0.01 and 1"),
+        # An emptied box: every tagging run would fail on it.
+        ("wd14", "threshold", "", "Confidence threshold must be a number"),
+        ("wd14", "threshold", None, "Confidence threshold must be a number"),
+        # Named in percent, as the form shows it.
+        (
+            "pixlstash_tagger",
+            "threshold_offset",
+            9.99,
+            "Threshold offset must be between -50% and 50%",
+        ),
+        ("florence2", "max_new_tokens", 0, "Max new tokens must be between 16 and 512"),
+    ],
+)
+def test_patch_refuses_a_number_outside_its_limits(plugin, param, value, message):
+    user = _make_user()
+    patch = {"tagger_settings": {"plugins": {plugin: {"params": {param: value}}}}}
+    with pytest.raises(ValueError) as refused:
+        apply_user_config_patch(user, patch)
+    assert str(refused.value) == message
+    assert user.tagger_settings is None
+
+
+@pytest.mark.parametrize("value", [-0.5, 0, 0.5])
+def test_patch_accepts_a_number_at_its_limits(value):
+    user = _make_user()
+    params = {"threshold_offset": value}
+    patch = {"tagger_settings": {"plugins": {"pixlstash_tagger": {"params": params}}}}
+    apply_user_config_patch(user, patch)
+    stored = json.loads(user.tagger_settings)
+    assert stored["plugins"]["pixlstash_tagger"]["params"]["threshold_offset"] == value
+
+
 def test_patch_rejects_unknown_active_description_plugin():
     user = _make_user()
     patch = {"tagger_settings": {"active_description_plugin": "ghost_plugin"}}
