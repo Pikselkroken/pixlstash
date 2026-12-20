@@ -80,6 +80,17 @@ describe('pollHealth at the start deadline', () => {
     assert.equal(asked, 1);
   });
 
+  it('passes a server that comes up while the question is still open', async () => {
+    const { url, server } = await serveAfter(1_000);
+    servers.push(server);
+    const unanswered = () => new Promise<boolean>(() => {});
+    const ready = pollHealth(url, 300, 'test-nonce', 'server.log', () => false, unanswered);
+    const late = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('it stopped polling behind the question')), 5_000).unref();
+    });
+    await Promise.race([ready, late]);
+  });
+
   it('gives up at the deadline when told to quit', async () => {
     const { url, server } = await serve({ version: '1' });
     servers.push(server);

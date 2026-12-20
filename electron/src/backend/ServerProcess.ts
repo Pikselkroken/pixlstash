@@ -258,8 +258,9 @@ export class UpgradeMarkerReader {
  * While `keepWaiting()` is true the deadline moves on with the clock, so a
  * library upgrade is never cut off and the server still has the whole window
  * once the upgrade ends. When `timeoutMs` has passed without one it asks
- * `askAtDeadline`, and polls again only after the answer: yes gives another
- * `timeoutMs`, no rejects with a {@link StartupTimeoutError} naming `logPath`.
+ * `askAtDeadline`, and keeps polling meanwhile, so a server that comes up while
+ * the question is open still passes. Yes gives another `timeoutMs`, no rejects
+ * with a {@link StartupTimeoutError} naming `logPath`.
  */
 export function pollHealth(
   url: string,
@@ -270,8 +271,15 @@ export function pollHealth(
   askAtDeadline: () => Promise<boolean> = async () => false,
 ): Promise<void> {
   let deadline = Date.now() + timeoutMs;
+  let asking = false;
+  let gaveUp = false;
   return new Promise((resolve, reject) => {
+    const giveUp = (e: Error) => {
+      gaveUp = true;
+      reject(e);
+    };
     const attempt = () => {
+      if (gaveUp) return;
       const req = httpGet(url, (res) => {
         if (res.statusCode !== 200) {
           res.resume();
@@ -305,16 +313,16 @@ export function pollHealth(
     };
     const retry = () => {
       if (keepWaiting()) deadline = Math.max(deadline, Date.now() + timeoutMs);
-      if (Date.now() > deadline) {
-        askAtDeadline().then((wait) => {
-          if (!wait) {
-            reject(new StartupTimeoutError(timeoutMs, logPath));
-            return;
-          }
-          deadline = Date.now() + timeoutMs;
-          attempt();
-        }, reject);
-        return;
+      if (Date.now() > deadline && !asking) {
+        asking = true;
+        askAtDeadline().then(
+          (wait) => {
+            asking = false;
+            deadline = Date.now() + timeoutMs;
+            if (!wait) giveUp(new StartupTimeoutError(timeoutMs, logPath));
+          },
+          (e) => giveUp(e),
+        );
       }
       setTimeout(attempt, 500);
     };
