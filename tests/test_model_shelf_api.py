@@ -36,6 +36,7 @@ import itertools
 import json
 import os
 import re
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -9147,7 +9148,13 @@ def test_clearing_takes_a_whole_large_shelf(shelf_env):
         f"{API}/models/{alice}/icon", files={"file": ("a.png", _PNG, "image/png")}
     )
     ids = [*range(1_000_000, 1_001_805), alice]
-    r = shelf_env.owner.post(f"{API}/models/icons/clear", json={"ids": ids})
+    # 999 values per statement is SQLite's limit before 3.32.
+    conn = shelf_env.server.hub.connection
+    limit = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+    try:
+        r = shelf_env.owner.post(f"{API}/models/icons/clear", json={"ids": ids})
+    finally:
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
     assert r.status_code == 200, r.text
     assert r.json()["cleared"] == [alice]
 

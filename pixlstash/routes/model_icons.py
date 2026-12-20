@@ -43,6 +43,7 @@ from pixlstash.services.model_icons import (
     store_icon,
 )
 from pixlstash.services.model_shelf_service import MAX_MODELS_PER_EDIT
+from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
 
@@ -192,7 +193,6 @@ def create_router(server) -> APIRouter:
                 detail=f"At most {MAX_MODELS_PER_EDIT} models in one clear.",
             )
 
-        placeholders = ",".join("?" for _ in ids)
         with server.hub.transaction() as conn:
             # The rows that actually HAVE an icon, read and cleared in one
             # transaction. Reported rather than counted, so the receipt can say
@@ -200,17 +200,18 @@ def create_router(server) -> APIRouter:
             # twenty where three had icons is "3 cleared", not "20".
             cleared = [
                 int(row[0])
+                for chunk in chunked(ids)
                 for row in conn.execute(
-                    f"SELECT id FROM model WHERE id IN ({placeholders}) "
+                    f"SELECT id FROM model WHERE id IN ({','.join('?' * len(chunk))}) "
                     f"AND icon_sha256 IS NOT NULL",
-                    tuple(ids),
+                    tuple(chunk),
                 ).fetchall()
             ]
-            if cleared:
+            for chunk in chunked(cleared):
                 conn.execute(
                     f"UPDATE model SET icon_sha256 = NULL "
-                    f"WHERE id IN ({','.join('?' for _ in cleared)})",
-                    tuple(cleared),
+                    f"WHERE id IN ({','.join('?' * len(chunk))})",
+                    tuple(chunk),
                 )
         logger.info("Cleared the icon on %d model(s).", len(cleared))
         return ClearIconsResponse(cleared=cleared)
