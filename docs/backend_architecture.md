@@ -3996,7 +3996,10 @@ input a typed expression goes in (`{node, input}`): `set_expression` writes the
 words there and drops the describer and whatever only it read, so its vision
 model is neither loaded nor judged missing. `resolve_source` sanitises every
 `pixlstash_` key out of the graph, so it hands both of these on as
-`Source.hints`, and `_plan` puts them back while the words are placed. Its mask is the run's `selection`:
+`Source.hints`, and `_plan` puts them back while the words are placed. A save,
+a version or a copy stores `Source.document_keys()` with the graph (the hints,
+the picture bindings and the declared type), so it stays the same kind of
+workflow. Its mask is the run's `selection`:
 the Edit tab's Detail faces tool sends a face's box from
 `POST /pictures/{id}/faces/detail-boxes` (a POST because it can queue GPU
 work and write), which answers each stored face's box widened without

@@ -336,7 +336,6 @@ from pixlstash.services.workflow_identity import (
     TWO_PASS,
     loader_swaps,
     core_node_labels,
-    declared_workflow_type,
     node_addresses,
     match_type,
     model_fix_kind,
@@ -375,7 +374,6 @@ from pixlstash.services.workflow_library_service import (
     read_variant_picture_counts,
     stack_for_picture,
 )
-from pixlstash.services.workflow_bindings import BINDINGS_KEY
 from pixlstash.services.workflow_composition import (
     CanvasAspect,
     CanvasMegapixels,
@@ -11803,16 +11801,17 @@ def create_router(server) -> APIRouter:
         )
         # Unscrubbed on purpose: this file stays on the owner's machine and is
         # meant to RUN, and a copy with its models blanked would not.
-        graph = source.graph
-        if payload and payload.operation == "face_detailer":
-            graph = {**graph, DECLARED_TYPE_KEY: DETAILER}
+        operation = payload.operation if payload else None
+        keys = source.document_keys(retyped=operation is not None)
+        if operation == "face_detailer":
+            keys[DECLARED_TYPE_KEY] = DETAILER
         name, landed = _store_copy(
             hub,
             _copy_name(payload)
             or f"{_file_stem(card, workflow.name)} "
             + (f"(version {version})" if version is not None else "(copy)"),
-            graph,
-            source.bindings,
+            source.graph,
+            keys,
             "duplicate",
             workflow,
             card,
@@ -11870,7 +11869,7 @@ def create_router(server) -> APIRouter:
             hub,
             _copy_name(payload) or f"{_file_stem(card, workflow.name)} (inpaint)",
             graph,
-            source.bindings,
+            source.document_keys(retyped=True),
             "duplicate",
             workflow,
             card,
@@ -11927,8 +11926,8 @@ def create_router(server) -> APIRouter:
             hub,
             _copy_name(payload) or f"{_file_stem(card, workflow.name)} (outpaint)",
             graph,
-            # A new graph: the source's bindings name its nodes, not these.
-            None,
+            # A new graph: the source's keys name its nodes, not these.
+            {},
             "duplicate",
             workflow,
             card,
@@ -11991,8 +11990,8 @@ def create_router(server) -> APIRouter:
             _copy_name(payload) or f"{_file_stem(card, workflow.name)} (face detailer)",
             graph,
             # Around a detailer node the graph is a new one: the source's
-            # bindings name its nodes, not these.
-            None if rebuilt else source.bindings,
+            # keys name its nodes, not these.
+            {} if rebuilt else source.document_keys(),
             "duplicate",
             workflow,
             card,
@@ -12054,7 +12053,7 @@ def create_router(server) -> APIRouter:
             hub,
             _copy_name(payload) or f"{_file_stem(card, workflow.name)} (sheet)",
             graph,
-            source.bindings,
+            source.document_keys(retyped=True),
             "duplicate",
             workflow,
             card,
@@ -12184,7 +12183,7 @@ def create_router(server) -> APIRouter:
             hub,
             f"{_file_stem(card, workflow.name)} (fixed)",
             graph,
-            source.bindings,
+            source.document_keys(),
             "fixed",
             workflow,
             card,
@@ -12543,7 +12542,7 @@ def create_router(server) -> APIRouter:
                 hub,
                 workflow,
                 graph,
-                source.bindings,
+                source.document_keys(),
                 "chain",
                 source.workflow_version,
                 original=source.graph,
@@ -12562,7 +12561,7 @@ def create_router(server) -> APIRouter:
             hub,
             stem or f"{_file_stem(card, workflow.name)} (edited)",
             graph,
-            source.bindings,
+            source.document_keys(),
             "chain",
             workflow,
             card,
@@ -13787,7 +13786,7 @@ def create_router(server) -> APIRouter:
             hub,
             download_stem(body.name) or "workflow",
             graph,
-            source.bindings,
+            source.document_keys(),
             "clone",
             workflow,
             card,
@@ -13888,7 +13887,7 @@ def create_router(server) -> APIRouter:
         hub,
         stem: str,
         graph: dict,
-        bindings: list | None,
+        keys: dict,
         origin: str,
         workflow,
         card,
@@ -13896,14 +13895,14 @@ def create_router(server) -> APIRouter:
         """Store one graph as a new manual workflow made from *workflow*.
 
         Returns ``(its name, its id)``, or raises the 500 that says why not.
-        *bindings* are the source's ``pixlstash_bindings``, which the resolved
-        graph has lost (``Source.bindings``). They go back in, or a copy of a
-        workflow that opted out of a picture input would opt back in on its
-        first run. The copy remembers where it came from, by id and by the
+        *keys* are the source document's own ``pixlstash_*`` keys, which the
+        resolved graph has lost (``Source.document_keys``). They go back in, or
+        a copy of a workflow that opted out of a picture input would opt back
+        in on its first run, and a copy of a face detailer would be an inpaint
+        workflow. The copy remembers where it came from, by id and by the
         name the source had then.
         """
-        if bindings is not None:
-            graph = {**graph, BINDINGS_KEY: bindings}
+        graph = {**graph, **keys}
         name = stem or "workflow"
         # The source's name as the grid shows it now, generated or typed.
         shown = _display_names(
@@ -13931,7 +13930,7 @@ def create_router(server) -> APIRouter:
         hub,
         workflow,
         graph: dict,
-        bindings: list | None,
+        keys: dict,
         source: str,
         version: int | None,
         *,
@@ -13950,16 +13949,15 @@ def create_router(server) -> APIRouter:
         workflow that got another version meanwhile.
 
         :func:`_store_copy`'s twin for a gesture the owner asked to land on
-        the workflow itself: its next version. *bindings* go back in for the
+        the workflow itself: its next version. *keys* go back in for the
         same reason, on *original* too, which is the graph the edit was made
         on and becomes version 1 of an automatic workflow saved over for the
         first time. *version* is the version that graph was read at (``None``
         for an automatic workflow never saved over); another one since is a
         409, not an overwrite.
         """
-        if bindings is not None:
-            graph = {**graph, BINDINGS_KEY: bindings}
-            original = {**original, BINDINGS_KEY: bindings}
+        graph = {**graph, **keys}
+        original = {**original, **keys}
         try:
             return store_over_workflow(
                 hub,
@@ -14841,7 +14839,7 @@ def create_router(server) -> APIRouter:
                 request, hub, workflow_id, changes, "new"
             )
             name, landed = _store_copy(
-                hub, name, graph, source.bindings, "duplicate", workflow, card
+                hub, name, graph, source.document_keys(), "duplicate", workflow, card
             )
             with hub.transaction() as conn:
                 write_saved_defaults(conn, landed, [], rows)
@@ -14929,7 +14927,7 @@ def create_router(server) -> APIRouter:
             hub,
             workflow,
             graph,
-            source.bindings,
+            source.document_keys(),
             "run" if payload.from_run else ",".join(kinds),
             source.workflow_version,
             original=before.graph,
@@ -15730,7 +15728,7 @@ def create_router(server) -> APIRouter:
                 or f"{_file_stem(card, workflow.name or shown)} "
                 + ("(new checkpoint)" if replaced is not None else "(from a run)"),
                 graph,
-                before.bindings,
+                before.document_keys(),
                 "duplicate",
                 workflow,
                 card,
@@ -15842,16 +15840,11 @@ def create_router(server) -> APIRouter:
             # owner to discard or save as new.
             clear_changes(conn, workflow_id, None if payload.waiting_applied else RAN)
 
-        # What the file said it is, which no graph sent here carries: without
-        # it a face detailer saved from ComfyUI would come back an inpaint one.
-        declared = declared_workflow_type(
-            manual_document_and_version(hub, workflow_id)[0]
-        )
         version = _store_over(
             hub,
             workflow,
-            {**graph, DECLARED_TYPE_KEY: declared} if declared else graph,
-            before.bindings,
+            graph,
+            before.document_keys(),
             source,
             before.workflow_version,
             original=before.graph,
@@ -15913,7 +15906,7 @@ def create_router(server) -> APIRouter:
             hub,
             workflow,
             graph,
-            None,
+            {},
             source,
             current,
             original=graph,
@@ -16002,7 +15995,8 @@ def create_router(server) -> APIRouter:
                     )
                 ),
             )
-        graph = plan.submittable[0][0]
+        graph, source = plan.built[0][:2]
+        graph = {**graph, **source.document_keys()}
         name = (saved.name or "").strip() or "Extracted workflow"
         try:
             workflow_id = store_manual_workflow(
