@@ -2372,3 +2372,57 @@ def test_a_figure_shoot_plans_the_outfit_and_prop_pictures_the_camera_sees(
         None,
         [0.7, 0.5, 0.2, 0.4],
     )
+
+
+def test_a_figure_shoot_of_a_one_picture_location_reads_the_fronts(env, monkeypatch):
+    """A stored Reverse view the location has no picture for is the Front one,
+    for the outfit and the prop too."""
+    client = env.client
+    scene_id, _picture = _figure_scene(env, monkeypatch)
+    scene_url = f"{API_PREFIX}/studio/scenes/{scene_id}"
+    scene = client.get(scene_url).json()
+    person = scene["cast"][0]["character_id"]
+    outfit_ids = _pictures(env, 4, "reverse-outfit")
+    prop_ids = _pictures(env, 4, "reverse-prop")
+    outfit, prop = _item(client, "outfit"), _item(client, "prop")
+    for set_id, ids in ((outfit, outfit_ids), (prop, prop_ids)):
+        client.post(
+            f"{API_PREFIX}/picture_sets/{set_id}/members", json={"picture_ids": ids}
+        )
+    resp = client.patch(
+        scene_url,
+        json={
+            "camera": {**(scene["camera"] or {}), "view": 1},
+            "cast": [
+                {
+                    "character_id": person,
+                    "box": [0.4, 0.2, 0.2, 0.7],
+                    "outfit_set_id": outfit,
+                }
+            ],
+            "props": [{"set_id": prop, "box": [0.7, 0.5, 0.2, 0.4]}],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["camera"]["view"] == 1
+    started = {}
+    monkeypatch.setattr(
+        workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    monkeypatch.setattr(
+        figure_shoot, "start", lambda _s, plan, *_a: started.update(plan=plan) or "j"
+    )
+    resp = client.post(f"{scene_url}/figure-shoot")
+    assert resp.status_code == 200, resp.text
+    fronts = env.server.vault.db.run_immediate_read_task(
+        lambda session: [
+            Path(
+                env.server.vault.library_picture_path(
+                    session.get(Picture, pid).file_path
+                )
+            )
+            for pid in (outfit_ids[0], prop_ids[0])
+        ]
+    )
+    plan = started["plan"]
+    assert [plan.cast[0].outfit_path, plan.props[0].path] == fronts

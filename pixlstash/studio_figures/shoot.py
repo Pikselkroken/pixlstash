@@ -224,7 +224,7 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
     """
     camera = scene.camera or {}
     location = studio.item(session, scene.location_set_id)
-    view = max(0, int(camera.get("view") or 0))
+    view = studio._view(scene, location)
     picture_id = studio._pick(location.picture_ids, view) if location else None
     if picture_id is None:
         raise NotReady("Pick a location with a picture first.")
