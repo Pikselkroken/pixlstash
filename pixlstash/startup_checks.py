@@ -213,7 +213,7 @@ class StartupChecks:
         given, so it answers only while the hub has no active library yet.
 
         ``None`` when the active library's folder is missing or empty, which is
-        how an unplugged drive looks, or when its database cannot be read.
+        how an unplugged drive looks, or when it cannot be read.
         Nothing is created there: the hub start-up runs next and offers the ways
         out.
         """
@@ -226,30 +226,22 @@ class StartupChecks:
         active = active_library_root(os.path.join(config_dir, "hub.db"))
         if active is None:
             return image_root
-        try:
-            has_files = os.path.isdir(active) and bool(os.listdir(active))
-        except OSError as exc:
-            outcome.hard_failures.append(
-                f"Unable to read the active library's folder '{active}': {exc}"
-            )
-            return None
-        if not has_files:
-            outcome.warnings.append(
-                f"The active library's folder '{active}' is missing or empty."
-            )
-            return None
         vault_path = os.path.join(active, "vault.db")
-        if os.path.isfile(vault_path):
-            try:
+        try:
+            if os.path.isfile(vault_path):
                 with open(vault_path, "rb"):
-                    pass
-            except OSError as exc:
-                outcome.warnings.append(
-                    f"The active library's database '{vault_path}' cannot be "
-                    f"read: {exc}"
-                )
-                return None
-        return active
+                    return active
+            if os.path.isdir(active) and os.listdir(active):
+                return active
+        except OSError as exc:
+            outcome.warnings.append(
+                f"The active library in '{active}' cannot be read: {exc}"
+            )
+            return None
+        outcome.warnings.append(
+            f"The active library's folder '{active}' is missing or empty."
+        )
+        return None
 
     def _check_library_folder(
         self, image_root: str, outcome: StartupCheckOutcome
