@@ -577,28 +577,19 @@ def test_the_built_in_tagger_keeps_its_bare_version(monkeypatch):
     assert feeds_anomaly_score(workflow.active_model_version())
 
 
-class _WholePictureBoxProcessor:
-    """A Florence-2 processor stand-in: it records the size of each image it
-    is fed, reads no text, and detects one box over the whole picture at the
-    size it is told."""
-
-    tokenizer = SimpleNamespace(pad_token_id=0)
+class _WholePictureBoxModel:
+    """A Florence-2 model stand-in: it records the size of each image it is
+    fed and generates nothing."""
 
     def __init__(self):
         self.fed = []
 
-    def __call__(self, text, images, **_kwargs):
+    def generate(self, images, prompt, **_kwargs):
         self.fed.extend(image.size for image in images)
-        return {"input_ids": None, "pixel_values": None}
-
-    def batch_decode(self, generated, **_kwargs):
-        return [""] * len(generated)
-
-    def post_process_generation(self, _text, task, image_size):
-        return {task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}}
+        return [""] * len(images)
 
 
-def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
+def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path, monkeypatch):
     """Detection reads a photo stored on its side upright, and measures its
     boxes in the upright picture's pixels, as face boxes are."""
     path = str(tmp_path / "sideways.jpg")
@@ -606,12 +597,19 @@ def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
     exif[0x0112] = 6  # stored landscape, shown portrait
     Image.new("RGB", (2560, 1920), "white").save(path, quality=90, exif=exif)
     florence = florence2.Florence2Service(device="cpu")
-    florence._processor = processor = _WholePictureBoxProcessor()
-    florence._model = SimpleNamespace(generate=lambda **_kwargs: [0])
+    florence._model = model = _WholePictureBoxModel()
+    # One box over the whole picture, at the size the parser is told.
+    monkeypatch.setattr(
+        florence2,
+        "post_process_generation",
+        lambda _text, task, image_size: {
+            task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}
+        },
+    )
 
     boxes = florence.detect_objects([path])
 
-    assert (processor.fed, boxes) == (
+    assert (model.fed, boxes) == (
         [(768, 1024)],
         {path: [("page", [0, 0, 1920, 2560], None)]},
     )

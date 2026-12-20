@@ -3,14 +3,15 @@
 CPython's per-module import locks do not wait out a cycle between two
 threads: one of them is handed the other's half-initialised module.
 ``accelerate``'s ``utils`` and ``state`` import each other, and the first
-caption pass (``from transformers import <ModelClass>``) and the tagger
+Studio room read (``from transformers import <ModelClass>``) and the tagger
 plugins all import it, so the first of them could fail with "cannot import
 name 'AcceleratorState' from partially initialized module". (Search, the
-embedding pass and JoyCaption once entered here too, through
-``sentence_transformers``, ``open_clip`` and ``transformers``. Search and the
-embedding pass now run on ONNX Runtime and JoyCaption on llama.cpp.)
+embedding pass and both captioners once entered here too, through
+``sentence_transformers``, ``open_clip`` and ``transformers``. Search, the
+embedding pass and Florence-2 now run on ONNX Runtime and JoyCaption on
+llama.cpp.)
 
-The stand-in packages below have that shape. The driver holds the caption
+The stand-in packages below have that shape. The driver holds the Studio
 thread inside ``fakeaccel.utils`` until the second thread is either inside
 ``fakeaccel.state`` (the cycle closes and one thread fails) or waiting on
 ``MODEL_CONSTRUCTION_LOCK``. It runs in a subprocess so the stand-ins never
@@ -56,11 +57,8 @@ _FAKE_PACKAGES = {
 
         __version__ = "0"
         _MODEL_CLASSES = {
-            "AutoProcessor",
-            "BitsAndBytesConfig",
-            "Florence2ForConditionalGeneration",
-            "Florence2Processor",
-            "LlavaForConditionalGeneration",
+            "AutoImageProcessor",
+            "SegformerForSemanticSegmentation",
         }
 
 
@@ -87,25 +85,12 @@ _FAKE_PACKAGES = {
                 return _Model()
 
 
-        class AutoProcessor(_Pretrained):
+        class AutoImageProcessor(_Pretrained):
             pass
 
 
-        class Florence2Processor(_Pretrained):
+        class SegformerForSemanticSegmentation(_Pretrained):
             pass
-
-
-        class Florence2ForConditionalGeneration(_Pretrained):
-            pass
-
-
-        class LlavaForConditionalGeneration(_Pretrained):
-            pass
-
-
-        class BitsAndBytesConfig:
-            def __init__(self, **kwargs):
-                pass
     """,
     # The plugin enters it from state.
     "fakeplugin.py": """
@@ -149,7 +134,7 @@ _DRIVER = """
 
 
     def utils_body():
-        # The caption thread, inside fakeaccel.utils and holding its lock.
+        # The Studio thread, inside fakeaccel.utils and holding its lock.
         if ctl.held_once:
             return
         ctl.held_once = True
@@ -186,13 +171,10 @@ _DRIVER = """
     results = {"pixlstash": model_utils.__file__}
 
 
-    def florence2():
-        from pixlstash.tagger_plugins.florence2 import Florence2Service
+    def studio_room():
+        from pixlstash.studio_figures import room
 
-        service = Florence2Service("cpu")
-        service.ensure_ready()
-        if not service.is_loaded():
-            raise RuntimeError("Florence-2 did not load; its error is logged above")
+        room._segformer("example/segformer")
 
 
     def tagger_plugin():
@@ -217,10 +199,10 @@ _DRIVER = """
             results[name] = f"{type(exc).__name__}: {exc}"
 
 
-    t1 = threading.Thread(target=_run, args=("first", florence2))
+    t1 = threading.Thread(target=_run, args=("first", studio_room))
     t1.start()
     if not ctl.in_utils.wait(DEADLINE_S):
-        raise SystemExit("the caption thread never reached fakeaccel.utils")
+        raise SystemExit("the Studio thread never reached fakeaccel.utils")
     t2 = threading.Thread(target=_run, args=("second", SECOND[case]))
     t2.start()
     ctl.second = t2.ident

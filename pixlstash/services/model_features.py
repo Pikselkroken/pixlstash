@@ -79,9 +79,11 @@ OUR_REPOS: dict[str, tuple[str, ...]] = {
     # `florence2.FLORENCE_MODEL_VARIANTS[*]["model"]`. ONE setting and one set of
     # weights drive two features: `FlorenceService.get_captions` and
     # `.detect_objects`, the latter being what `DetectionTask` runs. Deleting
-    # this repo takes both with it, so the row has to say both.
-    "florence-community/Florence-2-base": (FEATURE_CAPTIONER, FEATURE_DETECTOR),
-    "florence-community/Florence-2-large-ft": (FEATURE_CAPTIONER, FEATURE_DETECTOR),
+    # this repo takes both with it, so the row has to say both. The torch
+    # checkpoints Florence-2 used to load, `florence-community/Florence-2-base`
+    # and `-large-ft`, are read by nothing now.
+    "onnx-community/Florence-2-base": (FEATURE_CAPTIONER, FEATURE_DETECTOR),
+    "onnx-community/Florence-2-large-ft": (FEATURE_CAPTIONER, FEATURE_DETECTOR),
     # `wd14.WD14_HF_REPO`
     "SmilingWolf/wd-convnext-tagger-v3": (FEATURE_TAGGER,),
     # `pixlstash_tagger.PIXLSTASH_TAGGER_HF_REPO`

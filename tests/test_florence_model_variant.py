@@ -8,11 +8,13 @@ parameter schema, and the engine property that reads the user's setting.
 
 from types import SimpleNamespace
 
+import onnxruntime
 import pytest
-import torch
+from onnxruntime.capi.onnxruntime_pybind11_state import Fail
 from PIL import Image
 
 from pixlstash.inference.engine import InferenceEngine
+from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.florence2 import (
     DEFAULT_FLORENCE_VARIANT,
     FLORENCE_BASE_VRAM_MB,
@@ -25,6 +27,47 @@ from pixlstash.tagger_plugins.florence2 import (
 
 def _service(**kwargs) -> Florence2Service:
     return Florence2Service(device="cpu", **kwargs)
+
+
+class _FakeOnnx:
+    """Stands in for :class:`Florence2Onnx`; records the providers it got.
+
+    ``fail_on`` names a provider whose sessions refuse to build.
+    """
+
+    built: list = []
+    fail_on: str | None = None
+
+    def __init__(self, paths, providers, stage_depths, text_providers=None):
+        names = [p if isinstance(p, str) else p[0] for p in providers]
+        if _FakeOnnx.fail_on in names:
+            raise Fail(f"{_FakeOnnx.fail_on} could not build the session")
+        self.vision = names
+        self.text = [
+            p if isinstance(p, str) else p[0] for p in (text_providers or providers)
+        ]
+        self.stage_depths = stage_depths
+        _FakeOnnx.built.append(self)
+
+    @property
+    def providers(self):
+        return self.vision
+
+
+@pytest.fixture
+def fake_onnx(monkeypatch):
+    """Load the service without model files, under a chosen provider list."""
+    _FakeOnnx.built = []
+    _FakeOnnx.fail_on = None
+    monkeypatch.setattr(florence2, "Florence2Onnx", _FakeOnnx)
+    monkeypatch.setattr(
+        florence2, "hub_files_local_first", lambda repo, files, rev: list(files)
+    )
+
+    def available(providers):
+        monkeypatch.setattr(onnxruntime, "get_available_providers", lambda: providers)
+
+    return available
 
 
 class TestVariantRegistry:
@@ -48,30 +91,29 @@ class TestServiceVariantSwitch:
         svc = _service()
         assert svc.model_variant == "base"
         assert svc.base_vram_mb == FLORENCE_BASE_VRAM_MB
-        assert svc._model_name == "florence-community/Florence-2-base"
+        assert svc._model_name == "onnx-community/Florence-2-base"
 
     def test_switch_updates_model_revision_and_vram(self):
         svc = _service()
         svc.set_model_variant("large-ft")
         assert svc.model_variant == "large-ft"
-        assert svc._model_name == "florence-community/Florence-2-large-ft"
+        assert svc._model_name == "onnx-community/Florence-2-large-ft"
         assert svc._model_revision == FLORENCE_MODEL_VARIANTS["large-ft"]["revision"]
         assert svc.base_vram_mb == FLORENCE_LARGE_FT_VRAM_MB
 
     def test_switch_unloads_a_resident_checkpoint(self):
         svc = _service()
         svc._model = object()
-        svc._processor = object()
+        svc._model_device = "cpu"
         assert svc.is_loaded()
         svc.set_model_variant("large-ft")
         assert not svc.is_loaded()
         assert svc._model is None
-        assert svc._processor is None
+        assert svc._model_device is None
 
     def test_switching_to_the_same_variant_keeps_the_model_loaded(self):
         svc = _service()
         svc._model = object()
-        svc._processor = object()
         svc.set_model_variant("base")
         assert svc.is_loaded()
 
@@ -79,7 +121,7 @@ class TestServiceVariantSwitch:
         svc = _service()
         svc.set_model_variant("does-not-exist")
         assert svc.model_variant == "base"
-        assert svc._model_name == "florence-community/Florence-2-base"
+        assert svc._model_name == "onnx-community/Florence-2-base"
 
     def test_empty_variant_falls_back_to_default(self):
         svc = _service()
@@ -92,7 +134,7 @@ class TestServiceVariantSwitch:
         svc.set_model_variant("large-ft")
         info = svc.state_info()
         assert info["florence_variant"] == "large-ft"
-        assert info["florence_model"] == "florence-community/Florence-2-large-ft"
+        assert info["florence_model"] == "onnx-community/Florence-2-large-ft"
 
 
 class TestVramGateFollowsTheVariant:
@@ -116,130 +158,157 @@ class TestVramGateFollowsTheVariant:
 
 
 class TestDeviceFallback:
-    def test_explicit_cuda_unavailable_loads_cpu_and_records_reason(self, monkeypatch):
+    def test_cuda_loads_every_graph_on_the_card(self, fake_onnx):
+        fake_onnx(["CUDAExecutionProvider", "CPUExecutionProvider"])
         svc = Florence2Service(device="cuda")
-        loaded = []
-
-        def fake_load(device, dtype):
-            loaded.append((device.type, dtype))
-            svc._model = object()
-            svc._processor = object()
-            svc._model_device = device
-            svc._dtype = dtype
-
-        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-        monkeypatch.setattr(svc, "_load_model", fake_load)
-
         svc.ensure_ready()
 
-        assert loaded == [("cpu", torch.float32)]
-        assert svc._model_device.type == "cpu"
-        assert svc._last_fallback_reason.startswith("cuda_unavailable:")
-
-    def test_typed_oom_retries_caption_on_cpu(self, monkeypatch, tmp_path):
-        path = tmp_path / "sample.png"
-        Image.new("RGB", (8, 8), "white").save(path)
-        svc = Florence2Service(device="cuda")
-        svc._model = object()
-        svc._processor = object()
-        svc._model_device = torch.device("cuda")
-        svc._dtype = torch.float16
-        calls = 0
-        fallback_causes = []
-
-        def infer(_image):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                raise torch.OutOfMemoryError("allocation failed")
-            return "Recovered on CPU."
-
-        def reload_cpu(cause=None):
-            fallback_causes.append(cause)
-            svc._model_device = torch.device("cpu")
-            return True
-
-        monkeypatch.setattr(svc, "_infer_single", infer)
-        monkeypatch.setattr(svc, "_reload_on_cpu", reload_cpu)
-
-        assert svc.generate_caption(str(path)) == "Recovered on CPU."
-        assert calls == 2
-        assert len(fallback_causes) == 1
-        assert isinstance(fallback_causes[0], torch.OutOfMemoryError)
-
-    def test_mps_loads_on_metal_in_fp16(self, monkeypatch):
-        svc = Florence2Service(device="mps")
-        loaded = []
-
-        def fake_load(device, dtype):
-            loaded.append((device.type, dtype))
-            svc._model = object()
-            svc._processor = object()
-
-        monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
-        monkeypatch.setattr(svc, "_load_model", fake_load)
-
-        svc.ensure_ready()
-
-        assert loaded == [("mps", torch.float16)]
+        (model,) = _FakeOnnx.built
+        assert model.vision[0] == "CUDAExecutionProvider"
+        assert model.text[0] == "CUDAExecutionProvider"
+        assert model.stage_depths == (1, 1, 9, 1)
+        assert svc._model_device == "cuda"
         assert svc._last_fallback_reason is None
 
-    def test_mps_unavailable_loads_cpu_and_records_reason(self, monkeypatch):
-        svc = Florence2Service(device="mps")
-        loaded = []
-
-        def fake_load(device, dtype):
-            loaded.append((device.type, dtype))
-            svc._model = object()
-            svc._processor = object()
-
-        monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
-        monkeypatch.setattr(svc, "_load_model", fake_load)
-
+    def test_cuda_without_its_provider_loads_cpu_and_records_reason(self, fake_onnx):
+        fake_onnx(["CPUExecutionProvider"])
+        svc = Florence2Service(device="cuda")
         svc.ensure_ready()
 
-        assert loaded == [("cpu", torch.float32)]
+        assert svc.is_loaded()
+        assert svc._model_device == "cpu"
+        assert svc._last_fallback_reason.startswith("cuda_unavailable:")
+
+    def test_a_gpu_that_cannot_build_the_sessions_falls_back_to_cpu(self, fake_onnx):
+        fake_onnx(["CUDAExecutionProvider", "CPUExecutionProvider"])
+        _FakeOnnx.fail_on = "CUDAExecutionProvider"
+        svc = Florence2Service(device="cuda")
+        svc.ensure_ready()
+
+        assert [m.vision for m in _FakeOnnx.built] == [["CPUExecutionProvider"]]
+        assert svc._model_device == "cpu"
+        assert svc._last_fallback_reason.startswith("init_gpu_load_failed:")
+
+    def test_a_failed_cpu_load_leaves_the_service_unloaded(self, fake_onnx):
+        fake_onnx(["CPUExecutionProvider"])
+        _FakeOnnx.fail_on = "CPUExecutionProvider"
+        svc = Florence2Service(device="cpu")
+        svc.ensure_ready()
+
+        assert not svc.is_loaded()
+
+    @pytest.mark.parametrize(
+        "device, provider",
+        [("mps", "CoreMLExecutionProvider"), ("cuda", "MIGraphXExecutionProvider")],
+    )
+    def test_shape_compiling_providers_get_the_vision_encoder_only(
+        self, fake_onnx, device, provider
+    ):
+        # They compile per input shape, and the decoder's input grows by one
+        # token per step.
+        fake_onnx([provider, "CPUExecutionProvider"])
+        svc = Florence2Service(device=device)
+        svc.ensure_ready()
+
+        (model,) = _FakeOnnx.built
+        assert model.vision[0] == provider
+        assert model.text == ["CPUExecutionProvider"]
+        assert svc._model_device == device
+        assert svc._last_fallback_reason is None
+
+    def test_mps_without_coreml_loads_cpu_and_records_reason(self, fake_onnx):
+        fake_onnx(["CPUExecutionProvider"])
+        svc = Florence2Service(device="mps")
+        svc.ensure_ready()
+
+        assert svc._model_device == "cpu"
         assert svc._last_fallback_reason.startswith("mps_unavailable:")
 
-    def test_metal_oom_retries_caption_on_cpu(self, monkeypatch, tmp_path):
+    def test_force_cpu_loads_on_the_cpu(self, fake_onnx):
+        fake_onnx(["CUDAExecutionProvider", "CPUExecutionProvider"])
+        svc = Florence2Service(device="cuda", force_cpu_fn=lambda: True)
+        svc.ensure_ready()
+
+        assert [m.vision for m in _FakeOnnx.built] == [["CPUExecutionProvider"]]
+        assert svc._last_fallback_reason is None
+
+    @pytest.mark.parametrize(
+        "device, error",
+        [
+            (
+                "cuda",
+                RuntimeError(
+                    "Failed to allocate memory for requested buffer of size 1024"
+                ),
+            ),
+            ("cuda", Fail("Non-zero status code returned while running Conv node")),
+            ("mps", RuntimeError("MPS backend out of memory")),
+        ],
+    )
+    def test_a_device_failure_retries_the_caption_on_cpu(
+        self, monkeypatch, tmp_path, device, error
+    ):
         path = tmp_path / "sample.png"
         Image.new("RGB", (8, 8), "white").save(path)
-        svc = Florence2Service(device="mps")
+        svc = Florence2Service(device=device)
         svc._model = object()
-        svc._processor = object()
-        svc._model_device = torch.device("mps")
-        svc._dtype = torch.float16
+        svc._model_device = device
         calls = 0
         fallback_causes = []
 
-        def infer(_image):
+        def caption(images):
             nonlocal calls
             calls += 1
             if calls == 1:
-                raise RuntimeError("MPS backend out of memory")
-            return "Recovered on CPU."
+                raise error
+            return ["Recovered on CPU."]
 
         def reload_cpu(cause=None):
             fallback_causes.append(cause)
-            svc._model_device = torch.device("cpu")
+            svc._model_device = "cpu"
             return True
 
-        monkeypatch.setattr(svc, "_infer_single", infer)
+        monkeypatch.setattr(svc, "_caption_images", caption)
         monkeypatch.setattr(svc, "_reload_on_cpu", reload_cpu)
 
         assert svc.generate_caption(str(path)) == "Recovered on CPU."
         assert calls == 2
-        assert len(fallback_causes) == 1
+        assert fallback_causes == [error]
 
     def test_a_model_bug_on_the_cpu_is_not_retried(self):
         svc = Florence2Service(device="mps")
-        svc._model_device = torch.device("cpu")
+        svc._model_device = "cpu"
         assert not svc._is_device_error(RuntimeError("MPS backend out of memory"))
+        assert not svc._is_device_error(Fail("Non-zero status code"))
 
     def test_a_model_bug_on_metal_is_not_retried(self):
         svc = Florence2Service(device="mps")
-        svc._model_device = torch.device("mps")
+        svc._model_device = "mps"
         assert not svc._is_device_error(KeyError("pixel_values"))
+
+    def test_an_answer_that_cannot_be_parsed_leaves_out_only_its_picture(
+        self, tmp_path
+    ):
+        paths = []
+        for name in ("box", "polygon"):
+            path = tmp_path / f"{name}.png"
+            Image.new("RGB", (100, 100), "white").save(path)
+            paths.append(str(path))
+
+        class Model:
+            def generate(self, images, prompt, *, max_new_tokens, num_beams):
+                return [
+                    "</s><s>dog<loc_0><loc_0><loc_999><loc_999></s>",
+                    "</s><s>dog<poly><loc_0><loc_0><loc_9><loc_9></poly></s>",
+                ]
+
+        svc = Florence2Service(device="cpu")
+        svc._model = Model()
+        svc._model_device = "cpu"
+
+        found = svc.detect_objects(paths, prompt="dog")
+        assert list(found) == [paths[0]]
+        assert found[paths[0]][0][0] == "dog"
 
     def test_mps_batches_are_charged_against_the_memory_budget(self):
         seen = []

@@ -90,7 +90,7 @@ def _download_repo(repo_id: str, revision: str | None) -> None:
     load never reads, and the ``*.bin`` copy when the repo has safetensors.
 
     Args:
-        repo_id: Hub model id, such as ``"florence-community/Florence-2-base"``.
+        repo_id: Hub model id, such as ``"onnx-community/Florence-2-base"``.
         revision: Branch, tag or commit to fetch; ``None`` for the default
             branch.
     """

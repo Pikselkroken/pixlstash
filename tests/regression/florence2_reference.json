@@ -1,0 +1,1486 @@
+{
+ "about": "Florence-2 outputs from transformers 5.27 (torch, float32, CPU) at the pinned florence-community revisions, for florence2_runtime to match.",
+ "torch_models": {
+  "base": [
+   "florence-community/Florence-2-base",
+   "00921df66db728a9ceb750f5eca43e5c203a2051"
+  ],
+  "large-ft": [
+   "florence-community/Florence-2-large-ft",
+   "26b734a54fdfbf9c398351eedfabb7f27fc470b7"
+  ]
+ },
+ "cases": [
+  {
+   "variant": "base",
+   "image": "8904d073-3720-43db-bb7d-d477e88f750a.jpg",
+   "image_size": [
+    1024,
+    768
+   ],
+   "task": "<MORE_DETAILED_CAPTION>",
+   "prompt": "<MORE_DETAILED_CAPTION>",
+   "num_beams": 1,
+   "max_new_tokens": 120,
+   "max_dim": 640,
+   "text": "</s><s>The image shows a young boy sitting at a table with a plate of food in front of him. He is wearing an orange t-shirt and green pants. On the plate, there are two tacos, one with black beans and the other with red cabbage and carrots. The boy is holding a small piece of bread in his hand and appears to be eating it. The background is blurred, but it seems like he is in a kitchen or dining area.</s>",
+   "parsed": {
+    "<MORE_DETAILED_CAPTION>": "The image shows a young boy sitting at a table with a plate of food in front of him. He is wearing an orange t-shirt and green pants. On the plate, there are two tacos, one with black beans and the other with red cabbage and carrots. The boy is holding a small piece of bread in his hand and appears to be eating it. The background is blurred, but it seems like he is in a kitchen or dining area."
+   }
+  },
+  {
+   "variant": "base",
+   "image": "8904d073-3720-43db-bb7d-d477e88f750a.jpg",
+   "image_size": [
+    1024,
+    768
+   ],
+   "task": "<OD>",
+   "prompt": "<OD>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>carrot<loc_541><loc_607><loc_719><loc_758><loc_653><loc_607><loc_695><loc_676><loc_203><loc_545><loc_252><loc_599>green onion<loc_574><loc_811><loc_613><loc_851><loc_564><loc_749><loc_595><loc_784>person<loc_0><loc_0><loc_998><loc_998>sandwich<loc_299><loc_527><loc_737><loc_888><loc_37><loc_384><loc_421><loc_702></s>",
+   "parsed": {
+    "<OD>": {
+     "bboxes": [
+      [
+       554,
+       466,
+       736,
+       582
+      ],
+      [
+       669,
+       466,
+       712,
+       519
+      ],
+      [
+       208,
+       418,
+       258,
+       460
+      ],
+      [
+       588,
+       623,
+       628,
+       653
+      ],
+      [
+       578,
+       575,
+       609,
+       602
+      ],
+      [
+       0,
+       0,
+       1022,
+       766
+      ],
+      [
+       306,
+       405,
+       755,
+       682
+      ],
+      [
+       38,
+       295,
+       431,
+       539
+      ]
+     ],
+     "labels": [
+      "carrot",
+      "carrot",
+      "carrot",
+      "green onion",
+      "green onion",
+      "person",
+      "sandwich",
+      "sandwich"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "8904d073-3720-43db-bb7d-d477e88f750a.jpg",
+   "image_size": [
+    1024,
+    768
+   ],
+   "task": "<DENSE_REGION_CAPTION>",
+   "prompt": "<DENSE_REGION_CAPTION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>A person eating two tacos on a plate. \n\nThe person is wearing an orange shirt and is holding a tortilla chip in their right hand. The tortilla is filled with black beans, red cabbage, and green onions. The person is holding the tortilla with both hands and appears to be eating it.\n\nThere is a small amount of sauce on the plate next to the tacos. The sauce is a mix of red and green colors, and there are small pieces of meat and vegetables scattered throughout. The plate is white and the person is sitting at a table with a plate of food in front of them.<loc_0><loc_0><loc_998><loc_993>tacos with black bean and red cabbage salad<loc_298><loc_526><loc_735><loc_887>tacosa with black rice and red beans and vegetables<loc_36><loc_382><loc_419><loc_701>carrot<loc_540><loc_606><loc_718><loc_758>fork<loc_108><loc_333><loc_212><loc_433>lettuce<loc_383><loc_675><loc_433><loc_793>carrot<loc_652><loc_606><loc_694><loc_674><loc_202><loc_544><loc_251><loc_598>green onion<loc_573><loc_809><loc_612><loc_850><loc_563><loc_748><loc_594><loc_783></s>",
+   "parsed": {
+    "<DENSE_REGION_CAPTION>": {
+     "bboxes": [
+      [
+       305,
+       404,
+       753,
+       681
+      ],
+      [
+       37,
+       293,
+       429,
+       538
+      ],
+      [
+       553,
+       465,
+       735,
+       582
+      ],
+      [
+       111,
+       256,
+       217,
+       332
+      ],
+      [
+       392,
+       518,
+       443,
+       609
+      ],
+      [
+       668,
+       465,
+       711,
+       518
+      ],
+      [
+       207,
+       418,
+       257,
+       459
+      ],
+      [
+       587,
+       621,
+       627,
+       653
+      ],
+      [
+       577,
+       574,
+       608,
+       601
+      ]
+     ],
+     "labels": [
+      "tacos with black bean and red cabbage salad",
+      "tacosa with black rice and red beans and vegetables",
+      "carrot",
+      "fork",
+      "lettuce",
+      "carrot",
+      "carrot",
+      "green onion",
+      "green onion"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "8904d073-3720-43db-bb7d-d477e88f750a.jpg",
+   "image_size": [
+    1024,
+    768
+   ],
+   "task": "<OCR_WITH_REGION>",
+   "prompt": "<OCR_WITH_REGION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>C<loc_0><loc_0><loc_0><loc_1><loc_0><loc_0><loc_2><loc_0></s>",
+   "parsed": {
+    "<OCR_WITH_REGION>": {
+     "quad_boxes": [
+      [
+       0,
+       0,
+       0,
+       1,
+       0,
+       0,
+       2,
+       0
+      ]
+     ],
+     "labels": [
+      "C"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "8904d073-3720-43db-bb7d-d477e88f750a.jpg",
+   "image_size": [
+    1024,
+    768
+   ],
+   "task": "<OPEN_VOCABULARY_DETECTION>",
+   "prompt": "<OPEN_VOCABULARY_DETECTION>person",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>person<loc_0><loc_0><loc_998><loc_998></s>",
+   "parsed": {
+    "<OPEN_VOCABULARY_DETECTION>": {
+     "bboxes": [
+      [
+       0,
+       0,
+       1022,
+       766
+      ]
+     ],
+     "bboxes_labels": [
+      "person"
+     ],
+     "polygons": [],
+     "polygons_labels": []
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "f1f23752-89de-4e5c-9dda-bb27f36bc820.jpg",
+   "image_size": [
+    683,
+    1024
+   ],
+   "task": "<MORE_DETAILED_CAPTION>",
+   "prompt": "<MORE_DETAILED_CAPTION>",
+   "num_beams": 1,
+   "max_new_tokens": 120,
+   "max_dim": 640,
+   "text": "</s><s>The image is a close-up portrait of a woman wearing a traditional Chinese hat. The hat is made of gold and red fabric with intricate designs and patterns. The woman is wearing a yellow robe with a white collar and a yellow scarf tied around her neck. She has a black headband with gold tassels hanging from it. She is smiling and looking directly at the camera. The background is blurred, but it appears to be a crowd of people and buildings.</s>",
+   "parsed": {
+    "<MORE_DETAILED_CAPTION>": "The image is a close-up portrait of a woman wearing a traditional Chinese hat. The hat is made of gold and red fabric with intricate designs and patterns. The woman is wearing a yellow robe with a white collar and a yellow scarf tied around her neck. She has a black headband with gold tassels hanging from it. She is smiling and looking directly at the camera. The background is blurred, but it appears to be a crowd of people and buildings."
+   }
+  },
+  {
+   "variant": "base",
+   "image": "f1f23752-89de-4e5c-9dda-bb27f36bc820.jpg",
+   "image_size": [
+    683,
+    1024
+   ],
+   "task": "<OD>",
+   "prompt": "<OD>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>human face<loc_364><loc_359><loc_885><loc_769><loc_12><loc_628><loc_319><loc_827>woman<loc_0><loc_0><loc_998><loc_998></s>",
+   "parsed": {
+    "<OD>": {
+     "bboxes": [
+      [
+       248,
+       368,
+       604,
+       787
+      ],
+      [
+       8,
+       643,
+       218,
+       847
+      ],
+      [
+       0,
+       0,
+       681,
+       1022
+      ]
+     ],
+     "labels": [
+      "human face",
+      "human face",
+      "woman"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "f1f23752-89de-4e5c-9dda-bb27f36bc820.jpg",
+   "image_size": [
+    683,
+    1024
+   ],
+   "task": "<DENSE_REGION_CAPTION>",
+   "prompt": "<DENSE_REGION_CAPTION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>A woman wearing a traditional Chinese hat with yellow tassels and beads.<loc_0><loc_0><loc_998><loc_998>human face<loc_364><loc_359><loc_885><loc_769>A close-up of a person wearing a yellow hat with tasseled earrings.<loc_0><loc_501><loc_358><loc_832>human face<loc_12><loc_628><loc_319><loc_826></s>",
+   "parsed": {
+    "<DENSE_REGION_CAPTION>": {
+     "bboxes": [
+      [
+       0,
+       0,
+       681,
+       1022
+      ],
+      [
+       248,
+       368,
+       604,
+       787
+      ],
+      [
+       0,
+       513,
+       244,
+       852
+      ],
+      [
+       8,
+       643,
+       218,
+       846
+      ]
+     ],
+     "labels": [
+      "A woman wearing a traditional Chinese hat with yellow tassels and beads.",
+      "human face",
+      "A close-up of a person wearing a yellow hat with tasseled earrings.",
+      "human face"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "f1f23752-89de-4e5c-9dda-bb27f36bc820.jpg",
+   "image_size": [
+    683,
+    1024
+   ],
+   "task": "<OCR_WITH_REGION>",
+   "prompt": "<OCR_WITH_REGION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>Viltzoom<loc_820><loc_945><loc_992><loc_948><loc_990><loc_990><loc_818><loc_986></s>",
+   "parsed": {
+    "<OCR_WITH_REGION>": {
+     "quad_boxes": [
+      [
+       560,
+       968,
+       677,
+       971,
+       676,
+       1014,
+       559,
+       1010
+      ]
+     ],
+     "labels": [
+      "Viltzoom"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "f1f23752-89de-4e5c-9dda-bb27f36bc820.jpg",
+   "image_size": [
+    683,
+    1024
+   ],
+   "task": "<OPEN_VOCABULARY_DETECTION>",
+   "prompt": "<OPEN_VOCABULARY_DETECTION>person",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>person<loc_0><loc_0><loc_998><loc_998></s>",
+   "parsed": {
+    "<OPEN_VOCABULARY_DETECTION>": {
+     "bboxes": [
+      [
+       0,
+       0,
+       681,
+       1022
+      ]
+     ],
+     "bboxes_labels": [
+      "person"
+     ],
+     "polygons": [],
+     "polygons_labels": []
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "041514da-7779-4544-8e9b-e1dbe19540a4.jpg",
+   "image_size": [
+    178,
+    218
+   ],
+   "task": "<MORE_DETAILED_CAPTION>",
+   "prompt": "<MORE_DETAILED_CAPTION>",
+   "num_beams": 1,
+   "max_new_tokens": 120,
+   "max_dim": 640,
+   "text": "</s><s>The image is a close-up portrait of a young Asian girl. She is smiling and looking directly at the camera. She has long dark hair tied up in a ponytail with a gold hair clip. The girl is wearing a pink plaid shirt and is sitting on a blue couch. The background is blurred, but it appears to be a living room or bedroom. The overall mood of the image is happy and relaxed.</s>",
+   "parsed": {
+    "<MORE_DETAILED_CAPTION>": "The image is a close-up portrait of a young Asian girl. She is smiling and looking directly at the camera. She has long dark hair tied up in a ponytail with a gold hair clip. The girl is wearing a pink plaid shirt and is sitting on a blue couch. The background is blurred, but it appears to be a living room or bedroom. The overall mood of the image is happy and relaxed."
+   }
+  },
+  {
+   "variant": "base",
+   "image": "041514da-7779-4544-8e9b-e1dbe19540a4.jpg",
+   "image_size": [
+    178,
+    218
+   ],
+   "task": "<OD>",
+   "prompt": "<OD>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>human face<loc_219><loc_319><loc_727><loc_842>person<loc_0><loc_165><loc_998><loc_993></s>",
+   "parsed": {
+    "<OD>": {
+     "bboxes": [
+      [
+       39,
+       69,
+       129,
+       183
+      ],
+      [
+       0,
+       36,
+       177,
+       216
+      ]
+     ],
+     "labels": [
+      "human face",
+      "person"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "041514da-7779-4544-8e9b-e1dbe19540a4.jpg",
+   "image_size": [
+    178,
+    218
+   ],
+   "task": "<DENSE_REGION_CAPTION>",
+   "prompt": "<DENSE_REGION_CAPTION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>young Asian woman with braided hair and pink plaid shirt<loc_0><loc_165><loc_998><loc_993>human face<loc_219><loc_319><loc_727><loc_842></s>",
+   "parsed": {
+    "<DENSE_REGION_CAPTION>": {
+     "bboxes": [
+      [
+       0,
+       36,
+       177,
+       216
+      ],
+      [
+       39,
+       69,
+       129,
+       183
+      ]
+     ],
+     "labels": [
+      "young Asian woman with braided hair and pink plaid shirt",
+      "human face"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "041514da-7779-4544-8e9b-e1dbe19540a4.jpg",
+   "image_size": [
+    178,
+    218
+   ],
+   "task": "<OCR_WITH_REGION>",
+   "prompt": "<OCR_WITH_REGION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>٠٠ج١٠:٠-٠.٠<loc_0><loc_0><loc_0><loc_75><loc_0><loc_72><loc_0><loc_0></s>",
+   "parsed": {
+    "<OCR_WITH_REGION>": {
+     "quad_boxes": [
+      [
+       0,
+       0,
+       0,
+       16,
+       0,
+       15,
+       0,
+       0
+      ]
+     ],
+     "labels": [
+      "٠٠ج١٠:٠-٠.٠"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "041514da-7779-4544-8e9b-e1dbe19540a4.jpg",
+   "image_size": [
+    178,
+    218
+   ],
+   "task": "<OPEN_VOCABULARY_DETECTION>",
+   "prompt": "<OPEN_VOCABULARY_DETECTION>person",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>person<loc_0><loc_165><loc_998><loc_992></s>",
+   "parsed": {
+    "<OPEN_VOCABULARY_DETECTION>": {
+     "bboxes": [
+      [
+       0,
+       36,
+       177,
+       216
+      ]
+     ],
+     "bboxes_labels": [
+      "person"
+     ],
+     "polygons": [],
+     "polygons_labels": []
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "13eec95b-8635-45c2-8a2d-4d44d23dafef.png",
+   "image_size": [
+    176,
+    208
+   ],
+   "task": "<MORE_DETAILED_CAPTION>",
+   "prompt": "<MORE_DETAILED_CAPTION>",
+   "num_beams": 1,
+   "max_new_tokens": 120,
+   "max_dim": 640,
+   "text": "</s><s>The image is a portrait of a middle-aged man with a long grey beard and mustache. He is wearing a black cap and appears to be in his late 60s or early 70s. He has a serious expression on his face and is looking directly at the camera. The background is blurred, but it seems to be an office or a room with a window and a door visible. The man is likely a politician or a politician.</s>",
+   "parsed": {
+    "<MORE_DETAILED_CAPTION>": "The image is a portrait of a middle-aged man with a long grey beard and mustache. He is wearing a black cap and appears to be in his late 60s or early 70s. He has a serious expression on his face and is looking directly at the camera. The background is blurred, but it seems to be an office or a room with a window and a door visible. The man is likely a politician or a politician."
+   }
+  },
+  {
+   "variant": "base",
+   "image": "13eec95b-8635-45c2-8a2d-4d44d23dafef.png",
+   "image_size": [
+    176,
+    208
+   ],
+   "task": "<OD>",
+   "prompt": "<OD>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>human beard<loc_114><loc_518><loc_858><loc_998>human face<loc_224><loc_328><loc_760><loc_834>man<loc_0><loc_173><loc_998><loc_998></s>",
+   "parsed": {
+    "<OD>": {
+     "bboxes": [
+      [
+       20,
+       107,
+       151,
+       207
+      ],
+      [
+       39,
+       68,
+       133,
+       173
+      ],
+      [
+       0,
+       36,
+       175,
+       207
+      ]
+     ],
+     "labels": [
+      "human beard",
+      "human face",
+      "man"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "13eec95b-8635-45c2-8a2d-4d44d23dafef.png",
+   "image_size": [
+    176,
+    208
+   ],
+   "task": "<DENSE_REGION_CAPTION>",
+   "prompt": "<DENSE_REGION_CAPTION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>man with gray beard and black cap<loc_0><loc_174><loc_998><loc_998>human beard<loc_114><loc_518><loc_858><loc_998>human face<loc_225><loc_328><loc_760><loc_829></s>",
+   "parsed": {
+    "<DENSE_REGION_CAPTION>": {
+     "bboxes": [
+      [
+       0,
+       36,
+       175,
+       207
+      ],
+      [
+       20,
+       107,
+       151,
+       207
+      ],
+      [
+       39,
+       68,
+       133,
+       172
+      ]
+     ],
+     "labels": [
+      "man with gray beard and black cap",
+      "human beard",
+      "human face"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "13eec95b-8635-45c2-8a2d-4d44d23dafef.png",
+   "image_size": [
+    176,
+    208
+   ],
+   "task": "<OCR_WITH_REGION>",
+   "prompt": "<OCR_WITH_REGION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>٠٠<loc_362><loc_127><loc_404><loc_127><loc_404><loc_169><loc_362><loc_169></s>",
+   "parsed": {
+    "<OCR_WITH_REGION>": {
+     "quad_boxes": [
+      [
+       63,
+       26,
+       71,
+       26,
+       71,
+       35,
+       63,
+       35
+      ]
+     ],
+     "labels": [
+      "٠٠"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "13eec95b-8635-45c2-8a2d-4d44d23dafef.png",
+   "image_size": [
+    176,
+    208
+   ],
+   "task": "<OPEN_VOCABULARY_DETECTION>",
+   "prompt": "<OPEN_VOCABULARY_DETECTION>person",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>person<loc_0><loc_175><loc_998><loc_998></s>",
+   "parsed": {
+    "<OPEN_VOCABULARY_DETECTION>": {
+     "bboxes": [
+      [
+       0,
+       36,
+       175,
+       207
+      ]
+     ],
+     "bboxes_labels": [
+      "person"
+     ],
+     "polygons": [],
+     "polygons_labels": []
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "florence2_text_sign.png",
+   "image_size": [
+    800,
+    500
+   ],
+   "task": "<MORE_DETAILED_CAPTION>",
+   "prompt": "<MORE_DETAILED_CAPTION>",
+   "num_beams": 1,
+   "max_new_tokens": 120,
+   "max_dim": 640,
+   "text": "</s><s>The image is a graphic design with a white background and black text. The text reads \"PIXLSTASH SALE\" in bold, capital letters. Below the text, there is a smaller text that reads \"Open daily 9 to 5\". On the right side of the image, there are two smaller text boxes, one in blue and the other in black. The blue box is rectangular in shape and appears to be empty. The numbers \"Call 555 0199\" are written in smaller text below the blue box.</s>",
+   "parsed": {
+    "<MORE_DETAILED_CAPTION>": "The image is a graphic design with a white background and black text. The text reads \"PIXLSTASH SALE\" in bold, capital letters. Below the text, there is a smaller text that reads \"Open daily 9 to 5\". On the right side of the image, there are two smaller text boxes, one in blue and the other in black. The blue box is rectangular in shape and appears to be empty. The numbers \"Call 555 0199\" are written in smaller text below the blue box."
+   }
+  },
+  {
+   "variant": "base",
+   "image": "florence2_text_sign.png",
+   "image_size": [
+    800,
+    500
+   ],
+   "task": "<OD>",
+   "prompt": "<OD>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>poster<loc_0><loc_0><loc_998><loc_998></s>",
+   "parsed": {
+    "<OD>": {
+     "bboxes": [
+      [
+       0,
+       0,
+       798,
+       499
+      ]
+     ],
+     "labels": [
+      "poster"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "florence2_text_sign.png",
+   "image_size": [
+    800,
+    500
+   ],
+   "task": "<DENSE_REGION_CAPTION>",
+   "prompt": "<DENSE_REGION_CAPTION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>PIXLSTASH sale graphic<loc_0><loc_0><loc_998><loc_998></s>",
+   "parsed": {
+    "<DENSE_REGION_CAPTION>": {
+     "bboxes": [
+      [
+       0,
+       0,
+       798,
+       499
+      ]
+     ],
+     "labels": [
+      "PIXLSTASH sale graphic"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "florence2_text_sign.png",
+   "image_size": [
+    800,
+    500
+   ],
+   "task": "<OCR_WITH_REGION>",
+   "prompt": "<OCR_WITH_REGION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>PIXLSTASH SALE<loc_52><loc_142><loc_523><loc_142><loc_523><loc_220><loc_52><loc_220>Open daily 9 to 5<loc_49><loc_332><loc_393><loc_332><loc_393><loc_407><loc_49><loc_408>Call 555 0199<loc_50><loc_775><loc_360><loc_775><loc_360><loc_845><loc_50><loc_845></s>",
+   "parsed": {
+    "<OCR_WITH_REGION>": {
+     "quad_boxes": [
+      [
+       42,
+       71,
+       418,
+       71,
+       418,
+       110,
+       42,
+       110
+      ],
+      [
+       39,
+       166,
+       314,
+       166,
+       314,
+       203,
+       39,
+       204
+      ],
+      [
+       40,
+       387,
+       288,
+       387,
+       288,
+       422,
+       40,
+       422
+      ]
+     ],
+     "labels": [
+      "PIXLSTASH SALE",
+      "Open daily 9 to 5",
+      "Call 555 0199"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "base",
+   "image": "florence2_text_sign.png",
+   "image_size": [
+    800,
+    500
+   ],
+   "task": "<OPEN_VOCABULARY_DETECTION>",
+   "prompt": "<OPEN_VOCABULARY_DETECTION>person",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>person<loc_623><loc_557><loc_954><loc_926></s>",
+   "parsed": {
+    "<OPEN_VOCABULARY_DETECTION>": {
+     "bboxes": [
+      [
+       498,
+       278,
+       763,
+       463
+      ]
+     ],
+     "bboxes_labels": [
+      "person"
+     ],
+     "polygons": [],
+     "polygons_labels": []
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "8904d073-3720-43db-bb7d-d477e88f750a.jpg",
+   "image_size": [
+    1024,
+    768
+   ],
+   "task": "<MORE_DETAILED_CAPTION>",
+   "prompt": "<MORE_DETAILED_CAPTION>",
+   "num_beams": 1,
+   "max_new_tokens": 120,
+   "max_dim": 640,
+   "text": "</s><s>A person is eating a tortilla. The person is wearing an orange shirt. The plate is white. There are two tortillas on the plate. There is a salad on top of the tortilla with meat and vegetables. </s>",
+   "parsed": {
+    "<MORE_DETAILED_CAPTION>": "A person is eating a tortilla. The person is wearing an orange shirt. The plate is white. There are two tortillas on the plate. There is a salad on top of the tortilla with meat and vegetables."
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "8904d073-3720-43db-bb7d-d477e88f750a.jpg",
+   "image_size": [
+    1024,
+    768
+   ],
+   "task": "<OD>",
+   "prompt": "<OD>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>carrot<loc_541><loc_608><loc_718><loc_758><loc_652><loc_606><loc_694><loc_676><loc_202><loc_544><loc_251><loc_598>fork<loc_106><loc_333><loc_213><loc_450>green onion<loc_573><loc_810><loc_612><loc_850><loc_563><loc_748><loc_594><loc_782>person<loc_11><loc_0><loc_998><loc_998>plate<loc_35><loc_329><loc_759><loc_861>taco<loc_299><loc_526><loc_734><loc_887><loc_35><loc_383><loc_419><loc_701></s>",
+   "parsed": {
+    "<OD>": {
+     "bboxes": [
+      [
+       554,
+       467,
+       735,
+       582
+      ],
+      [
+       668,
+       465,
+       711,
+       519
+      ],
+      [
+       207,
+       418,
+       257,
+       459
+      ],
+      [
+       109,
+       256,
+       218,
+       345
+      ],
+      [
+       587,
+       622,
+       627,
+       653
+      ],
+      [
+       577,
+       574,
+       608,
+       600
+      ],
+      [
+       11,
+       0,
+       1022,
+       766
+      ],
+      [
+       36,
+       253,
+       777,
+       661
+      ],
+      [
+       306,
+       404,
+       752,
+       681
+      ],
+      [
+       36,
+       294,
+       429,
+       538
+      ]
+     ],
+     "labels": [
+      "carrot",
+      "carrot",
+      "carrot",
+      "fork",
+      "green onion",
+      "green onion",
+      "person",
+      "plate",
+      "taco",
+      "taco"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "8904d073-3720-43db-bb7d-d477e88f750a.jpg",
+   "image_size": [
+    1024,
+    768
+   ],
+   "task": "<DENSE_REGION_CAPTION>",
+   "prompt": "<DENSE_REGION_CAPTION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s><s><s>person<loc_9><loc_0><loc_998><loc_998>taco<loc_35><loc_329><loc_759><loc_862>taco<loc_297><loc_526><loc_735><loc_887>carrot<loc_541><loc_608><loc_718><loc_758>fork<loc_106><loc_333><loc_213><loc_450>carrot<loc_652><loc_606><loc_694><loc_676><loc_202><loc_544><loc_251><loc_598></s>",
+   "parsed": {
+    "<DENSE_REGION_CAPTION>": {
+     "bboxes": [
+      [
+       9,
+       0,
+       1022,
+       766
+      ],
+      [
+       36,
+       253,
+       777,
+       662
+      ],
+      [
+       304,
+       404,
+       753,
+       681
+      ],
+      [
+       554,
+       467,
+       735,
+       582
+      ],
+      [
+       109,
+       256,
+       218,
+       345
+      ],
+      [
+       668,
+       465,
+       711,
+       519
+      ],
+      [
+       207,
+       418,
+       257,
+       459
+      ]
+     ],
+     "labels": [
+      "person",
+      "taco",
+      "taco",
+      "carrot",
+      "fork",
+      "carrot",
+      "carrot"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "8904d073-3720-43db-bb7d-d477e88f750a.jpg",
+   "image_size": [
+    1024,
+    768
+   ],
+   "task": "<OCR_WITH_REGION>",
+   "prompt": "<OCR_WITH_REGION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s><s><s>٠١٢٠<loc_13><loc_0><loc_69><loc_0><loc_69><loc_31><loc_13><loc_31></s>",
+   "parsed": {
+    "<OCR_WITH_REGION>": {
+     "quad_boxes": [
+      [
+       13,
+       0,
+       71,
+       0,
+       71,
+       24,
+       13,
+       24
+      ]
+     ],
+     "labels": [
+      "٠١٢٠"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "8904d073-3720-43db-bb7d-d477e88f750a.jpg",
+   "image_size": [
+    1024,
+    768
+   ],
+   "task": "<OPEN_VOCABULARY_DETECTION>",
+   "prompt": "<OPEN_VOCABULARY_DETECTION>person",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>person<loc_11><loc_0><loc_998><loc_998></s>",
+   "parsed": {
+    "<OPEN_VOCABULARY_DETECTION>": {
+     "bboxes": [
+      [
+       11,
+       0,
+       1022,
+       766
+      ]
+     ],
+     "bboxes_labels": [
+      "person"
+     ],
+     "polygons": [],
+     "polygons_labels": []
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "13eec95b-8635-45c2-8a2d-4d44d23dafef.png",
+   "image_size": [
+    176,
+    208
+   ],
+   "task": "<MORE_DETAILED_CAPTION>",
+   "prompt": "<MORE_DETAILED_CAPTION>",
+   "num_beams": 1,
+   "max_new_tokens": 120,
+   "max_dim": 640,
+   "text": "</s><s><s><s>A man with a gray beard and mustache is looking at the camera.  The man has dark brown hair and is wearing a black shirt.  There is a white door behind the man.  A shadow is casted on the wall behind the door.  He has a serious look on his face.</s>",
+   "parsed": {
+    "<MORE_DETAILED_CAPTION>": "A man with a gray beard and mustache is looking at the camera.  The man has dark brown hair and is wearing a black shirt.  There is a white door behind the man.  A shadow is casted on the wall behind the door.  He has a serious look on his face."
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "13eec95b-8635-45c2-8a2d-4d44d23dafef.png",
+   "image_size": [
+    176,
+    208
+   ],
+   "task": "<OD>",
+   "prompt": "<OD>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s><s><s>human beard<loc_112><loc_514><loc_863><loc_998>human face<loc_211><loc_321><loc_775><loc_898>person<loc_0><loc_176><loc_998><loc_998></s>",
+   "parsed": {
+    "<OD>": {
+     "bboxes": [
+      [
+       19,
+       107,
+       151,
+       207
+      ],
+      [
+       37,
+       66,
+       136,
+       186
+      ],
+      [
+       0,
+       36,
+       175,
+       207
+      ]
+     ],
+     "labels": [
+      "human beard",
+      "human face",
+      "person"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "13eec95b-8635-45c2-8a2d-4d44d23dafef.png",
+   "image_size": [
+    176,
+    208
+   ],
+   "task": "<DENSE_REGION_CAPTION>",
+   "prompt": "<DENSE_REGION_CAPTION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s><s><s>man with gray beard and black wig<loc_0><loc_176><loc_998><loc_998>human face<loc_203><loc_322><loc_777><loc_905>human beard<loc_112><loc_514><loc_863><loc_998></s>",
+   "parsed": {
+    "<DENSE_REGION_CAPTION>": {
+     "bboxes": [
+      [
+       0,
+       36,
+       175,
+       207
+      ],
+      [
+       35,
+       67,
+       136,
+       188
+      ],
+      [
+       19,
+       107,
+       151,
+       207
+      ]
+     ],
+     "labels": [
+      "man with gray beard and black wig",
+      "human face",
+      "human beard"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "13eec95b-8635-45c2-8a2d-4d44d23dafef.png",
+   "image_size": [
+    176,
+    208
+   ],
+   "task": "<OCR_WITH_REGION>",
+   "prompt": "<OCR_WITH_REGION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s><s><s>١٠٢٠<loc_303><loc_490><loc_427><loc_490><loc_427><loc_529><loc_303><loc_529></s>",
+   "parsed": {
+    "<OCR_WITH_REGION>": {
+     "quad_boxes": [
+      [
+       53,
+       102,
+       75,
+       102,
+       75,
+       110,
+       53,
+       110
+      ]
+     ],
+     "labels": [
+      "١٠٢٠"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "13eec95b-8635-45c2-8a2d-4d44d23dafef.png",
+   "image_size": [
+    176,
+    208
+   ],
+   "task": "<OPEN_VOCABULARY_DETECTION>",
+   "prompt": "<OPEN_VOCABULARY_DETECTION>person",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>person<loc_0><loc_176><loc_998><loc_998></s>",
+   "parsed": {
+    "<OPEN_VOCABULARY_DETECTION>": {
+     "bboxes": [
+      [
+       0,
+       36,
+       175,
+       207
+      ]
+     ],
+     "bboxes_labels": [
+      "person"
+     ],
+     "polygons": [],
+     "polygons_labels": []
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "florence2_text_sign.png",
+   "image_size": [
+    800,
+    500
+   ],
+   "task": "<MORE_DETAILED_CAPTION>",
+   "prompt": "<MORE_DETAILED_CAPTION>",
+   "num_beams": 1,
+   "max_new_tokens": 120,
+   "max_dim": 640,
+   "text": "</s><s><s><s>A white background with a square blue color on the right side. On the left side there is a text that says \"PIXLSTASH SALE\" in black and red. Below the text is the call number \"555 0199\".</s>",
+   "parsed": {
+    "<MORE_DETAILED_CAPTION>": "A white background with a square blue color on the right side. On the left side there is a text that says \"PIXLSTASH SALE\" in black and red. Below the text is the call number \"555 0199\"."
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "florence2_text_sign.png",
+   "image_size": [
+    800,
+    500
+   ],
+   "task": "<OD>",
+   "prompt": "<OD>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s>poster<loc_0><loc_0><loc_998><loc_998></s>",
+   "parsed": {
+    "<OD>": {
+     "bboxes": [
+      [
+       0,
+       0,
+       798,
+       499
+      ]
+     ],
+     "labels": [
+      "poster"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "florence2_text_sign.png",
+   "image_size": [
+    800,
+    500
+   ],
+   "task": "<DENSE_REGION_CAPTION>",
+   "prompt": "<DENSE_REGION_CAPTION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s><s><s>pixlstash sale banner<loc_0><loc_0><loc_998><loc_998></s>",
+   "parsed": {
+    "<DENSE_REGION_CAPTION>": {
+     "bboxes": [
+      [
+       0,
+       0,
+       798,
+       499
+      ]
+     ],
+     "labels": [
+      "pixlstash sale banner"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "florence2_text_sign.png",
+   "image_size": [
+    800,
+    500
+   ],
+   "task": "<OCR_WITH_REGION>",
+   "prompt": "<OCR_WITH_REGION>",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s><s><s>PIXLSTASH SALE<loc_52><loc_141><loc_522><loc_141><loc_522><loc_221><loc_52><loc_221>Open daily 9 to 5<loc_49><loc_332><loc_393><loc_330><loc_393><loc_407><loc_49><loc_410>Call 555 0199<loc_49><loc_774><loc_360><loc_774><loc_360><loc_846><loc_49><loc_846></s>",
+   "parsed": {
+    "<OCR_WITH_REGION>": {
+     "quad_boxes": [
+      [
+       42,
+       70,
+       418,
+       70,
+       418,
+       110,
+       42,
+       110
+      ],
+      [
+       39,
+       166,
+       314,
+       165,
+       314,
+       203,
+       39,
+       205
+      ],
+      [
+       39,
+       387,
+       288,
+       387,
+       288,
+       423,
+       39,
+       423
+      ]
+     ],
+     "labels": [
+      "PIXLSTASH SALE",
+      "Open daily 9 to 5",
+      "Call 555 0199"
+     ]
+    }
+   }
+  },
+  {
+   "variant": "large-ft",
+   "image": "florence2_text_sign.png",
+   "image_size": [
+    800,
+    500
+   ],
+   "task": "<OPEN_VOCABULARY_DETECTION>",
+   "prompt": "<OPEN_VOCABULARY_DETECTION>person",
+   "num_beams": 3,
+   "max_new_tokens": 1024,
+   "max_dim": 1024,
+   "text": "</s><s><s>person<loc_0><loc_0><loc_998><loc_998></s>",
+   "parsed": {
+    "<OPEN_VOCABULARY_DETECTION>": {
+     "bboxes": [
+      [
+       0,
+       0,
+       798,
+       499
+      ]
+     ],
+     "bboxes_labels": [
+      "person"
+     ],
+     "polygons": [],
+     "polygons_labels": []
+    }
+   }
+  }
+ ]
+}

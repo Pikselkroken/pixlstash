@@ -42,6 +42,10 @@ ORT_ARENA_SHARE = {
     # batch of one) and SBERT 32 short texts, so both arenas stay small.
     "clip": None,
     "sbert": None,
+    # None: Florence-2's batches are sized by the description workflow's VRAM
+    # gate (FLORENCE_PER_IMAGE_VRAM_MB), as they were under torch. Unmeasured
+    # on a card: if its arena grows past that, cap it here as WD14's is.
+    "florence": None,
 }
 
 #: WD14's **process** VRAM in MiB: everything the tagger costs the card once

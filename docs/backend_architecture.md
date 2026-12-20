@@ -273,7 +273,7 @@ This is explicitly the exception the import policy in `CLAUDE.md` allows ("to re
 
 - **The cost is shared, so partial fixes buy nothing.** These libraries pull a common base — deferring only `sentence_transformers` saved 0.15 s, because `open_clip` still dragged in torch, torchvision *and* transformers. The win only appears when **no** ML library loads.
 - **Watch the indirect pullers.** The last offenders found were not obvious: `clip_service.py` imported `open_clip` merely so another module could read the `CLIP_MODEL_NAME` *string constant*, and `startup_checks.py` hid `import torch` inside a module-scope `try:` block (invisible to a column-0 grep). Scan with an AST walk over module-level statements, descending into `try`/`if`, not with `grep '^import'`.
-- **Annotations.** Signatures referencing ML types need `from __future__ import annotations` plus an `if TYPE_CHECKING:` import. `pixlstash/utils/model_utils.py`, `tagger_plugins/florence2.py` and `tagger_plugins/pixlstash_tagger.py` are the worked examples.
+- **Annotations.** Signatures referencing ML types need `from __future__ import annotations` plus an `if TYPE_CHECKING:` import. `tagger_plugins/pixlstash_tagger.py` is the worked example.
 
 The first import of the ML stack at a model entry point (Florence-2) and in the tagger plugin loader runs under `MODEL_CONSTRUCTION_LOCK`, through `utils/model_utils.locked_ml_import()` where only the import needs it: `accelerate`'s modules import each other, and two threads importing them at once hand one thread a half-initialised module. `transformers` imports a model's code, and `accelerate` with it, at `from transformers import <ModelClass>`, so that statement is the one inside the block. The image plugin loader does not take the lock: the built-in image plugins import no ML library, and holding it would keep the plugin routes waiting behind a model download.
 
@@ -2521,10 +2521,19 @@ declared":
 Three things have to move together, and the tests in `tests/test_florence_model_variant.py` pin each:
 
 - **The revision follows the variant.** Every entry pins a HuggingFace commit; an unpinned ref is a silent supply-chain change.
-- **The VRAM figure follows the variant** (`Florence2Service.base_vram_mb`, ~900 MB base vs ~2.6 GB large-ft). A constant pinned to base would under-count the gate and spill.
+- **The VRAM figure follows the variant** (`Florence2Service.base_vram_mb`, ~1.3 GB base vs ~3.9 GB large-ft, float32 weights plus the ONNX Runtime arena; estimates, not yet measured on a GPU). A constant pinned to base would under-count the gate and spill.
 - **The variant is applied at one chokepoint**, `InferenceEngine.ensure_captioning_ready()`, not only in `Florence2Plugin.init()` — `DescriptionWorkflow` and `detect_objects` reach the service directly and never run the plugin's `init`. Switching variants unloads the resident checkpoint so the next load picks up the new one.
 
 No migration is needed: the value is read from `tagger_settings` with a `base` fallback, so existing installs are unchanged.
+
+#### Florence-2 on ONNX Runtime
+
+Florence-2 runs on ONNX Runtime with no PyTorch or `transformers`. The weights are the onnx-community float32 exports, four graphs: `vision_encoder`, `embed_tokens`, `encoder_model` and `decoder_model_merged` (with its key/value cache). `pixlstash/tagger_plugins/florence2_runtime.py` holds everything `transformers` used to do: the prompt for each task token, preprocessing, greedy and beam search, and the post-processor that turns `<loc_N>` tokens into boxes.
+
+- **The export has a bug that the runtime corrects.** The vision tower's channel attention scales by `N ** -0.5`, where `N` is the number of patches. The export traced it at 224 px and froze the four values as constants (1/56, 1/28, 1/14, 1/7). At the 768 px the model runs at they must be 1/192, 1/96, 1/48 and 1/24. `channel_attention_scales()` computes them and the vision session overrides the initializers with `SessionOptions.add_initializer`. Unfixed, captions are fluent but wrong. ORT accepts an unknown initializer name without complaint, so a wrong name would leave the bug in place silently. The parity tests in `tests/test_florence2_runtime.py` catch that: with the override off, they fail.
+- **Generation copies `transformers` 5 exactly**: decoder start `</s>`, `<s>` forced first, `</s>` forced at the last step, `no_repeat_ngram_size=3`, and the beam search's early-stopping heuristic and length normalisation. Each was shown to matter by mutation.
+- **Parity.** `tests/regression/florence2_reference.json` holds 40 answers from the torch model in float32 on the CPU (25 base, 15 large-ft) across five tasks: detailed captions, `<OD>`, dense region captions, `<OCR_WITH_REGION>` and open-vocabulary detection. The ONNX runtime reproduces every large-ft answer exactly and 23 of 25 base answers. The other two move one box edge by one bin. That comes from preprocessing: Pillow's bicubic resize differs from torchvision's by up to two levels per pixel. The test allows two bins.
+- **Accelerators.** On CUDA all four graphs run on the CUDA execution provider. CoreML (Apple) and MIGraphX (AMD) compile a graph for each input shape, and the text graphs see a new sequence length at every token, so under them only the vision encoder goes to the GPU. A failed run on the accelerator moves the service to the CPU, as before.
 
 ### `TaggerPlugin` ABC
 
@@ -2587,7 +2596,7 @@ cache and provider answer in the three functions that switch on the name.
 | `wd14` | ONNX CUDA EP | **CoreML EP** | 3.4x. `ModelFormat: MLProgram` is mandatory — the provider's `NeuralNetwork` default fails on this model outright |
 | CLIP (`clip_service`) | ONNX CUDA EP | **CoreML EP** | Runs on ONNX Runtime, fp32. Immich's export takes a batch of one at a fixed shape (224 px, 77 tokens), so each half is compiled once and images run one at a time. `tests/regression/clip_reference_vectors.json` holds it to open_clip's vectors within 1e-5 on the CPU. CoreML speed and parity, and the CUDA throughput of batch-of-one, are not yet measured. A failed run on the accelerator moves the service to the CPU |
 | SBERT (`sbert`) | ONNX CUDA EP | **CPU** | Runs on ONNX Runtime. Held on the CPU on a Mac: every batch of texts has a new length, and the CoreML EP compiles a graph per input shape (see InsightFace below). The model is 90 MB. |
-| `florence2` | fp16 | **MPS, fp16** | Held on the CPU until #1786: fp32 on MPS was correct (6/6 captions byte-identical) but only 1.15x. fp16 is the checkpoint's own dtype, so the load casts nothing. The fp16 speed-up is not yet measured; `scripts/bench_florence_mps.py` times captions and detection against the CPU |
+| `florence2` | ONNX CUDA EP | **CoreML EP (vision encoder only)** | Runs on ONNX Runtime, fp32. The text graphs stay on the CPU under CoreML because their input shape changes at every token. Speed and parity on CoreML and CUDA are not yet measured; `scripts/bench_florence_mps.py` times captions and detection against the CPU |
 | `joycaption` | GGUF Q4_K / Q8_0 on llama.cpp CUDA (Vulkan on AMD) | **Metal (llama.cpp)** | Runs in a `llama-server` child process with every layer on the GPU. Its memory is system RAM that the description workflow's VRAM charge does not cover. Speed on Metal is not yet measured |
 | InsightFace (face pipeline) | ONNX CUDA EP | **CPU** | Blocked, measured: `det_10g` has a dynamic input shape and CoreML raises "Invalid shape for output feature `_448`" on the first detection |
 
