@@ -2096,6 +2096,20 @@ def test_a_failed_install_leaves_no_partial_package(bundled_runtime, monkeypatch
     assert list(bundled_runtime.iterdir()) == []
 
 
+def test_a_package_that_needs_its_path_file_imports(bundled_runtime):
+    """pywin32 puts its modules in folders that its .pth file adds."""
+    _write(bundled_runtime / "1" / "zz_pth_dep.pth", "zz_pth_lib\n")
+    _write(bundled_runtime / "1" / "zz_pth_lib" / "zz_pth_module.py", "")
+
+    plugin_install.activate_packages()
+    plugin_install.activate_packages()
+    folder = str(bundled_runtime / "1")
+    added = str(bundled_runtime / "1" / "zz_pth_lib")
+    assert sys.path.count(added) == 1
+    # Still after the app's own packages.
+    assert sys.path.index(added) > sys.path.index(folder)
+
+
 def test_the_desktop_app_resolves_against_the_user_data_folder(
     bundled_runtime, pip_report, tmp_path, monkeypatch
 ):

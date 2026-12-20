@@ -2325,7 +2325,9 @@ on the same `plugin_install` steps. There is no second installer.
   so a Python upgrade in the app starts it empty.
   `plugin_install.activate_packages()` puts the numbered folders on `sys.path`
   last, newest first, so the app's own packages always win and a newer version
-  wins over an older one.
+  wins over an older one. A new folder's `.pth` files are read
+  (`site.addsitedir`), as in site-packages, so a package such as pywin32 that
+  adds its own folders that way imports.
   `app.main` calls it before the server loads any plugin,
   `install_requirements` calls it after an install, and
   `ImagePluginManager.reload()` calls it because the CLI installs from another

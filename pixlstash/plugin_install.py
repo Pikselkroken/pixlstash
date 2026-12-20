@@ -26,6 +26,7 @@ import os
 import re
 import shlex
 import shutil
+import site
 import subprocess
 import sys
 import sysconfig
@@ -197,11 +198,18 @@ def activate_packages() -> None:
     own packages always win. A plugin package therefore cannot replace one the
     app ships, and :func:`resolve_requirements` refuses such a plan before
     anything is installed.
+
+    A new folder's ``.pth`` files run as they would in site-packages. pywin32,
+    for one, adds the folders its modules are in that way.
     """
     folders = [str(folder) for folder in _package_folders()]
-    if all(folder in sys.path for folder in folders):
+    new = [folder for folder in folders if folder not in sys.path]
+    if not new:
         return
     sys.path[:] = [entry for entry in sys.path if entry not in folders] + folders
+    for folder in new:
+        # The folder is on sys.path already, so this only reads its .pth files.
+        site.addsitedir(folder)
     importlib.invalidate_caches()
 
 
