@@ -420,8 +420,12 @@ class SnapshotService:
         wanted = {int(p) for p in picture_ids if p is not None}
         if not wanted:
             return []
+        # A snapshot still being archived may hold the pictures and has no row
+        # yet, so wait for it.
+        with self._create_lock:
+            snapshots = self.list_snapshots()
         result: list[dict] = []
-        for cp in self.list_snapshots():
+        for cp in snapshots:
             manifest = self.load_manifest(cp.id)
             manifest_ids = manifest.get("picture_ids") or []
             matched = wanted.intersection(manifest_ids)

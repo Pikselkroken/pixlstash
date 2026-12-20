@@ -457,6 +457,34 @@ def test_a_second_snapshot_returns_only_once_the_first_has_its_row(server, monke
     assert rows_when_second_returned == rows_before + 2
 
 
+def test_a_purge_warning_names_a_snapshot_still_being_archived(server, monkeypatch):
+    _add_pictures(server, count=1)
+    ids = server.vault.db.run_task(
+        lambda session: session.exec(select(Picture.id)).all()
+    )
+    service = server.vault.snapshot_service
+    compressing = threading.Event()
+    release = threading.Event()
+    compress = snapshot_service.compress_snapshot
+
+    def _held_compress(src_sqlite_path, dst_zst_path):
+        compressing.set()
+        release.wait(60)
+        return compress(src_sqlite_path, dst_zst_path)
+
+    monkeypatch.setattr(snapshot_service, "compress_snapshot", _held_compress)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        taken = pool.submit(service.create_snapshot, "MANUAL")
+        try:
+            assert compressing.wait(60)
+            named = pool.submit(service.snapshots_containing, ids)
+            wait([named], timeout=1)
+        finally:
+            release.set()
+        snapshot = taken.result(timeout=60)
+        assert snapshot.id in [entry["id"] for entry in named.result(timeout=60)]
+
+
 # ---------------------------------------------------------------------------
 # snapshot_if_due: skips when a recent snapshot exists
 # ---------------------------------------------------------------------------
