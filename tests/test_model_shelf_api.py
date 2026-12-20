@@ -6922,6 +6922,65 @@ def test_a_relocation_with_a_failed_file_does_not_promote_the_new_folder(
     assert (relocatable_store.store / "one.safetensors").exists()
 
 
+def test_relocating_the_store_onto_a_folder_the_shelf_knows_finishes(
+    shelf_env, relocatable_store
+):
+    """The owner copied part of the store over by hand first, and registered it.
+    The store's own row for that file is a tombstone of the copy that is there."""
+    target = relocatable_store.target
+    target.mkdir(parents=True)
+    write_adapter(target / "ghost.safetensors")
+    r = shelf_env.owner.post(f"{API}/model-folders", json={"path": str(target)})
+    assert r.status_code in (200, 201), r.text
+    target_id = r.json()["id"]
+    ModelFolderScanner(shelf_env.server.hub).scan_folder(target_id, str(target), "user")
+
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_store.managed_id}/relocate",
+        json={"path": str(target)},
+    )
+    assert r.status_code == 202, r.text
+    _await_move(shelf_env)
+
+    assert [row["id"] for row in _managed_rows(shelf_env)] == [target_id]
+    rows = shelf_env.server.hub.fetchall(
+        "SELECT relpath, state FROM model_file WHERE model_folder_id = ?",
+        (target_id,),
+    )
+    assert {row["relpath"]: row["state"] for row in rows} == {
+        "ghost.safetensors": "present",
+        "one.safetensors": "present",
+        "two.safetensors": "present",
+    }
+
+
+def test_relocating_the_store_keeps_downloads_going_to_it(
+    shelf_env, relocatable_store, tmp_path
+):
+    default_id = shelf_env.owner.post(
+        f"{API}/model-folders",
+        json={"path": _new_folder_path(str(tmp_path), "default")},
+    ).json()["id"]
+    for folder_id, mark in (
+        (default_id, "is_default"),
+        (relocatable_store.managed_id, "is_download_target"),
+    ):
+        r = shelf_env.owner.patch(f"{API}/model-folders/{folder_id}", json={mark: True})
+        assert r.status_code == 200, r.text
+
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_store.managed_id}/relocate",
+        json={"path": str(relocatable_store.target)},
+    )
+    assert r.status_code == 202, r.text
+    _await_move(shelf_env)
+
+    folders = shelf_env.owner.get(f"{API}/model-folders").json()["folders"]
+    assert [f["path"] for f in folders if f["is_download_target"]] == [
+        str(relocatable_store.target)
+    ]
+
+
 # ===========================================================================
 # Relocating PixlStash's own download folder (#905, closing #112)
 # ===========================================================================
@@ -6981,6 +7040,22 @@ def test_relocating_the_download_folder_takes_the_companions_with_it(
         "pixlstash-anomaly-tagger_meta.json",
     ]
     assert not relocatable_downloads.downloads.exists()
+
+
+def test_the_download_folder_can_move_into_a_folder_inside_itself(
+    shelf_env, relocatable_downloads
+):
+    target = relocatable_downloads.downloads / "engines"
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_downloads.folder_id}/relocate",
+        json={"path": str(target)},
+    )
+    assert r.status_code == 202, r.text
+    assert [i["status"] for i in _await_move(shelf_env)["results"]] == ["moved"]
+    assert sorted(p.name for p in target.iterdir()) == [
+        "pixlstash-anomaly-tagger.safetensors",
+        "pixlstash-anomaly-tagger_meta.json",
+    ]
 
 
 def test_a_download_folder_swapped_for_a_link_during_its_relocation_is_left_alone(
