@@ -1,18 +1,19 @@
-"""Which GPU PixlStash runs on, applied before anything loads torch.
+"""Which GPU PixlStash runs on, applied before anything starts CUDA.
 
 PixlStash runs on exactly one GPU (G1). The owner picks it in Settings ›
 Compute, or leaves it on Auto, which takes a spare: a discrete GPU of at least
 ``MIN_SPARE_MB`` that ComfyUI is not on, so the two never share a card (G2).
 
-It is applied by visible devices and a restart (G3): before torch or ONNX
-Runtime is imported, ``CUDA_VISIBLE_DEVICES`` is set to the chosen GPU's UUID,
-so both see that one card as device 0 and every ``"cuda"`` string in the code
+It is applied by visible devices and a restart (G3): before CUDA starts,
+``CUDA_VISIBLE_DEVICES`` is set to the chosen GPU's UUID, so ONNX Runtime and
+llama.cpp see that one card as device 0 and every ``"cuda"`` string in the code
 keeps working. The VRAM arbiter is unaffected: NVML is not limited by the
 variable, so it still sees every card.
 
 **This module imports only the standard library, platformdirs and pynvml,** and
-``pixlstash/app.py`` imports it first. Anything imported ahead of it that pulls
-in torch makes the variable a no-op (a guardrail test asserts it does not).
+``pixlstash/app.py`` imports it first. CUDA reads the variable once, when its
+driver starts, so a choice made after that is a no-op; :func:`apply` checks
+(a guardrail test asserts that importing this module starts nothing).
 
 ponytail: NVIDIA only. AMD (``HIP_VISIBLE_DEVICES``) and integrated parts are
 not listed until an AMD multi-GPU box can be tested; on such a machine nothing
@@ -21,6 +22,7 @@ here changes what PixlStash runs on.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
@@ -51,7 +53,7 @@ AUTO = "auto"
 MIN_SPARE_MB = 4096
 
 #: Set by ``apply`` to the UUID it chose, so the running server can say which
-#: GPU it is on without asking torch.
+#: GPU it is on without asking CUDA.
 RESOLVED_ENV = "PIXLSTASH_GPU_UUID"
 
 _MB = 1024 * 1024
@@ -165,7 +167,7 @@ def read_config(path: str) -> dict:
 
 
 def apply(path: str | None = None, nvml=pynvml) -> str | None:
-    """Choose PixlStash's GPU and make it the only one torch will see.
+    """Choose PixlStash's GPU and make it the only one CUDA will show.
 
     A ``CUDA_VISIBLE_DEVICES`` the owner set themselves always wins, and is
     logged. With fewer than two GPUs there is nothing to choose and nothing is
@@ -186,10 +188,10 @@ def apply(path: str | None = None, nvml=pynvml) -> str | None:
             f"rather than the GPU chosen in Settings ({chosen}).",
         )
         return None
-    if "torch" in sys.modules:
+    if cuda_driver_loaded():
         _note(
             logging.ERROR,
-            "torch was imported before PixlStash chose its GPU, so the choice "
+            "CUDA started before PixlStash chose its GPU, so the choice "
             f"({chosen}) cannot take effect this session.",
         )
         return None
@@ -197,6 +199,45 @@ def apply(path: str | None = None, nvml=pynvml) -> str | None:
     os.environ[RESOLVED_ENV] = chosen
     _note(logging.INFO, f"PixlStash runs on GPU {chosen}: {reason}")
     return chosen
+
+
+#: Linux's list of what is mapped into this process, libraries included.
+_PROCESS_MAPS = "/proc/self/maps"
+
+
+def cuda_driver_loaded() -> bool:
+    """Whether this process has loaded the NVIDIA driver, asked without loading it.
+
+    CUDA reads ``CUDA_VISIBLE_DEVICES`` once, when its driver starts. The
+    library is in the process from then on, and not before.
+
+    Returns:
+        True when ``libcuda`` (Linux) or ``nvcuda.dll`` (Windows) is loaded.
+    """
+    if sys.platform.startswith("linux"):
+        try:
+            with open(_PROCESS_MAPS, encoding="utf-8", errors="replace") as fh:
+                # The mapped file's name, the last field: not a directory or
+                # another library whose path merely contains the name.
+                return any(
+                    line.rstrip().rsplit("/", 1)[-1].startswith("libcuda.so")
+                    for line in fh
+                )
+        except OSError as exc:
+            logger.warning(
+                "Could not read this process's memory map, so CUDA is taken as "
+                "not started yet: %s",
+                exc,
+            )
+            return False
+    if sys.platform == "win32":
+        # Its own prototype, with a pointer-sized result: the shared
+        # kernel32 function returns an int, which cuts a 64-bit handle.
+        get_module = ctypes.WINFUNCTYPE(ctypes.c_void_p, ctypes.c_wchar_p)(
+            ("GetModuleHandleW", ctypes.windll.kernel32)
+        )
+        return bool(get_module("nvcuda.dll"))
+    return False
 
 
 def _note(level: int, text: str) -> None:

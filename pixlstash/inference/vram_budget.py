@@ -8,6 +8,7 @@ from pixlstash.utils.accelerator import (
     MPS,
     accelerator_total_memory_mb,
     clamp_accelerator_memory,
+    device_memory,
     is_accelerated,
     normalise_device,
 )
@@ -194,21 +195,12 @@ class VramBudget:
                 accelerator_total_memory_mb(self._device),
             )
             return
-        # Local import: torch costs seconds to import and is only needed once a
-        # budget is actually being set on a CUDA device. Importing it at module
-        # scope would make the API server and every test pay for it at startup.
-        import torch
-
-        try:
-            free_bytes, _ = torch.cuda.mem_get_info()
-            free_gb = free_bytes / 1024**3
-            free_str = f"{free_gb:.1f} GB free VRAM"
-        except Exception:
-            free_str = "VRAM unknown"
-        try:
-            gpu_name = torch.cuda.get_device_name(0)
-        except Exception:
-            gpu_name = "GPU"
+        gpu = device_memory(CUDA)
+        if gpu is not None:
+            gpu_name = gpu.name
+            free_str = f"{gpu.free_mb / 1024:.1f} GB free VRAM"
+        else:
+            gpu_name, free_str = "GPU", "VRAM unknown"
         logger.info(
             "CUDA inference: %s, %s, budget %.2f GB",
             gpu_name,

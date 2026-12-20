@@ -24,7 +24,6 @@ from pixlstash.services.comfyui_service import (
     RUN_CLIENT_ID,
     cancel_held_runs,
 )
-from pixlstash.utils.model_utils import loaded_module
 
 logger = get_logger(__name__)
 
@@ -169,16 +168,20 @@ def create_router(server) -> APIRouter:
         arbiter().kick()
         return FreeAnswer(freed_mb=freed)
 
-    def _torch_cuda() -> bool:
-        torch = loaded_module("torch")
+    def _runtime_on_nvidia() -> bool:
+        """Whether this ONNX Runtime build can run on NVIDIA cards."""
         try:
-            return bool(
-                torch is not None
-                and torch.cuda.is_available()
-                and getattr(torch.version, "hip", None) is None
-            )
+            # Local import: see backend_architecture §3, "ML import discipline".
+            # Inside the try: a broken install must not fail the GPU list.
+            import onnxruntime as ort
+
+            return "CUDAExecutionProvider" in ort.get_available_providers()
         except Exception as exc:
-            logger.debug("Could not ask torch for CUDA: %s", exc)
+            logger.warning(
+                "Could not ask ONNX Runtime for its providers, so the GPU list "
+                "says it runs on none of the NVIDIA cards: %s",
+                exc,
+            )
             return False
 
     @router.get(
@@ -210,11 +213,10 @@ def create_router(server) -> APIRouter:
             first = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").split(",")[0]
             running_on = first if first.startswith("GPU-") else gpus[0]["uuid"]
         wanted = auto_uuid if selected == gpu_select.AUTO else selected
-        cuda = _torch_cuda()
-        if gpus and not cuda and loaded_module("torch") is not None:
-            # A CPU-only (or ROCm) torch runs on none of NVML's cards, so a
-            # sentence about which card Auto picks would describe nothing.
-            # Before torch is imported the answer is unknown: keep Auto's.
+        cuda = _runtime_on_nvidia()
+        if gpus and not cuda:
+            # A CPU-only (or AMD) ONNX Runtime runs on none of NVML's cards, so
+            # a sentence about which card Auto picks would describe nothing.
             auto_reason = (
                 "PixlStash's current runtime runs without NVIDIA GPUs, "
                 "so it uses none of these."

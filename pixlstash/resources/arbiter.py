@@ -51,9 +51,9 @@ VRAM_ORCHESTRATION_ENFORCING = True
 SAFETY_MARGIN_MB = 1024
 SAFETY_MARGIN_SHARE = 0.05
 
-#: What PixlStash's CUDA context is taken to cost beyond torch's reserved
-#: memory where NVML cannot say (a container, #2818): about 650 MB measured on
-#: an RTX 5090. The floor under the card's before-and-after difference, which
+#: What PixlStash's CUDA context is taken to cost, with its libraries, once
+#: every model is unloaded, where NVML cannot say (a container, #2818): about
+#: 650 MB measured on an RTX 5090. The floor under the card's before-and-after difference, which
 #: a training run allocating meanwhile makes too small.
 CUDA_CONTEXT_ESTIMATE_MB = 700
 
@@ -879,7 +879,7 @@ class ResourceArbiter:
                         Tenant.PIXLSTASH.value,
                         "PixlStash",
                         usage,
-                        "torch_reserved" if measured else "estimate",
+                        "nvml" if measured else "estimate",
                     )
                 )
                 known += usage
@@ -939,7 +939,7 @@ class ResourceArbiter:
         with self._lock:
             read = next(self._reads)
         devices = self._ledger.devices(max_age_s=1.0 if cached else 0.0)
-        # Suspended, torch's counters still show what it had reserved.
+        # Suspended, the context is off the card: nothing of ours is there.
         usage = 0 if self._suspended_mb is not None else self._usage()
         try:
             ram_now = self._ram()
@@ -1619,7 +1619,11 @@ class ResourceArbiter:
             if lease.worker_type != worker_type
         ]
 
-    def suspend_pixlstash(self, worker_type: str | None = None) -> bool:
+    def suspend_pixlstash(
+        self,
+        worker_type: str | None = None,
+        release: Callable[[], None] | None = None,
+    ) -> bool:
         """Take PixlStash's CUDA context off the card for the exclusive lease
         holding it, so the training run gets the ~650 MB it costs.
 
@@ -1627,6 +1631,12 @@ class ResourceArbiter:
         *worker_type*: its own lease is the one PixlStash GPU lease that may
         be live. From the moment it starts every GPU lease is refused, until
         the poll thread restores the context (:meth:`_suspend_step`).
+
+        Args:
+            worker_type: The task this runs as.
+            release: Unloads every model again, once the device calls in flight
+                have ended: a search may have loaded its encoders onto the GPU
+                since the first unload. After it only the context is left.
 
         Returns:
             True when the context is off the card.
@@ -1637,7 +1647,7 @@ class ResourceArbiter:
         # What a restore has to find room for. Read before it begins, while
         # NVML can still be asked. Inside a container NVML lists host pids, so
         # none is ours (#2818): the card is then read either side of the
-        # checkpoint instead, over a floor of torch's reserved memory plus a
+        # checkpoint instead, over a floor of what is still loaded plus a
         # context.
         held = self._ledger.own_mb(device) if device is not None else None
         with self._lock:
@@ -1658,10 +1668,23 @@ class ResourceArbiter:
         if not self._checkpoint.drain():
             self._checkpoint.abandon()
             return False
+        if release is not None:
+            try:
+                release()
+            except Exception as exc:
+                logger.warning(
+                    "Not suspending PixlStash's CUDA context for %s: the models "
+                    "could not be unloaded (%s)",
+                    holder.id,
+                    exc,
+                )
+                self._checkpoint.abandon()
+                return False
         before = floor = None
         if held is None:
-            # After the drain, as own_mb is read again: a search encoding on
-            # the GPU meanwhile grows torch's reserved memory too.
+            # After the release, so nothing a search loaded meanwhile is
+            # missed. ONNX Runtime frees a session's memory with the session,
+            # so where usage cannot be read, the context alone is the floor.
             floor = (self._usage() or 0) + CUDA_CONTEXT_ESTIMATE_MB
             # nvidia-smi, as every reading is until the restore, which needs
             # one: a card it cannot read now could never be restored onto.
@@ -1688,9 +1711,8 @@ class ResourceArbiter:
         if before is not None:
             # What left the card, unless the training run allocated meanwhile,
             # so not less than the floor; a card unread now falls back to the
-            # floor alone. The floor is an estimate: memory of ours outside
-            # torch's allocator beyond it is left to the restore's safety
-            # margin. The run freeing meanwhile only makes the restore wait
+            # floor alone. The floor is an estimate: memory of ours beyond it
+            # is left to the restore's safety margin. The run freeing meanwhile only makes the restore wait
             # for more room than it needs.
             after = self._used_mb(device)
             held = max(before - after if after is not None else 0, floor)

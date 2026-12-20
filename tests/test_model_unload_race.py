@@ -27,7 +27,6 @@ from pixlstash.tagger_plugins.joycaption import JoyCaptionService
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
 from pixlstash.tagger_plugins.sbert import SBertService
 from pixlstash.tagger_plugins.wd14 import WD14Service
-from pixlstash.utils.accelerator import CUDA, available_accelerator
 from pixlstash.utils.model_utils import loaded_module
 
 
@@ -528,19 +527,3 @@ def test_loaded_module_hands_out_a_module_only_once_its_import_finishes(
     importer.join(5)
 
     assert loaded_module("torch") is sys.modules["torch"]
-
-
-def test_the_accelerator_waits_for_a_torch_another_thread_is_importing(
-    torch_importing,
-):
-    gate, importer = torch_importing
-    answers = []
-    asker = threading.Thread(target=lambda: answers.append(available_accelerator()))
-    asker.start()
-    # An asker still running after this is waiting on the import, as it should.
-    asker.join(1)
-    gate.release.set()
-    asker.join(5)
-    importer.join(5)
-
-    assert answers == [CUDA]

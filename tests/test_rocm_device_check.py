@@ -1,9 +1,10 @@
 """StartupChecks._check_device_and_vram: which device the server ends up on.
 
-We own no AMD hardware, so these tests simulate a PyTorch ROCm build (HIP exposed
-through the torch.cuda API, torch.version.hip set) to verify the device check:
-labels ROCm as experimental, frames ONNX-on-CPU as expected rather than an error,
-and falls back to CPU cleanly when the GPU probe fails.
+We own no AMD hardware, so these tests describe the host instead of asking it:
+an ``accelerator.Host`` with an NVIDIA card, a ROCm GPU, or nothing. They
+verify that the device check labels ROCm as experimental, names the ONNX
+Runtime build the GPU needs, and falls back to CPU cleanly when the GPU's
+memory cannot be read.
 
 The same fakes cover the other half of the decision - what happens when the
 device the owner *named* is not there. An unset default may fall back; a named
@@ -11,30 +12,18 @@ one may not be quietly swapped, and the refusal has to say how to boot.
 """
 
 import logging
-import types
 
 import pytest
 
 from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
+from pixlstash.utils.accelerator import Gpu, Host
 from tests.utils import fake_ort
 
-
-def _make_torch(*, hip, available, mem=(8_000 * 1024**2, 16_000 * 1024**2)):
-    """Build a fake torch module. hip=None => CUDA build; a string => ROCm build."""
-    version = types.SimpleNamespace(hip=hip, cuda=None if hip else "12.8")
-
-    def is_available():
-        if isinstance(available, Exception):
-            raise available
-        return available
-
-    cuda = types.SimpleNamespace(
-        is_available=is_available,
-        mem_get_info=lambda: mem,
-        get_device_capability=lambda i=0: (9, 0),
-        get_device_name=lambda i=0: "Fake GPU",
-    )
-    return types.SimpleNamespace(version=version, cuda=cuda)
+NVIDIA = Host(nvidia=(Gpu("Fake GPU", 16_000, 8_000, "GPU-fake", (9, 0)),))
+ROCM = Host(rocm=True, amd=(Gpu("AMD GPU (card0)", 16_000, 8_000),))
+#: ROCm's device node is there, but sysfs has no memory figures for the card.
+ROCM_UNREADABLE = Host(rocm=True)
+BARE = Host()
 
 
 def _checks(device="cuda"):
@@ -43,67 +32,79 @@ def _checks(device="cuda"):
 
 
 def test_rocm_passes_and_labels_experimental(patch_runtime):
-    # ROCm build: torch reports the GPU available; only CPU ONNX Runtime present.
-    patch_runtime(
-        _make_torch(hip="6.4.43482", available=True),
-        fake_ort(["CPUExecutionProvider"]),
-    )
+    # ROCm host with only the CPU ONNX Runtime: the GPU is found, but no model
+    # can reach it, which is worth a warning that names the fix.
+    patch_runtime(ROCM, fake_ort(["CPUExecutionProvider"]))
     outcome = StartupCheckOutcome()
     _checks("cuda")._check_device_and_vram(outcome)
 
     assert not outcome.forced_cpu
     assert not outcome.hard_failures
     notes = " ".join(outcome.notes)
+    warnings = " ".join(outcome.warnings)
     assert "ROCm (experimental, unverified) inference" in notes
-    assert "ONNX face-extraction and WD14 tagger models run on CPU" in notes
-    # ONNX-on-CPU is expected on ROCm: it must NOT be reported as a CUDA warning.
-    assert not any("CUDAExecutionProvider unavailable" in w for w in outcome.warnings)
-    # And it says how to get them onto the GPU.
-    assert "pip install onnxruntime-migraphx" in notes
+    assert "models run on CPU" in warnings
+    # Not a CUDA warning: the AMD build is the fix, and it says so.
+    assert "CUDAExecutionProvider unavailable" not in warnings
+    assert "pip install onnxruntime-migraphx" in warnings
 
 
 def test_rocm_with_the_amd_onnx_runtime_names_its_provider(patch_runtime):
-    # #458: an AMD ORT build puts face extraction and WD14 on the GPU too.
-    patch_runtime(
-        _make_torch(hip="6.4.43482", available=True),
-        fake_ort(["MIGraphXExecutionProvider", "CPUExecutionProvider"]),
-    )
+    # #458: an AMD ORT build puts the models on the GPU.
+    patch_runtime(ROCM, fake_ort(["MIGraphXExecutionProvider", "CPUExecutionProvider"]))
     outcome = StartupCheckOutcome()
     _checks("cuda")._check_device_and_vram(outcome)
 
     notes = " ".join(outcome.notes)
-    assert "WD14 tagger models will try MIGraphXExecutionProvider" in notes
-    assert "run on CPU" not in notes
-    assert not any("CUDAExecutionProvider unavailable" in w for w in outcome.warnings)
+    assert "models will try MIGraphXExecutionProvider" in notes
+    assert not outcome.warnings
 
 
-def test_rocm_probe_failure_falls_back_to_cpu(patch_runtime):
-    # A broken ROCm install raises from is_available(); must fall back, not crash.
-    boom = RuntimeError("HIP error: no ROCm-capable device is detected")
-    patch_runtime(
-        _make_torch(hip="6.4.43482", available=boom),
-        fake_ort(["CPUExecutionProvider"]),
-    )
+def test_rocm_memory_that_cannot_be_read_falls_back_to_cpu(patch_runtime):
+    patch_runtime(ROCM_UNREADABLE, fake_ort(["CPUExecutionProvider"]))
     outcome = StartupCheckOutcome()
     _checks("auto")._check_device_and_vram(outcome)  # auto => graceful CPU fallback
 
     assert outcome.forced_cpu
     assert not outcome.hard_failures
-    assert any("ROCm is unavailable" in w for w in outcome.warnings)
+    assert any("Unable to read ROCm memory" in w for w in outcome.warnings)
 
 
 def test_cuda_path_unchanged(patch_runtime):
-    # Regression: a real CUDA build (no hip) still reports CUDA, not ROCm.
-    patch_runtime(
-        _make_torch(hip=None, available=True),
-        fake_ort(["CUDAExecutionProvider", "CPUExecutionProvider"]),
-    )
+    # Regression: an NVIDIA host reports CUDA, not ROCm.
+    patch_runtime(NVIDIA, fake_ort(["CUDAExecutionProvider", "CPUExecutionProvider"]))
     outcome = StartupCheckOutcome()
     _checks("cuda")._check_device_and_vram(outcome)
 
     notes = " ".join(outcome.notes)
-    assert "using CUDA inference" in notes
+    assert "GPU check passed (8000 MB free VRAM); using CUDA inference" in notes
     assert "experimental" not in notes
+    assert not outcome.warnings
+
+
+def test_a_cuda_host_with_the_cpu_onnx_runtime_is_told_the_models_run_on_cpu(
+    patch_runtime,
+):
+    """Every model runs on ONNX Runtime now, so its CPU build leaves the card
+    idle: the warning must say so, not that PyTorch still uses the GPU."""
+    patch_runtime(NVIDIA, fake_ort(["CPUExecutionProvider"]))
+    outcome = StartupCheckOutcome()
+    _checks("auto")._check_device_and_vram(outcome)
+
+    assert not outcome.forced_cpu
+    (warning,) = outcome.warnings
+    assert "CUDAExecutionProvider unavailable" in warning
+    assert "The models will run on CPU." in warning
+    assert "PyTorch" not in warning
+
+
+def test_a_blackwell_card_is_named_when_onnx_runtime_cannot_use_it(patch_runtime):
+    blackwell = Host(nvidia=(Gpu("RTX 5090", 32_000, 30_000, "GPU-b", (12, 0)),))
+    patch_runtime(blackwell, fake_ort(["CPUExecutionProvider"]))
+    outcome = StartupCheckOutcome()
+    _checks("auto")._check_device_and_vram(outcome)
+
+    assert "GPU RTX 5090 (sm_120, Blackwell)" in outcome.warnings[0]
 
 
 # ---------------------------------------------------------------------------
@@ -125,9 +126,7 @@ def test_an_explicit_gpu_is_never_rewritten_to_cpu(patch_runtime, configured):
     ``cuda`` - so it has to refuse too, and the config must survive unchanged
     either way rather than being persisted as ``cpu``.
     """
-    patch_runtime(
-        _make_torch(hip=None, available=False), fake_ort(["CPUExecutionProvider"])
-    )
+    patch_runtime(BARE, fake_ort(["CPUExecutionProvider"]))
     cfg = {"default_device": configured}
     outcome = StartupCheckOutcome()
     _checks_with_config(cfg)._check_device_and_vram(outcome)
@@ -137,18 +136,15 @@ def test_an_explicit_gpu_is_never_rewritten_to_cpu(patch_runtime, configured):
     assert outcome.hard_failures
 
 
-@pytest.mark.parametrize("missing", ["no-torch", "no-cuda"])
-def test_the_refusal_says_how_to_boot(patch_runtime, missing):
+@pytest.mark.parametrize("host", [BARE, ROCM_UNREADABLE], ids=["no-gpu", "no-memory"])
+def test_the_refusal_says_how_to_boot(patch_runtime, host):
     """A refusal with no way out strands the owner with a server that will not start.
 
-    Whichever half of the GPU stack is missing, the hard failure has to carry
-    the file to edit and the values that work; otherwise the only remedy is
-    reading this source.
+    Whether the GPU is missing or cannot be measured, the hard failure has to
+    carry the file to edit and the values that work; otherwise the only remedy
+    is reading this source.
     """
-    torch_mod = (
-        None if missing == "no-torch" else _make_torch(hip=None, available=False)
-    )
-    patch_runtime(torch_mod, fake_ort(["CPUExecutionProvider"]))
+    patch_runtime(host, fake_ort(["CPUExecutionProvider"]))
     outcome = StartupCheckOutcome()
     _checks_with_config({"default_device": "cuda"})._check_device_and_vram(outcome)
 
@@ -165,9 +161,7 @@ def test_an_unset_default_still_falls_back_quietly(patch_runtime):
     Without it the refusal above could be satisfied by refusing everything,
     which would strand every machine that has no GPU.
     """
-    patch_runtime(
-        _make_torch(hip=None, available=False), fake_ort(["CPUExecutionProvider"])
-    )
+    patch_runtime(BARE, fake_ort(["CPUExecutionProvider"]))
     cfg = {"default_device": "auto"}
     outcome = StartupCheckOutcome()
     _checks_with_config(cfg)._check_device_and_vram(outcome)

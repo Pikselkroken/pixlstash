@@ -95,7 +95,10 @@ def test_no_task_module_reaches_cuda_outside_the_insightface_init():
     hits = {}
     for path in sorted((PACKAGE / "tasks").glob("*.py")):
         for number, line in _code_lines(path):
-            if re.search(r"torch\.cuda\.|\.cuda\(\)|CUDAExecutionProvider", line):
+            if re.search(
+                r"torch\.cuda\.|\.cuda\(\)|CUDAExecutionProvider|available_accelerator\(",
+                line,
+            ):
                 hits.setdefault(path.name, []).append(number)
     assert set(hits) == {"face_extraction_task.py"}, hits
     source = (PACKAGE / "tasks" / "face_extraction_task.py").read_text()

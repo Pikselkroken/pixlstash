@@ -8,7 +8,7 @@ CUDA's differ.
 It does not rely on per-process memory: NVML reports it as NOT_AVAILABLE on
 Windows WDDM and inside Docker, which is where it is needed most. Each tenant
 measures itself instead (ComfyUI through ``/system_stats``, PixlStash through
-its own allocator), and what nobody claims is "other apps". ``processes`` is
+NVML's per-process figure), and what nobody claims is "other apps". ``processes`` is
 the per-process read where NVML has one: the OOM notice's best effort at naming
 who else is on the card, and ComfyUI's figure when its weights live outside
 torch's allocator.
@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
-from pixlstash.utils.model_utils import loaded_module
+from pixlstash.utils.accelerator import is_amd_gpu_host, is_apple_silicon
 
 try:
     import psutil
@@ -59,6 +59,7 @@ class DeviceReading:
     used_mb: int
     free_mb: int
     measurable: bool = True
+    compute_capability: tuple[int, int] | None = None
 
 
 def _text(value) -> str:
@@ -293,6 +294,7 @@ class Ledger:
                             total_mb=total,
                             used_mb=used,
                             free_mb=max(0, total - used),
+                            compute_capability=_compute_capability(nvml, handle),
                         )
                     )
             except Exception as exc:
@@ -337,7 +339,7 @@ class Ledger:
         """The UUID of the GPU this process's ``cuda:0`` is.
 
         ``gpu_select`` puts the chosen GPU's UUID in ``CUDA_VISIBLE_DEVICES``
-        before torch loads, so that names it. An index there, or nothing, is
+        before CUDA starts, so that names it. An index there, or nothing, is
         taken as NVML's device at that index.
 
         ponytail: NVML orders by PCI bus and CUDA, by default, fastest first;
@@ -375,6 +377,25 @@ class Ledger:
                             return used // _MB
         except Exception as exc:
             logger.info("Could not read this process's GPU memory: %s", exc)
+        return None
+
+    def utilization(self, uuid: str) -> float | None:
+        """How busy the card *uuid* has been lately, 0 to 100, or None.
+
+        NVML's sample over its last period. None where NVML cannot be read,
+        including while the CUDA context is suspended.
+        """
+        nvml = self.nvml()
+        if nvml is None:
+            return None
+        for index in range(nvml.nvmlDeviceGetCount()):
+            handle = nvml.nvmlDeviceGetHandleByIndex(index)
+            if isinstance(handle, _SmiHandle):
+                # A suspend has begun: nvidia-smi stands in, and it is not
+                # asked for a sample that is only a statistic.
+                return None
+            if _text(nvml.nvmlDeviceGetUUID(handle)) == uuid:
+                return float(nvml.nvmlDeviceGetUtilizationRates(handle).gpu)
         return None
 
     def processes(self, uuid: str | None = None) -> dict[int, int]:
@@ -419,19 +440,16 @@ class Ledger:
 
 
 def pixlstash_usage_mb() -> int | None:
-    """What this process's torch allocator holds on its GPU, or None.
+    """What this process holds on its GPU, MB, as NVML lists it, or None.
 
-    None when torch is not loaded or has no CUDA device: there is nothing of
-    ours on a card then.
+    The models run on ONNX Runtime, whose arenas have no counter to read, so
+    this is NVML's per-process figure: the arenas plus the CUDA context. None
+    where NVML does not list it with a figure (Windows WDDM, Docker) or this
+    process has no context on a card.
     """
-    torch = loaded_module("torch")
-    try:
-        if torch is None or not torch.cuda.is_available():
-            return None
-        return int(torch.cuda.memory_reserved(0)) // _MB
-    except Exception as exc:
-        logger.debug("Could not read torch's reserved memory: %s", exc)
-        return None
+    own = ledger()
+    device = own.pixlstash_device()
+    return own.own_mb(device) if device is not None else None
 
 
 def ram() -> dict:
@@ -489,17 +507,22 @@ def fits_in_ram(need_mb: int, what: str) -> bool:
 
 
 def _accelerator_in_use() -> bool:
-    torch = loaded_module("torch")
-    if torch is None:
-        return False
+    """A GPU NVML cannot see: Metal, or an AMD card through ROCm."""
+    return is_apple_silicon() or is_amd_gpu_host()
+
+
+def _compute_capability(nvml, handle) -> tuple[int, int] | None:
+    """The card's CUDA compute capability, or None where it cannot be read.
+
+    ``nvidia-smi``, which answers while the context is suspended, has no such
+    call, and the reading is only a hint, so its failure leaves the rest.
+    """
     try:
-        if torch.cuda.is_available():
-            return True
-        mps = getattr(getattr(torch, "backends", None), "mps", None)
-        return bool(mps is not None and mps.is_available())
+        major, minor = nvml.nvmlDeviceGetCudaComputeCapability(handle)
+        return int(major), int(minor)
     except Exception as exc:
-        logger.debug("Could not ask torch for an accelerator: %s", exc)
-        return False
+        logger.debug("Could not read the card's compute capability: %s", exc)
+        return None
 
 
 def _process_name(pid: int) -> str:

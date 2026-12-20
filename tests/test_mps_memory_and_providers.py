@@ -24,7 +24,6 @@ Apple machine would guard nothing on the branch that has to stay green.
 """
 
 import logging
-import sys
 import types
 
 import numpy as np
@@ -54,6 +53,8 @@ from pixlstash.utils.accelerator import (
     CUDA,
     MPS,
     VALID_DEVICE_SETTINGS,
+    Gpu,
+    Host,
     available_accelerator,
     normalise_device,
     onnx_execution_providers,
@@ -86,42 +87,20 @@ METAL_DRIVER_OOM = (
 )
 
 
-def _apple_torch(*, mps=True, recommended=RECOMMENDED_WORKING_SET_BYTES, allocated=0):
-    """Build a fake torch that looks like an Apple Silicon build.
+#: An Apple Silicon Mac and an NVIDIA box, as ``accelerator.read_host`` would
+#: describe them.
+APPLE = Host(apple_silicon=True)
+NVIDIA = Host(nvidia=(Gpu("Fake GPU", 16_000, 8_000, "GPU-fake", (9, 0)),))
 
-    Shaped like the real thing rather than like the probe: ``torch.backends.mps``
-    carries ``is_available``, while CUDA's lives on ``torch.cuda``. Getting that
-    wrong would let a probe pass here that cannot pass on real torch.
-    """
-    backends = types.SimpleNamespace(
-        mps=types.SimpleNamespace(is_available=lambda: mps)
-    )
-    return types.SimpleNamespace(
-        version=types.SimpleNamespace(hip=None, cuda=None),
-        backends=backends,
-        cuda=types.SimpleNamespace(is_available=lambda: False),
-        mps=types.SimpleNamespace(
-            recommended_max_memory=lambda: recommended,
-            driver_allocated_memory=lambda: allocated,
-            empty_cache=lambda: None,
-        ),
-    )
+#: Physical RAM of the 8 GB machine; two thirds of it is the working set.
+EIGHT_GB_MB = 8192
 
 
-def _cuda_torch():
-    """A fake CUDA build, for the "CUDA still wins" controls."""
-    return types.SimpleNamespace(
-        version=types.SimpleNamespace(hip=None, cuda="12.8"),
-        backends=types.SimpleNamespace(
-            mps=types.SimpleNamespace(is_available=lambda: False)
-        ),
-        cuda=types.SimpleNamespace(
-            is_available=lambda: True,
-            mem_get_info=lambda: (8_000 * 1024**2, 16_000 * 1024**2),
-            get_device_capability=lambda i=0: (9, 0),
-            get_device_name=lambda i=0: "Fake GPU",
-        ),
-    )
+@pytest.fixture
+def on_a_mac(monkeypatch):
+    """This process reads as an 8 GB Apple Silicon Mac."""
+    monkeypatch.setattr(accelerator, "read_host", lambda: APPLE)
+    monkeypatch.setattr(accelerator, "physical_memory_mb", lambda: EIGHT_GB_MB)
 
 
 def _checks(device, config_path="/tmp/server_config.json"):
@@ -136,12 +115,12 @@ def _checks(device, config_path="/tmp/server_config.json"):
 
 
 def test_missing_coreml_is_a_warning_not_a_downgrade(patch_runtime):
-    """CoreML is to ONNX what MPS is to torch, and its absence is partial.
-
-    torch keeps the GPU; only the ONNX models lose it. Forcing CPU for the
-    whole server over that would throw away the 23.7x on the default tagger.
+    """CoreML is how ONNX Runtime reaches the Apple GPU, and its absence is
+    fixable: an ONNX Runtime update brings it back, and JoyCaption keeps Metal
+    through llama.cpp meanwhile. Forcing CPU for the whole server over it would
+    also pin the device in the config.
     """
-    patch_runtime(_apple_torch(), fake_ort(["CPUExecutionProvider"]))
+    patch_runtime(APPLE, fake_ort(["CPUExecutionProvider"]))
     outcome = StartupCheckOutcome()
     _checks("auto")._check_device_and_vram(outcome)
 
@@ -154,8 +133,7 @@ def test_nvidia_smi_is_not_missing_on_a_mac(patch_runtime, monkeypatch):
 
     It is not a missing dependency there, it is the machine.
     """
-    patch_runtime(_apple_torch(), fake_ort(["CoreMLExecutionProvider"]))
-    monkeypatch.setattr(accelerator, "_torch", _apple_torch)
+    patch_runtime(APPLE, fake_ort(["CoreMLExecutionProvider"]))
     monkeypatch.setattr(sc.shutil, "which", lambda name: None)
     outcome = StartupCheckOutcome()
     _checks("auto")._check_optional_dependencies(outcome)
@@ -201,8 +179,8 @@ def test_a_blank_device_is_a_question_for_the_host_not_a_cpu_request(blank):
     documented contract false: an empty config value became a silent CPU
     downgrade, which is the exact failure mode this module exists to remove.
     """
-    assert resolve_device(blank, torch_module=_apple_torch()) == MPS
-    assert resolve_device(blank, torch_module=_cuda_torch()) == CUDA
+    assert resolve_device(blank, host=APPLE) == MPS
+    assert resolve_device(blank, host=NVIDIA) == CUDA
 
 
 def test_an_explicit_cpu_choice_is_honoured_on_an_accelerated_host():
@@ -213,27 +191,17 @@ def test_an_explicit_cpu_choice_is_honoured_on_an_accelerated_host():
     the GPU for something else - and second-guessing it is the same silent
     override as ignoring Metal, pointed the other way.
     """
-    assert resolve_device(CPU, torch_module=_apple_torch()) == CPU
+    assert resolve_device(CPU, host=APPLE) == CPU
 
 
-def test_detection_survives_a_torch_that_cannot_be_reached():
-    """No torch means "no accelerator proven", never a crash at start-up.
-
-    Passing ``None`` explicitly is the caller saying so; it must not be confused
-    with "go and find torch", which is what the ``_UNSET`` sentinel separates.
-    """
-    assert available_accelerator(None) is None
-    assert resolve_device("auto", torch_module=None) == CPU
+def test_a_host_with_no_gpu_resolves_to_the_cpu():
+    assert available_accelerator(Host()) is None
+    assert resolve_device("auto", host=Host()) == CPU
 
 
 def test_cuda_wins_where_both_are_present():
     """Preference order is a fact about the probe list, so pin it."""
-    both = types.SimpleNamespace(
-        backends=types.SimpleNamespace(
-            mps=types.SimpleNamespace(is_available=lambda: True)
-        ),
-        cuda=types.SimpleNamespace(is_available=lambda: True),
-    )
+    both = Host(nvidia=NVIDIA.nvidia, apple_silicon=True)
     assert available_accelerator(both) == CUDA
 
 
@@ -308,17 +276,13 @@ def test_the_batch_cap_applies_to_mps():
     assert vram_limited_batch_cap(4096, CPU, base_mb=900, per_item_mb=220) == 10_000
 
 
-def test_an_unconfigured_mps_budget_defaults_to_the_working_set(monkeypatch):
+def test_an_unconfigured_mps_budget_defaults_to_the_working_set(on_a_mac):
     """``None`` must not mean "unlimited" on unified memory.
 
     Left alone, torch's MPS allocator hands out up to 1.7x Metal's
     recommendation, which on an 8 GB machine is more memory than the machine
     physically has - so "no budget configured" is the case that needs one most.
     """
-    monkeypatch.setattr(accelerator, "_torch", _apple_torch)
-    monkeypatch.setitem(
-        __import__("sys").modules, "torch", _apple_torch()
-    )  # accelerator_total_memory_mb reads sys.modules, never imports
     budget = VramBudget(MPS)
     budget.set_budget_gb(None)
 
@@ -328,7 +292,7 @@ def test_an_unconfigured_mps_budget_defaults_to_the_working_set(monkeypatch):
 def test_an_unconfigured_cuda_budget_is_still_unlimited(monkeypatch):
     """The control: CUDA's allocator already raises a catchable OOM at the
     card's real limit, so unlimited genuinely means unlimited there."""
-    monkeypatch.setattr(accelerator, "_torch", _cuda_torch)
+    monkeypatch.setattr(accelerator, "read_host", lambda: NVIDIA)
     budget = VramBudget(CUDA)
     budget.set_budget_gb(None)
 
@@ -851,41 +815,64 @@ def test_the_cache_flush_accepts_the_device_being_spilled_from():
     assert isinstance(empty_device_cache(CUDA), bool)
 
 
-def test_device_memory_telemetry_answers_on_unified_memory(monkeypatch):
+class _Process:
+    """``psutil.Process()`` holding *rss* bytes."""
+
+    def __init__(self, rss):
+        self._rss = rss
+
+    def memory_info(self):
+        return types.SimpleNamespace(rss=self._rss)
+
+
+def test_device_memory_telemetry_answers_on_unified_memory(on_a_mac, monkeypatch):
     """The settings screen's memory figure, which had no rung that answered here.
 
-    pynvml, then torch, then ``nvidia-smi`` - NVIDIA tooling end to end, so a
-    Mac fell through all three and the screen showed no device memory beside a
-    budget slider whose ceiling *was* Metal-derived. The torch rung is the one
-    that can answer for any accelerator, so it does.
+    NVML, then this, then ``nvidia-smi``: NVIDIA tooling at both ends, so a
+    Mac fell through and the screen showed no device memory beside a budget
+    slider whose ceiling *was* Metal-derived.
 
-    "Total" is the recommended working set and "used" is this process's share
-    of it, which is the only honest reading on a pool shared with the OS.
+    "Total" is the recommended working set and "used" is this process's
+    resident memory, the GPU's buffers included: an upper bound on its share.
     """
-    from pixlstash.services.config_service import collect_vram_from_torch
+    from pixlstash.services import config_service
 
-    monkeypatch.setitem(
-        sys.modules,
-        "torch",
-        _apple_torch(allocated=1319 * 1024**2),
+    monkeypatch.setattr(config_service, "read_host", lambda: APPLE)
+    monkeypatch.setattr(
+        config_service.psutil, "Process", lambda: _Process(1319 * 1024**2)
     )
     payload: dict = {}
 
-    assert collect_vram_from_torch(payload) is True
+    assert config_service.collect_vram_from_host(payload) is True
     assert payload["vram_total_gb"] == 5.33  # the 5461 MiB working set
     assert payload["vram_used_gb"] == 1.29
     assert 0 < payload["vram_percent"] < 100
 
 
-def test_device_memory_telemetry_is_silent_without_an_accelerator(monkeypatch):
-    """The control: a host with neither backend reports nothing rather than 0 GB,
-    so the caller falls through to its next rung instead of publishing a zero."""
-    from pixlstash.services.config_service import collect_vram_from_torch
+def test_device_memory_telemetry_reads_an_amd_card_from_its_driver(monkeypatch):
+    """ROCm has no per-process figure, so the card's own use is shown."""
+    from pixlstash.services import config_service
 
-    monkeypatch.setitem(sys.modules, "torch", _apple_torch(mps=False))
+    amd = Host(rocm=True, amd=(Gpu("AMD GPU (card0)", 16_384, 6_144),))
+    monkeypatch.setattr(config_service, "read_host", lambda: amd)
     payload: dict = {}
 
-    assert collect_vram_from_torch(payload) is False
+    assert config_service.collect_vram_from_host(payload) is True
+    assert payload["vram_total_gb"] == 16.0
+    assert payload["vram_used_gb"] == 10.0
+
+
+@pytest.mark.parametrize("host", [Host(), NVIDIA], ids=["no-gpu", "nvidia"])
+def test_device_memory_telemetry_is_silent_where_it_has_no_answer(host, monkeypatch):
+    """A host with no GPU reports nothing rather than 0 GB, and an NVIDIA card
+    is left to the NVML and ``nvidia-smi`` rungs either side, so the caller
+    falls through instead of publishing a figure from here."""
+    from pixlstash.services import config_service
+
+    monkeypatch.setattr(config_service, "read_host", lambda: host)
+    payload: dict = {}
+
+    assert config_service.collect_vram_from_host(payload) is False
     assert payload == {}
 
 
@@ -898,7 +885,7 @@ def test_an_amd_host_is_known_by_its_rocm_driver(
     system, node_exists, expected, monkeypatch
 ):
     """WD14 names the ONNX Runtime build to install from this, so an AMD box
-    is not sent to the NVIDIA one. It must answer without torch."""
+    is not sent to the NVIDIA one. It must answer without any ML library."""
     monkeypatch.setattr(accelerator.platform, "system", lambda: system)
     monkeypatch.setattr(
         accelerator.os.path,
@@ -907,3 +894,204 @@ def test_an_amd_host_is_known_by_its_rocm_driver(
     )
 
     assert accelerator.is_amd_gpu_host() is expected
+
+
+# ---------------------------------------------------------------------------
+# Reading the host
+# ---------------------------------------------------------------------------
+
+
+def _reading(uuid, name, total=16_000, free=8_000, measurable=True):
+    from pixlstash.resources.ledger import DeviceReading
+
+    return DeviceReading(
+        uuid=uuid,
+        name=name,
+        total_mb=total,
+        used_mb=total - free,
+        free_mb=free,
+        measurable=measurable,
+        compute_capability=(8, 9),
+    )
+
+
+@pytest.fixture
+def two_cards(monkeypatch):
+    """NVML sees two NVIDIA cards, in its own order."""
+    from pixlstash.resources import ledger as ledger_module
+
+    readings = [_reading("GPU-aaa", "Card A"), _reading("GPU-bbb", "Card B")]
+    fake = types.SimpleNamespace(devices=lambda: list(readings))
+    monkeypatch.setattr(ledger_module, "ledger", lambda: fake)
+    return readings
+
+
+@pytest.mark.parametrize(
+    "visible, names",
+    [
+        (None, ["Card A", "Card B"]),
+        ("GPU-bbb", ["Card B"]),
+        ("GPU-bb", ["Card B"]),
+        ("1", ["Card B"]),
+        ("1,0", ["Card B", "Card A"]),
+        ("", []),
+        ("-1", []),
+        ("0,GPU-zzz,1", ["Card A"]),
+        ("0,0", ["Card A"]),
+        ("GPU-", []),
+        ("\u00b2", []),
+        ("MIG-aaa", []),
+    ],
+    ids=[
+        "unset",
+        "uuid",
+        "uuid-prefix",
+        "index",
+        "reordered",
+        "blank",
+        "minus-one",
+        "stops-at-unknown",
+        "named-twice",
+        "prefix-of-both",
+        "superscript-digit",
+        "mig-slice",
+    ],
+)
+def test_the_nvidia_cards_are_the_ones_cuda_would_show(
+    two_cards, monkeypatch, visible, names
+):
+    """``CUDA_VISIBLE_DEVICES`` as CUDA reads it: in its order, up to the first
+    entry it cannot match. A blank or ``-1`` hides every card, which is how an
+    owner keeps PixlStash off the GPU without touching its settings."""
+    if visible is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+
+    assert [gpu.name for gpu in accelerator._nvidia_gpus()] == names
+
+
+def test_a_mig_slice_is_named_as_the_reason_for_the_cpu(two_cards, monkeypatch, caplog):
+    """A slice's memory is not its card's, so it is not run on; the owner is
+    told why, and how to name the whole GPU instead."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "MIG-aaa")
+
+    with caplog.at_level("WARNING"):
+        assert accelerator._nvidia_gpus() == []
+
+    assert "MIG slice (MIG-aaa)" in caplog.text
+
+
+def test_a_card_nvml_cannot_measure_is_not_an_nvidia_card(monkeypatch):
+    """The ledger's stand-in for Metal or ROCm has no NVML behind it."""
+    from pixlstash.resources import ledger as ledger_module
+
+    fake = types.SimpleNamespace(
+        devices=lambda: [_reading("local", "GPU", total=0, free=0, measurable=False)]
+    )
+    monkeypatch.setattr(ledger_module, "ledger", lambda: fake)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+    assert accelerator._nvidia_gpus() == []
+
+
+def _card(root, name, vendor, total=None, used=None):
+    device = root / name / "device"
+    device.mkdir(parents=True)
+    (device / "vendor").write_text(vendor + "\n")
+    if total is not None:
+        (device / "mem_info_vram_total").write_text(f"{total}\n")
+    if used is not None:
+        (device / "mem_info_vram_used").write_text(f"{used}\n")
+
+
+def test_amd_cards_are_read_from_the_amdgpu_driver(tmp_path, monkeypatch):
+    """Only AMD's vendor id, and only a card that publishes its memory."""
+    gib = 1024**3
+    _card(tmp_path, "card0", "0x10de", total=24 * gib, used=0)  # NVIDIA
+    _card(tmp_path, "card1", "0x1002", total=16 * gib, used=6 * gib)
+    _card(tmp_path, "card2", "0x1002")  # an APU without the files
+    monkeypatch.setattr(accelerator, "_DRM_CARDS", str(tmp_path / "card[0-9]*/device"))
+
+    (gpu,) = accelerator._amd_gpus()
+
+    assert (gpu.name, gpu.total_mb, gpu.free_mb) == ("AMD GPU (card1)", 16_384, 10_240)
+
+
+def test_an_amd_card_with_an_unreadable_figure_is_skipped(tmp_path, monkeypatch):
+    _card(tmp_path, "card0", "0x1002", total="n/a", used=0)
+    monkeypatch.setattr(accelerator, "_DRM_CARDS", str(tmp_path / "card[0-9]*/device"))
+
+    assert accelerator._amd_gpus() == []
+
+
+@pytest.mark.parametrize(
+    "host, device, expected",
+    [
+        (Host(nvidia=(Gpu("A", 8_000, 1_000), Gpu("B", 24_000, 20_000))), CUDA, "A"),
+        (Host(rocm=True, amd=(Gpu("small", 4_096), Gpu("big", 16_384))), CUDA, "big"),
+        (Host(rocm=True), CUDA, None),
+        (APPLE, MPS, "Apple GPU"),
+        (APPLE, CPU, None),
+        (Host(), None, None),
+    ],
+    ids=["nvidia-first", "amd-largest", "amd-unreadable", "mac", "cpu", "bare"],
+)
+def test_device_memory_names_the_card_pixlstash_runs_on(
+    on_a_mac, host, device, expected
+):
+    gpu = accelerator.device_memory(device, host)
+
+    assert (gpu.name if gpu else None) == expected
+
+
+def test_a_mac_has_its_working_set_and_no_separate_free_figure(on_a_mac):
+    gpu = accelerator.device_memory(MPS, APPLE)
+
+    assert gpu.total_mb == gpu.free_mb == RECOMMENDED_WORKING_SET_BYTES // 1024**2
+
+
+def test_the_cuda_total_counts_every_visible_nvidia_card():
+    host = Host(nvidia=(Gpu("A", 8_000, 1_000), Gpu("B", 24_000, 20_000)))
+
+    assert accelerator.accelerator_total_memory_mb(CUDA, host) == 32_000
+    assert accelerator.accelerator_total_memory_mb(None, host) == 32_000
+    assert accelerator.accelerator_total_memory_mb(CPU, host) == 0
+    amd = Host(rocm=True, amd=(Gpu("small", 4_096), Gpu("big", 16_384)))
+    assert accelerator.accelerator_total_memory_mb(CUDA, amd) == 16_384
+
+
+def test_the_host_reads_amd_memory_only_where_rocm_drives_a_card(monkeypatch):
+    monkeypatch.setattr(accelerator, "_nvidia_gpus", lambda: [])
+    monkeypatch.setattr(accelerator, "is_apple_silicon", lambda: False)
+    monkeypatch.setattr(accelerator, "_amd_gpus", lambda: [Gpu("AMD", 8_192, 8_192)])
+    monkeypatch.setattr(accelerator, "is_amd_gpu_host", lambda: False)
+    assert accelerator.read_host() == Host()
+
+    monkeypatch.setattr(accelerator, "is_amd_gpu_host", lambda: True)
+    assert accelerator.read_host() == Host(rocm=True, amd=(Gpu("AMD", 8_192, 8_192),))
+
+
+@pytest.mark.parametrize(
+    "cards, rocm, kept",
+    [
+        ([Gpu("iGPU", 512, 400)], False, ()),
+        ([Gpu("iGPU", 512, 400), Gpu("dGPU", 16_384, 16_000)], True, ("dGPU",)),
+        ([], True, ()),
+    ],
+    ids=["integrated-only", "integrated-and-discrete", "none-readable"],
+)
+def test_an_integrated_amd_gpu_is_not_a_gpu_to_run_on(monkeypatch, cards, rocm, kept):
+    """``/dev/kfd`` exists wherever amdgpu loads, a laptop's integrated GPU
+    included. Run there, a Ryzen laptop with the CPU-only runtime was told to
+    install a GPU build, and its batches were sized on a 512 MB carve-out."""
+    monkeypatch.setattr(accelerator, "_nvidia_gpus", lambda: [])
+    monkeypatch.setattr(accelerator, "is_apple_silicon", lambda: False)
+    monkeypatch.setattr(accelerator, "is_amd_gpu_host", lambda: True)
+    monkeypatch.setattr(accelerator, "_amd_gpus", lambda: list(cards))
+
+    host = accelerator.read_host()
+
+    assert host.rocm is rocm
+    assert tuple(gpu.name for gpu in host.amd) == kept
+    assert accelerator.available_accelerator(host) == (CUDA if rocm else None)

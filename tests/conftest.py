@@ -476,20 +476,19 @@ def isolate_the_machine(tmp_path, monkeypatch):
 
 @pytest.fixture
 def patch_runtime(monkeypatch):
-    """Seed ``startup_checks``' cached torch/ort handles with fakes.
+    """Seed ``startup_checks``' cached host and ort handles with fakes.
 
-    The real imports are function-local and cached behind ``sc._torch()`` /
-    ``sc._ort()`` so that importing the server does not drag in the ML stack
-    (backend_architecture §3, "ML import discipline"). Seeding the caches both
-    substitutes the fakes and stops the accessors ever attempting the real
-    import, which keeps a test off this machine's actual hardware.
-    ``startup_checks`` passes the handle down to the accelerator probes, which
-    is what lets a CPU-only runner verify a CUDA, ROCm or Metal host. Call the
-    returned function with ``(torch_mod, ort_mod)``.
+    The host description and the ONNX Runtime import are cached behind
+    ``sc._host()`` / ``sc._ort()``. Seeding the caches substitutes the fakes
+    and stops the accessors ever reading the real machine, which keeps a test
+    off this machine's actual hardware. ``startup_checks`` passes the host down
+    to the accelerator probes, which is what lets a CPU-only runner verify a
+    CUDA, ROCm or Metal host. Call the returned function with
+    ``(host, ort_mod)``, where *host* is an ``accelerator.Host``.
     """
 
-    def apply(torch_mod, ort_mod):
-        monkeypatch.setattr(startup_checks, "_torch_mod", torch_mod)
+    def apply(host, ort_mod):
+        monkeypatch.setattr(startup_checks, "_host_mod", host)
         monkeypatch.setattr(startup_checks, "_ort_mod", ort_mod)
 
     return apply

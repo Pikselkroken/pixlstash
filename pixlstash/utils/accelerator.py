@@ -19,20 +19,20 @@ flush (:func:`empty_accelerator_cache`) and the memory budget
 (:func:`accelerator_total_memory_mb`) all live here next to the detection, and
 are answered per accelerator rather than for CUDA alone.
 
-``torch`` is deliberately *not* imported at module scope. This module is reached
-from ``server.py``, ``startup_checks.py`` and ``config_service.py``, all of which
-sit on the API server's import path where importing torch costs seconds of
-start-up for a question that is usually "is there an accelerator" and nothing
-more. :func:`_torch` imports it on demand; the functions that can only have work
-to do in a process that already loaded torch ask
-:func:`~pixlstash.utils.model_utils.loaded_module` instead and never import it
-at all. This mirrors ``pixlstash.utils.vram_utils``, which
-documents the same reasoning.
+PixlStash's models run on ONNX Runtime, so the host is asked about its GPUs
+directly rather than through torch (:func:`read_host`): NVIDIA cards through
+NVML, an AMD GPU through ROCm's device node and the kernel's ``sysfs``, Apple
+Silicon through the platform. What ONNX Runtime can do with them is the
+provider list's question (:func:`onnx_execution_providers`). A torch that a
+third-party plugin loaded still gets its allocator flushed and its errors
+classified; those functions read it from :mod:`sys.modules` and never import
+it.
 """
 
+import glob
 import os
 import platform
-from typing import Any
+from dataclasses import dataclass
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
@@ -40,51 +40,20 @@ from pixlstash.utils.model_utils import loaded_module
 
 logger = get_logger(__name__)
 
-#: Distinguishes "no handle was passed, go and find torch" from "this caller
-#: has already established there is no torch". Without it the two cases both
-#: look like ``None`` and a caller that legitimately means the second gets a
-#: real import - which is how the simulated-host seam in
-#: ``tests/test_rocm_device_check.py`` ended up probing the real machine.
-_UNSET: Any = object()
-
-
-def _resolve_torch(torch_module: Any = _UNSET, allow_import: bool = True):
-    """Return the torch handle these probes should use.
-
-    The injection seam. ``startup_checks`` caches its own torch behind
-    ``_torch_mod`` so that a test can simulate a CUDA, ROCm or CPU-only host on
-    hardware that is none of them, and it passes that handle down here. Without
-    a way in, every probe would answer for the real machine and CI's CPU-only
-    runners could not verify the CUDA path at all.
-
-    Args:
-        torch_module: An explicit handle, including ``None`` to mean "there is
-            no torch". Omitted entirely means "find it".
-        allow_import: When ``False``, only an already-imported torch is used -
-            the cheap path for callers who cannot have device memory to ask
-            about if torch was never loaded.
-
-    Returns:
-        A torch module, or ``None``.
-    """
-    if torch_module is not _UNSET:
-        return torch_module
-    return _torch() if allow_import else loaded_module("torch")
-
-
 #: The CPU. Not an accelerator; the answer when there is none.
 CPU = "cpu"
 
-#: NVIDIA (and, through HIP, AMD ROCm - torch presents ROCm as ``cuda``).
+#: A GPU ONNX Runtime reaches as a "CUDA-class" device: NVIDIA through CUDA,
+#: AMD through ROCm or MIGraphX. One name, as torch's ROCm build used ``cuda``.
 CUDA = "cuda"
 
 #: Apple Silicon's Metal Performance Shaders backend.
 MPS = "mps"
 
-#: Accelerators in preference order, each with the torch predicate that says
-#: whether this host has it. Adding a fourth backend is an entry here plus a
-#: dtype/cache/provider answer in the three functions that switch on the name -
-#: which is the whole point of routing every caller through this module.
+#: Accelerators in preference order, each with the attribute a loaded torch
+#: names it by (for :func:`empty_accelerator_cache`). Adding a fourth backend
+#: is an entry here, a field of :class:`Host`, and a provider answer in
+#: :func:`onnx_execution_providers`.
 _ACCELERATOR_PROBES: tuple[tuple[str, str], ...] = (
     (CUDA, "cuda"),
     (MPS, "mps"),
@@ -132,46 +101,225 @@ ALL_DEVICE_ERROR_WORDS: tuple[str, ...] = tuple(
 )
 
 
-def _torch():
-    """Import torch, or return ``None`` if it cannot be reached.
+@dataclass(frozen=True)
+class Gpu:
+    """One GPU this process can use, as its driver describes it.
 
-    Deliberately catches more than ``ImportError``: a torch that is installed
-    but cannot load its shared libraries raises ``OSError``, and a partial
-    install can raise almost anything. All of them mean the same thing here -
-    no accelerator can be proven - and all of them are logged rather than
-    swallowed so the cause survives for whoever reads the log.
+    Attributes:
+        name: The card's name.
+        total_mb: Its memory in MiB; ``0`` when the driver does not say.
+        free_mb: What is free on it now, in MiB.
+        uuid: NVML's UUID for an NVIDIA card; empty otherwise.
+        compute_capability: ``(major, minor)`` for an NVIDIA card.
+    """
+
+    name: str
+    total_mb: int = 0
+    free_mb: int = 0
+    uuid: str = ""
+    compute_capability: tuple[int, int] | None = None
+
+
+@dataclass(frozen=True)
+class Host:
+    """What this machine offers to accelerate on.
+
+    :func:`read_host` fills it from the real machine. Every question in this
+    module that depends on the hardware takes one, so a test can describe a
+    CUDA, ROCm or Apple Silicon host on a CPU-only runner.
+
+    Attributes:
+        nvidia: The NVIDIA cards this process may use, in CUDA's order.
+        rocm: Whether ROCm can drive an AMD GPU here: its device node exists
+            and a card has :data:`AMD_MIN_VRAM_MB` of its own, or no card's
+            memory could be read.
+        amd: Those AMD cards, with their memory, where ``sysfs`` says.
+        apple_silicon: Whether this is an Apple Silicon Mac.
+    """
+
+    nvidia: tuple[Gpu, ...] = ()
+    rocm: bool = False
+    amd: tuple[Gpu, ...] = ()
+    apple_silicon: bool = False
+
+
+def read_host() -> Host:
+    """Describe this machine's GPUs, without loading any ML library.
 
     Returns:
-        The ``torch`` module, or ``None``.
+        A :class:`Host`. NVML's readings are the ledger's, so they are at most
+        a second old and never taken while the CUDA context is suspended.
     """
-    torch = loaded_module("torch")
-    if torch is not None:
-        return torch
-    try:
-        import torch  # noqa: PLC0415 - see the module docstring
+    kfd = is_amd_gpu_host()
+    amd = _amd_gpus() if kfd else []
+    usable = tuple(gpu for gpu in amd if gpu.total_mb >= AMD_MIN_VRAM_MB)
+    for gpu in amd:
+        if gpu.total_mb < AMD_MIN_VRAM_MB:
+            logger.debug(
+                "%s has %s MB of its own memory, under %s MB: an integrated "
+                "GPU, not run on",
+                gpu.name,
+                gpu.total_mb,
+                AMD_MIN_VRAM_MB,
+            )
+    return Host(
+        nvidia=tuple(_nvidia_gpus()),
+        # Where sysfs lists no AMD card at all, ROCm's device node is trusted.
+        rocm=kfd and (bool(usable) or not amd),
+        amd=usable,
+        apple_silicon=is_apple_silicon(),
+    )
 
-        return torch
-    except Exception as exc:
-        logger.warning(
-            "Could not import torch to detect the accelerator (%s: %s); "
-            "treating this host as CPU-only. If it has a GPU, this is why "
-            "nothing is using it.",
-            type(exc).__name__,
-            exc,
-        )
+
+def available_accelerator(host: Host | None = None) -> str | None:
+    """Return this host's accelerator, or ``None`` when it has none.
+
+    Args:
+        host: The machine to answer for; :func:`read_host` when not given.
+
+    Returns:
+        :data:`CUDA` for a visible NVIDIA card or a ROCm GPU, :data:`MPS` on
+        Apple Silicon, or ``None``.
+    """
+    host = host if host is not None else read_host()
+    if host.nvidia or host.rocm:
+        return CUDA
+    if host.apple_silicon:
+        return MPS
+    return None
+
+
+def device_memory(device=None, host: Host | None = None) -> Gpu | None:
+    """The GPU *device* runs on, with its memory now, or ``None``.
+
+    Args:
+        device: The accelerator; the host's own when not given.
+        host: The machine to answer for; :func:`read_host` when not given.
+
+    Returns:
+        PixlStash's NVIDIA card (the first visible one), else the largest AMD
+        card. On Apple Silicon a :class:`Gpu` whose total and free are Metal's
+        working set: unified memory has no free figure that would still be
+        true when a batch is sized. ``None`` when the device is the CPU or its
+        memory cannot be read.
+    """
+    host = host if host is not None else read_host()
+    name = normalise_device(device) if device is not None else None
+    if name is None:
+        name = available_accelerator(host) or CPU
+    if name == CUDA:
+        if host.nvidia:
+            return host.nvidia[0]
+        if host.amd:
+            return max(host.amd, key=lambda gpu: gpu.total_mb)
         return None
+    if name == MPS and host.apple_silicon:
+        working_set = int(physical_memory_mb() * _APPLE_UNIFIED_WORKING_SET_SHARE)
+        if working_set <= 0:
+            return None
+        return Gpu(name="Apple GPU", total_mb=working_set, free_mb=working_set)
+    return None
+
+
+def _nvidia_gpus() -> list[Gpu]:
+    """The NVIDIA cards ``CUDA_VISIBLE_DEVICES`` leaves this process, via NVML."""
+    # Local import: the ledger imports this module.
+    from pixlstash.resources.ledger import ledger  # noqa: PLC0415
+
+    readings = [r for r in ledger().devices() if r.measurable]
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is not None:
+        readings = _visible(readings, visible)
+    return [
+        Gpu(
+            name=r.name,
+            total_mb=r.total_mb,
+            free_mb=r.free_mb,
+            uuid=r.uuid,
+            compute_capability=r.compute_capability,
+        )
+        for r in readings
+    ]
+
+
+def _visible(readings: list, visible: str) -> list:
+    """*readings* in the order ``CUDA_VISIBLE_DEVICES`` names them.
+
+    CUDA reads the list up to the first entry it cannot match, so this does
+    too: ``""`` and ``-1`` hide every card, and so does a card named twice or
+    a UUID prefix that fits more than one card. An index is NVML's order,
+    which is CUDA's unless ``CUDA_DEVICE_ORDER`` says otherwise. A MIG slice
+    is not matched to its card: NVML lists whole cards here, and the slice's
+    memory is not theirs.
+    """
+    chosen = []
+    for entry in (part.strip() for part in visible.split(",")):
+        if entry.startswith("MIG-"):
+            logger.warning(
+                "CUDA_VISIBLE_DEVICES names a MIG slice (%s), which PixlStash "
+                "cannot measure, so the models run on the CPU. Name the whole "
+                "GPU by index or UUID to use it.",
+                entry,
+            )
+            break
+        if entry.isdecimal() and int(entry) < len(readings):
+            matches = [readings[int(entry)]]
+        else:
+            matches = [r for r in readings if entry and r.uuid.startswith(entry)]
+        if len(matches) != 1 or matches[0] in chosen:
+            break
+        chosen.append(matches[0])
+    return chosen
+
+
+#: Where the ``amdgpu`` driver publishes each card. ``vendor`` is ``0x1002``.
+_DRM_CARDS = "/sys/class/drm/card[0-9]*/device"
+_AMD_VENDOR = "0x1002"
+
+#: The least memory of its own an AMD GPU needs to be run on. Every card ROCm
+#: supports has 8 GB or more; an integrated GPU's carve-out is 512 MB to 2 GB
+#: by default, and batches sized on it would be tiny.
+AMD_MIN_VRAM_MB = 4096
+
+
+def _amd_gpus() -> list[Gpu]:
+    """The AMD cards ``amdgpu`` lists in ``sysfs``, with their VRAM."""
+    gpus = []
+    for path in sorted(glob.glob(_DRM_CARDS)):
+        try:
+            with open(os.path.join(path, "vendor"), encoding="ascii") as fh:
+                if fh.read().strip() != _AMD_VENDOR:
+                    continue
+            total = _read_int(os.path.join(path, "mem_info_vram_total"))
+            used = _read_int(os.path.join(path, "mem_info_vram_used"))
+        except (OSError, ValueError) as exc:
+            logger.debug("Could not read the AMD card at %s: %s", path, exc)
+            continue
+        total_mb = total // (1024**2)
+        gpus.append(
+            Gpu(
+                name=f"AMD GPU ({os.path.basename(os.path.dirname(path))})",
+                total_mb=total_mb,
+                free_mb=max(0, total_mb - used // (1024**2)),
+            )
+        )
+    return gpus
+
+
+def _read_int(path: str) -> int:
+    with open(path, encoding="ascii") as fh:
+        return int(fh.read().strip())
 
 
 def _probe(torch, attribute: str) -> bool:
-    """Return whether the backend named *attribute* is available.
+    """Return whether a loaded torch can use the backend named *attribute*.
 
-    ``torch.cuda.is_available()`` and ``torch.backends.mps.is_available()`` are
-    spelled differently, so the probe tries both shapes. Either can raise on a
-    broken install (an unsupported ROCm gfx arch is the known case), which is
-    logged and read as "not available" rather than crashing detection.
+    Only for :func:`empty_accelerator_cache`, which flushes the allocator of a
+    torch some plugin loaded. Either spelling can raise on a broken install,
+    which is logged and read as "not available".
 
     Args:
-        torch: The imported torch module.
+        torch: The loaded torch module.
         attribute: Backend name, e.g. ``"cuda"`` or ``"mps"``.
 
     Returns:
@@ -195,25 +343,6 @@ def _probe(torch, attribute: str) -> bool:
     return False
 
 
-def available_accelerator(torch_module: Any = _UNSET) -> str | None:
-    """Return this host's accelerator, or ``None`` when it has none.
-
-    Args:
-        torch_module: Injected torch handle; see :func:`_resolve_torch`.
-
-    Returns:
-        :data:`CUDA`, :data:`MPS`, or ``None``. The first match in
-        :data:`_ACCELERATOR_PROBES` wins, so a machine with both would use CUDA.
-    """
-    torch = _resolve_torch(torch_module)
-    if torch is None:
-        return None
-    for name, attribute in _ACCELERATOR_PROBES:
-        if _probe(torch, attribute):
-            return name
-    return None
-
-
 def normalise_device(device) -> str:
     """Reduce any device spelling to a bare backend name.
 
@@ -235,7 +364,7 @@ def normalise_device(device) -> str:
 
 
 def resolve_device(
-    requested=None, force_cpu: bool = False, torch_module: Any = _UNSET
+    requested=None, force_cpu: bool = False, host: Host | None = None
 ) -> str:
     """Return the device inference should run on.
 
@@ -251,7 +380,7 @@ def resolve_device(
             does not have still gets its own error rather than a silent
             downgrade.
         force_cpu: When ``True``, the answer is :data:`CPU`.
-        torch_module: Injected torch handle; see :func:`_resolve_torch`.
+        host: The machine to answer for; :func:`read_host` when not given.
 
     Returns:
         ``"cuda"``, ``"mps"`` or ``"cpu"``.
@@ -269,7 +398,7 @@ def resolve_device(
     else:
         name = normalise_device(requested)
     if name in _HOST_RESOLVED_SETTINGS:
-        return available_accelerator(torch_module) or CPU
+        return available_accelerator(host) or CPU
     return name
 
 
@@ -364,8 +493,7 @@ def empty_accelerator_cache(device=None) -> bool:
     return flushed
 
 
-#: Share of physical RAM that Metal publishes as its recommended working set.
-#: Used only when torch is not loaded and cannot be asked directly:
+#: Share of physical RAM that Metal publishes as its recommended working set:
 #: ``torch.mps.recommended_max_memory()`` measured 5461 MiB on an 8 GiB machine,
 #: which is this ratio.
 _APPLE_UNIFIED_WORKING_SET_SHARE = 2.0 / 3.0
@@ -374,11 +502,10 @@ _APPLE_UNIFIED_WORKING_SET_SHARE = 2.0 / 3.0
 def is_apple_silicon() -> bool:
     """Return whether this is an Apple Silicon Mac.
 
-    A platform test, not a capability test, and used only where the question is
-    genuinely about the *memory model* - unified memory rather than a card.
-    Never use it to decide whether to accelerate: that is
-    :func:`available_accelerator`, which asks torch, so the same code path works
-    on a CUDA box, a CPU-only runner and a Mac.
+    Every Apple Silicon Mac has a Metal GPU, so this is also how
+    :func:`read_host` finds one. Ask :func:`available_accelerator` whether to
+    accelerate, though: it takes a :class:`Host`, so the same code path can be
+    tested for a CUDA box, a CPU-only runner and a Mac.
 
     Returns:
         ``True`` on arm64 macOS.
@@ -394,10 +521,10 @@ _ROCM_COMPUTE_NODE = "/dev/kfd"
 def is_amd_gpu_host() -> bool:
     """Return whether this is a Linux host with an AMD GPU that ROCm can drive.
 
-    Asked of the driver rather than of torch, so it answers in a process that
-    never loads torch. Used to name the right ONNX Runtime build when a GPU
-    session fell back to the CPU: an AMD box must not be told to install the
-    NVIDIA one.
+    Asked of the driver, so it answers in a process that never loads an ML
+    library. :func:`read_host` reads it, and it names the right ONNX Runtime
+    build when a GPU session fell back to the CPU: an AMD box must not be told
+    to install the NVIDIA one.
 
     Returns:
         ``True`` when ROCm's compute device node exists.
@@ -438,69 +565,39 @@ def physical_memory_mb() -> int:
         return 0
 
 
-def accelerator_total_memory_mb(device=None, torch_module: Any = _UNSET) -> int:
+def accelerator_total_memory_mb(device=None, host: Host | None = None) -> int:
     """Return the device memory a batch may be sized against, in MiB.
 
     The two accelerators mean different things by "total", and conflating them
     is how a hardcoded batch size ends up wrong in both directions:
 
-    * CUDA reports installed VRAM, which is the card's and nobody else's.
-    * MPS reports ``torch.mps.recommended_max_memory()`` - Metal's
-      ``recommendedMaxWorkingSetSize``, roughly two thirds of system RAM
-      (5461 MiB on an 8 GB machine) - because on Apple Silicon the GPU reads
-      the same RAM as everything else. It is a recommendation about a shared
-      pool, not a private allocation, which is exactly why it has to be read
-      from the driver rather than assumed.
-
-    ``torch`` is read from :data:`sys.modules` and never imported: this is
-    reached from config validation long before any model loads, and paying
-    seconds of torch import there to refine a figure would be a bad trade. On
-    Apple Silicon without torch, a share of physical RAM is the same quantity
-    computed the cheap way; there is no such shortcut for a card, so CUDA
-    without torch answers 0.
+    * CUDA reports installed VRAM, which is the card's and nobody else's: the
+      visible NVIDIA cards' sum, else the largest AMD card.
+    * MPS reports Metal's recommended working set, two thirds of physical RAM
+      (torch's ``recommended_max_memory()`` measured 5461 MiB on an 8 GiB
+      machine), because on Apple Silicon the GPU reads the same RAM as
+      everything else. It is a recommendation about a shared pool, not a
+      private allocation.
 
     Args:
         device: Accelerator to measure. ``None`` measures whichever this host
-            has, without importing torch to find out.
-        torch_module: Injected torch handle; see :func:`_resolve_torch`.
+            has.
+        host: The machine to answer for; :func:`read_host` when not given.
 
     Returns:
         MiB available to the accelerator, or ``0`` when unknown - callers read
         ``0`` as "no budget", never as "no memory".
     """
     name = normalise_device(device) if device is not None else None
-    if name is None:
-        name = MPS if is_apple_silicon() else CUDA
-    if not is_accelerated(name):
+    if name is not None and not is_accelerated(name):
         return 0
-    torch = _resolve_torch(torch_module, allow_import=False)
-    try:
-        if name == MPS:
-            recommended = getattr(
-                getattr(torch, "mps", None), "recommended_max_memory", None
-            )
-            if recommended is not None:
-                measured = int(recommended())
-                if measured > 0:
-                    return measured // (1024**2)
-            if not is_apple_silicon():
-                return 0
-            return int(physical_memory_mb() * _APPLE_UNIFIED_WORKING_SET_SHARE)
-        if name == CUDA and torch is not None:
-            total = 0
-            for index in range(int(torch.cuda.device_count() or 0)):
-                properties = torch.cuda.get_device_properties(index)
-                total += int(getattr(properties, "total_memory", 0) or 0)
-            return total // (1024**2)
-    except Exception as exc:
-        logger.warning(
-            "Could not read %s total memory (%s: %s); treating the budget as "
-            "unknown, so memory-aware batch sizing will not apply.",
-            name,
-            type(exc).__name__,
-            exc,
-        )
-    return 0
+    host = host if host is not None else read_host()
+    if name is None:
+        name = available_accelerator(host)
+    if name == CUDA and host.nvidia:
+        return sum(gpu.total_mb for gpu in host.nvidia)
+    gpu = device_memory(name, host) if name is not None else None
+    return gpu.total_mb if gpu is not None else 0
 
 
 def device_display_name(device) -> str:
@@ -568,33 +665,33 @@ def is_device_error(error: BaseException, device=None) -> bool:
 HF_ASYNC_LOAD_ENV = "HF_DEACTIVATE_ASYNC_LOAD"
 
 
-def configure_metal_model_loading(torch_module: Any = _UNSET) -> bool:
+def configure_metal_model_loading(host: Host | None = None) -> bool:
     """Make transformers load model weights on one thread wherever Metal exists.
 
-    transformers copies and casts weights on a pool of ``min(4, cpu_count)``
-    threads unless :data:`HF_ASYNC_LOAD_ENV` is true. Torch's Metal backend
-    fills its kernel-name set without a lock, and every dtype cast routes
-    through that lookup, so concurrent casts corrupt it and the process dies or
-    hangs instead of raising.
+    PixlStash's own models no longer load through transformers, but a
+    third-party plugin's may. transformers copies and casts weights on a pool
+    of ``min(4, cpu_count)`` threads unless :data:`HF_ASYNC_LOAD_ENV` is true.
+    Torch's Metal backend fills its kernel-name set without a lock, and every
+    dtype cast routes through that lookup, so concurrent casts corrupt it and
+    the process dies or hangs instead of raising.
 
-    Set whenever Metal is *present*, not only when it is the inference device:
-    accelerate's ``device_map="auto"`` places weights on Metal whenever the host
-    offers it, whatever PixlStash chose for itself. transformers reads the
-    variable on every load, so setting it before the first one is enough.
+    Set on every Apple Silicon Mac, not only when Metal is the inference
+    device: accelerate's ``device_map="auto"`` places weights on Metal whenever
+    the host offers it, whatever PixlStash chose for itself. transformers
+    reads the variable on every load, so setting it before the first one is
+    enough.
 
     A value already in the environment is the owner's and is kept, with a
     warning when transformers would read it as false.
 
     Args:
-        torch_module: Injected torch handle; see :func:`_resolve_torch`. An
-            import is allowed here because this runs before the first model
-            load, which is exactly when torch may not have been imported yet.
+        host: The machine to answer for; :func:`read_host` when not given.
 
     Returns:
         ``True`` when this call set the variable.
     """
-    torch = _resolve_torch(torch_module)
-    if torch is None or not _probe(torch, MPS):
+    host = host if host is not None else read_host()
+    if not host.apple_silicon:
         return False
 
     existing = os.environ.get(HF_ASYNC_LOAD_ENV)

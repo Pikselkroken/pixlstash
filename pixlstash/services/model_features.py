@@ -68,7 +68,7 @@ FEATURE_OTHER = "other"
 
 # Repo ids PixlStash's own code fetches, and what each is for. Restated rather
 # than imported for the reason `builtin_models` restates filenames: florence2
-# and wd14 import torch and onnxruntime at module level, and this runs
+# and wd14 import onnxruntime at module level, and this runs
 # at start-up. `tests/test_builtin_models.py` imports the real constants, where
 # the cost is free, and asserts the two agree.
 OUR_REPOS: dict[str, tuple[str, ...]] = {

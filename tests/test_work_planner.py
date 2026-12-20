@@ -1172,6 +1172,85 @@ def test_a_finder_burst_emits_exactly_one_pipeline_pass_line(caplog):
     assert planner._pass_stats == {}, "the burst's accounting outlived its drain"
 
 
+@pytest.fixture
+def sampling_planner(monkeypatch):
+    """A planner with one burst in flight and NVML answering *utilization*."""
+    from pixlstash import work_planner
+
+    planner = WorkPlanner(task_runner=_FastCompleteRunner(), task_finders=[])
+    planner._pass_stats["TestFinder"] = work_planner._PassStats(started_at=0.0)
+    card = SimpleNamespace(utilization=50.0, device="GPU-0")
+    fake = SimpleNamespace(
+        pixlstash_device=lambda: card.device,
+        utilization=lambda uuid: card.utilization if uuid == "GPU-0" else None,
+    )
+    monkeypatch.setattr(work_planner, "ledger", lambda: fake)
+    return planner, planner._pass_stats["TestFinder"], card
+
+
+def test_the_gpu_busy_sample_is_nvmls_reading_of_pixlstashs_card(sampling_planner):
+    planner, stats, _card = sampling_planner
+
+    planner._sample_gpu_busy()
+    planner._sample_gpu_busy()
+
+    assert (stats.gpu_util_sum, stats.gpu_samples) == (100.0, 2)
+
+
+def test_no_gpu_busy_sample_is_taken_while_the_context_is_suspended(
+    sampling_planner, monkeypatch
+):
+    """NVML blocks until the training run ends then; the burst goes without."""
+    from pixlstash.resources import cuda_checkpoint
+
+    planner, stats, _card = sampling_planner
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", True)
+
+    planner._sample_gpu_busy()
+
+    assert stats.gpu_samples == 0
+    assert not planner._gpu_util_unavailable, "a suspend is not a missing metric"
+
+
+def test_a_suspend_that_begins_during_the_sample_leaves_sampling_on(
+    sampling_planner, monkeypatch
+):
+    """The reading comes back empty then; the next cycle after the restore
+    samples again."""
+    from pixlstash import work_planner
+    from pixlstash.resources import cuda_checkpoint
+
+    planner, stats, _card = sampling_planner
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", False)
+
+    def suspend_meanwhile(uuid):
+        cuda_checkpoint._suspended = True
+        return None
+
+    fake = SimpleNamespace(
+        pixlstash_device=lambda: "GPU-0", utilization=suspend_meanwhile
+    )
+    monkeypatch.setattr(work_planner, "ledger", lambda: fake)
+
+    planner._sample_gpu_busy()
+
+    assert stats.gpu_samples == 0
+    assert not planner._gpu_util_unavailable
+
+
+@pytest.mark.parametrize("device", [None, "local"], ids=["no-gpu", "not-nvidia"])
+def test_a_card_nvml_cannot_sample_reports_na_for_the_run(sampling_planner, device):
+    planner, stats, card = sampling_planner
+    card.device = device
+
+    planner._sample_gpu_busy()
+    card.device = "GPU-0"
+    planner._sample_gpu_busy()
+
+    assert stats.gpu_samples == 0
+    assert planner._gpu_util_unavailable
+
+
 class _FakeClipWorkflow:
     device = "cpu"
 

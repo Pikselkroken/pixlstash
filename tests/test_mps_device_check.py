@@ -29,7 +29,6 @@ accelerator is its own regression, and ``--force-cpu`` is what keeps CI honest.
 
 import logging
 import os
-import types
 
 import pytest
 
@@ -39,6 +38,8 @@ from pixlstash.utils.accelerator import (
     CUDA,
     HF_ASYNC_LOAD_ENV,
     MPS,
+    Gpu,
+    Host,
     available_accelerator,
     configure_metal_model_loading,
     is_accelerated,
@@ -49,37 +50,9 @@ from pixlstash.utils.accelerator import (
 from tests.utils import fake_ort
 
 
-def _torch(*, cuda=False, mps=False):
-    """Build a torch stand-in for a host with the named backends.
-
-    Shaped like real torch rather than like the probe: MPS answers through
-    ``torch.backends.mps`` and CUDA through ``torch.cuda``. ``backends``
-    deliberately carries no ``cuda`` attribute, so the CUDA probe falls through
-    to the second spelling exactly as it does against the real module - getting
-    that wrong would let a probe pass here that cannot pass in production.
-    """
-    return types.SimpleNamespace(
-        version=types.SimpleNamespace(hip=None, cuda="12.8" if cuda else None),
-        backends=types.SimpleNamespace(
-            mps=types.SimpleNamespace(is_available=lambda: mps)
-        ),
-        cuda=types.SimpleNamespace(
-            is_available=lambda: cuda,
-            mem_get_info=lambda: (8_000 * 1024**2, 16_000 * 1024**2),
-            get_device_capability=lambda i=0: (9, 0),
-            get_device_name=lambda i=0: "Fake GPU",
-        ),
-        mps=types.SimpleNamespace(
-            recommended_max_memory=lambda: 5 * 1024**3,
-            driver_allocated_memory=lambda: 0,
-            empty_cache=lambda: None,
-        ),
-    )
-
-
-CUDA_HOST = dict(cuda=True, mps=False)
-MPS_HOST = dict(cuda=False, mps=True)
-BARE_HOST = dict(cuda=False, mps=False)
+CUDA_HOST = Host(nvidia=(Gpu("Fake GPU", 16_000, 8_000, "GPU-fake", (9, 0)),))
+MPS_HOST = Host(apple_silicon=True)
+BARE_HOST = Host()
 
 
 # ---------------------------------------------------------------------------
@@ -94,18 +67,13 @@ BARE_HOST = dict(cuda=False, mps=False)
 )
 def test_detection_names_the_accelerator_the_host_has(host, expected):
     """Both directions: a host with an accelerator reports it, one without says so."""
-    assert available_accelerator(_torch(**host)) == expected
+    assert available_accelerator(host) == expected
 
 
-def test_a_broken_probe_is_read_as_unavailable_rather_than_raising():
-    """A broken install raises from the probe itself - the known case is an
-    unsupported ROCm gfx arch. Detection has to survive it and keep looking,
-    rather than taking start-up down with it."""
-    torch = _torch(**BARE_HOST)
-    torch.cuda.is_available = lambda: (_ for _ in ()).throw(
-        RuntimeError("HIP error: no ROCm-capable device is detected")
-    )
-    assert available_accelerator(torch) is None
+def test_an_amd_gpu_is_a_cuda_class_device():
+    """As under torch's ROCm build, one device name covers NVIDIA and AMD; the
+    provider list decides which execution provider runs it."""
+    assert available_accelerator(Host(rocm=True)) == CUDA
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +94,7 @@ def test_host_resolved_settings_follow_the_hardware(requested, host, expected):
     for CUDA, and reading it as CUDA is precisely how a Mac ends up refused for
     the crime of not being an NVIDIA box.
     """
-    assert resolve_device(requested, torch_module=_torch(**host)) == expected
+    assert resolve_device(requested, host=host) == expected
 
 
 @pytest.mark.parametrize(
@@ -139,7 +107,7 @@ def test_force_cpu_beats_every_accelerator(host):
     the gate ran on a developer's Mac - the same silent device switch this whole
     change exists to stop, wearing the opposite hat.
     """
-    assert resolve_device("auto", force_cpu=True, torch_module=_torch(**host)) == CPU
+    assert resolve_device("auto", force_cpu=True, host=host) == CPU
 
 
 def test_an_explicitly_named_device_is_not_silently_downgraded():
@@ -148,7 +116,7 @@ def test_an_explicitly_named_device_is_not_silently_downgraded():
     A silent downgrade to the CPU is how a misconfigured host looks perfectly
     healthy while running twenty times slow - which is the bug, not the fix.
     """
-    assert resolve_device(CUDA, torch_module=_torch(**MPS_HOST)) == CUDA
+    assert resolve_device(CUDA, host=MPS_HOST) == CUDA
 
 
 def test_metal_is_an_alias_for_mps_not_a_fourth_device():
@@ -189,7 +157,7 @@ def test_an_apple_silicon_host_is_not_quietly_pinned_to_the_cpu(patch_runtime):
     check forced the CPU, no amount of accelerator support anywhere else in the
     codebase could be reached.
     """
-    patch_runtime(_torch(**MPS_HOST), fake_ort(["CoreMLExecutionProvider"]))
+    patch_runtime(MPS_HOST, fake_ort(["CoreMLExecutionProvider"]))
     cfg, outcome = _run_device_check("auto")
 
     assert not outcome.forced_cpu, "an Apple Silicon host must not be forced to CPU"
@@ -199,7 +167,7 @@ def test_an_apple_silicon_host_is_not_quietly_pinned_to_the_cpu(patch_runtime):
 
 def test_a_host_with_no_accelerator_still_lands_on_the_cpu(patch_runtime):
     """The other direction: the CPU path must survive the change intact."""
-    patch_runtime(_torch(**BARE_HOST), fake_ort(["CPUExecutionProvider"]))
+    patch_runtime(BARE_HOST, fake_ort(["CPUExecutionProvider"]))
     _, outcome = _run_device_check("auto")
 
     assert outcome.forced_cpu
@@ -209,7 +177,7 @@ def test_a_host_with_no_accelerator_still_lands_on_the_cpu(patch_runtime):
 def test_a_cuda_host_is_unaffected_by_the_apple_silicon_work(patch_runtime):
     """NVIDIA is the primary platform. Speeding up Macs at its expense - or by
     blinding CI to its regressions - is not a trade worth making."""
-    patch_runtime(_torch(**CUDA_HOST), fake_ort(["CUDAExecutionProvider"]))
+    patch_runtime(CUDA_HOST, fake_ort(["CUDAExecutionProvider"]))
     _, outcome = _run_device_check("auto")
 
     assert not outcome.forced_cpu
@@ -219,7 +187,7 @@ def test_a_cuda_host_is_unaffected_by_the_apple_silicon_work(patch_runtime):
 def test_naming_an_absent_accelerator_refuses_loudly(patch_runtime):
     """An owner who asked for CUDA on a Mac gets a refusal that says so, rather
     than a silent CPU downgrade they would only ever notice as slowness."""
-    patch_runtime(_torch(**MPS_HOST), fake_ort(["CoreMLExecutionProvider"]))
+    patch_runtime(MPS_HOST, fake_ort(["CoreMLExecutionProvider"]))
     _, outcome = _run_device_check(CUDA)
 
     assert outcome.hard_failures
@@ -230,7 +198,7 @@ def test_an_explicit_cpu_choice_is_honoured_at_start_up(patch_runtime):
     """Asking for the CPU on a machine with a GPU gets the CPU. The owner may
     have a reason - thermal, a flaky driver, leaving the GPU to something else -
     and overriding it is the same silent override pointed the other way."""
-    patch_runtime(_torch(**MPS_HOST), fake_ort(["CoreMLExecutionProvider"]))
+    patch_runtime(MPS_HOST, fake_ort(["CoreMLExecutionProvider"]))
     _, outcome = _run_device_check(CPU)
 
     assert outcome.forced_cpu
@@ -264,7 +232,7 @@ def test_metal_turns_off_the_transformers_loader_threads(no_async_load_env):
     SIGSEGV, 1 SIGBUS) and 0 of 10 with this set - and none of them raise, so
     nothing downstream can recover from it.
     """
-    assert configure_metal_model_loading(_torch(**MPS_HOST)) is True
+    assert configure_metal_model_loading(MPS_HOST) is True
     assert os.environ[HF_ASYNC_LOAD_ENV] == "1"
 
 
@@ -275,14 +243,7 @@ def test_a_host_without_metal_is_left_alone(host, no_async_load_env):
     """The other direction. The variable slows loading on a machine that cannot
     hit the race, and setting it everywhere would be an unexplained tax on every
     CUDA and CPU host."""
-    assert configure_metal_model_loading(_torch(**host)) is False
-    assert HF_ASYNC_LOAD_ENV not in os.environ
-
-
-def test_a_host_with_no_torch_at_all_sets_nothing(no_async_load_env):
-    """``_resolve_torch`` yields None when torch cannot be reached. There is no
-    Metal to protect and no loader to configure, and it must not raise."""
-    assert configure_metal_model_loading(None) is False
+    assert configure_metal_model_loading(host) is False
     assert HF_ASYNC_LOAD_ENV not in os.environ
 
 
@@ -291,7 +252,7 @@ def test_an_owner_who_already_set_it_keeps_their_value(value, no_async_load_env)
     """Already true: nothing to do, and the owner's spelling survives."""
     no_async_load_env.setenv(HF_ASYNC_LOAD_ENV, value)
 
-    assert configure_metal_model_loading(_torch(**MPS_HOST)) is False
+    assert configure_metal_model_loading(MPS_HOST) is False
     assert os.environ[HF_ASYNC_LOAD_ENV] == value
 
 
@@ -307,7 +268,7 @@ def test_a_value_transformers_reads_as_false_is_kept_but_warned_about(
     no_async_load_env.setenv(HF_ASYNC_LOAD_ENV, value)
 
     with caplog.at_level(logging.WARNING):
-        assert configure_metal_model_loading(_torch(**MPS_HOST)) is False
+        assert configure_metal_model_loading(MPS_HOST) is False
 
     assert os.environ[HF_ASYNC_LOAD_ENV] == value
     assert any(
