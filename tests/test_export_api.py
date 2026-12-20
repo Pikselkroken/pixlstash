@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageSequence, PngImagePlugin
 from PIL.PngImagePlugin import PngInfo
+from pillow_heif import register_heif_opener
 
 from pixlstash.db_models import Face, Picture
 from pixlstash.server import Server
@@ -596,6 +597,18 @@ def test_a_half_size_export_keeps_every_frame_of_an_animated_picture(tmp_path, e
         ((40, 20), 200, (False, True)),
         ((40, 20), 300, (False, False)),
     ]
+
+
+@pytest.mark.parametrize("ext", [".tif", ".TIF", ".tiff", ".heic", ".jpg", ".jfif"])
+def test_a_half_size_export_shrinks_every_spelling_of_a_format(tmp_path, ext):
+    """The file ending is not always Pillow's name for the format, and a
+    picture saved under an unknown name went out at full size."""
+    register_heif_opener()
+    fmt = {".heic": "HEIF", ".jpg": "JPEG", ".jfif": "JPEG"}.get(ext, "TIFF")
+    Image.new("RGB", (128, 64), "red").save(tmp_path / f"still{ext}", format=fmt)
+
+    with Image.open(BytesIO(_export_at_half_size(tmp_path, f"still{ext}"))) as out:
+        assert (out.format, out.size) == (fmt, (64, 32))
 
 
 def _apng_frames(data):

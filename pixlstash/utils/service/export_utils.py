@@ -410,9 +410,12 @@ class ExportUtils:
         from io import BytesIO
 
         buffer = BytesIO()
-        fmt = ext.lstrip(".").upper() if ext else (img.format or "PNG")
-        if fmt == "JPG":
-            fmt = "JPEG"
+        if ext:
+            # Pillow's name for the format is not always the extension: ".tif"
+            # is TIFF and ".heic" is HEIF.
+            fmt = Image.registered_extensions()[ext.lower()]
+        else:
+            fmt = img.format or "PNG"
         save_kwargs = dict(save_kwargs or {})
         if getattr(img, "is_animated", False) and fmt in _ANIMATED_SAVE_FORMATS:
             img.seek(0)
