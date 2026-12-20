@@ -1,0 +1,1 @@
+- Fixed: after you switch libraries, an open set, person, project or picture no longer carries over to the new library, where it was empty or showed something else.

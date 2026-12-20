@@ -419,13 +419,16 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     vi.useRealTimers();
   });
 
-  it("closes the detached Lightbox window on a library switch, and reloads the main one", async () => {
+  it("closes the detached Lightbox window on a library switch, and reloads the main one off the old library's address", async () => {
     const reload = vi.fn();
     const close = vi.spyOn(window, "close").mockImplementation(() => {});
+    const replaceState = vi
+      .spyOn(window.history, "replaceState")
+      .mockImplementation(() => {});
     const location = window.location;
     Object.defineProperty(window, "location", {
       configurable: true,
-      value: { reload },
+      value: { reload, pathname: "/", search: "" },
     });
     try {
       connect();
@@ -434,9 +437,20 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       expect(close).toHaveBeenCalledOnce();
       expect(reload).not.toHaveBeenCalled();
 
+      // Ids in the address belong to the library the tab showed until now.
       useLightboxWindowStore().isLightboxWindow = false;
-      socket.onclose({ code: 1012, reason: "Library switched" });
-      expect(reload).toHaveBeenCalledOnce();
+      for (const [pathname, search, next] of [
+        ["/set/2", "?ids=2,3", "/"],
+        ["/project/1/character/4", "", "/"],
+        ["/", "?overlay=30", "/"],
+        ["/duplicates", "?scope=set&scope_id=2", "/duplicates"],
+        ["/set/2", "?token=example-token", "/?token=example-token"],
+      ]) {
+        Object.assign(window.location, { pathname, search });
+        socket.onclose({ code: 1012, reason: "Library switched" });
+        expect(replaceState).toHaveBeenLastCalledWith(null, "", next);
+      }
+      expect(reload).toHaveBeenCalledTimes(5);
       expect(close).toHaveBeenCalledOnce();
     } finally {
       Object.defineProperty(window, "location", {
@@ -444,6 +458,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
         value: location,
       });
       close.mockRestore();
+      replaceState.mockRestore();
     }
   });
 

@@ -36,6 +36,7 @@ import {
   prepareForFullRestoreTransition,
   reloadAfterFullRestore,
 } from "../utils/fullRestoreTransition";
+import { reloadPage } from "../utils/reloadPage";
 
 const BACKEND_URL = API_BASE_URL;
 
@@ -857,7 +858,7 @@ export function useUpdatesSocket({
         reload: () =>
           useLightboxWindowStore().isLightboxWindow
             ? window.close()
-            : window.location.reload(),
+            : reloadPage(),
         reconnect: () => {
           // After a credential close this runs once the session check
           // answers, and the tab may have been torn down by then.
