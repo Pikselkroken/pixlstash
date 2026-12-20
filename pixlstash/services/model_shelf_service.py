@@ -2755,7 +2755,7 @@ def _purge(conn, ids: list[int]) -> None:
     # Every library's hide of them: an id is never reissued, so the rows would
     # only ever name nothing.
     conn.execute(f"DELETE FROM model_hidden WHERE model_id IN ({marks})", tuple(ids))
-    repair_stacks(conn, stack_ids)
+    repair_stacks(conn, stack_ids, delete_empty=True)
 
 
 def folder_removal_consequences(

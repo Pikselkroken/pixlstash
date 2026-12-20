@@ -180,11 +180,18 @@
                     class="ate-item-lock"
                     >mdi-lock-outline</v-icon
                   >
-                  <span v-else-if="isLastUsedItem(item)" class="ate-item-shortcut"
+                  <span v-else-if="isLastUsedItem(item)" class="ate-item-last"
                     ><Tooltip
-                      text="Press A to add to this set"
+                      :text="
+                        lastSetKey
+                          ? `Last added to. ${lastSetKey} adds this picture.`
+                          : 'Last added to'
+                      "
                       activator="parent"
-                    />A</span
+                    /><v-icon size="16">mdi-history</v-icon
+                    ><kbd v-if="lastSetKey" class="ate-item-key">{{
+                      lastSetKey
+                    }}</kbd></span
                   >
                 </span>
               </button>
@@ -343,6 +350,10 @@ const props = defineProps({
   // The key that opens this picker from where it is mounted, drawn after the
   // label (the selection pill's S, #2160). The host binds the key itself.
   keyHint: { type: String, default: "" },
+  // Sets: the key that adds to the last used set from where this menu is
+  // mounted (the lightbox's G), drawn beside the clock that marks that set.
+  // Empty where no key does: the grid's G jumps to the first picture.
+  lastSetKey: { type: String, default: "" },
   includeDeletedMembers: { type: Boolean, default: false },
   expandStacks: { type: Boolean, default: true },
   placement: { type: String, default: "bottom" },
@@ -519,7 +530,11 @@ const entityKind = computed(() =>
 const isLoading = computed(() => entityLists.isLoading(entityKind.value));
 
 // Set-only state
-const lastUsedItem = ref(null); // { id, name }
+// { id, name }, shared by every Set menu.
+const lastUsedItem = computed({
+  get: () => entityLists.lastUsedSet,
+  set: (set) => (entityLists.lastUsedSet = set),
+});
 
 // Character-only state
 const picturesWithFaces = ref(new Set());
@@ -824,7 +839,10 @@ function getItemState(item) {
 
 function isLastUsedItem(item) {
   return Boolean(
-    isSet.value && lastUsedItem.value && item?.id === lastUsedItem.value.id,
+    isSet.value &&
+      !writesAreHosted.value &&
+      lastUsedItem.value &&
+      item?.id === lastUsedItem.value.id,
   );
 }
 
@@ -1518,6 +1536,8 @@ async function addToLastSet() {
     statusMessage.value = String(detail).includes("already in set")
       ? `Already in ${item.name}`
       : reportToggleFailure(e, "Failed to add");
+    // The set is gone: the next press opens the menu instead.
+    if (e?.response?.status === 404) lastUsedItem.value = null;
     scheduleStatusClear();
     return { error: detail };
   }
@@ -1553,6 +1573,7 @@ function focusTrigger() {
 defineExpose({
   addToLastSet,
   lastUsedSet: lastUsedItem,
+  toggleMenu,
   closeMenu,
   focusTrigger,
 });
@@ -1690,7 +1711,7 @@ defineExpose({
   color: rgb(var(--v-theme-on-dark-surface));
 }
 
-.ate-menu.force-dark .ate-item-shortcut {
+.ate-menu.force-dark .ate-item-key {
   border-color: rgba(var(--v-theme-on-dark-surface), 0.32);
   color: rgba(var(--v-theme-on-dark-surface), 0.9);
   background: rgba(var(--v-theme-on-dark-surface), 0.08);
@@ -1789,10 +1810,17 @@ defineExpose({
   color: rgba(var(--v-theme-on-dark-surface), 0.7);
 }
 
-.ate-item-shortcut {
+/* The clock on the set last added to, and the key that adds to it. */
+.ate-item-last {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ate-item-key {
   border: 1px solid rgba(var(--v-theme-on-surface), 0.32);
   border-radius: var(--radius-sm);
-  padding: var(--kbd-pad);
+  padding: var(--kbd-pad-tight);
   font-size: var(--text-2xs);
   line-height: var(--kbd-leading);
   color: rgba(var(--v-theme-on-surface), 0.9);

@@ -107,6 +107,9 @@ class DrawnFaceTask(BaseTask):
                     error=exc,
                 )
                 continue
+            # After detection, not the decode: a detection that fails for a
+            # reason that clears by itself counts toward the same limit.
+            self._db.unprocessable_images.read_succeeded(pic.id)
             candidates = []
             for x1, y1, x2, y2, score in boxes:
                 # Widened and quantised in loaded pixels, exactly as

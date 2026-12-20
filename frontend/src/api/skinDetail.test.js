@@ -9,6 +9,7 @@ import { apiClient } from "../utils/apiClient";
 import {
   copySkinLayer,
   deleteSkinSet,
+  getSkinDetailVersions,
   previewSkinDetail,
   patchSkinSet,
   createSkinSet,
@@ -71,7 +72,11 @@ describe("api/skinDetail", () => {
     const blob = new Blob(["jpeg"], { type: "image/jpeg" });
     apiClient.post.mockResolvedValue({
       data: blob,
-      headers: { "x-skin-detail-drawn": "2", "x-skin-detail-skipped": "1" },
+      headers: {
+        "x-skin-detail-drawn": "2",
+        "x-skin-detail-skipped": "1",
+        "x-skin-detail-applied": "7,12",
+      },
     });
     const people = { 3: { set_id: 1, strengths: { 7: 0.5 } } };
     const answer = await previewSkinDetail(42, people);
@@ -80,6 +85,22 @@ describe("api/skinDetail", () => {
       { people },
       { responseType: "blob" },
     );
-    expect(answer).toEqual({ blob, drawn: 2, skipped: 1 });
+    expect(answer).toEqual({ blob, drawn: 2, skipped: 1, applied: [7, 12] });
+  });
+
+  // No layer on the picture yet: the header is empty, and so is the list.
+  it("previewSkinDetail reads an empty applied header as no layers", async () => {
+    apiClient.post.mockResolvedValue({
+      data: new Blob(["jpeg"]),
+      headers: { "x-skin-detail-applied": "" },
+    });
+    expect((await previewSkinDetail(42, {})).applied).toEqual([]);
+  });
+
+  it("getSkinDetailVersions reads the versions of a picture", async () => {
+    const answer = { original_id: 41, stack_id: 5, versions: [{ picture_id: 41 }] };
+    apiClient.get.mockResolvedValue({ data: answer });
+    expect(await getSkinDetailVersions(42)).toEqual(answer);
+    expect(apiClient.get).toHaveBeenCalledWith("/pictures/42/skin-detail/versions");
   });
 });
