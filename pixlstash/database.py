@@ -1132,6 +1132,7 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
                     notice.start()
                 command.upgrade(config, "head")
                 schema_compat.write_floor(connection, known)
+                schema_compat.forget_older_face_frames(connection)
                 # Alembic is running on our already-open, security-validated
                 # SQLAlchemy connection. Introspection above may have started
                 # an implicit SQLAlchemy 2.x transaction before Alembic enters

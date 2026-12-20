@@ -175,6 +175,46 @@ def test_an_older_build_opening_a_newer_vault_leaves_a_trace(vault):
         assert f"older_open:{head}" in rows
 
 
+def test_video_faces_lose_their_stamp_once_after_an_older_build(vault):
+    """An older build writes a new box into a stamped face and leaves the stamp,
+    so after each time it was here no later frame's stamp can be trusted."""
+
+    def stamps(**update):
+        with contextlib.closing(sqlite3.connect(vault)) as conn:
+            for name, value in update.items():
+                conn.execute(f"UPDATE {name} SET {value}")
+            conn.commit()
+            return [
+                row[0]
+                for row in conn.execute(
+                    "SELECT frame_sampler FROM face ORDER BY frame_index"
+                )
+            ]
+
+    with contextlib.closing(sqlite3.connect(vault)) as conn:
+        conn.executemany(
+            "INSERT INTO face (picture_id, frame_index, face_index, frame_sampler) "
+            "VALUES (1, ?, 0, 1)",
+            [(0,), (10,)],
+        )
+        conn.commit()
+    VaultDatabase(str(vault)).close()
+    assert stamps() == [1, 1]
+
+    (head,) = _alembic_head_revisions()
+    _stamp(vault, NEWER_REVISION)
+    VaultDatabase(str(vault)).close()  # the older build
+    assert stamps(alembic_version=f"version_num = '{head}'") == [1, 1]
+
+    VaultDatabase(str(vault)).close()  # the newer build again
+    assert stamps() == [1, None]
+
+    # Read by time again since: the next plain open leaves it alone.
+    assert stamps(face="frame_sampler = 1") == [1, 1]
+    VaultDatabase(str(vault)).close()
+    assert stamps() == [1, 1]
+
+
 @pytest.mark.parametrize("case", REFUSED)
 def test_a_vault_this_build_cannot_safely_open_is_refused(vault, case):
     _stamp(vault, NEWER_REVISION, **case)

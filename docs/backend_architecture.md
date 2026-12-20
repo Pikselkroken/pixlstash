@@ -2839,15 +2839,18 @@ reads both:
 - **Known floor, and the writer knew every revision this build knows:** the
   vault was written by a newer build. It opens as it is. No migration runs and
   nothing is restamped, so the newer build later finds it as it left it. The
-  older build leaves `older_open:<its head>` with the time. Nothing reads that
-  yet: it lets a later build find rows an older one wrote after the newer
-  build's one-off backfills had run.
+  older build leaves `older_open:<its head>` with the time. It lets a later
+  build find rows an older one wrote after the newer build's one-off backfills
+  had run. `forget_older_face_frames` reads it: an older build updates a video
+  face in place and leaves `Face.frame_sampler` set, so at the next open by a
+  newer build every stamp on a later frame is cleared, once per older open
+  (`face_frames_unstamped_for` holds the time it was last done for).
 - **Anything else** is refused as before, with "last opened by a newer
   PixlStash". That includes a sibling: a branch, a renamed release-candidate
   migration or a hotfix that added a migration this build lacks. Its vault
   would otherwise open without this build's own migration.
 
-These three keys are what v2.1.0, the first build with the floor, reads and
+`floor`, `revisions` and `older_open:` are what v2.1.0, the first build with the floor, reads and
 writes. A later build may add keys, but must keep these meaning the same.
 
 The "missing revision, stamp head" fallbacks are gone. They wrote this build's
