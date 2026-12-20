@@ -400,12 +400,15 @@ export async function getPictureMetadata(
  * @param {number|string} id
  * @param {Object} [options]
  * @param {AbortSignal} [options.signal] - cancels the read when aborted.
+ * @param {number} [options.sourceFaceId] - also gives each face its `likeness`
+ *   to this one, null where the two cannot be compared.
  * @returns {Promise<Array<Object>|Object>} the response body: either a bare
  *   array of faces or an object nesting them under `faces`, depending on
  *   server version.
  */
-export async function listPictureFaces(id, { signal } = {}) {
-  const url = `/pictures/${id}/faces`;
+export async function listPictureFaces(id, { signal, sourceFaceId } = {}) {
+  const query = sourceFaceId ? `?source_face_id=${sourceFaceId}` : "";
+  const url = `/pictures/${id}/faces${query}`;
   return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
@@ -736,6 +739,11 @@ export async function listPicturePlugins() {
 
 /**
  * Run a picture plugin over a set of pictures.
+ *
+ * No timeout: the run is one request, and a model plugin's first download or
+ * a large selection takes minutes. The server would finish and import the
+ * outputs after the client had already reported a failure.
+ *
  * @param {string} name - the plugin's name (URL-encoded here).
  * @param {Object} body - `picture_ids`, `parameters`, optional `captions`,
  *   and whether to `stack` the outputs with their sources.
@@ -745,6 +753,7 @@ export async function runPicturePlugin(name, body) {
   return unwrap(apiClient.post(
     `/pictures/plugins/${encodeURIComponent(name)}`,
     body,
+    { timeout: 0 },
   ));
 }
 
@@ -905,15 +914,20 @@ export async function submitGuestScores(payload) {
  * {@link getExportStatus}, which eventually yields a `download_url` for
  * {@link downloadExport}.
  *
- * @param {string} [query=""] - pre-encoded selection/filter query string.
+ * A selection's ids go in the request body: one `id=` per picture in the URL
+ * can make it longer than a proxy accepts (#3496).
+ *
+ * @param {string} [query=""] - pre-encoded filter and option query string.
+ * @param {Array<number|string>|null} [pictureIds=null] - the selection's ids,
+ *   or null to export what `query` names.
  * @returns {Promise<Object>} the response body, whose `task_id` drives polling.
  */
-export async function startExport(query = "") {
-  return unwrap(apiClient.get(
-    query
-      ? `/pictures/export?${query}`
-      : `/pictures/export`,
-  ));
+export async function startExport(query = "", pictureIds = null) {
+  const url = query ? `/pictures/export?${query}` : `/pictures/export`;
+  if (pictureIds) {
+    return unwrap(apiClient.post(url, { picture_ids: pictureIds }));
+  }
+  return unwrap(apiClient.get(url));
 }
 
 /**
@@ -925,11 +939,19 @@ export async function startExport(query = "") {
  * file manager once done. Poll the same {@link getExportStatus}; a completed
  * folder export never gets a `download_url`.
  *
- * @param {string} query - pre-encoded selection/filter query string,
+ * @param {string} query - pre-encoded filter and option query string,
  *   including `destination`.
+ * @param {Array<number|string>|null} [pictureIds=null] - the selection's ids,
+ *   sent in the body as {@link startExport} sends them, or null to export
+ *   what `query` names.
  * @returns {Promise<Object>} the response body, whose `task_id` drives polling.
  */
-export async function startFolderExport(query) {
+export async function startFolderExport(query, pictureIds = null) {
+  if (pictureIds) {
+    return unwrap(apiClient.post(`/pictures/export/folder/selection?${query}`, {
+      picture_ids: pictureIds,
+    }));
+  }
   return unwrap(apiClient.post(`/pictures/export/folder?${query}`));
 }
 
@@ -972,12 +994,27 @@ export async function getExportStatus(taskId) {
 }
 
 /**
+ * Stop a running export (Abort), or drop one that has already ended.
+ * @param {string} taskId
+ * @returns {Promise<Object>} the response body: the task's `status` when the
+ *   cancel arrived.
+ */
+export async function cancelExport(taskId) {
+  return unwrap(apiClient.post(
+    `/pictures/export/cancel/${encodeURIComponent(taskId)}`,
+  ));
+}
+
+/**
  * Download a finished export.
  *
  * This is the one read whose response METADATA matters: the server names the
  * ZIP in `Content-Disposition`, and a body-only return would silently rename
  * every download to the fallback. The header is parsed here so the envelope
  * still does not escape this layer.
+ *
+ * No timeout: a request timeout counts the whole body, and a large archive
+ * takes longer than the client's default to arrive.
  *
  * @param {string} downloadUrl - the path from {@link getExportStatus}.
  * @returns {Promise<{blob: Blob, filename: string}>} the archive and the name
@@ -986,6 +1023,7 @@ export async function getExportStatus(taskId) {
 export async function downloadExport(downloadUrl) {
   const res = await apiClient.get(`${downloadUrl}`, {
     responseType: "blob",
+    timeout: 0,
   });
   let filename = "pixlstash_export.zip";
   const disposition = res.headers["content-disposition"];
@@ -1002,6 +1040,9 @@ export async function downloadExport(downloadUrl) {
 
 /**
  * Download one picture's original media bytes.
+ *
+ * No timeout, as for {@link downloadExport}: a long video takes longer than
+ * the client's default to arrive.
  *
  * @param {number|string} id
  * @param {string} format - file extension without a leading dot.
@@ -1022,7 +1063,7 @@ export async function downloadPicture(
       : `?v=${encodeURIComponent(version)}`;
   return unwrap(apiClient.get(
     `/pictures/${id}.${encodeURIComponent(ext)}${query}`,
-    { responseType: "blob" },
+    { responseType: "blob", timeout: 0 },
   ));
 }
 

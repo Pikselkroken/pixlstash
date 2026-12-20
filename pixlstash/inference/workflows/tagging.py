@@ -223,7 +223,7 @@ class TaggingWorkflow:
         else:
             try:
                 version = plugin.model_version() or ""
-            except Exception:
+            except (Exception, SystemExit):
                 logger.warning(
                     "[TaggingWorkflow] %r.model_version() failed; predictions will "
                     "be stamped %r and never go stale.",

@@ -17,25 +17,37 @@
  * `tabindex="-1"` on these surfaces is for. `focusableChildren` skips
  * `[tabindex="-1"]`, so it never steals a row's turn. */
 
+import { isEditableElement } from "./dom";
 import { isImeKey } from "./keyboard";
 
 const NAV_KEYS = ["ArrowDown", "ArrowUp", "Home", "End"];
 
 /**
  * @param {KeyboardEvent} event keydown on the `.ctx-menu` surface.
+ * @param {string} [rowSelector] the rows to move between, for a list that is
+ *   not a `.ctx-menu` (the History popover's `.uc-row`s).
  * @returns {boolean} whether the key moved focus, so a caller with keys of its
  *   own (Escape, ArrowRight into a submenu) knows to stop.
  */
-export function onMenuKeydown(event) {
+export function onMenuKeydown(event, rowSelector = ".ctx-item") {
   if (!NAV_KEYS.includes(event.key)) return false;
   // A menu's find field (the Studio scene's picker) sends its keys here too;
   // while an input method composes in it, they are the composition's.
   if (isImeKey(event)) return false;
+  // In a text field Home and End move the caret, as in the WAI-ARIA combobox
+  // pattern; ArrowDown/ArrowUp from it still move to the rows. A nested
+  // flyout's search box (Assign to person or set) lets them bubble here.
+  if (
+    (event.key === "Home" || event.key === "End") &&
+    isEditableElement(event.target)
+  )
+    return false;
   const menu = event.currentTarget;
-  const rows = [...menu.querySelectorAll(".ctx-item")].filter(
+  const rows = [...menu.querySelectorAll(rowSelector)].filter(
     (el) =>
       // A submenu owns its own rows; only this surface's are navigable here.
-      el.closest(".ctx-menu, .ctx-submenu") === menu &&
+      // A list outside any `.ctx-menu` has no submenus to skip.
+      (el.closest(".ctx-menu, .ctx-submenu") ?? menu) === menu &&
       !el.disabled &&
       !el.classList.contains("ctx-item--disabled"),
   );

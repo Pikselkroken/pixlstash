@@ -24,10 +24,12 @@ Either way the unlink is last, so an interruption leaves a duplicate.
 found on disk by the scanner and says so; a run PixlStash imported from a trainer
 it can read is the one case where the shelf knows where the file came from.
 
-An interrupted import can leave an ``adapter_stack`` row with no members. It is
-inert - nothing reads a stack except through a ``model.stack_id`` pointing at it -
-so it is left rather than cleaned up by a rollback the rest of this module
-deliberately does not have.
+An import none of whose files lands in the stack it made (each failed, was
+cancelled, or was already in another stack) deletes that stack at the end. One
+stopped by an exception or a crash can still leave an ``adapter_stack`` row with
+no members. It is inert - nothing reads a stack except through a
+``model.stack_id`` pointing at it - so it is left rather than cleaned up by a
+rollback the rest of this module deliberately does not have.
 
 The stack mirrors ``PictureStack`` exactly, so nothing new is invented for
 presentation: ``stack_position`` 0 is the cover and is the **final** checkpoint
@@ -172,7 +174,8 @@ class RunImporter:
                 after an existing stack's members, so its cover stays.
 
         Returns:
-            An :class:`ImportReport`, with the stack the run landed in.
+            An :class:`ImportReport`, with the stack the run landed in, or
+            None when no file joined it.
 
         Raises:
             MoveRefused: The destination is unusable, the run holds nothing to
@@ -227,6 +230,15 @@ class RunImporter:
             report.outcomes.append(outcome)
             if on_progress is not None:
                 on_progress(outcome)
+
+        with self._hub.transaction() as conn:
+            emptied = conn.execute(
+                "DELETE FROM adapter_stack WHERE id = ? AND NOT EXISTS "
+                "(SELECT 1 FROM model WHERE stack_id = adapter_stack.id)",
+                (report.stack_id,),
+            ).rowcount
+        if emptied:
+            report.stack_id = None
 
         logger.info(
             "Imported %s into folder %s: %d file(s), stack %s%s.",

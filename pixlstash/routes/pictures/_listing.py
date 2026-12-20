@@ -356,6 +356,13 @@ class PictureListFilters:
         reference_character_id: str | None = Query(
             None, description="Required reference for sort=CHARACTER_LIKENESS."
         ),
+        sort_seed: int | None = Query(
+            None,
+            description=(
+                "Seed for sort=RANDOM. The same seed gives the same order on "
+                "every page; omitted means seed 0."
+            ),
+        ),
         min_score: int | None = Query(
             None, description="Minimum star score.", examples=[3]
         ),
@@ -392,7 +399,11 @@ class PictureListFilters:
             description="unknown | lt1mp | 1-4mp | 4-8mp | 8-16mp | 16plus",
         ),
         file_path_prefix: str | None = Query(
-            None, description="Restrict to file paths starting with this prefix."
+            None,
+            description=(
+                "Restrict to the pictures directly in this folder; a folder "
+                "ending in `/**` takes its sub-folders too."
+            ),
         ),
         face_filter: str | None = Query(
             None, description="with_face | without_face", examples=["with_face"]
@@ -807,6 +818,15 @@ def select_pictures_for_listing(
         query_params["project_id"] = project_id
     sort = query_params.pop("sort", sort)
     descending = is_truthy_flag(query_params.pop("descending", descending))
+    # The random order's seed: the client picks one when Random is turned on
+    # and sends it with every page, so the order holds across pages.
+    sort_seed_raw = query_params.pop("sort_seed", None)
+    try:
+        sort_seed = int(sort_seed_raw) if sort_seed_raw is not None else 0
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid sort_seed: must be an integer"
+        ) from exc
     # Popped so they never reach ``Picture.find(**query_params)`` as filters,
     # and discarded: the caller's typed, validated ``offset``/``limit`` are the
     # ones used. Re-reading them raw here let a URL override what the route
@@ -1053,7 +1073,9 @@ def select_pictures_for_listing(
 
     try:
         sort_mech = (
-            SortMechanism.from_string(sort, descending=descending) if sort else None
+            SortMechanism.from_string(sort, descending=descending, seed=sort_seed)
+            if sort
+            else None
         )
     except ValueError as ve:
         logger.error(f"Invalid sort mechanism: {sort} - {ve}")
@@ -1090,6 +1112,11 @@ def select_pictures_for_listing(
     # always visible and restorable, instead of being hidden because it is no
     # longer at stack_position == 0.
     if only_deleted:
+        stack_leaders_only = False
+    # Random shows every picture on its own, stack members too (#3822): a
+    # shuffled grid is for looking through the whole library, and a stack
+    # folded behind its cover would hide most of it.
+    if sort_mech and sort_mech.key == SortMechanism.Keys.RANDOM:
         stack_leaders_only = False
 
     def fetch_smart_score_candidate_ids(
@@ -1924,7 +1951,8 @@ def register_routes(router, server):
         sort: str = Query(
             None,
             description="Sort mechanism. One of: DATE, IMPORTED_AT, SCORE, "
-            "SMART_SCORE, IMAGE_SIZE, TEXT_CONTENT, CHARACTER_LIKENESS. "
+            "SMART_SCORE, IMAGE_SIZE, TEXT_CONTENT, CHARACTER_LIKENESS, RANDOM "
+            "(with sort_seed; lists stack members too). "
             "Omit for natural (id) order.",
             examples=["DATE"],
         ),
