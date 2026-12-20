@@ -7,6 +7,7 @@ path. The second half puts files on a disk and a session over them - still no
 """
 
 import os
+import time
 import unicodedata
 
 import pytest
@@ -1610,6 +1611,45 @@ def test_nothing_is_stamped_in_a_library_with_no_layout(stamped):
     assert _due(session, stamped["picture_id"]) is None
 
 
+def test_a_flush_changing_more_pictures_than_sqlite_binds_stamps_them_all(stamped):
+    """One flush can change more pictures than SQLite binds values in one statement.
+
+    A smart set whose rule matches that many pictures adds every membership in
+    one flush. The tracker counts project and set memberships alike, so project
+    memberships stand in here. 32766 is SQLite's default cap, which the Python
+    bundled with the desktop app is built with; Debian's SQLite raises it, so
+    the test sets it.
+    """
+    import sqlite3
+
+    from sqlalchemy import func, insert
+
+    session = stamped["session"]
+    cap = 32766
+    session.connection().connection.driver_connection.setlimit(
+        sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, cap
+    )
+    session.connection().execute(
+        insert(Picture.__table__),
+        [
+            {"file_path": f"bulk/{i}.png", "original_file_name": f"{i}.png"}
+            for i in range(cap)
+        ],
+    )
+    session.add_all(
+        PictureProjectMember(picture_id=pid, project_id=stamped["other_project_id"])
+        for pid in session.exec(select(Picture.id)).all()
+    )
+    session.commit()
+
+    unstamped = session.exec(
+        select(func.count())
+        .select_from(Picture)
+        .where(Picture.layout_check_due_at.is_(None))
+    ).one()
+    assert unstamped == 0
+
+
 def test_a_person_landing_on_a_picture_stamps_it(stamped):
     """How an unfiled drop-to-person import leaves ``Unassigned`` on its own."""
     session = stamped["session"]
@@ -1677,6 +1717,38 @@ def test_the_task_finds_only_what_is_due(stamped):
     assert LayoutMoveTask.find_due_pictures(session, 10, due_at - 1) == []
     found = LayoutMoveTask.find_due_pictures(session, 10, due_at + 1)
     assert [picture.id for picture in found] == [stamped["picture_id"]]
+
+
+def test_a_move_that_did_not_land_is_offered_again_later(stamped, monkeypatch):
+    """A file sitting where the destination folder must go makes the rename
+    fail and the picture keeps its old folder. The check has to stay owed, or
+    the finder never offers the picture again and its folder stays untrue."""
+    from pixlstash.tasks.layout_move_finder import LayoutMoveFinder
+
+    session, root = stamped["session"], stamped["root"]
+    picture_id = stamped["picture_id"]
+    _swap_project(stamped)
+    blocker = os.path.join(root, "Client · Nordvik")
+    with open(blocker, "wb") as handle:
+        handle.write(b"not a folder")
+    clock = [_due(session, picture_id)]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    finder = LayoutMoveFinder(_StubVault(session, root))
+
+    task = finder.find_task()
+    task.run()
+    finder.on_task_complete(task, None)
+    assert finder.find_task() is None, "not again on the very next cycle"
+
+    os.remove(blocker)
+    clock[0] += 3600
+    task = finder.find_task()
+    assert task is not None, "the move that did not land is never tried again"
+    task.run()
+    session.expire_all()
+    assert session.get(Picture, picture_id).file_path == (
+        "Client · Nordvik/Mira/2026-08/0412.png"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -3500,3 +3572,29 @@ def test_the_folders_tree_nests_by_the_librarys_own_layout(library):
     # A Global inside a project is no person within it, not "in no project".
     inner = by_path["2024 Shoots/Global"]
     assert (inner["kind"], inner["project_id"]) == ("folder", library["project_id"])
+
+
+def test_a_folders_pictures_are_the_ones_its_count_counts(library):
+    """Create set and Create person from a Folders row (#3831) take every
+    picture filed in that folder and below it, as its count does, and nothing
+    from a sibling whose name merely starts the same."""
+    session = library["session"]
+    inside = _file(session, "Alex/a.png").id
+    below = _file(session, "Alex/Extra/b.png").id
+    _file(session, "Alexa/c.png")
+    _file(session, "Alex/gone.png", deleted=True)
+
+    counts = {
+        folder["path"]: folder["count"]
+        for folder in engine.library_folder_tree(session, library["root"])
+    }
+    assert engine.library_folder_picture_ids(session, library["root"], "Alex") == [
+        inside,
+        below,
+    ]
+    assert counts["Alex"] == 2
+    assert engine.library_folder_picture_ids(
+        session, library["root"], "Alex/Extra"
+    ) == [below]
+    assert engine.library_folder_picture_ids(session, library["root"], "Ale") == []
+    assert engine.library_folder_picture_ids(session, library["root"], "") == []

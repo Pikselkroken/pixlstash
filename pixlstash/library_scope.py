@@ -95,6 +95,7 @@ TABLE_CLASSES: dict[str, str] = {
     "studio_item": OWNED,
     "skin_detail_applied": OWNED,
     "skin_detail_layer": OWNED,
+    "skin_detail_paint": OWNED,
     "skin_detail_set": OWNED,
     "skin_detail_set_layer": OWNED,
     "skin_detail_render": OWNED,

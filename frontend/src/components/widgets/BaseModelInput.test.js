@@ -521,7 +521,6 @@ describe("a field that offers the typed text as its own option", () => {
     expect(rows.map((row) => row.textContent.includes("TAB"))).toEqual([false, true]);
     await input.trigger("keydown", { key: "Tab" });
     expect(wrapper.emitted("update:modelValue").at(-1)).toEqual(["Pentax"]);
-    wrapper.unmount();
   });
 
   it("typed text equal to an option highlights it and offers no Use row", async () => {

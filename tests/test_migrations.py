@@ -2365,6 +2365,28 @@ def downgrade() -> None:
 '''
 
 
+_FAILING_MIGRATION = '''"""Add a column, then fail (test fixture only)."""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "9999_fail_after_a_column"
+down_revision = "{head}"
+branch_labels = None
+depends_on = None
+__all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
+
+
+def upgrade() -> None:
+    op.add_column("project", sa.Column("half_applied", sa.Integer()))
+    raise RuntimeError("the step after the column failed")
+
+
+def downgrade() -> None:
+    op.drop_column("project", "half_applied")
+'''
+
+
 def _database_at_head_with_a_character_in_a_project(db_path):
     """Upgrade *db_path* to head and give it one valid character -> project row."""
     result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", MIGRATIONS_DIR)
@@ -2381,10 +2403,13 @@ def _database_at_head_with_a_character_in_a_project(db_path):
 
 
 @contextlib.contextmanager
-def _migration_tree_that_breaks_a_foreign_key(db_path):
-    """A copy of the real migration tree with one FK-breaking migration on top."""
-    with contextlib.closing(sqlite3.connect(db_path)) as conn:
-        head = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+def _migration_tree_with(source):
+    """A copy of the real migration tree with the migration *source* on top."""
+    from alembic.script import ScriptDirectory
+
+    head = ScriptDirectory(
+        os.path.join(MIGRATIONS_DIR, "migrations")
+    ).get_current_head()
 
     with tempfile.TemporaryDirectory() as tree:
         shutil.copytree(
@@ -2396,11 +2421,11 @@ def _migration_tree_that_breaks_a_foreign_key(db_path):
             os.path.join(tree, "alembic.ini"),
         )
         with open(
-            os.path.join(tree, "migrations", "versions", "9999_break_a_foreign_key.py"),
+            os.path.join(tree, "migrations", "versions", "9999_on_top.py"),
             "w",
             encoding="utf-8",
         ) as handle:
-            handle.write(_BREAKING_MIGRATION.format(head=head))
+            handle.write(source.format(head=head))
         yield tree
 
 
@@ -2421,7 +2446,7 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
         db_path = os.path.join(tmp, "vault.db")
         _database_at_head_with_a_character_in_a_project(db_path)
 
-        with _migration_tree_that_breaks_a_foreign_key(db_path) as tree:
+        with _migration_tree_with(_BREAKING_MIGRATION) as tree:
             config = Config(os.path.join(tree, "alembic.ini"))
             config.set_main_option("script_location", os.path.join(tree, "migrations"))
             config.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
@@ -2459,6 +2484,48 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
             )
 
 
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "new"])
+def test_a_migration_that_fails_part_way_leaves_no_schema_change_behind(existing):
+    """A schema change made before a run fails must be rolled back with it.
+
+    Otherwise the next start runs the same migration on a half-changed schema
+    and fails at the statement that already went through, on every start.
+    Only a data change makes the SQLite driver open a transaction, so the run
+    under test changes only the schema before it fails. A new library runs
+    every migration, so its failure comes after many that succeeded.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    from pixlstash.database import create_configured_engine
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        if existing:
+            _database_at_head_with_a_character_in_a_project(db_path)
+
+        with _migration_tree_with(_FAILING_MIGRATION) as tree:
+            config = Config(os.path.join(tree, "alembic.ini"))
+            config.set_main_option("script_location", os.path.join(tree, "migrations"))
+
+            engine = create_configured_engine(db_path)
+            try:
+                with engine.connect() as conn:
+                    if existing:
+                        # As database._run_migrations hands an existing library
+                        # over: inspected, with its transaction left open.
+                        conn.exec_driver_sql("SELECT 1")
+                    config.attributes["connection"] = conn
+                    with pytest.raises(RuntimeError, match="the step after the column"):
+                        command.upgrade(config, "head")
+            finally:
+                engine.dispose()
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(project)")}
+        assert "half_applied" not in columns, "the failed run's column was committed"
+
+
 def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
     """The guard must not be gated on enforcement having been on.
 
@@ -2473,7 +2540,7 @@ def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
         db_path = os.path.join(tmp, "vault.db")
         _database_at_head_with_a_character_in_a_project(db_path)
 
-        with _migration_tree_that_breaks_a_foreign_key(db_path) as tree:
+        with _migration_tree_with(_BREAKING_MIGRATION) as tree:
             result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", tree)
 
         assert result.returncode != 0, (
@@ -2671,6 +2738,7 @@ def _schema_and_rows(conn, known=None):
                 "WHERE type IN ('index', 'trigger', 'view')"
             ).fetchall()
             if not names_a_new_table(row)
+            and (known is None or row[1] not in _DEPENDENTS_ADDED_AFTER_0156)
         ),
         "columns": columns,
         "foreign_keys": {
@@ -2695,6 +2763,10 @@ def _schema_and_rows(conn, known=None):
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
+
+# Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
+_DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
+_DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
