@@ -233,6 +233,9 @@ class PixlStashTaggerService:
         # is still writing into. Reentrant because ``reload_on_cpu`` calls
         # ``unload`` from its own failure path. See test_model_unload_race.py.
         self._load_lock = threading.RLock()
+        # Set by the first `download()`: files from another revision are
+        # asked for once, not again at each load after an idle unload.
+        self._update_tried = False
 
     # ------------------------------------------------------------------ #
     # State queries
@@ -282,6 +285,17 @@ class PixlStashTaggerService:
             for path in (self._model_path, self._meta_path, self._config_path)
         )
 
+    def download_due(self) -> bool:
+        """Return True if a load must call :meth:`download` first.
+
+        Missing files always are. Files from another revision are only until
+        an update has been tried: without a network, each load after an idle
+        unload would wait for it again.
+        """
+        if self.files_missing():
+            return True
+        return not self._update_tried and self.needs_download()
+
     def needs_download(self) -> bool:
         """Return True if the model or meta file must be (re-)downloaded.
 
@@ -315,6 +329,7 @@ class PixlStashTaggerService:
         to a specific git commit SHA.  After a successful download the resolved
         revision is written to a sidecar file for future staleness checks.
         """
+        self._update_tried = True
         try:
             from huggingface_hub import hf_hub_download
 

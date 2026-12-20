@@ -121,11 +121,11 @@ def test_a_missing_config_is_named_rather_than_crashing_in_transformers(model_di
         service.init()
 
 
-def test_an_update_that_cannot_be_fetched_does_not_hold_up_each_load(
-    model_dir, monkeypatch
-):
-    """The tagger is unloaded when idle. Without a network, asking for the
-    update at every load kept each tagging run waiting for minutes."""
+def test_an_outdated_tagger_asks_for_its_update_once(model_dir, monkeypatch):
+    """Wrong if the first load does not ask: a tagger that was off when the
+    server started keeps its old model until a restart. Wrong too if every
+    load asks: the tagger is unloaded when idle, and without a network each
+    tagging run waited for minutes."""
     folder, _ = model_dir
     asked = []
 
@@ -142,13 +142,18 @@ def test_an_update_that_cannot_be_fetched_does_not_hold_up_each_load(
 
     assert manager.ensure_tagging_ready(None, service, False, True)
     assert service.is_loaded()
-    assert asked == []
+    assert asked == [PIXLSTASH_TAGGER_FILENAME]
+
+    # Not again after an idle unload.
+    service.unload()
+    assert manager.ensure_tagging_ready(None, service, False, True)
+    assert asked == [PIXLSTASH_TAGGER_FILENAME]
 
     # Files that are gone are still asked for.
     service.unload()
     (folder / PIXLSTASH_TAGGER_FILENAME).unlink()
     assert not manager.ensure_tagging_ready(None, service, False, True)
-    assert asked == [PIXLSTASH_TAGGER_FILENAME]
+    assert asked == [PIXLSTASH_TAGGER_FILENAME] * 2
 
 
 def test_patch_tokens_land_on_their_grid_cell_for_a_non_square_input():

@@ -43,8 +43,8 @@ class ModelLifecycleManager:
 
         A tagger whose model files are missing is downloaded first, outside
         the lock, so no other model load waits behind the download. Files that
-        are only out of date load as they are: the engine build asks for the
-        update, and without a network each load would wait for it again.
+        are only out of date are updated once, by the engine build or else by
+        the first load: without a network each load would wait for it again.
 
         Args:
             wd14_service: :class:`WD14Service` instance.
@@ -61,7 +61,7 @@ class ModelLifecycleManager:
         if (
             use_pixlstash_tagger
             and not pixlstash_tagger_service.is_loaded()
-            and pixlstash_tagger_service.files_missing()
+            and pixlstash_tagger_service.download_due()
         ):
             pixlstash_tagger_service.download()
         pixlstash_tagger_failed = False

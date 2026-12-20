@@ -194,8 +194,8 @@ class _FakeDB:
 
 def _pixlstash_workflow(tagger):
     """A real `TaggingWorkflow` around a stand-in PixlStash tagger service."""
-    # `ensure_tagging_ready` fetches a missing model first; this one is present.
-    tagger.files_missing = lambda: False
+    # `ensure_tagging_ready` fetches the model first when due; this one is current.
+    tagger.download_due = lambda: False
     inference = SimpleNamespace(
         lifecycle=ModelLifecycleManager("cpu"),
         wd14_service=None,
