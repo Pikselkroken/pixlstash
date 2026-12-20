@@ -206,12 +206,16 @@ def test_hair_style_rules(hair, kind, side, crown):
     assert style["crown_cm"] == pytest.approx(crown)
 
 
-def test_unique_refs_drops_a_repeated_path_and_refuses_two_names_alike(tmp_path: Path):
+def test_unique_refs_drops_a_repeated_path_and_keeps_two_names_alike(tmp_path: Path):
     a = tmp_path / "a" / "ann_ref.png"
     b = tmp_path / "b" / "ann_ref.png"
-    assert list(F._unique_refs([a, a, tmp_path / "c.png"])) == ["ann_ref", "c"]
-    with pytest.raises(ValueError, match="both named"):
-        F._unique_refs([a, b])
+    c = tmp_path / "b" / "ann_ref.jpg"
+    assert F._unique_refs([a, a, b, c, tmp_path / "c.png"]) == {
+        "ann_ref": a,
+        "ann_ref (2)": b,
+        "ann_ref (3)": c,
+        "c": tmp_path / "c.png",
+    }
 
 
 def _flat_figure(metres: float = 5.0) -> F.Figure:

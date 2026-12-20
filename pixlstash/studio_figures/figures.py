@@ -899,20 +899,14 @@ def _camera(room: Room) -> _Camera:
 
 
 def _unique_refs(paths: list[Path]) -> dict[str, Path]:
-    """Each reference picture once, keyed by its file name without the extension. Two pictures with the same
-    name would share a key, so that is refused."""
+    """Each reference picture once, keyed by its file name without the extension. A second picture with the same
+    name, from another folder or of another format, is keyed with a number after it."""
     out: dict[str, Path] = {}
-    seen: set[Path] = set()
-    for p in paths:
-        p = Path(p)
-        if p in seen:
-            continue
-        seen.add(p)
-        if p.stem in out:
-            raise ValueError(
-                f"two reference pictures are both named {p.stem!r}: {out[p.stem]} and {p}"
-            )
-        out[p.stem] = p
+    for p in dict.fromkeys(Path(p) for p in paths):
+        key, n = p.stem, 2
+        while key in out:
+            key, n = f"{p.stem} ({n})", n + 1
+        out[key] = p
     return out
 
 
