@@ -26,6 +26,7 @@ import { computed, onScopeDispose, ref } from "vue";
 import { defineStore } from "pinia";
 
 import { isReadOnly, onSessionReset } from "../utils/apiClient";
+import { errorDetail } from "../utils/apiError";
 import { formatUserClock } from "../utils/utils";
 import {
   getOperationPictures,
@@ -42,6 +43,12 @@ import { useWsStore } from "./useWsStore";
 
 /** How many history steps the popover shows (design rule: capped at 50). */
 const HISTORY_LIMIT = 50;
+
+/**
+ * The 409 `detail.code` for an undo of a step that is not the newest one.
+ * Undo is last-in-first-out; the refusal says how to get back to the step.
+ */
+export const UNDO_NOT_LATEST = "undo_not_latest";
 
 /**
  * How serious a receipt looks, and how long it stays (#3858).
@@ -312,6 +319,12 @@ export const useOperationStore = defineStore("operation", () => {
   // ── Server state ─────────────────────────────────────────────────────────
   /** The newest rows of the log, newest FIRST (the order the API returns). */
   const operations = ref([]);
+  /**
+   * The newest `applied` rows, read on their own: in `operations` the undone
+   * and superseded rows take places in the window, so the undo stack would
+   * shrink with every undo ever made rather than hold the newest 50 steps.
+   */
+  const appliedOperations = ref([]);
   const canUndo = ref(false);
   const canRedo = ref(false);
   const nextUndo = ref(null);
@@ -413,6 +426,12 @@ export const useOperationStore = defineStore("operation", () => {
    * not reach into the grid. The grid drains it with `takeCollapsingGhosts()`.
    */
   const collapsingPictureIds = ref([]);
+  /**
+   * The latest "take me back to that step" request from an undo refusal's
+   * notice: `{kind, operationIds?, seq}`, or null. `UndoControl` acts on it.
+   */
+  const recoveryRequest = ref(null);
+  let recoverySeq = 0;
   /** The `receipt.key` that owns the live set, or null while unadopted. */
   let ghostReceiptKey = null;
   let ghostAdoptTimer = null;
@@ -424,7 +443,7 @@ export const useOperationStore = defineStore("operation", () => {
    * cleared by a later action and can never come back.
    */
   const past = computed(() =>
-    operations.value
+    appliedOperations.value
       .filter((op) => op?.status === "applied")
       .slice(0, HISTORY_LIMIT),
   );
@@ -1017,12 +1036,18 @@ export const useOperationStore = defineStore("operation", () => {
     inFlight = true;
     const request = beginRequest();
     try {
-      const [rows, state] = await Promise.all([
+      const [rows, appliedRows, state] = await Promise.all([
         listOperations({ limit: HISTORY_LIMIT, signal: request.controller.signal }),
+        listOperations({
+          status: "applied",
+          limit: HISTORY_LIMIT,
+          signal: request.controller.signal,
+        }),
         getUndoState({ signal: request.controller.signal }),
       ]);
       if (!requestIsCurrent(request)) return;
       operations.value = Array.isArray(rows) ? rows : [];
+      appliedOperations.value = Array.isArray(appliedRows) ? appliedRows : [];
       canUndo.value = Boolean(state?.can_undo);
       canRedo.value = Boolean(state?.can_redo);
       nextUndo.value = state?.next_undo ?? null;
@@ -1170,34 +1195,47 @@ export const useOperationStore = defineStore("operation", () => {
    * Surface a failed undo/redo. Three shapes, because they mean three things:
    *
    *   409 - the stack moved under you (another tab got there first, or a new
-   *         action superseded the redo stack). Ordinary, not a defect.
+   *         action superseded the redo stack). Ordinary, not a defect. When
+   *         the step asked for is not the newest one (`undo_not_latest`), the
+   *         notice says how to get back to it and offers the way there.
    *   423 - a locked picture set froze one of the targets. A state, not a
    *         failure: the user has to unlock the set, and the server's detail
    *         names it.
    *   else - a real error, on the error level's longest window.
+   *
+   * The text goes through `errorDetail`, never the raw `detail`: the 409, 410
+   * and 423 refusals are objects, and an object pushed as text reads
+   * "[object Object]".
    */
   function reportFailure(action, error) {
-    const detail = error?.response?.data?.detail;
     const status = error?.response?.status;
+    const said = errorDetail(error);
     let level = "error";
     let text;
+    let noticeAction = null;
     if (status === 409) {
       level = "warning";
-      text = detail ?? `Nothing left to ${action}.`;
+      text = said || `Nothing left to ${action}.`;
+      noticeAction = recoveryAction(error?.response?.data?.detail);
     } else if (status === 423) {
       level = "warning";
       text =
-        detail ??
+        said ||
         `Could not ${action}: a locked picture set has frozen one of the pictures. Unlock the set to change it.`;
     } else {
-      text = detail ?? `Could not ${action}. ${error?.message ?? ""}`.trim();
+      text = said || `Could not ${action}. ${error?.message ?? ""}`.trim();
     }
     console.warn(`useOperationStore: ${action} failed`, error);
     // A receipt still offering the action that just failed is a lie; retire it
     // before the notice explains what happened.
     dismissReceipt();
     try {
-      useNoticeStore().push({ level, text, key: `operation-${action}` });
+      useNoticeStore().push({
+        level,
+        text,
+        key: `operation-${action}`,
+        action: noticeAction,
+      });
     } catch (e) {
       console.warn("useOperationStore: could not surface the failure", e);
     }
@@ -1212,6 +1250,48 @@ export const useOperationStore = defineStore("operation", () => {
       text: "Something else changed after this. Open History to undo back to it.",
       key: "operation-undo",
     });
+  }
+
+  /**
+   * The one way back offered on an `undo_not_latest` refusal, or null.
+   *
+   * A notice carries one action (§9.4), so it is the recovery that loses
+   * nothing: pictures the step put in the Scrapheap that are still there can
+   * be restored from it without undoing the later work. Otherwise History,
+   * opened on that step, so "undo back to it" is one choice away.
+   *
+   * @param {*} detail - the refusal's `detail`.
+   * @returns {{label: string, handler: Function}|null}
+   */
+  function recoveryAction(detail) {
+    if (detail?.code !== UNDO_NOT_LATEST) return null;
+    if (detail.scrapheap_picture_ids?.length) {
+      return {
+        label: "Open Scrapheap",
+        handler: () => requestRecovery({ kind: "scrapheap" }),
+      };
+    }
+    return {
+      label: "Show history",
+      handler: () =>
+        requestRecovery({
+          kind: "history",
+          operationIds: detail.operation_ids ?? [],
+        }),
+    };
+  }
+
+  /**
+   * Hand a recovery to the toolbar's History control, which owns the popover
+   * and the router. A hand-off, like `collapsingPictureIds`: the store does not
+   * reach into components. The sequence number makes a repeat of the same
+   * request a new one.
+   *
+   * @param {{kind: "history"|"scrapheap", operationIds?: number[]}} request
+   */
+  function requestRecovery(request) {
+    recoverySeq += 1;
+    recoveryRequest.value = { ...request, seq: recoverySeq };
   }
 
   /**
@@ -1476,6 +1556,7 @@ export const useOperationStore = defineStore("operation", () => {
     dismissReceipt();
     resetGhostSet();
     collapsingPictureIds.value = [];
+    recoveryRequest.value = null;
     if (wsDebounceTimer != null) clearTimeout(wsDebounceTimer);
     wsDebounceTimer = null;
     wsNarrate = false;
@@ -1487,6 +1568,7 @@ export const useOperationStore = defineStore("operation", () => {
       console.warn("useOperationStore: could not retire stale undo progress", e);
     }
     operations.value = [];
+    appliedOperations.value = [];
     canUndo.value = false;
     canRedo.value = false;
     nextUndo.value = null;
@@ -1503,6 +1585,7 @@ export const useOperationStore = defineStore("operation", () => {
   return {
     // state
     operations,
+    appliedOperations,
     canUndo,
     canRedo,
     nextUndo,
@@ -1518,6 +1601,7 @@ export const useOperationStore = defineStore("operation", () => {
     lastHistoryChange,
     ghostState,
     collapsingPictureIds,
+    recoveryRequest,
     // computed
     past,
     future,

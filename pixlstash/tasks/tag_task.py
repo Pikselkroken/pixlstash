@@ -792,9 +792,13 @@ class TagTask(BaseTask):
             pics_to_update.append((pic_id, tags_to_add))
 
         if preserved_by_pic:
-            logger.warning(
+            # Expected for a picture imported with caption tags while the
+            # library lets the tagger add to captions (`tagger_adds_to_captions`),
+            # so not a warning.
+            logger.info(
                 "Tagger: kept %d tag(s) the model did not produce on %d picture(s) "
-                "(added while tagging was pending); per picture: %s",
+                "(from a caption file, or added while tagging was pending); per "
+                "picture: %s",
                 sum(preserved_by_pic.values()),
                 len(preserved_by_pic),
                 preserved_by_pic,

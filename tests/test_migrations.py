@@ -2633,6 +2633,7 @@ def _schema_and_rows(conn, known=None):
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
+_COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -2910,7 +2911,7 @@ def test_0172_clears_what_was_read_from_every_png_and_tiff():
                 )
                 insert_minimal_row(conn, "tag", picture_id=picture_id, tag="hill")
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0170_add_skin_detail_paint'"
+                "UPDATE alembic_version SET version_num = '0171_add_tagger_adds_to_captions'"
             )
             conn.commit()
 
