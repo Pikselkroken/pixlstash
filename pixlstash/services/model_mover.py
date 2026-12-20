@@ -434,10 +434,10 @@ _NO_FOLLOW_LINK = (
 )
 
 
-def _same_file(
+def same_file(
     found: Optional[tuple[int, int, int, int]], copied: tuple[int, int, int, int]
 ) -> bool:
-    """Whether the file taken aside is the one that was copied.
+    """Whether a file that was renamed, *found*, is the one signed as *copied*.
 
     On Windows a FAT or exFAT volume numbers a file by its directory entry, so
     the rename itself changes ``st_ino``; there the device, size and mtime
@@ -473,7 +473,7 @@ def unlink_source(
     file that does not match goes back under its own name if that is still
     free, and otherwise stays at the private name with an error naming it. The
     identity is checked by name first as well, so on Windows, where the check
-    after the rename cannot use the inode (:func:`_same_file`), a replacement
+    after the rename cannot use the inode (:func:`same_file`), a replacement
     made before the rename is still caught.
     What this cannot see is a writer that already holds the file open and
     writes after the check: the name is the only handle we have on it.
@@ -499,7 +499,7 @@ def unlink_source(
             exc_info=True,
         )
         return False
-    if _same_file(file_signature(aside), copied):
+    if same_file(file_signature(aside), copied):
         try:
             os.unlink(aside)
             return True

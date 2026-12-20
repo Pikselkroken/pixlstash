@@ -9,6 +9,7 @@ would otherwise discover only when restoring.
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import stat
 import tarfile
@@ -18,6 +19,8 @@ import zstandard
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import LibraryRegistry
+from pixlstash.services import library_backup_service as backup_module
+from pixlstash.services import model_mover as mover_module
 from pixlstash.services.library_backup_service import BackupError, create_backup
 
 
@@ -693,6 +696,66 @@ class TestDestinationHandling:
         assert read_archive(result.path)["vault.db"]
         assert stat.S_IMODE(os.stat(destination).st_mode) == 0o600
         assert not list(tmp_path.glob(".pixlstash-backup-*.tmp"))
+
+    def test_a_windows_usb_drive_keeps_an_archive_the_rename_renumbered(
+        self, registry, library, tmp_path, monkeypatch
+    ):
+        """Windows numbers a FAT or exFAT file by its directory entry.
+
+        Only the mover sees Windows: the registry and the hub use ``pathlib``,
+        which cannot build a Windows path on Linux.
+        """
+
+        class _WindowsOs:
+            name = "nt"
+
+            def __getattr__(self, attribute):
+                return getattr(os, attribute)
+
+            def rename(self, source, target):
+                if os.path.exists(target):
+                    raise FileExistsError(target)
+                shutil.copy2(source, target)
+                os.unlink(source)
+
+        monkeypatch.setattr(mover_module, "os", _WindowsOs())
+        destination = tmp_path / "usb-drive.tar.zst"
+
+        result = create_backup(library, str(destination), registry.hub_path)
+
+        assert read_archive(result.path)["vault.db"]
+        assert not list(tmp_path.glob(".pixlstash-backup-*.tmp"))
+
+    @pytest.mark.parametrize("compress", [True, False])
+    def test_a_mac_usb_drive_keeps_an_archive_that_writing_renumbered(
+        self, registry, library, tmp_path, monkeypatch, compress
+    ):
+        """macOS numbers a FAT file by its first cluster, so an empty one has
+        another inode than the same file once it holds the archive."""
+
+        def numbered_by_cluster(info):
+            if info.st_size or not stat.S_ISREG(info.st_mode):
+                return info
+            return os.stat_result((info.st_mode, 999999999, *info[2:]))
+
+        class _MacOs:
+            def __getattr__(self, attribute):
+                return getattr(os, attribute)
+
+            def fstat(self, fd):
+                return numbered_by_cluster(os.fstat(fd))
+
+            def lstat(self, path):
+                return numbered_by_cluster(os.lstat(path))
+
+        monkeypatch.setattr(backup_module, "os", _MacOs())
+        destination = tmp_path / "usb-drive.tar.zst"
+
+        result = create_backup(
+            library, str(destination), registry.hub_path, compress=compress
+        )
+
+        assert read_archive(result.path)["vault.db"]
 
 
 class TestTheCli:

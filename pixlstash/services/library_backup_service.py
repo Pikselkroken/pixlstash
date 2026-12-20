@@ -49,7 +49,11 @@ from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 from pixlstash import schema_compat
 from pixlstash.hub.bootstrap import known_vault_revisions, newer_library_message
-from pixlstash.services.model_mover import publish_no_clobber
+from pixlstash.services.model_mover import (
+    file_signature,
+    publish_no_clobber,
+    same_file,
+)
 from pixlstash.services.portable_identity import (
     PortableIdentityScrubError,
     sanitize_historical_snapshots,
@@ -720,10 +724,10 @@ def _publish_private_temp(
             raise BackupError(
                 "The private backup temporary file changed before publication."
             )
+        written = file_signature(temp_path)
         publish_no_clobber(temp_path, destination)
         claimed = True
-        published = os.lstat(destination)
-        if (published.st_dev, published.st_ino) != (expected.st_dev, expected.st_ino):
+        if not same_file(file_signature(destination), written):
             try:
                 os.unlink(destination)
             except OSError as unlink_exc:
@@ -907,7 +911,6 @@ def _write_archive(
             prefix=".pixlstash-backup-", suffix=".tmp", dir=destination_dir
         )
         os.fchmod(temp_fd, BACKUP_FILE_MODE)
-        expected = os.fstat(temp_fd)
         if not compress:
             with os.fdopen(temp_fd, "wb") as raw:
                 temp_fd = -1
@@ -915,6 +918,7 @@ def _write_archive(
                     _add_payload(tar, payload, payload_bytes)
                 raw.flush()
                 os.fsync(raw.fileno())
+                expected = os.fstat(raw.fileno())
         else:
             compressor = zstandard.ZstdCompressor(level=3, write_checksum=True)
             with os.fdopen(temp_fd, "wb") as raw:
@@ -924,6 +928,9 @@ def _write_archive(
                         _add_payload(tar, payload, payload_bytes)
                 raw.flush()
                 os.fsync(raw.fileno())
+                expected = os.fstat(raw.fileno())
+        # Compared with the finished file, not the empty one: macOS numbers a FAT
+        # file by its first cluster, so writing to it changes the inode.
         completed = os.lstat(temp_path)
         if (completed.st_dev, completed.st_ino) != (expected.st_dev, expected.st_ino):
             raise BackupError("The private backup temp changed while it was written.")
