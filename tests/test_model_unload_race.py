@@ -100,8 +100,8 @@ def _install_slow_load(service, monkeypatch, slow):
     """
     if isinstance(service, SBertService):
         monkeypatch.setattr(
-            "pixlstash.tagger_plugins.sbert.load_sentence_transformer",
-            lambda *a, **k: slow() or object(),
+            "pixlstash.tagger_plugins.sbert._load_encoder",
+            lambda *a, **k: slow() or (object(), object()),
         )
         return
     patched = False
@@ -295,27 +295,6 @@ def test_a_huggingface_load_holds_the_construction_lock():
     assert seen == [True]
 
 
-def test_a_sentence_transformer_load_holds_the_construction_lock(monkeypatch):
-    import sys
-    from types import SimpleNamespace
-
-    from pixlstash.utils.model_utils import load_sentence_transformer
-
-    seen = []
-
-    def _fake(*args, **kwargs):
-        seen.append(_lock_held_by_another_thread())
-        return object()
-
-    monkeypatch.setitem(
-        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=_fake)
-    )
-
-    load_sentence_transformer("some/model", device="cpu", local_files_only=True)
-
-    assert seen == [True]
-
-
 def _fake_hub(monkeypatch, seen: list) -> list:
     """Stand in for the Hub; record whether the lock was held at each fetch.
 
@@ -364,28 +343,39 @@ def test_a_first_huggingface_download_does_not_hold_the_construction_lock(
     assert cached == ["example/model"]
 
 
-def test_a_first_sentence_transformer_download_does_not_hold_the_construction_lock(
+def test_a_first_hub_file_download_does_not_hold_the_construction_lock(
     monkeypatch,
 ):
-    """Wrong if it does: a search's first query waits for the whole download."""
-    from pixlstash.utils.model_utils import load_sentence_transformer
+    """Wrong if it does: a search's first query waits for every model load."""
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    from pixlstash.utils.model_utils import hub_files_local_first
 
     seen = []
-    cached = _fake_hub(monkeypatch, seen)
 
-    def _fake(model_name, local_files_only=False, **kwargs):
-        stage = "build" if local_files_only else "download"
-        seen.append((stage, _lock_held_by_another_thread()))
-        return object()
+    def _hf_hub_download(repo_id, filename, revision=None, local_files_only=False):
+        stage = "cache" if local_files_only else "download"
+        seen.append((stage, filename, _lock_held_by_another_thread()))
+        if local_files_only:
+            raise LocalEntryNotFoundError(f"{filename} is not cached")
+        return f"/cache/{repo_id}/{filename}"
 
-    monkeypatch.setitem(
-        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=_fake)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _hf_hub_download)
+
+    paths = hub_files_local_first(
+        "example-org/example-model", ["model.onnx", "tokenizer.json"], "example-rev"
     )
 
-    load_sentence_transformer("all-MiniLM-L6-v2", device="cpu")
-
-    assert seen == [("list", False), ("download", False), ("build", True)]
-    assert cached == ["sentence-transformers/all-MiniLM-L6-v2"]
+    assert seen == [
+        ("cache", "model.onnx", False),
+        ("download", "model.onnx", False),
+        ("cache", "tokenizer.json", False),
+        ("download", "tokenizer.json", False),
+    ]
+    assert paths == [
+        "/cache/example-org/example-model/model.onnx",
+        "/cache/example-org/example-model/tokenizer.json",
+    ]
 
 
 def test_a_studio_segformer_load_is_not_inside_the_import_lock(monkeypatch):

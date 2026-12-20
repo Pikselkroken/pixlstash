@@ -3,12 +3,13 @@
 CPython's per-module import locks do not wait out a cycle between two
 threads: one of them is handed the other's half-initialised module.
 ``accelerate``'s ``utils`` and ``state`` import each other, and the first
-search (``sentence_transformers``), the first embedding pass (``open_clip``)
-and the first caption pass (``from transformers import <ModelClass>``) all
-import it, so the first search could fail with "cannot import name
-'AcceleratorState' from partially initialized module".
+caption pass (``from transformers import <ModelClass>``), the first embedding
+pass (``open_clip``) and the tagger plugins all import it, so the first of them
+could fail with "cannot import name 'AcceleratorState' from partially
+initialized module". (Search once entered here too, through
+``sentence_transformers``; its text encoder now runs on ONNX Runtime.)
 
-The stand-in packages below have that shape. The driver holds the search
+The stand-in packages below have that shape. The driver holds the caption
 thread inside ``fakeaccel.utils`` until the second thread is either inside
 ``fakeaccel.state`` (the cycle closes and one thread fails) or waiting on
 ``MODEL_CONSTRUCTION_LOCK``. It runs in a subprocess so the stand-ins never
@@ -46,15 +47,6 @@ _FAKE_PACKAGES = {
 
         class AcceleratorState:
             pass
-    """,
-    # The search's import enters the cycle from the package's top.
-    "sentence_transformers/__init__.py": """
-        import fakeaccel  # noqa: F401
-
-
-        class SentenceTransformer:
-            def __init__(self, *args, **kwargs):
-                pass
     """,
     # Lazy like the real package: the first lookup of a model class imports
     # the model's code, and accelerate with it, from state.
@@ -113,18 +105,6 @@ _FAKE_PACKAGES = {
         class BitsAndBytesConfig:
             def __init__(self, **kwargs):
                 pass
-    """,
-    "transformers/logging.py": """
-        def get_verbosity():
-            return 30
-
-
-        def set_verbosity_error():
-            pass
-
-
-        def set_verbosity(level):
-            pass
     """,
     # The embedding pass's import and the plugin enter it from state.
     "open_clip/__init__.py": """
@@ -223,7 +203,7 @@ _DRIVER = """
 
 
     def utils_body():
-        # The search thread, inside fakeaccel.utils and holding its lock.
+        # The caption thread, inside fakeaccel.utils and holding its lock.
         if ctl.held_once:
             return
         ctl.held_once = True
@@ -265,10 +245,6 @@ _DRIVER = """
     huggingface_hub.hf_hub_download = lambda **_kwargs: "example-weights"
 
 
-    def search():
-        model_utils.load_sentence_transformer("example-model", local_files_only=True)
-
-
     def florence2():
         from pixlstash.tagger_plugins.florence2 import Florence2Service
 
@@ -298,7 +274,6 @@ _DRIVER = """
         "clip-first-resize": lambda: ClipService("cpu").reduce_for_preprocess(
             [Image.new("RGB", (8, 8))]
         ),
-        "florence2": florence2,
         "joycaption": joycaption,
         "tagger-plugin": tagger_plugin,
     }
@@ -312,10 +287,10 @@ _DRIVER = """
             results[name] = f"{type(exc).__name__}: {exc}"
 
 
-    t1 = threading.Thread(target=_run, args=("search", search))
+    t1 = threading.Thread(target=_run, args=("first", florence2))
     t1.start()
     if not ctl.in_utils.wait(DEADLINE_S):
-        raise SystemExit("the search thread never reached fakeaccel.utils")
+        raise SystemExit("the caption thread never reached fakeaccel.utils")
     t2 = threading.Thread(target=_run, args=("second", SECOND[case]))
     t2.start()
     ctl.second = t2.ident
@@ -328,7 +303,7 @@ _DRIVER = """
 
 @pytest.mark.parametrize(
     "case",
-    ["clip-load", "clip-first-resize", "florence2", "joycaption", "tagger-plugin"],
+    ["clip-load", "clip-first-resize", "joycaption", "tagger-plugin"],
 )
 def test_two_first_imports_at_once_both_get_whole_modules(case, tmp_path):
     pkgroot = tmp_path / "pkgs"
@@ -352,4 +327,4 @@ def test_two_first_imports_at_once_both_get_whole_modules(case, tmp_path):
     results = json.loads(proc.stdout.strip().splitlines()[-1])
     assert Path(results.pop("pixlstash")).is_relative_to(REPO_ROOT / "pixlstash")
 
-    assert results == {"search": "ok", "second": "ok", "hung": False}
+    assert results == {"first": "ok", "second": "ok", "hung": False}

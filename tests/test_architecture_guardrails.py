@@ -2969,7 +2969,7 @@ _ML_MODULES = (
     "torch",
     "torchvision",
     "transformers",
-    "sentence_transformers",
+    "tokenizers",
     "open_clip",
     "insightface",
     "onnxruntime",

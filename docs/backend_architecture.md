@@ -208,7 +208,7 @@ PixlStash is a **single-process image vault** built on FastAPI. Despite running 
 - A **REST + WebSocket API** for the Vue 3 frontend
 - A **threaded task runner** with separate CPU and GPU queues
 - A **SQLite database** wrapped in a threaded work queue (`VaultDatabase`) — a single dedicated writer thread serialises mutations while reads can bypass the queue via `run_immediate_read_task` meant for interactive tasks that needs a quick response
-- A **ML pipeline** (CLIP, WD14, InsightFace, PixlStash tagger, SentenceTransformer)
+- A **ML pipeline** (CLIP, WD14, InsightFace, PixlStash tagger, SBERT)
 - A **plugin system** for image transformations
 - A **file vault** rooted at a configured `image_root` directory
 
@@ -255,11 +255,11 @@ Background processing is **data-driven**: each task type has a *finder* that que
 | Model loading | **transformers** ≥ 5.3, **accelerate** ≥ 1.13 |
 | Inference runtime | **onnxruntime** ≥ 1.24 |
 | Face detection | **insightface** ≥ 0.7.3 |
-| Text embeddings | **sentence_transformers** ≥ 5.2 |
+| Text embeddings | SBERT all-MiniLM-L6-v2 on **onnxruntime**, tokenized by **tokenizers** ≥ 0.22 |
 
 #### ML import discipline — these libraries are imported *inside functions*
 
-**Never `import torch` (or `torchvision` / `transformers` / `sentence_transformers` / `open_clip` / `insightface` / `onnxruntime`) at module scope in any module reachable from `pixlstash.server`.** Import it in the function that uses it.
+**Never `import torch` (or `torchvision` / `transformers` / `tokenizers` / `open_clip` / `insightface` / `onnxruntime`) at module scope in any module reachable from `pixlstash.server`.** Import it in the function that uses it.
 
 The reason is measured, not stylistic. The ML stack costs **~2.8 s** to import; the web stack (FastAPI, SQLModel, PIL, NumPy, cv2) costs **0.29 s**. Because `tests/conftest.py` imports `Server`, *every* test process paid the full ML cost before running a single assertion:
 
@@ -275,9 +275,9 @@ This is explicitly the exception the import policy in `CLAUDE.md` allows ("to re
 - **Watch the indirect pullers.** The last offenders found were not obvious: `clip_service.py` imported `open_clip` merely so another module could read the `CLIP_MODEL_NAME` *string constant*, and `startup_checks.py` hid `import torch` inside a module-scope `try:` block (invisible to a column-0 grep). Scan with an AST walk over module-level statements, descending into `try`/`if`, not with `grep '^import'`.
 - **Annotations.** Signatures referencing ML types need `from __future__ import annotations` plus an `if TYPE_CHECKING:` import. `pixlstash/utils/model_utils.py`, `tagger_plugins/florence2.py` and `tagger_plugins/pixlstash_tagger.py` are the worked examples.
 
-The first import of the ML stack at a model entry point (`load_sentence_transformer`, `ClipService`, Florence-2, JoyCaption) and in the tagger plugin loader runs under `MODEL_CONSTRUCTION_LOCK`, through `utils/model_utils.locked_ml_import()` where only the import needs it: `accelerate`'s modules import each other, and two threads importing them at once hand one thread a half-initialised module. `transformers` imports a model's code, and `accelerate` with it, at `from transformers import <ModelClass>`, so that statement is the one inside the block. The image plugin loader does not take the lock: the built-in image plugins import no ML library, and holding it would keep the plugin routes waiting behind a model download.
+The first import of the ML stack at a model entry point (`ClipService`, Florence-2, JoyCaption) and in the tagger plugin loader runs under `MODEL_CONSTRUCTION_LOCK`, through `utils/model_utils.locked_ml_import()` where only the import needs it: `accelerate`'s modules import each other, and two threads importing them at once hand one thread a half-initialised module. `transformers` imports a model's code, and `accelerate` with it, at `from transformers import <ModelClass>`, so that statement is the one inside the block. The image plugin loader does not take the lock: the built-in image plugins import no ML library, and holding it would keep the plugin routes waiting behind a model download.
 
-No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_first` and `load_sentence_transformer` try a `local_files_only=True` build first, under the lock. On a miss they fetch the repo with `huggingface_hub.snapshot_download`, without the lock, then take it again only to build from the cache. So another load waits for a build from local files, never for a download. The fetch skips weight formats a PyTorch load never reads (TensorFlow, Flax, Rust, ONNX, OpenVINO, TFLite, Core ML), and `*.bin` when the repo has safetensors. The lock is reentrant, so a caller must not wrap these helpers in `locked_ml_import()`: the outer hold would stay through the download. Import inside the block, then call the helper after it, as `studio_figures/room.py` and `figures.py` do. CLIP, the PixlStash tagger and WD14 fetch their weights on their own paths, not through these helpers. `ModelLifecycleManager` keeps one init lock for tagging (WD14, the PixlStash tagger) and another for captioning (Florence-2), because Florence-2's first load includes its download and a tagger load must not wait for it.
+No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_first` tries a `local_files_only=True` build first, under the lock. On a miss they fetch the repo with `huggingface_hub.snapshot_download`, without the lock, then take it again only to build from the cache. So another load waits for a build from local files, never for a download. The ONNX Runtime loads fetch single files through `hub_files_local_first`, cache first, and take no lock at all: building an ONNX session does not go through PyTorch's process-wide empty-weights mode. The fetch skips weight formats a PyTorch load never reads (TensorFlow, Flax, Rust, ONNX, OpenVINO, TFLite, Core ML), and `*.bin` when the repo has safetensors. The lock is reentrant, so a caller must not wrap these helpers in `locked_ml_import()`: the outer hold would stay through the download. Import inside the block, then call the helper after it, as `studio_figures/room.py` and `figures.py` do. CLIP, the PixlStash tagger and WD14 fetch their weights on their own paths, not through these helpers. `ModelLifecycleManager` keeps one init lock for tagging (WD14, the PixlStash tagger) and another for captioning (Florence-2), because Florence-2's first load includes its download and a tagger load must not wait for it.
 
 `utils/vram_utils.empty_cuda_cache()` is the shared cache-flush helper and deliberately asks `loaded_module("torch")` instead of importing: if torch was never imported, the process cannot hold CUDA allocations, so there is nothing to free and importing torch to learn that would cost seconds on every teardown.
 
@@ -1514,7 +1514,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `TAGGER` | GPU | `MissingTagFinder` | All enabled tag plugins (union). A batch a third-party plugin raises on is tried again one picture at a time; a picture it raises on alone, or answers `None` for, is set aside for that tagger (`_deferred`), and the task succeeds. Failing on every one of two or more pictures fails the task, and two tasks of one picture that fail in a row pause the tagger too. A failed task pauses the work of its tagger 10 min; an active plugin that is not installed fails the task too. A cancel or a GPU out-of-memory error is no pause. `Vault.resume_tagging` ends the pause early and tries the set-aside pictures again: a tagger settings save ends every tagger's, a finished `POST /taggers/{name}/download` ends that tagger's. |
 | `TAG_PREDICTION_BACKFILL` | GPU | `MissingTagPredictionFinder` | Recover `tag_prediction` rows for pictures with tags but no predictions (runs the PixlStash tagger for raw scores only; never re-tags). Gated on the PixlStash tagger being active; depends on `FACE_EXTRACTION` + `TAGGER` so live work runs first. Pauses 10 min after a failed task, by the `TAGGER` rule, and `Vault.resume_tagging` ends that pause too. |
 | `DESCRIPTION` | GPU | `MissingDescriptionFinder` | Image caption generation |
-| `TEXT_EMBEDDING` | GPU | `MissingTextEmbeddingFinder` | SentenceTransformer on captions. Search finds a description by its meaning through this embedding, and by its exact words through `database.description_text_match`. The embedding reads the first 256 tokens only and the prompt comes after the description, so search also matches the prompt's exact words (`database.prompt_text_match`). A flush that changes a picture's description empties the embedding (`database._before_flush_text_embedding_reset`) and the finder embeds the new text. The task stores an embedding only if the description is still the one it encoded. |
+| `TEXT_EMBEDDING` | GPU | `MissingTextEmbeddingFinder` | SBERT on captions. Search finds a description by its meaning through this embedding, and by its exact words through `database.description_text_match`. The embedding reads the first 256 tokens only and the prompt comes after the description, so search also matches the prompt's exact words (`database.prompt_text_match`). A flush that changes a picture's description empties the embedding (`database._before_flush_text_embedding_reset`) and the finder embeds the new text. The task stores an embedding only if the description is still the one it encoded. |
 | `IMAGE_EMBEDDING` | GPU | `MissingImageEmbeddingFinder` | CLIP image embedding. Only `EmbeddingBackendError` pauses the finder 10 min: no backend loads, or CLIP fails on each of two or more pictures alone. A batch CLIP fails on is encoded one image at a time, and a picture none of whose images goes through is set aside for the session (`_deferred`), also when it is alone in its batch. The frames of one video count as one picture. Any other failed batch is set aside the same way. A cancel or a GPU out-of-memory error neither pauses nor sets aside. The pause ends only on its timer. |
 | `LIKENESS` | GPU | `MissingLikenessFinder` | Pairwise CLIP similarity |
 | `LIKENESS_PARAMETERS` | CPU | `MissingLikenessParametersFinder` | Per-character similarity params |
@@ -2571,7 +2571,7 @@ cache and provider answer in the three functions that switch on the name.
 | `pixlstash_tagger` | fp16 | **MPS, fp16** | Measured on the ConvNeXt-B tagger: 23.7x over CPU, fp16 tag-identical to fp32 and to CPU (max confidence drift 0.0019, no label moved >0.01), ~45 % less device memory. The DINOv3 ViT-B/16 that replaced it is tag-identical in fp16 on CUDA against fp32 on CPU (max drift 0.003); its MPS speed and fp16 parity are not yet measured |
 | `wd14` | ONNX CUDA EP | **CoreML EP** | 3.4x. `ModelFormat: MLProgram` is mandatory — the provider's `NeuralNetwork` default fails on this model outright |
 | CLIP (`clip_service`) | fp16 | **MPS, fp32** | 1.8x. fp16 not adopted: embedding drift under cosine search is unmeasured |
-| SBERT (`sbert`) | inherits device | **MPS** | 2.1x, no code change — the device string passes straight through |
+| SBERT (`sbert`) | ONNX CUDA EP | **CPU** | Runs on ONNX Runtime. Held on the CPU on a Mac: every batch of texts has a new length, and the CoreML EP compiles a graph per input shape (see InsightFace below). The model is 90 MB. |
 | `florence2` | fp16 | **MPS, fp16** | Held on the CPU until #1786: fp32 on MPS was correct (6/6 captions byte-identical) but only 1.15x. fp16 is the checkpoint's own dtype, so the load casts nothing. The fp16 speed-up is not yet measured; `scripts/bench_florence_mps.py` times captions and detection against the CPU |
 | `joycaption` | nf4 / fp16 | **CPU** | Blocked: its default `nf4` precision needs `bitsandbytes`, which has no MPS backend |
 | InsightFace (face pipeline) | ONNX CUDA EP | **CPU** | Blocked, measured: `det_10g` has a dynamic input shape and CoreML raises "Invalid shape for output feature `_448`" on the first detection |
@@ -2707,7 +2707,7 @@ The `InferenceEngine` also exposes workflow accessor properties that wrap the ta
 |----------|---------------|---------|
 | `tagging_workflow` | `inference/workflows/tagging.py` | All enabled tag plugins (union) |
 | `description_workflow` | `inference/workflows/description.py` | Active description plugin (Florence-2 fallback) |
-| `text_embedding_workflow` | `inference/workflows/text_embedding.py` | SentenceTransformer + CLIP text |
+| `text_embedding_workflow` | `inference/workflows/text_embedding.py` | SBERT + CLIP text |
 | `face_embedding_workflow` | `inference/workflows/face_embedding.py` | InsightFace 512-d embeddings |
 | `clip_embedding_workflow` | `inference/workflows/clip_embedding.py` | CLIP image embeddings |
 
@@ -7026,7 +7026,7 @@ Four rules sit beside the registry and the gate. Each is a property of a token o
 3. **Face extraction** *(GPU)* — InsightFace populates `Face` rows.
 4. **Quality** *(CPU)* — OpenCV metrics → `Quality` row; emits `QUALITY_UPDATED` internally (used to invalidate server stats cache; not currently pushed to WS clients).
 5. **Description** *(GPU)* — Caption text written to sidecar `.txt`; emits `CHANGED_DESCRIPTIONS`, which clients receive as `descriptions_changed`.
-6. **Embeddings** *(GPU)* — CLIP image embedding + SentenceTransformer caption embedding stored as BLOBs on `Picture`.
+6. **Embeddings** *(GPU)* — CLIP image embedding + SBERT caption embedding stored as BLOBs on `Picture`.
 7. **Tagging** *(GPU)* — WD14 + PixlStash tagger write `TagPrediction` rows; emits `CHANGED_TAGS`.
 8. **Smart score** *(GPU)* — Combines image embedding, anchors, and penalised tags into `Picture.smart_score`.
 9. **Likeness** — Pairwise CLIP similarity (`PictureLikeness`) + per-character likeness parameters.
@@ -7485,7 +7485,7 @@ flowchart LR
         WD14[WD14 Tagger]
         PixlStash[PixlStash Tagger]
         Insight[InsightFace]
-        ST[SentenceTransformer]
+        ST[SBERT]
     end
 
     UI -->|REST| Routes
@@ -7670,7 +7670,7 @@ sequenceDiagram
 3. **CPU / GPU queue separation** — `TaskRunner` keeps GPU work single-threaded to avoid CUDA contention while keeping CPU work parallel.
 4. **VRAM gating** — GPU-heavy tasks are blocked when free VRAM is below a threshold (`User.max_vram_gb`).
 5. **Lazy ML loading** — models are loaded on first use and may be unloaded after idle, controlled by `keep_models_in_memory`.
-5b. **Lazy ML *imports*** — the ML libraries themselves (`torch`, `torchvision`, `transformers`, `sentence_transformers`, `open_clip`, `insightface`, `onnxruntime`) are **never imported at module scope on the server's import path**. They are imported inside the function that first needs them; annotations that reference their types use `from __future__ import annotations` plus a `TYPE_CHECKING` block. See §3 → *ML import discipline*.
+5b. **Lazy ML *imports*** — the ML libraries themselves (`torch`, `torchvision`, `transformers`, `tokenizers`, `open_clip`, `insightface`, `onnxruntime`) are **never imported at module scope on the server's import path**. They are imported inside the function that first needs them; annotations that reference their types use `from __future__ import annotations` plus a `TYPE_CHECKING` block. See §3 → *ML import discipline*.
 6. **Event bus** — `EventType`-tagged broadcasts let the frontend stay reactive without polling.
 7. **Embeddings in-database** — all vectors live in SQLite as `BLOB`s; similarity search is in-process NumPy.
 8. **Plugin extensibility** — image plugins are discovered through `PluginRegistry`; new transformations drop into `image_plugins/built-in/` (or a user directory) and become available automatically.

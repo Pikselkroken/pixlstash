@@ -9,10 +9,6 @@ import sys
 import threading
 from contextlib import contextmanager
 from types import ModuleType
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from sentence_transformers import SentenceTransformer
 
 from pixlstash.pixl_logging import get_logger
 
@@ -31,26 +27,6 @@ logger = get_logger(__name__)
 #:
 #: Also held for the first import of the ML stack; see ``locked_ml_import``.
 MODEL_CONSTRUCTION_LOCK = threading.RLock()
-
-
-def _transformers_logging():
-    """Return the Transformers ``logging`` module, or ``None`` if unavailable.
-
-    Imported on demand rather than at module scope: ``transformers`` (and the
-    ``sentence_transformers`` stack below it) costs seconds to import and is
-    only needed once a model is actually loaded. Importing it here would make
-    every consumer of this module - including the API server and the whole test
-    suite - pay for it at startup.
-    """
-    try:
-        from transformers import logging as transformers_logging
-    except Exception as exc:  # pragma: no cover - optional dependency behaviour
-        logger.debug(
-            "Transformers logging unavailable (%s); model load reports stay unmuted.",
-            exc,
-        )
-        return None
-    return transformers_logging
 
 
 def env_int(name: str, default: int) -> int:
@@ -153,27 +129,6 @@ def from_pretrained_local_first(cls, model_name, **kwargs):
 
 
 @contextmanager
-def quiet_transformers_load_report():
-    """Temporarily suppress non-critical Transformers load-report warnings.
-
-    Some HF model loads (notably all-MiniLM-L6-v2) can emit a benign
-    "UNEXPECTED embeddings.position_ids" load report. Keep hard errors while
-    muting that warning noise during model initialization.
-    """
-    transformers_logging = _transformers_logging()
-    if transformers_logging is None:
-        yield
-        return
-
-    previous = transformers_logging.get_verbosity()
-    try:
-        transformers_logging.set_verbosity_error()
-        yield
-    finally:
-        transformers_logging.set_verbosity(previous)
-
-
-@contextmanager
 def locked_ml_import():
     """Hold ``MODEL_CONSTRUCTION_LOCK`` around an import of the ML stack.
 
@@ -189,32 +144,41 @@ def locked_ml_import():
         yield
 
 
-def load_sentence_transformer(model_name: str, **kwargs) -> SentenceTransformer:
-    """Load a SentenceTransformer model, suppressing benign load warnings.
+def hub_files_local_first(
+    repo_id: str, filenames: list[str], revision: str
+) -> list[str]:
+    """Return local paths to *filenames* from a Hub repo, downloading on a miss.
 
-    Without ``local_files_only=True`` the files are downloaded first, outside
-    ``MODEL_CONSTRUCTION_LOCK``, and the model is then built from the cache
-    under the lock. A bare name such as ``"all-MiniLM-L6-v2"`` is fetched from
-    the ``sentence-transformers`` organisation, as SentenceTransformer itself
-    resolves it.
+    For the ONNX Runtime loads, which read single files rather than building a
+    PyTorch model, so they take no ``MODEL_CONSTRUCTION_LOCK``. Each file is
+    looked up in the cache first, so a cached model makes no network request.
+    Any ``OSError`` counts as a miss, as in :func:`from_pretrained_local_first`.
 
     Args:
-        model_name: Hub id or bare sentence-transformers model name.
-        **kwargs: Passed to ``SentenceTransformer`` (``device``, ``revision``,
-            ``local_files_only``).
-    """
-    if not kwargs.get("local_files_only"):
-        repo_id = (
-            model_name if "/" in model_name else f"sentence-transformers/{model_name}"
-        )
-        _download_repo(repo_id, kwargs.get("revision"))
-        kwargs["local_files_only"] = True
-    with MODEL_CONSTRUCTION_LOCK, quiet_transformers_load_report():
-        # Local import: see _transformers_logging() for why the ML stack is not
-        # imported at module scope.
-        from sentence_transformers import SentenceTransformer
+        repo_id: Hub model id, such as ``"sentence-transformers/all-MiniLM-L6-v2"``.
+        filenames: Paths inside the repo.
+        revision: The commit to read. Pinned by every caller.
 
-        return SentenceTransformer(model_name, **kwargs)
+    Returns:
+        Absolute paths, in the order of *filenames*.
+    """
+    # Local import: huggingface_hub is only needed to resolve a model, and
+    # importing it would add to every consumer's start-up.
+    from huggingface_hub import hf_hub_download
+
+    paths = []
+    for filename in filenames:
+        try:
+            path = hf_hub_download(
+                repo_id, filename, revision=revision, local_files_only=True
+            )
+        except OSError:
+            logger.info(
+                "Downloading %s from %s for the first time...", filename, repo_id
+            )
+            path = hf_hub_download(repo_id, filename, revision=revision)
+        paths.append(path)
+    return paths
 
 
 def loaded_module(name: str) -> ModuleType | None:

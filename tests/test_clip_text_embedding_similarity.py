@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
+import json
 import logging
+from pathlib import Path
 import shutil
 import pytest
 
@@ -9,11 +11,17 @@ import sqlite3
 import tempfile
 import os
 
-from sentence_transformers import SentenceTransformer, util
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.server import Server
+from pixlstash.tagger_plugins.sbert import (
+    SBERT_HF_REPO,
+    SBERT_MODEL_REVISION,
+    SBertService,
+)
+
+SBERT_REFERENCE = Path(__file__).parent / "regression" / "sbert_reference_vectors.json"
 
 
 def cosine_similarity(a, b):
@@ -190,7 +198,8 @@ def test_clip_text_embedding_similarity_measures(query, shared_tagger):
 def test_model():
     import gc
 
-    model = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+    model = SBertService(device="cpu")
+    model.ensure_ready()
     yield model
 
     del model
@@ -203,17 +212,13 @@ def test_sbert_text_similarity(test_model, query):
 
     model = test_model
 
-    # Warm up
-    model.encode(["Test sentence"], convert_to_numpy=True)
-
-    # Use numpy arrays to reduce RAM
-    desc_embeddings = model.encode(descriptions, convert_to_numpy=True)
-    query_embedding = model.encode(query, convert_to_numpy=True)
+    desc_embeddings = model.encode(descriptions)
+    (query_embedding,) = model.encode([query])
 
     print("\nSBERT Cosine Similarity:")
     sbert_scores = []
     for desc, emb in zip(descriptions, desc_embeddings):
-        score = util.cos_sim(query_embedding, emb).item()
+        score = cosine_similarity(query_embedding, emb)
         sbert_scores.append((desc, score))
     for desc, score in sorted(sbert_scores, key=lambda x: -x[1]):
         print(f"Score: {score:.4f}\nDescription: {desc}\n---")
@@ -224,6 +229,29 @@ def test_sbert_text_similarity(test_model, query):
 
     del model, desc_embeddings, query_embedding, emb
     gc.collect()
+
+
+def test_sbert_reproduces_the_vectors_libraries_already_store(test_model):
+    """Wrong if a stored text embedding no longer matches a fresh one.
+
+    The references came from sentence-transformers, which made every text
+    embedding in existing libraries. They cover an empty text, a caption
+    between the tokenizer file's 128-token limit and the model's 256, and one
+    longer than 256.
+    """
+    reference = json.loads(SBERT_REFERENCE.read_text(encoding="utf-8"))
+    assert (reference["model"], reference["revision"]) == (
+        SBERT_HF_REPO,
+        SBERT_MODEL_REVISION,
+    ), "the references are for another model; regenerate them"
+
+    texts = [case["text"] for case in reference["cases"]]
+    got = np.stack(test_model.encode(texts))
+    want = np.array([case["vector"] for case in reference["cases"]], np.float32)
+
+    for text, a, b in zip(texts, got, want):
+        assert np.abs(a - b).max() < 1e-5, f"vector differs for {text[:40]!r}"
+        assert float(np.dot(a, b)) > 0.99999, f"direction differs for {text[:40]!r}"
 
 
 @pytest.mark.parametrize(
