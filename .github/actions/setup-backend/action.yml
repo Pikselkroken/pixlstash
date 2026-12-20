@@ -52,18 +52,23 @@ runs:
         # 68 s of the 96 s install, the reason the pip cache was 2.85 GB, and
         # the reason this action had to reclaim runner disk first.
         # download.pytorch.org/whl/cpu is PyTorch's own index and mirrors
-        # torch's pure-Python dependencies, so no --extra-index-url is needed
-        # and PyPI resolution is untouched for every other package.
+        # torch's pure-Python dependencies, so no --extra-index-url is needed.
         # The specifiers are pyproject.toml's own, so CI resolves exactly the
-        # version it resolves today and just takes the +cpu build of it; the
-        # project install below then finds the requirement already satisfied
-        # and leaves it alone. If the pins ever diverge, the assertion after
-        # the install fails the job rather than silently reinstating CUDA.
+        # version it resolves today and just takes the +cpu build of it. If
+        # the pins ever diverge, the assertion after the install fails the job
+        # rather than silently reinstating CUDA.
         # Nothing here changes what a user's `pip install -e .` resolves —
         # that still gets the GPU build.
         pip install --index-url https://download.pytorch.org/whl/cpu \
           "torch~=2.12" "torchvision~=0.27"
-        pip install .[test,dev]
+        # Only torch and torchvision may come from that index. Its mirrors of
+        # their dependencies lag PyPI (filelock 4.2.4 and setuptools 78.1.0,
+        # both with advisories, when PyPI had fixed releases), so the project
+        # install re-resolves every dependency from PyPI (eager), with torch
+        # and torchvision held to the exact +cpu builds just installed.
+        pip freeze | grep -E '^torch(vision)?==' > "$RUNNER_TEMP/torch-pins.txt"
+        pip install --upgrade --upgrade-strategy eager \
+          -c "$RUNNER_TEMP/torch-pins.txt" .[test,dev]
         df -h /
         # Fail loudly if a pin change ever lets PyPI's CUDA torch win again,
         # rather than silently paying the install time and disk back. sed, not

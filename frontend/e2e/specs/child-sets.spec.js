@@ -91,14 +91,17 @@ async function addToSet(ctx, setId, ids) {
   )
 }
 
-function acceptConfirm(page) {
-  return new Promise((resolve) => {
-    page.once('dialog', async (d) => {
-      const message = d.message()
-      await d.accept()
-      resolve(message)
-    })
-  })
+/**
+ * Accept the app's next delete dialog and hand back what its red block and its
+ * sentence said. Call before the click that opens it.
+ */
+async function acceptConfirm(page) {
+  const dialog = page.locator('.app-dialog').filter({ has: page.locator('.loss-block') })
+  await dialog.waitFor()
+  const loss = await dialog.locator('.loss-block').innerText()
+  const message = await dialog.locator('.confirm-dialog__message').innerText()
+  await dialog.getByRole('button', { name: 'Delete' }).click()
+  return { count: loss.match(/^[\d,]+/)[0], message: message.trim() }
 }
 
 const pathname = (page) => new URL(page.url()).pathname
@@ -317,9 +320,10 @@ test.describe('deleting', () => {
     await openCtx(sidebar, row)
     const confirmed = acceptConfirm(page)
     await sidebar.ctxButton('Delete').click()
-    expect(await confirmed).toBe(
-      `Delete picture set "${child.name}"? This will unassign all their images.`,
-    )
+    expect(await confirmed).toEqual({
+      count: '1',
+      message: `“${child.name}” goes. Its pictures stay in the library.`,
+    })
 
     await expect(row).toHaveCount(0)
     // Not left on the dead set's route (#2340).
@@ -387,7 +391,10 @@ test.describe('deleting', () => {
     await openCtx(sidebar, personRow(sidebar, person.name))
     const confirmed = acceptConfirm(page)
     await sidebar.ctxButton('Delete').click()
-    expect(await confirmed).toBe(`Delete character "${person.name}"?`)
+    expect(await confirmed).toEqual({
+      count: '1',
+      message: `“${person.name}” goes. Their pictures stay in the library, no longer theirs.`,
+    })
 
     await expect(personRow(sidebar, person.name)).toHaveCount(0)
     await expect(setRow(sidebar, child.name)).toBeVisible()

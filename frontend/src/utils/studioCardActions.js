@@ -132,6 +132,17 @@ export async function setCardProject(card, projectId, add) {
   return card.kind === "cast" ? patchCharacter(card.id, body) : patchPictureSet(card.id, body);
 }
 
+/** The red block's count. Scenes alone have none: nothing leaves Media. */
+function cardLoss(cards) {
+  const kinds = new Set(cards.map((card) => card.kind));
+  if (kinds.size === 1 && kinds.has("scene")) return null;
+  const one = cards.length === 1;
+  let label = one ? "set" : "sets";
+  if (kinds.has("scene") || (kinds.has("cast") && kinds.size > 1)) label = "items";
+  else if (kinds.has("cast")) label = one ? "person" : "people";
+  return { count: cards.length, label };
+}
+
 /** The confirm for deleting `cards`, said by what goes and what stays. */
 export function deleteWords(cards) {
   if (cards.length === 1) {
@@ -143,6 +154,7 @@ export function deleteWords(cards) {
     return {
       title: card.kind === "scene" ? "Delete this scene?" : card.kind === "cast" ? "Delete this person?" : "Delete this set?",
       message,
+      loss: cardLoss(cards),
       confirmLabel: "Delete",
       danger: true,
     };
@@ -151,6 +163,7 @@ export function deleteWords(cards) {
     title: `Delete ${cards.length} items?`,
     message:
       "Scenes go with their cast, props and setting; people and sets go from Media too. Every picture stays in the library.",
+    loss: cardLoss(cards),
     confirmLabel: `Delete ${cards.length}`,
     danger: true,
   };

@@ -1477,6 +1477,7 @@ def test_a_runs_snapshot_reads_back_and_exports_what_it_trained_on():
         r = owner.get(f"/training/jobs/{job_id}/snapshot/export")
         assert r.status_code == 200, r.text
         assert "My_run_dataset.zip" in r.headers["content-disposition"]
+        assert r.headers["x-content-type-options"] == "nosniff"
         with zipfile.ZipFile(io.BytesIO(r.content)) as archive:
             assert sorted(archive.namelist()) == [
                 "image_00001.png",
