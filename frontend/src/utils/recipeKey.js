@@ -120,8 +120,17 @@ function extrasKey(side) {
   const overrides = Object.entries(side?.overrides || {})
     .map(([address, value]) => [address, JSON.stringify(value)])
     .sort();
+  // A pin keeps its folders: two folders can hold checkpoints of one name.
   const models = (side?.models || [])
-    .map((pin) => [pin.address, pin.sha256 || loraBase(pin.filename)])
+    .map((pin) => [pin.address, pin.sha256 || pinnedFile(pin.filename)])
     .sort();
   return JSON.stringify([strengths, overrides, models]);
+}
+
+/** A pinned file as a pin compares: case and slashes folded, folders kept. */
+function pinnedFile(filename) {
+  return String(filename || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\\/g, "/");
 }

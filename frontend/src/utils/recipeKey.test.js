@@ -131,6 +131,14 @@ describe("wouldDuplicate", () => {
     expect(wouldDuplicate(KEPT, { ...SAME, models })).toBe(false);
     expect(wouldDuplicate({ ...KEPT, models }, SAME)).toBe(false);
     expect(wouldDuplicate({ ...KEPT, models }, { ...SAME, models })).toBe(true);
+    // A file of the same name in another folder is another checkpoint.
+    const there = (filename) => [{ ...models[0], filename }];
+    expect(
+      wouldDuplicate(
+        { ...KEPT, models: there("sdxl/b.safetensors") },
+        { ...SAME, models: there("pony/b.safetensors") },
+      ),
+    ).toBe(false);
     // And the look itself still decides first.
     expect(wouldDuplicate(KEPT, { ...SAME, prompt: "a castle at dusk" })).toBe(
       false,
