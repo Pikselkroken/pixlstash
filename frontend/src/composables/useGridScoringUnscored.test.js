@@ -153,4 +153,18 @@ describe("a visitor's rating the server refuses", () => {
     );
     expect(h.guestScoreMap.value.get(1)).toBe(2);
   });
+
+  it("keeps a newer saved rating when an older click is refused late", async () => {
+    const h = makeHarness();
+    h.guestConsentState.value = "accepted";
+    h.guestScoreMap.value = new Map([[1, 2]]);
+    const first = Promise.withResolvers();
+    submitGuestScores.mockReturnValueOnce(first.promise);
+
+    for (const stars of [4, 5, 4]) h.scoring.setGuestScore({ id: 1 }, stars);
+    first.reject(new Error("refused"));
+
+    await vi.waitFor(() => expect(useNoticeStore().notices).toHaveLength(1));
+    expect(h.guestScoreMap.value.get(1)).toBe(4);
+  });
 });
