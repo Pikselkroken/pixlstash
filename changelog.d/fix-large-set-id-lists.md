@@ -13,3 +13,7 @@
   error.
 - Fixed: likeness groups for a person in a very large number of pictures now
   load without an error.
+- Fixed: the stats of a very large set, person, face cluster or share link now
+  load without an error.
+- Fixed: finding similar pictures, or a face, inside a very large set now
+  answers without an error.

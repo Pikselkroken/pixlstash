@@ -80,10 +80,12 @@ from pixlstash.inference.cpu_query_encoders import (
     CpuQueryEncodersNotReadyError,
 )
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes.pictures import _misc as pictures_misc
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from pixlstash.server import BuildAssets, Server
+from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.utils import (
     bearer_client,
     random_png,
@@ -3455,3 +3457,97 @@ def test_training_preview_of_a_person_beyond_the_sqlite_variable_limit(server, c
             capped = client.get("/training/dataset", params=params)
         assert capped.status_code == 200, capped.text
         assert capped.json() == uncapped.json()
+
+
+@pytest.mark.parametrize("variant", ["set", "people", "cluster", "set-link"])
+def test_stats_over_a_scope_beyond_the_sqlite_variable_limit(
+    server, client, monkeypatch, variant
+):
+    """The stats of a view of more pictures than SQLite will bind are counted.
+
+    Each variant narrows the stats by a different list of the pictures: a
+    set's, several people's, a face cluster's, and the ones a link may read.
+    "Unrated" makes the rating matrix build that scope a second time. The
+    stats run once on the normal connection limit and once with every new
+    connection capped below the scope size; both must count the same.
+    """
+    with contextlib.ExitStack() as cleanup:
+        cleanup.enter_context(_background_work_stopped(server))
+        set_id, character_id, ranked, _ = _seed_large_scope(
+            server, client, with_hidden_tags=False
+        )
+        reader = client
+        params = {"unscored": "true"}
+        if variant == "set":
+            params["set_id"] = set_id
+        elif variant == "people":
+            params.update(character_ids=character_id, character_mode="union")
+        elif variant == "cluster":
+            monkeypatch.setattr(
+                pictures_misc, "_face_cluster_ids", lambda *_args: set(ranked)
+            )
+        else:
+            reader = cleanup.enter_context(_set_link_client(server, client, set_id))
+
+        def stats():
+            clear_stats_cache()
+            resp = reader.get("/pictures/stats", params=params)
+            assert resp.status_code == 200, resp.text
+            return resp.json()
+
+        uncapped = stats()
+        assert uncapped["total"] == len(ranked)
+
+        with _sqlite_variables_capped(server):
+            capped = stats()
+        assert capped == uncapped
+
+
+@pytest.mark.parametrize("kind", ["likeness", "face"])
+def test_similarity_search_in_a_set_beyond_the_sqlite_variable_limit(
+    server, client, kind
+):
+    """Find-similar and face search work inside a set SQLite cannot bind.
+
+    The likeness search also starts from the set itself and counts its usual
+    tags, so it reads the whole set three times. It is run once on the normal
+    connection limit and once with every new connection capped below the set
+    size; both must find the same number of pictures, all from the set.
+    """
+    with _background_work_stopped(server):
+        set_id, _, ranked, _ = _seed_large_scope(server, client, with_hidden_tags=False)
+        blob = np.ones(512, dtype=np.float32).tobytes()
+
+        def embed_all(session):
+            session.execute(
+                text("UPDATE picture SET image_embedding = :blob"), {"blob": blob}
+            )
+            session.execute(text("UPDATE face SET features = :blob"), {"blob": blob})
+            session.execute(
+                sa_insert(Tag),
+                [{"picture_id": pid, "tag": "test-usual"} for pid in ranked],
+            )
+            session.commit()
+
+        server.vault.db.run_task(embed_all)
+        params = {"set_id": set_id, "top_n": 500, "threshold": 0.5}
+        if kind == "likeness":
+            params.update(source_set_id=set_id, include_tag_counts="true")
+        else:
+            params["source_picture_id"] = ranked[0]
+
+        def search():
+            resp = client.post(f"/pictures/{kind}-search", params=params)
+            assert resp.status_code == 200, resp.text
+            rows = resp.json()
+            assert {row["picture_id"] for row in rows} <= set(ranked)
+            if kind == "likeness":
+                assert {row["tags_total"] for row in rows} == {1}
+            return len(rows)
+
+        uncapped = search()
+        assert uncapped == params["top_n"]
+
+        with _sqlite_variables_capped(server):
+            capped = search()
+        assert capped == uncapped
