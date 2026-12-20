@@ -637,6 +637,7 @@ jobs:
           tests/test_mps_memory_and_providers.py
           tests/test_node_pack_install.py
           tests/test_ocr_text.py
+          tests/test_onnx_graphs.py
           tests/test_open_with.py
           tests/test_open_with_windows.py
           tests/test_openapi_response_schemas.py

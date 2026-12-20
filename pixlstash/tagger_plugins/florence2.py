@@ -30,6 +30,7 @@ from pixlstash.utils.accelerator import (
     is_device_error,
     normalise_device,
     onnx_execution_providers,
+    without_shape_compiling,
 )
 from pixlstash.utils.model_utils import hub_files_local_first
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -81,10 +82,6 @@ DEFAULT_FLORENCE_VARIANT = "base"
 
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv"})
 _CAPTION_TASK = "<MORE_DETAILED_CAPTION>"
-# Providers that compile the graph for each input shape: see _load.
-_SHAPE_COMPILING_PROVIDERS = frozenset(
-    {"CoreMLExecutionProvider", "MIGraphXExecutionProvider"}
-)
 
 
 def _resize_to_max_dim(image: Image.Image, max_dim: int) -> Image.Image:
@@ -775,12 +772,7 @@ class Florence2Service:
             ),
             coreml_cache=_coreml_cache() if accelerated else None,
         )
-        first = providers[0] if isinstance(providers[0], str) else providers[0][0]
-        text_providers = (
-            ["CPUExecutionProvider"]
-            if first in _SHAPE_COMPILING_PROVIDERS
-            else providers
-        )
+        text_providers = without_shape_compiling(providers)
         model = Florence2Onnx(paths, providers, spec["stage_depths"], text_providers)
         loaded_on = device
         if accelerated and model.providers[0] == "CPUExecutionProvider":

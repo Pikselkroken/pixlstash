@@ -34,21 +34,21 @@ from typing import Any
 
 import cv2
 import numpy as np
-import torch
 from PIL import Image
 
+from pixlstash.inference.depth import DepthAnything, DepthPro
+from pixlstash.inference.graphs.segformer import Segformer
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.atomic_write import replace_file
-from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 
 logger = get_logger(__name__)
 
 ADE_MODEL = "nvidia/segformer-b5-finetuned-ade-640-640"
+ADE_REVISION = "739f5d4692954e4a185eac280dec1ba5a7d52f1d"
+ADE_WEIGHTS = "pytorch_model.bin"
 # 'floor' and 'rug', then the outdoor ground: 'road', 'grass', 'sidewalk',
 # 'earth', 'field', 'sand' and 'path'.
 ADE_FLOOR = (3, 28, 6, 9, 11, 13, 29, 46, 52)
-DEPTH_PRO_MODEL = "apple/DepthPro-hf"
-DEPTH_ANYTHING_MODEL = "depth-anything/Depth-Anything-V2-Small-hf"
 
 # The research defaults, used only when the measurement cannot be made.
 HORIZON_FRAC = 0.5  # if no vanishing point is found
@@ -112,23 +112,19 @@ def _cached(key: str, build):
         return _models[key]
 
 
-def _segformer(name: str):
-    """Return the (processor, model) pair of a SegFormer checkpoint."""
+#: The SegFormers ``parse`` reads: their pinned commit and weight file.
+SEGFORMERS = {ADE_MODEL: (ADE_REVISION, ADE_WEIGHTS)}
 
-    def build():
-        with locked_ml_import():
-            from transformers import (
-                AutoImageProcessor,
-                SegformerForSemanticSegmentation,
-            )
-        # Outside the import lock, so a first download does not hold it.
-        proc = from_pretrained_local_first(AutoImageProcessor, name)
-        model = from_pretrained_local_first(
-            SegformerForSemanticSegmentation, name
-        ).eval()
-        return proc, model
 
-    return _cached(f"segformer:{name}", build)
+def _segformer(name: str) -> Segformer:
+    """Return a SegFormer checkpoint from :data:`SEGFORMERS`, on the CPU."""
+    revision, weights_file = SEGFORMERS[name]
+    return _cached(
+        f"segformer:{name}",
+        lambda: Segformer.from_hub(
+            name, revision, weights_file, ["CPUExecutionProvider"]
+        ),
+    )
 
 
 def parse(im: Image.Image, name: str) -> np.ndarray:
@@ -136,37 +132,13 @@ def parse(im: Image.Image, name: str) -> np.ndarray:
 
     Args:
         im: An RGB picture.
-        name: The Hugging Face model name of the SegFormer.
+        name: The Hugging Face model name of the SegFormer, a key of
+            :data:`SEGFORMERS`.
 
     Returns:
         An int (height, width) array of class ids.
     """
-    proc, model = _segformer(name)
-    with torch.no_grad():
-        lg = model(**proc(images=im, return_tensors="pt")).logits
-        lg = torch.nn.functional.interpolate(
-            lg, size=im.size[::-1], mode="bilinear", align_corners=False
-        )
-    return lg.argmax(1)[0].numpy()
-
-
-def _depth_pro():
-    """Return the (processor, model) pair of Apple Depth Pro."""
-
-    def build():
-        with locked_ml_import():
-            from transformers import (
-                DepthProForDepthEstimation,
-                DepthProImageProcessorFast,
-            )
-        # Outside the import lock, so a first download does not hold it.
-        proc = from_pretrained_local_first(DepthProImageProcessorFast, DEPTH_PRO_MODEL)
-        model = from_pretrained_local_first(
-            DepthProForDepthEstimation, DEPTH_PRO_MODEL
-        ).eval()
-        return proc, model
-
-    return _cached(f"depth_pro:{DEPTH_PRO_MODEL}", build)
+    return _segformer(name).parse(im)
 
 
 def depth_pro(im: Image.Image) -> tuple[np.ndarray, float]:
@@ -178,38 +150,23 @@ def depth_pro(im: Image.Image) -> tuple[np.ndarray, float]:
     Returns:
         The float64 (height, width) metric depth and the focal length in pixels.
     """
-    proc, model = _depth_pro()
-    with torch.no_grad():
-        out = model(**proc(images=im, return_tensors="pt"))
-    post = proc.post_process_depth_estimation(
-        out, target_sizes=[(im.height, im.width)]
-    )[0]
-    return post["predicted_depth"].numpy().astype(np.float64), float(
-        post["focal_length"]
+    model = _cached("depth_pro", lambda: DepthPro.from_hub(["CPUExecutionProvider"]))
+    return model.predict(im)
+
+
+def depth_map(im: Image.Image) -> np.ndarray:
+    """Depth-Anything-V2-Small at the picture's size: uint8, near is bright.
+
+    Args:
+        im: An RGB picture.
+
+    Returns:
+        A uint8 (height, width) array, min-max scaled to 0-255.
+    """
+    model = _cached(
+        "depth_anything", lambda: DepthAnything.from_hub(["CPUExecutionProvider"])
     )
-
-
-def depth_pipeline():
-    """Return the cached Depth-Anything-V2-Small depth-estimation pipeline."""
-
-    def build():
-        with locked_ml_import():
-            from transformers import (
-                AutoImageProcessor,
-                AutoModelForDepthEstimation,
-                pipeline,
-            )
-        # Outside the import lock, so a first download does not hold it.
-        proc = from_pretrained_local_first(AutoImageProcessor, DEPTH_ANYTHING_MODEL)
-        model = from_pretrained_local_first(
-            AutoModelForDepthEstimation, DEPTH_ANYTHING_MODEL
-        ).eval()
-        with locked_ml_import():
-            return pipeline(
-                "depth-estimation", model=model, image_processor=proc, device="cpu"
-            )
-
-    return _cached(f"depth_pipeline:{DEPTH_ANYTHING_MODEL}", build)
+    return model.depth_map(im)
 
 
 def depth_rel(im: Image.Image) -> np.ndarray:
@@ -221,9 +178,7 @@ def depth_rel(im: Image.Image) -> np.ndarray:
     Returns:
         A float32 (height, width) array.
     """
-    d = np.asarray(
-        depth_pipeline()(im)["depth"].resize(im.size, Image.BICUBIC), np.float32
-    )
+    d = depth_map(im).astype(np.float32)
     return (d - d.min()) / max(1e-6, d.max() - d.min()) * 255
 
 

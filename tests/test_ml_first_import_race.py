@@ -2,20 +2,19 @@
 
 CPython's per-module import locks do not wait out a cycle between two
 threads: one of them is handed the other's half-initialised module.
-``accelerate``'s ``utils`` and ``state`` import each other, and the first
-Studio room read (``from transformers import <ModelClass>``) and the tagger
-plugins all import it, so the first of them could fail with "cannot import
+``accelerate``'s ``utils`` and ``state`` import each other, and the tagger
+plugins import it, so two plugin loads at once could fail with "cannot import
 name 'AcceleratorState' from partially initialized module". (Search, the
-embedding pass and both captioners once entered here too, through
-``sentence_transformers``, ``open_clip`` and ``transformers``. Search, the
-embedding pass and Florence-2 now run on ONNX Runtime and JoyCaption on
-llama.cpp.)
+embedding pass, both captioners and the Studio room read once entered here
+too, through ``sentence_transformers``, ``open_clip`` and ``transformers``.
+They now run on ONNX Runtime, and JoyCaption on llama.cpp.)
 
-The stand-in packages below have that shape. The driver holds the Studio
-thread inside ``fakeaccel.utils`` until the second thread is either inside
-``fakeaccel.state`` (the cycle closes and one thread fails) or waiting on
-``MODEL_CONSTRUCTION_LOCK``. It runs in a subprocess so the stand-ins never
-meet the real packages.
+The stand-in packages below have that shape. One plugin enters the cycle at
+``fakeaccel.utils`` and the other at ``fakeaccel.state``. The driver holds
+the first thread inside ``fakeaccel.utils`` until the second thread is either
+inside ``fakeaccel.state`` (the cycle closes and one thread fails) or waiting
+on ``MODEL_CONSTRUCTION_LOCK``. It runs in a subprocess so the stand-ins
+never meet the real packages.
 """
 
 from __future__ import annotations
@@ -50,47 +49,13 @@ _FAKE_PACKAGES = {
         class AcceleratorState:
             pass
     """,
-    # Lazy like the real package: the first lookup of a model class imports
-    # the model's code, and accelerate with it, from state.
-    "transformers/__init__.py": """
-        import importlib
-
-        __version__ = "0"
-        _MODEL_CLASSES = {
-            "AutoImageProcessor",
-            "SegformerForSemanticSegmentation",
-        }
+    # The first plugin enters the cycle at utils.
+    "fakeplugin_utils.py": """
+        import fakeaccel  # noqa: F401
 
 
-        def __getattr__(name):
-            if name not in _MODEL_CLASSES:
-                raise AttributeError(name)
-            return getattr(importlib.import_module("transformers.models"), name)
-    """,
-    "transformers/models.py": """
-        import fakeaccel.state  # noqa: F401
-
-
-        class _Model:
-            def tie_weights(self):
-                pass
-
-            def eval(self):
-                return self
-
-
-        class _Pretrained:
-            @classmethod
-            def from_pretrained(cls, *args, **kwargs):
-                return _Model()
-
-
-        class AutoImageProcessor(_Pretrained):
-            pass
-
-
-        class SegformerForSemanticSegmentation(_Pretrained):
-            pass
+        class FakeUtilsPlugin:
+            name = "fake-utils"
     """,
     # The plugin enters it from state.
     "fakeplugin.py": """
@@ -134,7 +99,7 @@ _DRIVER = """
 
 
     def utils_body():
-        # The Studio thread, inside fakeaccel.utils and holding its lock.
+        # The first thread, inside fakeaccel.utils and holding its lock.
         if ctl.held_once:
             return
         ctl.held_once = True
@@ -171,19 +136,19 @@ _DRIVER = """
     results = {"pixlstash": model_utils.__file__}
 
 
-    def studio_room():
-        from pixlstash.studio_figures import room
-
-        room._segformer("example/segformer")
-
-
-    def tagger_plugin():
-        manager = TaggerPluginManager(
-            user_dir=None, first_party=[("fakeplugin", "FakePlugin")]
-        )
+    def load_plugin(module, cls):
+        manager = TaggerPluginManager(user_dir=None, first_party=[(module, cls)])
         manager.reload()
         if manager.list_errors():
             raise ImportError(manager.list_errors()[0]["message"])
+
+
+    def first_plugin():
+        load_plugin("fakeplugin_utils", "FakeUtilsPlugin")
+
+
+    def tagger_plugin():
+        load_plugin("fakeplugin", "FakePlugin")
 
 
     SECOND = {
@@ -199,10 +164,10 @@ _DRIVER = """
             results[name] = f"{type(exc).__name__}: {exc}"
 
 
-    t1 = threading.Thread(target=_run, args=("first", studio_room))
+    t1 = threading.Thread(target=_run, args=("first", first_plugin))
     t1.start()
     if not ctl.in_utils.wait(DEADLINE_S):
-        raise SystemExit("the Studio thread never reached fakeaccel.utils")
+        raise SystemExit("the first thread never reached fakeaccel.utils")
     t2 = threading.Thread(target=_run, args=("second", SECOND[case]))
     t2.start()
     ctl.second = t2.ident

@@ -4,14 +4,12 @@ The parser is BiSeNet trained on CelebAMask-HQ (19 classes; 17 is hair, 18 a hat
 53 MB, under a second a face on the CPU. Research idea 66 found the hairline with it on 252 of 276 library
 faces; the app's own skin-colour test calls brown and red hair skin, so it cannot.
 
-The network below is facexlib's ``parsing/bisenet.py`` and ``parsing/resnet.py`` (Apache-2.0, after
-zllrunning/face-parsing.PyTorch, MIT), trimmed to what inference reads: the auxiliary heads are kept so the
-weights load strictly, but only the main head runs. The weights are downloaded once into PixlStash's own model
-folder from facexlib's release and checked against their SHA-256. They are in torch's format from before 1.6,
-which ``torch.load(weights_only=True)`` no longer reads (torch 2.16), so ``read_state_dict`` reads them: it runs
-no code from the file, the same promise ``weights_only`` makes.
+The network is facexlib's, written as an ONNX graph in ``pixlstash.inference.graphs.bisenet`` and run on the
+CPU by ONNX Runtime. The weights are downloaded once into PixlStash's own model folder from facexlib's release,
+checked against their SHA-256 and read by ``read_state_dict``, which runs no code from the file. They are in
+torch's format from before 1.6, which ``torch.load(weights_only=True)`` no longer reads.
 
-Imported only when a freckle layer fades to the hairline (``apply.parse_hair``): torch stays out of start-up.
+Imported only when a freckle layer fades to the hairline (``apply.parse_hair``).
 """
 
 from __future__ import annotations
@@ -26,10 +24,9 @@ import time
 import cv2
 import numpy as np
 import requests
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
 
+from pixlstash.inference.graphs.bisenet import build_bisenet
+from pixlstash.inference.graphs.builder import session
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.builtin_models import builtin_model_dir
 from pixlstash.utils.atomic_write import replace_file
@@ -48,144 +45,6 @@ PARSER_MAX_BYTES = 64 * 1024 * 1024  # the file is 53,289,463 bytes
 PARSER_SIZE = 512  # the network's input side
 CROP = 2.4  # the parsed square's side, x the face's forehead-to-chin height
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
-
-
-# ---- the network (facexlib, Apache-2.0) -----------------------------------------------------------------------
-
-
-class _ConvBNReLU(nn.Module):
-    def __init__(self, in_chan, out_chan, ks=3, stride=1, padding=1):
-        super().__init__()
-        self.conv = nn.Conv2d(in_chan, out_chan, ks, stride, padding, bias=False)
-        self.bn = nn.BatchNorm2d(out_chan)
-
-    def forward(self, x):
-        return F.relu(self.bn(self.conv(x)))
-
-
-class _Output(nn.Module):
-    def __init__(self, in_chan, mid_chan, num_class):
-        super().__init__()
-        self.conv = _ConvBNReLU(in_chan, mid_chan)
-        self.conv_out = nn.Conv2d(mid_chan, num_class, kernel_size=1, bias=False)
-
-    def forward(self, x):
-        return self.conv_out(self.conv(x))
-
-
-class _Attention(nn.Module):
-    def __init__(self, in_chan, out_chan):
-        super().__init__()
-        self.conv = _ConvBNReLU(in_chan, out_chan)
-        self.conv_atten = nn.Conv2d(out_chan, out_chan, kernel_size=1, bias=False)
-        self.bn_atten = nn.BatchNorm2d(out_chan)
-
-    def forward(self, x):
-        feat = self.conv(x)
-        atten = torch.sigmoid(
-            self.bn_atten(self.conv_atten(F.avg_pool2d(feat, feat.size()[2:])))
-        )
-        return feat * atten
-
-
-class _Block(nn.Module):
-    def __init__(self, in_chan, out_chan, stride=1):
-        super().__init__()
-        self.conv1 = nn.Conv2d(in_chan, out_chan, 3, stride, 1, bias=False)
-        self.bn1 = nn.BatchNorm2d(out_chan)
-        self.conv2 = nn.Conv2d(out_chan, out_chan, 3, 1, 1, bias=False)
-        self.bn2 = nn.BatchNorm2d(out_chan)
-        self.downsample = None
-        if in_chan != out_chan or stride != 1:
-            self.downsample = nn.Sequential(
-                nn.Conv2d(in_chan, out_chan, 1, stride, bias=False),
-                nn.BatchNorm2d(out_chan),
-            )
-
-    def forward(self, x):
-        residual = self.bn2(self.conv2(F.relu(self.bn1(self.conv1(x)))))
-        shortcut = x if self.downsample is None else self.downsample(x)
-        return F.relu(shortcut + residual)
-
-
-def _layer(in_chan, out_chan, stride):
-    return nn.Sequential(_Block(in_chan, out_chan, stride), _Block(out_chan, out_chan))
-
-
-class _ResNet18(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.conv1 = nn.Conv2d(3, 64, kernel_size=7, stride=2, padding=3, bias=False)
-        self.bn1 = nn.BatchNorm2d(64)
-        self.maxpool = nn.MaxPool2d(kernel_size=3, stride=2, padding=1)
-        self.layer1 = _layer(64, 64, 1)
-        self.layer2 = _layer(64, 128, 2)
-        self.layer3 = _layer(128, 256, 2)
-        self.layer4 = _layer(256, 512, 2)
-
-    def forward(self, x):
-        x = self.layer1(self.maxpool(F.relu(self.bn1(self.conv1(x)))))
-        feat8 = self.layer2(x)
-        feat16 = self.layer3(feat8)
-        return feat8, feat16, self.layer4(feat16)
-
-
-class _ContextPath(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.resnet = _ResNet18()
-        self.arm16 = _Attention(256, 128)
-        self.arm32 = _Attention(512, 128)
-        self.conv_head32 = _ConvBNReLU(128, 128)
-        self.conv_head16 = _ConvBNReLU(128, 128)
-        self.conv_avg = _ConvBNReLU(512, 128, ks=1, padding=0)
-
-    def forward(self, x):
-        feat8, feat16, feat32 = self.resnet(x)
-        avg = self.conv_avg(F.avg_pool2d(feat32, feat32.size()[2:]))
-        feat32_sum = self.arm32(feat32) + F.interpolate(
-            avg, feat32.size()[2:], mode="nearest"
-        )
-        feat32_up = self.conv_head32(
-            F.interpolate(feat32_sum, feat16.size()[2:], mode="nearest")
-        )
-        feat16_sum = self.arm16(feat16) + feat32_up
-        feat16_up = self.conv_head16(
-            F.interpolate(feat16_sum, feat8.size()[2:], mode="nearest")
-        )
-        return feat8, feat16_up
-
-
-class _FeatureFusion(nn.Module):
-    def __init__(self, in_chan, out_chan):
-        super().__init__()
-        self.convblk = _ConvBNReLU(in_chan, out_chan, ks=1, padding=0)
-        self.conv1 = nn.Conv2d(out_chan, out_chan // 4, 1, bias=False)
-        self.conv2 = nn.Conv2d(out_chan // 4, out_chan, 1, bias=False)
-
-    def forward(self, fsp, fcp):
-        feat = self.convblk(torch.cat([fsp, fcp], dim=1))
-        atten = F.avg_pool2d(feat, feat.size()[2:])
-        atten = torch.sigmoid(self.conv2(F.relu(self.conv1(atten))))
-        return feat * atten + feat
-
-
-class BiSeNet(nn.Module):
-    """facexlib's BiSeNet; ``forward`` returns the main head's class scores at the input's size."""
-
-    def __init__(self, num_class=19):
-        super().__init__()
-        self.cp = _ContextPath()
-        self.ffm = _FeatureFusion(256, 256)
-        self.conv_out = _Output(256, 256, num_class)
-        # The auxiliary heads are trained with the net and kept in its weights; inference does not run them.
-        self.conv_out16 = _Output(128, 64, num_class)
-        self.conv_out32 = _Output(128, 64, num_class)
-
-    def forward(self, x):
-        feat8, feat_cp8 = self.cp(x)
-        out = self.conv_out(self.ffm(feat8, feat_cp8))
-        return F.interpolate(out, x.size()[2:], mode="bilinear", align_corners=True)
 
 
 # ---- the weights -----------------------------------------------------------------------------------------------
@@ -233,8 +92,10 @@ def _download(path: str) -> None:
         raise
 
 
-def _net() -> BiSeNet:
-    """The loaded parser, downloading it the first time. HairFinderError when it cannot be had."""
+def _net():
+    """The parser's ONNX Runtime session, downloading the weights the first time.
+
+    HairFinderError when it cannot be had."""
     if _NET:
         return _NET[0]
     if time.monotonic() < _FAILED.get("until", 0.0):
@@ -262,25 +123,23 @@ def _net() -> BiSeNet:
             raise ValueError(
                 f"{path} has SHA-256 {got}, not the pinned {PARSER_SHA256}; it is deleted and downloaded again"
             )
-        net = BiSeNet(19)
-        # Read from the bytes that were checked, not from the path again. A file the reader refuses raises
-        # CheckpointError, a ValueError.
-        state = {
-            key: torch.from_numpy(array)
-            for key, array in read_state_dict(weights).items()
-        }
-        net.load_state_dict(state, strict=True)
-    except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
+        # Built from the bytes that were checked, not from the path again.
+        net = session(build_bisenet(read_state_dict(weights)), ["CPUExecutionProvider"])
+    except Exception as exc:
+        # Broad on purpose: ONNX Runtime's errors derive from Exception, not
+        # RuntimeError, and any failure here must start the retry wait rather
+        # than repeat a full load on every face.
         _FAILED.update(until=time.monotonic() + RETRY_AFTER_FAILURE_S, reason=str(exc))
         logger.error(
-            "Face parser %s could not be loaded: %s; freckle layers that fade to the hairline skip their faces, "
-            "and it is tried again in %.0f s",
+            "Face parser %s could not be loaded (%s: %s); freckle layers that fade to the hairline skip their "
+            "faces, and it is tried again in %.0f s",
             path,
+            type(exc).__name__,
             exc,
             RETRY_AFTER_FAILURE_S,
         )
         raise HairFinderError(f"the hair finder could not be loaded: {exc}") from exc
-    _NET.append(net.eval())
+    _NET.append(net)
     return _NET[0]
 
 
@@ -315,11 +174,12 @@ def parse_hair(img, face, classes):
     with _LOCK:
         net = _net()
         try:
-            with torch.no_grad():
-                prob = torch.softmax(net(torch.from_numpy(x)), 1)[0].numpy()
-        except RuntimeError as exc:
+            logits = net.run(["logits"], {"pixel_values": x})[0][0]
+        except Exception as exc:
             logger.error("Face parser failed on a %dx%d picture: %s", W, H, exc)
             raise HairFinderError(f"the hair finder failed: {exc}") from exc
+    prob = np.exp(logits - logits.max(0, keepdims=True))
+    prob /= prob.sum(0, keepdims=True)
     keep = np.zeros(len(prob), bool)
     keep[list(classes)] = True
     # One channel is scaled back rather than all 19: the hair's margin over the likeliest other class, read at

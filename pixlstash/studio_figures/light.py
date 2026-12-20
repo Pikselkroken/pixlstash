@@ -28,7 +28,7 @@ from pixlstash.studio_figures.room import (
     ADE_FLOOR,
     ADE_MODEL,
     Room,
-    depth_pipeline,
+    depth_map,
     parse,
 )
 
@@ -254,9 +254,7 @@ def window_rule(
     im = im.resize((WINDOW_W, round(WINDOW_W * im.height / im.width)), Image.LANCZOS)
     rgb = np.asarray(im, np.float32)
     y = rgb @ np.array([0.2126, 0.7152, 0.0722], np.float32)
-    d = np.asarray(
-        depth_pipeline()(im)["depth"].resize(im.size, Image.BICUBIC), np.float32
-    )
+    d = depth_map(im).astype(np.float32)
     d = (d - d.min()) / max(1e-6, d.max() - d.min())
     h, w = y.shape
     W, H = size

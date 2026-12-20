@@ -17,3 +17,13 @@
   `florence-community/Florence-2-base` and
   `florence-community/Florence-2-large-ft`, are no longer used and can be
   deleted in the Models tab. On a GPU it uses more memory than before.
+- The Studio's room reading, the Saturation match plugin and the freckle
+  hair finder now run on ONNX Runtime. The hair finder works again: since
+  PyTorch 2.6 it could not open its face parser. The Studio downloads new
+  depth models the first time it reads a room: about 1.9 GB for Depth Pro
+  and 100 MB for Depth-Anything. It also keeps a 1.9 GB converted copy of
+  Depth Pro in the cache folder. Depth Pro uses up to about 7 GB of memory
+  and can be several times slower on CPUs that ran it in float16 before.
+  The old models, `apple/DepthPro-hf` and
+  `depth-anything/Depth-Anything-V2-Small-hf`, are no longer used and can be
+  deleted in the Models tab.

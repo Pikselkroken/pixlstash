@@ -34,14 +34,20 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.image_plugins.base import ImagePlugin
+from pixlstash.inference.graphs.segformer import Segformer, upsample_argmax
+from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.accelerator import resolve_device
-from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
+from pixlstash.utils.accelerator import (
+    onnx_execution_providers,
+    resolve_device,
+    without_shape_compiling,
+)
 
 logger = get_logger(__name__)
 
 PARSER = "sayeed99/segformer_b3_clothes"
 PARSER_REVISION = "6c12f0e4edd353fb65d4e3f9d90fdabaefea6d9e"
+PARSER_WEIGHTS = "model.safetensors"
 BACKGROUND, FACE = 0, 11  # the parser's ATR labels
 PARSE_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 PARSE_STD = np.array([0.229, 0.224, 0.225], np.float32)
@@ -302,7 +308,6 @@ class SaturationMatchPlugin(ImagePlugin):
 
     def __init__(self) -> None:
         self._parser = None
-        self._device = "cpu"
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [
@@ -369,20 +374,9 @@ class SaturationMatchPlugin(ImagePlugin):
         self, rgb8: np.ndarray, side: int, out_hw: tuple[int, int]
     ) -> np.ndarray:
         """The parser's label per pixel, read at *side* and answered at *out_hw*."""
-        # Heavy, and only this plugin needs it: kept off the server's start-up.
-        import torch
-
         if self._parser is None:
-            with locked_ml_import():
-                from transformers import SegformerForSemanticSegmentation
-
-            self._device = resolve_device()
-            self._parser = (
-                from_pretrained_local_first(
-                    SegformerForSemanticSegmentation, PARSER, revision=PARSER_REVISION
-                )
-                .to(self._device)
-                .eval()
+            self._parser = Segformer.from_hub(
+                PARSER, PARSER_REVISION, PARSER_WEIGHTS, _providers()
             )
         h, w = rgb8.shape[:2]
         scale = side / max(h, w)
@@ -391,13 +385,26 @@ class SaturationMatchPlugin(ImagePlugin):
             Image.fromarray(rgb8).resize(size, Image.BILINEAR), np.float32
         )
         x = (pixels / 255 - PARSE_MEAN) / PARSE_STD
-        with torch.no_grad():
-            logits = self._parser(
-                pixel_values=torch.from_numpy(x.transpose(2, 0, 1)[None])
-                .float()
-                .to(self._device)
-            ).logits
-            logits = torch.nn.functional.interpolate(
-                logits, size=out_hw, mode="bilinear"
-            )
-        return logits.argmax(1)[0].cpu().numpy()
+        logits = self._parser.logits(x.transpose(2, 0, 1)[None])
+        return upsample_argmax(logits[0], out_hw)
+
+
+def _providers() -> list:
+    """The parser's providers: the GPU when there is one.
+
+    Every picture is parsed at its own aspect ratio, so the providers that
+    compile per input shape (CoreML, MIGraphX) are left out.
+    """
+    # Local import: see backend_architecture §3, "ML import discipline".
+    import onnxruntime as ort
+
+    device = resolve_device()
+    return without_shape_compiling(
+        onnx_execution_providers(
+            device,
+            ort.get_available_providers(),
+            cuda_options=VramBudget(device).ort_cuda_provider_options(
+                ORT_ARENA_SHARE["saturation_match"]
+            ),
+        )
+    )

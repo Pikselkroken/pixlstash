@@ -761,6 +761,35 @@ def onnx_execution_providers(
     return ["CPUExecutionProvider"]
 
 
+#: Providers that compile the graph for each input shape: Apple's CoreML and
+#: AMD's MIGraphX. A graph whose input shape changes from call to call would
+#: recompile on every call under them.
+SHAPE_COMPILING_PROVIDERS = frozenset(
+    {"CoreMLExecutionProvider", "MIGraphXExecutionProvider"}
+)
+
+
+def without_shape_compiling(providers: list) -> list:
+    """*providers* without :data:`SHAPE_COMPILING_PROVIDERS`.
+
+    For a session whose input shape changes from call to call, such as a
+    decoder's growing sequence or a picture parsed at its own aspect ratio.
+
+    Args:
+        providers: A list from :func:`onnx_execution_providers`.
+
+    Returns:
+        The same list without those providers; the CPU when none is left.
+    """
+    kept = [
+        provider
+        for provider in providers
+        if (provider if isinstance(provider, str) else provider[0])
+        not in SHAPE_COMPILING_PROVIDERS
+    ]
+    return kept or ["CPUExecutionProvider"]
+
+
 #: torch's own default MPS high-water mark, as a multiple of Metal's
 #: recommended working set. It is deliberately *above* the recommendation, and
 #: on an 8 GiB machine 1.7x lands above physical RAM.

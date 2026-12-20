@@ -33,6 +33,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from pixlstash.inference.graphs.segformer import Segformer
 from pixlstash.pixl_logging import get_logger
 from pixlstash.studio_figures import swap
 from pixlstash.utils.image_processing.orientation import exif_transposed
@@ -41,7 +42,6 @@ from pixlstash.utils.insightface_model_utils import (
     ensure_model_pack_available,
     insightface_root,
 )
-from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 
 if TYPE_CHECKING:
     from pixlstash.studio_figures.room import Room
@@ -80,6 +80,7 @@ NUDGE_M, NUDGE_STEP_M, BODY_HALF_M = 0.5, 0.1, 0.25
 NEAR_LEVELS, IN_FRONT_M, HIDDEN_SHARE = 35.0, 0.25, 0.95
 
 CLOTHES_MODEL = "sayeed99/segformer_b3_clothes"
+CLOTHES_REVISION = "6c12f0e4edd353fb65d4e3f9d90fdabaefea6d9e"
 HAIR_CLASSES = (2,)
 FACE_CLASSES = (11,)
 UPPER_CLASSES = (4, 7)
@@ -568,32 +569,21 @@ def _largest(mask: np.ndarray) -> np.ndarray:
     return lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
 
 
-def _clothes_parser():
-    def load():
-        with locked_ml_import():
-            from transformers import (
-                AutoImageProcessor,
-                SegformerForSemanticSegmentation,
-            )  # heavy: only when read
-
-        proc = from_pretrained_local_first(AutoImageProcessor, CLOTHES_MODEL)
-        model = from_pretrained_local_first(
-            SegformerForSemanticSegmentation, CLOTHES_MODEL
-        ).eval()
-        return proc, model
-
-    return _cached("segformer:clothes", load)
+def _clothes_parser() -> Segformer:
+    return _cached(
+        "segformer:clothes",
+        lambda: Segformer.from_hub(
+            CLOTHES_MODEL,
+            CLOTHES_REVISION,
+            "model.safetensors",
+            ["CPUExecutionProvider"],
+        ),
+    )
 
 
 def _parse_clothes(im: Image.Image) -> np.ndarray:
     """The human-parsing class of every pixel of a picture, at the picture's own size."""
-    proc, model = _clothes_parser()
-    with torch.no_grad():
-        lg = model(**proc(images=im, return_tensors="pt")).logits
-        lg = torch.nn.functional.interpolate(
-            lg, size=im.size[::-1], mode="bilinear", align_corners=False
-        )
-    return lg.argmax(1)[0].numpy()
+    return _clothes_parser().parse(im)
 
 
 def _pose_model():

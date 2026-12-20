@@ -390,23 +390,35 @@ def test_a_first_hub_file_download_does_not_hold_the_construction_lock(
     ]
 
 
-def test_a_studio_segformer_load_is_not_inside_the_import_lock(monkeypatch):
-    """The lock is reentrant: a load nested in ``locked_ml_import`` would keep
-    it held through the helper's download."""
+@pytest.mark.parametrize("load", ["segformer", "depth_map", "depth_pro"])
+def test_a_studio_model_download_is_not_inside_the_import_lock(load, monkeypatch):
+    """Wrong if it is: a tagger load waits out the Studio's multi-GB fetch."""
+    from pixlstash.inference import depth
+    from pixlstash.inference.graphs import segformer
     from pixlstash.studio_figures import room
 
     seen = []
 
-    def _load(cls, name, **kwargs):
+    class _Fetched(Exception):
+        pass
+
+    def _fetch(repo_id, filenames, revision):
         seen.append(_lock_held_by_another_thread())
-        return SimpleNamespace(eval=lambda: None)
+        raise _Fetched(repo_id)
 
-    monkeypatch.setattr(room, "from_pretrained_local_first", _load)
+    monkeypatch.setattr(segformer, "hub_files_local_first", _fetch)
+    monkeypatch.setattr(depth, "hub_files_local_first", _fetch)
     monkeypatch.setattr(room, "_models", {})
+    calls = {
+        "segformer": lambda: room._segformer(room.ADE_MODEL),
+        "depth_map": lambda: room.depth_map(None),
+        "depth_pro": lambda: room.depth_pro(None),
+    }
 
-    room._segformer("example/segformer")
+    with pytest.raises(_Fetched):
+        calls[load]()
 
-    assert seen == [False, False]
+    assert seen == [False]
 
 
 def test_a_tagger_load_does_not_wait_for_a_florence_download():

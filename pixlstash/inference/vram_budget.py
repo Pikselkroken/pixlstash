@@ -46,6 +46,8 @@ ORT_ARENA_SHARE = {
     # gate (FLORENCE_PER_IMAGE_VRAM_MB), as they were under torch. Unmeasured
     # on a card: if its arena grows past that, cap it here as WD14's is.
     "florence": None,
+    # None: Saturation Match parses one picture at a time, at most 1024 px.
+    "saturation_match": None,
 }
 
 #: WD14's **process** VRAM in MiB: everything the tagger costs the card once
