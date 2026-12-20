@@ -76,6 +76,7 @@
 // fun"). Fireworks fire ONLY on sticker awards; ordinary decisions get a small
 // tick/glow. Everything is gated behind prefers-reduced-motion.
 import { onUnmounted, ref, watch } from "vue";
+import { reducedMotion } from "../../utils/reducedMotion";
 import ReviewSticker from "./ReviewSticker.vue";
 
 const props = defineProps({
@@ -95,17 +96,6 @@ const MSGS = [
   "Legendary! 🏆",
 ];
 const COLORS = ["#ffd166", "#06d6a0", "#ef476f", "#4cc9f0", "#f78c6b"];
-
-const reducedMotion = ref(false);
-const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
-function onMqChange() {
-  reducedMotion.value = !!mq?.matches;
-}
-if (mq) {
-  onMqChange();
-  mq.addEventListener?.("change", onMqChange);
-}
-onUnmounted(() => mq?.removeEventListener?.("change", onMqChange));
 
 const burst = ref(null);
 const glowKey = ref(0);

@@ -9,6 +9,7 @@ import { onSessionReset } from "../utils/apiClient";
 import { errorMessage } from "../utils/apiError";
 import { useProjectStore } from "./useProjectStore";
 
+const REFRESH_DEBOUNCE_MS = 300;
 const EMPTY = { scenes: [], cast: [], outfits: [], locations: [], props: [] };
 
 export const useStudioStore = defineStore("studio", () => {
@@ -25,6 +26,7 @@ export const useStudioStore = defineStore("studio", () => {
   // clientY, currentTarget }, which the scene's lightbox opens its menu at.
   const takeMenuRequest = ref(null);
   let epoch = 0;
+  let refreshTimer = null;
 
   /** `any`, `none` or a project id: the overview's `project`. */
   const scope = computed(() =>
@@ -60,6 +62,18 @@ export const useStudioStore = defineStore("studio", () => {
     }
   }
 
+  /**
+   * Read the overview again shortly, coalescing a burst of person changes
+   * (a face auto-assignment sends two) into one read.
+   */
+  function refreshSoon() {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      void refresh();
+    }, REFRESH_DEBOUNCE_MS);
+  }
+
   /** Every item by `kind:id`, for the favourites and the lightboxes. */
   const byKey = computed(() => {
     const map = new Map();
@@ -75,6 +89,8 @@ export const useStudioStore = defineStore("studio", () => {
   });
 
   function reset() {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = null;
     epoch += 1;
     overview.value = EMPTY;
     loaded.value = false;
@@ -97,6 +113,7 @@ export const useStudioStore = defineStore("studio", () => {
     scope,
     setScope,
     refresh,
+    refreshSoon,
     byKey,
     reset,
   };
