@@ -2938,8 +2938,8 @@ def test_an_import_stores_an_a1111_pictures_models_and_prompt(tmp_path):
     assert_a1111_columns(picture)
 
 
-def test_an_a1111_picture_handed_back_by_0171_is_read_again(store):
-    """Filed before, with empty columns: migration 0171 clears both markers,
+def test_an_a1111_picture_handed_back_by_0177_is_read_again(store):
+    """Filed before, with empty columns: migration 0177 clears both markers,
     the finder offers it again, and the scan fills the columns and keeps its
     workflow keys."""
     name = write_png(Path(store.image_root), "before.png", parameters=A1111_WITH_A_LORA)
@@ -2952,7 +2952,7 @@ def test_an_a1111_picture_handed_back_by_0171_is_read_again(store):
         picture = session.get(Picture, picture_id)
         picture.comfyui_positive_prompt = None
         picture.comfyui_loras = "[]"
-        # What 0171 writes over the "[]" the old scan left.
+        # What 0177 writes over the "[]" the old scan left.
         picture.comfyui_models = None
         picture.workflow_hash_version = None
         session.commit()
