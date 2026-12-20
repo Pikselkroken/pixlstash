@@ -27,3 +27,7 @@
   The old models, `apple/DepthPro-hf` and
   `depth-anything/Depth-Anything-V2-Small-hf`, are no longer used and can be
   deleted in the Models tab.
+- The Studio's 3D figures no longer need PyTorch. The one-time install for
+  them is now about 1 MB instead of about 500 MB, and each figure is posed
+  in a fraction of a second. Poses can differ slightly from before, mostly
+  in the hands and the standing knee.

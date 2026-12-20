@@ -366,13 +366,13 @@ def _shoot(
     render_base: dict,
     face_base: dict,
 ) -> int:
-    # The body model's packages are imported by `figures` when it first
-    # builds, so they need to be on the path by then.
+    # The pose detector's package is imported by `figures` when it first
+    # loads, so it needs to be on the path by then.
     if not extra.activate():
         raise RuntimeError("The 3D figure packages are not installed.")
-    # Here, not at the top: these import torch, and the server must start
-    # without it (test_server_import_pulls_no_ml_libraries; the routes import
-    # this module).
+    # Here, not at the top: these load ONNX Runtime and scipy, and the server
+    # must start without them (test_server_import_pulls_no_ml_libraries; the
+    # routes import this module).
     from pixlstash.studio_figures import figures, light
     from pixlstash.studio_figures import room as room_mod
 

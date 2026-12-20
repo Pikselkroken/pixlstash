@@ -132,16 +132,26 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         lines = path.read_text().splitlines()
         for number, line in _code_lines(path):
             if re.search(r"\b(InferenceSession|FaceAnalysis)\(", line):
-                window = "\n".join(lines[number - 1 : number + 5])
+                window = [line]
+                # Up to six lines, but stop before the next session call, so
+                # one call's providers never vouch for its neighbour's.
+                for following in lines[number : number + 5]:
+                    if re.search(r"\b(InferenceSession|FaceAnalysis)\(", following):
+                        break
+                    window.append(following)
+                window = "\n".join(window)
                 sites.append((path.relative_to(PACKAGE).as_posix(), number, window))
     by_file = {}
     for rel, number, window in sites:
         by_file.setdefault(rel, []).append((number, window))
     assert set(by_file) == {
         "inference/anime_face_detector.py",
+        "inference/depth.py",
+        "inference/graphs/builder.py",
         "studio_figures/figures.py",
         "studio_figures/swap.py",
         "tagger_plugins/clip_service.py",
+        "tagger_plugins/florence2_runtime.py",
         "tagger_plugins/sbert.py",
         "tagger_plugins/wd14.py",
         "tasks/face_extraction_task.py",
@@ -157,7 +167,7 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
             return "cuda-budgeted"
         if "OpenVINO" in window:
             return "openvino"
-        if "providers=providers" in window:
+        if "providers=providers" in window or "providers=text_providers" in window:
             # Handed a list the shared ladder built. Checked below, at the
             # ladder, rather than guessed at from these six lines.
             return "ladder"
@@ -177,6 +187,47 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     # The Studio's 3D-figure route reads faces on the CPU, as the research did.
     assert kinds["studio_figures/figures.py"] == ["cpu"], kinds
     assert kinds["studio_figures/swap.py"] == ["cpu"], kinds
+    # Florence-2's four graphs take the list florence2.py builds.
+    assert kinds["tagger_plugins/florence2_runtime.py"] == ["ladder"] * 4, kinds
+    florence_source = (PACKAGE / "tagger_plugins" / "florence2.py").read_text()
+    assert "providers = onnx_execution_providers(" in florence_source
+    assert "cuda_options=VramBudget(device).ort_cuda_provider_options(" in (
+        florence_source
+    )
+    assert 'ORT_ARENA_SHARE["florence"]' in florence_source
+    # The depth models and the graphs built from weights (SegFormer, BiSeNet)
+    # take their providers from their callers: each caller asks for the CPU,
+    # or for the ladder with the budget's options.
+    assert kinds["inference/depth.py"] == ["ladder", "ladder"], kinds
+    assert kinds["inference/graphs/builder.py"] == ["ladder"], kinds
+    callers = re.compile(
+        r"(DepthAnything\.from_hub|DepthPro\.from_hub|Segformer\.from_hub"
+        r"|= session)\("
+    )
+    budgeted = set()
+    for path in sorted(PACKAGE.rglob("*.py")):
+        lines = path.read_text().splitlines()
+        for number, line in _code_lines(path):
+            if not callers.search(line) or "def " in line:
+                continue
+            call = "\n".join(lines[number - 1 : number + 5])
+            rel = path.relative_to(PACKAGE).as_posix()
+            if '["CPUExecutionProvider"]' not in call:
+                budgeted.add(rel)
+    assert budgeted == {
+        "image_plugins/built-in/saturation_match.py",
+        "inference/graphs/segformer.py",
+    }, sorted(budgeted)
+    # segformer.py passes on what its own caller gave; Saturation match builds
+    # its list through the ladder with the budget.
+    saturation_source = (
+        PACKAGE / "image_plugins" / "built-in" / "saturation_match.py"
+    ).read_text()
+    assert "onnx_execution_providers(" in saturation_source
+    assert "cuda_options=VramBudget(device).ort_cuda_provider_options(" in (
+        saturation_source
+    )
+    assert 'ORT_ARENA_SHARE["saturation_match"]' in saturation_source
     # And the CUDA FaceAnalysis site's options really come from the budget.
     face_source = (PACKAGE / "tasks" / "face_extraction_task.py").read_text()
     assert "engine.vram_budget.ort_cuda_provider_options(" in face_source

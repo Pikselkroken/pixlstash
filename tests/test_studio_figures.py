@@ -189,7 +189,7 @@ def test_pip_installs_hashed_wheels_without_dependencies(monkeypatch, tmp_path):
     def run(args, env, **_kw):
         seen.update(args=args, env=env)
         site = __import__("pathlib").Path(args[args.index("--target") + 1])
-        (site / "anny").mkdir(parents=True)
+        (site / "rtmlib").mkdir(parents=True)
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(extra.subprocess, "run", run)
@@ -209,7 +209,7 @@ def test_pip_installs_hashed_wheels_without_dependencies(monkeypatch, tmp_path):
     for flag in ("--no-deps", "--only-binary=:all:", "--require-hashes", "--target"):
         assert flag in seen["args"]
     assert "PYTHONPATH" not in seen["env"] and "PIXLSTASH_TEST_TOKEN" not in seen["env"]
-    assert (folder / ".complete").is_file() and (folder / "anny").is_dir()
+    assert (folder / ".complete").is_file() and (folder / "rtmlib").is_dir()
     assert not (tmp_path / "olderpins").exists()
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         ".installing-live",

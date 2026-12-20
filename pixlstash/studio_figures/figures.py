@@ -14,7 +14,8 @@ Everything is fixed code and measurement; no language model is used. Per-scene v
 body's local changes) are passed in as arguments, never kept in module globals, so two builds never share
 state. Only the loaded models are cached for the process.
 
-The optional packages (anny, roma, rtmlib, insightface) are imported inside the functions that need them.
+The optional packages (rtmlib, insightface) are imported inside the functions that need them. The body is
+Anny's, baked into numpy arrays (`body.py`).
 RTMW's keypoints still measure the hair and the coat; they no longer fit the build.
 """
 
@@ -30,11 +31,12 @@ from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-import torch
 from PIL import Image
+from scipy.optimize import least_squares
 
 from pixlstash.inference.graphs.segformer import Segformer
 from pixlstash.pixl_logging import get_logger
+from pixlstash.studio_figures.body import body as _body
 from pixlstash.studio_figures import swap
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.insightface_model_utils import (
@@ -169,50 +171,22 @@ def _cached(key: str, factory):
         return _MODELS[key]
 
 
-def _body_model():
-    """Anny's full-body model with local changes, the one body model of the route."""
-
-    def load():
-        import anny  # optional extra, installed on demand
-
-        return anny.create_fullbody_model(skinning_method="lbs", local_changes="all")
-
-    return _cached("anny", load)
-
-
 def _labels() -> list[str]:
-    return _body_model().bone_labels
+    return _body().bone_labels
 
 
 def _faces_tri() -> np.ndarray:
-    f = _body_model().faces.numpy()
+    f = _body().faces
     return np.concatenate([f[:, [0, 1, 2]], f[:, [0, 2, 3]]])
 
 
-def _forward(ph: dict, lc: dict, rv=None):
-    """Anny forward pass with one body's local changes; rv (rotation vectors per bone) poses it."""
-    m = _body_model()
-    if rv is None:
-        return m(phenotype_kwargs=ph, local_changes_kwargs=lc, return_bone_ends=True)
-    import roma  # optional extra, installed on demand
-
-    R = roma.rotvec_to_rotmat(rv)
-    P = roma.Rigid(R, torch.zeros(len(R), 3, dtype=R.dtype))[None].to_homogeneous()
-    return m(
-        pose_parameters=P,
-        phenotype_kwargs=ph,
-        local_changes_kwargs=lc,
-        return_bone_ends=True,
-    )
-
-
-def _phenotype(p: dict, lc: dict):
+def _phenotype(p: dict):
     """Anny's height phenotype, searched so the rest body is the person's height. Returns (phenotype, rest height)."""
     lo, hi = 0.0, 1.0
     h = 0.0
     for _ in range(18):
         mid = (lo + hi) / 2
-        v = _forward(dict(PHENO, gender=p["gender"], height=mid), lc)["vertices"][0]
+        v = _body().pose(p["gender"], mid)["vertices"]
         h = float(v[:, 2].max() - v[:, 2].min())
         lo, hi = (mid, hi) if h < p["height_m"] else (lo, mid)
     return dict(PHENO, gender=p["gender"], height=(lo + hi) / 2), h
@@ -297,48 +271,48 @@ def _unit(v) -> np.ndarray:
     return v / np.linalg.norm(v)
 
 
-def _pose(p: dict, ph: dict, lc: dict):
-    """Fit the local rotations of OPT_BONES to the targets (Adam on linear-blend skinning). Returns the posed
-    vertices and bone heads with the floor at Z = 0, and the residual of each target bone in metres."""
+def _pose(p: dict, ph: dict):
+    """Fit the local rotations of OPT_BONES to the targets (least squares on linear-blend skinning). Returns the
+    posed vertices and bone heads with the floor at Z = 0, and the residual of each target bone in metres."""
     lab = _labels()
-    rest = _forward(ph, lc)
-    rest_v = rest["vertices"][0].detach().numpy()
-    heads = rest["bone_heads"][0].detach().numpy()
-    tb, tv = _targets(p, rest_v, heads)
-    idx = torch.tensor([lab.index(b) for b in OPT_BONES])
-    x = torch.zeros(len(OPT_BONES), 3, dtype=torch.float64, requires_grad=True)
-    bt = torch.tensor(np.stack([t for t, _ in tb.values()]))
-    bw = torch.tensor([w for _, w in tb.values()], dtype=torch.float64)
-    bi = torch.tensor([lab.index(b) for b in tb])
-    vi = torch.tensor(list(tv))
-    vt = torch.tensor(np.stack([t for t, _ in tv.values()]))
-    vw = torch.tensor([w for _, w in tv.values()], dtype=torch.float64)
-    reg = torch.tensor(
-        [3e-2 if b in STIFF_BONES else 1e-4 for b in OPT_BONES], dtype=torch.float64
-    )
-    opt = torch.optim.Adam([x], lr=0.02)
-    for _ in range(600):
-        rv = torch.zeros(len(lab), 3, dtype=torch.float64).index_put((idx,), x)
-        o = _forward(ph, lc, rv)
-        e_b = ((o["bone_heads"][0][bi] - bt) ** 2).sum(1)
-        e_v = ((o["vertices"][0][vi] - vt) ** 2).sum(1)
-        loss = (bw * e_b).sum() + (vw * e_v).sum() + (reg[:, None] * x**2).sum()
-        opt.zero_grad()
-        loss.backward()
-        opt.step()
-    rv = torch.zeros(len(lab), 3, dtype=torch.float64).index_put((idx,), x.detach())
-    o = _forward(ph, lc, rv)
-    resid = {
-        b: round(
-            float(
-                np.linalg.norm(o["bone_heads"][0][lab.index(b)].detach().numpy() - t)
-            ),
-            4,
+    model = _body()
+    rest = model.rest(ph["gender"], ph["height"])
+    zero = model.pose_rest(rest)
+    tb, tv = _targets(p, zero["vertices"], zero["bone_heads"])
+    idx = np.array([lab.index(b) for b in OPT_BONES])
+    bt = np.stack([t for t, _ in tb.values()])
+    bw = np.sqrt([w for _, w in tb.values()])[:, None]
+    bi = np.array([lab.index(b) for b in tb])
+    vi = np.array(list(tv))
+    vt = np.stack([t for t, _ in tv.values()])
+    vw = np.sqrt([w for _, w in tv.values()])[:, None]
+    reg = np.sqrt([3e-2 if b in STIFF_BONES else 1e-4 for b in OPT_BONES])[:, None]
+
+    def rotvecs(x: np.ndarray) -> np.ndarray:
+        rv = np.zeros((len(lab), 3))
+        rv[idx] = x.reshape(-1, 3)
+        return rv
+
+    def residuals(x: np.ndarray) -> np.ndarray:
+        # The terms whose squares sum to the old Adam loss: weighted bone and vertex distances, and the pull of
+        # each rotation towards rest (stiff for the spine, neck and head).
+        o = model.pose_rest(rest, rotvecs(x), vertices=vi)
+        return np.concatenate(
+            [
+                (bw * (o["bone_heads"][bi] - bt)).ravel(),
+                (vw * (o["vertices"] - vt)).ravel(),
+                (reg * x.reshape(-1, 3)).ravel(),
+            ]
         )
+
+    fit = least_squares(residuals, np.zeros(3 * len(OPT_BONES)), method="lm")
+    o = model.pose_rest(rest, rotvecs(fit.x))
+    resid = {
+        b: round(float(np.linalg.norm(o["bone_heads"][lab.index(b)] - t)), 4)
         for b, (t, _) in tb.items()
     }
-    v = o["vertices"][0].detach().numpy().copy()
-    hb = o["bone_heads"][0].detach().numpy().copy()
+    v = o["vertices"].copy()
+    hb = o["bone_heads"].copy()
     z0 = v[:, 2].min()
     v[:, 2] -= z0
     hb[:, 2] -= z0
@@ -407,9 +381,9 @@ def _region(label: str) -> str:
 
 
 def _dominant_regions(nv: int) -> np.ndarray:
-    m = _body_model()
-    bi = m.vertex_bone_indices.numpy()[:nv]
-    bw = m.vertex_bone_weights.numpy()[:nv]
+    m = _body()
+    bi = m.vertex_bone_indices[:nv]
+    bw = m.vertex_bone_weights[:nv]
     dom = bi[np.arange(nv), bw.argmax(1)]
     return np.array([_region(m.bone_labels[b]) for b in dom])
 
@@ -1022,14 +996,14 @@ def build_figures(
     figures: list[Figure] = []
     for i, p in enumerate(people):
         t0 = time.time()
-        ph, rest_h = _phenotype(p, {})
-        v, hb, resid = _pose(p, ph, {})
+        ph, rest_h = _phenotype(p)
+        v, hb, resid = _pose(p, ph)
         s = p["height_m"] / rest_h
         v, hb = v * s, hb * s
         reg = _dominant_regions(len(v))
         lab = _labels()
-        bi = _body_model().vertex_bone_indices.numpy()[: len(v)]
-        bw = _body_model().vertex_bone_weights.numpy()[: len(v)]
+        bi = _body().vertex_bone_indices[: len(v)]
+        bw = _body().vertex_bone_weights[: len(v)]
         dom = np.array([lab[b] for b in bi[np.arange(len(v)), bw.argmax(1)]])
         soles = {
             sd: float(

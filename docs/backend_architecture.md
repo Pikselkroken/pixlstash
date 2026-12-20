@@ -15760,11 +15760,23 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   does, with `PreviewImage` outputs, so only the finished picture is imported
   (`_import_output_images`) and filed as a still take; a scene deleted
   meanwhile keeps nothing. Everything but the
-  renders runs on the CPU. The body model's packages (anny, roma, trimesh,
-  warp-lang, rtmlib) are not dependencies: `POST /studio/figures/install`
-  (`LOOPBACK_OWNER_ONLY`) pip-installs them, wheels only, hash-pinned,
-  `--no-deps`, into a folder per pin set under the user data dir, which
-  `extra.activate` puts last on `sys.path`.
+  renders runs on the CPU. The body is Anny's (NAVER, Apache-2.0, on
+  MakeHuman's CC0 assets) without Anny, PyTorch or roma: the Studio's one
+  build (fixed age, muscle, weight and proportions) is linear in the height
+  phenotype for each gender, so `scripts/bake_anny_body.py` stores it in
+  `data/studio_figures/anny_body.npz` (0.8 MB, float32) as the body at
+  height 0 and its change per unit of height, with the rig, skinning weights
+  and faces. `studio_figures/body.py` poses it as Anny's `local-bone`
+  parameterisation with Blender bone frames does, to 2e-7 m of Anny's own
+  output (`tests/test_studio_figures_body_model.py`). The pose fit is
+  `scipy.optimize.least_squares` (Levenberg-Marquardt) on the old Adam loss's
+  terms, about 0.2 s instead of 11 s. It meets the same targets; it settles
+  further where only the weak pull to rest holds the pose (the hands' roll,
+  the standing knee), up to 4 cm from where 600 Adam steps had stopped. The
+  pose detector's package (rtmlib) is not a dependency:
+  `POST /studio/figures/install` (`LOOPBACK_OWNER_ONLY`) pip-installs it,
+  wheels only, hash-pinned, `--no-deps`, into a folder per pin set under the
+  user data dir, which `extra.activate` puts last on `sys.path`.
 - **No Workbench.** The Workbench (a set per project that takes landed on)
   was taken out. A library that had one keeps it as a plain picture set; its
   `studio_item` row of kind `workbench` is read by nothing, since the
