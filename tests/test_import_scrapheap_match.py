@@ -44,6 +44,7 @@ from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
 from pixlstash.services.import_dedup_service import _has_fine_timestamps
 from pixlstash.tasks import picture_import_task
+from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 
@@ -1076,3 +1077,25 @@ def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
     assert status["imported_count"] == 5, status
     assert batch_sizes == [2, 2, 1], batch_sizes
     assert len(_picture_ids(srv)) == 5
+
+
+# ---------------------------------------------------------------------------
+# What an import leaves behind for the background workers
+# ---------------------------------------------------------------------------
+
+
+def test_one_shot_import_leaves_no_face_watcher_behind(owner_server, monkeypatch):
+    """Nothing waits on a new picture's faces, so the import registers no
+    watcher for them; one left behind goes only when an extraction reports
+    that picture. The import still builds the engine on a vault without one."""
+    srv, client = owner_server
+    # Registered, or the import is refused; idle, so no extraction reports
+    # the new picture.
+    monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
+    assert srv.vault._engine is None
+
+    status = _one_shot_import(client, [("watch.png", _png_bytes((9, 99, 199)))])
+
+    assert status["imported_count"] == 1, status
+    assert srv.vault._planner_watchers == {}
+    assert srv.vault._engine is not None

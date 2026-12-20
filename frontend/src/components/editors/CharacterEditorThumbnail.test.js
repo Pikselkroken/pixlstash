@@ -5,7 +5,7 @@
 // to the automatic choice", and it is NOT sent when nothing was touched - an
 // absent key is what tells the backend to leave an existing pin alone.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createVuetify } from "vuetify";
@@ -24,6 +24,10 @@ vi.mock("../../api/pictures", () => ({
     { id: 11, score: 4 },
     { id: 22, score: 3 },
   ]),
+  getThumbnails: vi.fn().mockResolvedValue({
+    11: { thumbnail: "/pictures/thumbnails/11.webp?v=64x64o3-ab" },
+    22: { thumbnail: "/pictures/thumbnails/22.webp?v=64x48-cd" },
+  }),
 }));
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
@@ -32,11 +36,18 @@ vi.mock("../../utils/apiClient", () => ({
 }));
 
 import { patchCharacter } from "../../api/characters";
+import { getThumbnails } from "../../api/pictures";
 import CharacterEditor from "./CharacterEditor.vue";
 
 const vuetify = createVuetify({
   components: vuetifyComponents,
   directives: vuetifyDirectives,
+});
+
+const mounted = [];
+
+afterEach(() => {
+  while (mounted.length) mounted.pop().unmount();
 });
 
 beforeEach(() => {
@@ -63,6 +74,7 @@ async function openEditor(character) {
       },
     },
   });
+  mounted.push(wrapper);
   await flushPromises();
   return wrapper;
 }
@@ -172,6 +184,30 @@ describe("CharacterEditor - thumbnail pin", () => {
     await wrapper.findAll(".ref-picture-zoom")[0].trigger("click");
     await flushPromises();
     expect(document.querySelector(".ref-preview-overlay")).not.toBeNull();
-    wrapper.unmount();
+  });
+
+  it("shows the server's versioned thumbnail URLs", async () => {
+    // The thumbnail is cached for an hour; without the server's `?v=` a
+    // rotated reference picture keeps its old tile for that long.
+    const wrapper = await openEditor({ id: 99, name: "Alice" });
+    expect(wrapper.find(".ref-picture-thumb").attributes("src")).toBe(
+      "http://x/pictures/thumbnails/11.webp?v=64x64o3-ab",
+    );
+    await wrapper.findAll(".ref-picture-zoom")[0].trigger("click");
+    await flushPromises();
+    expect(document.querySelector(".ref-preview-img").getAttribute("src")).toBe(
+      "http://x/pictures/thumbnails/11.webp?v=64x64o3-ab",
+    );
+  });
+
+  it("shows the reference pictures when the thumbnail batch fails", async () => {
+    getThumbnails.mockRejectedValueOnce(new Error("thumbnail batch failed"));
+    const wrapper = await openEditor({ id: 99, name: "Alice" });
+    const tiles = wrapper.findAll(".ref-picture-thumb");
+    expect(tiles).toHaveLength(2);
+    expect(tiles[0].attributes("src")).toBe(
+      "http://x/pictures/thumbnails/11.webp",
+    );
+    expect(wrapper.find(".ref-pictures-empty").exists()).toBe(false);
   });
 });

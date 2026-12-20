@@ -10,9 +10,11 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 
 const browseFilesystem = vi.fn();
+const fetchFilesystemPlaces = vi.fn();
 vi.mock("../../api/folders", () => ({
   browseFilesystem: (...args) => browseFilesystem(...args),
   createFilesystemFolder: vi.fn(),
+  fetchFilesystemPlaces: (...args) => fetchFilesystemPlaces(...args),
 }));
 
 import FolderBrowser from "./FolderBrowser.vue";
@@ -73,6 +75,8 @@ function selectButton(wrapper) {
 beforeEach(() => {
   browseFilesystem.mockReset();
   browseFilesystem.mockResolvedValue(LISTING);
+  fetchFilesystemPlaces.mockReset();
+  fetchFilesystemPlaces.mockResolvedValue({ drives: [], places: [] });
 });
 
 describe("FolderBrowser in file mode", () => {
@@ -155,5 +159,104 @@ describe("FolderBrowser plain-Enter accept", () => {
       .trigger("click");
     dialog.vm.$emit("accept");
     expect(wrapper.emitted("select")[0]).toEqual(["/home/u/Downloads"]);
+  });
+});
+
+// #3665: on Windows the picker could not leave the drive it opened on. The up
+// row looped at `C:\` and nothing listed the other drives.
+describe("FolderBrowser drives and places", () => {
+  const PLACES = {
+    drives: [
+      { name: "Windows", path: "C:\\", kind: "drive", ready: true, letter: "C:" },
+      { name: "Data", path: "D:\\", kind: "drive", ready: true, letter: "D:" },
+      { name: "DVD drive", path: "F:\\", kind: "disc", ready: false, letter: "F:" },
+    ],
+    places: [
+      { name: "Home", path: "C:\\Users\\me", kind: "home", ready: true },
+    ],
+  };
+
+  function listing(path, parent) {
+    return { path, parent, entries: [] };
+  }
+
+  async function settle(wrapper) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await wrapper.vm.$nextTick();
+  }
+
+  function railItem(wrapper, name) {
+    return wrapper
+      .findAll(".browse-rail-item")
+      .find((item) => item.text().includes(name));
+  }
+
+  beforeEach(() => {
+    fetchFilesystemPlaces.mockResolvedValue(PLACES);
+  });
+
+  it("opens another drive from the rail and marks the drive it is on", async () => {
+    browseFilesystem.mockResolvedValue(listing("C:\\Users\\me\\art", "C:\\Users\\me"));
+    const wrapper = await open();
+    await settle(wrapper);
+
+    expect(railItem(wrapper, "Windows").attributes("aria-current")).toBe("location");
+    expect(railItem(wrapper, "Data").attributes("aria-current")).toBeUndefined();
+    expect(railItem(wrapper, "Data").text()).toContain("D:");
+
+    browseFilesystem.mockResolvedValue(listing("D:\\", null));
+    await railItem(wrapper, "Data").trigger("click");
+    await settle(wrapper);
+
+    expect(browseFilesystem).toHaveBeenLastCalledWith("D:\\", expect.any(Object));
+    expect(railItem(wrapper, "Data").attributes("aria-current")).toBe("location");
+    expect(railItem(wrapper, "Windows").attributes("aria-current")).toBeUndefined();
+  });
+
+  it("marks a place only while the dialog is exactly at it", async () => {
+    browseFilesystem.mockResolvedValue(listing("C:\\Users\\me", "C:\\Users"));
+    const wrapper = await open();
+    await settle(wrapper);
+
+    expect(railItem(wrapper, "Home").attributes("aria-current")).toBe("location");
+    expect(railItem(wrapper, "Windows").attributes("aria-current")).toBeUndefined();
+  });
+
+  it("does not open a drive that is not ready", async () => {
+    const wrapper = await open();
+    await settle(wrapper);
+    browseFilesystem.mockClear();
+
+    const dvd = railItem(wrapper, "DVD drive");
+    expect(dvd.attributes("aria-disabled")).toBe("true");
+    await dvd.trigger("click");
+    expect(browseFilesystem).not.toHaveBeenCalled();
+  });
+
+  it("shows the up row only when the server names a parent", async () => {
+    browseFilesystem.mockResolvedValue(listing("C:\\", null));
+    const wrapper = await open();
+    await settle(wrapper);
+    expect(wrapper.find(".browse-entry--up").exists()).toBe(false);
+
+    browseFilesystem.mockResolvedValue(listing("C:\\Users", "C:\\"));
+    await railItem(wrapper, "Windows").trigger("click");
+    await settle(wrapper);
+
+    browseFilesystem.mockClear();
+    await wrapper.find(".browse-entry--up").trigger("click");
+    expect(browseFilesystem).toHaveBeenCalledWith("C:\\", expect.any(Object));
+  });
+
+  it("still browses when the drives cannot be listed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    fetchFilesystemPlaces.mockRejectedValue(new Error("offline"));
+    const wrapper = await open();
+    await settle(wrapper);
+
+    expect(wrapper.find(".browse-rail").exists()).toBe(false);
+    expect(wrapper.findAll(".browse-entry").length).toBeGreaterThan(0);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

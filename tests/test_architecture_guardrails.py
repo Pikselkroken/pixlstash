@@ -517,10 +517,11 @@ _LABEL_SINK_EXEMPT = {
     ("pixlstash/vault.py", "import_default_data"): (
         "logo / default-data import (new pictures)"
     ),
-    # --- Whole-DB snapshot restore rebuilds every row (CSO-named exempt) ---
+    # --- Per-resource restore: the guard lives in its only caller ---
     ("pixlstash/services/restore/resource_restore.py", "_upsert_rows"): (
-        "whole-DB snapshot restore rebuilds all rows; a locked set is itself "
-        "restored from the snapshot, not mutated in place"
+        "reached only from _restore_resource_from_snapshot, whose writer task "
+        "calls _refuse_changes_to_locked_sets (enforce_pictures_not_locked, "
+        "enforce_set_not_locked) before it restores any parent or row"
     ),
     # NB: characters.py::alter_char now SKIPS the description clear for locked pics
     # (keeps character reassignment + text_embedding invalidation), so it is
@@ -903,7 +904,7 @@ def test_all_routes_declare_access_policy(built_app):
 def test_read_blocked_get_paths_name_declared_owner_class_gets():
     """No entry in ``READ_BLOCKED_GET_PATHS`` may be a path nothing declares.
 
-    The frozenset is matched against ``request.url.path`` exactly, so a typo, a
+    The frozenset is matched against the routed path exactly, so a typo, a
     removed route or a route since loosened leaves a string that silently
     protects nothing while reading as protection. Derived from
     ``ROUTE_POLICIES`` one class wider than the §16.3 locality tier, because the
@@ -1134,6 +1135,7 @@ _COMFYUI_PACK_INDIRECT_CALLS = {
     "/api/v1/characters/1/thumbnail": "GET",
     "/api/v1/picture_sets/1/thumbnail": "GET",
     "/api/v1/comfyui/workflows/convert": "POST",
+    "/api/v1/workflow-operations/1/steps": "POST",
     "/api/v1/pictures/likeness-search": "POST",
     "/api/v1/pictures/face-search": "POST",
     "/api/v1/workflows/1/graph": "PUT",
@@ -1863,7 +1865,7 @@ def test_project_references_outside_the_query_chokepoint(built_app):
     2. **READ-reachability, over typed *and* known-opaque project routes.** This is
        the assertion that carries the actual safety argument: the paths yielded by
        the inventory are the same ``/api/v1/…`` strings ``READ_SAFE_POST_PATHS``
-       holds and ``auth.py`` compares ``request.url.path`` against, so a project
+       holds and ``auth.py`` compares the routed path against, so a project
        body field becoming READ-reachable fails here.
     3. Every route with an **opaque** body that a READ token can reach is on a
        hand-vetted list. Nothing can enumerate a ``dict`` body's keys, so this does
@@ -4059,10 +4061,6 @@ def test_sqlite_connection_string_guardrail_has_teeth():
 _DIRECT_CAPTURE_SITES = {
     ("pixlstash/utils/image_processing/video_utils.py", "open_capture"),
     ("pixlstash/utils/image_processing/video_utils.py", "describe"),
-    (
-        "pixlstash/utils/image_processing/video_utils.py",
-        "extract_representative_video_frames",
-    ),
     ("pixlstash/utils/image_processing/image_utils.py", "_frame_count_cached"),
 }
 
@@ -4075,15 +4073,16 @@ def _calls_to(source: str, names: set[str]) -> list[tuple[int, str]]:
     """Return (line, enclosing function) for every ``name(...)`` or
     ``x.name(...)`` call to one of ``names``.
 
-    Calls are matched by name, so an alias (``VC = cv2.VideoCapture``) is
-    not seen.
+    The enclosing function is the outermost one, so a call in a function
+    nested inside an allowed site counts as the site's own. Calls are
+    matched by name, so an alias (``VC = cv2.VideoCapture``) is not seen.
     """
     hits = []
 
     def visit(node, owner):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                visit(child, child.name)
+                visit(child, child.name if owner == "<module>" else owner)
                 continue
             if isinstance(child, ast.Call) and (
                 getattr(child.func, "attr", None) in names
@@ -4096,6 +4095,20 @@ def _calls_to(source: str, names: set[str]) -> list[tuple[int, str]]:
     return hits
 
 
+def _video_capture_offenders(rel: str, source: str) -> list[str]:
+    """Return a line for each VideoCapture call outside the allowed sites and
+    for each frame read inside one."""
+    return [
+        f"  {rel}:{lineno} opens a capture in {owner}"
+        for lineno, owner in _calls_to(source, {"VideoCapture"})
+        if (rel, owner) not in _DIRECT_CAPTURE_SITES
+    ] + [
+        f"  {rel}:{lineno} reads a frame in {owner}"
+        for lineno, owner in _calls_to(source, _FRAME_READS)
+        if (rel, owner) in _DIRECT_CAPTURE_SITES
+    ]
+
+
 def test_video_frames_are_read_through_open_capture():
     """FFmpeg decodes a frame of whatever size the file declares; open_capture
     refuses one larger than Pillow decodes a still. The functions allowed to
@@ -4103,17 +4116,7 @@ def test_video_frames_are_read_through_open_capture():
     offenders = []
     for path in sorted(PIXLSTASH_DIR.rglob("*.py")):
         rel = path.relative_to(REPO_ROOT).as_posix()
-        source = path.read_text("utf-8")
-        offenders += [
-            f"  {rel}:{lineno} opens a capture in {owner}"
-            for lineno, owner in _calls_to(source, {"VideoCapture"})
-            if (rel, owner) not in _DIRECT_CAPTURE_SITES
-        ]
-        offenders += [
-            f"  {rel}:{lineno} reads a frame in {owner}"
-            for lineno, owner in _calls_to(source, _FRAME_READS)
-            if (rel, owner) in _DIRECT_CAPTURE_SITES
-        ]
+        offenders += _video_capture_offenders(rel, path.read_text("utf-8"))
     assert not offenders, (
         "Open a video with VideoUtils.open_capture, which refuses frames "
         "larger than a picture:\n" + "\n".join(offenders)
@@ -4127,6 +4130,28 @@ def test_video_capture_guardrail_has_teeth():
     assert not _calls_to("cap = VideoUtils.open_capture(p)", {"VideoCapture"})
     planted = "def describe(cap):\n    cap.grab(), cap.retrieve(), cap.read()\n"
     assert _calls_to(planted, _FRAME_READS) == [(2, "describe")] * 3
+    planted = (
+        "class VideoUtils:\n"
+        "    def describe(cap):\n"
+        "        def peek():\n"
+        "            return cap.grab()\n"
+    )
+    assert _calls_to(planted, _FRAME_READS) == [(4, "describe")]
+    rel = "pixlstash/utils/image_processing/video_utils.py"
+    planted = (
+        "class VideoUtils:\n"
+        "    def open_capture(p):\n"
+        "        return cv2.VideoCapture(p)\n"
+        "    def describe(p):\n"
+        "        cap = cv2.VideoCapture(p)\n"
+        "        return cap.read()\n"
+        "    def first_frame(p):\n"
+        "        return cv2.VideoCapture(p).read()\n"
+    )
+    assert _video_capture_offenders(rel, planted) == [
+        f"  {rel}:8 opens a capture in first_frame",
+        f"  {rel}:6 reads a frame in describe",
+    ]
 
 
 # ---------------------------------------------------------------------------

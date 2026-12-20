@@ -878,10 +878,12 @@ class TestTheDeclarationContract:
             if policy.library_access is LibraryAccessMode.SWITCH_WRITER
         }
         # discard closes and reopens the active vault, as the switch does, so
-        # it cannot wait behind a read lease either.
+        # it cannot wait behind a read lease either; a dev build's downgrade
+        # closes it and leaves it closed.
         assert writers == {
             ("POST", "/api/v1/libraries/active"),
             ("POST", "/api/v1/libraries/{library_uuid}/discard"),
+            ("POST", "/api/v1/libraries/active/downgrade"),
         }
 
     def test_token_management_is_never_library_independent(self):
