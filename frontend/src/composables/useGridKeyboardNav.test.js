@@ -561,6 +561,19 @@ describe("Escape ladder", () => {
     expect(clearSearchQuery).not.toHaveBeenCalled();
   });
 
+  it("leaves the arrows to go on from the picture that still has focus", () => {
+    // They started again from the first picture, which scrolled a large grid
+    // back to the top.
+    const { handleKeyDown, deps } = makeNav({ cursorIdx: 1 });
+    const tile = document.createElement("div");
+    tile.dataset.pictureId = "b";
+    handleKeyDown(keyEvent({ key: "Escape", target: tile }));
+    expect(deps.cursorIdx.value).toBe(null);
+    handleKeyDown(keyEvent({ key: "ArrowRight", target: tile }));
+    expect(deps.cursorIdx.value).toBe(2);
+    expect(deps.selectedImageIds.value).toEqual(["c"]);
+  });
+
   it("clears a text search once nothing is selected", () => {
     const { handleKeyDown, clearSearchQuery } = makeNav({
       showSelectionBar: false,

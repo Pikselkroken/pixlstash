@@ -315,6 +315,19 @@ export function useGridKeyboardNav(
     );
   }
 
+  /**
+   * The picture whose tile still has focus after Esc dropped the cursor and
+   * the selection, so the arrows go on from there instead of from the first
+   * picture. Null while something is selected: the arrows start from that.
+   */
+  function focusedPictureIndex(target) {
+    if (selectedImageIds.value.length > 0) return null;
+    const id = target?.closest?.("[data-picture-id]")?.dataset.pictureId;
+    if (!id) return null;
+    const idx = allGridImages.value.findIndex((img) => String(img?.id) === id);
+    return idx >= 0 ? idx : null;
+  }
+
   // Clear selection on ESC key
   function handleKeyDown(event) {
     const isEditableElement = (element) => {
@@ -397,7 +410,7 @@ export function useGridKeyboardNav(
       const total = allGridImages.value.length;
       if (total === 0) return;
       const cols = Math.max(1, gridStore.columns || 1);
-      let newIdx = cursorIdx.value;
+      let newIdx = cursorIdx.value ?? focusedPictureIndex(target);
       // Which way the scan runs when the landing cell turns out to be a ghost.
       const travel =
         event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
