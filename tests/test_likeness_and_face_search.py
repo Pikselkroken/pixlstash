@@ -14,6 +14,7 @@ from pixlstash.server import Server
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness
+from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.db_models.tag import Tag
 from pixlstash.routes.pictures import _likeness_search as _likeness_search_module
 from pixlstash.routes import _helpers as search_helpers
@@ -1554,6 +1555,88 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
             session.commit()
 
         server.vault.db.run_task(_drop)
+
+
+def test_the_likeness_sort_keeps_the_folder_and_the_selected_people(set_env):
+    """Sorting by likeness to a person reorders a view and never widens it.
+
+    Every seeded picture has a face, so each view lists the same pictures with
+    and without the sort, on the listing and on the count.
+    """
+    client, server, ids, _sets = set_env
+    people = {}
+    for name in ("Ada", "Bea"):
+        resp = client.post(f"{API_PREFIX}/characters", json={"name": name})
+        assert resp.status_code == 200, resp.text
+        people[name] = resp.json()["character"]["id"]
+    owners = {"m1": "Ada", "m2": "Ada", "m3": "Bea", "near": "Bea", "far": None}
+    for i, (key, name) in enumerate(owners.items()):
+        _add_face_with_features(
+            server, ids[key], people.get(name), _unit([1, i, 0, 0, 0, 0, 0, 0]), 7
+        )
+    # One picture both people are in.
+    _add_face_with_features(
+        server, ids["m1"], people["Bea"], _unit([1, 1, 0, 0, 0, 0, 0, 0]), 8
+    )
+    before = {}
+
+    def _move(session):
+        folder = ReferenceFolder(folder="/photos/trip", label="Trip")
+        session.add(folder)
+        session.flush()
+        for key in ("m1", "near"):
+            picture = session.get(Picture, ids[key])
+            before[key] = picture.file_path
+            picture.file_path = f"/photos/trip/{key}.png"
+            picture.reference_folder_id = folder.id
+        session.commit()
+        return folder.id
+
+    folder_id = server.vault.db.run_task(_move)
+    both = [("character_ids", pid) for pid in sorted(people.values())]
+    views = {
+        "folder": ([("file_path_prefix", "/photos/trip")], ["m1", "near"]),
+        "reference folder": ([("reference_folder_id", folder_id)], ["m1", "near"]),
+        "any of two people": (both, ["m1", "m2", "m3", "near"]),
+        "both people": ([*both, ("character_mode", "intersection")], ["m1"]),
+        "two people in a folder": (
+            [*both, ("file_path_prefix", "/photos/trip")],
+            ["m1", "near"],
+        ),
+    }
+    likeness = [
+        ("sort", "CHARACTER_LIKENESS"),
+        ("reference_character_id", people["Ada"]),
+    ]
+    try:
+        for name, (view, keys) in views.items():
+            expected = sorted(ids[key] for key in keys)
+            for sort in ([], likeness):
+                resp = client.get(
+                    f"{API_PREFIX}/pictures", params=[*view, *sort, ("fields", "id")]
+                )
+                assert resp.status_code == 200, (name, resp.text)
+                assert sorted(row["id"] for row in resp.json()) == expected, (
+                    name,
+                    sort,
+                )
+                resp = client.get(f"{API_PREFIX}/pictures/count", params=[*view, *sort])
+                assert resp.status_code == 200, (name, resp.text)
+                assert resp.json()["count"] == len(expected), (name, sort)
+    finally:
+
+        def _undo(session):
+            for face in session.exec(select(Face).where(Face.face_index.in_([7, 8]))):
+                session.delete(face)
+            for key, path in before.items():
+                picture = session.get(Picture, ids[key])
+                picture.file_path = path
+                picture.reference_folder_id = None
+            session.flush()
+            session.delete(session.get(ReferenceFolder, folder_id))
+            session.commit()
+
+        server.vault.db.run_task(_undo)
 
 
 def test_likeness_groups_in_the_scrapheap_group_only_the_heap():

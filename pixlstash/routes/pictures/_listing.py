@@ -661,6 +661,45 @@ def _variants_run_by(server, workflow_id: str) -> list[str]:
     )
 
 
+def _picture_ids_for_characters(
+    session: Session, ids: list[int], mode: str
+) -> list[int]:
+    """The pictures of several people, combined by *mode* (union, intersection, ...)."""
+    # Fetch picture_ids keyed by character for all chars
+    rows = session.exec(
+        select(Face.character_id, Face.picture_id).where(Face.character_id.in_(ids))
+    ).all()
+    members_by_char: dict[int, set[int]] = {cid: set() for cid in ids}
+    for cid, pid in rows:
+        members_by_char.setdefault(int(cid), set()).add(int(pid))
+    if mode == "intersection":
+        result: set[int] | None = None
+        for cid in ids:
+            current = members_by_char.get(cid, set())
+            result = set(current) if result is None else result & current
+        return list(result or set())
+    if mode == "difference":
+        first = members_by_char.get(ids[0], set())
+        rest: set[int] = set()
+        for cid in ids[1:]:
+            rest |= members_by_char.get(cid, set())
+        return list(first - rest)
+    if mode == "xor":
+        xor_u: set[int] = set()
+        for cid in ids:
+            xor_u |= members_by_char.get(cid, set())
+        xor_i: set[int] | None = None
+        for cid in ids:
+            cur = members_by_char.get(cid, set())
+            xor_i = set(cur) if xor_i is None else xor_i & cur
+        return list(xor_u - (xor_i or set()))
+    # union
+    union: set[int] = set()
+    for cid in ids:
+        union |= members_by_char.get(cid, set())
+    return list(union)
+
+
 def select_pictures_for_listing(
     *,
     server,
@@ -1147,6 +1186,8 @@ def select_pictures_for_listing(
         impossible_sources_value: list[str] | None = None,
         import_source_folder_value: str | None = None,
         imported_since_value: datetime | None = None,
+        file_path_prefix_value: str | None = None,
+        reference_folder_id_value: str | None = None,
         assignment_scope_value: AssignmentScope | None = None,
     ):
         if deleted_only:
@@ -1207,6 +1248,8 @@ def select_pictures_for_listing(
                 and not impossible_sources_value
                 and not import_source_folder_value
                 and imported_since_value is None
+                and file_path_prefix_value is None
+                and reference_folder_id_value is None
             ):
                 return None
             query = select(Picture.id).where(
@@ -1264,8 +1307,13 @@ def select_pictures_for_listing(
             impossible_sources=impossible_sources_value,
             import_source_folder=import_source_folder_value,
             imported_since=imported_since_value,
+            file_path_prefix=file_path_prefix_value,
             apply_deleted_filter=False,
         ).apply(query, stack_scope)
+        if reference_folder_id_value is not None:
+            query = query.where(
+                Picture.reference_folder_id == reference_folder_id_value
+            )
 
         return list(session.exec(query).all())
 
@@ -1335,8 +1383,20 @@ def select_pictures_for_listing(
             impossible_sources_value=impossible_sources,
             import_source_folder_value=query_params.get("import_source_folder"),
             imported_since_value=imported_since,
+            file_path_prefix_value=file_path_prefix,
+            reference_folder_id_value=query_params.get("reference_folder_id"),
             assignment_scope_value=assignment_scope,
         )
+        # As in the listing without this sort: the scrapheap reads no people.
+        if character_id_list and character_id in (None, "") and not only_deleted:
+            people_ids = set(
+                server.vault.db.run_immediate_read_task(
+                    _picture_ids_for_characters, character_id_list, character_mode
+                )
+            )
+            candidate_ids = (
+                people_ids if candidate_ids is None else people_ids & set(candidate_ids)
+            )
         if set_filter_ids:
             set_candidate_ids = server.vault.db.run_immediate_read_task(
                 _set_candidate_ids_for_session
@@ -1686,46 +1746,8 @@ def select_pictures_for_listing(
                     return _empty_result()
             query_params["id"] = picture_ids
         elif character_id_list:
-
-            def get_picture_ids_for_characters(session, ids, mode):
-                # Fetch picture_ids keyed by character for all chars
-                rows = session.exec(
-                    select(Face.character_id, Face.picture_id).where(
-                        Face.character_id.in_(ids)
-                    )
-                ).all()
-                members_by_char: dict[int, set[int]] = {cid: set() for cid in ids}
-                for cid, pid in rows:
-                    members_by_char.setdefault(int(cid), set()).add(int(pid))
-                if mode == "intersection":
-                    result: set[int] | None = None
-                    for cid in ids:
-                        current = members_by_char.get(cid, set())
-                        result = set(current) if result is None else result & current
-                    return list(result or set())
-                if mode == "difference":
-                    first = members_by_char.get(ids[0], set())
-                    rest: set[int] = set()
-                    for cid in ids[1:]:
-                        rest |= members_by_char.get(cid, set())
-                    return list(first - rest)
-                if mode == "xor":
-                    xor_u: set[int] = set()
-                    for cid in ids:
-                        xor_u |= members_by_char.get(cid, set())
-                    xor_i: set[int] | None = None
-                    for cid in ids:
-                        cur = members_by_char.get(cid, set())
-                        xor_i = set(cur) if xor_i is None else xor_i & cur
-                    return list(xor_u - (xor_i or set()))
-                # union
-                union: set[int] = set()
-                for cid in ids:
-                    union |= members_by_char.get(cid, set())
-                return list(union)
-
             picture_ids = server.vault.db.run_immediate_read_task(
-                get_picture_ids_for_characters, character_id_list, character_mode
+                _picture_ids_for_characters, character_id_list, character_mode
             )
             if not picture_ids:
                 return _empty_result()
