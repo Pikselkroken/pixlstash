@@ -109,7 +109,7 @@ def install_fake_windows_security(monkeypatch, overrides=None, *, user: str = ME
         trusted_sqlite, "_windows_create_private_directory", create_directory
     )
     monkeypatch.setattr(trusted_sqlite, "_lock_down_sidecar_by_handle", lock_down)
-    monkeypatch.setattr(trusted_sqlite, "_notices_logged", set())
+    monkeypatch.setattr(trusted_sqlite, "_notices_logged", {})
     seen.created = created
     seen.locked = locked
     return seen

@@ -17,10 +17,8 @@ Two rules under test throughout:
    could not do.
 """
 
-import json
 import re
 import sqlite3
-import struct
 import threading
 import time
 
@@ -39,6 +37,7 @@ from pixlstash.hub.schema import (
     apply_migrations,
     read_schema_version,
 )
+from tests.utils import write_safetensors
 
 SHELF_TABLES = (
     "model_folder",
@@ -1087,9 +1086,9 @@ class TestComponentRoleBackfill:
         (tmp_path / "DiffusionModels").mkdir()
 
         def shelved(name, tensor, file_kind="checkpoint", state="present"):
-            blob = json.dumps({tensor: {"dtype": "F16", "shape": [1]}}).encode()
-            (tmp_path / "DiffusionModels" / name).write_bytes(
-                struct.pack("<Q", len(blob)) + blob
+            write_safetensors(
+                tmp_path / "DiffusionModels" / name,
+                {tensor: {"dtype": "F16", "shape": [1]}},
             )
             model_id = add_model(hub, file_kind=file_kind, sha256=name, kind=None)
             add_file(hub, model_id, folder_id, f"DiffusionModels/{name}", state)
@@ -1129,8 +1128,7 @@ class TestComponentRoleBackfill:
 
         def shelved(name, tensors, file_kind="unknown"):
             header = {t: {"dtype": "F16", "shape": [1]} for t in tensors}
-            blob = json.dumps(header).encode()
-            (tmp_path / name).write_bytes(struct.pack("<Q", len(blob)) + blob)
+            write_safetensors(tmp_path / name, header)
             model_id = add_model(hub, file_kind=file_kind, sha256=name, kind=None)
             add_file(hub, model_id, folder_id, name)
             return model_id
@@ -1168,8 +1166,7 @@ class TestComponentRoleBackfill:
 
         def shelved(name, table, shape, file_kind):
             header = {table: {"dtype": "F16", "shape": shape}}
-            blob = json.dumps(header).encode()
-            (tmp_path / name).write_bytes(struct.pack("<Q", len(blob)) + blob)
+            write_safetensors(tmp_path / name, header)
             model_id = add_model(hub, file_kind=file_kind, sha256=name, kind=None)
             add_file(hub, model_id, folder_id, name)
             return model_id
@@ -1222,8 +1219,7 @@ class TestComponentRoleBackfill:
 
         def shelved(name, table):
             header = {table: {"dtype": "I8", "shape": [248320, 4096]}}
-            blob = json.dumps(header).encode()
-            (tmp_path / name).write_bytes(struct.pack("<Q", len(blob)) + blob)
+            write_safetensors(tmp_path / name, header)
             model_id = add_model(hub, file_kind="checkpoint", sha256=name, kind=None)
             add_file(hub, model_id, folder_id, name)
             return model_id
@@ -1254,8 +1250,7 @@ class TestComponentRoleBackfill:
 
         def shelved(name, tensors, file_kind="unknown"):
             header = {t: {"dtype": "BF16", "shape": [1]} for t in tensors}
-            blob = json.dumps(header).encode()
-            (tmp_path / name).write_bytes(struct.pack("<Q", len(blob)) + blob)
+            write_safetensors(tmp_path / name, header)
             model_id = add_model(hub, file_kind=file_kind, sha256=name, kind=None)
             add_file(hub, model_id, folder_id, name)
             return model_id
@@ -1287,8 +1282,7 @@ class TestComponentRoleBackfill:
 
         def shelved(name, tensors, file_kind="checkpoint"):
             header = {t: {"dtype": "BF16", "shape": [1]} for t in tensors}
-            blob = json.dumps(header).encode()
-            (tmp_path / name).write_bytes(struct.pack("<Q", len(blob)) + blob)
+            write_safetensors(tmp_path / name, header)
             model_id = add_model(hub, file_kind=file_kind, sha256=name, kind=None)
             add_file(hub, model_id, folder_id, name)
             return model_id
@@ -1521,6 +1515,34 @@ def test_data_v11_re_derives_only_the_cached_reference_counts(hub):
     assert dict(
         hub.execute("SELECT topology_hash, traits FROM workflow_topology_core")
     ) == {"t1": None, "t2": "two-pass", "t3": ""}
+    assert hub.execute("PRAGMA user_version").fetchone()[0] == CURRENT_DATA_VERSION
+
+
+def test_only_upgrading_an_existing_hub_tells_the_desktop_shell(
+    hub, monkeypatch, capsys
+):
+    """The desktop shell keeps waiting for a server that prints this record.
+
+    Creating a hub is quick and is not announced, and neither is opening one
+    that is up to date. A backfill on an existing hub is announced, with its
+    end, so a hang after it still reads as one (ServerProcess.ts).
+    """
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    apply_migrations(hub)
+    apply_migrations(hub)
+    assert "PIXLSTASH_LIBRARY_UPGRADE=" not in capsys.readouterr().err
+
+    hub.execute(f"PRAGMA user_version = {CURRENT_DATA_VERSION - 1:d}")
+    hub.commit()
+    apply_migrations(hub)
+
+    lines = capsys.readouterr().err.splitlines()
+    assert [
+        line for line in lines if line.startswith("PIXLSTASH_LIBRARY_UPGRADE=")
+    ] == [
+        "PIXLSTASH_LIBRARY_UPGRADE=started",
+        "PIXLSTASH_LIBRARY_UPGRADE=finished",
+    ]
     assert hub.execute("PRAGMA user_version").fetchone()[0] == CURRENT_DATA_VERSION
 
 

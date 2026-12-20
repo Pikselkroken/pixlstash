@@ -39,8 +39,10 @@ from pixlstash.services.project_membership_service import (
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.utils.query.predicate_filter import (
+    inbox_character_id,
     inbox_cutoff,
     is_truthy_flag,
+    numeric_id,
     parse_colour_entry,
     parse_face_cluster,
     parse_instant,
@@ -118,9 +120,9 @@ def normalise_filter(query: str) -> str:
         SmartFilterError: Nothing that narrows the library is left, the
             rule is larger than :data:`MAX_FILTER_CHARS`, or it holds a value
             the listing refuses: a ``colour`` or tag confidence entry, a date
-            bound, a flag, a score, an ``inbox`` period, a ``set_mode`` or a
-            ``face_cluster`` with its person and threshold (it would fail
-            every refresh, quietly).
+            bound, a flag, a score, a ``character_ids`` person, an ``inbox``
+            period, a ``set_mode`` or a ``face_cluster`` with its person and
+            threshold (it would fail every refresh, quietly).
     """
     if not isinstance(query, str):
         raise SmartFilterError("smart_filter must be a query string")
@@ -152,14 +154,18 @@ def normalise_filter(query: str) -> str:
                     raise SmartFilterError(
                         f"Invalid {key}: must be an integer"
                     ) from exc
+            elif key == "character_ids":
+                if not numeric_id(value):
+                    raise SmartFilterError(
+                        "Invalid character_ids: must be a person's id"
+                    )
             elif key == "inbox":
                 inbox_cutoff(value)
             elif key == "set_mode":
                 normalize_set_mode(value)
             elif key == "face_cluster":
-                # The Inbox is the unassigned view, as the listing reads it.
                 parse_face_cluster(
-                    "UNASSIGNED" if "inbox" in rule else rule.get("character_id"),
+                    inbox_character_id(rule.get("inbox"), rule.get("character_id")),
                     rule["face_cluster"],
                     rule.get("face_cluster_threshold"),
                 )
@@ -315,7 +321,9 @@ def apply_members_in_session(
     ids that joined or left, empty when nothing changed, and commits only then.
 
     ``project_ids`` are the projects ``rule_ids`` were matched in. When the set
-    is no longer in exactly those, nothing is written.
+    is no longer in exactly those, nothing is written. When the set is in
+    projects, a matched picture in none of them is left out, and its rule row
+    leaves.
     """
     picture_set = session.get(PictureSet, set_id)
     if picture_set is None or not picture_set.smart or picture_set.locked:

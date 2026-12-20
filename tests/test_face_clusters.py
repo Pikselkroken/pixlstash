@@ -1,5 +1,6 @@
 """Face clusters, on synthetic embeddings (no server)."""
 
+import tracemalloc
 from types import SimpleNamespace
 
 import numpy as np
@@ -55,6 +56,36 @@ def test_the_planted_centre_is_the_most_central_member():
     scores = [c for _, c in cluster.members]
     assert scores == sorted(scores, reverse=True)
     assert np.allclose(centrality([person, person * 2]), [1.0, 1.0])
+
+
+def test_past_the_bound_a_sample_is_linked_and_the_rest_join_their_group(
+    monkeypatch,
+):
+    """Average linkage holds every pair of faces, so a person with more than
+    ``_MOST_LINKED`` is linked on a sample; the others join the group they are
+    most like, or stay unclustered as a stranger does."""
+    rng = np.random.default_rng(41)
+    looks = [rng.standard_normal(DIM) for _ in range(3)]
+    faces = [
+        (pid, looks[pid % 3] + rng.standard_normal(DIM) * 0.5) for pid in range(1, 301)
+    ]
+    faces += [(pid, rng.standard_normal(DIM)) for pid in range(1001, 1006)]
+    exact_clusters, exact_unclustered = cluster_faces(faces)
+    linked = []
+    real_linkage = face_clusters.linkage
+
+    def counted_linkage(units, **kwargs):
+        linked.append(len(units))
+        return real_linkage(units, **kwargs)
+
+    monkeypatch.setattr(face_clusters, "linkage", counted_linkage)
+    monkeypatch.setattr(face_clusters, "_MOST_LINKED", 60, raising=False)
+    clusters, unclustered = cluster_faces(faces)
+    assert linked == [60]
+    assert unclustered == exact_unclustered == list(range(1001, 1006))
+    assert [[pid for pid, _ in c.members] for c in clusters] == [
+        [pid for pid, _ in c.members] for c in exact_clusters
+    ]
 
 
 def test_ranked_by_likeness_puts_the_centre_first_and_its_twin_above_others():
@@ -115,6 +146,23 @@ def test_a_single_seed_holds_together_perfectly_and_no_seed_is_refused():
     assert cluster.members[0] == (2, pytest.approx(1.0))
     with pytest.raises(ValueError):
         seeded_cluster(faces, [98, 99])
+
+
+def test_cohesion_is_the_mean_pair_likeness_without_a_pair_matrix():
+    """Cohesion is the mean likeness of every two faces, but a likeness matrix
+    of n faces is n * n floats: 128 MB at 4,000."""
+    faces = _faces_of(_person(), range(1, 4001), spread=1.0)
+    units = np.array([vec / np.linalg.norm(vec) for _, vec in faces])
+    n = len(units)
+    expected = ((units @ units.T).sum() - n) / (n * (n - 1))
+    tracemalloc.start()
+    try:
+        cluster, _ = seeded_cluster(faces, range(1, n + 1))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert cluster.cohesion == pytest.approx(expected, abs=1e-12)
+    assert peak < n * n * 8 // 4
 
 
 def test_probable_faces_are_unassigned_look_alikes_on_other_pictures():

@@ -50,6 +50,7 @@ const saved = ref(false);
 const SAVE_DEBOUNCE_MS = 500;
 let saveTimer = null;
 let saveAgain = false;
+let unmounted = false;
 // What this panel last wrote, as JSON: its own echo coming back through
 // `settings` must not reseed the form over an edit typed since.
 let lastSavedJson = null;
@@ -105,6 +106,7 @@ function resetToDefaults() {
 }
 
 onBeforeUnmount(() => {
+  unmounted = true;
   // Closing Settings inside the debounce must not drop the last edit.
   if (saveTimer) {
     clearTimeout(saveTimer);
@@ -215,7 +217,10 @@ async function save() {
     }, 2000);
     if (turnedOnWholeFace) offerFaceCropRetag();
   } catch (e) {
+    console.warn("Could not save the tagger settings.", e);
     saveError.value = errorDetail(e) || "Failed to save settings.";
+    // A save that fails after Settings has closed has no pane left to show it.
+    if (unmounted) useNoticeStore().error("Could not save the tagger settings.");
   } finally {
     saving.value = false;
     if (saveAgain) {

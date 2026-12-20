@@ -30,7 +30,6 @@ import json
 import os
 import shutil
 import sqlite3
-import struct
 from types import SimpleNamespace
 
 import pytest
@@ -48,37 +47,30 @@ from pixlstash.services.run_importer import (
     STATUS_IMPORTED,
     RunImporter,
 )
-from pixlstash.services.stack_detector import set_cover
+from pixlstash.services.stack_detector import repair_stacks, set_cover
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.training_run_folder import read_output_root
 from pixlstash.vault import Vault
+from tests.utils import tensor_entry, write_safetensors
 
 
 class Crash(BaseException):
     """A process death. See the note in ``tests/test_model_move.py``."""
 
 
-def _tensor(shape):
-    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
-
-
 def write_adapter(path, *, name=None, seed=b"", tag_frequency=None):
     """A header-only safetensors with LoRA markers, so it parses as an adapter."""
-    header = {f"blocks.{i}.lora_A.weight": _tensor([8, 16]) for i in range(2)}
-    header["blocks.0.lora_B.weight"] = _tensor([16, 8])
+    header = {f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2)}
+    header["blocks.0.lora_B.weight"] = tensor_entry([16, 8])
     metadata = {"format": "pt"}
     if name:
         metadata["ss_output_name"] = name
     if tag_frequency:
         metadata["ss_tag_frequency"] = json.dumps(tag_frequency)
-    header["__metadata__"] = metadata
-    blob = json.dumps(header).encode("utf-8")
     # The seed goes in the payload, so two steps of one run are two different
     # files. Without it every step would hash identically and `model.sha256`
     # being UNIQUE would collapse the whole run into one row.
-    with open(path, "wb") as handle:
-        handle.write(struct.pack("<Q", len(blob)) + blob + seed)
-    return str(path)
+    return write_safetensors(path, header, metadata, payload=seed)
 
 
 @pytest.fixture
@@ -288,6 +280,65 @@ def test_re_importing_a_run_keeps_the_cover_its_owner_chose(shelf):
     assert after["Clementine_000000250.safetensors"]["stack_position"] == 2
 
 
+def test_a_run_whose_files_are_all_in_another_stack_leaves_no_empty_stack(shelf):
+    first = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], delete_source=False
+    )
+    # A second folder: the same bytes there are the upsert path, and every
+    # row keeps the stack it is in.
+    second = shelf["destination_dir"].parent / "loras-2"
+    second.mkdir()
+    with shelf["hub"].transaction() as conn:
+        second_id = int(
+            conn.execute(
+                "INSERT INTO model_folder (path, kind, movable, created_at) "
+                "VALUES (?, 'user', 'per_item', '2026-08-16T00:00:00+00:00')",
+                (str(second),),
+            ).lastrowid
+        )
+
+    again = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), second_id, delete_source=False
+    )
+
+    assert again.stack_id is None
+    assert [
+        row["id"] for row in shelf["hub"].fetchall("SELECT id FROM adapter_stack")
+    ] == [first.stack_id]
+
+
+def test_a_stack_emptied_mid_import_still_takes_the_runs_next_file(shelf, monkeypatch):
+    """The stack row is written before its first member, and the background
+    duplicate merge can take that member out again before the next file."""
+    import_one = RunImporter._import_one
+    merged = []
+
+    def merged_away_after_the_first(self, *args, **kwargs):
+        outcome = import_one(self, *args, **kwargs)
+        if not merged:
+            merged.append(outcome.model_id)
+            # What `CheckpointHashTask._merge` does to the stack of the row
+            # it merges away.
+            with shelf["hub"].transaction() as conn:
+                conn.execute(
+                    "UPDATE model SET stack_id = NULL, stack_position = NULL "
+                    "WHERE id = ?",
+                    (outcome.model_id,),
+                )
+                repair_stacks(conn, [kwargs["stack_id"]])
+        return outcome
+
+    monkeypatch.setattr(RunImporter, "_import_one", merged_away_after_the_first)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None, 500]
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED] * 2
+    assert report.stack_id is not None
+    second = models(shelf["hub"])["Clementine_000000500.safetensors"]
+    assert second["stack_id"] == report.stack_id
+
+
 def test_an_import_records_trained_provenance_and_the_config_base_model(shelf):
     """``trained`` is the one provenance the scanner never writes, and the run's
     config names a base model the header does not carry - 37 % of real adapters
@@ -415,6 +466,46 @@ def test_delete_after_import_keeps_a_checkpoint_written_again_after_its_copy(
     assert {o.status for o in report.outcomes} == {STATUS_IMPORTED}
     assert final.read_bytes().endswith(b"a longer stretch")
     assert not os.path.exists(shelf["run_dir"] / "Clementine_000000500.safetensors")
+
+
+def test_delete_after_import_keeps_a_checkpoint_its_copy_now_leads_to(
+    shelf, monkeypatch
+):
+    """The run's file goes after the row names the copy. The destination swapped
+    for a link to the run folder by then leaves the row naming the run's file,
+    so removing it would leave the row naming nothing."""
+    destination = shelf["destination_dir"]
+    register = RunImporter._register
+
+    def register_then_a_swap(self, *args, **kwargs):
+        model_id = register(self, *args, **kwargs)
+        os.rename(destination, f"{destination}.real")
+        os.symlink(shelf["run_dir"], destination, target_is_directory=True)
+        return model_id
+
+    monkeypatch.setattr(RunImporter, "_register", register_then_a_swap)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+    assert (shelf["run_dir"] / "Clementine.safetensors").exists()
+    assert_no_dangling_rows(shelf["hub"])
+
+
+def test_delete_after_import_through_a_linked_destination_empties_the_run(shelf):
+    """A destination that is itself a link was resolved when planned, so the
+    copy's folder still leads where the plan found it and the run's file goes."""
+    destination = shelf["destination_dir"]
+    os.rename(destination, f"{destination}.real")
+    os.symlink(f"{destination}.real", destination, target_is_directory=True)
+
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+    assert not (shelf["run_dir"] / "Clementine.safetensors").exists()
 
 
 def test_selecting_steps_takes_only_those(shelf):
@@ -1287,6 +1378,41 @@ def test_a_run_trained_longer_joins_its_stack_and_takes_the_finals_name(shelf):
     assert file_digest(
         str(shelf["destination_dir"] / "Clementine.safetensors")
     ) == file_digest(str(run_dir / "Clementine.safetensors"))
+
+
+def test_a_run_trained_longer_over_two_tied_stacks_joins_the_newest(shelf):
+    """The owner moved one step into a stack made later and unstacked another,
+    so each stack holds one of the run's models."""
+    stand_in, info, run_id = _imported_then_trained_on(shelf)
+    hub = shelf["hub"]
+    with hub.transaction() as conn:
+        newer = conn.execute(
+            "INSERT INTO adapter_stack (name, created_at, updated_at) "
+            "VALUES ('picked steps', '2026-08-10T00:00:00+00:00', "
+            "'2026-08-10T00:00:00+00:00')"
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET stack_id = ?, stack_position = 0 "
+            "WHERE training_run_id = ? AND training_step = 500",
+            (newer, run_id),
+        )
+        conn.execute(
+            "UPDATE model SET stack_id = NULL, stack_position = NULL "
+            "WHERE training_run_id = ? AND training_step = 250",
+            (run_id,),
+        )
+    run_dir = shelf["run_dir"]
+    os.rename(
+        run_dir / "Clementine.safetensors", run_dir / "Clementine_000000750.safetensors"
+    )
+    write_adapter(run_dir / "Clementine.safetensors", seed=b"final-1000")
+
+    result = Vault._import_training_run(
+        stand_in, str(run_dir), {**info, "continued_from_step": 750}
+    )
+
+    assert result["stack_id"] == newer
+    assert _shelf_files(hub, run_id)["Clementine.safetensors"] == (None, 1, newer)
 
 
 def test_a_shelf_rename_its_rows_refuse_is_put_back(shelf):

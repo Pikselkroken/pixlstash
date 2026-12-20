@@ -35,7 +35,6 @@ from pixlstash.hub.workflow_card_reads import (
     run_filed_workflow_ids,
     workflow_of_variant,
 )
-from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.hub.workflow_group_writes import (
     create_manual_workflow,
     set_group_attributes,
@@ -120,6 +119,8 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 from pixlstash.utils.trash_restore import NotInTrash, restore_from_trash
 from pixlstash.services.model_mover import publish_no_clobber
+from pixlstash.utils.service.filter_helpers import GENERATION_DATA_REFUSAL
+from pixlstash.utils.watermark import request_requires_metadata_strip
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX
 
 # ComfyUI workflow-execution orchestration and the output-import pipeline live in
@@ -185,7 +186,6 @@ BUILTIN_RENAMES: dict[str, str] = {
     "Sheet-MiniMax-H3-Image-Reference.json": (
         "MiniMax H3 Image Sheet from Reference (PixlStash).json"
     ),
-    "Upscale-2x-RealESRGAN.json": "RealESRGAN Upscale 2x.json",
 }
 # Built-ins a release took out. A live copy the owner did not edit is hidden;
 # one they edited is left on the Workflows page.
@@ -202,11 +202,19 @@ BUILTIN_RETIRED: frozenset[str] = frozenset(
         # 30 steps on the MiniMax H3 video model: the MiniMax H3 Image
         # reference sheet draws the same sheet at 6.
         "Sheet-MiniMax-H3-Reference.json",
+        # Upscale... on a picture, and the upscale a Run popup adds, do the
+        # same at the factor and with the model chosen. Under both names it
+        # shipped with.
+        "Upscale-2x-RealESRGAN.json",
+        "RealESRGAN Upscale 2x.json",
     }
 )
 # Prefix on a retired built-in's origin row once it has been handled, so the
 # hide happens once and an owner who shows it again is not overruled.
-_RETIRED_PREFIX = "retired:"
+_RETIRED_PREFIX = "retired-everywhere:"
+# A row under this older prefix had its copy hidden only in the library open
+# at start-up; it is retired once more, so every library hides it.
+_RETIRED_IN_ONE_LIBRARY_PREFIX = "retired:"
 
 
 def _workflow_dirs() -> list[tuple[str, str]]:
@@ -868,16 +876,23 @@ def _keep_builtin_thumbnail(hub, path: str, workflow_id: str) -> None:
 def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
     """Store the shipped built-in at *path* over its stored copy, if untouched.
 
-    The origin row's hash is the file as last filed. A file that still hashes
-    so is the copy already stored: nothing is read beyond it. One a release
-    changed is stored as the workflow's next version (``release``), so the
-    graph it replaces stays restorable and name, defaults, pins, recipes and
-    pictures stay where they are, **only when the current version is still
-    the one filed**. A copy the owner saved over is theirs: it is left alone
-    and logged at every start until they take the new file (remove the
-    workflow and add the built-in back) or go back to the version filed. A
-    copy that already holds the new file just records it. Callers hold
+    The origin row's hash is the file as last filed. One a release changed is
+    stored as the workflow's next version (``release``), so the graph it
+    replaces stays restorable and name, defaults, pins, recipes and pictures
+    stay where they are, **only when the current version is still the one
+    filed**. A copy the owner saved over is theirs: it is left alone and
+    logged at every start until they take the new file (remove the workflow
+    and add the built-in back) or go back to the version filed. A copy that
+    already holds the new file just records it. Callers hold
     ``workflow_inbox.INBOX_LOCK``.
+
+    The hash leaves out PixlStash's own top-level keys
+    (``workflow_bindings.canonical``), so a release that changes only those
+    (a face detailer's ``pixlstash_workflow_type``) is found by comparing
+    them with the copy's. It is stored only while the copy's keys are still
+    those of the version start-up last wrote (:func:`_keys_start_up_wrote`):
+    an owner's save may change those keys and keep the hash, and going back
+    to that version makes the copy untouched again.
 
     Returns:
         The version written, or ``None`` when none was.
@@ -891,10 +906,16 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
     if stored is None:
         return None  # removed by the owner
     workflow_id, filed = stored
+    # The version before anything else is read: a save after this read fails
+    # the store's check, so nothing read below can be out of date.
+    version = workflow_versions.current_version(hub, workflow_id)
     shipped = _load_workflow_json(path)
     shipped_hash = workflow_inbox.content_hash(shipped)
     if shipped_hash == filed:
-        return None
+        keys = _stored_own_keys(hub, workflow_id)
+        written = _keys_start_up_wrote(hub, workflow_id)
+        if keys == _own_keys(shipped) or written is None or keys != written:
+            return None
 
     def record(conn, _version=None):
         workflow_origin.upsert(
@@ -906,10 +927,8 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
             shipped_hash,
         )
 
-    # The version first: a save between these reads fails the store's check.
-    version = workflow_versions.current_version(hub, workflow_id)
     current = workflow_versions.current_content_hash(hub, workflow_id)
-    if current == shipped_hash:
+    if current == shipped_hash and shipped_hash != filed:
         with hub.transaction() as conn:
             record(conn)
         return None
@@ -941,6 +960,56 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
         written,
     )
     return written
+
+
+def _own_keys(document: dict) -> dict:
+    """*document*'s top-level ``pixlstash_`` keys, as a store keeps them:
+    after ``migrate_placeholders``, which may add its bindings."""
+    migrated, _changed = workflow_bindings.migrate_placeholders(document)
+    return {k: v for k, v in migrated.items() if str(k).startswith("pixlstash_")}
+
+
+def _stored_own_keys(hub, workflow_id: str) -> Optional[dict]:
+    """:func:`_own_keys` of *workflow_id*'s current document; ``None`` for no
+    document, or one that is not a JSON object.
+
+    Raises:
+        ValueError: It will not read as JSON.
+    """
+    return _keys_of_row(
+        hub.fetchone(
+            "SELECT document FROM workflow_document WHERE workflow_id = ?",
+            (workflow_id,),
+        )
+    )
+
+
+def _keys_start_up_wrote(hub, workflow_id: str) -> Optional[dict]:
+    """:func:`_own_keys` of the newest version start-up wrote (the built-in
+    as filed, or a release stored over it); ``None`` for none, as for a
+    workflow an older build made, which has no versions: left alone.
+
+    Raises:
+        ValueError: It will not read as JSON.
+    """
+    return _keys_of_row(
+        hub.fetchone(
+            "SELECT document FROM workflow_version WHERE workflow_id = ? "
+            "AND source IN (?, ?) ORDER BY version DESC LIMIT 1",
+            (workflow_id, "builtin", workflow_versions.FROM_RELEASE),
+        )
+    )
+
+
+def _keys_of_row(row) -> Optional[dict]:
+    """:func:`_own_keys` of a row's ``document``; ``None`` for no row, or a
+    document that is not a JSON object.
+
+    Raises:
+        ValueError: It will not read as JSON.
+    """
+    document = json.loads(row[0]) if row is not None else None
+    return _own_keys(document) if isinstance(document, dict) else None
 
 
 def _rename_builtin(hub, old: str, new: str) -> None:
@@ -980,26 +1049,22 @@ def _rename_builtin(hub, old: str, new: str) -> None:
     logger.info("Built-in workflow record %s is now %s.", old, new)
 
 
-def _retire_builtin(hub, name: str) -> None:
-    """Hide a retired built-in's live copy, unless the owner edited it.
+def _retire_builtin(hub, key: str, name: str) -> None:
+    """Hide retired built-in *name*'s live copy, filed under *key*, unless the
+    owner edited it.
 
-    The origin row is re-keyed afterwards so this runs once: a copy the owner
-    shows again stays shown at the next start. Callers hold
-    ``workflow_inbox.INBOX_LOCK``.
+    The hide is the machine-wide one: the release retires the built-in for
+    every library on the hub, and a library where the owner shows it again
+    keeps its own answer. The origin row is re-keyed afterwards so this runs
+    once. Callers hold ``workflow_inbox.INBOX_LOCK``.
     """
-    stored = workflow_origin.stored_with_hash(hub, workflow_origin.BUILTIN_ORIGIN, name)
+    stored = workflow_origin.stored_with_hash(hub, workflow_origin.BUILTIN_ORIGIN, key)
     if stored is None:
         return  # never listed, or already removed by the owner
     workflow_id, filed = stored
     current = workflow_versions.current_content_hash(hub, workflow_id)
     if filed is not None and current == filed:
-        library = LibraryRegistry(hub).active_library()
-        set_group_attributes(
-            hub,
-            workflow_id,
-            hidden=True,
-            library_uuid=library.uuid if library else None,
-        )
+        set_group_attributes(hub, workflow_id, hidden=True)
         logger.info(
             "Hid built-in workflow %s (%s): PixlStash no longer ships it.",
             name,
@@ -1016,7 +1081,7 @@ def _retire_builtin(hub, name: str) -> None:
         workflow_origin.move(
             conn,
             workflow_origin.BUILTIN_ORIGIN,
-            name,
+            key,
             f"{_RETIRED_PREFIX}{name}",
         )
 
@@ -1045,7 +1110,8 @@ def _migrate_builtin_names(hub) -> None:
             )
     for name in sorted(BUILTIN_RETIRED):
         try:
-            _retire_builtin(hub, name)
+            _retire_builtin(hub, name, name)
+            _retire_builtin(hub, f"{_RETIRED_IN_ONE_LIBRARY_PREFIX}{name}", name)
         except sqlite3.Error as exc:
             logger.warning(
                 "Built-in workflow %s could not be retired; the next start "
@@ -1897,6 +1963,7 @@ def _a1111_recipe_payload(recipe: A1111Recipe) -> dict:
         if node_id.startswith("lora_") and w.get("lora_name")
     ]
     checkpoint = widgets.get("checkpoint", {}).get("ckpt_name")
+    seed = _int_or_none(recipe.seed)
     return {
         "available": False,
         # Not ``no_prompt_chunk``: there IS a recipe here, it is simply not a
@@ -1911,7 +1978,9 @@ def _a1111_recipe_payload(recipe: A1111Recipe) -> dict:
         # cannot raise; belt and braces so the two cannot drift apart, since
         # the version of this that trusted `str.isdigit()` was a 500 on a
         # crafted `parameters` chunk.
-        "seed": _int_or_none(recipe.seed),
+        "seed": seed,
+        # The Recipe tab reads the seed from here, as on the ComfyUI branches.
+        "seed_text": None if seed is None else str(seed),
         "models": [checkpoint] if checkpoint else [],
         "loras": [w["lora_name"] for _, w in loras],
         "settings": {k: _a1111_setting(v) for k, v in sampler.items() if v is not None},
@@ -3840,6 +3909,8 @@ def create_router(server) -> APIRouter:
         response_model=ComfyUIPictureWorkflowResponse,
     )
     def get_picture_comfyui_workflow(request: Request, picture_id: str):
+        if request_requires_metadata_strip(request):
+            raise HTTPException(status_code=403, detail=GENERATION_DATA_REFUSAL)
         try:
             pic_id = int(picture_id)
         except (TypeError, ValueError):
@@ -3923,6 +3994,8 @@ def create_router(server) -> APIRouter:
             ),
         ),
     ):
+        if request_requires_metadata_strip(request):
+            raise HTTPException(status_code=403, detail=GENERATION_DATA_REFUSAL)
         try:
             pic_id = int(picture_id)
         except (TypeError, ValueError):

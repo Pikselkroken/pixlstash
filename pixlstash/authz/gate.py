@@ -84,7 +84,8 @@ from pixlstash.authz.policy import (
     validate_policy_declarations,
 )
 from pixlstash.authz.registry import CONDITIONALLY_MOUNTED_ROUTES, ROUTE_POLICIES
-from pixlstash.route_inventory import iter_api_route_contexts
+from pixlstash.route_inventory import iter_api_query_params, iter_api_route_contexts
+from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_character_ids
 
 if TYPE_CHECKING:
     from pixlstash.auth import AuthService
@@ -292,6 +293,7 @@ class AuthzGate:
         undeclared, dead = self.resolve_routes(app)
         authoring_problems = validate_policy_declarations(self._registry)
         authoring_problems += self._scoped_id_param_problems(app)
+        authoring_problems += self._character_query_param_problems(app)
         authoring_problems += self._id_resolver_problems()
         public_drift = self._public_consistency_problems()
 
@@ -522,6 +524,14 @@ class AuthzGate:
             await run_in_threadpool(
                 enforce_similarity_source_scope, self._server, request
             )
+        if _is_resource_scoped(request) and any(
+            param in request.query_params
+            for param in route_policy.character_query_params
+        ):
+            # A set, picture or project token's characters are a database read (D1).
+            await run_in_threadpool(
+                self._enforce_character_query_params, request, route_policy
+            )
 
         policy = route_policy.policy
         if policy in (AccessPolicy.PUBLIC, AccessPolicy.ANY_TOKEN):
@@ -539,6 +549,43 @@ class AuthzGate:
             return
         # *_SCOPED single / body_ids batch / SCOPED_LIST → Step 4 object scoping.
         await self._enforce_scoped_policy(request, route_policy)
+
+    def _enforce_character_query_params(
+        self, request: Request, route_policy: RoutePolicy
+    ) -> None:
+        """Refuse a character id in ``route_policy.character_query_params`` that
+        the resource-scoped token cannot see.
+
+        The token's characters are :func:`fetch_scope_allowed_character_ids`,
+        the visibility the character list routes use. The filter keywords
+        ``ALL`` and ``UNASSIGNED``, and an empty value, name no character and
+        pass. Any other value that is not a number, or names no character,
+        gets the same 403 as one outside the grant, so the refusal does not
+        say whether an id exists.
+        """
+        visible = fetch_scope_allowed_character_ids(self._server, request)
+        for param in route_policy.character_query_params:
+            for raw in request.query_params.getlist(param):
+                if raw in ("", "ALL", "UNASSIGNED"):
+                    continue
+                try:
+                    allowed = int(raw) in visible
+                except ValueError:
+                    allowed = False
+                if not allowed:
+                    logger.warning(
+                        "[authz-gate] scoped token named character %s=%r on %s %s "
+                        "but may see only %d character(s); refusing",
+                        param,
+                        raw,
+                        request.method,
+                        request.url.path,
+                        len(visible),
+                    )
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Token is not authorised for this character",
+                    )
 
     def _admit_comfyui_scope(self, request: Request) -> None:
         """Hold a ComfyUI-scope token to the routes its scope admits (#1811).
@@ -914,6 +961,28 @@ class AuthzGate:
                     problems.append(
                         f"{method} {path}: id_param {route_policy.id_param!r} is "
                         "not a parameter of the route template"
+                    )
+        return problems
+
+    def _character_query_param_problems(self, app) -> list[str]:
+        """Return ``character_query_params`` names their route does not read.
+
+        The gate checks only the names declared, so a misspelt one would leave
+        the person the route reads unchecked.
+        """
+        mounted = {(method, path) for method, path, _ in iter_api_route_contexts(app)}
+        read: dict[tuple[str, str], set[str]] = {}
+        for method, path, name in iter_api_query_params(app):
+            read.setdefault((method, path), set()).add(name)
+        problems: list[str] = []
+        for key, route_policy in self._registry.items():
+            if key not in mounted:
+                continue
+            for name in route_policy.character_query_params:
+                if name not in read.get(key, set()):
+                    problems.append(
+                        f"{key[0]} {key[1]}: character_query_params {name!r} is "
+                        "not a query parameter of the route"
                     )
         return problems
 
