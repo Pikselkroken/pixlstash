@@ -1341,6 +1341,36 @@ def test_delete_forever_still_destroys_everything_it_should(server, tmp_path):
     assert _ledger_flags_for(server, prot_path) == [True]
 
 
+def test_delete_forever_of_a_source_picture_keeps_the_one_made_from_it(
+    server, tmp_path
+):
+    """A generated picture without a face names its source picture for good.
+    Emptying the Scrapheap must delete the source and leave the other alone."""
+    client = _client(server)
+    source_id, source_path = _make_reference_picture(
+        server, str(tmp_path / "source"), "source.png", allow_delete=True
+    )
+    made_id, made_path = _make_reference_picture(
+        server, str(tmp_path / "made"), "made.png", allow_delete=True
+    )
+
+    def _link(session: Session):
+        session.get(Picture, made_id).source_picture_id = source_id
+        session.commit()
+
+    server.vault.db.run_task(_link)
+    assert client.delete(f"/pictures/{source_id}").status_code == 200
+
+    body = _delete_forever(client, False)
+
+    assert body["deleted_count"] == 1, body
+    assert _get_picture(server, source_id) is None
+    assert not os.path.isfile(source_path)
+    made = _get_picture(server, made_id)
+    assert made is not None and made.source_picture_id is None
+    assert os.path.isfile(made_path)
+
+
 def test_delete_forever_drops_the_hold_on_a_picture_it_destroys(server, tmp_path):
     """A picture on an unplugged drive is held while the drive is away, and
     the next picture added can take the destroyed picture's id."""

@@ -48,6 +48,7 @@ from pixlstash.services.snapshot_service import restore_skin_detail_maps
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 from pixlstash.utils.sql_chunking import chunked
 
 from ._models import (
@@ -694,6 +695,7 @@ class FullRestoreMixin:
                                     child_model.picture_id.in_(chunk)
                                 )
                             )
+                    clear_links_to_source_pictures(session, all_drop_ids)
                     dropped = 0
                     for chunk in chunked(all_drop_ids):
                         dropped += session.execute(

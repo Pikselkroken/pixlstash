@@ -69,6 +69,7 @@ from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 from sqlmodel import Session, delete, select
 
 logger = get_logger(__name__)
@@ -1946,6 +1947,7 @@ def create_router(server) -> APIRouter:
             enforce_pictures_not_locked(
                 session, picture_ids, "remove a reference folder"
             )
+            clear_links_to_source_pictures(session, picture_ids)
             for pic in pictures:
                 session.delete(pic)
             session.delete(rf)

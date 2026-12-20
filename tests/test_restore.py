@@ -726,6 +726,27 @@ def test_full_restore_drops_row_for_missing_file(server):
     )
 
 
+def test_full_restore_drops_a_missing_source_picture(server):
+    """The picture made from it still names it, which must not undo the cleanup."""
+    _create_file(server, "made.jpg")
+    source = _add_picture(server, filename="ghost_source.jpg")
+    made = _add_picture(server, filename="made.jpg")
+
+    def _link(session):
+        session.get(Picture, made.id).source_picture_id = source.id
+        session.commit()
+
+    server.vault.db.run_task(_link)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert not report.errors, report.errors
+    assert _get_picture(server, source.id) is None
+    kept = _get_picture(server, made.id)
+    assert kept is not None and kept.source_picture_id is None
+
+
 def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
     """A locked set's membership cannot change, so restore keeps the row of a
     picture it holds though the file is missing; a loose one is still dropped."""
