@@ -556,7 +556,7 @@ async function openLibraryFolder(): Promise<void> {
       imageRoot = await activeLibraryFolder(
         (url, init) => net.fetch(url, init),
         runningServer.url,
-        runningServer.sessionToken,
+        session.defaultSession.cookies,
       );
     } catch (e) {
       console.warn(`[library] could not ask ${runningServer.url} for the active library:`, e);

@@ -13,6 +13,17 @@ import type { Fetcher } from '../setup/ReadLibraryFolder';
 /** The registry listing. Owner only; folder paths are sent to a local caller. */
 const LIBRARIES_PATH = '/api/v1/libraries';
 
+/**
+ * Where the window keeps its session cookie: Electron's `session.cookies`.
+ *
+ * The shell seeds a session at start, but a password change ends every session
+ * and signing in again gives the window a new cookie. So the cookie is read at
+ * each request, not kept from the start.
+ */
+export type SessionCookies = {
+  get(filter: { url: string; name: string }): Promise<Array<{ value: string }>>;
+};
+
 type LibraryListing = {
   libraries?: Array<{ is_active?: boolean; path?: string | null }>;
   importing_path?: string | null;
@@ -31,10 +42,11 @@ type LibraryListing = {
 export async function activeLibraryFolder(
   fetcher: Fetcher,
   baseUrl: string,
-  sessionToken: string,
+  cookies: SessionCookies,
 ): Promise<string | null> {
+  const [session] = await cookies.get({ url: baseUrl, name: 'session_id' });
   const response = await fetcher(`${baseUrl}${LIBRARIES_PATH}`, {
-    headers: { cookie: `session_id=${sessionToken}` },
+    headers: session ? { cookie: `session_id=${session.value}` } : {},
   });
   if (!response.ok) {
     throw new Error(`GET ${LIBRARIES_PATH} answered ${response.status}`);

@@ -193,8 +193,9 @@ two ephemeral signals come from the launcher:
 `image_root` in this file is the library the first run chose, not the library open
 now: switching library in the app changes the hub's active library and leaves the
 file alone. So anything that needs the open library asks the running server.
-Settings → Open library folder reads `GET /api/v1/libraries` over the loopback
-session cookie and opens the active entry's `path`, or `importing_path` while a
+Settings → Open library folder reads `GET /api/v1/libraries` with the session
+cookie the window holds at that moment (a password change ends the seeded
+session, and signing in again replaces the cookie), and opens the active entry's `path`, or `importing_path` while a
 first import runs, the same rule the sidebar uses
 (`electron/src/backend/ActiveLibraryFolder.ts`).
 
