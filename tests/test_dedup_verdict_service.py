@@ -173,6 +173,54 @@ def test_stacking_puts_the_chosen_cover_at_position_zero(server):
     assert other.stack_position == 1
 
 
+def test_stacking_into_an_existing_stack_keeps_its_order(server):
+    """Someone put this stack in order by hand; a duplicate joins at the end."""
+    ids = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "size_bytes": 100},
+            {"pixel_sha": "aaa", "size_bytes": 100},
+            {"pixel_sha": "bbb", "size_bytes": 200},
+            {"pixel_sha": "ccc", "size_bytes": 300},
+        ],
+    )
+    joining, duplicate, third, leader = ids
+    order = [leader, third, duplicate]
+
+    def pre_stack(session):
+        stack = PictureStack(name="by hand")
+        session.add(stack)
+        session.commit()
+        session.refresh(stack)
+        for position, picture_id in enumerate(order):
+            pic = session.get(Picture, picture_id)
+            pic.stack_id = int(stack.id)
+            pic.stack_position = position
+            session.add(pic)
+        session.commit()
+
+    def stacked_order():
+        return sorted(
+            (pid for pid in ids if _picture(server, pid).stack_id is not None),
+            key=lambda pid: _picture(server, pid).stack_position,
+        )
+
+    _run(server, pre_stack)
+    _scan(server)
+    _run(
+        server,
+        verdicts.apply_stack_verdict_in_session,
+        _one_signature(server),
+        leader,
+        [],
+        None,
+    )
+    assert stacked_order() == [*order, joining]
+
+    _run(server, operation_log_service.undo_in_session, None)
+    assert stacked_order() == order
+
+
 def test_stacking_defaults_to_the_server_preselection(server):
     ids = _seed(
         server,

@@ -579,17 +579,30 @@ def _stack_members(
 
     # Pull in every member of any stack this group touches: stacks move as a unit.
     folded_ids = [sid for sid in existing_stack_ids if sid != stack_id]
-    if folded_ids:
+    if existing_stack_ids:
         for pic in session.exec(
-            select(Picture).where(Picture.stack_id.in_(folded_ids))
+            select(Picture).where(Picture.stack_id.in_(existing_stack_ids))
         ).all():
             pictures.setdefault(int(pic.id), pic)
 
-    # The cover sorts ahead of everything so normalize_stack_positions lands it
-    # at position 0 - the leader convention the whole app reads.
-    for pic in pictures.values():
+    # The cover goes first: position 0 is the leader the whole app reads. Behind
+    # it the kept stack stays in its order, then each folded stack in its own,
+    # then the loose pictures.
+    ordered = sorted(
+        pictures.values(),
+        key=lambda pic: (
+            int(pic.id) != cover_picture_id,
+            pic.stack_id != stack_id,
+            pic.stack_id is None,
+            pic.stack_id or 0,
+            pic.stack_position is None,
+            pic.stack_position or 0,
+            int(pic.id),
+        ),
+    )
+    for position, pic in enumerate(ordered):
         pic.stack_id = stack_id
-        pic.stack_position = -1 if int(pic.id) == cover_picture_id else 1
+        pic.stack_position = position
         session.add(pic)
     session.flush()
 
