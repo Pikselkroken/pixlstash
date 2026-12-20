@@ -1548,12 +1548,12 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 13: a share link's crop comes only from a picture whose links
+            # 14: a share link's crop comes only from a picture whose links
             # stay inside the library. (12 cut a photo stored on its side as
             # shown; 11 made the automatic crop the best-ranked picture's face;
             # 10 tightened it to the detector's face box; 9 made it WebP; 8
             # added ``pinned_picture_id``.)
-            thumbnail_cache_version = 13
+            thumbnail_cache_version = 14
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
