@@ -505,6 +505,7 @@ def test_a_tagger_that_cannot_load_fails_the_batch(tmp_path):
         is_loaded=lambda: False,
         files_missing=lambda: False,
         download_due=lambda: False,
+        download_if_due=lambda: None,
         init_or_cpu_fallback=lambda: False,
     )
     inference = SimpleNamespace(
