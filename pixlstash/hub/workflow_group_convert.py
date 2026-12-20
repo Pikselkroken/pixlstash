@@ -1797,6 +1797,7 @@ def _carry_group_state(
     if not keep:
         conn.execute("DELETE FROM workflow_thumbnail WHERE workflow_id = ?", (group,))
         conn.execute("DELETE FROM workflow_group_attr WHERE workflow_id = ?", (group,))
+        _carry_choices(conn, group, heir)
         # Changes that waited unsaved name loaders of the graph this id read
         # off its pictures; an heir may read another, so they go with the id.
         waiting = conn.execute(
@@ -1833,6 +1834,47 @@ def _carry_group_state(
                 dropped,
                 heir,
             )
+
+
+def _carry_choices(conn: sqlite3.Connection, group: str, heir: str) -> None:
+    """Put *heir* in *group*'s place among the favourites and operation menus.
+
+    Moved, not only read through ``workflow_id_successor``: a retired id can
+    come back to life (``revive_workflows``), and would take them with it.
+    """
+    conn.execute(
+        "INSERT OR IGNORE INTO favourite (kind, key, created_at) "
+        "SELECT kind, ?, created_at FROM favourite WHERE kind = 'workflow' AND key = ?",
+        (heir, group),
+    )
+    conn.execute("DELETE FROM favourite WHERE kind = 'workflow' AND key = ?", (group,))
+    for operation, stored, default_id in conn.execute(
+        "SELECT operation, listed, default_id FROM workflow_operation_choice"
+    ).fetchall():
+        try:
+            listed = json.loads(stored)
+        except ValueError as exc:
+            logger.error(
+                "The choice for the %s menu will not read, so workflow %s is not "
+                "replaced by %s in it: %s",
+                operation,
+                group,
+                heir,
+                exc,
+            )
+            continue
+        if group not in listed and default_id != group:
+            continue
+        listed = list(dict.fromkeys(heir if key == group else key for key in listed))
+        conn.execute(
+            "UPDATE workflow_operation_choice SET listed = ?, default_id = ? "
+            "WHERE operation = ?",
+            (
+                json.dumps(listed),
+                heir if default_id == group else default_id,
+                operation,
+            ),
+        )
 
 
 def _run_strength(run, node_id: str):

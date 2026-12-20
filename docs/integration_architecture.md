@@ -1797,7 +1797,8 @@ in the Workflows screen.
   `img2img`, `inpaint`, `outpaint`, `face_detailer`. An operation never chosen for has empty lists.
 - `PUT /workflow-operations/{operation}` replaces one operation's choice and
   answers every operation's. Ids are kept in order, with repeats dropped. An
-  id that names no workflow today is kept, as a favourite's key is. An
+  id that names no workflow today is kept, as a favourite's key is, and both
+  routes answer a retired id as the workflow that took its place. An
   unknown operation, an empty id or more than 500 ids is a 422.
 - `listed` is the owner's own workflows, in menu order. `off` is PixlStash's
   own workflows they switched off: those are listed unless switched off.

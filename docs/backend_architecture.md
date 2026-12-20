@@ -3392,9 +3392,12 @@ switched off), both JSON arrays of workflow ids, and `default_id`. No row
 means the default: PixlStash's own workflows that fit. It is a v2 hub table
 like the rest of the workflow library, read and written by
 `routes/workflow_operations.py` (`GET /workflow-operations`,
-`PUT /workflow-operations/{operation}`, both `owner_only`). Nothing resolves
-an id: one that names nothing today is kept, and the client drops it from the
-menu. Which workflows fit an operation is the client's rule
+`PUT /workflow-operations/{operation}`, both `owner_only`). An id that names
+nothing today is kept, and the client drops it from the menu. When a workflow
+is retired (its base model became known), `_carry_choices` puts its heir in its
+place in `listed` and `default_id`, and a read answers a retired id that an
+earlier build left there as its heir (`workflow_id_successor`). Which workflows
+fit an operation is the client's rule
 (integration §2.3c).
 
 `POST /workflow-operations/{operation}/steps` (`owner_only`, and on the ComfyUI
@@ -12448,9 +12451,12 @@ like every shelf table), read and written by
   `model:<head id>`). Unlike a hide it is not per library: all three are facts
   about the machine. `GET /favourites` answers every key per kind and
   `PUT /favourites` (`{kind, keys, favourite}`) marks or unmarks, answering
-  the same; both `owner_only` (`routes/favourites.py`). Nothing resolves or
+  the same; both `owner_only` (`routes/favourites.py`). Nothing
   purges a key: one that names nothing today is kept, so a favourite comes
-  back with its model. The server stores the choice only; the ranking
+  back with its model. The mark of a retired workflow moves to its heir
+  (`_carry_choices`); one an earlier build left on the retired id is answered
+  as the heir (`workflow_id_successor`), and unmarking the heir drops it. The
+  server stores the choice only; the ranking
   (favourites lead inside each group, never across one) is the client's
   (`favouritesFirst`, exported beside `useFavouritesStore` in `stores/useFavouritesStore.js`, frontend §4).
 - **Clone with new models reads them first.** `propose_companions` lists, ahead

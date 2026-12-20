@@ -16,6 +16,12 @@ vi.mock("../api/workflows", () => ({
   restoreWorkflow: (...args) => restoreWorkflow(...args),
 }));
 
+const listFavourites = vi.fn();
+vi.mock("../api/favourites", () => ({
+  listFavourites: (...args) => listFavourites(...args),
+  setFavourites: vi.fn(),
+}));
+
 import { useWorkflowsStore } from "./useWorkflowsStore";
 import { useOperationStore } from "./useOperationStore";
 import { useFavouritesStore } from "./useFavouritesStore";
@@ -527,6 +533,34 @@ describe("a re-read after the socket missed a regroup", () => {
     await new Promise((resolve) => setTimeout(resolve));
 
     expect(store.selectedKeys).toEqual(["auto:c", "few-but-loved"]);
+  });
+});
+
+describe("a favourite workflow whose id was retired", () => {
+  it("is read again, so its heart is on the heir", async () => {
+    const store = useWorkflowsStore();
+    const favourites = useFavouritesStore();
+    favourites.keys = { model: [], workflow: ["auto:old"], set: [] };
+    listFavourites.mockResolvedValue({
+      model: [],
+      workflow: ["workhorse"],
+      set: [],
+    });
+    listWorkflowCards.mockResolvedValue({
+      cards: CARDS,
+      one_offs: 3,
+      hidden: 1,
+      successors: { "auto:old": "workhorse" },
+    });
+
+    await store.fetchCards();
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(favourites.isFavourite("workflow", "workhorse")).toBe(true);
+    // Nothing retired is left, so the next read of the grid asks for no more.
+    listFavourites.mockClear();
+    await store.fetchCards();
+    expect(listFavourites).not.toHaveBeenCalled();
   });
 });
 

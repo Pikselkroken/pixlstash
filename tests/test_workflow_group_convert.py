@@ -2714,6 +2714,74 @@ def test_an_unknown_family_the_shelf_learns_moves_with_its_state(run_env):
     )
 
 
+def test_a_favourite_and_a_menu_follow_a_workflow_whose_id_changed(run_env):
+    """The owner sets a checkpoint's base model, which gives its automatic
+    workflow a new id: the heart and the operation menu it is in stay on it."""
+    server, owner = run_env.server, run_env.owner
+    hub = server.hub
+    record = record_api_graph(
+        hub,
+        make_graph(ckpt="house-finetune-v31.safetensors", upscale=True),
+        server.vault.library_uuid,
+    )
+    old_id = workflow_of_variant(hub, record.structural_hash)
+    other = "manual:" + "5" * 32
+
+    def favourite(key, on):
+        answer = owner.put(
+            f"{API}/favourites",
+            json={"kind": "workflow", "keys": [key], "favourite": on},
+        )
+        assert answer.status_code == 200, answer.text
+        return answer.json()["workflow"]
+
+    menu = {"listed": [other, old_id], "off": [], "default_id": old_id}
+    assert old_id in favourite(old_id, True)
+    put = owner.put(f"{API}/workflow-operations/img2img", json=menu)
+    assert put.json()["operations"]["img2img"] == menu
+
+    _identify(hub, "house-finetune-v31.safetensors", "31" + "e" * 62)
+    result = convert.reidentify_families(hub)
+    new_id = workflow_of_variant(hub, record.structural_hash)
+    assert result["renamed"][old_id] == new_id != old_id
+
+    marked = owner.get(f"{API}/favourites").json()["workflow"]
+    assert new_id in marked and old_id not in marked
+    stored = owner.get(f"{API}/workflow-operations").json()["operations"]["img2img"]
+    assert stored == {"listed": [other, new_id], "off": [], "default_id": new_id}
+    # The old id comes back to life: the choices stay where they went.
+    with hub.transaction() as conn:
+        conn.execute(
+            "DELETE FROM workflow_id_successor WHERE workflow_id = ?", (old_id,)
+        )
+    marked = owner.get(f"{API}/favourites").json()["workflow"]
+    assert new_id in marked and old_id not in marked
+    kept = owner.get(f"{API}/workflow-operations").json()["operations"]["img2img"]
+    assert kept == stored
+    # Rows an earlier build left on the retired id read as the heir too.
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO workflow_id_successor (workflow_id, successor_id) "
+            "VALUES (?, ?)",
+            (old_id, new_id),
+        )
+        conn.execute("UPDATE favourite SET key = ? WHERE key = ?", (old_id, new_id))
+        conn.execute(
+            "UPDATE workflow_operation_choice SET listed = ?, default_id = ? "
+            "WHERE operation = 'img2img'",
+            (json.dumps(menu["listed"]), old_id),
+        )
+    marked = owner.get(f"{API}/favourites").json()["workflow"]
+    assert new_id in marked and old_id not in marked
+    read = owner.get(f"{API}/workflow-operations").json()["operations"]["img2img"]
+    assert read == stored
+    # The mark was made under the old id, and the heart still comes off.
+    assert new_id not in favourite(new_id, False)
+    # A tab that has not heard of the change still names the old id.
+    assert new_id in favourite(old_id, True)
+    assert new_id not in favourite(old_id, False)
+
+
 def _share_an_unknown_workflow(hub, library, moving_ckpt, staying_ckpt):
     """Two variants of one topology filed under one unknown family's workflow.
 

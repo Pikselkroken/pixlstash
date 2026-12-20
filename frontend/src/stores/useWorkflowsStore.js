@@ -538,6 +538,9 @@ export const useWorkflowsStore = defineStore("workflows", () => {
           selectedKeys.value = followed;
         }
       }
+      // The server answers a favourite by its workflow's present id, so a
+      // retired one here was read before the regroup.
+      if (favourites.keys.workflow.some((id) => successors[id])) favourites.fetch();
       oneOffs.value = body.one_offs;
       hidden.value = body.hidden;
       loaded.value = true;

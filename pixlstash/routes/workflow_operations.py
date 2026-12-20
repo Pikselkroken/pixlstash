@@ -12,9 +12,10 @@ operation:
 - ``default_id``: the workflow the menu starts on, or null for its first.
 
 Which workflows fit an operation is the client's rule, the same one the
-dialogs apply (``utils/workflowOperations.js``). Nothing here resolves an id:
-an id that names nothing today is kept, as a favourite's key is, and the
-client drops it from the menu.
+dialogs apply (``utils/workflowOperations.js``). An id that names nothing today
+is kept, as a favourite's key is, and the client drops it from the menu. A
+retired id (its base model became known, say) is answered as the workflow that
+took its place.
 
 ``POST /workflow-operations/{operation}/steps`` answers what a graph still lacks
 before the operation can use it (``services/operation_guide.py``): the guide the
@@ -34,6 +35,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from pixlstash.hub.workflow_card_reads import workflow_id_successors
 from pixlstash.hub.workflow_cards import _family_of_name
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.comfyui_link_service import reached_on_the_windows_port
@@ -141,6 +143,7 @@ def list_choices(hub) -> OperationChoices:
     rows = hub.fetchall(
         "SELECT operation, listed, off, default_id FROM workflow_operation_choice"
     )
+    successors = workflow_id_successors(hub)
     for row in rows:
         if row["operation"] not in out:
             logger.warning(
@@ -148,7 +151,7 @@ def list_choices(hub) -> OperationChoices:
             )
             continue
         try:
-            out[row["operation"]] = OperationChoice(
+            choice = OperationChoice(
                 listed=json.loads(row["listed"]),
                 off=json.loads(row["off"]),
                 default_id=row["default_id"],
@@ -160,6 +163,12 @@ def list_choices(hub) -> OperationChoices:
                 row["operation"],
                 exc,
             )
+            continue
+        choice.listed = list(
+            dict.fromkeys(successors.get(key, key) for key in choice.listed)
+        )
+        choice.default_id = successors.get(choice.default_id, choice.default_id)
+        out[row["operation"]] = choice
     return OperationChoices(operations=out)
 
 
