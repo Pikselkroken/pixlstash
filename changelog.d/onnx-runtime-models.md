@@ -31,3 +31,7 @@
   them is now about 1 MB instead of about 500 MB, and each figure is posed
   in a fraction of a second. Poses can differ slightly from before, mostly
   in the hands and the standing knee.
+- The PixlStash tagger now runs on ONNX Runtime. Its tags, scores and
+  anomaly hints are the same as before, and it uses the model you already
+  downloaded. On a GPU it uses more memory per picture, so its batches can be
+  smaller.

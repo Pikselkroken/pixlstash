@@ -1,15 +1,17 @@
 """The hand-built ONNX graphs compute what the PyTorch models computed.
 
-SegFormer and BiSeNet are built from their weights by
-``pixlstash.inference.graphs``. These tests fill both networks with seeded
-random weights, so they need no download, and compare the graphs' logits to
-the outputs ``transformers``' SegFormer and facexlib's BiSeNet gave for the
-same weights and input. Those outputs are stored in
-``regression/onnx_graphs_reference.json``, with each network's weight names,
-shapes and seeds. They were made once with ``transformers`` 5.27 (through a
-saved checkpoint, so the weights carry the names Hub checkpoints use) and with
-the PyTorch BiSeNet ``skin_detail/face_parser.py`` held before it moved to
-ONNX Runtime, filled by :func:`seeded_weights` below.
+SegFormer, BiSeNet and the PixlStash tagger's DINOv3 ViT are built from their
+weights by ``pixlstash.inference.graphs``. These tests fill the networks with
+seeded random weights, so they need no download, and compare the graphs'
+outputs to what ``transformers``' SegFormer, facexlib's BiSeNet and the
+PyTorch tagger gave for the same weights and input. Those outputs are stored
+in ``regression/onnx_graphs_reference.json``, with each network's weight
+names, shapes and seeds. They were made once with ``transformers`` 5.27
+(SegFormer through a saved checkpoint, so the weights carry the names Hub
+checkpoints use), with the PyTorch BiSeNet ``skin_detail/face_parser.py`` held
+before it moved to ONNX Runtime, and with the tagger's own PyTorch module
+(``DINOv3ViTModel`` plus its head), filled by :func:`seeded_weights` below.
+The tagger's Grad-CAM maps in that file came from autograd.
 
 The rest covers what runs around the models: the float16 to float32 rewrite
 Depth Pro needs on the CPU, its cached copy, and the pre- and post-processing
@@ -30,6 +32,7 @@ from PIL import Image
 
 from pixlstash.inference import depth
 from pixlstash.inference.graphs import float16
+from pixlstash.inference.graphs import dinov3
 from pixlstash.inference.graphs.bisenet import build_bisenet
 from pixlstash.inference.graphs.builder import session
 from pixlstash.inference.graphs.segformer import build_segformer, upsample_argmax
@@ -143,6 +146,101 @@ def test_bisenet_logits_match_facexlib(reference):
         logits[:, :, ::step, ::step], np.array(case["logits_sample"], np.float32)
     )
     assert np.array_equal(logits.argmax(1)[0], np.array(case["argmax"]))
+
+
+# DINOv3 (the PixlStash tagger) -----------------------------------------
+
+
+def _dinov3(reference) -> tuple[dict, dict[str, np.ndarray]]:
+    case = reference["dinov3_tagger"]
+    return case, seeded_weights(case["shapes"], case["weight_seed"])
+
+
+def test_dinov3_tagger_logits_and_tokens_match_pytorch(reference):
+    """Two inputs, one of them not square: the rotary embedding's grid and the
+    row-major patch order must both be right for the tokens to match."""
+    case, tensors = _dinov3(reference)
+    net = session(dinov3.build_dinov3_tagger(case["config"], tensors), CPU)
+    for expected in case["cases"]:
+        x = seeded_input(expected["input_shape"], expected["input_seed"])
+        cos, sin = dinov3.rope_tables(case["config"], *x.shape[-2:])
+
+        logits, tokens = net.run(
+            ["logits", "tokens"],
+            {"pixel_values": x, "rope_cos": cos, "rope_sin": sin},
+        )
+
+        _assert_logits_match(logits, np.array(expected["logits"], np.float32))
+        assert list(tokens.shape) == expected["tokens_shape"]
+        _assert_logits_match(
+            tokens[:, ::3, ::5], np.array(expected["tokens_sample"], np.float32)
+        )
+
+
+def test_dinov3_tagger_gradcam_matches_autograd(reference):
+    """The closed-form gradient gives the map PyTorch's backward pass gave."""
+    case, tensors = _dinov3(reference)
+    expected = case["gradcam"]
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, CPU)
+    x = seeded_input(expected["input_shape"], expected["input_seed"])
+
+    for label, cam in expected["maps"].items():
+        got = tagger.cam(x, int(label))
+        assert got.shape == (3, 5)  # 48 x 80 pixels in 16 px patches
+        _assert_logits_match(got, np.array(cam))
+
+
+def test_dinov3_tagger_drops_the_padding_it_adds(reference):
+    """A provider that compiles per shape gets full batches; the padded rows'
+    logits never reach the caller."""
+    case, tensors = _dinov3(reference)
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, CPU)
+    x = seeded_input([2, 3, 64, 64], 21)
+
+    padded = tagger.logits(x, pad_to=5)
+
+    assert padded.shape == (2, tagger.num_labels)
+    assert np.allclose(padded, tagger.logits(x), atol=1e-5)
+
+
+def test_a_dinov3_checkpoint_with_a_weight_left_over_is_refused(reference):
+    case, tensors = _dinov3(reference)
+    tensors["classifier.1.weight"] = np.zeros((2,), np.float32)
+
+    with pytest.raises(ValueError, match="classifier.1.weight"):
+        dinov3.build_dinov3_tagger(case["config"], tensors)
+
+
+def test_a_dinov3_checkpoint_missing_a_weight_is_refused(reference):
+    case, tensors = _dinov3(reference)
+    del tensors["features.model.layer.1.layer_scale2.lambda1"]
+
+    with pytest.raises(KeyError, match="layer_scale2"):
+        dinov3.build_dinov3_tagger(case["config"], tensors)
+
+
+@pytest.mark.parametrize(
+    "change", [{"use_gated_mlp": True}, {"hidden_act": "silu"}], ids=str
+)
+def test_a_dinov3_variant_the_graph_does_not_build_is_refused(reference, change):
+    case, tensors = _dinov3(reference)
+
+    with pytest.raises(ValueError, match="not supported"):
+        dinov3.build_dinov3_tagger({**case["config"], **change}, tensors)
+
+
+def test_dinov3_pixel_values_are_normalised_rgb_in_channel_order():
+    """The trainer's transform: RGB, scaled to [0, 1], then ImageNet's mean and
+    deviation per channel. An RGBA picture loses its alpha, not its colour."""
+    colour = (200, 90, 40)
+    image = Image.new("RGBA", (30, 20), colour + (128,))
+
+    values = dinov3.pixel_values([image], (16, 32))
+
+    assert values.shape == (1, 3, 16, 32)
+    assert values.dtype == np.float32
+    expected = (np.array(colour) / 255.0 - dinov3.IMAGE_MEAN) / dinov3.IMAGE_STD
+    assert np.allclose(values[0, :, 7, 11], expected, atol=1e-6)
 
 
 # float16 -----------------------------------------------------------------

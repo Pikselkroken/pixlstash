@@ -41,7 +41,6 @@ from pixlstash.inference.vram_budget import (
     PIXLSTASH_TAGGER_CUDA_BASE_MB,
     PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB,
     PIXLSTASH_TAGGER_MPS_BASE_MB,
-    PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB,
     PIXLSTASH_TAGGER_MPS_PER_ITEM_MB,
     VramBudget,
 )
@@ -581,7 +580,7 @@ def test_the_tagger_memory_model_follows_the_device():
     """700 + 90n is a CUDA figure and was being charged on Apple Silicon."""
     assert _workflow_on(MPS)._pixlstash_tagger_memory_model() == (
         PIXLSTASH_TAGGER_MPS_BASE_MB,
-        PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB,  # the tagger runs fp16 on MPS
+        PIXLSTASH_TAGGER_MPS_PER_ITEM_MB,
     )
     assert _workflow_on(CUDA)._pixlstash_tagger_memory_model() == (
         PIXLSTASH_TAGGER_CUDA_BASE_MB,
@@ -589,27 +588,21 @@ def test_the_tagger_memory_model_follows_the_device():
     )
 
 
-def test_the_mps_model_follows_the_dtype(monkeypatch):
-    """fp16 is most of why a unified-memory machine can afford the batch."""
-    monkeypatch.setattr(
-        "pixlstash.inference.workflows.tagging.supports_fp16", lambda device: False
-    )
-    assert _workflow_on(MPS)._pixlstash_tagger_memory_model() == (
-        PIXLSTASH_TAGGER_MPS_BASE_MB,
-        PIXLSTASH_TAGGER_MPS_PER_ITEM_MB,
-    )
-    assert PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB < PIXLSTASH_TAGGER_MPS_PER_ITEM_MB
+def test_the_cuda_model_covers_the_float32_measurement():
+    """The tagger runs float32 on ONNX Runtime. Its arena grew by about 163 MiB
+    per 576 px picture on the CPU; a card adds the ~400 MiB CUDA context to the
+    345 MiB of float32 weights."""
+    assert PIXLSTASH_TAGGER_CUDA_BASE_MB >= 400 + 345
+    assert PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB >= 163
 
 
 def test_the_mps_model_covers_the_vit_estimate():
     """Anchored on the numbers it was derived from, so an edit cannot drift.
 
-    ConvNeXt measured 1319 / 2347 MiB (fp16 / fp32) on MPS at batch 8; the
-    DINOv3 ViT's unfused attention adds 1216 / 794 MiB at batch 8 on CUDA.
+    ConvNeXt measured 2347 MiB in fp32 on MPS at batch 8; the DINOv3 ViT's
+    unfused attention adds 794 MiB at batch 8 in fp32 on CUDA.
     """
-    fp16 = PIXLSTASH_TAGGER_MPS_BASE_MB + 8 * PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB
     fp32 = PIXLSTASH_TAGGER_MPS_BASE_MB + 8 * PIXLSTASH_TAGGER_MPS_PER_ITEM_MB
-    assert 1319 + 1216 <= fp16 <= (1319 + 1216) * 1.15
     assert 2347 + 794 <= fp32 <= (2347 + 794) * 1.15
 
 

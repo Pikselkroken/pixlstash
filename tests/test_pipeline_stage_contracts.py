@@ -216,10 +216,18 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
                 budgeted.add(rel)
     assert budgeted == {
         "image_plugins/built-in/saturation_match.py",
+        "inference/graphs/dinov3.py",
         "inference/graphs/segformer.py",
     }, sorted(budgeted)
-    # segformer.py passes on what its own caller gave; Saturation match builds
-    # its list through the ladder with the budget.
+    # segformer.py and dinov3.py pass on what their callers gave; Saturation
+    # match and the PixlStash tagger build their lists through the ladder with
+    # the budget.
+    tagger_source = (PACKAGE / "tagger_plugins" / "pixlstash_tagger.py").read_text()
+    assert "return onnx_execution_providers(" in tagger_source
+    assert "cuda_options=VramBudget(device).ort_cuda_provider_options(" in (
+        tagger_source
+    )
+    assert 'ORT_ARENA_SHARE["pixlstash_tagger"]' in tagger_source
     saturation_source = (
         PACKAGE / "image_plugins" / "built-in" / "saturation_match.py"
     ).read_text()

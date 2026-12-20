@@ -258,6 +258,7 @@ Background processing is **data-driven**: each task type has a *finder* that que
 | Text embeddings | SBERT all-MiniLM-L6-v2 on **onnxruntime**, tokenized by **tokenizers** ≥ 0.22 |
 | Segmentation | SegFormer (ADE20K B5, clothes B2, face B3) and facexlib's BiSeNet face parser on **onnxruntime**, as graphs built from their own weights (*Networks built as ONNX graphs* below) |
 | Depth | Depth-Anything-V2-Small and Apple Depth Pro on **onnxruntime**, from the onnx-community exports (`inference/depth.py`) |
+| Anomaly tagging | The PixlStash tagger (DINOv3 ViT-B/16 and a linear head) on **onnxruntime**, as a graph built from its own weights (*Networks built as ONNX graphs* below) |
 
 #### ML import discipline — these libraries are imported *inside functions*
 
@@ -283,13 +284,14 @@ No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_f
 
 #### Networks built as ONNX graphs
 
-SegFormer and the BiSeNet face parser have no ONNX export we can pin, so `pixlstash/inference/graphs/` builds their graphs from the original weights when they load. `builder.GraphBuilder` emits ONNX nodes with `onnx.helper` (opset 17): convolutions with their batch norm folded in, linear layers, LayerNorm, exact GELU, and the bilinear and nearest resizes in PyTorch's two corner conventions. `builder.Weights` reads the checkpoint's own `state_dict` names and refuses a missing weight (`KeyError`) or one the graph never reads (`ValueError`), as `load_state_dict(strict=True)` does. Nothing is converted ahead of time and nothing is written to disk: the session is built from the serialised graph.
+SegFormer, the BiSeNet face parser and the PixlStash tagger have no ONNX export we can pin, so `pixlstash/inference/graphs/` builds their graphs from the original weights when they load. `builder.GraphBuilder` emits ONNX nodes with `onnx.helper` (opset 17): convolutions with their batch norm folded in, linear layers, LayerNorm, exact GELU, and the bilinear and nearest resizes in PyTorch's two corner conventions. `builder.Weights` reads the checkpoint's own `state_dict` names and refuses a missing weight (`KeyError`) or one the graph never reads (`ValueError`), as `load_state_dict(strict=True)` does. Nothing is converted ahead of time and nothing is written to disk: the session is built from the serialised graph.
 
 - **`segformer.py`** follows `transformers`' `SegformerForSemanticSegmentation` in eval mode and reads any SegFormer checkpoint on the Hub, `.safetensors` or `.bin`. `upsample_argmax` brings the quarter-size logits to the picture's size one class at a time with OpenCV, so 150 classes at 24 megapixels never sit in memory at once. Users: the Studio room's floor (`room.py`), its clothes parser (`figures.py`) and the Saturation match plugin, which runs on the GPU providers less the ones that compile per input shape (`accelerator.without_shape_compiling`).
 - **`bisenet.py`** is facexlib's face parser (ResNet-18 context path and feature fusion). Its `.pth` is the pre-1.6 PyTorch format, which `torch.load(weights_only=True)` refuses since torch 2.6. `utils/torch_checkpoint.read_state_dict` reads that format too, with the same refusal of anything but plain tensors.
+- **`dinov3.py`** is the PixlStash tagger: `transformers`' `DINOv3ViTModel` in eval mode (CLS and four register tokens, 2D rotary embedding on the patch tokens only, layer scale) and the trainer's head, `Linear(LayerNorm([CLS, mean patch token]))`. The rotary tables depend only on the patch grid, so `rope_tables` computes them in numpy and they are graph inputs: one graph runs the 576 px full pass and the 512 and 320 px quality crops. The graph also returns the final layer norm's tokens, for Grad-CAM. Between those tokens and a logit there is only a mean, a layer norm and a linear layer, so every patch has the same gradient, and `head_gradient` works it out in closed form. No autograd is needed, and the map is the one PyTorch's backward pass gave. `pixel_values` is the trainer's transform: Pillow's bilinear resize (what torchvision uses for a Pillow picture) and ImageNet's mean and deviation.
 - **`float16.py`** makes a float16 export compute in float32: a `Cast` after each float16 weight, and every float16 type, `Cast` target and constant turned to float32, in subgraphs too. ONNX Runtime's CPU kernels mostly lack float16. The weights stay float16 in the file, so the model stays under protobuf's 2 GB limit. `float32_copy` writes the result once under the user cache dir (`onnx-float32/`, named by repo revision and `CONVERSION_VERSION`), through a temporary file renamed into place.
 - **Depth** (`inference/depth.py`) uses the onnx-community exports as they are, with the processors' pre- and post-processing ported: Depth-Anything's aspect-keeping resize to about 518 px in multiples of 14, and Depth Pro's 1536 px input with its inverse depth resized back and the focal length scaled to the picture's width. Depth Pro loads from its float32 copy with ONNX Runtime's memory arena off: a run peaks at about 6.6 GB with it off and 10.5 GB with it on. It takes about a minute on the CPU, and 4 to 5 times longer than `transformers` ran it in float16 on a CPU with float16 hardware.
-- **Parity.** `tests/test_onnx_graphs.py` fills SegFormer and BiSeNet with seeded random weights and compares their logits to the outputs `transformers` and the PyTorch BiSeNet gave, stored in `tests/regression/onnx_graphs_reference.json`. On the real checkpoints the logits agree to 7e-5 and the class maps on 99.9999 % of pixels; Depth Pro's metric depth agrees to under 1 % (median) and its focal length to 0.4 %.
+- **Parity.** `tests/test_onnx_graphs.py` fills SegFormer, BiSeNet and the tagger with seeded random weights and compares their outputs to what `transformers`, the PyTorch BiSeNet and the PyTorch tagger gave, stored in `tests/regression/onnx_graphs_reference.json`; for the tagger that includes Grad-CAM maps made by autograd. On the real checkpoints the SegFormer and BiSeNet logits agree to 7e-5 and the class maps on 99.9999 % of pixels; Depth Pro's metric depth agrees to under 1 % (median) and its focal length to 0.4 %. The real tagger's scores agree to 8e-6 at 576, 512 and 320 px, its tags are identical on the pictures in `test-data/`, and so are its localisation boxes.
 
 `utils/vram_utils.empty_cuda_cache()` is the shared cache-flush helper and deliberately asks `loaded_module("torch")` instead of importing: if torch was never imported, the process cannot hold CUDA allocations, so there is nothing to free and importing torch to learn that would cost seconds on every teardown.
 
@@ -2605,7 +2607,7 @@ cache and provider answer in the three functions that switch on the name.
 
 | Model | CUDA | Apple Silicon | Notes |
 |---|---|---|---|
-| `pixlstash_tagger` | fp16 | **MPS, fp16** | Measured on the ConvNeXt-B tagger: 23.7x over CPU, fp16 tag-identical to fp32 and to CPU (max confidence drift 0.0019, no label moved >0.01), ~45 % less device memory. The DINOv3 ViT-B/16 that replaced it is tag-identical in fp16 on CUDA against fp32 on CPU (max drift 0.003); its MPS speed and fp16 parity are not yet measured |
+| `pixlstash_tagger` | ONNX CUDA EP, fp32 | **CoreML EP, fp32** | Runs on ONNX Runtime as a graph built from its weights (`inference/graphs/dinov3.py`). On a provider that compiles per input shape (CoreML, MIGraphX) each batch is padded to the batch size, so the provider sees one shape per picture size. The torch path ran fp16 on CUDA and MPS; fp32 costs more memory per picture (see the memory model below). CUDA and CoreML speed are not yet measured. An out-of-memory on the GPU rebuilds the session on the CPU and runs the batch again there |
 | `wd14` | ONNX CUDA EP | **CoreML EP** | 3.4x. `ModelFormat: MLProgram` is mandatory — the provider's `NeuralNetwork` default fails on this model outright |
 | CLIP (`clip_service`) | ONNX CUDA EP | **CoreML EP** | Runs on ONNX Runtime, fp32. Immich's export takes a batch of one at a fixed shape (224 px, 77 tokens), so each half is compiled once and images run one at a time. `tests/regression/clip_reference_vectors.json` holds it to open_clip's vectors within 1e-5 on the CPU. CoreML speed and parity, and the CUDA throughput of batch-of-one, are not yet measured. A failed run on the accelerator moves the service to the CPU |
 | SBERT (`sbert`) | ONNX CUDA EP | **CPU** | Runs on ONNX Runtime. Held on the CPU on a Mac: every batch of texts has a new length, and the CoreML EP compiles a graph per input shape (see InsightFace below). The model is 90 MB. |
@@ -2673,13 +2675,13 @@ library switch do not preload, so neither waits for the models.
 tagger load and the Grad-CAM pass to an `AnomalyRegionTask`
 (`tasks/anomaly_region_task.py`) on the GPU queue at `URGENT` priority and waits
 for it with `submit_and_wait`; the request thread only checks the cache, finds
-the file and decodes it. On the DINOv3 ViT tagger the CAM hooks the encoder's
-final layernorm and reshapes the patch tokens (CLS and the four registers
-dropped) to the `H/16 x W/16` grid. The head mean-pools those tokens, so their
-gradient is the same everywhere and the map is the plain class-activation map of
-that half of the head. This runs on every host, not only Metal: Grad-CAM casts
-the shared tagger to fp32 in place for its backward pass, so on CUDA too a tag
-batch beside it would have met fp32 weights. A request that times out (503
+the file and decodes it. The CAM reads the final layer norm's patch tokens (CLS
+and the four registers dropped) on the `H/16 x W/16` grid. The head mean-pools
+those tokens, so their gradient is the same everywhere and the map is the plain
+class-activation map of that half of the head, worked out in closed form from
+the head's weights (*Networks built as ONNX graphs*). It is one forward pass on
+the shared session and changes nothing on it, so it needs no lock against a tag
+batch. The task still runs on the GPU queue. A request that times out (503
 after 120 s) cancels its task, as every `submit_and_wait` timeout does, so a
 burst of abandoned hints never reaches the worker.
 
@@ -2712,13 +2714,14 @@ unified memory it would hand a small machine half its total RAM. The ceiling the
 slider offers stays `max_vram_budget_gb()`, i.e. Metal's working set, so the
 owner can raise the budget but not past what the driver will honour.
 
-Batch sizing charges a memory model per device *and* per dtype.
-`PIXLSTASH_TAGGER_MPS_*` (450 MB + 340 MB/image, 280 MB/image in fp16) are an
-**estimate** for the DINOv3 ViT tagger: the ConvNeXt tagger's measured MPS peak
-plus what the ViT's unfused attention adds at batch 8 on CUDA, since MPS is
-assumed to materialise the attention matrix. They are kept beside the CUDA pair
-(`700 + 90n`, which the ViT measures under with fused attention) rather than
-replacing it; neither was measured against the other's hardware. **WD14's figures are CUDA
+Batch sizing charges a memory model per device. The tagger runs float32 on
+ONNX Runtime everywhere, with attention unfused. `PIXLSTASH_TAGGER_MPS_*`
+(450 MB + 340 MB/image) are an **estimate**: the ConvNeXt tagger's measured
+fp32 MPS peak plus what the ViT's unfused attention adds at batch 8.
+`PIXLSTASH_TAGGER_CUDA_*` (800 MB + 170 MB/image) are an **estimate** too: the
+graph's arena grew about 160 MB per 576 px picture on the CPU, on top of the
+CUDA context and 345 MB of float32 weights. torch's fp16 path with fused
+attention measured 700 + 90n; neither new pair is measured on its hardware. **WD14's figures are CUDA
 measurements reused unverified on the CoreML path**, where ORT's arena
 accounting is not comparable; the concurrency cap binds first on Apple Silicon,
 but a batch sized from them there is not sized from evidence.

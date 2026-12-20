@@ -1,0 +1,436 @@
+"""The PixlStash anomaly tagger (a DINOv3 ViT with a linear head) as an ONNX graph.
+
+Follows ``transformers``' ``DINOv3ViTModel`` in eval mode with the trainer's
+head on top, and reads the trainer's ``state_dict`` names
+(``features.embeddings.*``, ``features.model.layer.N.*``, ``features.norm.*``,
+``classifier.{0,2}.*``). The head reads ``[CLS, mean patch token]`` of the
+final layer norm's output.
+
+The rotary position embedding depends only on the patch grid, so
+:func:`rope_tables` computes it in numpy and the graph takes it as two inputs.
+One graph then serves every input size.
+
+Grad-CAM needs no autograd here. It reads the final layer norm's patch tokens,
+and between them and the logits there is only a mean, a layer norm and a
+linear layer. So every patch token gets the same gradient, which
+:func:`head_gradient` works out in closed form.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+import onnx
+from PIL import Image
+
+from pixlstash.inference.graphs.builder import GraphBuilder, Weights, session
+from pixlstash.utils.accelerator import SHAPE_COMPILING_PROVIDERS
+
+#: The trainer's normalisation (torchvision's ImageNet values).
+IMAGE_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+IMAGE_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+#: ``nn.LayerNorm``'s default, which the trainer's head uses.
+HEAD_LAYER_NORM_EPS = 1e-5
+
+
+def prefix_tokens(config: dict) -> int:
+    """The CLS token and the register tokens, which come before the patches."""
+    return 1 + int(config.get("num_register_tokens", 0))
+
+
+class Dinov3Tagger:
+    """A loaded tagger checkpoint: its session and its head's weights.
+
+    Attributes:
+        config: The checkpoint's config.
+        num_labels: The width of the head.
+    """
+
+    def __init__(
+        self, config: dict, tensors: dict[str, np.ndarray], providers: list
+    ) -> None:
+        self.config = config
+        self.num_labels = int(tensors["classifier.2.weight"].shape[0])
+        # Kept for Grad-CAM: about 11 MB for 1876 labels.
+        self._head = {
+            "norm_weight": np.asarray(tensors["classifier.0.weight"], np.float32),
+            "linear_weight": np.asarray(tensors["classifier.2.weight"], np.float32),
+        }
+        self._prefix = prefix_tokens(config)
+        self._patch = int(config["patch_size"])
+        self._rope: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+        self._session = session(build_dinov3_tagger(config, tensors), providers)
+
+    @classmethod
+    def from_files(
+        cls, weights_path: str, config_path: str, providers: list
+    ) -> "Dinov3Tagger":
+        """Load a checkpoint from its ``.safetensors`` file and its config."""
+        # Local import: see backend_architecture §3, "ML import discipline".
+        from safetensors.numpy import load_file
+
+        with open(config_path, encoding="utf-8") as fh:
+            config = json.load(fh)
+        return cls(config, load_file(weights_path), providers)
+
+    @property
+    def providers(self) -> list[str]:
+        """The providers ONNX Runtime gave the session."""
+        return self._session.get_providers()
+
+    @property
+    def compiles_per_shape(self) -> bool:
+        """Whether the session's first provider compiles once per input shape.
+
+        CoreML and MIGraphX do. A caller can then pad its batches, so the
+        provider sees one shape per picture size instead of one per batch size.
+        """
+        return self.providers[0] in SHAPE_COMPILING_PROVIDERS
+
+    def logits(self, values: np.ndarray, pad_to: int | None = None) -> np.ndarray:
+        """The logits for a batch from :func:`pixel_values`.
+
+        Args:
+            values: ``(batch, 3, H, W)``.
+            pad_to: Pad the batch with zeros to this many pictures first. The
+                padding's logits are dropped.
+        """
+        count = len(values)
+        if pad_to is not None and pad_to > count:
+            padding = np.zeros((pad_to - count, *values.shape[1:]), values.dtype)
+            values = np.concatenate([values, padding])
+        (logits,) = self._session.run(["logits"], self._feed(values))
+        return logits[:count]
+
+    def cam(self, values: np.ndarray, label: int) -> np.ndarray:
+        """The Grad-CAM map of one label for one picture, ``(rows, cols)``.
+
+        Args:
+            values: ``(1, 3, H, W)`` from :func:`pixel_values`.
+            label: The label's index.
+        """
+        (tokens,) = self._session.run(["tokens"], self._feed(values))
+        height, width = values.shape[-2:]
+        return gradcam(
+            tokens[0],
+            self._head,
+            label,
+            prefix=self._prefix,
+            grid=(height // self._patch, width // self._patch),
+        )
+
+    def _feed(self, values: np.ndarray) -> dict[str, np.ndarray]:
+        size = (int(values.shape[-2]), int(values.shape[-1]))
+        tables = self._rope.get(size)
+        if tables is None:
+            tables = self._rope[size] = rope_tables(self.config, *size)
+        return {"pixel_values": values, "rope_cos": tables[0], "rope_sin": tables[1]}
+
+
+def build_dinov3_tagger(
+    config: dict, tensors: dict[str, np.ndarray]
+) -> onnx.ModelProto:
+    """The graph for one tagger checkpoint.
+
+    Inputs are ``pixel_values`` ``(batch, 3, H, W)`` and the ``rope_cos`` and
+    ``rope_sin`` tables from :func:`rope_tables` for that ``H`` and ``W``.
+    Outputs are ``logits`` ``(batch, labels)`` and ``tokens``, the final layer
+    norm's output ``(batch, prefix + patches, hidden)``.
+
+    Args:
+        config: The checkpoint's ``dinov3_config.json``.
+        tensors: Its ``state_dict``, as numpy arrays.
+
+    Raises:
+        KeyError: A weight the network needs is missing.
+        ValueError: The file holds weights this network does not use, or the
+            config asks for a variant this graph does not build.
+    """
+    if config.get("use_gated_mlp"):
+        raise ValueError("the gated MLP variant of DINOv3 is not supported")
+    if config.get("hidden_act", "gelu") != "gelu":
+        raise ValueError(f"activation {config.get('hidden_act')!r} is not supported")
+    weights = Weights(tensors)
+    hidden = int(config["hidden_size"])
+    heads = int(config["num_attention_heads"])
+    eps = float(config.get("layer_norm_eps", 1e-5))
+
+    g = GraphBuilder()
+    x = g.input("pixel_values", ["batch", 3, "height", "width"])
+    cos = g.input("rope_cos", ["patches", hidden // heads])
+    sin = g.input("rope_sin", ["patches", hidden // heads])
+
+    embed = "features.embeddings"
+    patch = int(config["patch_size"])
+    patches = g.conv(
+        x,
+        weights[f"{embed}.patch_embeddings.weight"],
+        weights[f"{embed}.patch_embeddings.bias"],
+        stride=patch,
+    )
+    patches = g.op(
+        "Transpose", g.op("Reshape", patches, g.ints(0, hidden, -1)), perm=[0, 2, 1]
+    )
+    # CLS and the registers, repeated for each picture in the batch.
+    prefix = np.concatenate(
+        [weights[f"{embed}.cls_token"], weights[f"{embed}.register_tokens"]], axis=1
+    )
+    weights.skip(f"{embed}.mask_token")  # pre-training only
+    batch = g.op("Slice", g.op("Shape", x), g.ints(0), g.ints(1))
+    expanded = g.op(
+        "Expand",
+        g.const(prefix),
+        g.op("Concat", batch, g.ints(prefix.shape[1], hidden), axis=0),
+    )
+    tokens = g.op("Concat", expanded, patches, axis=1)
+
+    for layer in range(int(config["num_hidden_layers"])):
+        tokens = _layer(
+            g,
+            weights,
+            tokens,
+            f"features.model.layer.{layer}",
+            hidden=hidden,
+            heads=heads,
+            prefix=prefix.shape[1],
+            cos=cos,
+            sin=sin,
+            eps=eps,
+        )
+    normed = g.layer_norm(
+        tokens, weights["features.norm.weight"], weights["features.norm.bias"], eps
+    )
+
+    cls = g.op(
+        "Squeeze", g.op("Slice", normed, g.ints(0), g.ints(1), g.ints(1)), g.ints(1)
+    )
+    patch_mean = g.op(
+        "ReduceMean",
+        g.op("Slice", normed, g.ints(prefix.shape[1]), g.ints(2**62), g.ints(1)),
+        axes=[1],  # an attribute until opset 18
+        keepdims=0,
+    )
+    features = g.op("Concat", cls, patch_mean, axis=1)
+    features = g.layer_norm(
+        features,
+        weights["classifier.0.weight"],
+        weights["classifier.0.bias"],
+        HEAD_LAYER_NORM_EPS,
+    )
+    logits = g.linear(
+        features, weights["classifier.2.weight"], weights["classifier.2.bias"]
+    )
+    weights.check_all_used()
+    g.output(logits, "logits", ["batch", "labels"])
+    g.output(normed, "tokens", ["batch", "tokens", hidden])
+    return g.model("dinov3_tagger")
+
+
+def rope_tables(config: dict, height: int, width: int) -> tuple[np.ndarray, np.ndarray]:
+    """The rotary embedding's ``(cos, sin)``, each ``(patches, head_dim)``.
+
+    As ``DINOv3ViTRotaryEmbedding`` in eval mode: patch centres in ``[-1, 1]``,
+    one set of frequencies for rows and one for columns. The training-time
+    shift, jitter and rescale do not apply.
+
+    Args:
+        config: The checkpoint's config.
+        height: The input's height in pixels.
+        width: Its width in pixels.
+    """
+    head_dim = int(config["hidden_size"]) // int(config["num_attention_heads"])
+    patch = int(config["patch_size"])
+    rows, cols = height // patch, width // patch
+    inv_freq = 1.0 / float(config.get("rope_theta", 100.0)) ** np.arange(
+        0, 1, 4 / head_dim, dtype=np.float32
+    )
+    coords_h = np.arange(0.5, rows, dtype=np.float32) / rows
+    coords_w = np.arange(0.5, cols, dtype=np.float32) / cols
+    grid = np.stack(np.meshgrid(coords_h, coords_w, indexing="ij"), axis=-1)
+    coords = 2.0 * grid.reshape(-1, 2) - 1.0
+    angles = (2 * math.pi * coords[:, :, None] * inv_freq[None, None, :]).reshape(
+        len(coords), -1
+    )
+    angles = np.tile(angles, 2).astype(np.float32)
+    return np.cos(angles), np.sin(angles)
+
+
+def pixel_values(images: list[Image.Image], size: tuple[int, int]) -> np.ndarray:
+    """The tagger's input for *images*, resized to ``(height, width)``.
+
+    As the trainer's ``Resize``, ``ToTensor`` and ``Normalize``: Pillow's
+    bilinear resize, which torchvision uses for a Pillow picture, then the
+    ImageNet mean and deviation.
+    """
+    height, width = size
+    batch = np.empty((len(images), 3, height, width), dtype=np.float32)
+    for index, image in enumerate(images):
+        resized = image.convert("RGB").resize((width, height), Image.BILINEAR)
+        array = np.asarray(resized, dtype=np.float32) / 255.0
+        batch[index] = ((array - IMAGE_MEAN) / IMAGE_STD).transpose(2, 0, 1)
+    return batch
+
+
+def head_gradient(
+    features: np.ndarray, head: dict[str, np.ndarray], label: int
+) -> np.ndarray:
+    """The gradient of one label's logit with respect to the head's input.
+
+    The head is ``Linear(LayerNorm(features))``. With ``u = gamma * w`` and
+    ``z`` the normalised features, the gradient is
+    ``(u - mean(u) - z * mean(u * z)) / sigma``.
+
+    Args:
+        features: ``[CLS, mean patch token]`` for one picture, ``(2 * hidden,)``.
+        head: The head's ``norm_weight`` and ``linear_weight``.
+        label: The label's index.
+
+    Returns:
+        The gradient, ``(2 * hidden,)``, in float64.
+    """
+    features = features.astype(np.float64)
+    mean = features.mean()
+    sigma = math.sqrt(float(((features - mean) ** 2).mean()) + HEAD_LAYER_NORM_EPS)
+    normalised = (features - mean) / sigma
+    u = head["norm_weight"].astype(np.float64) * head["linear_weight"][label].astype(
+        np.float64
+    )
+    return (u - u.mean() - normalised * (u * normalised).mean()) / sigma
+
+
+def gradcam(
+    tokens: np.ndarray,
+    head: dict[str, np.ndarray],
+    label: int,
+    *,
+    prefix: int,
+    grid: tuple[int, int],
+) -> np.ndarray:
+    """Grad-CAM on the final layer norm's patch tokens, for one picture.
+
+    The same map the PyTorch hook gave: channel weights are the gradient
+    averaged over the grid, and the map is ``relu(sum_c weight_c * token_c)``.
+
+    Args:
+        tokens: The graph's ``tokens`` output for one picture,
+            ``(prefix + rows * cols, hidden)``.
+        head: The head's weights, as for :func:`head_gradient`.
+        label: The label's index.
+        prefix: How many tokens come before the patches.
+        grid: ``(rows, cols)`` of the patch grid.
+
+    Returns:
+        The unnormalised map, ``(rows, cols)``, in float64.
+    """
+    rows, cols = grid
+    patches = tokens[prefix:].astype(np.float64)
+    if len(patches) != rows * cols:
+        raise ValueError(
+            f"{len(patches)} patch tokens do not fill a {rows}x{cols} grid"
+        )
+    hidden = patches.shape[1]
+    features = np.concatenate([tokens[0].astype(np.float64), patches.mean(0)])
+    # Each patch's share of the mean: the mean half of the gradient over the
+    # patch count. Every patch has the same gradient, so it is also the mean
+    # over the grid that Grad-CAM weights the channels by.
+    weights = head_gradient(features, head, label)[hidden:] / len(patches)
+    cam = np.maximum(patches @ weights, 0.0)
+    return cam.reshape(rows, cols)
+
+
+def _layer(
+    g: GraphBuilder,
+    weights: Weights,
+    tokens: str,
+    prefix_name: str,
+    *,
+    hidden: int,
+    heads: int,
+    prefix: int,
+    cos: str,
+    sin: str,
+    eps: float,
+) -> str:
+    """One ``DINOv3ViTLayer``: pre-norm attention and MLP, each layer-scaled."""
+    head_dim = hidden // heads
+    attn = f"{prefix_name}.attention"
+
+    normed = g.layer_norm(
+        tokens,
+        weights[f"{prefix_name}.norm1.weight"],
+        weights[f"{prefix_name}.norm1.bias"],
+        eps,
+    )
+    split = g.ints(0, -1, heads, head_dim)
+
+    def project(name: str) -> str:
+        bias_name = f"{attn}.{name}.bias"
+        bias = weights[bias_name] if bias_name in weights else None
+        out = g.linear(normed, weights[f"{attn}.{name}.weight"], bias)
+        return g.op("Transpose", g.op("Reshape", out, split), perm=[0, 2, 1, 3])
+
+    query = _rotate(g, project("q_proj"), cos, sin, prefix, head_dim)
+    key = _rotate(g, project("k_proj"), cos, sin, prefix, head_dim)
+    value = project("v_proj")
+    scores = g.op(
+        "Mul",
+        g.op("MatMul", query, g.op("Transpose", key, perm=[0, 1, 3, 2])),
+        g.const(np.float32(head_dim**-0.5)),
+    )
+    context = g.op("MatMul", g.op("Softmax", scores, axis=-1), value)
+    context = g.op(
+        "Reshape",
+        g.op("Transpose", context, perm=[0, 2, 1, 3]),
+        g.ints(0, 0, hidden),
+    )
+    attended = g.linear(
+        context,
+        weights[f"{attn}.o_proj.weight"],
+        weights[f"{attn}.o_proj.bias"] if f"{attn}.o_proj.bias" in weights else None,
+    )
+    attended = g.op(
+        "Mul", attended, g.const(weights[f"{prefix_name}.layer_scale1.lambda1"])
+    )
+    tokens = g.op("Add", tokens, attended)
+
+    normed = g.layer_norm(
+        tokens,
+        weights[f"{prefix_name}.norm2.weight"],
+        weights[f"{prefix_name}.norm2.bias"],
+        eps,
+    )
+    mlp = f"{prefix_name}.mlp"
+    up = g.linear(
+        normed,
+        weights[f"{mlp}.up_proj.weight"],
+        weights[f"{mlp}.up_proj.bias"] if f"{mlp}.up_proj.bias" in weights else None,
+    )
+    down = g.linear(
+        g.gelu(up),
+        weights[f"{mlp}.down_proj.weight"],
+        weights[f"{mlp}.down_proj.bias"]
+        if f"{mlp}.down_proj.bias" in weights
+        else None,
+    )
+    down = g.op("Mul", down, g.const(weights[f"{prefix_name}.layer_scale2.lambda1"]))
+    return g.op("Add", tokens, down)
+
+
+def _rotate(
+    g: GraphBuilder, x: str, cos: str, sin: str, prefix: int, head_dim: int
+) -> str:
+    """``apply_rotary_pos_emb`` on ``(batch, heads, tokens, head_dim)``: the
+    patch tokens turn, the CLS and register tokens do not."""
+    axis = g.ints(2)
+    head = g.op("Slice", x, g.ints(0), g.ints(prefix), axis)
+    patches = g.op("Slice", x, g.ints(prefix), g.ints(2**62), axis)
+    last = g.ints(3)
+    half = head_dim // 2
+    first_half = g.op("Slice", patches, g.ints(0), g.ints(half), last)
+    second_half = g.op("Slice", patches, g.ints(half), g.ints(head_dim), last)
+    rotated = g.op("Concat", g.op("Neg", second_half), first_half, axis=-1)
+    turned = g.op("Add", g.op("Mul", patches, cos), g.op("Mul", rotated, sin))
+    return g.op("Concat", head, turned, axis=2)

@@ -1310,13 +1310,12 @@ def test_the_preload_keeps_only_what_the_taggers_read(tmp_path, plugin):
     filled 30 GB on a photo library.
     """
     import numpy as np
-    import torch
     from PIL import Image as PILImage
 
     from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
+    from pixlstash.inference.graphs.dinov3 import pixel_values
     from pixlstash.tagger_plugins.pixlstash_tagger import (
         PIXLSTASH_TAGGER_IMAGE_SIZE_FULL,
-        PixlStashTaggerService,
     )
 
     rng = np.random.default_rng(2745)
@@ -1350,22 +1349,24 @@ def test_the_preload_keeps_only_what_the_taggers_read(tmp_path, plugin):
 
     task._preload_images()
 
-    # The transform the tagger really runs; building it reads nothing on self.
-    tagger = PixlStashTaggerService.__new__(PixlStashTaggerService)
+    # The preprocessing the tagger really runs.
     target = workflow.pixlstash_tagger_image_size_quality_crop()
-    crop_transform = tagger._build_transform(target)
     native = task._build_quality_crop(picture, faces, target, {}, 1.4)
     (key, crop, _path, kind), _ = task._preloaded_crops[1]
     assert (key, kind) == (native[0], native[3])
     assert crop.size == (target, target)
-    assert torch.equal(crop_transform(crop), crop_transform(native[1]))
+    crop_size = (target, target)
+    assert np.array_equal(
+        pixel_values([crop], crop_size), pixel_values([native[1]], crop_size)
+    )
 
     held = list(task._preloaded_images.values())
     if plugin == "pixlstash_tagger":
         size = PIXLSTASH_TAGGER_IMAGE_SIZE_FULL
-        full_transform = tagger._build_transform(size)
         assert [im.size for im in held] == [(size, size)]
-        assert torch.equal(full_transform(held[0]), full_transform(original))
+        assert np.array_equal(
+            pixel_values(held, (size, size)), pixel_values([original], (size, size))
+        )
     elif plugin == "wd14":
         prep = ImageLoadingDatasetPrepper.preprocess_image
         assert [im.size for im in held] == [(448, 448)]
