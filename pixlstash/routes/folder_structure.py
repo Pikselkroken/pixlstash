@@ -613,8 +613,9 @@ def create_router(server) -> APIRouter:
         """Promote the temporary vault, or give the folder back, as the commit owes.
 
         **Finishing** (stage ``finishing``) promotes, then reports the commit
-        completed - in that order, and that is the point. The promotion closes
-        and reopens the library, so a client told `completed` before it ran
+        completed, or deferred when the owner chose "organise later" - in that
+        order, and that is the point. The promotion closes and reopens the
+        library, so a client told `completed` before it ran
         would send its next request into a 503 - and the folder-mapping
         wizard's own tests found exactly that. The import is not finished until
         the folder holds a library.
@@ -633,6 +634,7 @@ def create_router(server) -> APIRouter:
         with server.folder_structure_commit_lock:
             state = server.folder_structure_commit
             stage = state["stage"] if state and state["task_id"] == task_id else None
+            has_result = bool(state and state["result"])
         if stage not in ("finishing", "discarding"):
             return
         finishing = stage == "finishing"
@@ -647,7 +649,8 @@ def create_router(server) -> APIRouter:
                 )
             if finishing:
                 server.library_switch.promote_pending_vault(library)
-                outcome["status"] = "completed"
+                # No result: the owner stopped it before the mapping step.
+                outcome["status"] = "completed" if has_result else STATE_DEFERRED
             else:
                 server.library_switch.discard_pending_library(library)
         except Exception as exc:
@@ -756,16 +759,19 @@ def create_router(server) -> APIRouter:
             with server.folder_structure_commit_lock:
                 state = server.folder_structure_commit
                 if state and state["task_id"] == task_id:
-                    # An abort of a first import has one more thing to do, and
-                    # it cannot happen here: the discard closes this library,
-                    # and this thread still holds its read lease. `_run_commit`
-                    # picks it up once the lease is gone.
-                    state["stage"] = (
-                        "discarding"
-                        if exc.state == STATE_ABANDONED and _promotion_owed(mode)
-                        else "done"
-                    )
-                    state["status"] = exc.state
+                    # A stopped first import has one more thing to do, and it
+                    # cannot happen here: both the discard and the promotion
+                    # close this library, and this thread still holds its read
+                    # lease. `_run_commit` picks it up once the lease is gone.
+                    if not _promotion_owed(mode):
+                        state["stage"] = "done"
+                        state["status"] = exc.state
+                    elif exc.state == STATE_ABANDONED:
+                        state["stage"] = "discarding"
+                        state["status"] = exc.state
+                    else:
+                        # Not `deferred` yet, as on the completed path below.
+                        state["stage"] = "finishing"
             return
         except commit_service.CommitError as exc:
             # The durable record is deliberately LEFT PENDING. A failure here is

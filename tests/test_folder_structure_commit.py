@@ -2195,21 +2195,18 @@ def test_a_finished_first_import_makes_the_folder_a_library(owner_env, first_imp
     assert {rel: after.get(rel) for rel in before} == before, "a picture changed"
 
 
-def test_an_abandoned_first_import_gives_the_folder_back(
-    owner_env, first_import, monkeypatch
-):
-    """Aborting a first import discards it: no library, the folder as found."""
+def _stop_first_import(owner, folder: str, stop: str, monkeypatch) -> str:
+    """Commit *folder* and stop it; returns the task id.
+
+    Holds the commit at "indexing" until the stop is in, so it is seen at the
+    pre-assign check however fast the tiny import runs.
+    """
     import threading
 
     from pixlstash.services import (
         folder_structure_commit_service as commit_service_module,
     )
 
-    owner, server = owner_env["owner"], owner_env["server"]
-    library, before = first_import
-    folder = library.path
-    # Hold the commit at "indexing" until the abort is in, so the stop is
-    # seen at the pre-assign check however fast the tiny import runs.
     reached, proceed = threading.Event(), threading.Event()
     real_stage = commit_service_module.record_commit_stage
 
@@ -2225,12 +2222,43 @@ def test_an_abandoned_first_import_gives_the_folder_back(
     task_id = _commit_first_import(owner, folder)
     assert reached.wait(30), "the commit never reached indexing"
     stopped = owner.request(
-        "DELETE", _COMMIT, params={"task_id": task_id, "stop": "abort"}
+        "DELETE", _COMMIT, params={"task_id": task_id, "stop": stop}
     )
     proceed.set()
     assert stopped.status_code == 200, stopped.text
-    assert stopped.json()["status"] == "abandoned"
+    return task_id
 
+
+def test_organising_a_first_import_later_keeps_the_library(
+    owner_env, first_import, monkeypatch
+):
+    """Stopping with ``defer`` promotes; unpromoted, the next start deletes it all."""
+    from pixlstash.hub.registry import VAULT_FILENAME
+
+    owner, server = owner_env["owner"], owner_env["server"]
+    library, before = first_import
+    folder = library.path
+
+    task_id = _stop_first_import(owner, folder, "defer", monkeypatch)
+    body = _settled_status(owner, task_id)
+
+    assert body["status"] == "deferred", body
+    assert os.path.isfile(os.path.join(folder, VAULT_FILENAME)), "not promoted"
+    assert server.library_registry.by_uuid(library.uuid).pending_import_at is None
+    assert server.vault.image_root == folder, "the session serves the new library"
+    after = _snapshot(folder)
+    assert {rel: after.get(rel) for rel in before} == before, "a picture changed"
+
+
+def test_an_abandoned_first_import_gives_the_folder_back(
+    owner_env, first_import, monkeypatch
+):
+    """Aborting a first import discards it: no library, the folder as found."""
+    owner, server = owner_env["owner"], owner_env["server"]
+    library, before = first_import
+    folder = library.path
+
+    task_id = _stop_first_import(owner, folder, "abort", monkeypatch)
     body = _settled_status(owner, task_id)
 
     assert body["status"] == "abandoned", body

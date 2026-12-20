@@ -4185,10 +4185,13 @@ does next — the in-place indexing this route starts is not something a
 "Cancel and organise later" on a *later* screen can safely stop mid-write, and
 it is also the whole reason the mapping screen stays reachable from the
 sidebar afterwards: the scan and the mapping are two different steps, and
-abandoning the second does not undo the first. `mode: "local_import"` has no
-separate scan to keep running, but the same rule applies for the same
-underlying reason: there is no cancel route on this API in either mode, so a
-commit once started always runs to `completed` or `failed`.
+abandoning the second does not undo the first.
+
+`DELETE /api/v1/folder-structure/commit?task_id=…&stop=abort|defer` stops one at
+its next check, and the status then ends at `abandoned` or `deferred` with no
+`result`. On a library's first import, `defer` ("Organise later") keeps the
+pictures indexed so far and finishes the library before `deferred` is reported,
+and `abort` gives the folder back.
 
 `stage` progresses `registering` (creating the reference folder row) →
 `indexing` → `assigning` (creating the accepted entities and linking pictures
