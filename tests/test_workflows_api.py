@@ -13973,6 +13973,54 @@ def test_the_lightning_toggle_reaches_the_runs_graph(i2i, asked):
     assert (prompt["lightning"], prompt["lightning_on"]) == (True, asked)
 
 
+def test_a_reference_does_not_replace_the_full_picture_a_waiting_run_reads(
+    i2i, monkeypatch
+):
+    """ComfyUI overwrites an upload by name and reads it when the run starts.
+    One picture edited by a waiting run, then used as a reference by the next.
+
+    Wrong if the first run's loader names the copy that was made smaller.
+    """
+    folder = {}
+
+    def upload(base_url, path, upload_name=None):
+        with Image.open(path) as image:
+            folder[upload_name] = image.size
+        return upload_name
+
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = _fan_out_graph()
+    edited, other = (
+        _add_picture(i2i.server, i2i.tmp_path, name)
+        for name in ("w-edited.png", "w-other.png")
+    )
+    for name in ("w-edited.png", "w-other.png"):
+        path = _picture_file(i2i.server, i2i.tmp_path, name)
+        Image.new("RGB", (2400, 1600), "grey").save(path)
+    monkeypatch.setattr(workflows_routes, "_upload_image_to_comfyui", upload)
+    loader = {"slot_label": _label_of(i2i.graph, "5"), "input_name": "image"}
+    for picture in (
+        {"picture_id": edited},
+        {"picture_id": other, "more_picture_ids": [edited]},
+    ):
+        r = i2i.owner.post(
+            f"{API}/workflows/run",
+            json={"workflow_id": RUN_WF, "inputs": [{**loader, **picture}]},
+        )
+        assert r.status_code == 200, r.text
+    waiting, then = (submitted["graph"] for submitted in i2i.submitted)
+    assert folder[waiting["5"]["inputs"]["image"]] == (2400, 1600), folder
+    (reference,) = (
+        node["inputs"]["image"]
+        for node_id, node in then.items()
+        if node["class_type"] == "LoadImage" and node_id != "5"
+    )
+    assert folder[reference] == (1254, 836), folder
+    # Still read back as the picture it is, for a replay of the second run.
+    named = workflows_routes._UPLOAD_NAME_RE.fullmatch(reference)
+    assert named and named.group(1) == _h("pixels-w-edited.png"), reference
+
+
 def test_a_run_without_more_pictures_submits_no_clone(i2i, monkeypatch):
     """The ordinary run is unchanged: no extra node, no extra input name."""
     _fan_out_object_info(monkeypatch)

@@ -11510,7 +11510,8 @@ route since #1410. The pieces, all called from `_plan` / `_submit_every` in
   1024 short edge and a model's reference latents ride through every step, so
   a larger one costs time and buys nothing; a collage's cut-outs are scaled to
   their box in the graph anyway. One PIL cannot read goes up as it is, with a
-  warning. `picture_id: null` on a run with
+  warning. The smaller copy is named `…-1mp{ext}`, so it never replaces the
+  full picture a waiting run reads. `picture_id: null` on a run with
   no selection is a 400, and an id past SQLite's INTEGER range a 422.
   The pre-flight shares `_plan` and never reaches `_submit_every`, so it uploads
   nothing by construction.

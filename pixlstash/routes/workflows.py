@@ -1306,9 +1306,10 @@ _PACK_MODEL_LOADERS = {"VAELoader": FILE_VAE, "CLIPLoader": FILE_TEXT_ENCODER}
 # The name `_upload_files` gives a hashed picture, read back for its content:
 # a loader still holding one says what its run loaded (`_made_from`). A run
 # with a selection names its upload for the selection too (`-mask-<digest>`),
-# and that loader still read the picture.
+# and a reference its smaller copy (`-1mp`, `_upload_reference`): that loader
+# still read the picture.
 _UPLOAD_NAME_RE = re.compile(
-    r"pixlstash-[0-9a-zA-Z]+-\d+-([0-9a-f]{64})(?:-mask-[0-9a-f]{16})?"
+    r"pixlstash-[0-9a-zA-Z]+-\d+-([0-9a-f]{64})(?:-mask-[0-9a-f]{16}|-1mp)?"
     r"(?:\.[a-z0-9]{1,8})?"
 )
 # Any upload carrying a selection's mask, whichever content stands in its name
@@ -9750,6 +9751,9 @@ def create_router(server) -> APIRouter:
     def _upload_reference(plan: Plan, path: str, upload_name: str) -> str:
         """Upload a reference picture no larger than ``REFERENCE_MAX_PIXELS``.
 
+        The smaller copy has a name of its own: ComfyUI's upload overwrites by
+        name, and a run still waiting may be reading the picture in full.
+
         One PIL cannot read goes up as it is, as every picture did before the
         cap: ComfyUI may read what PIL here cannot, and a refusal now would
         come after other pictures are already up.
@@ -9759,8 +9763,9 @@ def create_router(server) -> APIRouter:
                 shrunk = os.path.join(scratch, upload_name)
                 try:
                     if write_reference_picture(path, shrunk):
+                        stem, extension = os.path.splitext(upload_name)
                         return _upload_image_to_comfyui(
-                            plan.comfyui_url, shrunk, upload_name
+                            plan.comfyui_url, shrunk, f"{stem}-1mp{extension}"
                         )
                 except UNREADABLE_PICTURE as exc:
                     logger.warning(
