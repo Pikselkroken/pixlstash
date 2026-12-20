@@ -560,6 +560,44 @@ def test_scoped_mismatch_reads_only_the_scoped_pictures(tmp_path):
     assert read == [{1, 2, 3}, {1, 2}]
 
 
+def test_scoped_mismatch_work_does_not_grow_with_the_square_of_the_scope(tmp_path):
+    """Finding a scope's near-duplicate pairs must not try every combination of
+    two pictures in it: with 1000 pictures that is a million lookups."""
+    from pixlstash.services.tag_health_service import _mismatch_counts
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'vault.db'}")
+    SQLModel.metadata.create_all(engine)
+    ids = range(1, 1001)
+    steps = [0]
+
+    def count_steps():
+        steps[0] += 1000
+        return 0
+
+    with Session(engine) as session:
+        session.execute(
+            sa_insert(Picture),
+            [{"id": i, "deleted": False, "file_path": f"/x/{i}.png"} for i in ids],
+        )
+        session.add(Tag(picture_id=1, tag="t"))
+        session.add(
+            PictureLikeness(
+                picture_id_a=1, picture_id_b=2, likeness=0.99, metric="cosine"
+            )
+        )
+        session.commit()
+        sqlite_connection = session.connection().connection.driver_connection
+        # SQLite calls this after every 1000 steps of its own work.
+        sqlite_connection.set_progress_handler(count_steps, 1000)
+        try:
+            counts = _mismatch_counts(session, set(ids))
+        finally:
+            sqlite_connection.set_progress_handler(None, 0)
+    engine.dispose()
+    assert counts == {"t": 1}
+    assert 0 < steps[0] < 500_000
+
+
 def test_tag_health_scoped_has_model_true_for_older_version_in_scope():
     """has_model is vault-wide *vocabulary* membership, not a scoped
     current-version count. A scoped board whose in-scope pictures were last
