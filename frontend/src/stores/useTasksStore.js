@@ -269,10 +269,8 @@ export const useTasksStore = defineStore("tasks", () => {
       return;
     }
     const when = formatUserDate(failure.at, useUserPrefsStore().dateFormat);
-    // Sticky: snapshots keep failing until the cause is fixed.
     notices.warning(`The automatic snapshot of ${when} failed: ${failure.reason}`, {
       key: SNAPSHOT_FAILURE_NOTICE_KEY,
-      timeout: 0,
     });
   }
 

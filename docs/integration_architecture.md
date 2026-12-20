@@ -3095,7 +3095,7 @@ PixlStash's own tasks appear as `light` leases (one per running GPU task, `worke
 the last automatic snapshot (backend §18.2) failed: when, in ISO 8601, and a
 short error text (an OS error's own words, without the file it names). It is
 null once one succeeds, and for any token but the owner's. The app shows it as
-a sticky warning (frontend, `useTasksStore`), so a tab opened while it stands
+a warning (frontend, `useTasksStore`), so a tab opened while it stands
 and a tab open when it comes both warn within one poll. No event carries it:
 the poll the app already runs is the path.
 

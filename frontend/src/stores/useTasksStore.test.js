@@ -757,7 +757,7 @@ describe("a failed automatic snapshot", () => {
     await flushPromises();
   }
 
-  it("is a sticky warning in a tab opened after it, gone once one succeeds", async () => {
+  it("is a warning in a tab opened after it, gone once one succeeds", async () => {
     const store = useTasksStore();
     const notices = useNoticeStore();
     getWorkerProgress.mockResolvedValue({ ...answer([]), automatic_snapshot_failure: FAILED });
@@ -767,7 +767,6 @@ describe("a failed automatic snapshot", () => {
       expect(notices.notices).toHaveLength(1);
       const [card] = notices.notices;
       expect(card.level).toBe("warning");
-      expect(card.timeout).toBe(0);
       expect(card.text).toMatch(/^The automatic snapshot of .+ failed: No space left on device$/);
       await poll(store, null);
       expect(notices.notices).toEqual([]);

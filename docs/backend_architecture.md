@@ -6919,7 +6919,7 @@ gives its OS text, not the path in its message) and clears it when the next
 automatic snapshot succeeds. It is kept in memory only: after a restart the next
 scheduled attempt records it again. `GET /workers/progress` reports it to the
 owner as `automatic_snapshot_failure` (null for any other token), and the app
-shows it as a sticky warning (integration §11.4).
+shows it as a warning (integration §11.4).
 
 ### 18.3 `metadata_hash`
 
