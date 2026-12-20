@@ -1767,6 +1767,7 @@ def test_a_watched_caption_files_tags_are_a_persons(tmp_path, monkeypatch):
     rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
 
     with Server(str(tmp_path / "server-config.json")) as server:
+        _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
             server.vault.db
         )
