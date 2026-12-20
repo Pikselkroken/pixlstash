@@ -5564,6 +5564,8 @@ function loraRow(slot, { added = false } = {}) {
     slot.sha256 ||
     (slot.by === "digest" ? graphValue : shelfDigestFor(graphValue));
   const strength = Number(slot.strengths?.model ?? 1);
+  const baseClip =
+    slot.strengths && "clip" in slot.strengths ? slot.strengths.clip : undefined;
   return {
     key: `${slot.field}@${slot.node_id}`,
     node_id: String(slot.node_id),
@@ -5574,10 +5576,10 @@ function loraRow(slot, { added = false } = {}) {
     skipped: false,
     baseSha: sha256,
     baseStrength: strength,
-    // Only a loader read off the workflow's chain says its CLIP strength,
-    // and whether the graph had it as one number with the model's.
-    baseClip: slot.strengths && "clip" in slot.strengths ? slot.strengths.clip : undefined,
-    clipTied: Boolean(slot.strengths?.tied),
+    // Only a loader read off the workflow's chain says whether the graph had
+    // CLIP as one number with the model's; a picture's slots give just the two.
+    baseClip,
+    clipTied: slot.strengths?.tied ?? baseClip === slot.strengths?.model,
     sha256,
     strength,
   };
