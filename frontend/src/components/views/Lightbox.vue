@@ -3336,6 +3336,13 @@ function applyLightboxStackOrder(stackId, orderedIds) {
     frozenAllImages.value = frozenAllImages.value.map(reposition);
   }
   if (image.value) image.value = reposition(image.value);
+  // Re-record the signature, or the next grid repaint reads this order as a
+  // restructure and sends the reader to the cover.
+  if (lightboxStackSignatures.value.has(stackId)) {
+    const next = new Map(lightboxStackSignatures.value);
+    next.set(stackId, getLightboxStackSignature(stackId));
+    lightboxStackSignatures.value = next;
+  }
 }
 
 const lightboxOrderSaves = new Map();

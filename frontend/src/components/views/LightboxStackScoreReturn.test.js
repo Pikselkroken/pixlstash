@@ -45,6 +45,7 @@ const MEMBERS = [
 
 vi.mock("../../api/stacks", () => ({
   listStackPictures: vi.fn(async () => MEMBERS.map((m) => ({ ...m }))),
+  setStackMemberPosition: vi.fn(async () => ({ picture_ids: [3, 2, 4] })),
 }));
 
 enableAutoUnmount(afterEach);
@@ -334,5 +335,25 @@ describe("Lightbox filmstrip and stack folding", () => {
     const wrapper = await openOn(1, members);
     expect(order(wrapper)).toHaveLength(3);
     expect(order(wrapper)).toEqual(expect.arrayContaining([1, 9]));
+  });
+});
+
+describe("Lightbox after a move inside the stack", () => {
+  it("stays on the moved picture when the grid repaints", async () => {
+    const grid = [{ id: 1, tags: [] }, ...MEMBERS.map((m) => ({ ...m }))];
+    const wrapper = await openOn(2, grid);
+    const repaint = async () => {
+      await wrapper.setProps({ allImages: grid.map((row) => ({ ...row })) });
+      await flush();
+      await flush();
+    };
+    // A heart replaces the grid's array, and the first one records the stack.
+    await repaint();
+
+    await wrapper.vm.moveStackMember(2, "later");
+    await flush();
+    await repaint();
+
+    expect(rail(wrapper).props("card").id).toBe(2);
   });
 });
