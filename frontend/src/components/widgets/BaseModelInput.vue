@@ -376,9 +376,12 @@ function onKeydown(event) {
     event.stopPropagation();
     emit("remove", list[index.value].value);
     index.value = Math.min(index.value, rowCount.value - 2);
+  } else if (event.key === "Tab" && isImeKey(event)) {
+    // An input method's Tab belongs to its composition. Kept from the host, so
+    // a menu around the field does not close on it.
+    event.stopPropagation();
   } else if (
     event.key === "Tab" &&
-    !isImeKey(event) &&
     !event.shiftKey &&
     menuShown.value &&
     !props.openOnFocus
@@ -404,7 +407,8 @@ function onKeydown(event) {
     nextTick(() => emit("confirm"));
   } else if (event.key === "Escape") {
     // The first Escape only takes the menu back; it does not throw the edit
-    // away, and it is left to bubble once there is no menu to close.
+    // away, and it is left to bubble once there is no menu to close. An input
+    // method's Escape cancels its composition, so it never bubbles.
     if (menuShown.value) {
       event.preventDefault();
       event.stopPropagation();
@@ -412,7 +416,11 @@ function onKeydown(event) {
       close();
       return;
     }
-    if (!isImeKey(event)) emit("cancel");
+    if (isImeKey(event)) {
+      event.stopPropagation();
+      return;
+    }
+    emit("cancel");
   }
 }
 

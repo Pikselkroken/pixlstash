@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from pixlstash.db_models import Face, Picture
+from pixlstash.event_types import EventType
 from pixlstash.routes.characters import _face_thumbnail_crop_box
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
 from pixlstash.server import Server
@@ -560,6 +561,55 @@ def test_the_automatic_thumbnail_is_cut_from_the_best_picture():
         gc.collect()
 
 
+def test_the_thumbnail_of_a_photo_stored_on_its_side_is_cut_as_shown():
+    """Face boxes are on the picture as shown, so a photo stored on its side
+    (EXIF 6) is turned upright before its face is cut out."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        # Shown upright: blue with a red top-left quarter. Stored turned a
+        # quarter, that corner is blue.
+        shown = Image.new("RGB", (80, 80), (0, 0, 255))
+        shown.paste((255, 0, 0), (0, 0, 40, 40))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        shown.transpose(Image.Transpose.ROTATE_90).save(
+            os.path.join(server.vault.image_root, "side.png"), exif=exif
+        )
+        char_id = client.post("/characters", json={"name": "Sideways"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            picture = Picture(
+                file_path="side.png", format="png", width=80, height=80, orientation=6
+            )
+            session.add(picture)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=picture.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=char_id,
+                    bbox=[0, 0, 32, 32],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(_add)
+
+        resp = client.get(f"/characters/{char_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        r, g, b = (
+            Image.open(io.BytesIO(resp.content)).convert("RGB").getpixel((128, 128))
+        )
+        assert r > 200 and b < 60, (r, g, b)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_pinned_thumbnail_picture_overrides_the_automatic_choice():
     """A pinned reference picture decides the crop, and clearing it restores the
     automatic pick. Both directions, because a pin that cannot be undone is its
@@ -650,13 +700,17 @@ def test_pinned_thumbnail_picture_overrides_the_automatic_choice():
         gc.collect()
 
 
-def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
+def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields(
+    monkeypatch,
+):
     """The pin is not identity data.
 
     Renaming a person nulls the description and text embedding of every picture
     they appear in, because their name is baked into both. Choosing which
     existing crop to show is not that, and letting it share the flag deleted
     hand-written descriptions and queued a library-wide re-derive on one click.
+    The rename announces the cleared descriptions, so the grid's rail and an
+    open lightbox stop showing the old text.
     """
     temp_dir, client, server = _setup()
     try:
@@ -669,11 +723,23 @@ def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
         def _seed(session):
             picture = session.get(Picture, pic_id)
             picture.description = "a description somebody typed"
-            picture.text_embedding = b"embedding-bytes"
             session.add(picture)
+            session.commit()
+            # A new description empties the embedding, so seed it afterwards.
+            picture.text_embedding = b"embedding-bytes"
             session.commit()
 
         server.vault.db.run_task(_seed)
+        announced: list = []
+        real_notify = server.vault.notify
+
+        def _capture(event_type, data=None):
+            # A caption run sends a bare id list; the rename sends a dict.
+            if event_type == EventType.CHANGED_DESCRIPTIONS and isinstance(data, dict):
+                announced.append(data["picture_ids"])
+            return real_notify(event_type, data)
+
+        monkeypatch.setattr(server.vault, "notify", _capture)
 
         assert (
             client.patch(
@@ -689,6 +755,7 @@ def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
         description, has_embedding = server.vault.db.run_immediate_read_task(_read)
         assert description == "a description somebody typed"
         assert has_embedding is True
+        assert announced == []
 
         # The control: a RENAME still throws both away, so the assertion above
         # is about the pin and not about a wipe that stopped working.
@@ -699,6 +766,7 @@ def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
         description, has_embedding = server.vault.db.run_immediate_read_task(_read)
         assert description is None
         assert has_embedding is False
+        assert announced == [[pic_id]]
     finally:
         server.close()
         temp_dir.cleanup()

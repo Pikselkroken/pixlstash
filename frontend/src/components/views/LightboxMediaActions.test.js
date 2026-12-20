@@ -199,6 +199,7 @@ describe("Lightbox local media commands", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg", {
       responseType: "blob",
+      timeout: 0,
     });
     expect(anchorClick).toHaveBeenCalledTimes(1);
     expect(document.querySelector("a")?.download).toBe("holiday.jpg");
@@ -334,6 +335,7 @@ describe("Lightbox local media commands", () => {
     expect(result).toBe(true);
     expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg", {
       responseType: "blob",
+      timeout: 0,
     });
     expect(anchorClick).toHaveBeenCalledTimes(1);
     expect(document.querySelector("a")?.href).toBe("blob:media");
@@ -400,6 +402,7 @@ describe("Lightbox local media commands", () => {
 
     expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg", {
       responseType: "blob",
+      timeout: 0,
     });
     expect(beginMediaSaveAs).toHaveBeenCalledWith("holiday.jpg");
     expect(completeMediaSaveAs).toHaveBeenCalledWith(

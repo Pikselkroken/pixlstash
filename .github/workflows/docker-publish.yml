@@ -47,6 +47,19 @@ jobs:
           # The image carries the ComfyUI-PixlStash nodes from the submodule.
           submodules: true
 
+      # The start check below loads the image into the docker daemon, a second
+      # copy on disk beside the buildx cache. Same settings as docker-build.yml's
+      # smoke leg. It runs before the registry logins, so no credential is on
+      # disk yet.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -196,6 +209,130 @@ jobs:
             TAGS_TO_PUSH+="$MOVING"
           fi
           { echo "tags<<EOF"; printf '%s' "$TAGS_TO_PUSH"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+
+      # ── Start check: boot the image before it is pushed ─────────────────
+      #
+      # The same start and checks as docker-build.yml's smoke steps, which
+      # give the reasons for each; change the two together. The push step
+      # below rebuilds from this build's layers in the builder's cache, so it
+      # normally pushes the image that was started here. Nothing enforces
+      # that: if Docker Hub moves a base image tag (python:3.12-slim,
+      # node:24-slim) or the builder drops cached layers in between, the push
+      # rebuilds them, and that image was never started.
+      - name: Build CPU image to start it (no push)
+        if: steps.push-tags-cpu.outputs.tags != ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          push: false
+          load: true
+          tags: pixlstash:ci-smoke
+          cache-from: type=gha,scope=cpu
+
+      - name: Start the container
+        if: steps.push-tags-cpu.outputs.tags != ''
+        run: |
+          set -euo pipefail
+          # Loopback only: the first-run server is unauthenticated.
+          docker run -d --name pixlstash-smoke \
+            -e PIXLSTASH_HOST=0.0.0.0 \
+            -e PIXLSTASH_TELEMETRY_DEV \
+            -p 127.0.0.1:19537:9537 \
+            pixlstash:ci-smoke
+
+      - name: Wait for the API to serve /version
+        if: steps.push-tags-cpu.outputs.tags != ''
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 180); do
+            if curl -fsS -o /tmp/version.json http://127.0.0.1:19537/version; then
+              echo "API ready after ${i}s"
+              cat /tmp/version.json
+              exit 0
+            fi
+            if [ -z "$(docker ps -q -f name=pixlstash-smoke)" ]; then
+              echo "::error::Container exited before serving /version."
+              docker logs pixlstash-smoke
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "::error::/version did not respond within 180s."
+          docker logs pixlstash-smoke
+          exit 1
+
+      - name: Assert the built image reports the CPU variant
+        if: steps.push-tags-cpu.outputs.tags != ''
+        run: |
+          set -euo pipefail
+          variant=$(python3 -c "import json;print(json.load(open('/tmp/version.json')).get('docker_variant'))")
+          echo "docker_variant=${variant}"
+          if [ "$variant" != "cpu" ]; then
+            echo "::error::Dockerfile produced docker_variant='${variant}', expected 'cpu'."
+            exit 1
+          fi
+          install_type=$(python3 -c "import json;print(json.load(open('/tmp/version.json')).get('install_type'))")
+          echo "install_type=${install_type}"
+          if [ "$install_type" != "dev" ]; then
+            echo "::error::Container reported install_type='${install_type}', expected 'dev'."
+            exit 1
+          fi
+          detected=$(docker exec -e PIXLSTASH_TELEMETRY_DEV= pixlstash-smoke \
+            python -c "from pixlstash.server import Server; print(Server.detect_install_type())" | tail -n 1)
+          echo "undeclared install_type=${detected}"
+          if [ "$detected" != "docker" ]; then
+            echo "::error::Undeclared detection inside the container gave '${detected}', expected 'docker'."
+            exit 1
+          fi
+
+      - name: Assert the SPA is served
+        if: steps.push-tags-cpu.outputs.tags != ''
+        run: |
+          set -euo pipefail
+          code=$(curl -s -o /tmp/index.html -w '%{http_code}' http://127.0.0.1:19537/)
+          echo "GET / -> ${code}"
+          test "$code" = "200"
+          grep -qi '<div id="app"' /tmp/index.html || {
+            echo "::error::/ did not return the built SPA shell."
+            head -c 500 /tmp/index.html
+            exit 1
+          }
+
+      - name: Assert uvicorn logged a clean start
+        if: steps.push-tags-cpu.outputs.tags != ''
+        run: |
+          set -euo pipefail
+          docker logs pixlstash-smoke > /tmp/boot.log 2>&1
+          grep -q "Uvicorn running" /tmp/boot.log || {
+            echo "::error::No 'Uvicorn running' line in container logs."
+            cat /tmp/boot.log
+            exit 1
+          }
+          if grep -qi "Traceback (most recent call last)" /tmp/boot.log; then
+            echo "::error::Container logged a traceback during startup."
+            cat /tmp/boot.log
+            exit 1
+          fi
+
+      - name: Assert the container stops cleanly
+        if: steps.push-tags-cpu.outputs.tags != ''
+        run: |
+          set -euo pipefail
+          docker stop -t 30 pixlstash-smoke
+          exit_code=$(docker inspect pixlstash-smoke --format '{{.State.ExitCode}}')
+          oom=$(docker inspect pixlstash-smoke --format '{{.State.OOMKilled}}')
+          echo "exit=${exit_code} oom=${oom}"
+          test "$oom" = "false"
+          test "$exit_code" = "0"
+
+      - name: Container logs (on failure)
+        if: ${{ failure() && steps.push-tags-cpu.outputs.tags != '' }}
+        run: docker logs pixlstash-smoke || true
+
+      - name: Clean up
+        if: ${{ always() && steps.push-tags-cpu.outputs.tags != '' }}
+        run: docker rm -fv pixlstash-smoke || true
 
       - name: Build and push CPU image
         if: steps.push-tags-cpu.outputs.tags != ''

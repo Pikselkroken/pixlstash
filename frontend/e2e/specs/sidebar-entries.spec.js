@@ -97,15 +97,17 @@ async function addToSet(ctx, setId, ids) {
   )
 }
 
-/** Accept the next native confirm and hand back its text. */
-function acceptConfirm(page) {
-  return new Promise((resolve) => {
-    page.once('dialog', async (d) => {
-      const message = d.message()
-      await d.accept()
-      resolve(message)
-    })
-  })
+/**
+ * Accept the app's next delete dialog and hand back what its red block and its
+ * sentence said. Call before the click that opens it.
+ */
+async function acceptConfirm(page) {
+  const dialog = page.locator('.app-dialog').filter({ has: page.locator('.loss-block') })
+  await dialog.waitFor()
+  const loss = await dialog.locator('.loss-block').innerText()
+  const message = await dialog.locator('.confirm-dialog__message').innerText()
+  await dialog.getByRole('button', { name: 'Delete' }).click()
+  return { count: loss.match(/^[\d,]+/)[0], message: message.trim() }
 }
 
 const pathname = (page) => new URL(page.url()).pathname
@@ -245,7 +247,10 @@ test.describe('people', () => {
     await personRow(sidebar, person.name).click({ button: 'right' })
     const confirmed = acceptConfirm(page)
     await sidebar.ctxButton('Delete').click()
-    expect(await confirmed).toBe(`Delete character "${person.name}"?`)
+    expect(await confirmed).toEqual({
+      count: '1',
+      message: `“${person.name}” goes. Their pictures stay in the library, no longer theirs.`,
+    })
 
     await expect(personRow(sidebar, person.name)).toHaveCount(0)
     await expect.poll(() => pathname(page)).toBe('/')
@@ -349,9 +354,10 @@ test.describe('picture sets', () => {
     await setRow(sidebar, doomed.name).click({ button: 'right' })
     const confirmed = acceptConfirm(page)
     await sidebar.ctxButton('Delete').click()
-    expect(await confirmed).toBe(
-      `Delete picture set "${doomed.name}"? This will unassign all their images.`,
-    )
+    expect(await confirmed).toEqual({
+      count: '1',
+      message: `“${doomed.name}” goes. Its pictures stay in the library.`,
+    })
 
     await expect(setRow(sidebar, doomed.name)).toHaveCount(0)
     await expect.poll(() => pathname(page)).toBe('/')
@@ -387,9 +393,10 @@ test.describe('picture sets', () => {
     await setRow(sidebar, second.name).click({ button: 'right' })
     const confirmed = acceptConfirm(page)
     await sidebar.ctxButton('Delete 2 sets').click()
-    expect(await confirmed).toBe(
-      'Delete 2 picture sets? This will unassign all their images.',
-    )
+    expect(await confirmed).toEqual({
+      count: '2',
+      message: 'Their pictures stay in the library.',
+    })
 
     await expect(setRow(sidebar, first.name)).toHaveCount(0)
     await expect(setRow(sidebar, second.name)).toHaveCount(0)
@@ -567,9 +574,10 @@ test.describe('projects', () => {
     await expect(sidebar.ctxMenu).toBeVisible()
     const confirmed = acceptConfirm(page)
     await sidebar.ctxButton('Delete').click()
-    expect(await confirmed).toBe(
-      `Delete project "${project.name}"? Its people, sets and pictures stay in the library; its attachments are deleted.`,
-    )
+    expect(await confirmed).toEqual({
+      count: '1',
+      message: `“${project.name}” goes, with its attachments. Its people, sets and pictures stay in the library.`,
+    })
 
     await expect(sidebar.scopeButton).toContainText('Any project')
     await expect.poll(() => pathname(page)).not.toContain('/project/')

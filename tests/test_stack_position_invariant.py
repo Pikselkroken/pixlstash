@@ -13,8 +13,8 @@ from sqlmodel import SQLModel, Session, create_engine, select
 
 from pixlstash.db_models import Picture, PictureStack
 from pixlstash.stacking import (
-    assign_picture_to_stack,
     normalize_stack_positions,
+    place_at_stack_front,
 )
 
 
@@ -112,17 +112,25 @@ def test_normalize_promotes_live_member_over_deleted_leader(tmp_path):
         assert info[leader.id] == (2, True)
 
 
-def test_assign_picture_to_stack_guarantees_leader(tmp_path):
+def test_place_at_stack_front_leads_with_the_new_pictures_in_order(tmp_path):
     with Session(_engine(tmp_path)) as session:
         stack_id = _new_stack(session)
-        # Pathological pre-existing state: a member with a NULL position.
-        _add_picture(session, stack_id, None)
-        incoming = Picture(file_path="incoming.jpg")
-        session.add(incoming)
+        # Pathological pre-existing state: a member with a NULL position, and
+        # a deleted one at the front.
+        scrapped = _add_picture(session, stack_id, 0, deleted=True)
+        kept = _add_picture(session, stack_id, 5)
+        loose = _add_picture(session, stack_id, None)
+        first = Picture(file_path="first.jpg")
+        second = Picture(file_path="second.jpg")
+        session.add_all([first, second])
         session.commit()
-        session.refresh(incoming)
 
-        assert assign_picture_to_stack(session, incoming.id, stack_id) is True
+        place_at_stack_front(session, stack_id, [first.id, second.id])
+        session.commit()
 
-        positions = sorted(p for p, _ in _positions(session, stack_id).values())
-        assert positions == [0, 1]
+        info = _positions(session, stack_id)
+        assert info[first.id] == (0, False)
+        assert info[second.id] == (1, False)
+        assert info[kept.id] == (2, False)
+        assert info[loose.id] == (3, False)
+        assert info[scrapped.id] == (4, True)

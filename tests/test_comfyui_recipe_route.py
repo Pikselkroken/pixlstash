@@ -624,6 +624,9 @@ class TestRecipeReadsTheWholeRecipe:
         assert body["positive_prompt"] == "a castle on a hill"
         assert body["negative_prompt"] == "blurry, watermark"
         assert body["seed"] == 4242
+        # The Recipe tab shows the seed from `seed_text`, as on the ComfyUI
+        # branches. Without it an A1111 picture showed no seed at all.
+        assert body["seed_text"] == "4242"
         assert body["models"] == ["sd_xl_base_1.0.safetensors"]
         assert body["loras"] == ["example-style.safetensors"]
         assert [s["strengths"] for s in body["lora_slots"]] == [{"model": 0.8}]
@@ -1139,6 +1142,8 @@ def test_a_scoped_token_is_served_the_graph_but_never_the_library(env):
             "scope": "READ",
             "resource_type": "picture",
             "resource_id": pic_id,
+            # A link that removes generation data is refused the recipe (#3143).
+            "strip_metadata": False,
         },
     )
     assert r.status_code == 200, r.text
@@ -1176,7 +1181,11 @@ def test_a_scoped_token_is_not_told_where_the_owners_comfyui_is(env, monkeypatch
     scoped = bearer_client(
         server,
         mint_read_token(
-            client, "recipe address probe", resource_type="picture", resource_id=pic_id
+            client,
+            "recipe address probe",
+            resource_type="picture",
+            resource_id=pic_id,
+            strip_metadata=False,
         ),
     )
 
@@ -1209,6 +1218,7 @@ def test_a_scoped_token_has_the_owners_comfyui_asked_nothing(env, monkeypatch):
             "recipe preflight probe",
             resource_type="picture",
             resource_id=pic_id,
+            strip_metadata=False,
         ),
     )
 
@@ -1651,6 +1661,7 @@ class TestAnEditorGraphIsRecognised:
                 "editor recipe probe",
                 resource_type="picture",
                 resource_id=pic_id,
+                strip_metadata=False,
             ),
         )
 
@@ -1818,6 +1829,7 @@ def test_a_scoped_token_cannot_ask_which_projects_exist(env, monkeypatch):
             "scope": "READ",
             "resource_type": "picture",
             "resource_id": pic,
+            "strip_metadata": False,
         },
     )
     assert r.status_code == 200, r.text

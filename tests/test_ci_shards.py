@@ -67,7 +67,7 @@ WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 TESTS_DIR = REPO_ROOT / "tests"
 DURATIONS_PATH = TESTS_DIR / "ci_test_durations.json"
 
-# These workflows can publish packages/images/pages, create release issues or
+# These workflows can publish packages/images/pages, create or edit issues or
 # PRs, attach signed artifacts, mint OIDC tokens, or consume release-signing
 # secrets. Their action and shell boundaries therefore need stronger invariants
 # than an ordinary read-only CI job.
@@ -76,6 +76,7 @@ PRIVILEGED_WORKFLOW_PATHS = tuple(
     for name in (
         "ai-review.yml",
         "certum-signer-image.yml",
+        "dependency-audit.yml",
         "docker-publish.yml",
         "electron.yml",
         "ffmpeg-mirror.yml",
@@ -216,7 +217,6 @@ DEFERRED_FROM_GATE = frozenset(
         "test_build_desktop_runtime.py",
         "test_default_device_override.py",
         "test_detection_florence.py",
-        "test_detection_model.py",
         "test_docker_windows_host_paths.py",
         "test_face_detection_extreme_aspect_ratio.py",
         "test_face_extraction_speed.py",
