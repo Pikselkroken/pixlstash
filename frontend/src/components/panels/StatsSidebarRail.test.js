@@ -407,6 +407,22 @@ describe("the view's stats", () => {
     ]);
   });
 
+  it("count what No character and In no set leave in the grid", async () => {
+    const filters = useFilterStore();
+    filters.noCharacterFilter = true;
+    mountRail();
+    await flush();
+    filters.noSetFilter = true;
+    await flush();
+    filters.noCharacterFilter = false;
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
+      "character_id=UNASSIGNED&unassigned_by=character",
+      "character_id=UNASSIGNED",
+      "character_id=UNASSIGNED&unassigned_by=set",
+    ]);
+  });
+
   it("keep a newer answer when an older read fails after it started", async () => {
     let failOlder;
     let answerNewer;

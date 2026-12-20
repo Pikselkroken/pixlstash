@@ -1408,5 +1408,11 @@ def register_routes(router, server):
             scoped_picture_ids=scoped_picture_ids,
             face_cluster_ids=face_cluster_ids,
             assignment_scope=assignment_scope,
+            # The Inbox is both halves, whatever the request says.
+            unassigned_by=(
+                request.query_params.get("unassigned_by")
+                if request.query_params.get("inbox") is None
+                else None
+            ),
         )
         return get_cached_picture_stats(server.vault, params, cache_key)
