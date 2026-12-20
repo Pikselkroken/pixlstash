@@ -540,6 +540,7 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
     layer's dict, strength and map file. A person with no set gets no faces measured and ``sets: []``, so a request
     naming a set for them is refused rather than passed over. Map files are loaded only when a set is drawn.
     ``applied`` lists the person's layers already drawn on this picture, which a run leaves out unless asked again.
+    ``looks`` holds the person's freckle layers that are in no set: body freckles may still take their look from one.
     """
 
     def fetch(session: Session):
@@ -568,6 +569,18 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
             if layer_ids
             else {}
         )
+        looks = [
+            row
+            for row in session.exec(
+                select(SkinDetailLayer)
+                .where(
+                    SkinDetailLayer.character_id.in_(cids),
+                    SkinDetailLayer.kind == "freckles",
+                )
+                .order_by(SkinDetailLayer.id)
+            ).all()
+            if row.id not in layers
+        ]
         names = {
             c.id: c.name
             for c in session.exec(select(Character).where(Character.id.in_(cids))).all()
@@ -632,6 +645,16 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
                     }
                     for s in own_sets
                 ],
+                "looks": [
+                    {
+                        "layer_id": row.id,
+                        "kind": row.kind,
+                        "strength": STRENGTH_LIMITS["freckles"][2],
+                        "layer": load_layer_json(row),
+                    }
+                    for row in looks
+                    if row.character_id == cid
+                ],
             }
         return people
 
@@ -684,6 +707,7 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
             "faces": faces,
             "unfitted": unfitted,
             "sets": sets,
+            "looks": person["looks"],
             "applied": person["applied"],
         }
     return {"picture_id": picture_id, "people": people}
@@ -861,7 +885,11 @@ def draw_people(
         paint = (chosen[key] or {}).get("paint")
         if (
             paint
-            and not (isinstance(paint, dict) and paint.get("hidden"))
+            # A null layer_id is an area whose freckle layer was deleted: kept, with no look to draw it in.
+            and not (
+                isinstance(paint, dict)
+                and (paint.get("hidden") or paint.get("layer_id", "") is None)
+            )
             and person["faces"]
         ):
             out = _painted(out, img_bgr, person, chosen[key])
@@ -871,8 +899,8 @@ def draw_people(
 def _painted(out, img_bgr, person, choice):
     """out with the body freckles of one person (``choice["paint"]``: ``{"layer_id", "selection"}``, a Mark where
     selection) filled in, in the look of that freckle layer as the chosen set draws it (its strength and unsaved
-    settings), or at its strength in another of the person's sets. ValueError for a layer that is not one of the
-    person's freckle layers in a set, or a selection that does not parse."""
+    settings), at its strength in another of the person's sets, or at the default strength when it is in none.
+    ValueError for a layer that is not one of the person's freckle layers, or a selection that does not parse."""
     paint = choice["paint"]
     if not isinstance(paint, dict):
         raise ValueError("paint must be an object with layer_id and selection.")
@@ -882,6 +910,10 @@ def _painted(out, img_bgr, person, choice):
         found = next((lay for lay in s["layers"] if str(lay["layer_id"]) == key), None)
         if found is not None:
             break
+    else:
+        found = next(
+            (lay for lay in person["looks"] if str(lay["layer_id"]) == key), None
+        )
     if found is None or found["kind"] != "freckles":
         raise ValueError(f"Layer {key} is not one of this person's freckle layers.")
     selection = Selection.model_validate(paint.get("selection") or {})
@@ -986,7 +1018,7 @@ def originals_of(server, picture_ids: list[int]) -> list[int]:
 
 def original_view(server, picture_id: int) -> dict[str, Any]:
     """``{original_id, format, people}`` of the picture a skin-detail result was drawn on, and the people spec it was
-    drawn with; all None for any other picture."""
+    drawn with (``_drawable_people``); all None for any other picture."""
 
     def fetch(session: Session):
         oid = _live_originals(session, [picture_id]).get(picture_id)
@@ -994,6 +1026,8 @@ def original_view(server, picture_id: int) -> dict[str, Any]:
             return {"original_id": None, "format": None, "people": None}
         row = session.get(SkinDetailRender, picture_id)
         people = _kept_people(picture_id, row.people_json if row else None)
+        if people:
+            people = _drawable_people(session, people)
         return {
             "original_id": oid,
             "format": session.get(Picture, oid).format,
@@ -1016,6 +1050,39 @@ def _kept_people(picture_id: int, people_json: Optional[str]) -> Optional[dict]:
             exc,
         )
         return None
+
+
+def _drawable_people(session: Session, people: dict) -> dict:
+    """*people* without what was deleted or taken out of a set since it was kept, which a run refuses: a person whose
+    set is gone is left out, as is a layer no longer in the set. A body area whose freckle layer was deleted keeps
+    its selection with a null ``layer_id``, as its saved row does."""
+    out = {}
+    for key, entry in people.items():
+        if not isinstance(entry, dict):
+            out[key] = entry
+            continue
+        row = session.get(SkinDetailSet, entry.get("set_id"))
+        if row is None or str(row.character_id) != key:
+            logger.info(
+                "Skin detail: set %s of person %s is gone, so the kept spec is read without them",
+                entry.get("set_id"),
+                key,
+            )
+            continue
+        members = {str(m.layer_id) for m in members_of(session, row.id)}
+        entry = dict(entry)
+        for field in ("strengths", "layers"):
+            if entry.get(field):
+                entry[field] = {k: v for k, v in entry[field].items() if k in members}
+        if entry.get("hidden"):
+            entry["hidden"] = [h for h in entry["hidden"] if str(h) in members]
+        paint = entry.get("paint")
+        if paint and paint.get("layer_id") is not None:
+            layer = session.get(SkinDetailLayer, paint["layer_id"])
+            if layer is None or str(layer.character_id) != key:
+                entry["paint"] = dict(paint, layer_id=None)
+        out[key] = entry
+    return out
 
 
 def people_text(value: Any) -> Optional[str]:
@@ -1150,16 +1217,20 @@ def then_on_outputs(
         )
     if not same:
         return []
-    people = people_text(spec)
-    if people is None:
-        # The plugin reads no spec as each person's first set, which is not what the source was drawn with.
-        logger.warning(
-            "Skin detail: the people spec of picture %s is empty or cannot be kept, so outputs %s stay without it",
-            source_id,
-            same,
-        )
-        return []
     try:
+        # The run may have taken minutes, and the spec is older still.
+        spec = studio_db.run_read(
+            pinned_server.vault, lambda session: _drawable_people(session, spec)
+        )
+        people = people_text(spec)
+        if people is None:
+            # The plugin reads no spec as each person's first set, which is not what the source was drawn with.
+            logger.warning(
+                "Skin detail: the people spec of picture %s is empty or cannot be kept, so outputs %s stay without it",
+                source_id,
+                same,
+            )
+            return []
         _copy_source_faces(pinned_server, [source_id] * len(same), same, same)
         result = asyncio.run(
             plugin_service.run_plugin_on_pictures(

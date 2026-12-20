@@ -1505,6 +1505,108 @@ def test_a_preview_fills_the_marked_area_with_body_freckles(env, body):
     assert (above > 8).sum() == 0
 
 
+def test_body_freckles_take_their_look_from_a_layer_in_no_set(env, body):
+    """Taken out of its set, the freckle layer leaves the face and still fills the marked body."""
+    mine = _make_set(env, env.Alder, "Body only")
+    moles = _make_moles(env, env.Alder, env.picture)
+    layer_id = _freckle(env, env.Alder, mine["id"])
+    full = env.client.get(_url(env.Alder)).json()["limits"]["freckle_presets"]["full"]
+    r = env.client.patch(_url(env.Alder, f"/layers/{layer_id}"), json=full)
+    assert r.status_code == 200, r.text
+    r = env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": moles["id"], "strength": 0.5}]},
+    )
+    assert r.status_code == 200, r.text
+    bare = {str(env.Alder): {"set_id": mine["id"]}}
+    filled = {
+        str(env.Alder): {
+            "set_id": mine["id"],
+            "paint": {"layer_id": layer_id, "selection": _selection()},
+        }
+    }
+    shots = []
+    for people in (bare, filled):
+        r = env.client.post(
+            f"{API_PREFIX}/pictures/{env.picture}/skin-detail/preview",
+            json={"people": people},
+        )
+        assert r.status_code == 200, r.text
+        shots.append(cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR))
+    H = shots[0].shape[0]
+    changed = cv2.absdiff(*shots).max(-1) > 8
+    assert changed[int(0.9 * H) + 4 :].sum() > 20
+    assert changed[: int(0.9 * H) - 16].sum() == 0
+
+
+def test_a_result_is_read_without_what_was_removed_since(env, body):
+    """A layer taken out of the set and a body look deleted since would each refuse the next preview and the
+    redraw after Detail face."""
+    mine = _make_set(env, env.Alder, "Changed later")
+    stays = _make_moles(env, env.Alder, env.picture)
+    goes = _make_moles(env, env.Alder, env.picture, points=((180, 230),))
+    look = _freckle(env, env.Alder)
+    set_url = _url(env.Alder, f"/sets/{mine['id']}")
+
+    def members(*ids):
+        layers = [{"layer_id": i, "strength": 0.5} for i in ids]
+        r = env.client.patch(set_url, json={"layers": layers})
+        assert r.status_code == 200, r.text
+
+    members(stays["id"], goes["id"], look)
+    strengths = {str(stays["id"]): 0.4, str(goes["id"]): 0.3}
+    spec = {
+        str(env.Alder): {
+            "set_id": mine["id"],
+            "strengths": strengths,
+            "hidden": [str(goes["id"]), str(look)],
+            "paint": {"layer_id": look, "selection": _selection()},
+        }
+    }
+    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
+    members(stays["id"])
+    r = env.client.delete(_url(env.Alder, f"/layers/{look}"))
+    assert r.status_code in (200, 204), r.text
+
+    url = f"{API_PREFIX}/pictures/{result}/skin-detail/original"
+    kept = env.client.get(url).json()["people"]
+    assert kept == {
+        str(env.Alder): {
+            "set_id": mine["id"],
+            "strengths": {str(stays["id"]): 0.4},
+            "hidden": [],
+            "paint": {"layer_id": None, "selection": _selection()},
+        }
+    }
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/preview",
+        json={"people": kept},
+    )
+    assert r.status_code == 200, r.text
+
+    # Detail face's Then was handed the spec as it was before the change.
+    rel = "skin_test/detailed_changed.png"
+    cv2.imwrite(
+        os.path.join(env.image_root, rel),
+        cv2.GaussianBlur(_pixels(env, env.picture), (0, 0), 0.8),
+    )
+
+    def add(session):
+        pic = Picture(file_path=rel, deleted=False, score=3)
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    detailed = env.server.vault.db.run_task(add)
+    made = S.then_on_outputs(env.server, env.server, env.picture, [detailed], spec)
+    assert len(made) == 1
+    assert _applied(env, made[0]) == [stays["id"]]
+
+    # The whole set gone: the person is left out, not refused.
+    assert env.client.delete(set_url).status_code in (200, 204)
+    assert env.client.get(url).json()["people"] == {}
+
+
 def test_a_result_keeps_the_people_it_was_drawn_with(env, body):
     spec = _people(body)
     [result] = _apply(env, env.picture, spec)["created_picture_ids"]

@@ -197,14 +197,15 @@ class PaintDraw(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    layer_id: int
+    # Null on a result whose freckle layer was deleted since: the area is kept and not drawn.
+    layer_id: Optional[int]
     selection: Selection = Field(default_factory=Selection)
     # Kept in the spec but not drawn (the Body row's eye), so a result keeps its area while it is hidden.
     hidden: bool = False
 
 
 class PaintBody(PaintDraw):
-    pass
+    layer_id: int
 
 
 class PaintOut(BaseModel):
