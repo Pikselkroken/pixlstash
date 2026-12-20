@@ -511,6 +511,22 @@ class VideoUtils:
         return frames
 
     @staticmethod
+    def _next_frame_time(cap: cv2.VideoCapture, previous_ms: float) -> float:
+        """The time in ms of the frame just grabbed, *previous_ms* being the
+        time of the frame before it.
+
+        An AVI keeps no display times, so on one with B-frames (most old
+        DivX and Xvid files) the last one or two frames come out of the
+        decoder without a time, and OpenCV reads that back as 0. Such a frame
+        is one frame interval after the one before it.
+        """
+        moment = cap.get(cv2.CAP_PROP_POS_MSEC)
+        if moment == 0.0 and previous_ms > 0.0:
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            return previous_ms + (1000.0 / fps if fps > 0 else 0.0)
+        return moment
+
+    @staticmethod
     def frame_at(
         cap: cv2.VideoCapture, file_path: str, target_ms: float
     ) -> Optional[tuple]:
@@ -577,7 +593,7 @@ class VideoUtils:
         if not ok or frame is None:
             return None
         while cap.grab():
-            moment = cap.get(cv2.CAP_PROP_POS_MSEC)
+            moment = VideoUtils._next_frame_time(cap, landed)
             if moment > target_ms + _FRAME_TIME_EPSILON_MS:
                 break
             ok, later = cap.retrieve()
@@ -872,7 +888,9 @@ class VideoUtils:
         try:
             times = []
             while cap.grab():
-                times.append(cap.get(cv2.CAP_PROP_POS_MSEC))
+                times.append(
+                    VideoUtils._next_frame_time(cap, times[-1] if times else 0.0)
+                )
         finally:
             cap.release()
         tile_indices = VideoUtils.storyboard_frame_indices(times, moments, file_path)
