@@ -20,7 +20,11 @@ from types import SimpleNamespace
 import pytest
 from sqlmodel import select
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Picture, Tag
+from pixlstash.services.library_settings_service import (
+    get_caption_sync,
+    set_caption_sync,
+)
 from pixlstash.server import Server
 from tests.utils import named_pipe
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
@@ -430,6 +434,25 @@ def test_a_handed_back_result_without_a_root_is_refused(owner_env):
     assert "root" in response.json()["detail"].lower()
 
 
+def test_a_handed_back_result_without_a_usable_picture_count_is_refused(owner_env):
+    """Missing, text, or past SQLite's integer range: each is a 400, before
+    the commit slot is taken. A count SQLite cannot store would otherwise
+    fail after the slot is set, and every later commit would get a 409."""
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "no-usable-count")
+    _make_tree(root, {"": ["a.jpg"]})
+
+    for picture_count in (None, "abc", 2**63):
+        read_result = {"root": {"path": root}}
+        if picture_count is not None:
+            read_result["picture_count"] = picture_count
+        response = owner.post(
+            _COMMIT, json={"read_result": read_result, "assignments": []}
+        )
+        assert response.status_code == 400, (picture_count, response.text)
+        assert "picture count" in response.json()["detail"].lower()
+
+
 def test_an_unknown_read_task_id_is_a_404(owner_env):
     r = owner_env["owner"].post(_COMMIT, json={"task_id": "nope", "assignments": []})
     assert r.status_code == 404, r.text
@@ -650,6 +673,46 @@ def test_local_import_does_not_read_a_caption_linked_out_of_the_library(
     )
     assert (pics["a.jpg"].description, pics["a.jpg"].description_file) == (None, None)
     assert pics["b.jpg"].description == "A woman by a window."
+
+
+def test_local_import_with_no_caption_answer_follows_the_library_switch(owner_env):
+    """A commit that carries no caption answer reads what the library's
+    caption switches allow. Wrong if, with them off, a ComfyUI prompt beside
+    the picture becomes its tags."""
+    server = owner_env["server"]
+    owner = owner_env["owner"]
+    before = get_caption_sync(server.vault.db)
+    set_caption_sync(server.vault.db, sync_tags=False, sync_descriptions=False)
+    try:
+        root = os.path.join(server.vault.image_root, "unanswered-captions")
+        _make_tree(root, {"": ["p.jpg", "p.txt"]})
+        with open(os.path.join(root, "p.txt"), "w") as fh:
+            fh.write("masterpiece, (score_9:1.2), <lora:test-style:0.8>\n")
+
+        read_task_id = owner.post(_READ, json={"path": root}).json()["task_id"]
+        _drain_read(owner, read_task_id)
+        commit_started = owner.post(
+            _COMMIT,
+            json={"task_id": read_task_id, "mode": "local_import", "assignments": []},
+        )
+        assert commit_started.status_code == 200, commit_started.text
+        body = _drain_commit(owner, commit_started.json()["task_id"], timeout_s=60.0)
+        assert body["status"] == "completed", body
+
+        def read(session):
+            pic = session.exec(
+                select(Picture).where(
+                    Picture.file_path.startswith("unanswered-captions/")
+                )
+            ).one()
+            tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic.id))
+            return pic.tags_file, set(tags.all())
+
+        tags_file, tags = server.vault.db.run_task(read)
+        assert tags_file is None, "the prompt file was read as a tags file"
+        assert "masterpiece" not in tags, tags
+    finally:
+        set_caption_sync(server.vault.db, **before)
 
 
 def test_captions_are_refused_in_reference_mode_and_validated(owner_env):
@@ -1724,10 +1787,14 @@ def test_a_switch_refused_by_a_running_commit_says_why(owner_env):
 
 
 def test_a_switch_refused_by_a_one_shot_import_says_why(owner_env):
-    """A one-shot import is marked ``in_progress`` until it ends."""
+    """A one-shot import is marked ``in_progress`` until it ends. It holds the
+    library only once it has its read lease, which records the library."""
     server = owner_env["server"]
-    server.import_tasks["pretend-import"] = {"status": "in_progress", "stage": "queued"}
+    task = {"status": "in_progress", "stage": "queued"}
+    server.import_tasks["pretend-import"] = task
     try:
+        assert server.library_switch._what_is_holding_the_library() is None
+        task["library_uuid"] = server.library_registry.active_library().uuid
         assert (
             server.library_switch._what_is_holding_the_library()
             == "an import is still running"

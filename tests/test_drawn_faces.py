@@ -248,6 +248,7 @@ def _state(server, picture_id):
                 {
                     "index": f.face_index,
                     "bbox": f.bbox,
+                    "detail_bbox": f.detail_bbox,
                     "character_id": f.character_id,
                     "features": f.features,
                     "pack": f.model_pack,
@@ -278,6 +279,9 @@ def test_a_cartoon_gains_its_face_and_loses_the_sentinel(server, pictures, stub)
     x1, y1, x2, y2 = face["bbox"]
     assert x1 <= 600 and y1 <= 50 and x2 >= 750 and y2 >= 200
     assert x2 <= SRC_W and y2 <= SRC_H
+    # The face detailer's box: widened 1.25x about (540, 100) without the
+    # round-up, then to source, so no detection is needed to redraw it.
+    assert face["detail_bbox"] == [581.25, 31.25, 768.75, 218.75]
     # The square crop moved toward the face on the right.
     assert after["crop"] != before["crop"]
     assert after["crop"][0] > before["crop"][0]
@@ -356,6 +360,26 @@ def test_one_picture_that_fails_detection_does_not_hold_back_the_rest(
     photo = _state(server, pictures["photo"])
     assert photo["checked"] == DRAWN_FACE_DETECTOR_VERSION
     assert photo["faces"][-1]["pack"] == ANIME_FACE_MODEL_PACK
+
+
+def test_a_picture_whose_detection_always_runs_out_of_memory_is_held(
+    server, pictures, monkeypatch
+):
+    """The picture decodes every time, so only detection's misses are counted."""
+
+    def detect(session, img):
+        raise MemoryError("detection")
+
+    monkeypatch.setattr(
+        AnimeFaceDetector, "session", classmethod(lambda cls, engine, cpu=False: None)
+    )
+    monkeypatch.setattr(AnimeFaceDetector, "detect", staticmethod(detect))
+    registry = server.vault.db.unprocessable_images
+    held = []
+    for _ in range(registry.TRANSIENT_MISS_LIMIT):
+        _run(server, pictures, "cartoon")
+        held.append(registry.is_suppressed(pictures["cartoon"]))
+    assert held == [False] * (registry.TRANSIENT_MISS_LIMIT - 1) + [True]
 
 
 def test_a_picture_already_checked_is_never_written_again(server, pictures, stub):

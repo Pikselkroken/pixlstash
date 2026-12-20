@@ -761,6 +761,43 @@ def test_change_password_on_claimed_account_allowed_from_lan(server, monkeypatch
     assert result["status"] == "success"
 
 
+def test_a_refused_password_change_does_not_echo_the_passwords_sent(server):
+    """A 422 names the field that failed, never the values the caller sent.
+
+    Pydantic's error carries the submitted ``input``, and for a missing field
+    that is the whole body, so a browser's network panel or a proxy log would
+    keep both passwords.
+    """
+    with TestClient(server.api) as client:
+        _claim_owner(client)
+        missing = client.post(
+            f"{API_PREFIX}/users/me/auth",
+            json={"current_password": "testpassword", "password": "example-new-pw"},
+        )
+        too_short = client.post(
+            f"{API_PREFIX}/users/me/auth",
+            json={"current_password": "testpassword", "new_password": "fake-pw"},
+        )
+        accepted = client.post(
+            f"{API_PREFIX}/users/me/auth",
+            json={"current_password": "testpassword", "new_password": "example-new-pw"},
+        )
+
+    for response, sent, error_type in (
+        (missing, "example-new-pw", "missing"),
+        (too_short, "fake-pw", "string_too_short"),
+    ):
+        assert response.status_code == 422, response.text
+        assert "testpassword" not in response.text
+        assert sent not in response.text
+        errors = response.json()["detail"]
+        assert [(e["type"], e["loc"]) for e in errors] == [
+            (error_type, ["body", "new_password"])
+        ]
+        assert [sorted(e) for e in errors] == [["loc", "msg", "type"]]
+    assert accepted.status_code == 200, accepted.text
+
+
 # --- WebSocket desktop-session backstop (must match the HTTP path) -----------
 
 
