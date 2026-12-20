@@ -169,6 +169,7 @@ def _install(name: str, skip_packages: bool, accept: frozenset[str]) -> None:
                 "update the list."
             ) from exc
         message: Optional[str] = None
+        replaced = any(change.moves for change in changes)
         if changes:
             _set(step="installing_packages")
             plugin_install.install_requirements(changes)
@@ -176,6 +177,7 @@ def _install(name: str, skip_packages: bool, accept: frozenset[str]) -> None:
             # listed; without this an image filter that imports one could fail
             # until the next restart.
             importlib.invalidate_caches()
+            replaced = replaced or plugin_install.replaces_loaded_modules(changes)
         elif plan.requirements and skip_packages:
             message = "Installed without its packages."
         _set(step="installing_plugin")
@@ -185,10 +187,8 @@ def _install(name: str, skip_packages: bool, accept: frozenset[str]) -> None:
 
     # Image filters are rescanned each time the list is read, so a new one
     # loads straight away. Captioning plugins are found at start-up only, and
-    # a replaced package keeps its old copy in memory until a restart.
-    restart = plan.kind == plugin_install.CAPTIONING or any(
-        change.moves for change in changes
-    )
+    # a replaced package or module keeps its old copy in memory until a restart.
+    restart = plan.kind == plugin_install.CAPTIONING or replaced
     with _lock:
         if restart and plan.display_name not in _pending_restart:
             _pending_restart.append(plan.display_name)

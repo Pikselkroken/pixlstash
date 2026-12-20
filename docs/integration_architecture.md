@@ -2539,8 +2539,8 @@ restart_required, pending_restart: [display name...]}`.
   the pane shows why instead of the buttons; the install routes would answer
   403.
 - **`pending_restart`** lasts until the process restarts. An image filter is
-  never in it unless pip replaced a package; it loads on the next
-  `GET /pictures/plugins`.
+  never in it unless pip replaced a package or a loaded module; it loads on
+  the next `GET /pictures/plugins`.
 
 ---
 

@@ -1332,6 +1332,37 @@ def install_requirements(changes: list[DependencyChange]) -> None:
     activate_packages()
 
 
+def replaces_loaded_modules(changes: list[DependencyChange]) -> bool:
+    """Whether installing *changes* wrote over a module this process has loaded.
+
+    A package that is new by name can do that: ``opencv-python-headless`` and
+    ``opencv-python`` both write ``cv2/``. The old module then stays in memory
+    until a restart. Compares files, not module names, so a package in a
+    :func:`packages_dir` folder, and one that adds to a shared namespace such
+    as ``google``, do not count.
+    """
+    loaded = {
+        os.path.realpath(path)
+        for module in list(sys.modules.values())
+        if isinstance(path := getattr(module, "__file__", None), str)
+    }
+    for change in changes:
+        try:
+            package = distribution(change.name)
+        except PackageNotFoundError:
+            logger.warning(
+                "pip installed %s but its files cannot be listed, so whether it "
+                "replaced a loaded module is not known",
+                change.pin,
+            )
+            continue
+        for file in package.files or []:
+            if os.path.realpath(package.locate_file(file)) in loaded:
+                logger.info("%s replaced %s, which is in use", change.pin, file)
+                return True
+    return False
+
+
 def _install_pins(pins: list[str], options: list[str]) -> None:
     """Have pip install exactly *pins*, or raise with what it said went wrong.
 

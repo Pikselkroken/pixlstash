@@ -2298,9 +2298,12 @@ on the same `plugin_install` steps. There is no second installer.
   the user folder. A captioning plugin needs a restart, because
   `TaggerPluginManager` discovers user plugins at start-up only and its
   `reload()` rebuilds the instances it already has. A replaced package also
-  needs one, since the old copy stays imported. `importlib.invalidate_caches()`
-  runs after new packages land. `pending_restart` names every plugin waiting
-  for a restart since the process started.
+  needs one, since the old copy stays imported. So does a package that is new
+  by name but wrote over a loaded module, as `opencv-python-headless` does to
+  `cv2`: `plugin_install.replaces_loaded_modules` compares the installed files
+  with the loaded ones. `importlib.invalidate_caches()` runs after new packages
+  land. `pending_restart` names every plugin waiting for a restart since the
+  process started.
 - **pip runs without the server's `PIXLSTASH_*` variables.** Both pip calls in
   `plugin_install` pass `env=child_process_env()`, because resolving a source
   distribution runs its `setup.py` and the server's environment holds the

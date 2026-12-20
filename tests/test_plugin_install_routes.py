@@ -13,10 +13,12 @@ repository is a zip served through a patched ``requests.get``.
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -364,8 +366,43 @@ def test_a_new_package_waits_for_agreement(env, tmp_path, sandbox):
 
     status = _agree(env["owner"])
     assert status["status"] == "done", status
-    assert status["restart_required"] is False
     assert "--no-deps" in sandbox["calls"][-1][0]
+
+
+@pytest.mark.parametrize("in_use", [True, False])
+def test_a_new_package_over_a_loaded_module_waits_for_a_restart(
+    env, tmp_path, sandbox, monkeypatch, in_use
+):
+    """As `opencv-python-headless` does to `cv2`: new by name, so nothing moves,
+    but the old module stays in memory."""
+    sandbox["report"] = [("tinylib-headless", "1.0")]
+    site = tmp_path / "site"
+    module = site / "tinylib" / "__init__.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("VERSION = 'old'\n")
+    monkeypatch.syspath_prepend(str(site))
+    if in_use:
+        importlib.import_module("tinylib")
+    fake_run = plugin_install._run_to_end
+
+    def installing(command, **kwargs):
+        if "--report" not in command:
+            module.write_text("VERSION = 'new'\n")
+            info = site / "tinylib_headless-1.0.dist-info"
+            info.mkdir()
+            (info / "METADATA").write_text("Name: tinylib-headless\nVersion: 1.0\n")
+            (info / "RECORD").write_text("tinylib/__init__.py,,\n")
+        return fake_run(command, **kwargs)
+
+    monkeypatch.setattr(plugin_install, "_run_to_end", installing)
+    try:
+        status = _agree(env["owner"])
+    finally:
+        sys.modules.pop("tinylib", None)
+    assert status["status"] == "done", status
+    assert [change["moves"] for change in status["changes"]] == [False]
+    assert status["restart_required"] is in_use
+    assert status["pending_restart"] == (["Sepia"] if in_use else [])
 
 
 def test_a_failed_package_install_can_be_retried(env, tmp_path, sandbox, monkeypatch):
