@@ -1,4 +1,3 @@
-import functools
 import hashlib
 import io
 import logging
@@ -18,9 +17,11 @@ from sqlmodel import Session, text
 
 from pixlstash.db_models import Picture
 from pixlstash.tagger_plugins.clip_service import (
-    CLIP_HF_REVISION,
-    CLIP_MODEL_NAME,
-    CLIP_MODEL_WEIGHTS,
+    CLIP_ONNX_REPO,
+    CLIP_ONNX_REVISION,
+    CLIP_TEXTUAL_FILE,
+    CLIP_TOKENIZER_FILE,
+    CLIP_VISUAL_FILE,
     ClipService,
 )
 from pixlstash.task_runner import TaskCancelledError
@@ -242,36 +243,20 @@ def test_the_preload_pool_does_the_cpu_work_and_keeps_batch_order(tmp_path):
 
 @pytest.mark.parametrize("clip_loaded", [False, True])
 def test_the_embedding_preload_keeps_only_what_clip_reads(tmp_path, clip_loaded):
-    """No decoded original survives the preload (#2748), and the tensor CLIP
+    """No decoded original survives the preload (#2748), and the array CLIP
     is given is bit-identical to the one the original produces, whether or
     not CLIP was loaded when the preload ran (the first batches after start-up).
 
-    Holding the originals beside their tensors kept 6.6 GB for a batch of
+    Holding the originals beside their arrays kept 6.6 GB for a batch of
     64 large photos, three batches preloading at once. An image CLIP would
     enlarge is held as it is, never upscaled.
     """
-    import open_clip
-    import torch
-    from PIL import Image as PILImage
-
     from pixlstash.inference.workflows.clip_embedding import ClipEmbeddingWorkflow
-    from pixlstash.tagger_plugins.clip_service import (
-        CLIP_MODEL_NAME,
-        CLIP_MODEL_WEIGHTS,
-        ClipService,
-        _unloaded_first_resize,
-    )
-
-    # The preprocessing a real load gets, without its weights.
-    _model, _, preprocess = open_clip.create_model_and_transforms(
-        CLIP_MODEL_NAME, pretrained=CLIP_MODEL_WEIGHTS, load_weights=False
-    )
-    assert repr(_unloaded_first_resize()) == repr(preprocess.transforms[0])
+    from pixlstash.tagger_plugins.clip_service import preprocess_image
 
     service = ClipService(device="cpu")
     if clip_loaded:
-        service._model = service._tokenizer = object()
-        service._preprocess = preprocess
+        service._visual = service._textual = service._tokenizer = object()
     workflow = ClipEmbeddingWorkflow(SimpleNamespace(clip_service=service))
 
     rng = np.random.default_rng(2748)
@@ -299,110 +284,58 @@ def test_the_embedding_preload_keeps_only_what_clip_reads(tmp_path, clip_loaded)
             assert min(held.size) == 224, f"{name} {size} held at {held.size}"
         else:
             assert held.size == expected, f"{name} {size} upscaled to {held.size}"
-        assert torch.equal(preprocess(held), preprocess(original)), name
+        assert np.array_equal(preprocess_image(held), preprocess_image(original)), name
         assert dhash == ImageEmbeddingTask._compute_dhash(original), name
         if clip_loaded:
-            assert torch.equal(tensor, preprocess(original)), name
+            assert np.array_equal(tensor, preprocess_image(original)), name
         else:
             assert tensor is None
-
-
-_CLIP_REPO = "laion/CLIP-ViT-B-32-laion2B-s34B-b79K"
-
-
-@pytest.fixture
-def clip_hub(tmp_path, monkeypatch):
-    """Hugging Face as a CLIP load sees it, with every model built unweighted.
-
-    Records each ``hf_hub_download`` as ``(repo, file, revision,
-    local_files_only)``. A
-    local lookup raises ``lookup_error`` when one is set; anything else
-    answers with a checkpoint file that is never read.
-    """
-    import huggingface_hub
-    import open_clip
-
-    weights = tmp_path / "open_clip_model.safetensors"
-    weights.write_bytes(b"")
-    hub = SimpleNamespace(asked=[], lookup_error=None)
-
-    def _download(
-        *, repo_id, filename, revision=None, local_files_only=False, **_kwargs
-    ):
-        hub.asked.append((repo_id, filename, revision, local_files_only))
-        if local_files_only and hub.lookup_error is not None:
-            raise hub.lookup_error
-        return str(weights)
-
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _download)
-    monkeypatch.setattr(open_clip.pretrained, "hf_hub_download", _download)
-    monkeypatch.setattr(
-        open_clip,
-        "create_model_and_transforms",
-        functools.partial(open_clip.create_model_and_transforms, load_weights=False),
-    )
-    return hub
-
-
-def test_a_cached_clip_checkpoint_loads_without_asking_the_hub(clip_hub):
-    """Given the tag, open_clip asks the hub on every load, cached or not.
-
-    A cached checkpoint is loaded by its path instead, and must still be
-    preprocessed exactly as a load by the tag is.
-    """
-    import open_clip
-
-    service = ClipService(device="cpu")
-    service._load()
-
-    assert clip_hub.asked == [
-        (_CLIP_REPO, "open_clip_model.safetensors", CLIP_HF_REVISION, True)
-    ]
-    _model, _, by_tag = open_clip.create_model_and_transforms(
-        CLIP_MODEL_NAME, pretrained=CLIP_MODEL_WEIGHTS
-    )
-    assert repr(service._preprocess) == repr(by_tag)
 
 
 @pytest.mark.parametrize(
     "lookup_error",
     [
+        None,
         LocalEntryNotFoundError("example: not cached"),
         # Any OSError is a miss, as for every other local-first load here.
         PermissionError("example: the cache is not readable"),
     ],
-    ids=["not-cached", "unreadable"],
+    ids=["cached", "not-cached", "unreadable"],
 )
-def test_a_clip_checkpoint_not_cached_is_downloaded_at_the_pin(clip_hub, lookup_error):
-    clip_hub.lookup_error = lookup_error
-
-    ClipService(device="cpu")._load()
-
-    assert clip_hub.asked == [
-        (_CLIP_REPO, "open_clip_model.safetensors", CLIP_HF_REVISION, True),
-        (_CLIP_REPO, "open_clip_pytorch_model.bin", CLIP_HF_REVISION, True),
-        (_CLIP_REPO, "open_clip_model.safetensors", CLIP_HF_REVISION, False),
-    ]
-
-
-def test_a_clip_tag_that_names_its_checkpoint_is_looked_up_in_its_repo(
-    clip_hub, monkeypatch
+def test_clip_loads_the_pinned_export_from_the_cache_first(
+    tmp_path, monkeypatch, lookup_error
 ):
-    """Some open_clip tags name their checkpoint: ``"org/repo/file"``."""
-    import open_clip
+    """CLIP reads its three files at the pinned revision, from the cache when
+    they are there, and asks the hub only for a file that is not.
 
-    tag = open_clip.get_pretrained_cfg(CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS)
-    monkeypatch.setattr(
-        open_clip,
-        "get_pretrained_cfg",
-        lambda *_args: {**tag, "hf_hub": "example/repo/model.safetensors"},
-    )
+    A load by a branch name would change the vectors under a library that
+    already stores them; ``test_clip_reproduces_the_vectors_libraries_already_store``
+    holds the numbers, this holds the pin that keeps them.
+    """
+    import huggingface_hub
 
-    ClipService(device="cpu")._load()
+    asked = []
 
-    assert clip_hub.asked == [
-        ("example/repo", "model.safetensors", CLIP_HF_REVISION, True)
-    ]
+    def _download(repo_id, filename, *, revision=None, local_files_only=False):
+        asked.append((repo_id, filename, revision, local_files_only))
+        if local_files_only and lookup_error is not None:
+            raise lookup_error
+        # Never read: the tokenizer refuses it, which ends the load here.
+        return str(tmp_path / "absent" / filename)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _download)
+
+    with pytest.raises(Exception):
+        ClipService(device="cpu")._load()
+
+    files = [CLIP_VISUAL_FILE, CLIP_TEXTUAL_FILE, CLIP_TOKENIZER_FILE]
+    expected = []
+    for name in files:
+        expected.append((CLIP_ONNX_REPO, name, CLIP_ONNX_REVISION, True))
+        if lookup_error is not None:
+            expected.append((CLIP_ONNX_REPO, name, CLIP_ONNX_REVISION, False))
+    assert asked == expected
+    assert len(CLIP_ONNX_REVISION) == 40, "pinned to a commit, not a branch"
 
 
 def test_an_animated_gif_preloads_three_frames_and_a_still_gif_one(tmp_path):

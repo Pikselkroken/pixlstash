@@ -2,7 +2,6 @@
 piexif==1.1.3
 # For testing (used by test_server.py etc)
 httpx==0.28.1
-open_clip_torch==3.3.0
 # >=0.138.0 is a HARD floor, not a preference: pixlstash/route_inventory.py
 # flattens lazily-included routers through fastapi.routing.iter_route_contexts,
 # which first appears in 0.138.0. On 0.135–0.137 the server does not start.
@@ -26,6 +25,7 @@ platformdirs==4.9.4
 send2trash==2.1.0
 onnxruntime==1.24.3
 tokenizers==0.23.0
+ftfy==6.3.1
 huggingface_hub==1.16.1
 requests==2.33.0
 urllib3==2.8.0

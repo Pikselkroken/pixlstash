@@ -18,13 +18,15 @@ import pathlib
 import sys
 
 import numpy as np
-import open_clip
-import torch
 from PIL import Image
 
-# Must match the CLIP model used for all image_embedding blobs in the DB.
-CLIP_MODEL_NAME = "ViT-B-32"
-CLIP_MODEL_WEIGHTS = "laion2b_s34b_b79k"
+# The service every image_embedding blob in a library is made with.
+from pixlstash.tagger_plugins.clip_service import (
+    CLIP_MODEL_NAME,
+    CLIP_MODEL_WEIGHTS,
+    ClipService,
+)
+
 EMBEDDING_DIM = 512
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
@@ -45,29 +47,24 @@ def load_images(directory: pathlib.Path, pattern: str) -> list[pathlib.Path]:
 
 def embed_images(
     paths: list[pathlib.Path],
-    model,
-    preprocess,
-    device: torch.device,
+    clip: ClipService,
     batch_size: int = 16,
 ) -> np.ndarray:
     """Embed a list of image paths using CLIP; returns (N, dim) float32 array."""
     embeddings = []
     for i in range(0, len(paths), batch_size):
-        batch_paths = paths[i : i + batch_size]
-        batch_tensors = []
-        for p in batch_paths:
+        images = []
+        for p in paths[i : i + batch_size]:
             try:
-                img = Image.open(p).convert("RGB")
-                batch_tensors.append(preprocess(img))
+                images.append(Image.open(p).convert("RGB"))
             except Exception as e:
                 print(f"  WARNING: could not load {p.name}: {e}", file=sys.stderr)
-        if not batch_tensors:
+        if not images:
             continue
-        tensor = torch.stack(batch_tensors).to(device)
-        with torch.no_grad():
-            features = model.encode_image(tensor)
-            features = features / features.norm(dim=-1, keepdim=True)
-        embeddings.append(features.cpu().float().numpy())
+        features = clip.encode_image_batch(images)
+        if features is None:
+            raise RuntimeError(f"CLIP failed on the batch starting at {paths[i]}")
+        embeddings.append(features)
     if not embeddings:
         return np.zeros((0, EMBEDDING_DIM), dtype=np.float32)
     return np.concatenate(embeddings, axis=0)
@@ -80,19 +77,12 @@ def main():
     parser.add_argument("--cpu", action="store_true", help="Force CPU inference")
     args = parser.parse_args()
 
-    device = (
-        torch.device("cpu")
-        if args.cpu
-        else (
-            torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-        )
-    )
+    # ONNX Runtime falls back to the CPU on its own when CUDA is missing.
+    device = "cpu" if args.cpu else "cuda"
     print(f"Using device: {device}")
     print(f"Loading CLIP model {CLIP_MODEL_NAME} / {CLIP_MODEL_WEIGHTS} …")
-    model, _, preprocess = open_clip.create_model_and_transforms(
-        CLIP_MODEL_NAME, pretrained=CLIP_MODEL_WEIGHTS
-    )
-    model = model.to(device).eval()
+    clip = ClipService(device=device)
+    clip.ensure_ready()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -104,7 +94,7 @@ def main():
     print(f"\nEmbedding {len(good_paths)} good-anchor images:")
     for p in good_paths:
         print(f"  {p.name}")
-    good_emb = embed_images(good_paths, model, preprocess, device)
+    good_emb = embed_images(good_paths, clip)
     good_out = OUT_DIR / "builtin_good.npy"
     np.save(good_out, good_emb)
     print(f"\nSaved → {good_out}  shape={good_emb.shape}")
@@ -117,7 +107,7 @@ def main():
     print(f"\nEmbedding {len(bad_paths)} bad-anchor images:")
     for p in bad_paths:
         print(f"  {p.name}")
-    bad_emb = embed_images(bad_paths, model, preprocess, device)
+    bad_emb = embed_images(bad_paths, clip)
     bad_out = OUT_DIR / "builtin_bad.npy"
     np.save(bad_out, bad_emb)
     print(f"Saved → {bad_out}  shape={bad_emb.shape}")

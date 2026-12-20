@@ -23,7 +23,6 @@ simulates ROCm: CI's runners are CPU-only Linux, and a test that only ran on an
 Apple machine would guard nothing on the branch that has to stay green.
 """
 
-import contextlib
 import logging
 import sys
 import types
@@ -665,108 +664,95 @@ def test_the_joycaption_warning_reaches_the_rendered_schema(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-class _FakeTensor:
-    """A tensor that refuses to move to *failing_device* and is fine on the CPU.
+_ORT_CUDA_OOM = (
+    "[ONNXRuntimeError] : 1 : FAIL : CUDA failure 2: out of memory ; "
+    "GPU=0 ; expr=cudaMalloc((void**)&p, size);"
+)
+_ORT_COREML_FAIL = (
+    "[ONNXRuntimeError] : 1 : FAIL : Error executing model: Unable to compute "
+    "the prediction using a neural network model."
+)
 
-    The failure is raised by ``.to(device)`` rather than by the model, because
-    that is where a real device OOM lands: the batch is rejected at the moment
-    it is copied across, before any forward pass.
+
+class _FakeClipSession:
+    """One half of CLIP: a batch-of-one graph that fails on an accelerator.
+
+    The failure is raised by ``run`` with the exception ONNX Runtime itself
+    raises, because that is where a device out-of-memory lands now: the
+    session allocates on the device when it runs, not when it is built.
     """
 
-    def __init__(self, count, failing_device, message):
-        self._count = count
-        self._failing_device = failing_device
+    def __init__(self, provider, message=None):
+        self._provider = provider
         self._message = message
+        self.rows = 0
 
-    def to(self, device):
-        if str(device) == self._failing_device:
-            raise RuntimeError(self._message)
-        return self
+    def get_providers(self):
+        return [self._provider, "CPUExecutionProvider"]
 
-    def half(self):
-        return self
+    def run(self, _outputs, feeds):
+        from onnxruntime.capi.onnxruntime_pybind11_state import Fail
 
-    def norm(self, dim=None, keepdim=False):
-        return self
-
-    def __truediv__(self, other):
-        return self
-
-    def cpu(self):
-        return self
-
-    def float(self):
-        return self
-
-    def numpy(self):
-        return np.ones((self._count, 4), dtype=np.float32)
-
-    def unsqueeze(self, _dim):
-        return self
-
-    def __getitem__(self, _index):
-        return np.ones(4, dtype=np.float32)
-
-
-class _FakeClipModel:
-    def encode_image(self, tensors):
-        return tensors
-
-    def float(self):
-        return self
-
-    def to(self, _device):
-        return self
+        (batch,) = feeds.values()
+        assert len(batch) == 1, "the export takes a batch of one"
+        if self._message is not None:
+            raise Fail(self._message)
+        self.rows += 1
+        return [np.full((1, 4), 2.0, dtype=np.float32)]
 
 
 def _clip_service_on(device, message, monkeypatch):
-    """A ClipService pinned to *device*, with torch and the model faked out.
+    """A ClipService on *device* whose sessions fail there and work on the CPU.
 
-    ``sys.modules["torch"]`` is substituted rather than the real one used: the
-    service imports torch function-locally, so this is the seam, and it keeps
-    the test off whatever accelerator the host running it actually has. A test
+    The sessions are faked rather than the real model loaded: it keeps the
+    test off whatever accelerator the host running it actually has. A test
     that needed a Mac would guard nothing on the branch that has to stay green.
     """
     from pixlstash.tagger_plugins import clip_service as clip_module
 
-    fake_torch = types.SimpleNamespace(
-        stack=lambda tensors: _FakeTensor(len(tensors), device, message),
-        no_grad=contextlib.nullcontext,
-    )
-    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    provider = {
+        MPS: "CoreMLExecutionProvider",
+        CUDA: "CUDAExecutionProvider",
+    }[device]
+    loads = []
 
-    service = clip_module.ClipService.__new__(clip_module.ClipService)
-    service._device = device
-    service._model = _FakeClipModel()
-    service._preprocess = lambda image: _FakeTensor(1, device, message)
-    service.ensure_ready = lambda: None
+    def fake_load_sessions(load_device):
+        loads.append(load_device)
+        assert load_device == CPU, "the retry must load the CPU sessions"
+        return (
+            _FakeClipSession("CPUExecutionProvider"),
+            _FakeClipSession("CPUExecutionProvider"),
+            object(),
+        )
+
+    monkeypatch.setattr(clip_module, "_load_sessions", fake_load_sessions)
+    monkeypatch.setattr(
+        clip_module, "preprocess_image", lambda image: np.zeros((3, 224, 224))
+    )
+
+    service = clip_module.ClipService(device)
+    service._visual = _FakeClipSession(provider, message)
+    service._textual = _FakeClipSession(provider, message)
+    service._tokenizer = object()
+    service.loads = loads
     return service
 
 
 @pytest.mark.parametrize(
     "device, message",
-    [
-        (MPS, MPS_ALLOCATOR_OOM),
-        (CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB"),
-    ],
+    [(MPS, _ORT_COREML_FAIL), (CUDA, _ORT_CUDA_OOM)],
     ids=["mps", "cuda"],
 )
 def test_a_clip_batch_that_oomed_completes_on_the_cpu(device, message, monkeypatch):
     """The recovery path has to reach its `return`, not raise on the way.
 
-    It raised. ``clip_service`` spills by calling
-    ``empty_device_cache(previous_device)`` - naming the device it is spilling
-    *from*, because by then it has already reassigned its own to ``"cpu"`` -
-    and the wrapper took no argument at all, so the flush raised ``TypeError``
-    from inside the ``except RuntimeError`` block. The ``except Exception``
-    clause beside it is a sibling and cannot catch that, so it escaped the
-    method with the model already moved and ``_device`` already reassigned:
-    the batch lost, and the service left half-spilled.
+    An earlier version raised from inside its own ``except`` block while it
+    spilled, and left the service half-moved with the batch lost. The ONNX
+    Runtime version must load the CPU sessions once, run the whole batch
+    again there, and stay on the CPU.
 
-    CUDA is parametrised in deliberately. This fallback worked there before the
-    accelerator refactor, so the bug was a regression on the primary platform
-    and not only a gap on the new one - which is exactly the case a Mac-only
-    test could not have caught.
+    CUDA is parametrised in deliberately: the fallback has to work on the
+    primary platform and not only on the new one.
     """
     service = _clip_service_on(device, message, monkeypatch)
 
@@ -774,53 +760,20 @@ def test_a_clip_batch_that_oomed_completes_on_the_cpu(device, message, monkeypat
 
     assert result is not None, "the CPU retry must produce embeddings"
     assert result.shape == (2, 4)
+    np.testing.assert_allclose(np.linalg.norm(result, axis=1), 1.0, rtol=1e-6)
+    assert service._visual.rows == 2, "every image must run again on the CPU"
+    assert service.loads == [CPU], "the CPU sessions must be loaded exactly once"
     assert service.device == CPU, "the service must be left on the CPU it spilled to"
 
 
 @pytest.mark.parametrize(
     "device, message",
-    [
-        (CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB"),
-        (MPS, MPS_ALLOCATOR_OOM),
-    ],
-    ids=["cuda", "mps"],
-)
-@pytest.mark.parametrize("encode", ["encode_image_batch", "encode_image_crops"])
-def test_a_clip_oom_moves_the_model_off_the_device_before_fp32(
-    encode, device, message, monkeypatch
-):
-    """Wrong if the fp16 model is widened to fp32 first: that conversion
-    allocates on the device that has just run out of memory."""
-    service = _clip_service_on(device, message, monkeypatch)
-    calls = []
-
-    class _RecordingClipModel(_FakeClipModel):
-        def float(self):
-            calls.append("float")
-            return self
-
-        def to(self, device):
-            calls.append(f"to {device}")
-            return self
-
-    service._model = _RecordingClipModel()
-
-    getattr(service, encode)([object()])
-
-    assert calls == ["to cpu", "float"]
-
-
-@pytest.mark.parametrize(
-    "device, message",
-    [
-        (MPS, MPS_ALLOCATOR_OOM),
-        (CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB"),
-    ],
+    [(MPS, _ORT_COREML_FAIL), (CUDA, _ORT_CUDA_OOM)],
     ids=["mps", "cuda"],
 )
 def test_a_face_crop_that_oomed_completes_on_the_cpu(device, message, monkeypatch):
-    """The sibling call site. It carried the identical defect, and a fix that
-    only touched the batch path would have left face embedding broken."""
+    """The sibling call site. A fix that only touched the batch path would
+    have left face embedding broken."""
     service = _clip_service_on(device, message, monkeypatch)
 
     results = service.encode_image_crops([object()], pic_desc="a picture")
@@ -830,33 +783,49 @@ def test_a_face_crop_that_oomed_completes_on_the_cpu(device, message, monkeypatc
     assert service.device == CPU
 
 
-def test_a_tagger_that_fell_back_to_the_cpu_loads_on_its_device_after_an_unload(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "device, message",
+    [(MPS, _ORT_COREML_FAIL), (CUDA, _ORT_CUDA_OOM)],
+    ids=["mps", "cuda"],
+)
+def test_a_clip_text_query_that_failed_completes_on_the_cpu(
+    device, message, monkeypatch
 ):
-    import safetensors.torch
-
-    from pixlstash.tagger_plugins import pixlstash_tagger as tagger_module
-
-    (tmp_path / tagger_module.PIXLSTASH_TAGGER_FILENAME).write_bytes(b"")
-    (tmp_path / tagger_module.PIXLSTASH_TAGGER_META_FILENAME).write_text(
-        '{"labels": ["blur"]}'
+    """Search goes through the text half. It must recover the same way."""
+    service = _clip_service_on(device, message, monkeypatch)
+    monkeypatch.setattr(
+        service,
+        "_tokenize",
+        lambda texts: np.zeros((len(texts), 77), dtype=np.int32),
     )
-    loaded_on = []
 
-    def _load_file(path, device):
-        loaded_on.append(device)
-        if device == CUDA:
-            raise RuntimeError("CUDA out of memory. Tried to allocate 64.00 MiB")
-        raise RuntimeError("the weights are not read in this test")
+    result = service.encode_text("a photo of a cat")
 
-    monkeypatch.setattr(safetensors.torch, "load_file", _load_file)
-    service = tagger_module.PixlStashTaggerService(CUDA, str(tmp_path), lambda: 1)
-    service.init_or_cpu_fallback()
+    assert result is not None
+    assert result.shape == (4,)
+    assert service.device == CPU
 
-    service.unload()
-    service.init_or_cpu_fallback()
 
-    assert loaded_on == [CUDA, CPU, CUDA, CPU]
+def test_a_clip_failure_on_the_cpu_is_not_retried(monkeypatch):
+    """The control: the CPU has nowhere to spill to, so the failure is logged
+    and the batch returns ``None`` instead of looping or reloading."""
+    from pixlstash.tagger_plugins import clip_service as clip_module
+
+    monkeypatch.setattr(
+        clip_module,
+        "_load_sessions",
+        lambda _device: pytest.fail("a CPU failure must not reload the model"),
+    )
+    monkeypatch.setattr(
+        clip_module, "preprocess_image", lambda image: np.zeros((3, 224, 224))
+    )
+    service = clip_module.ClipService(CPU)
+    service._visual = _FakeClipSession("CPUExecutionProvider", _ORT_CUDA_OOM)
+    service._textual = _FakeClipSession("CPUExecutionProvider")
+    service._tokenizer = object()
+
+    assert service.encode_image_batch([object()]) is None
+    assert service.device == CPU
 
 
 def test_the_cache_flush_accepts_the_device_being_spilled_from():

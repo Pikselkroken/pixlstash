@@ -968,15 +968,15 @@ def test_the_clip_the_embedder_loads_is_both_encoder_and_scorer_backbone():
     the result twice: as the search embedding and as the aesthetic predictor's
     input. Deleting the repo stops search AND quality scores.
 
-    The repo id is pinned against the two constants that choose the model, so a
-    switch to another CLIP cannot leave this entry quietly naming the old one.
-    `open_clip` itself is not imported: it pulls torch, and the pin is a string
-    fact rather than a resolution.
+    The repo id is pinned against the constant the service loads from, and
+    that against the two names the rest of the app reports, so a switch to
+    another CLIP cannot leave this entry quietly naming the old one.
     """
     from pixlstash.services.model_features import OUR_REPOS, features_for_repo
     from pixlstash.tagger_plugins.clip_service import (
         CLIP_MODEL_NAME,
         CLIP_MODEL_WEIGHTS,
+        CLIP_ONNX_REPO,
     )
 
     named = [
@@ -984,7 +984,7 @@ def test_the_clip_the_embedder_loads_is_both_encoder_and_scorer_backbone():
         for repo_id, caps in OUR_REPOS.items()
         if "scorer" in caps and "search" in caps
     ]
-    assert len(named) == 1, "exactly one cached repo is the embedder's CLIP"
+    assert named == [CLIP_ONNX_REPO], "exactly one cached repo is the embedder's CLIP"
     repo_id = named[0].lower().replace("_", "-")
     assert CLIP_MODEL_NAME.lower() in repo_id
     assert CLIP_MODEL_WEIGHTS.lower().replace("_", "-") in repo_id

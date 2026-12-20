@@ -22,6 +22,33 @@ from pixlstash.tagger_plugins.sbert import (
 )
 
 SBERT_REFERENCE = Path(__file__).parent / "regression" / "sbert_reference_vectors.json"
+CLIP_REFERENCE = Path(__file__).parent / "regression" / "clip_reference_vectors.json"
+
+
+def clip_reference_images() -> dict:
+    """Test images, the same on every run, for the CLIP reference vectors.
+
+    One of each case the preprocessing treats differently: landscape and
+    portrait, RGBA, greyscale smaller than the 224 px input, a thin strip, a
+    palette image and one already 224 px square.
+    """
+    from PIL import Image, ImageDraw
+
+    rng = np.random.default_rng(20261220)
+    yy, xx = np.mgrid[0:480, 0:640]
+    gradient = np.stack([xx * 255 / 639, yy * 255 / 479, (xx + yy) * 255 / 1118], -1)
+    noise = rng.integers(0, 40, (480, 640, 3))
+    landscape = Image.fromarray(np.clip(gradient + noise, 0, 255).astype(np.uint8))
+    square = Image.new("RGB", (224, 224), (40, 90, 200))
+    ImageDraw.Draw(square).ellipse((40, 40, 184, 184), fill=(230, 200, 40))
+    return {
+        "landscape": landscape,
+        "portrait_rgba": Image.fromarray(rng.integers(0, 256, (900, 300, 4), np.uint8)),
+        "small_grey": Image.fromarray(rng.integers(0, 256, (50, 100), np.uint8)),
+        "thin_strip": landscape.resize((1201, 77)),
+        "palette": landscape.convert("P", palette=Image.ADAPTIVE, colors=16),
+        "square_224": square,
+    }
 
 
 def cosine_similarity(a, b):
@@ -77,7 +104,6 @@ descriptions = [
 @pytest.fixture(scope="module")
 def shared_tagger():
     import gc
-    import torch
 
     tagger = InferenceEngine.create(
         device="cpu" if Server.DEFAULT_FORCE_CPU else "cuda"
@@ -87,9 +113,6 @@ def shared_tagger():
     tagger.close()
     del tagger
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
 
 
 @pytest.mark.parametrize("query", ["Clementine holding a black assault rifle"])
@@ -97,26 +120,12 @@ def test_clip_text_embedding_similarity_measures(query, shared_tagger):
     import gc
 
     tagger = shared_tagger
-    query_embedding = (
-        tagger.clip_service.model.encode_text(
-            tagger.clip_service.tokenizer([query]).to(tagger.clip_service.device)
-        )
-        .detach()
-        .cpu()
-        .numpy()[0]
-    )
+    query_embedding = tagger.clip_service.encode_text(query)
 
     print("\nCosine Similarity:")
     cosine_scores = []
     for desc in descriptions:
-        emb = (
-            tagger.clip_service.model.encode_text(
-                tagger.clip_service.tokenizer([desc]).to(tagger.clip_service.device)
-            )
-            .detach()
-            .cpu()
-            .numpy()[0]
-        )
+        emb = tagger.clip_service.encode_text(desc)
         score = cosine_similarity(query_embedding, emb)
         cosine_scores.append((desc, score))
     for desc, score in sorted(cosine_scores, key=lambda x: -x[1]):
@@ -129,14 +138,7 @@ def test_clip_text_embedding_similarity_measures(query, shared_tagger):
     print("\nDot Product:")
     dot_scores = []
     for desc in descriptions:
-        emb = (
-            tagger.clip_service.model.encode_text(
-                tagger.clip_service.tokenizer([desc]).to(tagger.clip_service.device)
-            )
-            .detach()
-            .cpu()
-            .numpy()[0]
-        )
+        emb = tagger.clip_service.encode_text(desc)
         score = dot_product(query_embedding, emb)
         dot_scores.append((desc, score))
     for desc, score in sorted(dot_scores, key=lambda x: -x[1]):
@@ -145,14 +147,7 @@ def test_clip_text_embedding_similarity_measures(query, shared_tagger):
     print("\nEuclidean Distance (lower is better):")
     euclid_scores = []
     for desc in descriptions:
-        emb = (
-            tagger.clip_service.model.encode_text(
-                tagger.clip_service.tokenizer([desc]).to(tagger.clip_service.device)
-            )
-            .detach()
-            .cpu()
-            .numpy()[0]
-        )
+        emb = tagger.clip_service.encode_text(desc)
         score = euclidean_distance(query_embedding, emb)
         euclid_scores.append((desc, score))
     for desc, score in sorted(euclid_scores, key=lambda x: x[1]):
@@ -161,14 +156,7 @@ def test_clip_text_embedding_similarity_measures(query, shared_tagger):
     print("\nMax Pooling Cosine Similarity (top 10 dims):")
     maxpool_scores = []
     for desc in descriptions:
-        emb = (
-            tagger.clip_service.model.encode_text(
-                tagger.clip_service.tokenizer([desc]).to(tagger.clip_service.device)
-            )
-            .detach()
-            .cpu()
-            .numpy()[0]
-        )
+        emb = tagger.clip_service.encode_text(desc)
         score = max_pooling_similarity(query_embedding, emb)
         maxpool_scores.append((desc, score))
     for desc, score in sorted(maxpool_scores, key=lambda x: -x[1]):
@@ -177,14 +165,7 @@ def test_clip_text_embedding_similarity_measures(query, shared_tagger):
     print("\nPartial Cosine Similarity (first 32 dims):")
     partial_scores = []
     for desc in descriptions:
-        emb = (
-            tagger.clip_service.model.encode_text(
-                tagger.clip_service.tokenizer([desc]).to(tagger.clip_service.device)
-            )
-            .detach()
-            .cpu()
-            .numpy()[0]
-        )
+        emb = tagger.clip_service.encode_text(desc)
         score = partial_cosine_similarity(query_embedding, emb, idx=np.arange(32))
         partial_scores.append((desc, score))
     for desc, score in sorted(partial_scores, key=lambda x: -x[1]):
@@ -229,6 +210,50 @@ def test_sbert_text_similarity(test_model, query):
 
     del model, desc_embeddings, query_embedding, emb
     gc.collect()
+
+
+@pytest.fixture(scope="module")
+def clip_service():
+    from pixlstash.tagger_plugins.clip_service import ClipService
+
+    service = ClipService(device="cpu")
+    service.ensure_ready()
+    yield service
+    service.unload()
+
+
+def test_clip_reproduces_the_vectors_libraries_already_store(clip_service):
+    """Wrong if a stored picture embedding no longer matches a fresh one.
+
+    The references came from open_clip, which made every image embedding,
+    quality score input and CLIP text embedding in existing libraries. The
+    images cover each case the preprocessing treats differently; the texts
+    cover what open_clip cleans before tokenizing.
+    """
+    from pixlstash.tagger_plugins.clip_service import (
+        CLIP_MODEL_NAME,
+        CLIP_MODEL_WEIGHTS,
+    )
+
+    reference = json.loads(CLIP_REFERENCE.read_text(encoding="utf-8"))
+    assert (reference["model"], reference["weights"]) == (
+        CLIP_MODEL_NAME,
+        CLIP_MODEL_WEIGHTS,
+    ), "the references are for another model; regenerate them"
+
+    images = clip_reference_images()
+    names = list(reference["images"])
+    assert names == list(images), "the reference images changed; regenerate them"
+    got = clip_service.encode_image_batch([images[n] for n in names])
+    for name, vector in zip(names, got):
+        want = np.array(reference["images"][name], np.float32)
+        assert np.abs(vector - want).max() < 1e-5, f"image vector differs: {name}"
+
+    texts = [case["text"] for case in reference["texts"]]
+    got = clip_service.encode_texts(texts)
+    for text, vector, case in zip(texts, got, reference["texts"]):
+        want = np.array(case["vector"], np.float32)
+        assert np.abs(vector - want).max() < 1e-5, f"text vector differs: {text[:40]!r}"
 
 
 def test_sbert_reproduces_the_vectors_libraries_already_store(test_model):
@@ -407,7 +432,6 @@ def test_picture_embedding_storage_and_retrieval():
 @pytest.fixture
 def test_server():
     import gc
-    import torch
 
     tmpdir = tempfile.mkdtemp()
     server_config_path = os.path.join(tmpdir, "server_config.json")
@@ -415,9 +439,6 @@ def test_server():
         yield server
     shutil.rmtree(tmpdir, ignore_errors=True)
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
 
 
 def test_picture_semantic_search_returns_relevant_result(test_server, caplog):

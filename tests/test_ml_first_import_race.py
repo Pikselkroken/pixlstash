@@ -3,11 +3,11 @@
 CPython's per-module import locks do not wait out a cycle between two
 threads: one of them is handed the other's half-initialised module.
 ``accelerate``'s ``utils`` and ``state`` import each other, and the first
-caption pass (``from transformers import <ModelClass>``), the first embedding
-pass (``open_clip``) and the tagger plugins all import it, so the first of them
-could fail with "cannot import name 'AcceleratorState' from partially
-initialized module". (Search once entered here too, through
-``sentence_transformers``; its text encoder now runs on ONNX Runtime.)
+caption pass (``from transformers import <ModelClass>``) and the tagger
+plugins all import it, so the first of them could fail with "cannot import
+name 'AcceleratorState' from partially initialized module". (Search and the
+embedding pass once entered here too, through ``sentence_transformers`` and
+``open_clip``; both now run on ONNX Runtime.)
 
 The stand-in packages below have that shape. The driver holds the caption
 thread inside ``fakeaccel.utils`` until the second thread is either inside
@@ -106,62 +106,7 @@ _FAKE_PACKAGES = {
             def __init__(self, **kwargs):
                 pass
     """,
-    # The embedding pass's import and the plugin enter it from state.
-    "open_clip/__init__.py": """
-        import fakeaccel.state  # noqa: F401
-
-        from . import pretrained, transform  # noqa: F401
-
-
-        class _Model:
-            def to(self, device):
-                return self
-
-            def half(self):
-                return self
-
-
-        def get_model_config(name):
-            return {"vision_cfg": {"image_size": 224}}
-
-
-        # No cache holds this repo; the driver stands in for its download.
-        def get_pretrained_cfg(name, tag):
-            return {"hf_hub": "example-org/example-clip/"}
-
-
-        def create_model_and_transforms(name, pretrained=None):
-            return _Model(), None, transform.image_transform_v2(None, False)
-
-
-        def get_tokenizer(name):
-            return str.split
-    """,
-    "open_clip/pretrained.py": """
-        def get_pretrained_cfg(name, tag):
-            return {}
-    """,
-    "open_clip/transform.py": """
-        from dataclasses import dataclass
-
-
-        @dataclass
-        class PreprocessCfg:
-            size: int = 224
-
-
-        def merge_preprocess_dict(base, overlay):
-            return {**base, **overlay}
-
-
-        class _Compose:
-            def __init__(self, transforms):
-                self.transforms = transforms
-
-
-        def image_transform_v2(cfg, is_train):
-            return _Compose([lambda img: img.copy()])
-    """,
+    # The plugin enters it from state.
     "fakeplugin.py": """
         import fakeaccel.state  # noqa: F401
 
@@ -228,10 +173,7 @@ _DRIVER = """
 
     ctl.utils_body = utils_body
 
-    import huggingface_hub
-    from PIL import Image
 
-    from pixlstash.tagger_plugins.clip_service import ClipService
     from pixlstash.tagger_plugins.registry import TaggerPluginManager
     from pixlstash.utils import model_utils
     from pixlstash.resources import ledger
@@ -241,8 +183,6 @@ _DRIVER = """
     ledger.ram = lambda: {"total_mb": 0, "available_mb": 1_000_000}
 
     results = {"pixlstash": model_utils.__file__}
-    # The CLIP load's download of the stand-in repo; nothing reads the path.
-    huggingface_hub.hf_hub_download = lambda **_kwargs: "example-weights"
 
 
     def florence2():
@@ -270,10 +210,6 @@ _DRIVER = """
 
 
     SECOND = {
-        "clip-load": lambda: ClipService("cpu").ensure_ready(),
-        "clip-first-resize": lambda: ClipService("cpu").reduce_for_preprocess(
-            [Image.new("RGB", (8, 8))]
-        ),
         "joycaption": joycaption,
         "tagger-plugin": tagger_plugin,
     }
@@ -303,7 +239,7 @@ _DRIVER = """
 
 @pytest.mark.parametrize(
     "case",
-    ["clip-load", "clip-first-resize", "joycaption", "tagger-plugin"],
+    ["joycaption", "tagger-plugin"],
 )
 def test_two_first_imports_at_once_both_get_whole_modules(case, tmp_path):
     pkgroot = tmp_path / "pkgs"

@@ -32,7 +32,6 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "open_clip_torch>=3.3.0",
     # Hard floor: route_inventory.py needs fastapi.routing.iter_route_contexts,
     # added in 0.138.0. Below that the server fails to import at startup.
     "fastapi>=0.138.0",
@@ -75,8 +74,10 @@ dependencies = [
     # urlencoded bodies).
     "python-multipart>=0.0.31",
     "onnxruntime>=1.24.3",
-    # The SBERT text encoder's tokenizer. The floor is transformers 5.x's own.
+    # The SBERT and CLIP text encoders' tokenizer. The floor is transformers 5.x's own.
     "tokenizers>=0.22.0",
+    # CLIP's text cleaning, as open_clip did it before tokenizing.
+    "ftfy>=6.3.1",
     # Model downloads. Imported directly; it used to come only through
     # transformers. The floor is transformers 5.x's own.
     "huggingface_hub>=1.5.0",

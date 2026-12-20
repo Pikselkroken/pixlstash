@@ -88,7 +88,7 @@ OUR_REPOS: dict[str, tuple[str, ...]] = {
     "fal/AuraFace-v1": (FEATURE_FACE,),
     # `sbert.SBERT_MODEL_NAME`, which resolves under this org.
     "sentence-transformers/all-MiniLM-L6-v2": (FEATURE_SEARCH,),
-    # What open_clip fetches for `clip_service.CLIP_MODEL_NAME` /
+    # `clip_service.CLIP_ONNX_REPO`: the ONNX export of `CLIP_MODEL_NAME` /
     # `CLIP_MODEL_WEIGHTS` ("ViT-B-32" / "laion2b_s34b_b79k"), and the second
     # worked example. `ImageEmbeddingTask` runs ONE forward pass through these
     # weights and uses the result twice: it is written as the search embedding
@@ -100,9 +100,12 @@ OUR_REPOS: dict[str, tuple[str, ...]] = {
     #
     # Named here and not inferred from the CLIP architecture hint below, which
     # stays `search` alone: some *other* cached CLIP is somebody else's encoder
-    # and is not this scorer's backbone. `tests/test_builtin_models.py` pins the
-    # id against those two constants so a model switch cannot leave it stale.
-    "laion/CLIP-ViT-B-32-laion2B-s34B-b79K": (FEATURE_SEARCH, FEATURE_SCORER),
+    # and is not this scorer's backbone. That includes the
+    # `laion/CLIP-ViT-B-32-laion2B-s34B-b79K` checkpoint open_clip used to load
+    # here, which nothing reads any more. `tests/test_builtin_models.py` pins
+    # the id against those two constants so a model switch cannot leave it
+    # stale.
+    "immich-app/ViT-B-32__laion2b-s34b-b79k": (FEATURE_SEARCH, FEATURE_SCORER),
 }
 
 # Architecture class -> feature, read out of `config.json`. Substring matched

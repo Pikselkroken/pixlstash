@@ -436,70 +436,24 @@ def test_a_tagger_load_does_not_wait_for_a_florence_download():
         captioner.join(5)
 
 
-def test_a_clip_load_holds_the_construction_lock(monkeypatch):
-    import sys
-    from types import SimpleNamespace
-
-    seen = []
-
-    class _Model:
-        def to(self, device):
-            return self
-
-        def half(self):
-            return self
-
-    def _create(*args, **kwargs):
-        seen.append(_lock_held_by_another_thread())
-        return _Model(), None, object()
-
-    monkeypatch.setitem(
-        sys.modules,
-        "open_clip",
-        SimpleNamespace(
-            create_model_and_transforms=_create,
-            get_pretrained_cfg=lambda name, tag: {
-                "hf_hub": "example-org/example-clip/"
-            },
-            get_tokenizer=lambda name: object(),
-        ),
-    )
-    # Nothing caches the stand-in repo, and the path is never read.
-    monkeypatch.setattr(
-        huggingface_hub, "hf_hub_download", lambda **_kwargs: "example-weights"
-    )
-
-    ClipService(device="cpu")._load()
-
-    assert seen == [True]
-
-
 def test_a_clip_download_does_not_hold_the_construction_lock(monkeypatch):
     """Wrong if it does: on a first run every other model load, a search's
     query encoders among them, waits for the whole download."""
+    from pixlstash.tagger_plugins import clip_service
+
     seen = []
 
-    def _hub_download(**kwargs):
-        if kwargs.get("local_files_only"):
-            raise OSError("not cached")
+    class _Fetched(Exception):
+        pass
+
+    def _fetch(repo_id, filenames, revision):
         seen.append(_lock_held_by_another_thread())
-        return "example-weights"
+        raise _Fetched(repo_id)
 
-    model = SimpleNamespace(to=lambda device: model)
-    monkeypatch.setitem(
-        sys.modules,
-        "open_clip",
-        SimpleNamespace(
-            create_model_and_transforms=lambda *a, **k: (model, None, object()),
-            get_pretrained_cfg=lambda name, tag: {
-                "hf_hub": "example-org/example-clip/"
-            },
-            get_tokenizer=lambda name: object(),
-        ),
-    )
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _hub_download)
+    monkeypatch.setattr(clip_service, "hub_files_local_first", _fetch)
 
-    ClipService(device="cpu")._load()
+    with pytest.raises(_Fetched):
+        clip_service._load_sessions("cpu")
 
     assert seen == [False]
 

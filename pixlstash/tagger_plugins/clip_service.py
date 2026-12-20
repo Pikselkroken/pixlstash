@@ -1,115 +1,191 @@
 """CLIP service for PixlStash.
 
-Manages the OpenCLIP model used for both text-query embeddings and facial
-feature extraction from image crops.
+Runs CLIP ViT-B-32 (``laion2b_s34b_b79k``) on ONNX Runtime for picture
+embeddings, text queries and face crops. The weights are Immich's ONNX export
+of the open_clip checkpoint, split into an image half and a text half. The
+preprocessing and tokenizing below reproduce open_clip's step for step, so the
+embeddings already stored in a library stay comparable with new ones.
+``tests/regression/clip_reference_vectors.json`` holds open_clip's own vectors,
+and the tests check against them.
 """
 
 from __future__ import annotations
 
-import functools
+import html
 import logging
 import os
+import re
 import threading
-from dataclasses import asdict
 from typing import Optional
 
 import numpy as np
+from PIL import Image
 
-# ML imports (torch / open_clip, which itself pulls torch, torchvision and
-# transformers) are deliberately FUNCTION-LOCAL throughout
-# this module. They cost seconds to import, and this module sits on the API
-# server's import path - so importing them at module scope would make server
-# startup and every single test pay that cost before doing any work.
-
-from pixlstash.utils.accelerator import is_device_error, supports_fp16
-from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK, locked_ml_import
-from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
+from pixlstash.utils.accelerator import (
+    coreml_cache_dir,
+    is_accelerated,
+    onnx_execution_providers,
+)
+from pixlstash.utils.model_utils import hub_files_local_first
 
 logger = logging.getLogger(__name__)
 
 CLIP_MODEL_NAME = "ViT-B-32"
 CLIP_MODEL_WEIGHTS = "laion2b_s34b_b79k"
 
+#: Immich's export of the checkpoint, pinned so a change to its ``main`` cannot
+#: change the embeddings a fresh install computes. Both halves take a batch of
+#: exactly one; the reshapes inside the graphs are fixed to it.
+CLIP_ONNX_REPO = "immich-app/ViT-B-32__laion2b-s34b-b79k"
+CLIP_ONNX_REVISION = "19a057a0fb927cf239541300e74237cd56c7ffe2"
+CLIP_VISUAL_FILE = "visual/model.onnx"
+CLIP_TEXTUAL_FILE = "textual/model.onnx"
+CLIP_TOKENIZER_FILE = "textual/tokenizer.json"
 
-@functools.cache
-def _unloaded_first_resize():
-    """The first step of the preprocessing :meth:`ClipService._load` gets.
+#: open_clip's preprocessing for this tag: a bicubic resize of the short side
+#: to 224, a centre crop, RGB, then OpenAI's mean and standard deviation.
+CLIP_IMAGE_SIZE = 224
+CLIP_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
+CLIP_STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
+#: The text context; longer texts are cut and still end in the end token.
+CLIP_CONTEXT_LENGTH = 77
 
-    Built without the model, the way ``open_clip.create_model`` merges its
-    config: the defaults, then the pretrained tag's, then the vision tower's
-    image size. ``tests/test_image_embedding_worker.py`` holds it to the
-    transform a real load returns.
+_WHITESPACE = re.compile(r"\s+")
+
+
+def _first_resize(img: Image.Image) -> Image.Image:
+    """Resize *img* so its short side is 224 px, as torchvision's ``Resize``.
+
+    For a PIL image torchvision calls PIL's own ``resize``, so this gives the
+    same pixels. The long side is truncated, not rounded, and an image whose
+    short side is already 224 px comes back untouched.
     """
-    with locked_ml_import():
-        import open_clip
-        from open_clip.pretrained import get_pretrained_cfg
-        from open_clip.transform import (
-            PreprocessCfg,
-            image_transform_v2,
-            merge_preprocess_dict,
+    width, height = img.size
+    short, long = (width, height) if width <= height else (height, width)
+    if short == CLIP_IMAGE_SIZE:
+        return img
+    new_long = int(CLIP_IMAGE_SIZE * long / short)
+    size = (
+        (CLIP_IMAGE_SIZE, new_long) if width <= height else (new_long, CLIP_IMAGE_SIZE)
+    )
+    return img.resize(size, Image.BICUBIC)
+
+
+def preprocess_image(img: Image.Image) -> np.ndarray:
+    """open_clip's preprocessing of one image, as a ``(3, 224, 224)`` array.
+
+    Resize, centre crop, convert to RGB, scale to 0..1 and normalise, in
+    open_clip's order. The conversion comes after the resize there too.
+    """
+    img = _first_resize(img)
+    width, height = img.size
+    top = int(round((height - CLIP_IMAGE_SIZE) / 2.0))
+    left = int(round((width - CLIP_IMAGE_SIZE) / 2.0))
+    img = img.crop((left, top, left + CLIP_IMAGE_SIZE, top + CLIP_IMAGE_SIZE))
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    pixels = np.asarray(img, dtype=np.uint8).astype(np.float32) / 255.0
+    pixels = (pixels - CLIP_MEAN) / CLIP_STD
+    return np.ascontiguousarray(pixels.transpose(2, 0, 1))
+
+
+def clean_text(text: str) -> str:
+    """open_clip's text cleaning, before the tokenizer sees the text.
+
+    ``ftfy`` repairs mojibake and straightens curly quotes, HTML entities are
+    unescaped twice, runs of whitespace become one space, and the text is
+    lower-cased.
+    """
+    # Local import: ftfy is only needed for a text query.
+    import ftfy
+
+    text = ftfy.fix_text(text)
+    text = html.unescape(html.unescape(text)).strip()
+    return _WHITESPACE.sub(" ", text).strip().lower()
+
+
+def _unit(vectors: np.ndarray) -> np.ndarray:
+    """Scale each row of *vectors* to unit length.
+
+    The export already returns unit vectors. Doing it here as well keeps that a
+    property of this module rather than of the export.
+    """
+    norms = np.linalg.norm(vectors, axis=-1, keepdims=True)
+    return (vectors / np.clip(norms, 1e-12, None)).astype(np.float32)
+
+
+def _onnx_failures() -> tuple[type[BaseException], ...]:
+    """The exceptions ONNX Runtime raises when a run fails on a device."""
+    # Local import: see backend_architecture §3, "ML import discipline".
+    from onnxruntime.capi.onnxruntime_pybind11_state import (
+        EPFail,
+        Fail,
+        RuntimeException,
+    )
+
+    return (EPFail, Fail, RuntimeException)
+
+
+def _coreml_cache() -> str | None:
+    """Directory CoreML compiles the model into, or ``None`` if it cannot be made.
+
+    Without it ONNX Runtime recompiles both halves on every start-up.
+    """
+    cache_dir = coreml_cache_dir()
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        return cache_dir
+    except OSError as exc:
+        logger.warning(
+            "Could not create the CoreML model cache at %s (%s); CLIP will be "
+            "recompiled on every start-up.",
+            cache_dir,
+            exc,
         )
-
-    cfg = merge_preprocess_dict(
-        asdict(PreprocessCfg()),
-        get_pretrained_cfg(CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS),
-    )
-    cfg["size"] = open_clip.get_model_config(CLIP_MODEL_NAME)["vision_cfg"][
-        "image_size"
-    ]
-    return image_transform_v2(PreprocessCfg(**cfg), is_train=False).transforms[0]
+        return None
 
 
-# The commit of laion/CLIP-ViT-B-32-laion2B-s34B-b79K, the repo of
-# CLIP_MODEL_WEIGHTS, the weights are taken from, so a move of its `main` to
-# new weights cannot change the embeddings a fresh install computes (`main`
-# has been here since 2025-01-22). A new tag needs a new pin.
-CLIP_HF_REVISION = "1a25a446712ba5ee05982a381eed697ef9b435cf"
+def _load_sessions(device: str):
+    """Build both ONNX Runtime sessions and the tokenizer for *device*.
 
-# The names open_clip downloads a checkpoint under when the tag names no file,
-# in the order it tries them.
-_HF_WEIGHT_FILES = ("open_clip_model.safetensors", "open_clip_pytorch_model.bin")
-
-
-def _pinned_weights(hf_hub: str) -> str:
-    """The tag's checkpoint at :data:`CLIP_HF_REVISION`, downloaded if not cached.
-
-    Looked up with ``local_files_only=True`` first: given the tag, open_clip
-    asks the hub for the checkpoint's metadata on every load, cached or not,
-    and its own download takes no revision.
-
-    Args:
-        hf_hub: The tag's ``hf_hub`` entry: ``"org/repo/"``, or
-            ``"org/repo/file"`` for a tag that names its checkpoint.
+    Returns:
+        ``(visual_session, textual_session, tokenizer)``.
     """
-    from huggingface_hub import hf_hub_download
+    # Local imports: see backend_architecture §3, "ML import discipline".
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
 
-    # Split as open_clip's download_pretrained does.
-    repo_id, named = os.path.split(hf_hub)
-    filenames = (named,) if named else _HF_WEIGHT_FILES
-    for filename in filenames:
-        try:
-            return hf_hub_download(
-                repo_id=repo_id,
-                filename=filename,
-                revision=CLIP_HF_REVISION,
-                local_files_only=True,
-            )
-        except OSError as exc:
-            # A miss, as from_pretrained_local_first reads one.
-            logger.debug("CLIP weights %s/%s not cached: %s", repo_id, filename, exc)
-            continue
-    logger.info(
-        "Downloading the CLIP weights (%s) for the first time...", CLIP_MODEL_WEIGHTS
+    visual_path, textual_path, tokenizer_path = hub_files_local_first(
+        CLIP_ONNX_REPO,
+        [CLIP_VISUAL_FILE, CLIP_TEXTUAL_FILE, CLIP_TOKENIZER_FILE],
+        CLIP_ONNX_REVISION,
     )
-    return hf_hub_download(
-        repo_id=repo_id, filename=filenames[0], revision=CLIP_HF_REVISION
+    tokenizer = Tokenizer.from_file(tokenizer_path)
+    # Cut to 75 tokens, so the start and end tokens make 77: the same tokens
+    # open_clip keeps.
+    tokenizer.enable_truncation(max_length=CLIP_CONTEXT_LENGTH)
+    providers = onnx_execution_providers(
+        device,
+        ort.get_available_providers(),
+        cuda_options={"cudnn_conv_algo_search": "HEURISTIC"},
+        coreml_cache=_coreml_cache() if is_accelerated(device) else None,
     )
+    visual = ort.InferenceSession(visual_path, providers=providers)
+    textual = ort.InferenceSession(textual_path, providers=providers)
+    if is_accelerated(device) and visual.get_providers()[0] == "CPUExecutionProvider":
+        logger.warning(
+            "CLIP asked for %s but ONNX Runtime gave it only the CPU (providers %s).",
+            device,
+            providers,
+        )
+    return visual, textual, tokenizer
 
 
 class ClipService:
-    """Manages the OpenCLIP model for text and image embeddings.
+    """Manages the CLIP model for text and image embeddings.
 
-    Lazy-loads on first use and falls back to CPU on device errors.
+    Lazy-loads on first use and falls back to CPU when the accelerator fails a
+    run.
 
     Args:
         device: Initial inference device (``"cuda"``, ``"mps"`` or ``"cpu"``).
@@ -117,20 +193,24 @@ class ClipService:
 
     def __init__(self, device: str) -> None:
         self._device = device
-        self._model = None
-        self._preprocess = None
+        self._visual = None
+        self._textual = None
         self._tokenizer = None
-        # Reentrant, and held by ``unload`` as well as ``ensure_ready``: the
-        # load side was already serialised, but ``aggressive_unload`` could
-        # still drop the model out from under an in-flight load, freeing device
-        # memory the loader was writing into. See test_model_unload_race.py.
+        # Reentrant, and held by ``unload`` as well as ``ensure_ready``:
+        # ``aggressive_unload`` must not drop the model out from under an
+        # in-flight load. See test_model_unload_race.py.
         self._lock = threading.RLock()
+
+    @property
+    def device(self) -> str:
+        """Current inference device (``"cuda"``, ``"mps"`` or ``"cpu"``)."""
+        return self._device
 
     def is_loaded(self) -> bool:
         """Return True when the model is ready for inference."""
         return (
-            self._model is not None
-            and self._preprocess is not None
+            self._visual is not None
+            and self._textual is not None
             and self._tokenizer is not None
         )
 
@@ -145,68 +225,28 @@ class ClipService:
     def unload(self) -> None:
         """Release model memory, waiting for any in-flight load to finish."""
         with self._lock:
-            self._model = None
-            self._preprocess = None
+            self._visual = None
+            self._textual = None
             self._tokenizer = None
-
-    def _load(self) -> None:
-        # Imported and built under the process-wide lock; see
-        # MODEL_CONSTRUCTION_LOCK.
-        with MODEL_CONSTRUCTION_LOCK:
-            import open_clip
-
-            tag = open_clip.get_pretrained_cfg(CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS)
-        # Fetched outside the lock: a first download can take minutes, and
-        # every other model load, a search's among them, waits on the lock.
-        pretrained = _pinned_weights(tag["hf_hub"])
-        with MODEL_CONSTRUCTION_LOCK:
-            # Given a path, open_clip takes nothing from the tag; this tag's
-            # preprocessing is open_clip's default, so both loads match
-            # (tests/test_image_embedding_worker.py holds them equal).
-            model, _, preprocess = open_clip.create_model_and_transforms(
-                CLIP_MODEL_NAME, pretrained=pretrained
-            )
-        model = model.to(self._device)
-        if supports_fp16(self._device):
-            model = model.half()
-        self._model = model
-        self._preprocess = preprocess
-        self._tokenizer = open_clip.get_tokenizer(CLIP_MODEL_NAME)
-
-    @property
-    def device(self) -> str:
-        """Current inference device (``"cuda"``, ``"mps"`` or ``"cpu"``)."""
-        return self._device
-
-    @property
-    def model(self):
-        """The loaded OpenCLIP model, or ``None`` if not yet loaded."""
-        return self._model
-
-    @property
-    def tokenizer(self):
-        """The CLIP tokenizer, or ``None`` if not yet loaded."""
-        return self._tokenizer
 
     def preprocess_images(self, images: list) -> "Optional[list]":
         """Run CLIP's preprocessing (resize, crop, normalise) on the CPU.
 
         The half of :meth:`encode_image_batch` that costs the time: ~30 ms per
-        full-resolution image, against ~1 ms of GPU forward pass each. Split
-        out so a task can run it in its preload threads instead of on the
-        single GPU worker, where it was 4 s of every 4.2 s batch. Returns
-        ``None`` when the model is not loaded - preloading must never be what
-        loads it.
+        full-resolution image. Split out so a task can run it in its preload
+        threads instead of on the single inference worker. Returns ``None``
+        when the model is not loaded - preloading must never be what loads it.
 
         Args:
             images: List of ``PIL.Image`` objects.
 
         Returns:
-            One CPU tensor per image, or ``None`` if the model is not loaded.
+            One ``(3, 224, 224)`` float32 array per image, or ``None`` if the
+            model is not loaded.
         """
         if not self.is_loaded():
             return None
-        return [self._preprocess(img) for img in images]
+        return [preprocess_image(img) for img in images]
 
     def reduce_for_preprocess(self, images: list) -> list:
         """*images* put through the preprocessing's own first resize (#2748).
@@ -214,12 +254,12 @@ class ClipService:
         What a preload holds in place of the decoded original: a 24 MP photo
         becomes a 224 px-short-side image, 0.2 MB against 72 MB. The resize
         that follows in the preprocessing then leaves it as it is, so the
-        tensor is the one the original gives. Works before the model is
-        loaded, which is when a preload most often runs.
+        array is the one the original gives. Needs no model, so it works before
+        the model is loaded, which is when a preload most often runs.
 
         An image the resize would enlarge (a short side under 224 px, such as
         a thin strip) is returned as it is: the preprocessing gives the same
-        tensor from either, and the original is the smaller of the two.
+        array from either, and the original is the smaller of the two.
 
         Args:
             images: List of RGB ``PIL.Image`` objects.
@@ -227,15 +267,9 @@ class ClipService:
         Returns:
             The reduced images, in order.
         """
-        preprocess = self._preprocess
-        resize = (
-            preprocess.transforms[0]
-            if preprocess is not None
-            else _unloaded_first_resize()
-        )
         reduced = []
         for img in images:
-            small = resize(img)
+            small = _first_resize(img)
             larger = small.width * small.height >= img.width * img.height
             reduced.append(img if larger else small)
         return reduced
@@ -243,11 +277,10 @@ class ClipService:
     def encode_image_batch(
         self, images: list, tensors: "Optional[list]" = None
     ) -> "Optional[np.ndarray]":
-        """Encode a batch of PIL images into normalised CLIP visual embeddings.
+        """Encode a batch of PIL images into unit-length CLIP image embeddings.
 
-        Preprocesses the images (unless *tensors* carries that work already
-        done), runs a single batched forward pass, and returns row-normalised
-        float32 embeddings.  Falls back to CPU on CUDA OOM.
+        Preprocesses the images, unless *tensors* carries that work already
+        done. Falls back to the CPU when the accelerator fails.
 
         Args:
             images: List of ``PIL.Image`` objects.
@@ -255,61 +288,26 @@ class ClipService:
                 did that on another thread; same order as *images*.
 
         Returns:
-            Float32 numpy array of shape ``(N, D)`` or ``None`` on failure.
+            Float32 numpy array of shape ``(N, 512)`` or ``None`` on failure.
         """
-        import torch
-
         if not images:
             return None
         self.ensure_ready()
         try:
             if tensors is None or len(tensors) != len(images):
-                tensors = [self._preprocess(img) for img in images]
-            tensors = torch.stack(tensors).to(self._device)
-            if supports_fp16(self._device):
-                tensors = tensors.half()
-            with torch.no_grad():
-                features = self._model.encode_image(tensors)
-                features = features / features.norm(dim=-1, keepdim=True)
-            return features.cpu().float().numpy()
-        except RuntimeError as exc:
-            # The keyword list here was CUDA's vocabulary ("CUDA out of memory",
-            # "CUDA error"), which matches nothing an MPS failure says, so on
-            # Apple Silicon this retry never fired and the batch was lost.
-            if is_vram_oom(exc) or is_device_error(exc, self._device):
-                logger.warning(
-                    "ClipService.encode_image_batch: %s error, retrying on CPU: %s",
-                    self._device,
-                    exc,
-                )
-                # Off the device first: widening the fp16 weights there would
-                # allocate their fp32 copy on the device that just ran out.
-                self._model = self._model.to("cpu").float()
-                previous_device = self._device
-                self._device = "cpu"
-                empty_device_cache(previous_device)
-                try:
-                    tensors = torch.stack([self._preprocess(img) for img in images]).to(
-                        "cpu"
-                    )
-                    with torch.no_grad():
-                        features = self._model.encode_image(tensors)
-                        features = features / features.norm(dim=-1, keepdim=True)
-                    return features.cpu().float().numpy()
-                except Exception as cpu_exc:
-                    logger.error(
-                        "ClipService.encode_image_batch: CPU fallback failed: %s",
-                        cpu_exc,
-                    )
-                    return None
-            logger.error("ClipService.encode_image_batch: RuntimeError: %s", exc)
-            return None
+                tensors = [preprocess_image(img) for img in images]
+            return self._run_visual(tensors)
         except Exception as exc:
-            logger.error("ClipService.encode_image_batch: %s", exc)
+            logger.error(
+                "ClipService.encode_image_batch: %d images on %s: %s",
+                len(images),
+                self._device,
+                exc,
+            )
             return None
 
     def encode_text(self, query: str) -> Optional[np.ndarray]:
-        """Encode a text query into a normalised CLIP embedding.
+        """Encode a text query into a unit-length CLIP embedding.
 
         Args:
             query: Raw query string.
@@ -317,43 +315,27 @@ class ClipService:
         Returns:
             1-D numpy array or ``None`` on failure.
         """
-        import torch
-
         if not query:
             return None
-        self.ensure_ready()
-        try:
-            tokens = self._tokenizer([query]).to(self._device)
-            with torch.no_grad():
-                features = self._model.encode_text(tokens)
-                features = features / features.norm(dim=-1, keepdim=True)
-            return features.cpu().float().numpy()[0]
-        except Exception as exc:
-            logger.error("ClipService: failed to encode text: %s", exc)
-            return None
+        vectors = self.encode_texts([query])
+        return None if vectors is None else vectors[0]
 
     def encode_texts(self, texts: list[str]) -> Optional[np.ndarray]:
-        """Encode several texts in one forward pass into normalised embeddings.
+        """Encode several texts into unit-length embeddings.
 
-        Each text is truncated to CLIP's 77-token context by the tokenizer.
+        Each text is cut to CLIP's 77-token context.
 
         Args:
             texts: Non-empty strings.
 
         Returns:
-            Float32 array of shape ``(len(texts), D)``, or ``None`` on failure.
+            Float32 array of shape ``(len(texts), 512)``, or ``None`` on failure.
         """
-        import torch
-
         if not texts:
             return None
         self.ensure_ready()
         try:
-            tokens = self._tokenizer(texts).to(self._device)
-            with torch.no_grad():
-                features = self._model.encode_text(tokens)
-                features = features / features.norm(dim=-1, keepdim=True)
-            return features.cpu().float().numpy()
+            return self._run_textual(texts)
         except Exception as exc:
             logger.error(
                 "ClipService: failed to encode %d texts on %s: %s",
@@ -366,9 +348,11 @@ class ClipService:
     def encode_image_crops(
         self, crops: list, pic_desc: str = ""
     ) -> list[Optional[np.ndarray]]:
-        """Encode a list of PIL image crops into CLIP visual embeddings.
+        """Encode a list of PIL image crops into unit-length CLIP embeddings.
 
-        Handles CUDA OOM by falling back to CPU for the remainder of the batch.
+        Under open_clip these were the raw, unscaled vectors. The ONNX export
+        returns them scaled to unit length, and nothing in PixlStash calls this
+        today, so no stored vector depends on the difference.
 
         Args:
             crops: List of PIL.Image objects (or ``None`` for failed crops).
@@ -378,8 +362,6 @@ class ClipService:
             List of 1-D numpy arrays (or ``None`` for failed crops), same
             length as ``crops``.
         """
-        import torch
-
         self.ensure_ready()
         results: list[Optional[np.ndarray]] = []
         for i, crop in enumerate(crops):
@@ -388,50 +370,67 @@ class ClipService:
                 results.append(None)
                 continue
             try:
-                img_input = self._preprocess(crop).unsqueeze(0).to(self._device)
-                with torch.no_grad():
-                    features = self._model.encode_image(img_input).cpu().numpy()[0]
-                results.append(features)
-            except RuntimeError as exc:
-                if is_vram_oom(exc) or is_device_error(exc, self._device):
-                    logger.warning(
-                        "ClipService %s error for '%s' index %d; retrying on CPU: %s",
-                        self._device,
-                        pic_desc,
-                        i,
-                        exc,
-                    )
-                    previous_device = self._device
-                    # As in encode_image_batch: off the device before fp32.
-                    self._model = self._model.to("cpu").float()
-                    self._device = "cpu"
-                    empty_device_cache(previous_device)
-                    try:
-                        img_input = self._preprocess(crop).unsqueeze(0).to("cpu")
-                        with torch.no_grad():
-                            features = (
-                                self._model.encode_image(img_input).cpu().numpy()[0]
-                            )
-                        results.append(features)
-                    except Exception as cpu_exc:
-                        logger.error(
-                            "ClipService CPU fallback failed for '%s' index %d: %s",
-                            pic_desc,
-                            i,
-                            cpu_exc,
-                        )
-                        results.append(None)
-                else:
-                    logger.error(
-                        "ClipService RuntimeError for '%s' index %d: %s",
-                        pic_desc,
-                        i,
-                        exc,
-                    )
-                    results.append(None)
+                results.append(self._run_visual([preprocess_image(crop)])[0])
             except Exception as exc:
                 logger.error(
-                    "ClipService exception for '%s' index %d: %s", pic_desc, i, exc
+                    "ClipService failed for '%s' index %d on %s: %s",
+                    pic_desc,
+                    i,
+                    self._device,
+                    exc,
                 )
                 results.append(None)
         return results
+
+    def _load(self) -> None:
+        self._visual, self._textual, self._tokenizer = _load_sessions(self._device)
+
+    def _tokenize(self, texts: list[str]) -> np.ndarray:
+        """open_clip's tokens for *texts*: ``(len(texts), 77)`` int32, 0-padded."""
+        out = np.zeros((len(texts), CLIP_CONTEXT_LENGTH), dtype=np.int32)
+        for row, encoding in enumerate(
+            self._tokenizer.encode_batch([clean_text(t) for t in texts])
+        ):
+            out[row, : len(encoding.ids)] = encoding.ids
+        return out
+
+    def _run_visual(self, arrays: list) -> np.ndarray:
+        """Run the image half over *arrays*, one at a time, with a CPU retry."""
+        batch = np.stack(arrays).astype(np.float32, copy=False)
+        return self._run("visual", "image", batch)
+
+    def _run_textual(self, texts: list[str]) -> np.ndarray:
+        """Run the text half over *texts*, one at a time, with a CPU retry."""
+        return self._run("textual", "text", self._tokenize(texts))
+
+    def _run(self, half: str, input_name: str, batch: np.ndarray) -> np.ndarray:
+        """Run one half of the model over *batch*, row by row.
+
+        The export's graphs take a batch of one. A failure on the accelerator
+        moves the service to the CPU and runs the whole batch again there, as
+        the torch version did for an out-of-memory or device error.
+        """
+        session = self._visual if half == "visual" else self._textual
+        try:
+            rows = [
+                session.run(None, {input_name: batch[i : i + 1]})[0]
+                for i in range(len(batch))
+            ]
+        except _onnx_failures() as exc:
+            if session.get_providers()[0] == "CPUExecutionProvider":
+                raise
+            logger.warning(
+                "ClipService: the %s half failed on %s, retrying on the CPU: %s",
+                half,
+                self._device,
+                exc,
+            )
+            with self._lock:
+                self._device = "cpu"
+                self._load()
+                session = self._visual if half == "visual" else self._textual
+            rows = [
+                session.run(None, {input_name: batch[i : i + 1]})[0]
+                for i in range(len(batch))
+            ]
+        return _unit(np.concatenate(rows, axis=0))
