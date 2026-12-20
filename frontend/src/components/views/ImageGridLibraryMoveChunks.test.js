@@ -6,6 +6,7 @@ import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
 import { useOperationStore } from "../../stores/useOperationStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useFilterStore } from "../../stores/useFilterStore";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -454,5 +455,17 @@ describe("rapid lightbox deletes", () => {
     expect(apiPost).toHaveBeenCalledWith("/pictures/scrapheap/delete-preview", { ids: [2] });
     expect(previewDelete).not.toHaveBeenCalled();
     expect(apiDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe("the total behind a selection", () => {
+  it("is the category's count only while no filter narrows the grid", async () => {
+    await prepareGrid();
+    const grid = wrapper.vm.$.setupState;
+    grid.totalCurrentCategoryCount = 5000;
+    expect(grid.selectedExpandedCount).toBe(5000);
+
+    useFilterStore().tagFilter = ["cat"];
+    expect(grid.selectedExpandedCount).toBe(ids.length);
   });
 });

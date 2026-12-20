@@ -1,0 +1,2 @@
+- Fixed: The recipe tab now recognises your saved recipe when you step through pictures of one workflow quickly.
+- Fixed: With a tag or other filter on and everything selected, the total shown on hover now counts only the selected pictures and their stacks.

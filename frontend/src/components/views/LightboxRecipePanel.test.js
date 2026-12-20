@@ -1008,6 +1008,22 @@ describe("LightboxRecipePanel", () => {
     expect(listSavedRecipes).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps saved recipes that arrive between two pictures of one workflow", async () => {
+    let answer;
+    listSavedRecipes.mockReturnValue(new Promise((done) => (answer = done)));
+    const recipe = { ...ON_A_CARD, loraNames: [] };
+    const wrapper = render({ recipe });
+    await wrapper.setProps({ recipe: null });
+    answer([
+      { id: 4, name: "Rainy tram platform", prompt: "a castle on a hill", loras: [] },
+    ]);
+    await flushPromises();
+    await wrapper.setProps({ recipe: { ...recipe } });
+    await flushPromises();
+
+    expect(wrapper.find(".recipe-match").text()).toContain("Rainy tram platform");
+  });
+
   it("matches nothing when the recipe keeps neither prompt nor LoRA", async () => {
     // The key of an empty recipe is also the key of every picture PixlStash
     // has not read the metadata out of, which the server refuses to credit.

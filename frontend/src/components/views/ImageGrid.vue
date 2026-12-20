@@ -5699,18 +5699,7 @@ const selectedExpandedCount = computed(() => {
 
   const hasNoAdditionalFilters =
     !(searchStore.searchQuery || "").trim() &&
-    filterStore.mediaTypeFilter === "all" &&
-    (filterStore.comfyuiModelFilter || []).length === 0 &&
-    (filterStore.comfyuiLoraFilter || []).length === 0 &&
-    filterStore.minScoreFilter == null &&
-    filterStore.maxScoreFilter == null &&
-    !filterStore.unscoredOnlyFilter &&
-    !filterStore.favouriteOnlyFilter &&
-    (filterStore.colourFilter || []).length === 0 &&
-    !filterStore.dateFromFilter &&
-    !filterStore.dateToFilter &&
-    filterStore.smartScoreBucketFilter == null &&
-    filterStore.resolutionBucketFilter == null;
+    activeFilterChips.value.length === 0;
 
   // Keep the info count aligned with sidebar summary for full category selections.
   if (
