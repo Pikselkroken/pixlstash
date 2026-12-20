@@ -242,13 +242,16 @@ export function useDetachedLightbox({
 
   /**
    * Detached window: keep the Lightbox's tab and Edit instruction over a
-   * reload onto the same picture (a new listing), as Detach hands them over.
+   * reload onto the same picture (a new listing), as Detach hands them over,
+   * and the Edit work not yet applied (a selection, a crop frame), which the
+   * reload would otherwise throw away.
    */
   function keepForReload(id) {
     const picture = lightboxRef.value?.currentPicture?.();
     if (picture?.id == null || String(picture.id) !== String(id)) return;
     const state = {
       ...lightboxRef.value?.handoffState?.(),
+      editDraft: lightboxRef.value?.editDraft?.() ?? null,
       railOpen: sidebarStore.lightboxRailOpen,
       id: String(picture.id),
     };
@@ -256,7 +259,7 @@ export function useDetachedLightbox({
       window.sessionStorage.setItem(RELOAD_HANDOFF_KEY, JSON.stringify(state));
     } catch (err) {
       console.warn(
-        "[lightbox-window] could not keep the Lightbox's tab and Edit instruction; they reset on the new listing",
+        "[lightbox-window] could not keep the Lightbox's tab and Edit work; they reset on the new listing",
         err,
       );
     }

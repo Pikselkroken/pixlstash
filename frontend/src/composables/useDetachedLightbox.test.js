@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { defineComponent, nextTick, ref } from "vue";
+import { defineComponent, effectScope, nextTick, ref } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import { useDetachedLightbox } from "./useDetachedLightbox";
+import { usePaintSelection } from "./usePaintSelection";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { useSearchStore } from "../stores/useSearchStore";
@@ -339,5 +340,60 @@ describe("the filmstrip lists what the main grid lists (#3886)", () => {
     expect(restoreHandoff).toHaveBeenCalledWith(
       expect.objectContaining({ tab: "edit", instruction: "make it blue" }),
     );
+  });
+
+  it("a new listing keeps display 2's unapplied selection and crop frame", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/?overlay=10&window=lightbox&pair=p",
+    );
+    // No picture id: the mask preview, which is not under test, is not asked for.
+    const paintFor = () =>
+      effectScope().run(() =>
+        usePaintSelection({
+          pictureId: ref(null),
+          dims: ref({ naturalWidth: 2000, naturalHeight: 1000 }),
+        }),
+      );
+    const drawn = paintFor();
+    drawn.setTool("rect");
+    drawn.begin({ x: 0.2, y: 0.1 });
+    drawn.move({ x: 0.6, y: 0.5 });
+    drawn.end();
+    drawn.setTool("crop");
+    drawn.setCropBox([0.1, 0.1, 0.5, 0.5]);
+    const before = mountMain({
+      answered: false,
+      lightbox: {
+        currentPicture: () => ({ id: 10 }),
+        handoffState: () => ({ tab: "edit", instruction: "" }),
+        editDraft: () => drawn.draftState(),
+      },
+    });
+    vi.spyOn(before.store, "reloadTo").mockImplementation(() => {});
+    const listing = JSON.stringify({ tagFilter: ["boat"] });
+    before.fromDisplay2({
+      type: "show",
+      location: { path: "/", query: { overlay: "10", listing } },
+      href: `/?overlay=10&listing=${encodeURIComponent(listing)}`,
+    });
+    before.wrapper.unmount();
+
+    setActivePinia(createPinia());
+    const restoreHandoff = vi.fn();
+    const after = mountMain({ answered: false });
+    after.deps.lightboxRef.value = {
+      currentPicture: () => ({ id: 10 }),
+      restoreHandoff,
+    };
+    await flushPromises();
+    const shown = paintFor();
+    shown.restoreDraft(restoreHandoff.mock.lastCall[0].editDraft);
+    expect(shown.steps.value).toEqual([
+      { tool: "rect", mode: "new", box: [0.2, 0.1, 0.4, 0.4] },
+    ]);
+    expect(shown.cropBox.value).toEqual([0.1, 0.1, 0.5, 0.5]);
+    expect(shown.tool.value).toBe("crop");
   });
 });
