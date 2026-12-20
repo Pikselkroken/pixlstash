@@ -6976,8 +6976,16 @@ def create_router(server) -> APIRouter:
                         f"{item.node_id}."
                     ),
                 )
-            adapter = _shelf_adapter(hub, item.sha256)
-            unlisted = object_info is None and target.get("by") != "digest"
+            by_digest = target.get("by") == "digest"
+            digest = item.sha256.strip().lower()
+            if by_digest and str(target.get("value") or "").strip().lower() == digest:
+                # The loader names this file already, as a built-in workflow's
+                # does, so there is nothing to look up. If the shelf lacks the
+                # file, `judge` reports it missing, with its download.
+                adapter = {"sha256": digest, "filenames": []}
+            else:
+                adapter = _shelf_adapter(hub, item.sha256)
+            unlisted = object_info is None and not by_digest
             if unlisted and by_name and not adapter["filenames"]:
                 # An extract asks no ComfyUI, so starting one would not help:
                 # the shelf has no name to write for the file.

@@ -28864,6 +28864,50 @@ def test_a_digest_vae_nobody_has_yet_is_still_the_workflows_vae_row(with_pack):
             )
 
 
+def test_a_digest_lora_nobody_has_yet_is_reported_missing_with_its_link(with_pack):
+    """A built-in edit workflow names its speed LoRA by digest. Until somebody
+    downloads the file, a check lists it with the other missing models.
+
+    Wrong if the check is refused because the shelf does not hold the LoRA, or
+    if a strength set on that loader is refused for the same reason.
+    """
+    env = with_pack
+    listed = next(
+        entry
+        for template in load_templates()["templates"]
+        for entry in template.get("files") or []
+        if entry.get("directory") == "loras" and digest_source(entry.get("sha256"))
+    )
+    digest = listed["sha256"]
+    graph = json.loads(json.dumps(CHAIN_DOCUMENT))
+    graph["2"] = {
+        "class_type": "PixlStashAdapterLoader",
+        "inputs": {
+            "adapter_sha256": digest,
+            "strength_model": 1.0,
+            "strength_clip": 1.0,
+            "model": ["1", 0],
+            "clip": ["1", 1],
+        },
+    }
+    manual = workflows_routes.store_manual_workflow(
+        env.server.hub, "Digest LoRA", graph, "import"
+    )
+    slot = {"node_id": "2", "field": "adapter_sha256", "sha256": digest}
+    for asked in ({}, {"loras": [{**slot, "strength_model": 0.5}]}):
+        payload = _preflight(env.owner, workflow_id=manual, **asked)
+        missing = [
+            model
+            for group in payload["groups"]
+            for reason in group["reasons"]
+            if reason["code"] == "missing_models"
+            for model in reason["models"]
+        ]
+        assert [(m["file"], m["sha256"]) for m in missing] == [
+            (digest_source(digest)["name"], digest)
+        ], payload
+
+
 def test_a_layout_is_kept_across_the_nodes_open_puts_in(with_pack):
     """A layout is of a graph whichever of a pair each node is: the stock
     node, or the one Open in ComfyUI puts in its place. Which it is follows
