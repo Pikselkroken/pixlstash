@@ -1021,12 +1021,30 @@ def _run_to_end(
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def _run_pip(arguments: list[str], **options) -> subprocess.CompletedProcess:
-    """Run ``pip install`` with *arguments*, stopping it if it hangs."""
+#: Starts pip with the folders in its first argument put after this Python's
+#: own packages, the order :func:`activate_packages` gives the server.
+#: ``PYTHONPATH`` would put them first.
+_PIP_AFTER_FOLDERS = (
+    "import os, runpy, site, sys\n"
+    "for folder in sys.argv.pop(1).split(os.pathsep):\n"
+    "    site.addsitedir(folder)\n"
+    "runpy.run_module('pip', run_name='__main__', alter_sys=True)\n"
+)
+
+
+def _run_pip(
+    arguments: list[str], *, folders: list[Path] | None = None, **options
+) -> subprocess.CompletedProcess:
+    """Run ``pip install`` with *arguments*, stopping it if it hangs.
+
+    pip sees the packages in *folders* as the server does, after its own.
+    """
+    launcher = ["-m", "pip"]
+    if folders:
+        launcher = ["-c", _PIP_AFTER_FOLDERS, os.pathsep.join(map(str, folders))]
     command = [
         sys.executable,
-        "-m",
-        "pip",
+        *launcher,
         "install",
         # Its upgrade notice would be the last line, where the error is read.
         "--disable-pip-version-check",
@@ -1073,21 +1091,18 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
     so that plan is refused here, before anything is installed.
     """
     root = packages_dir()
-    env = child_process_env()
     if root is not None:
         # pip and `metadata_version` below must both see what plugins already
         # installed there, or every one of those would read as new.
         activate_packages()
-        env["PYTHONPATH"] = os.pathsep.join(
-            filter(None, [env.get("PYTHONPATH"), *map(str, _package_folders())])
-        )
     with TemporaryDirectory(prefix="pixlstash-deps-") as scratch:
         report = Path(scratch) / "report.json"
         result = _run_pip(
             ["--dry-run", "--quiet", "--report", str(report), "-r", str(requirements)],
+            folders=_package_folders(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=env,
+            env=child_process_env(),
         )
         if result.returncode != 0:
             raise PluginError(

@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from importlib.metadata import version as metadata_version
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2114,24 +2115,38 @@ def test_the_desktop_app_resolves_against_the_user_data_folder(
     bundled_runtime, pip_report, tmp_path, monkeypatch
 ):
     """What earlier plugins put there is installed, not new."""
-    pip_report(("flask", "3.1.3"), installed={})
-    served = plugin_install._run_to_end
-    envs = []
-
-    def recording_run(command, **kwargs):
-        envs.append(kwargs["env"])
-        return served(command, **kwargs)
-
-    monkeypatch.setattr(plugin_install, "_run_to_end", recording_run)
+    calls = pip_report(("flask", "3.1.3"), installed={})
     requirements = _write(tmp_path / "requirements.txt", "flask\n")
     for number in ("1", "2"):
         (bundled_runtime / number).mkdir(parents=True)
 
     plugin_install.resolve_requirements(requirements)
-    assert envs[0]["PYTHONPATH"].split(os.pathsep)[-2:] == [
+    command = calls[0]
+    folders = command[command.index("-c") + 2]
+    assert folders.split(os.pathsep) == [
         str(bundled_runtime / "2"),
         str(bundled_runtime / "1"),
     ]
+
+
+def test_the_resolver_finds_the_app_s_own_package_before_a_plugin_s(
+    bundled_runtime, tmp_path
+):
+    """A real pip, so its package search order is the one tested.
+
+    An app update can start shipping a package an earlier plugin installed.
+    The server imports the app's copy, so pip must judge a plan by that one.
+    """
+    shipped = metadata_version("pytest")
+    _write(
+        bundled_runtime / "1" / "pytest-0.0.1.dist-info" / "METADATA",
+        "Metadata-Version: 2.1\nName: pytest\nVersion: 0.0.1\n",
+    )
+    requirements = _write(
+        tmp_path / "requirements.txt", f"--no-index\npytest=={shipped}\n"
+    )
+
+    assert plugin_install.resolve_requirements(requirements) == []
 
 
 def test_the_desktop_app_refuses_to_replace_a_package_it_ships(

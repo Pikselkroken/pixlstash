@@ -2332,9 +2332,10 @@ on the same `plugin_install` steps. There is no second installer.
   `install_requirements` calls it after an install, and
   `ImagePluginManager.reload()` calls it because the CLI installs from another
   process. Two consequences:
-  `resolve_requirements` puts the folders on the dry run's `PYTHONPATH` and on
-  `sys.path`, so pip and the `installed` versions see what earlier plugins
-  added there; and it refuses a plan that moves a package the app ships (one
+  `resolve_requirements` starts the dry run's pip with the folders after its
+  own packages (`_PIP_AFTER_FOLDERS`, the server's order; `PYTHONPATH` would
+  put them first) and puts them on `sys.path`, so pip and the `installed`
+  versions see what earlier plugins added there; and it refuses a plan that moves a package the app ships (one
   not in those folders), because that copy would still win. A package an earlier
   plugin put there can be replaced.
 - **Reinstalling is not offered.** The pane shows *Install* only for a plugin
