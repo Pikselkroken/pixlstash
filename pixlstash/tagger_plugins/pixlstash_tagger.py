@@ -275,6 +275,13 @@ class PixlStashTaggerService:
             )
         return 0
 
+    def files_missing(self) -> bool:
+        """Return True if the model, meta or DINOv3 config file is missing."""
+        return not all(
+            os.path.isfile(path)
+            for path in (self._model_path, self._meta_path, self._config_path)
+        )
+
     def needs_download(self) -> bool:
         """Return True if the model or meta file must be (re-)downloaded.
 
@@ -283,9 +290,8 @@ class PixlStashTaggerService:
         - The revision sidecar is absent or records a different revision than
           ``PIXLSTASH_TAGGER_REVISION``, indicating the pinned version has changed.
         """
-        for path in (self._model_path, self._meta_path, self._config_path):
-            if not os.path.isfile(path):
-                return True
+        if self.files_missing():
+            return True
         # Only enforce revision check for explicit commit SHAs.
         if PIXLSTASH_TAGGER_REVISION == "main":
             return False

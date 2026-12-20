@@ -42,9 +42,9 @@ class ModelLifecycleManager:
         """Load WD14 and/or the PixlStash tagger under the tagging init lock.
 
         A tagger whose model files are missing is downloaded first, outside
-        the lock, so no other model load waits behind the download. A loaded
-        tagger is not: its files can still count as out of date when an update
-        could not be fetched, and each batch would ask the network again.
+        the lock, so no other model load waits behind the download. Files that
+        are only out of date load as they are: the engine build asks for the
+        update, and without a network each load would wait for it again.
 
         Args:
             wd14_service: :class:`WD14Service` instance.
@@ -56,12 +56,14 @@ class ModelLifecycleManager:
             ``True`` on success; ``False`` if the PixlStash tagger failed to
             load (caller should set ``use_pixlstash_tagger = False``).
         """
-        for service, wanted in (
-            (wd14_service, use_wd14),
-            (pixlstash_tagger_service, use_pixlstash_tagger),
+        if use_wd14 and not wd14_service.is_loaded() and wd14_service.needs_download():
+            wd14_service.download()
+        if (
+            use_pixlstash_tagger
+            and not pixlstash_tagger_service.is_loaded()
+            and pixlstash_tagger_service.files_missing()
         ):
-            if wanted and not service.is_loaded() and service.needs_download():
-                service.download()
+            pixlstash_tagger_service.download()
         pixlstash_tagger_failed = False
         with self._tagging_init_lock:
             if use_wd14:

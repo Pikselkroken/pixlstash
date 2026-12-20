@@ -200,6 +200,8 @@ def test_a_tagger_fetched_on_first_use_holds_up_no_other_model_load():
         def needs_download(self):
             return self.name not in present
 
+        files_missing = needs_download
+
         def download(self):
             downloading.set()
             finish_download.wait(5)
@@ -245,6 +247,7 @@ def test_a_loaded_tagger_is_not_fetched_again():
         return SimpleNamespace(
             is_loaded=lambda: True,
             needs_download=lambda: True,
+            files_missing=lambda: True,
             download=lambda: fetched.append(name),
             init=lambda: None,
         )

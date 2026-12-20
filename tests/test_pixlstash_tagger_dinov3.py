@@ -13,6 +13,7 @@ from PIL import Image
 from safetensors.torch import save_file
 from torchvision import transforms
 
+from pixlstash.inference.model_lifecycle import ModelLifecycleManager
 from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
 from pixlstash.tagger_plugins.pixlstash_tagger import (
     PIXLSTASH_TAGGER_CONFIG_FILENAME,
@@ -118,6 +119,36 @@ def test_a_missing_config_is_named_rather_than_crashing_in_transformers(model_di
     assert service.needs_download()
     with pytest.raises(FileNotFoundError, match="DINOv3 config"):
         service.init()
+
+
+def test_an_update_that_cannot_be_fetched_does_not_hold_up_each_load(
+    model_dir, monkeypatch
+):
+    """The tagger is unloaded when idle. Without a network, asking for the
+    update at every load kept each tagging run waiting for minutes."""
+    folder, _ = model_dir
+    asked = []
+
+    def offline(**kwargs):
+        asked.append(kwargs["filename"])
+        raise ConnectionError("no network")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", offline)
+    service = PixlStashTaggerService(
+        device="cpu", model_dir=str(folder), batch_size_fn=lambda: 2
+    )
+    manager = ModelLifecycleManager("cpu")
+    assert service.needs_download(), "the files do not count as out of date"
+
+    assert manager.ensure_tagging_ready(None, service, False, True)
+    assert service.is_loaded()
+    assert asked == []
+
+    # Files that are gone are still asked for.
+    service.unload()
+    (folder / PIXLSTASH_TAGGER_FILENAME).unlink()
+    assert not manager.ensure_tagging_ready(None, service, False, True)
+    assert asked == [PIXLSTASH_TAGGER_FILENAME]
 
 
 def test_patch_tokens_land_on_their_grid_cell_for_a_non_square_input():
