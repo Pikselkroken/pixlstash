@@ -555,13 +555,17 @@ export async function movePicturesToLibrary(pictureIds, libraryUuid, batchId) {
  *
  * @param {Array<number|string>} pictureIds
  * @param {string} direction - `"cw"`, `"ccw"` or `"180"`.
+ * @param {string} [batchId] - one gesture id shared across request chunks.
  * @returns {Promise<Object>} the response body.
  */
-export async function rotatePictures(pictureIds, direction) {
-  return unwrap(apiClient.post(`/pictures/rotate`, {
-    picture_ids: pictureIds,
-    direction,
-  }));
+export async function rotatePictures(pictureIds, direction, batchId) {
+  return unwrap(
+    apiClient.post(
+      `/pictures/rotate`,
+      { picture_ids: pictureIds, direction },
+      operationBatchHeaders(batchId),
+    ),
+  );
 }
 
 /**
