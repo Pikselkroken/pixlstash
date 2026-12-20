@@ -2518,7 +2518,7 @@ Single shared **axios** instance with:
 |---------|-------|-----------|
 | `baseURL` | derived from `window.location` (or `VITE_BACKEND_URL`) | Same-origin assumption |
 | `withCredentials: true` | always on | Required so the browser sends the JWT cookie |
-| `timeout` | 60 000 ms | Many endpoints are slow (import, plugin runs) |
+| `timeout` | 60 000 ms | Many endpoints are slow (import, plugin runs). A call whose route answers only after minutes of work, such as a restore, a snapshot or a library switch, passes `timeout: 0` |
 | Default `Content-Type` | `application/json` | Overridden for `multipart/form-data` uploads |
 
 ### Request interceptor

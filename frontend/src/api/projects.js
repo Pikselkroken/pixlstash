@@ -103,7 +103,8 @@ export async function listProjectAttachments(id) {
  * Upload a file as a project attachment.
  *
  * Sent as multipart, so the content type is set explicitly rather than left to
- * the JSON default.
+ * the JSON default. The client timeout would count the upload itself, so a large
+ * file on a slow connection needs the request to have none.
  *
  * @param {number|string} id
  * @param {File|Blob} file
@@ -115,7 +116,7 @@ export async function uploadProjectAttachment(id, file) {
   return unwrap(apiClient.post(
     projectsUrl(`/${id}/attachments`),
     form,
-    { headers: { "Content-Type": "multipart/form-data" } },
+    { headers: { "Content-Type": "multipart/form-data" }, timeout: 0 },
   ));
 }
 

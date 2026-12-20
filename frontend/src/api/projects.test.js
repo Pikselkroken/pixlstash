@@ -12,6 +12,7 @@ import {
   updateProject,
   deleteProject,
   getProjectMembership,
+  uploadProjectAttachment,
 } from "./projects";
 
 beforeEach(() => {
@@ -73,5 +74,19 @@ describe("api/projects", () => {
       picture_ids: [3],
     });
     expect(result.unassigned_picture_ids).toEqual([3]);
+  });
+
+  it("uploadProjectAttachment waits for as long as the upload takes", async () => {
+    apiClient.post.mockResolvedValue({ data: { id: 4 } });
+    const file = new Blob(["x"]);
+    const result = await uploadProjectAttachment(9, file);
+    const [url, form, config] = apiClient.post.mock.calls[0];
+    expect(url).toBe("/projects/9/attachments");
+    expect(form.get("file")).toBeTruthy();
+    expect(config).toEqual({
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: 0,
+    });
+    expect(result).toEqual({ id: 4 });
   });
 });

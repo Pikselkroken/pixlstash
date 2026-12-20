@@ -56,12 +56,16 @@ export async function listLibraries() {
  * the server answers 409 and stays on the library it was already using, so the
  * caller can surface the error without having lost anything.
  *
+ * The route answers only when the target is open. It first waits for running
+ * work to stop, and an older library is backed up and upgraded on the way, so
+ * the request has no client timeout.
+ *
  * @param {string} uuid - The library's stable id (never its row number: a stale
  *   client holding a row number could otherwise switch to a different library).
  * @returns {Promise<Object>} `{ status, library, active_share_links }`.
  */
 export async function setActiveLibrary(uuid) {
-  return unwrap(apiClient.post(ACTIVE_LIBRARY_URL, { uuid }));
+  return unwrap(apiClient.post(ACTIVE_LIBRARY_URL, { uuid }, { timeout: 0 }));
 }
 
 /**
@@ -83,10 +87,15 @@ export async function fetchDowngradeTarget() {
  * The server closes the library and keeps it closed until it stops: opening it
  * again here would upgrade it again. A 409 means nothing changed.
  *
+ * The route answers only when the backup and the downgrade are done, which can
+ * take minutes, so the request has no client timeout.
+ *
  * @returns {Promise<Object>} `{ version, library, backup }`.
  */
 export async function downgradeActiveLibrary() {
-  return unwrap(apiClient.post(`${ACTIVE_LIBRARY_URL}/downgrade`));
+  return unwrap(
+    apiClient.post(`${ACTIVE_LIBRARY_URL}/downgrade`, undefined, { timeout: 0 }),
+  );
 }
 
 /**
@@ -159,11 +168,16 @@ export async function detachLibrary(uuid) {
  * Only a library still on its first import can be discarded; a real one is
  * refused (409) because discarding it would delete something the owner kept.
  *
+ * The route answers only when the session has moved and the folders are gone,
+ * which can take minutes, so the request has no client timeout.
+ *
  * @param {string} uuid
  * @returns {Promise<Object>} the library the session landed on.
  */
 export async function discardLibrary(uuid) {
-  return unwrap(apiClient.post(`${LIBRARIES_URL}/${uuid}/discard`));
+  return unwrap(
+    apiClient.post(`${LIBRARIES_URL}/${uuid}/discard`, undefined, { timeout: 0 }),
+  );
 }
 
 /**

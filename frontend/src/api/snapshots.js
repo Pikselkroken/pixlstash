@@ -34,11 +34,17 @@ export async function getSnapshotStatus() {
 
 /**
  * Create a snapshot of the current vault.
+ *
+ * The route answers only when the copy has been written, which can take minutes
+ * on a large library, so the request has no client timeout.
+ *
  * @param {string} [label] - optional user-facing label; omitted when falsy.
  * @returns {Promise<Object>} the created snapshot (the response body).
  */
 export async function createSnapshot(label) {
-  return unwrap(apiClient.post(SNAPSHOTS_URL, label ? { label } : {}));
+  return unwrap(
+    apiClient.post(SNAPSHOTS_URL, label ? { label } : {}, { timeout: 0 }),
+  );
 }
 
 /**
