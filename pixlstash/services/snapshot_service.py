@@ -261,6 +261,8 @@ class SnapshotService:
         def _copy_and_read(session):
             self._vacuum_into(tmp_sqlite)
             manifest, picture_hashes = self._build_manifest(session)
+            # Saves the hashes the manifest computed for rows that had none.
+            session.commit()
             # The skin-detail freckle maps are files, not rows, so the snapshot
             # carries its own copy of them beside the database archive.
             _copy_skin_detail_maps(
