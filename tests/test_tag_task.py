@@ -9,6 +9,7 @@ from sqlalchemy import event
 from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
+from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
@@ -546,6 +547,49 @@ def test_a_failed_tag_task_pauses_the_finder_but_a_stopped_one_does_not():
     assert task is not None
     finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
     assert finder.find_task() is None
+
+
+def test_a_failed_tagger_does_not_hold_up_another(tmp_path):
+    """Wrong if one tagger's failure pauses all tagging: a user whose tagger
+    cannot load picks another one, and nothing is tagged for ten minutes."""
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        for picture_id, sentinel in [(1, "__tag"), (2, "__tag:wd14")]:
+            session.add(Picture(id=picture_id, file_path=f"{picture_id}.png"))
+            session.add(Face(picture_id=picture_id, face_index=-1))
+            session.add(Tag(picture_id=picture_id, tag=sentinel))
+        session.commit()
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn):
+            with Session(engine) as session:
+                return fn(session)
+
+    settings = {"active_tag_plugin": "pixlstash_tagger"}
+    inference = SimpleNamespace(
+        tagger_settings=settings,
+        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: inference)
+    task = finder.find_task()
+    assert task.params["picture_ids"] == [1]
+    finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
+
+    # A retag that names another tagger goes on; then that one fails too.
+    task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == [2]
+    finder.on_task_complete(task, RuntimeError("no such model"))
+    assert finder.find_task() is None
+
+    # The user picks another tagger in the settings.
+    settings["active_tag_plugin"] = "joycaption"
+    task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == [1]
 
 
 class _FakeFace:
