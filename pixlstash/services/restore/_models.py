@@ -1,4 +1,5 @@
-"""Shared data models, exceptions, and constants for the restore package.
+"""Shared data models, exceptions, constants and failure text for the restore
+package.
 
 Dependency-free leaf definitions imported by every restore submodule and
 re-exported from :mod:`pixlstash.services.restore`.  Kept in one module so the
@@ -7,6 +8,8 @@ mixins can import them without any circular dependency.
 
 from dataclasses import dataclass, field
 from typing import Optional
+
+from sqlalchemy.exc import SQLAlchemyError
 
 
 class RestoreInProgressError(RuntimeError):
@@ -102,6 +105,19 @@ _SUPPORTED_RESOURCE_TYPES: tuple[str, ...] = ("picture", "picture_set", "charact
 # "100% missing" is a legitimate one-picture deletion, not a mount blip.
 _MAX_MISSING_RATIO_FOR_CLEANUP: float = 0.5
 _MIN_PICTURES_FOR_MISSING_RATIO_CHECK: int = 10
+
+_DATABASE_FAILED = "The library database failed this request. The server log says why."
+
+
+def failure_detail(exc: Exception) -> str:
+    """The text a client is shown for a snapshot or restore that failed with *exc*.
+
+    SQLAlchemy's text quotes the statement and its bound values (paths,
+    labels), so a database error answers with a fixed sentence and the log
+    keeps the text. Other errors keep theirs: the restore's refusals are
+    written for the person reading them.
+    """
+    return _DATABASE_FAILED if isinstance(exc, SQLAlchemyError) else str(exc)
 
 
 @dataclass

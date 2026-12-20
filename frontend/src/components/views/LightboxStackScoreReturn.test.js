@@ -254,3 +254,85 @@ describe("Lightbox rating and heart survive an undo of a delete", () => {
     expect(rail(wrapper).props("card").favourite).toBe(true);
   });
 });
+
+describe("rapid filmstrip deletes", () => {
+  it("steps twice before confirmation and restores a refused picture in place", async () => {
+    const wrapper = await openOn(1, [1, 2, 3].map((id) => ({ id, tags: [] })));
+    const order = () => strip(wrapper).props("items").map((item) => item.id);
+    const clearFirst = wrapper.vm.previewDelete([1]);
+    expect(wrapper.vm.currentPicture().id).toBe(2);
+    const clearSecond = wrapper.vm.previewDelete(["2"]);
+    await flush();
+    expect(wrapper.vm.currentPicture().id).toBe(3);
+    expect(order()).toEqual([3]);
+    expect(wrapper.vm.previewDelete([3])).toBeUndefined();
+
+    clearFirst();
+    wrapper.vm.removePictures(["2"]);
+    clearSecond();
+    await flush();
+    expect(order()).toEqual([1, 3]);
+    expect(wrapper.vm.currentPicture().id).toBe(3);
+    useOperationStore().lastRestore = { ids: [2] };
+    await flush();
+    expect(order()).toEqual([1, 2, 3]);
+    expect(wrapper.vm.currentPicture().id).toBe(2);
+  });
+
+  it("returns to the displayed pick on Undo even when it was picked second", async () => {
+    const wrapper = await openOn(2, [1, 2, 3].map((id) => ({ id, tags: [] })));
+    const clear = wrapper.vm.previewDelete([1, 2]);
+    expect(wrapper.vm.currentPicture().id).toBe(3);
+    wrapper.vm.removePictures([1, 2]);
+    clear();
+    useOperationStore().lastRestore = { ids: [1, 2] };
+    await flush();
+    expect(wrapper.vm.currentPicture().id).toBe(2);
+  });
+
+  it("skips a pending leader when stepping or folding its stack", async () => {
+    const wrapper = await openOn(
+      2,
+      [{ ...MEMBERS[0] }, { id: 9, tags: [] }],
+      { initialExpandedStackIds: [5] },
+    );
+    const clear = wrapper.vm.previewDelete([2]);
+    expect(wrapper.vm.currentPicture().id).toBe(3);
+    const state = wrapper.vm.$.setupState;
+    state.stepStack(-1);
+    expect(wrapper.vm.currentPicture().id).toBe(4);
+    await state.toggleFilmstripStackExpand(MEMBERS[2]);
+    expect(wrapper.vm.currentPicture().id).toBe(4);
+    expect(wrapper.vm.removePictures([2])).toBe(true);
+    clear();
+    await flush();
+    expect(strip(wrapper).props("items").map((item) => item.id)).toEqual([3, 4, 9]);
+  });
+});
+
+// Under the Random sort the grid lists every stack member on its own, so the
+// filmstrip must too (#3822). The default folds them to the cover.
+describe("Lightbox filmstrip and stack folding", () => {
+  const members = [
+    { id: 1, tags: [] },
+    { ...MEMBERS[1] },
+    { id: 9, tags: [] },
+    { ...MEMBERS[0] },
+    { ...MEMBERS[2] },
+  ];
+  const order = (wrapper) =>
+    strip(wrapper)
+      .props("items")
+      .map((item) => item.id);
+
+  it("shows every member, in the grid's order, when the grid does not fold", async () => {
+    const wrapper = await openOn(3, members, { foldsStacks: false });
+    expect(order(wrapper)).toEqual([1, 3, 9, 2, 4]);
+  });
+
+  it("folds a stack to one thumb by default", async () => {
+    const wrapper = await openOn(1, members);
+    expect(order(wrapper)).toHaveLength(3);
+    expect(order(wrapper)).toEqual(expect.arrayContaining([1, 9]));
+  });
+});

@@ -445,6 +445,49 @@ def ram() -> dict:
     }
 
 
+# ponytail: flat margin for the OS and load-time peaks; scale it with the model
+# if loads overshoot their steady size by more.
+_RAM_HEADROOM_MB = 4096
+
+
+def fits_in_ram(need_mb: int, what: str) -> bool:
+    """Whether loading *need_mb* of model into RAM leaves the machine room.
+
+    A model that does not fit does not raise a ``MemoryError``: the weight
+    loader's native allocator aborts the whole process. So the check comes
+    before the load.
+
+    Args:
+        need_mb: RAM the model takes on the CPU. ``0`` or less means unknown.
+        what: Names the model in the log.
+
+    Returns:
+        ``True`` when it fits with headroom, when *need_mb* is unknown, or when
+        psutil is missing (the load then goes ahead as it always did). A
+        reading of 0 MB free is real memory pressure and refuses.
+    """
+    if need_mb <= 0:
+        return True
+    if psutil is None:
+        logger.warning(
+            "psutil is not installed; loading %s (~%d MB) on the CPU unchecked.",
+            what,
+            need_mb,
+        )
+        return True
+    available_mb = ram()["available_mb"]
+    fits = need_mb + _RAM_HEADROOM_MB <= available_mb
+    if not fits:
+        logger.debug(
+            "%s needs ~%d MB of RAM on the CPU plus %d MB headroom; %d MB free.",
+            what,
+            need_mb,
+            _RAM_HEADROOM_MB,
+            available_mb,
+        )
+    return fits
+
+
 def _accelerator_in_use() -> bool:
     torch = loaded_module("torch")
     if torch is None:

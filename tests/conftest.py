@@ -816,6 +816,8 @@ def no_test_reads_this_machines_gpus_or_comfyui():
     def no_comfyui(self, path):
         raise requests_module.ConnectionError("test-no-comfyui")
 
+    # For a test of the read itself, which stops it at the socket.
+    no_comfyui.unpatched = ComfyUIProbe._get
     patch.setattr(ComfyUIProbe, "_get", no_comfyui)
     yield
     patch.undo()
