@@ -136,8 +136,10 @@ def read_session(session_dir: str) -> dict | None:
     try:
         with open(path, encoding="utf-8") as handle:
             session = json.load(handle)
-        if not isinstance(session.get("picture_id"), int) or not isinstance(
-            session.get("seen"), dict
+        if (
+            not isinstance(session, dict)
+            or not isinstance(session.get("picture_id"), int)
+            or not isinstance(session.get("seen"), dict)
         ):
             raise ValueError("missing picture_id or seen")
         return session

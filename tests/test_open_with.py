@@ -442,6 +442,17 @@ def test_the_sweep_keeps_an_old_edit_until_its_library_is_active_again(tmp_path)
     assert edit_copies.sweep_edit_sessions(root) == 1
 
 
+def test_the_sweep_removes_an_old_session_whose_file_is_not_a_record(tmp_path):
+    folder = tmp_path / ("c" * 32)
+    folder.mkdir()
+    (folder / SESSION_FILE).write_text("[]")
+    day_ago = time.time() - edit_copies.EDIT_COPY_MAX_AGE_SECONDS - 60
+    for path in (folder / SESSION_FILE, folder):
+        os.utime(path, (day_ago, day_ago))
+
+    assert edit_copies.sweep_edit_sessions(str(tmp_path)) == 1
+
+
 def test_a_sweep_that_cannot_read_a_session_logs_and_carries_on(tmp_path, monkeypatch):
     class Unreadable:
         name = "d" * 32
