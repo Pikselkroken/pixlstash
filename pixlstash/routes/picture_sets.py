@@ -385,7 +385,7 @@ def create_router(server) -> APIRouter:
             )
             .where(
                 PictureSetProjectMember.project_id.in_(wanted),
-                func.lower(PictureSet.name) == func.lower(name),
+                func.unicode_lower(PictureSet.name) == name.lower(),
             )
         )
         if exclude_set_id is not None:
@@ -792,9 +792,10 @@ def create_router(server) -> APIRouter:
 
         def fetch(session):
             project = session.exec(
-                select(Project).where(
-                    func.lower(Project.name) == func.lower(project_name)
-                )
+                select(Project)
+                .where(func.unicode_lower(Project.name) == project_name.lower())
+                # An older build could keep "Ärzte" and "ärzte" both: the exact one wins.
+                .order_by(Project.name != project_name)
             ).first()
             # Scope guard on the PROJECT half of the path, before the membership
             # query below can answer from it (#708 condition 2). Without it the
@@ -810,10 +811,13 @@ def create_router(server) -> APIRouter:
             if project is None:
                 raise HTTPException(status_code=404, detail="Project not found")
             picture_set = session.exec(
-                select(PictureSet).where(
+                select(PictureSet)
+                .where(
                     picture_set_in_project(project.id),
-                    func.lower(PictureSet.name) == func.lower(picture_set_name),
+                    func.unicode_lower(PictureSet.name) == picture_set_name.lower(),
                 )
+                # An older build could keep "Ärzte" and "ärzte" both: the exact one wins.
+                .order_by(PictureSet.name != picture_set_name)
             ).first()
             if picture_set is None:
                 raise HTTPException(status_code=404, detail="Picture set not found")

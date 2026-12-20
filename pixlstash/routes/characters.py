@@ -500,7 +500,7 @@ def create_router(server) -> APIRouter:
             )
             .where(
                 CharacterProjectMember.project_id.in_(wanted),
-                func.lower(Character.name) == func.lower(name),
+                func.unicode_lower(Character.name) == name.lower(),
             )
         )
         if exclude_char_id is not None:
@@ -1429,9 +1429,10 @@ def create_router(server) -> APIRouter:
 
         def fetch(session):
             project = session.exec(
-                select(Project).where(
-                    func.lower(Project.name) == func.lower(project_name)
-                )
+                select(Project)
+                .where(func.unicode_lower(Project.name) == project_name.lower())
+                # An older build could keep "Ärzte" and "ärzte" both: the exact one wins.
+                .order_by(Project.name != project_name)
             ).first()
             # Scope guard on the PROJECT half of the path - the picture-set twin
             # in picture_sets.py::get_picture_set_by_name has the same guard for
@@ -1445,10 +1446,13 @@ def create_router(server) -> APIRouter:
             if project is None:
                 raise HTTPException(status_code=404, detail="Project not found")
             character = session.exec(
-                select(Character).where(
+                select(Character)
+                .where(
                     character_in_project(project.id),
-                    func.lower(Character.name) == func.lower(character_name),
+                    func.unicode_lower(Character.name) == character_name.lower(),
                 )
+                # An older build could keep "Ärzte" and "ärzte" both: the exact one wins.
+                .order_by(Character.name != character_name)
             ).first()
             if character is None:
                 raise HTTPException(status_code=404, detail="Character not found")

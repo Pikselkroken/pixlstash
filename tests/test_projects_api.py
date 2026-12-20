@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
-from pixlstash.db_models.project import ProjectAttachment
+from pixlstash.db_models.project import Project, ProjectAttachment
 from pixlstash.server import Server
 from tests.utils import API_PREFIX, upload_pictures_and_wait
 
@@ -489,6 +489,28 @@ def test_names_with_an_accented_capital_are_found_and_stay_unique():
         assert twice == {"picture_sets": 409, "characters": 409}
         names = [s["name"] for s in client.get("/picture_sets").json()]
         assert names.count("Émilie") == 1, "the refused set must leave nothing behind"
+        lower_first = client.post("/projects", json={"name": "über"})
+        assert lower_first.status_code == 200, lower_first.text
+        either_case = {
+            "Über": client.get("/projects/Über").status_code,
+            "ärzte": client.get("/projects/ärzte").status_code,
+        }
+        assert either_case == {"Über": 200, "ärzte": 200}
+        assert client.post("/projects", json={"name": "Über"}).status_code == 409
+
+        def keep_both_spellings(session):
+            # An older build let "ärzte" in beside "Ärzte".
+            twin = Project(name="ärzte")
+            session.add(twin)
+            session.commit()
+            return twin.id
+
+        twin_id = server.vault.db.run_task(keep_both_spellings)
+        exact = {
+            name: client.get(f"/projects/{name}").json()["id"]
+            for name in ("Ärzte", "ärzte")
+        }
+        assert exact == {"Ärzte": project_id, "ärzte": twin_id}
     finally:
         server.close()
         temp_dir.cleanup()
