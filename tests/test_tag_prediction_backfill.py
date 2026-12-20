@@ -7,6 +7,9 @@ rows while never touching the Tag table.
 
 import contextlib
 import errno
+import importlib.util
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +18,7 @@ from sqlalchemy import event
 from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel, Session, create_engine, delete, select
 
+from pixlstash.database import VaultDatabase
 from pixlstash.db_models import TAG_PENDING_SENTINEL
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
@@ -302,6 +306,49 @@ def test_backfill_holds_a_picture_on_an_unplugged_drive_rather_than_scoring_it_z
         assert opened == []
 
 
+def test_backfill_script_stops_when_only_held_pictures_are_left(tmp_path, monkeypatch):
+    """The task counts a held picture as not processed, so the script's fetch
+    must leave it out, or every pass fetches and tags it again."""
+    db_path = tmp_path / "vault.db"
+    seed_db = VaultDatabase(str(db_path))
+    try:
+        seed_db.run_task(
+            _add_picture, str(tmp_path / "unplugged" / "a.jpg"), tags=["dog"]
+        )
+    finally:
+        seed_db.close()
+
+    tagged_batches = []
+
+    class _Tagger(_RecordingWorkflow):
+        def suggested_task_size(self):
+            return 8
+
+        def tag_images(self, image_paths, out_raw_scores=None, engine_override=None):
+            tagged_batches.append(image_paths)
+            if len(tagged_batches) > 1:
+                raise AssertionError("the script fetched the held picture again")
+            return {}
+
+    engine = SimpleNamespace(tagging_workflow=_Tagger(None), close=lambda: None)
+    script_path = (
+        Path(__file__).resolve().parents[1] / "scripts" / "backfill_tag_predictions.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "backfill_tag_predictions", script_path
+    )
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(
+        script, "InferenceEngine", SimpleNamespace(create=lambda **_: engine)
+    )
+    monkeypatch.setattr(sys, "argv", ["backfill_tag_predictions.py", str(db_path)])
+
+    script.main()
+
+    assert len(tagged_batches) == 1
+
+
 def test_finder_captures_the_reset_generation_before_reading():
     """A retag landing during the finder's read still makes the task stale."""
     registry = TagResetRegistry()
@@ -550,10 +597,10 @@ def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
     held until its file changes."""
     Image.new("RGB", (8, 8)).save(tmp_path / "busy.png")
 
-    def open_out_of_handles(fp, *args, **kwargs):
-        raise OSError(errno.EMFILE, "Too many open files", str(fp))
+    def open_busy(fp, *args, **kwargs):
+        raise OSError(errno.EBUSY, "Device or resource busy", str(fp))
 
-    monkeypatch.setattr(Image, "open", open_out_of_handles)
+    monkeypatch.setattr(Image, "open", open_busy)
     engine = _make_engine(tmp_path)
     with Session(engine) as session:
         busy = _add_picture(session, "busy.png", tags=["dog"])
@@ -578,6 +625,50 @@ def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
         rows = session.exec(select(TagPrediction)).all()
         held = db.unprocessable_images.active_suppressed_ids()
         assert (rows, held) == ([], {busy})
+
+
+def test_failed_reads_with_a_good_read_between_them_do_not_hold_the_picture(
+    tmp_path, monkeypatch
+):
+    """A network mount that fails now and then fails a few reads of the same
+    picture over a long session. Only failures with no good read between them
+    hold it."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "flaky.png")
+    real_open = Image.open
+    reads_fail = True
+
+    def open_flaky(fp, *args, **kwargs):
+        if reads_fail:
+            raise OSError(errno.EIO, "Input/output error", str(fp))
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", open_flaky)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        flaky = _add_picture(session, "flaky.png", tags=["dog"])
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        def answer_all(items, **kwargs):
+            keys = [key for key, _ in items]
+            return {k: ["dog"] for k in keys}, {k: {"dog": 0.9} for k in keys}
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True, _image_size_full=8, tag_and_score_items=answer_all
+        )
+        workflow = _pixlstash_workflow(tagger)
+        db = _Db()
+        limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
+        for fail in [True, False] + [True] * (limit - 1):
+            reads_fail = fail
+            pictures = [session.get(Picture, flaky)]
+            TagPredictionBackfillTask(db, workflow, pictures).run()
+
+        assert db.unprocessable_images.active_suppressed_ids() == set()
 
 
 def test_a_picture_that_is_not_handed_out_again_leaves_the_failure_count(tmp_path):

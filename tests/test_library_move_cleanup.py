@@ -26,6 +26,9 @@ def test_thumbnail_cleanup_preserves_original_persistence_error(tmp_path, monkey
         description="A picture",
         tags=[],
     )
+    source = SimpleNamespace(
+        library_picture_path=lambda stored: str(source_root / stored)
+    )
     persist_error = RuntimeError("target persistence failed")
     target = SimpleNamespace(
         image_root=str(target_root),
@@ -42,7 +45,7 @@ def test_thumbnail_cleanup_preserves_original_persistence_error(tmp_path, monkey
     monkeypatch.setattr(_library_move.logger, "exception", cleanup_log)
 
     with pytest.raises(RuntimeError) as caught:
-        _library_move._copy_into(target, str(source_root), row)
+        _library_move._copy_into(target, source, row)
 
     assert caught.value is persist_error
     assert not copied_path.exists()

@@ -44,6 +44,10 @@ from pixlstash.utils.service.scope_table import without_ids
 
 logger = get_logger(__name__)
 
+# How long a planned move whose file did not land waits before it is checked
+# again, so a rename that keeps failing is not retried on every planner cycle.
+RETRY_AFTER_FAILURE_S = 300.0
+
 
 class LayoutMoveTask(BaseTask):
     """Check a batch of stamped pictures and move the ones that must move."""
@@ -64,6 +68,16 @@ class LayoutMoveTask(BaseTask):
         self._notifier = notifier
 
     @staticmethod
+    def due_filter(now: float) -> tuple:
+        """The pictures whose layout check has come due by *now*, as WHERE
+        terms; the Tasks row counts the same ones."""
+        return (
+            Picture.layout_check_due_at.is_not(None),
+            Picture.layout_check_due_at <= now,
+            Picture.deleted.is_(False),
+        )
+
+    @staticmethod
     def find_due_pictures(
         session: Session,
         limit: int,
@@ -77,12 +91,7 @@ class LayoutMoveTask(BaseTask):
         owner has not just touched, which is what makes this cheap to ask on
         every planning cycle.
         """
-        stmt = (
-            select(Picture)
-            .where(Picture.layout_check_due_at.is_not(None))
-            .where(Picture.layout_check_due_at <= now)
-            .where(Picture.deleted.is_(False))
-        )
+        stmt = select(Picture).where(*LayoutMoveTask.due_filter(now))
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return list(
             session.exec(stmt.order_by(Picture.layout_check_due_at).limit(limit)).all()
@@ -142,10 +151,11 @@ class LayoutMoveTask(BaseTask):
         repoints the picture instead of deleting it and its metadata. Rows for
         files that do not end up moving are dropped in phase three.
 
-        The stamp is cleared for **every** candidate, not only the ones that
-        will move. A picture whose folder is still true has had its question
-        asked and answered; leaving it stamped would re-ask it on every cycle
-        for ever.
+        The stamp is cleared here for every candidate that will **not** move.
+        A picture whose folder is still true has had its question asked and
+        answered; leaving it stamped would re-ask it on every cycle for ever.
+        A planned picture keeps its stamp until phase three knows whether its
+        file landed.
         """
         image_root = self._db.image_root
         plan, skipped = plan_moves(session, picture_ids, image_root)
@@ -163,7 +173,8 @@ class LayoutMoveTask(BaseTask):
                 len(plan),
             )
             journal_moves(session, plan)
-        self._clear_due(session, picture_ids)
+        planned = {move.picture_id for move in plan}
+        self._set_due(session, [pid for pid in picture_ids if pid not in planned], None)
         pruned = prune_move_journal(session)
         if pruned:
             logger.debug("Layout: pruned %d expired move-journal row(s).", pruned)
@@ -185,6 +196,12 @@ class LayoutMoveTask(BaseTask):
         before = capture_state_in_session(session, targets)
         moved = record_moves(session, landed, image_root=image_root)
         drop_unlanded_journal(session, plan, landed)
+        landed_ids = {move.picture_id for move, _ in landed}
+        self._set_due(
+            session,
+            [pid for pid in targets if pid not in landed_ids],
+            time.time() + RETRY_AFTER_FAILURE_S,
+        )
         after = capture_state_in_session(session, targets)
         operation = None
         if moved:
@@ -203,17 +220,22 @@ class LayoutMoveTask(BaseTask):
         return moved, operation
 
     def _abandon_journal(self, plan: list) -> None:
-        """Drop the intent rows after the files were put back. Best effort.
+        """Drop the intent rows after the files were put back, and leave the
+        planned pictures owed a later check. Best effort.
 
         Runs while an error is already on its way to the caller, so a failure
         here is logged rather than raised - it would replace the real one. A row
         left behind names a move that did not happen, which would let a later
         genuine owner move between the same two paths be dismissed as ours.
         """
+        retry_at = time.time() + RETRY_AFTER_FAILURE_S
         try:
             self._db.run_task(
                 lambda session: (
                     drop_unlanded_journal(session, plan, []),
+                    self._set_due(
+                        session, [move.picture_id for move in plan], retry_at
+                    ),
                     session.commit(),
                 ),
                 priority=DBPriority.LOW,
@@ -228,14 +250,14 @@ class LayoutMoveTask(BaseTask):
             )
 
     @staticmethod
-    def _clear_due(session: Session, picture_ids: list) -> None:
-        """Spend the debounce stamp on every picture this pass considered."""
+    def _set_due(session: Session, picture_ids: list, due_at: float | None) -> None:
+        """Set the layout check stamp of *picture_ids*; ``None`` spends it."""
         if not picture_ids:
             return
         session.execute(
             sa_update(Picture.__table__)
             .where(Picture.__table__.c.id.in_([int(pid) for pid in picture_ids]))
-            .values(layout_check_due_at=None)
+            .values(layout_check_due_at=due_at)
         )
 
     def _notify(self, picture_ids: list) -> None:

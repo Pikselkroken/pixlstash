@@ -145,7 +145,7 @@ provides both since #2320; until #2353 runs them for real, they stay manual.
 | Test | Covers | Status |
 |------|--------|--------|
 | expands and collapses stacks from the View menu | Expand-all / collapse-all stack controls in the View menu | ✅ |
-| make a cover, take a member out and reorder in the filmstrip; each survives a reload | On a stack of four loose pictures the spec creates: Edit stack ▸ Open stack, Make cover, Take out of stack, and the lightbox filmstrip's Move later; each checked against the server's order and the grid's position chips after a fresh load (`afterAll` takes the stack apart) | ✅ |
+| make a cover, take a member out and reorder in the filmstrip; each survives a reload | On a stack of four loose pictures the spec creates: Edit stack ▸ Open stack, Make cover, Take out of stack, and the lightbox filmstrip's Move later; each checked against the server's order and the place in the grid's move bar after a fresh load (`afterAll` takes the stack apart) | ✅ |
 
 ## Tags — `tags.spec.js` (plan §5)
 | Test | Covers | Status |
@@ -353,10 +353,12 @@ Every facet is checked the same way: the strip's "N of M" is the API's `/picture
 ## Lightbox keys — `lightbox-keys.spec.js`
 | Test | Covers | Status |
 | --- | --- | --- |
-| Z | 100% and back to fit, on the fixture's tallest picture, which is larger than the stage (fit is the zoom floor) | ✅ |
+| Z | 100% and back to fit, on the fixture's tallest picture, which is larger than the stage (fit is the zoom floor); a double-click on the zoom map also ends at fit | ✅ |
 | Space, S, T | Chrome hidden and back; sidebar closed and back; caret in the tag field | ✅ |
 | 1–5 | Stars and the API's score | ✅ |
-| A | Adds the next picture to the set last added to, in a set the spec makes and deletes | ✅ |
+| A, D, X | The previous and next picture; X moves the picture to the Scrapheap and Ctrl+Z brings it back | ✅ |
+| G | Opens the Set menu before any set was used, then adds the next picture to the set last added to, in a set the spec makes and deletes | ✅ |
+| Q | With no tag, asks for one and puts it on the picture; then takes it off again | ✅ |
 | typing safety | Every lightbox key typed into the tag field types and changes nothing | ✅ |
 
 ---
