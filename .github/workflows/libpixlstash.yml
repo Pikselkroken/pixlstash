@@ -1,0 +1,128 @@
+name: libpixlstash
+
+# Checks the Rust port of PixlStash's image preprocessing (libpixlstash/):
+# formatting, clippy, the Rust unit tests, and the Python parity tests that
+# compare it byte for byte with Pillow, OpenCV and PixlStash's own Python.
+#
+# The backend does not use libpixlstash yet, so this runs only when the crate
+# or the Python it must match changes. It is not part of ci.yml's gate.
+on:
+  pull_request:
+    paths:
+      - "libpixlstash/**"
+      - "pixlstash/tagger_plugins/clip_service.py"
+      - "pixlstash/image_loading_dataset_prepper.py"
+      - "tests/test_clip_text_embedding_similarity.py"
+      - "pyproject.toml"
+      - ".github/workflows/libpixlstash.yml"
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - "libpixlstash/**"
+      - "pixlstash/tagger_plugins/clip_service.py"
+      - "pixlstash/image_loading_dataset_prepper.py"
+      - "tests/test_clip_text_embedding_similarity.py"
+      - "pyproject.toml"
+      - ".github/workflows/libpixlstash.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: libpixlstash-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != 'main' && github.ref_name != 'develop' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Fork code builds and runs here; it needs no git credentials.
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # The runner image ships rustup. libpixlstash/rust-toolchain.toml pins
+      # the compiler, so the first cargo call installs exactly that one.
+      - name: Install the pinned Rust toolchain
+        working-directory: libpixlstash
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      # Restore always; save only from a branch push. A pull request's cache
+      # entries only fill the repository's cache budget and evict the
+      # branches' (see `warm_models` in ci.yml).
+      - name: Restore cargo downloads and build output
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            libpixlstash/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('libpixlstash/Cargo.lock', 'libpixlstash/rust-toolchain.toml') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Format
+        working-directory: libpixlstash
+        run: cargo fmt --check
+
+      - name: Clippy
+        working-directory: libpixlstash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features python -- -D warnings
+
+      - name: Rust unit tests
+        working-directory: libpixlstash
+        run: cargo test --locked
+
+      # The parity tests import PixlStash's Python preprocessing, so they need
+      # the backend's own dependencies (Pillow, OpenCV, NumPy) at its pins.
+      - name: Install PixlStash and maturin
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install .[test,dev] maturin==1.16.0
+
+      - name: Ruff
+        run: |
+          set -euo pipefail
+          ruff check libpixlstash
+          ruff format --check libpixlstash
+
+      - name: Build and install the libpixlstash wheel
+        working-directory: libpixlstash
+        run: |
+          set -euo pipefail
+          maturin build --release --locked --out "$RUNNER_TEMP/wheels"
+          pip install --no-deps "$RUNNER_TEMP"/wheels/libpixlstash-*.whl
+
+      - name: Parity tests
+        run: python -m pytest -ra libpixlstash/tests
+
+      - name: Save cargo downloads and build output
+        if: >-
+          success() && steps.cargo-cache.outputs.cache-hit != 'true'
+          && github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            libpixlstash/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}

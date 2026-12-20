@@ -4,3 +4,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+  # libpixlstash's Rust crates, for security updates to Cargo.lock.
+  - package-ecosystem: "cargo"
+    directory: "/libpixlstash"
+    schedule:
+      interval: "weekly"

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "libpixlstash"
+description = "PixlStash's image and ML preprocessing, byte for byte as Pillow and OpenCV do it"
+requires-python = ">=3.11"
+license = "GPL-3.0-only"
+dependencies = ["numpy>=2.0"]
+dynamic = ["version"]
+
+[tool.maturin]
+features = ["python"]

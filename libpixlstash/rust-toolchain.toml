@@ -1,0 +1,5 @@
+# The toolchain CI builds and tests with. rustup installs it on first use.
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

@@ -1,7 +1,8 @@
 # libpixlstash: a Rust core for the ML and media work
 
-Status: **plan, not started.** Written while torch was being removed from the
-Python backend, as the step after that one. Nothing here is built yet.
+Status: **step 2 started.** Torch is gone from the backend (step 1). The crate
+is at `libpixlstash/` with the resizes, EXIF orientation and the CLIP and WD14
+preprocessing. The backend does not call it yet. See "Progress" at the end.
 
 ## Goal
 
@@ -121,3 +122,33 @@ style as it is moved to ONNX Runtime, before any Rust work starts.
    first (their references exist), then WD14 and the PixlStash tagger.
 4. Move the OpenCV-based Studio and quality code.
 5. Decide then how much of the server itself moves to Rust.
+
+## Progress
+
+Step 1 is done: every model runs on ONNX Runtime or llama-server, and no
+install pulls in torch.
+
+Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
+
+- Done, and byte for byte the same as the Python it replaces:
+  - Pillow 13's `Image.resize` for every filter, including the RGBA
+    premultiply and the nearest-neighbour path.
+  - OpenCV 5.1's `INTER_AREA` resize: the whole-number shrink, the general
+    shrink, and the linear path it takes when a side grows.
+  - EXIF orientation as `ImageOps.exif_transpose` applies it.
+  - CLIP preprocessing (the bicubic resize to 224, the centre crop, the
+    normalisation) and WD14's (BGR, white padding to a square, the area
+    resize).
+- Proved by `libpixlstash/tests/test_parity.py`, which compares exact bytes
+  with Pillow, OpenCV and the backend's own preprocessing, including the CLIP
+  reference images. The `libpixlstash` workflow runs it with the Rust unit
+  tests, clippy and rustfmt.
+- `libpixlstash/benches/bench_preprocess.py` compares speed. Single-threaded
+  Rust is about as fast as Pillow and multi-threaded OpenCV on large pictures,
+  and slower than OpenCV on WD14 for small ones.
+- Not done:
+  - Decoding. JPEG must match libjpeg-turbo's output exactly, so it stays in
+    Pillow for now.
+  - Wiring into the backend and shipping the native wheel with the desktop
+    app.
+  - Threads, for the large-picture case.
