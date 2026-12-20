@@ -24,7 +24,7 @@ from sqlmodel import select
 
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 
 if TYPE_CHECKING:
