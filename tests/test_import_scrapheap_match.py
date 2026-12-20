@@ -43,6 +43,8 @@ from pixlstash.server import Server
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
 from pixlstash.services.import_dedup_service import _has_fine_timestamps
+from pixlstash.services.library_settings_service import set_caption_sync
+from pixlstash.tasks import TaskType
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -1016,10 +1018,17 @@ def test_file_the_scan_indexed_first_keeps_one_row(owner_server, monkeypatch, pa
     assert stored.full_sha == ImageUtils.calculate_full_hash_from_bytes(data)
 
 
-def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch):
+@pytest.mark.parametrize("tagger_adds", [False, True], ids=["captions", "and-tagger"])
+def test_adopted_row_takes_the_staged_sidecar_captions(
+    owner_server, monkeypatch, tagger_adds
+):
     """The scan's row has the pending sentinel but cannot see a sidecar that
-    sits in staging; adopting it must give it the captions instead."""
+    sits in staging; adopting it must give it the captions instead, and keep
+    the sentinel only when the tagger also runs on captioned pictures."""
     srv, client = owner_server
+    srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
+    srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
+    set_caption_sync(srv.vault.db, sync_tags=True, tagger_adds_to_captions=tagger_adds)
     real = ImageUtils.create_picture_from_bytes
     scanned: list[int] = []
 
@@ -1054,7 +1063,9 @@ def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch
     tags = srv.vault.db.run_task(
         lambda s: set(s.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
     )
-    assert tags == {"hat", "sky"}, tags
+    assert tags == {"hat", "sky"} | (
+        {TAG_PENDING_SENTINEL} if tagger_adds else set()
+    ), tags
     stored = srv.vault.db.run_task(lambda s: s.get(Picture, scanned[0]))
     assert stored.original_file_name == "a.png"
 
@@ -1084,6 +1095,7 @@ def test_an_import_leaves_the_tags_of_a_locked_adopted_row_alone(
     so a caption does not reach a scan's row that is in one; the other adopted
     row still takes its caption."""
     srv, client = owner_server
+    set_caption_sync(srv.vault.db, sync_tags=True)
     real = ImageUtils.create_picture_from_bytes
     scanned: list[int] = []
     locked: list[int] = []
@@ -1136,6 +1148,7 @@ def test_a_duplicate_upload_leaves_the_tags_of_a_locked_picture_alone(owner_serv
     """A duplicate's caption replaces the picture's tags, unless a locked set
     freezes them."""
     srv, client = owner_server
+    set_caption_sync(srv.vault.db, sync_tags=True)
     frozen_png = _png_bytes(color=(10, 200, 30))
     unlocked_png = _png_bytes(color=(200, 10, 30))
     frozen = _one_shot_import(client, [("frozen.png", frozen_png)])["results"][0][

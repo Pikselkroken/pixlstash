@@ -7094,7 +7094,11 @@ and updates `file_path` on the existing row instead.
   `description_suffix`, migration 0116): with a kind on, the root gets the
   reference folder's reconcile pass for that kind only (a sidecar edited on
   disk is read in, a picture with content and no file gets one exported under
-  the stored or default suffix), an unset suffix is detected over the walked
+  the stored or default suffix; a tags file the picture never recorded, such
+  as one already on disk when tags were switched on, adds its tags to the
+  picture's own rather than replacing them, and once recorded an edit to it
+  replaces them; in a reference folder, which reads on first indexing, a new
+  file still replaces them, #1361), an unset suffix is detected over the walked
   tree and persisted, and `caption_utils.sync_picture_sidecar` writes a
   managed picture's edits back by the same settings. A picture's recorded
   file wins while it exists (`recorded_sidecar`); a file on disk the picture
@@ -7113,7 +7117,22 @@ and updates `file_path` on the existing row instead.
   characters back from its unchanged recorded file on the next scan, the owner's
   other edits kept (`_restore_misread_captions`); and one
   suffix for both kinds is refused everywhere a suffix is stored
-  (`suffixes_collide`). **The root scan
+  (`suffixes_collide`). **A kind that is off is not read on import either.**
+  Every path that brings pictures into the library asks
+  `library_settings_service.caption_read_plan`: upload and zip import (one-shot
+  and staged), watch folders, the local import when the commit carries no
+  caption answer, and the root scan indexing a new file. A kind that is off
+  reads `[]`; on, it reads the stored suffix, or probes the known conventions
+  while none is stored. An upload matches a `.txt` to its picture by stem plus
+  suffix (`_helpers._match_sidecar_tags`), so with `_tags.txt` stored
+  `img_tags.txt` is read and a prompt `img.txt` is not. A `.txt` beside a picture is not a caption until the
+  owner says so: ComfyUI save nodes write the prompt there, and read as tags
+  it put weights, LoRA names and the negative prompt on the picture and kept
+  the tagger off it. `tagger_adds_to_captions` (migration 0171, default off)
+  keeps the pending-tag sentinel beside a caption's tags (`tags_to_write`), so
+  the tagger adds its own; `TagTask` keeps tags it did not write. Reference
+  folders keep their own per-folder fields and still read on first indexing.
+  **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,
   `folder_structure_commit_service`): an empty library over a folder that
   holds pictures is one whose owner has not been asked what those pictures
@@ -9586,10 +9605,12 @@ forever.
 read `ReferenceFolderScanTask._build_picture` and the watch-folder import go
 through, at the suffixes the owner confirmed (`caption_suffixes` turns the
 commit's `CaptionPattern` rows into one list per kind; `None`, no answer,
-probes the known conventions; `[]` reads nothing). Tags land as real `Tag`
-rows in the same transaction as the picture, and only a picture with no tags
-file gets the pending sentinel, so the tagger runs where nothing was written
-and nowhere else. The answers are stored on `FolderMappingCommit.captions`
+probes the known conventions; `[]` reads nothing). A commit with no answer
+reads what `caption_read_plan` allows, so nothing while the library's
+switches are off. Tags land as real `Tag` rows in the same transaction as the
+picture, and only a picture with no tags file gets the pending sentinel, so
+the tagger runs where nothing was written and nowhere else, unless
+`tagger_adds_to_captions` is on. The answers are stored on `FolderMappingCommit.captions`
 (migration 0115, JSON `null` for no answer) so a resume honours them.
 
 **Confirming a pattern on import turns that kind's root sync on.**

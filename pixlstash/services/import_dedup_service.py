@@ -431,26 +431,36 @@ def insert_or_adopt_in_session(
     return fresh
 
 
-def add_caption_tags(session: Session, picture_id: int, tags: list[str]) -> None:
+def add_caption_tags(
+    session: Session, picture_id: int, tags: list[str], *, keep_pending: bool = False
+) -> None:
     """Give an existing picture caption *tags* in place of its pending sentinel.
 
     Tags the picture already has are not added again, a picture in a locked
     set keeps its tags, and a flaw tag added here clears the picture's stored
     smart score. Uncommitted.
+
+    Args:
+        session: The writer's session.
+        picture_id: The picture the caption belongs to.
+        tags: The caption's tags.
+        keep_pending: Keep the sentinel too, for a library whose tagger also
+            runs on captioned pictures.
     """
     if locked_picture_ids(session, [picture_id]):
         return
     with invalidate_on_anomaly_change(
         session, [picture_id], context="import caption tags"
     ):
-        session.exec(
-            delete(Tag).where(
-                Tag.picture_id == picture_id,
-                Tag.tag.like(
-                    TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-                ),
+        if not keep_pending:
+            session.exec(
+                delete(Tag).where(
+                    Tag.picture_id == picture_id,
+                    Tag.tag.like(
+                        TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                    ),
+                )
             )
-        )
         existing = set(
             session.exec(select(Tag.tag).where(Tag.picture_id == picture_id)).all()
         )
