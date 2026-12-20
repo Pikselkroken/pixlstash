@@ -12,7 +12,7 @@ A failed score (-1.0) and any score above 0 are left alone.
 Data-only.
 
 Revision ID: 0173_rescore_text_where_it_scored_zero
-Revises: 0170_add_skin_detail_paint
+Revises: 0171_add_tagger_adds_to_captions
 Create Date: 2026-12-19
 """
 
@@ -23,7 +23,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "0173_rescore_text_where_it_scored_zero"
-down_revision: Union[str, None] = "0170_add_skin_detail_paint"
+down_revision: Union[str, None] = "0171_add_tagger_adds_to_captions"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
