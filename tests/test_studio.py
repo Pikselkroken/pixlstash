@@ -39,6 +39,7 @@ from pixlstash.services.studio import (
 )
 from pixlstash.studio_figures import extra as figure_extra
 from pixlstash.studio_figures import shoot as figure_shoot
+from pixlstash.studio_figures import swap as figure_swap
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -2241,6 +2242,38 @@ def test_the_figure_install_runs_for_the_owner_and_never_for_a_read_token(
     resp = env.client.post(f"{API_PREFIX}/studio/figures/install")
     assert resp.status_code == 200, resp.text
     assert started == [1]
+
+
+def test_a_figure_shoot_finds_a_small_face_at_the_picture_s_edge(env, monkeypatch):
+    """The stored box of a small face at the edge is rounded up over the person
+    beside them, whose face is then the nearer one to its centre."""
+    scene_id, picture_id = _figure_scene(env, monkeypatch)
+    vault = env.server.vault
+    own, beside = [2, 12, 54, 78], [62, 8, 118, 82]
+
+    def add_face(session):
+        person = session.get(Scene, scene_id).cast[0]["character_id"]
+        session.add(
+            Face(
+                picture_id=picture_id,
+                # The module's figure scenes share one picture; 0 to 2 are taken.
+                face_index=3,
+                character_id=person,
+                bbox=Face.expand_face_bbox(own, 160, 90, 0.25),
+                detail_bbox=Face.widen_face_bbox(own, 160, 90, 0.25),
+            )
+        )
+        session.commit()
+
+    vault.db.run_task(add_face, priority=DBPriority.IMMEDIATE)
+    plan = vault.db.run_immediate_read_task(
+        lambda session: figure_shoot.plan_scene(
+            session, vault, session.get(Scene, scene_id)
+        )
+    )
+    [boxes] = plan.cast[0].face_boxes.values()
+    found = [SimpleNamespace(bbox=beside), SimpleNamespace(bbox=own)]
+    assert figure_swap.own_face(found, boxes).bbox == own
 
 
 def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
