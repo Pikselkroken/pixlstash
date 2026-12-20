@@ -621,11 +621,10 @@ def test_the_mps_model_covers_the_vit_estimate():
 def test_joycaption_warns_where_device_memory_is_the_only_memory(monkeypatch):
     """Kept selectable on Apple Silicon, but the cost is said where it is chosen.
 
-    The constraint is **memory**, not availability: bitsandbytes does support
-    mps, so NF4 and INT8 load and run. What makes the plugin a bad bet on a
-    small Mac is that its ~8 GB of weights come out of the machine's only RAM.
-    The warning goes in the parameter's own help text because that is what the
-    Auto-tagging screen renders.
+    The constraint is **memory**, not availability: llama.cpp runs the model on
+    Metal. What makes the plugin a bad bet on a small Mac is that its ~6 GB
+    come out of the machine's only RAM. The warning goes in the parameter's own
+    help text because that is what the Auto-tagging screen renders.
     """
     monkeypatch.setattr(jc, "is_apple_silicon", lambda: True)
     monkeypatch.setattr(jc, "physical_memory_mb", lambda: 8 * 1024)
@@ -633,9 +632,9 @@ def test_joycaption_warns_where_device_memory_is_the_only_memory(monkeypatch):
     help_text = jc._precision_help()
     assert "system RAM" in help_text
     assert "8 GB machine" in help_text
-    # The correction, pinned: this must never claim NF4/INT8 cannot load.
+    # It runs there, and the text must say so rather than scare it away.
     assert "will not load" not in help_text
-    assert "no Metal backend" not in help_text
+    assert "Metal" in help_text
     # The plugin is still offered - a warning, not a removal.
     assert jc.JoyCaptionPlugin.supports_descriptions
 
@@ -646,7 +645,8 @@ def test_joycaption_precision_help_is_plain_on_a_card(monkeypatch):
 
     help_text = jc._precision_help()
     assert "system RAM" not in help_text
-    assert "bitsandbytes" in help_text
+    assert "Metal" not in help_text
+    assert "Q4_K needs about 6 GB" in help_text
 
 
 def test_the_joycaption_warning_reaches_the_rendered_schema(monkeypatch):

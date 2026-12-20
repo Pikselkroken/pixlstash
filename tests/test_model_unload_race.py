@@ -31,17 +31,29 @@ from pixlstash.utils.accelerator import CUDA, available_accelerator
 from pixlstash.utils.model_utils import loaded_module
 
 
+class _RunningServer:
+    """Stands in for a started llama-server."""
+
+    def __init__(self):
+        self.stopped = False
+
+    def is_running(self):
+        return not self.stopped
+
+    def stop(self):
+        self.stopped = True
+
+
 def _service():
     """A service whose model load is stubbed out but still takes real time."""
-    service = JoyCaptionService(device="cpu", precision="nf4")
+    service = JoyCaptionService(device="cpu", precision="q4_k")
     started = threading.Event()
     finished = threading.Event()
 
     def _slow_init():
         started.set()
         time.sleep(0.3)
-        service._model = object()
-        service._processor = object()
+        service._server = _RunningServer()
         finished.set()
 
     service._init = _slow_init
@@ -72,22 +84,22 @@ def test_a_load_already_holding_the_lock_can_still_unload_itself():
     A plain (non-reentrant) lock would deadlock the loader against itself, so
     this pins the reentrancy the fix depends on.
     """
-    service = JoyCaptionService(device="cpu", precision="nf4")
-    service._init = lambda: setattr(service, "_model", object())
-    service._processor = object()
-    service._model = object()
+    service = JoyCaptionService(device="cpu", precision="q4_k")
+    service._init = lambda: setattr(service, "_server", _RunningServer())
+    service._server = _RunningServer()
 
     done = threading.Event()
 
     def _switch():
-        service.ensure_ready(precision="bf16")
+        service.ensure_ready(precision="q8_0")
         done.set()
 
     thread = threading.Thread(target=_switch, daemon=True)
     thread.start()
 
     assert done.wait(5), "a precision change deadlocked on its own lock"
-    assert service._precision == "bf16"
+    assert service._precision == "q8_0"
+    assert service.is_loaded(), "the switch must start the server again"
 
 
 def _install_slow_load(service, monkeypatch, slow):
@@ -117,7 +129,7 @@ def _install_slow_load(service, monkeypatch, slow):
 _SERVICES = [
     (lambda: SBertService(device="cpu"), "ensure_ready"),
     (lambda: ClipService(device="cpu"), "ensure_ready"),
-    (lambda: JoyCaptionService(device="cpu", precision="nf4"), "ensure_ready"),
+    (lambda: JoyCaptionService(device="cpu", precision="q4_k"), "ensure_ready"),
     (lambda: Florence2Service(device="cpu"), "ensure_ready"),
     (
         lambda: WD14Service(

@@ -342,7 +342,7 @@ $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest $a.browser_download_
 | Check | Windows (cu132) | Linux (cu132) |
 |-------|-----------------|---------------|
 | Settings → compute backends: install the GPU overlay — download/install completes and the backend activates | | |
-| After restart on the GPU backend, JoyCaption **nf4** produces a caption for a newly imported picture **on the GPU** (check logs: no CPU fallback) | | |
+| After restart on the GPU backend, JoyCaption **Q4_K** produces a caption for a newly imported picture **on the GPU** (log says `[JoyCaption] Ready on cuda`, not `on cpu`) | | |
 | ONNX runtime loads on the overlay (no `libcudart`/DLL import errors and no `Failed to create CUDAExecutionProvider` warning in logs — regression: per-accel ORT pin) | | |
 | Upgrading from an app with a CUDA 12.8 overlay: it still starts on the GPU; Settings lists it as replaced, installing CUDA 13 removes it | | |
 

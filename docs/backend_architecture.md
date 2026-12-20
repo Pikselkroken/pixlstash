@@ -275,7 +275,7 @@ This is explicitly the exception the import policy in `CLAUDE.md` allows ("to re
 - **Watch the indirect pullers.** The last offenders found were not obvious: `clip_service.py` imported `open_clip` merely so another module could read the `CLIP_MODEL_NAME` *string constant*, and `startup_checks.py` hid `import torch` inside a module-scope `try:` block (invisible to a column-0 grep). Scan with an AST walk over module-level statements, descending into `try`/`if`, not with `grep '^import'`.
 - **Annotations.** Signatures referencing ML types need `from __future__ import annotations` plus an `if TYPE_CHECKING:` import. `pixlstash/utils/model_utils.py`, `tagger_plugins/florence2.py` and `tagger_plugins/pixlstash_tagger.py` are the worked examples.
 
-The first import of the ML stack at a model entry point (Florence-2, JoyCaption) and in the tagger plugin loader runs under `MODEL_CONSTRUCTION_LOCK`, through `utils/model_utils.locked_ml_import()` where only the import needs it: `accelerate`'s modules import each other, and two threads importing them at once hand one thread a half-initialised module. `transformers` imports a model's code, and `accelerate` with it, at `from transformers import <ModelClass>`, so that statement is the one inside the block. The image plugin loader does not take the lock: the built-in image plugins import no ML library, and holding it would keep the plugin routes waiting behind a model download.
+The first import of the ML stack at a model entry point (Florence-2) and in the tagger plugin loader runs under `MODEL_CONSTRUCTION_LOCK`, through `utils/model_utils.locked_ml_import()` where only the import needs it: `accelerate`'s modules import each other, and two threads importing them at once hand one thread a half-initialised module. `transformers` imports a model's code, and `accelerate` with it, at `from transformers import <ModelClass>`, so that statement is the one inside the block. The image plugin loader does not take the lock: the built-in image plugins import no ML library, and holding it would keep the plugin routes waiting behind a model download.
 
 No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_first` tries a `local_files_only=True` build first, under the lock. On a miss they fetch the repo with `huggingface_hub.snapshot_download`, without the lock, then take it again only to build from the cache. So another load waits for a build from local files, never for a download. The ONNX Runtime loads (SBERT, CLIP) fetch single files through `hub_files_local_first`, cache first, at a pinned commit, and take no lock at all: building an ONNX session does not go through PyTorch's process-wide empty-weights mode. The fetch skips weight formats a PyTorch load never reads (TensorFlow, Flax, Rust, ONNX, OpenVINO, TFLite, Core ML), and `*.bin` when the repo has safetensors. The lock is reentrant, so a caller must not wrap these helpers in `locked_ml_import()`: the outer hold would stay through the download. Import inside the block, then call the helper after it, as `studio_figures/room.py` and `figures.py` do. The PixlStash tagger and WD14 fetch their weights on their own paths, not through these helpers. `ModelLifecycleManager` keeps one init lock for tagging (WD14, the PixlStash tagger) and another for captioning (Florence-2), because Florence-2's first load includes its download and a tagger load must not wait for it.
 
@@ -283,7 +283,7 @@ No model download runs under `MODEL_CONSTRUCTION_LOCK`. `from_pretrained_local_f
 
 Code that wants an ML package only if something else already loaded it asks `utils/model_utils.loaded_module(name)`, not `sys.modules`: while another thread is still importing torch, its `sys.modules` entry is the half-built module, and `loaded_module` answers None for it.
 
-Modules **off** the server import path (`tagger_plugins/wd14.py`, `tagger_plugins/joycaption.py`, `image_loading_dataset_prepper.py`) may still import ML at module scope; they are only ever reached through function-local imports. `image_loading_dataset_prepper.py` in particular *must* keep its module-scope `torch`, since it subclasses `torch.utils.data.Dataset`.
+Modules **off** the server import path (`tagger_plugins/wd14.py`) may still import ML at module scope; they are only ever reached through function-local imports. JoyCaption imports no ML library at all: it runs in a `llama-server` child process (§ *JoyCaption runs in llama.cpp's server*).
 
 ### Image & Video
 
@@ -2374,11 +2374,23 @@ All taggers and captioners are implemented as `TaggerPlugin` subclasses ([pixlst
 | `wd14` | `WD14Plugin` | `tagger_plugins/wd14.py` | Tags | `SmilingWolf/wd-convnext-tagger-v3` ONNX |
 | `pixlstash_tagger` | `PixlStashTaggerPlugin` | `tagger_plugins/pixlstash_tagger.py` | Tags | `PersonalJeebus/pixlvault-anomaly-tagger` (HF, pinned) |
 | `florence2` | `Florence2Plugin` | `tagger_plugins/florence2.py` | Descriptions | Florence-2 captions **and** the Segment action's detector — see the variant note below |
-| `joycaption` | `JoyCaptionPlugin` | `tagger_plugins/joycaption.py` | Tags + Descriptions | LLaVA-style LLM; `bitsandbytes` optional dep |
+| `joycaption` | `JoyCaptionPlugin` | `tagger_plugins/joycaption.py` | Tags + Descriptions | LLaVA-style LLM as GGUF, run by a pinned `llama-server` (see below) |
 
 **Undesired tags are the owner's, not a plugin's (#4269).** `User.undesired_tags` (a JSON list, NULL reads as none) names tags auto-tagging never adds. `TaggingWorkflow.tag_images` and `tag_quality_crops` drop them from every tagger's result, comparing each tag in its stored form (`normalise_tag`, so `male focus` matches WD14's `male_focus` and a typed `male  focus` is saved as `male focus`). The raw scores keep them: they are the model's calls, and `_resolve_pending_predictions` resolves such a prediction REJECTED because the tag was not applied. Anything that reads prediction rows still sees them: a blocked anomaly tag still lowers the smart score, and the tag scan can propose a blocked tag as missing. A stored value that does not parse reads as none and is logged (`stored_undesired_tags`). The list reaches the engine like the other tagger settings: `Server.apply_user_settings_to_vault` and the config PATCH call `Vault.set_undesired_tags`, `_reapply_engine_settings` hands it to a new engine, and a tag task hands it to the CPU spillover engine. The PATCH takes at most 500 tags of up to 100 characters. Pictures already tagged keep their tags until a re-tag, which first deletes the picture's tags except the ones with `Tag.source` `"human"`, so a listed tag a person added stays. WD14 used to drop a built-in list (`solo`, `male_focus`, `meme`, and two rating names it never emits) itself; it drops nothing now.
 
 **A tag task's preload holds no decoded original (#2745).** It decodes each picture once, cuts the quality crop from the full-resolution image and resizes it to the crop size, reduces the image to what the full pass reads (`TaggingWorkflow.full_pass_input`: the PixlStash tagger's 576 px bilinear square, or WD14's padded 448 px area resize), and drops the original. Each reduction is the model's own first resize, so the tensors are bit-identical to those the preloaded originals produced. The crop is cut for the faces read at queue time, stored with their signature, and cut again from disk when the batch reads different faces. Holding the originals, three tasks of 64 at a time, filled 30 GB on a photo library: 64 × 24 MP held 5.9 GB per task, now 0.1 GB of images. A third-party plugin reads its own files and gets no preloaded image. A batch whose workflow differs from the one the preload was made for (the settings changed while it was queued) preloads again rather than loading originals. Image embeddings are reduced the same way (§7, *An image-embedding preload holds no decoded original*).
+
+#### JoyCaption runs in llama.cpp's server
+
+JoyCaption needs no ML library in the backend. `tagger_plugins/llama_server.py` runs a pinned build of llama.cpp's `llama-server` as a child process, and `JoyCaptionService` sends it OpenAI-style chat requests with the picture as a PNG data URL.
+
+- **The build is pinned by content.** `LLAMA_CPP_BUILD` names one upstream release, and `BUILDS` holds the SHA-256 and size of every archive. `select_build` picks one by platform and device: Metal on an Apple Silicon Mac, CUDA 12 on an NVIDIA card (with upstream's CUDA runtime archive beside it), Vulkan on an AMD card on Linux (upstream has no Linux ROCm build), and the CPU build otherwise. Other platforms are refused by name.
+- **Install is all or nothing.** `install()` streams each archive to a staging folder, refuses it on any size or hash mismatch, and unpacks it allowing only files, folders and, in a tarball, a link to a sibling file. A marker file is written last and the folder is renamed into place, so a cut-off install is never taken for a finished one. The builds live under `builtin_model_dir()/llama.cpp/`, with no model suffix, so the shelf does not list them; the plugin's own artifact list does, as "llama.cpp server".
+- **The server is reachable only by us.** It binds `127.0.0.1` on a free port and every request but `/health` needs a key made at each start. The key reaches the child in `LLAMA_API_KEY`, never on its command line, and every other `LLAMA_*` variable is removed from its environment so none can switch on a feature the command line leaves off. The web UI is off and `--offline` stops it from fetching anything.
+- **A server is not left behind.** `unload()` stops it, and so does an `atexit` hook. A backend that is killed outright cannot run either, so each start leaves an empty `llama-server-<parent>-<child>.pid` file; the next start stops a child whose parent is gone, but only if the child's executable is still our binary.
+- **The model is a GGUF from the Hub cache.** `concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf` at a pinned revision: Q4_K (4.9 GB, the default) or Q8_0 (8.5 GB), plus the 0.9 GB vision projector. `download()` checks each file's SHA-256 once and deletes a file that does not match. A `precision` saved by the transformers build (`nf4`, `int8`, `bf16`, `fp16`) maps to the nearest file.
+- **A dead server fails the batch.** A request the server refuses gives that picture no caption. A server that has exited raises `LlamaServerError`, because a `None` for every picture left would clear their captions for good (§ *The consequence for callers: an OOM must be allowed to propagate*).
+- **Tags run in parallel slots.** On a GPU the server starts with `tag_batch_size` slots and a batch is sent as that many concurrent requests. On the CPU it has one slot. Each slot holds 2048 tokens: the picture's 729, the prompt and the answer.
 
 #### User-supplied plugins (issue #326)
 
@@ -2486,8 +2498,8 @@ declared":
   answer* and charged the Florence figure. For a CPU-only plugin that is a harmless
   over-charge; for a GPU model that returned 0 merely because it was not resident yet it
   is the under-charge the budget exists to prevent, which is exactly what
-  `JoyCaptionPlugin` used to do — it now bills its full 8 GB footprint until its weights
-  are actually on the CPU. The three docstrings that authors read (`base.py`,
+  `JoyCaptionPlugin` used to do — it now bills its full footprint (~6 GB at Q4_K) until
+  its server is actually running on the CPU. The three docstrings that authors read (`base.py`,
   `plugin_template.py`, `docs/writing-tagger-plugins.md`) state the ambiguity rather than
   leaving it to be discovered. Distinguishing "unknown" from "genuinely zero" would need
   a new sentinel in the published MIT contract, which is a decision for a separate
@@ -2575,7 +2587,7 @@ cache and provider answer in the three functions that switch on the name.
 | CLIP (`clip_service`) | ONNX CUDA EP | **CoreML EP** | Runs on ONNX Runtime, fp32. Immich's export takes a batch of one at a fixed shape (224 px, 77 tokens), so each half is compiled once and images run one at a time. `tests/regression/clip_reference_vectors.json` holds it to open_clip's vectors within 1e-5 on the CPU. CoreML speed and parity, and the CUDA throughput of batch-of-one, are not yet measured. A failed run on the accelerator moves the service to the CPU |
 | SBERT (`sbert`) | ONNX CUDA EP | **CPU** | Runs on ONNX Runtime. Held on the CPU on a Mac: every batch of texts has a new length, and the CoreML EP compiles a graph per input shape (see InsightFace below). The model is 90 MB. |
 | `florence2` | fp16 | **MPS, fp16** | Held on the CPU until #1786: fp32 on MPS was correct (6/6 captions byte-identical) but only 1.15x. fp16 is the checkpoint's own dtype, so the load casts nothing. The fp16 speed-up is not yet measured; `scripts/bench_florence_mps.py` times captions and detection against the CPU |
-| `joycaption` | nf4 / fp16 | **CPU** | Blocked: its default `nf4` precision needs `bitsandbytes`, which has no MPS backend |
+| `joycaption` | GGUF Q4_K / Q8_0 on llama.cpp CUDA (Vulkan on AMD) | **Metal (llama.cpp)** | Runs in a `llama-server` child process with every layer on the GPU. Its memory is system RAM that the description workflow's VRAM charge does not cover. Speed on Metal is not yet measured |
 | InsightFace (face pipeline) | ONNX CUDA EP | **CPU** | Blocked, measured: `det_10g` has a dynamic input shape and CoreML raises "Invalid shape for output feature `_448`" on the first detection |
 
 The safety nets are per-accelerator, not CUDA-only, and that matters more than
@@ -2689,19 +2701,12 @@ accounting is not comparable; the concurrency cap binds first on Apple Silicon,
 but a batch sized from them there is not sized from evidence.
 
 **JoyCaption stays selectable on Apple Silicon and says what it costs.** It
-bills ~8 GB for weights plus ~0.5 GB per image, taken from the same RAM the OS
-and everything else is using — so an 8 GB machine cannot run it at all and a
-16 GB one is tight. The warning is surfaced in the `precision` parameter's own
+needs ~6 GB at Q4_K plus ~0.25 GB per parallel slot, taken from the same RAM
+the OS and everything else is using — so an 8 GB machine cannot run it at all
+and a 16 GB one is tight. The warning is surfaced in the `precision` parameter's own
 help text (computed per host, so the Auto-tagging screen renders it where the
-choice is made) and in the plugin `description`, not only in a log line.
-
-Note what the constraint is *not*: bitsandbytes supports Apple Silicon.
-`supported_torch_devices` lists `mps`, and upstream marks both LLM.int8() and
-QLoRA 4-bit as supported on macOS arm64 — only the 8-bit *optimizers* are
-unimplemented, and those are a training feature nothing here uses. NF4 and INT8
-quantisation run on MPS through the device-agnostic `default` backend rather
-than tuned Metal kernels, so they work but may be slow. This paragraph
-originally asserted the opposite; the claim was never measured and was wrong.
+choice is made) and in the plugin `description`, not only in a log line. It
+runs on Metal: llama.cpp's Mac build has the Metal backend in the same binary.
 
 The `InferenceEngine` also exposes workflow accessor properties that wrap the tagger services:
 

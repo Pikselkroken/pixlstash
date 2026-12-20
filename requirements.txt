@@ -40,7 +40,6 @@ pillow-heif==1.9.0
 sqlmodel==0.0.46
 alembic==1.18.4
 cryptography==50.0.2
-bitsandbytes>=0.44.0
 passlib==1.7.4
 bcrypt==3.2.2
 psutil==7.2.2

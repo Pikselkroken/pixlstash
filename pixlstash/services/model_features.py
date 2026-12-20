@@ -67,13 +67,15 @@ FEATURE_CHECKPOINT = "checkpoint"
 FEATURE_OTHER = "other"
 
 # Repo ids PixlStash's own code fetches, and what each is for. Restated rather
-# than imported for the reason `builtin_models` restates filenames: joycaption,
-# florence2 and wd14 import torch and onnxruntime at module level, and this runs
+# than imported for the reason `builtin_models` restates filenames: florence2
+# and wd14 import torch and onnxruntime at module level, and this runs
 # at start-up. `tests/test_builtin_models.py` imports the real constants, where
 # the cost is free, and asserts the two agree.
 OUR_REPOS: dict[str, tuple[str, ...]] = {
-    # `joycaption._MODEL_NAME`
-    "fancyfeast/llama-joycaption-beta-one-hf-llava": (FEATURE_CAPTIONER,),
+    # `joycaption.GGUF_REPO`. The transformers checkpoint JoyCaption used to load,
+    # `fancyfeast/llama-joycaption-beta-one-hf-llava`, is read by nothing now; a
+    # cached copy is still labelled a captioner by its config, below.
+    "concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf": (FEATURE_CAPTIONER,),
     # `florence2.FLORENCE_MODEL_VARIANTS[*]["model"]`. ONE setting and one set of
     # weights drive two features: `FlorenceService.get_captions` and
     # `.detect_objects`, the latter being what `DetectionTask` runs. Deleting

@@ -656,7 +656,7 @@ class TaggingWorkflow:
                 plugin, plugin_name, image_paths, params, stop_event
             )
         except ModuleNotFoundError as exc:
-            # A missing optional dependency (e.g. bitsandbytes) means this plugin
+            # A missing optional dependency (a user plugin's) means this plugin
             # can never succeed in the current environment.  Return an empty-but-
             # present result for every requested path so that TagTask calls
             # _add_tags_bulk and removes the __tag:<plugin> sentinel; without this

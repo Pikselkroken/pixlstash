@@ -5,9 +5,10 @@ threads: one of them is handed the other's half-initialised module.
 ``accelerate``'s ``utils`` and ``state`` import each other, and the first
 caption pass (``from transformers import <ModelClass>``) and the tagger
 plugins all import it, so the first of them could fail with "cannot import
-name 'AcceleratorState' from partially initialized module". (Search and the
-embedding pass once entered here too, through ``sentence_transformers`` and
-``open_clip``; both now run on ONNX Runtime.)
+name 'AcceleratorState' from partially initialized module". (Search, the
+embedding pass and JoyCaption once entered here too, through
+``sentence_transformers``, ``open_clip`` and ``transformers``. Search and the
+embedding pass now run on ONNX Runtime and JoyCaption on llama.cpp.)
 
 The stand-in packages below have that shape. The driver holds the caption
 thread inside ``fakeaccel.utils`` until the second thread is either inside
@@ -178,8 +179,8 @@ _DRIVER = """
     from pixlstash.utils import model_utils
     from pixlstash.resources import ledger
 
-    # The race is the subject, not memory: a runner has nowhere near the RAM
-    # JoyCaption's CPU loader asks for, and would refuse before the import.
+    # The race is the subject, not memory: a CPU loader on a small runner
+    # could refuse for want of RAM before it reached the import.
     ledger.ram = lambda: {"total_mb": 0, "available_mb": 1_000_000}
 
     results = {"pixlstash": model_utils.__file__}
@@ -194,12 +195,6 @@ _DRIVER = """
             raise RuntimeError("Florence-2 did not load; its error is logged above")
 
 
-    def joycaption():
-        from pixlstash.tagger_plugins.joycaption import JoyCaptionService
-
-        JoyCaptionService("cpu", precision="bf16").ensure_ready()
-
-
     def tagger_plugin():
         manager = TaggerPluginManager(
             user_dir=None, first_party=[("fakeplugin", "FakePlugin")]
@@ -210,7 +205,6 @@ _DRIVER = """
 
 
     SECOND = {
-        "joycaption": joycaption,
         "tagger-plugin": tagger_plugin,
     }
 
@@ -239,7 +233,7 @@ _DRIVER = """
 
 @pytest.mark.parametrize(
     "case",
-    ["joycaption", "tagger-plugin"],
+    ["tagger-plugin"],
 )
 def test_two_first_imports_at_once_both_get_whole_modules(case, tmp_path):
     pkgroot = tmp_path / "pkgs"
