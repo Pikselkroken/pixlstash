@@ -359,6 +359,7 @@ class QualityTask(BaseTask):
                         pic.file_path,
                     )
                 continue
+            self._db.unprocessable_images.read_succeeded(pic.id)
 
             height, width, _ = size
             ext = os.path.splitext(pic.file_path or "")[1].lstrip(".").upper()

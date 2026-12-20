@@ -514,6 +514,19 @@ def test_pins_refuse_locked_and_unknown_keys_by_name():
     assert presets.validate_pins(_ZIT, {"train.steps": 10}) == {"train.steps": 10}
 
 
+def test_a_prodigy_run_drops_the_learning_rate_it_sets_itself():
+    """The request's lr is ignored beside Prodigy, not refused; the cap holds
+    for every other optimizer."""
+    pins = presets.validate_pins(_ZIT, {"train.optimizer": "prodigy", "train.lr": 0.5})
+    assert pins == {"train.optimizer": "prodigy"}
+    assert "train.lr" not in _resolve(pins=pins)["values"]
+    recipe = copy.deepcopy(_ZIT)
+    recipe["defaults"]["train.optimizer"] = "prodigy"
+    assert presets.validate_pins(recipe, {"train.lr": 0.5}) == {}
+    with pytest.raises(TunableOverrideError, match="train.lr"):
+        presets.validate_pins(_ZIT, {"train.optimizer": "adamw", "train.lr": 0.5})
+
+
 def test_to_patch_nests_flat_keys_under_process_zero():
     patch = presets.to_patch(
         {

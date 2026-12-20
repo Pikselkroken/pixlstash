@@ -4,8 +4,8 @@
     :title="isNew ? 'New location' : `More angles of ${location?.name ?? 'the location'}`"
     :subtitle="
       isNew
-        ? 'A wide picture of the place, then more views of exactly it, filmed from that picture'
-        : 'New views of exactly this place, from one of its pictures'
+        ? 'Choose a picture to use on its own or to generate more views.'
+        : 'Generate new views from a picture of this location.'
     "
     size="2xl"
     :persistent="zoomedId != null || (working && phase === 'pick')"
@@ -18,6 +18,10 @@
           <FieldLabel>Style</FieldLabel>
           <Segmented v-model="style" aria-label="Style" :options="STYLES" data-testid="la-style" />
         </section>
+        <section class="la-section">
+          <FieldLabel>Size</FieldLabel>
+          <Segmented v-model="megapixels" aria-label="Size" :options="SIZES" data-testid="la-size" />
+        </section>
         <RecentInput
           v-if="style === 'custom'"
           v-model="customStyle"
@@ -28,43 +32,41 @@
         />
         <AppTextarea
           v-model="description"
-          label="The place"
-          :rows="3"
-          placeholder="a narrow trail through a snowy pine forest, a fallen log across the path"
+          label="Location description"
+          :rows="5"
+          placeholder="A sunny lecture hall with rows of wooden desks and a green chalkboard."
           data-testid="la-description"
         />
         <div v-if="llm" class="la-prompt-tools">
           <AppButton
             size="sm"
-            icon-left="auto-fix"
-            :loading="embellishing"
-            :disabled="!description.trim()"
-            :tooltip="llmTip"
+            :icon-left="embellishing ? 'stop' : 'auto-fix'"
+            :disabled="!embellishing && !description.trim()"
+            :tooltip="embellishing ? 'Stop the rewrite. The place stays as you wrote it.' : llmTip"
             data-testid="la-embellish"
-            @click="embellish"
-            >Embellish</AppButton
+            @click="embellishing ? abortEmbellish() : embellish()"
+            >{{ embellishing ? "Abort" : "Embellish" }}</AppButton
           >
         </div>
         <p class="la-hint">
-          First {{ WIDE_COUNT }} wide pictures of it to choose from, then the other views
-          are filmed from the one you choose, so they all show the same place. Always
-          empty, in plain daylight.
+          You’ll get {{ WIDE_COUNT }} wide shots to choose from. Each shows the location
+          in daylight with no people.
         </p>
         <section class="la-section">
-          <FieldLabel>The prompt it draws with</FieldLabel>
+          <FieldLabel>Prompt preview</FieldLabel>
           <p class="la-prompt" data-testid="la-prompt">
-            {{ widePrompt || "Written from the place as you type." }}
+            {{ widePrompt || "Describe the location to preview the prompt." }}
           </p>
         </section>
       </template>
 
       <template v-else-if="phase === 'describe'">
         <section class="la-section">
-          <FieldLabel>{{ isNew ? "Start from the picture that looks right" : "From these pictures" }}</FieldLabel>
+          <FieldLabel>{{ isNew ? "Choose a starting picture" : "From these pictures" }}</FieldLabel>
           <div
             class="la-sources"
             :role="isNew ? 'radiogroup' : 'group'"
-            :aria-label="isNew ? 'The picture to start from' : 'The pictures to film from'"
+            :aria-label="isNew ? 'Choose a starting picture' : 'Starting and ending pictures'"
           >
             <div v-for="(pid, i) in sources" :key="pid" class="la-tile">
               <button
@@ -107,32 +109,35 @@
           class="la-hint"
           data-testid="la-wide-short"
         >
-          {{ candidates.length }} of the {{ WIDE_COUNT }} wide pictures came back; the
-          other runs made nothing. Draw them again below for more.
+          {{ candidates.length }} of the {{ WIDE_COUNT }} wide shots were generated.
+          Try again below for more options.
         </p>
         <details v-if="isNew" class="la-redo" data-testid="la-redo">
-          <summary>None looks right? Change the place and draw them again</summary>
+          <summary>Edit the description and try again</summary>
           <AppTextarea
             v-model="description"
-            label="The place"
-            :rows="3"
+            label="Location description"
+            :rows="5"
             data-testid="la-description-again"
           />
           <section class="la-section">
-            <FieldLabel>The prompt it draws with</FieldLabel>
+            <FieldLabel>Prompt preview</FieldLabel>
             <p class="la-prompt" data-testid="la-prompt-again">{{ widePrompt }}</p>
+          </section>
+          <section class="la-section">
+            <FieldLabel>Size</FieldLabel>
+            <Segmented v-model="megapixels" aria-label="Size" :options="SIZES" data-testid="la-size-again" />
           </section>
           <div class="la-prompt-tools">
             <AppButton
               v-if="llm"
               size="sm"
-              icon-left="auto-fix"
-              :loading="embellishing"
-              :disabled="!description.trim()"
-              :tooltip="llmTip"
+              :icon-left="embellishing ? 'stop' : 'auto-fix'"
+              :disabled="!embellishing && !description.trim()"
+              :tooltip="embellishing ? 'Stop the rewrite. The place stays as you wrote it.' : llmTip"
               data-testid="la-embellish-again"
-              @click="embellish"
-              >Embellish</AppButton
+              @click="embellishing ? abortEmbellish() : embellish()"
+              >{{ embellishing ? "Abort" : "Embellish" }}</AppButton
             >
             <AppButton
               size="sm"
@@ -140,23 +145,37 @@
               :disabled="!description.trim() || embellishing"
               data-testid="la-wide-again"
               @click="drawWide"
-              >Draw {{ WIDE_COUNT }} again</AppButton
+              >Generate {{ WIDE_COUNT }} new pictures</AppButton
             >
           </div>
         </details>
+        <section class="la-section">
+          <FieldLabel>Drawn with</FieldLabel>
+          <Segmented v-model="model" aria-label="Drawn with" :options="MODELS" data-testid="la-model" />
+          <p class="la-hint">{{ MODEL_HINTS[model] }}</p>
+        </section>
+        <section v-if="model === 'qwen'" class="la-section">
+          <FieldLabel>New views</FieldLabel>
+          <Segmented v-model="turnSide" aria-label="Which way to turn" :options="TURN_OPTIONS" data-testid="la-turn" />
+          <p class="la-hint">
+            The camera turns {{ TURN_DEGREES }}° where it stands. What the picture shows is
+            kept; Qwen-Image 2.1 draws only what comes into view.
+          </p>
+        </section>
+        <template v-else>
         <p v-if="!isNew && sources.length > 1" class="la-hint" data-testid="la-sources-hint">
-          Click a picture to film from it. Ctrl+click a second to end the video on
-          it: the new views are filmed between the two, so both hold the place.
+          Choose a starting picture. Ctrl+click a second picture to end the video
+          with it. The new views appear between the two pictures.
         </p>
         <AppTextarea
           v-model="layout"
-          label="Where things are, seen from this picture"
+          label="Layout for all views (optional)"
           :rows="3"
-          placeholder="The room has exactly one open fireplace, in a brick chimney breast on the left wall; a long oak bar runs along the right wall; tall windows at the far end."
+          placeholder="The chalkboard is on the far wall. The windows are on the left and the door is on the right."
         />
         <p class="la-hint">
-          Say it once, and say "exactly one" for anything there is one of, so it is
-          not drawn twice.
+          Describe where key features are in the starting picture. This helps keep
+          them in the same place as the camera angle changes.
         </p>
         <section class="la-section">
           <div class="la-count-row">
@@ -168,8 +187,12 @@
               data-testid="la-view-count"
               @update:model-value="setViewCount"
             />
-            <span class="la-hint">{{ videoSeconds }} s of video, two seconds a view</span>
+            <span class="la-hint">{{ videoSeconds }} s of video, 2 s per shot</span>
           </div>
+          <p class="la-hint">
+            Each row adds one view. Choose an angle, then optionally name what to show.
+            For a close-up of the chalkboard, choose “Closer” and enter “the chalkboard”.
+          </p>
           <div v-for="(shot, i) in shots" :key="i" class="la-shot">
             <AppSelect
               v-model="shot.preset"
@@ -197,10 +220,10 @@
           <p class="la-hint" data-testid="la-things">
             {{
               thingsLoading
-                ? "Looking at what is in this picture…"
+                ? "Finding suggestions in the starting picture…"
                 : things.length
-                  ? "Type what each view shows, or pick from what is in this picture."
-                  : "Type what each view shows."
+                  ? "Click a text field to see suggestions from the starting picture."
+                  : "Leave a field blank to use the default for that angle."
             }}
           </p>
         </section>
@@ -218,6 +241,7 @@
             data-testid="la-light"
           />
         </label>
+        </template>
       </template>
 
       <template v-else-if="phase === 'working'">
@@ -236,12 +260,16 @@
       </template>
 
       <template v-else-if="phase === 'pick'">
-        <p class="la-hint">
+        <p v-if="model === 'qwen'" class="la-hint">
+          Keep the views that look right. Each is the picture you started from,
+          turned, with only what came into view drawn new.
+        </p>
+        <p v-else class="la-hint">
           Keep the views that look right. Each was taken from the video and
           restored at full size; a view that drifted or turned back into the
           picture you started from is marked.
         </p>
-        <p v-if="views.length + unrestored.length !== shots.length" class="la-hint" data-testid="la-count">
+        <p v-if="model === 'minimax' && views.length + unrestored.length !== shots.length" class="la-hint" data-testid="la-count">
           The video made {{ views.length + unrestored.length }} of the {{ shots.length }} views asked for: the
           video model sometimes runs two shots together. Draw again for more.
         </p>
@@ -311,10 +339,14 @@
           </div>
         </div>
         <p class="la-hint">
-          <template v-if="isNew">
+          <template v-if="isNew && model === 'qwen'">
+            {{ placeName }} is made with the picture you started from and the views you keep.
+          </template>
+          <template v-else-if="isNew">
             {{ placeName }} is made with the picture you started from, the views you keep and
             the video, as an establishing shot.
           </template>
+          <template v-else-if="model === 'qwen'">The views you keep go into {{ location?.name }}.</template>
           <template v-else>The video goes into {{ location?.name }} too, as an establishing shot.</template>
         </p>
       </template>
@@ -382,7 +414,7 @@
         v-if="phase === 'place'"
         tooltip="Draw the place as four views on one picture instead"
         data-testid="la-sheet"
-        @click="emit('sheet')"
+        @click="switchToSheet"
         >Draw a 2×2 sheet instead</AppButton
       >
       <!-- A new location needs no more views than the picture it starts from. -->
@@ -401,7 +433,7 @@
         :disabled="!description.trim() || !styleReady"
         data-testid="la-wide"
         @click="drawWide"
-        >Draw {{ WIDE_COUNT }} wide pictures</AppButton
+        >Generate {{ WIDE_COUNT }} wide shots</AppButton
       >
       <AppButton
         v-else-if="phase === 'describe'"
@@ -409,7 +441,7 @@
         :disabled="!source || !ready"
         data-testid="la-draw"
         @click="draw"
-        >Draw {{ shots.length }} new views</AppButton
+        >Draw {{ viewCount }} new {{ viewCount === 1 ? "view" : "views" }}</AppButton
       >
       <AppButton
         v-else-if="phase === 'pick'"
@@ -454,7 +486,9 @@ import {
   checkLocationShots,
   embellishPrompt,
   locationPictureThings,
+  stopEmbellish,
   takeLocationShots,
+  turnLocationPicture,
 } from "../../api/characterSheets";
 import { bulkAddPicturesToSet, createPictureSet } from "../../api/pictureSets";
 import { listSetInStudio } from "../../api/studio";
@@ -476,6 +510,7 @@ import {
   stopRun,
 } from "../../api/workflows";
 import { errorMessage } from "../../utils/apiError";
+import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -486,8 +521,8 @@ import { CUSTOM_STYLE_EXAMPLE, SHEET_STYLES } from "../../utils/sheetKinds";
 const props = defineProps({
   open: { type: Boolean, default: false },
   /** The Studio's location: `{id, name, description, picture_ids}`. None
-   * makes a new location: its wide pictures are drawn first (*Draw location
-   * sheets…*), and *Use* makes its set. */
+   * makes a new location: its wide pictures are drawn first (*Create
+   * location…*), and *Use* makes its set. */
   location: { type: Object, default: null },
 });
 const emit = defineEmits(["close", "done", "sheet"]);
@@ -498,10 +533,15 @@ const style = ref("photo");
 const customStyles = ref(readCustomStyles());
 const customStyle = ref(customStyles.value[0] || "");
 const styleReady = computed(() => style.value !== "custom" || !!customStyle.value.trim());
-/** Every wide-picture prompt this dialog asks for, in the style picked. */
+// The wide pictures' size: MiniMax H3 Image draws little detail below 4 MP.
+// 8 by default here; the server's own default is the smallest, 4.
+const SIZES = [4, 8, 16].map((mp) => ({ id: mp, label: `${mp} MP`, testid: `la-size-${mp}` }));
+const megapixels = ref(8);
+/** Every wide-picture prompt this dialog asks for, in the style and size picked. */
 function buildSheetPrompt(body) {
   return buildAnySheetPrompt({
     ...body,
+    megapixels: megapixels.value,
     style: style.value,
     ...(style.value === "custom" ? { custom_style: customStyle.value.trim() } : {}),
   });
@@ -513,6 +553,43 @@ const SHOTS_WORKFLOW = "MiniMax H3 Location Shots (PixlStash)";
 const SHOTS_FIRST_LAST_WORKFLOW = "MiniMax H3 Location Shots, First and Last (PixlStash)";
 const RESTORE_WORKFLOW = "MiniMax H3 Restore a Frame (PixlStash)";
 const WIDE_WORKFLOW = "MiniMax H3 Image T2I (PixlStash)";
+// Qwen-Image 2.1's turned views (ideas 260, 297): the server turns the
+// picture's camera (POST /item-sheets/turns) and this outpaints what comes
+// into view, keeping the picture's own part as it is.
+const TURN_WORKFLOW = "Qwen-Image 2.1 Location Turn (PixlStash)";
+const TURN_DEGREES = 30;
+const MODELS = [
+  { id: "qwen", label: "Qwen-Image 2.1", testid: "la-model-qwen" },
+  { id: "minimax", label: "MiniMax H3 video", testid: "la-model-minimax" },
+];
+const MODEL_HINTS = {
+  qwen: "Keeps the exact place: the camera turns where it stands, up to 30° either way.",
+  minimax: "Films the place from anywhere, closer or from the far side, but redraws it more freely.",
+};
+const TURN_OPTIONS = [
+  { id: "left", label: "Left", testid: "la-turn-left" },
+  { id: "right", label: "Right", testid: "la-turn-right" },
+  { id: "both", label: "Both", testid: "la-turn-both" },
+];
+const TURN_SIDES = { left: ["left"], right: ["right"], both: ["left", "right"] };
+const TURN_NAMES = { left: "Turned left", right: "Turned right" };
+// The model the last draw used, this browser's alone: the next opens on it.
+const MODEL_KEY = "pixlstash:locationAnglesModel";
+function readModel() {
+  try {
+    return localStorage.getItem(MODEL_KEY) === "minimax" ? "minimax" : "qwen";
+  } catch (e) {
+    console.warn("Couldn't read the More angles model last used; Qwen-Image 2.1 it is", e);
+    return "qwen";
+  }
+}
+function rememberModel(id) {
+  try {
+    localStorage.setItem(MODEL_KEY, id);
+  } catch (e) {
+    console.warn("Couldn't remember the More angles model", id, e);
+  }
+}
 const WIDE_COUNT = 4;
 const PRESETS = [
   { label: "Closer", value: "closer" },
@@ -532,11 +609,11 @@ const COUNT_OPTIONS = Array.from({ length: MAX_VIEWS }, (_, i) => ({
   testid: `la-view-count-${i + 1}`,
 }));
 const PLACEHOLDERS = {
-  closer: "the fireplace",
-  opposite: "the bar along the far wall",
-  reverse: "the fireplace on the right wall, the bar on the left",
-  left: "what is to the left",
-  right: "what is to the right",
+  closer: "the chalkboard",
+  opposite: "the front wall and chalkboard",
+  reverse: "the rows of desks viewed from the chalkboard",
+  left: "the windows",
+  right: "the door",
 };
 const LIGHTS = [
   "plain daylight",
@@ -551,7 +628,7 @@ const LIGHTS = [
   "neon signs at night",
 ];
 const POLL_MS = 3000;
-// How long the typing in *The place* rests before its prompt is rewritten.
+// Delay after editing the location description before updating the prompt preview.
 const PREVIEW_MS = 400;
 // Text encoders that are chat LLMs, by their loader's type: ComfyUI's Generate
 // Text node can run them (Krea 2: Qwen3-VL 4B; Qwen-Image, HunyuanImage,
@@ -572,6 +649,13 @@ const LLM_TYPES = new Set([
 ]);
 
 const phase = ref("describe"); // place (new only) | describe | working | pick
+// What draws the new views: Qwen-Image 2.1 turns (the exact place) or the
+// MiniMax H3 video. Kept across a reopen, as the rest of the draft.
+const model = ref(readModel());
+const turnSide = ref("both");
+const viewCount = computed(() =>
+  model.value === "qwen" ? TURN_SIDES[turnSide.value].length : shots.value.length,
+);
 const source = ref(null);
 // A second picture the video ends on (More angles only), or null.
 const lastSource = ref(null);
@@ -594,9 +678,10 @@ const unrestored = ref([]);
 const unrestoredText = computed(() => {
   const n = unrestored.value.length;
   const why = unrestored.value[0]?.replace(/\.?\s*$/, ".");
+  const verb = model.value === "qwen" ? "drawn" : "restored";
   return n === 1
-    ? `One view couldn't be restored, so it is left out: ${why} Draw again for it.`
-    : `${n} views couldn't be restored, so they are left out: ${why} Draw again for them.`;
+    ? `One view couldn't be ${verb}, so it is left out: ${why} Draw again for it.`
+    : `${n} views couldn't be ${verb}, so they are left out: ${why} Draw again for them.`;
 });
 // Why the runs being followed are not drawing yet, as Tasks says it, or "".
 const heldUp = ref("");
@@ -633,6 +718,35 @@ function defaultShots() {
 }
 const ready = computed(() => shots.value.length > 0);
 const drawStore = useLocationDrawStore();
+const sheetDraws = useSheetDrawsStore();
+
+function switchToSheet() {
+  const saved = sheetDraws.get("location:")?.snapshot;
+  // Resume existing pictures with their original prompt. Leave the new
+  // location here until the sheet can accept it.
+  if (saved && (saved.phase !== "describe" || saved.runs?.length || saved.order?.length)) {
+    emit("sheet", null);
+    return;
+  }
+  // An empty switch reopens edits kept by closing the sheet with X.
+  if (saved && !description.value.trim() && !name.value.trim()) {
+    emit("sheet", null);
+    return;
+  }
+  emit("sheet", {
+    name: name.value,
+    description: description.value,
+    style: style.value,
+    custom_style: customStyle.value,
+  });
+  // The sheet owns the draft now. Don't replay it over later edits.
+  void abortEmbellish();
+  name.value = "";
+  description.value = "";
+  style.value = "photo";
+  customStyle.value = "";
+}
+
 const noticeStore = useNoticeStore();
 const tasks = useTasksStore();
 // How far the draw under way has got, 0-1.
@@ -662,7 +776,9 @@ function settle(text, { level = "success" } = {}) {
   if (props.open) return;
   noticeStore.push({ level, text });
 }
-const videoSeconds = computed(() => SHOT_SECONDS * (shots.value.length + 1));
+const videoSeconds = computed(
+  () => SHOT_SECONDS * (shots.value.length + (lastSource.value == null ? 1 : 2)),
+);
 
 /** As many view rows as *n*: kept rows keep their words; a new one takes the
  * first preset no row has yet. */
@@ -720,6 +836,10 @@ const {
 );
 watch(phase, () => {
   zoomedId.value = null;
+});
+// The end picture is the video's alone.
+watch(model, (now) => {
+  if (now === "qwen") lastSource.value = null;
 });
 
 // What each picture holds, as Florence-2 sees it, offered as what a view
@@ -1018,7 +1138,9 @@ watch(description, (text) => {
 });
 onBeforeUnmount(() => clearTimeout(previewTimer));
 
-/** The place rewritten richer: the prompt's own additions stay around it. */
+/** The place rewritten richer: the prompt's own additions stay around it.
+ * Abort stops it while it waits: its answer, if one still comes, is dropped. */
+let embellishAsk = null;
 async function embellish() {
   if (!llm.value || embellishing.value) return;
   embellishing.value = true;
@@ -1026,20 +1148,44 @@ async function embellish() {
   // A session change while it is asked lets the answer go: it is the last
   // library's place, and the form it would land in has been cleared.
   const gen = cacheGen;
+  const ask = `embellish-${crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`}`;
+  embellishAsk = ask;
   try {
     const asked = description.value;
-    const { prompt } = await embellishPrompt(llm.value.loader, asked.trim());
+    const { prompt } = await embellishPrompt(llm.value.loader, asked.trim(), ask);
     // Typing while the LLM answered wins: the rewrite is of words now gone.
-    if (alive && gen === cacheGen && description.value === asked) description.value = prompt;
+    if (alive && gen === cacheGen && embellishAsk === ask && description.value === asked) {
+      description.value = prompt;
+    }
   } catch (e) {
+    if (embellishAsk !== ask) return; // Aborted: its 409 is the stop itself.
     console.warn("Embellishing the wide pictures' prompt failed", llm.value?.name, e);
     if (gen === cacheGen) {
       error.value = `Couldn't embellish the prompt. ${errorMessage(e, "Please try again.")}`;
     }
   } finally {
-    embellishing.value = false;
+    if (embellishAsk === ask) {
+      embellishAsk = null;
+      embellishing.value = false;
+    }
   }
 }
+
+/** Stop the Embellish that is waiting; the button is Embellish again at once. */
+async function abortEmbellish() {
+  const ask = embellishAsk;
+  if (!ask) return;
+  embellishAsk = null;
+  embellishing.value = false;
+  try {
+    await stopEmbellish(ask);
+  } catch (e) {
+    console.warn("Stopping Embellish failed, so the LLM may still be writing", ask, e);
+    if (alive) error.value = `Couldn't stop Embellish. ${errorMessage(e, "It may still be writing.")}`;
+  }
+}
+// Closed with Embellish waiting: nobody is left to read the rewrite.
+onBeforeUnmount(abortEmbellish);
 
 /** A new location: draw its wide pictures, then choose one and its views.
  * Again from the pictures step: four new ones in place of the four shown. */
@@ -1191,6 +1337,11 @@ async function draw() {
   try {
     heldUp.value = "";
     unrestored.value = [];
+    rememberModel(model.value);
+    if (model.value === "qwen") {
+      await drawTurns(mine);
+      return;
+    }
     report("Getting the workflows ready…", 0, { count: shots.value.length, making: "views" });
     const { cards } = await listWorkflowCards();
     ifStopped(mine);
@@ -1313,6 +1464,57 @@ async function draw() {
   }
 }
 
+/** The views Qwen-Image 2.1 draws: the server turns the picture and imports
+ * each turned picture (white where it shows nothing); a *Location Turn* run
+ * per picture outpaints it. The turned pictures go like a video's frames. */
+async function drawTurns(mine) {
+  const sides = TURN_SIDES[turnSide.value];
+  report("Getting the workflow ready…", 0, { count: sides.length, making: "views" });
+  const { cards } = await listWorkflowCards();
+  ifStopped(mine);
+  const card = builtIn(cards, TURN_WORKFLOW);
+  const [input] = await inputsOf(card.id);
+  ifStopped(mine);
+  if (!input) {
+    throw new Error(`${TURN_WORKFLOW} has lost its picture input. Restore it from the built-in workflows.`);
+  }
+  // The first time, the server reads the room's camera: about a minute.
+  report("Reading the camera…", 0.02);
+  const { picture_ids: windows } = await turnLocationPicture(source.value, sides);
+  if (mine !== drawing) {
+    // Stopped while the server turned it: what it made is no use.
+    deletePictures(windows).catch((e) => console.warn("Couldn't send unused turned pictures to the Scrapheap", windows, e));
+    throw new Error("Stopped.");
+  }
+  frameIds = windows;
+  const drawingViews = `Drawing ${windows.length} turned ${windows.length === 1 ? "view" : "views"}…`;
+  report(drawingViews, 0.1);
+  const keys = [];
+  for (const windowId of windows) {
+    keys.push(
+      await start({
+        workflow_id: card.id,
+        inputs: [{ ...pick(input), picture_id: windowId }],
+        count: 1,
+        hold: true,
+        label: `More angles · ${placeName.value}`,
+      }),
+    );
+    ifStopped(mine);
+  }
+  const { pictures, failures } = await finished(keys, (f) => report(drawingViews, 0.1 + 0.9 * f));
+  views.value = sides
+    .map((side, i) => ({ restored_id: pictures[i]?.at(-1) ?? null, ok: true, reason: "", name: TURN_NAMES[side] }))
+    .filter((view) => view.restored_id != null);
+  if (!views.value.length) throw new Error(failures[0] || "The turn runs made nothing.");
+  const lost = sides.length - views.value.length;
+  unrestored.value = [...failures, ...Array(Math.max(lost - failures.length, 0)).fill("A run made nothing.")];
+  kept.value = views.value.map((view) => view.restored_id);
+  phase.value = "pick";
+  report(`${views.value.length} new views to pick`, 1, { ready: true, making: null, count: null });
+  settle(`The new views of ${placeName.value} are ready to pick.`);
+}
+
 const pick = (input) => ({ slot_label: input.slot_label, input_name: input.input_name });
 
 // The selection before the latest click, for a double-click to put back.
@@ -1333,7 +1535,8 @@ function pickSource(pid, event) {
     return;
   }
   beforeClick = { source: source.value, lastSource: lastSource.value };
-  const adding = !isNew.value && (event?.ctrlKey || event?.metaKey);
+  // Only the video can end on a second picture.
+  const adding = !isNew.value && model.value === "minimax" && (event?.ctrlKey || event?.metaKey);
   if (!adding) {
     source.value = pid;
     lastSource.value = null;
@@ -1457,7 +1660,11 @@ async function use() {
     if (kept.value.length) await restoreScrapheap([...kept.value]);
     // Back to the Scrapheap with a Discard until they are in the location.
     for (const id of kept.value) broughtBack.add(id);
-    await bulkAddPicturesToSet(props.location.id, [videoId, ...kept.value]);
+    // Qwen-Image 2.1's views come with no video.
+    await bulkAddPicturesToSet(
+      props.location.id,
+      [videoId, ...kept.value].filter((id) => id != null),
+    );
     // The video is the location's now: no Discard may take it, even if the
     // frames' cleanup below fails.
     videoInSet = true;

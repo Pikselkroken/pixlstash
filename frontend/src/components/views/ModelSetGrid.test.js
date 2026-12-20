@@ -3222,9 +3222,9 @@ describe("hand-made sets (#1520)", () => {
     }
     expect(notices.notices).toHaveLength(0);
     expect(operations.receipt.summary).toBe('Added 1 model to "realvisXL v5"');
-    // Replaced, never counted: on the grid "+N" means Undo takes all N back.
-    expect(operations.receipt.mergedCount).toBe(0);
-    expect(operations.receipt.durationMs).toBe(5000);
+    // Replaced, never counted: Undo here takes one write back.
+    expect(operations.receipt.targetCount).toBe(0);
+    expect(operations.receipt.durationMs).toBe(8000);
 
     // A repeat that added nothing has no Undo: a plain notice, pill untouched.
     const pill = operations.receipt;
@@ -3254,12 +3254,10 @@ describe("hand-made sets (#1520)", () => {
     ]);
     expect(operations.receipt.mode).toBe("did");
 
-    // A delete replaces the pill, with the longer window and its own Undo.
+    // A delete replaces the pill, with its own Undo.
     deleteWorkflowSet.mockResolvedValue({ deleted: handSet(10, [SET_CKPT]) });
     await store.deleteHandMadeSets(store.handMadeSets);
     expect(operations.receipt.summary).toContain("Deleted the set");
-    expect(operations.receipt.durationMs).toBe(8000);
-    expect(operations.receipt.mergedCount).toBe(0);
   });
 
   it("deletes a focused set on Backspace too, the Mac keyboard's Delete key", async () => {

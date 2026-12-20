@@ -3,7 +3,7 @@
 A new stack is sorted once in the creator's default order (favourite, stars,
 smart score, resolution, newest unless changed in Settings › Stacks). After
 that the cover moves only when someone acts: hearting a member makes it the
-cover, and a ComfyUI run's output joins at the end rather than taking it.
+cover, and an edit's result (a filter's or a ComfyUI run's) leads its stack.
 """
 
 import gc
@@ -18,6 +18,7 @@ from sqlmodel import select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureStack
+from pixlstash.image_plugins import service as image_plugin_service
 from pixlstash.server import Server
 from pixlstash.services import comfyui_service
 from pixlstash.stacking import (
@@ -329,13 +330,20 @@ def test_a_bulk_heart_reports_every_stack_whose_cover_moved(env):
     assert _order(server, stack_b)[0] == order_b[1]
 
 
-def test_a_comfyui_output_joins_at_the_end_of_the_stack(env):
-    _client, server = env
-    cover, other, output = _insert(server, [{}, {}, {}])
-    client = env[0]
+@pytest.mark.parametrize(
+    "place",
+    [
+        comfyui_service._assign_outputs_to_stack_front,
+        image_plugin_service._assign_outputs_to_stack_top,
+    ],
+    ids=["comfyui-run", "filter"],
+)
+def test_an_edit_lands_first_in_its_stack_whichever_way_it_is_made(env, place):
+    client, server = env
+    cover, other, first_out, second_out = _insert(server, [{}, {}, {}, {}])
     stack_id, ordered = _stack(client, [cover, other])
-    comfyui_service._assign_outputs_to_stack_end(server, stack_id, [output])
-    assert _order(server, stack_id) == [*ordered, output]
+    place(server, stack_id, [first_out, second_out])
+    assert _order(server, stack_id) == [first_out, second_out, *ordered]
 
     def stack_exists(session):
         return session.get(PictureStack, stack_id) is not None

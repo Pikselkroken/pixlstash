@@ -204,9 +204,9 @@ def pip_install(py: Path, args: list[str], cache_dir: Path) -> None:
 def populate_env(py: Path, wheel: Path, accel: str, cache_dir: Path) -> None:
     pip_install(py, ["--upgrade", "pip", "setuptools", "wheel"], cache_dir)
 
-    # 1. torch/torchvision FIRST from the accelerator-specific index, so the
-    #    subsequent wheel install sees the requirement already satisfied and
-    #    does not pull a different build over it.
+    # 1. torch/torchvision FIRST from the accelerator-specific index. Step 3
+    #    holds them to these exact builds, so the wheel install does not pull
+    #    a different build over them.
     torch_args = ["torch", "torchvision"]
     index = TORCH_INDEX[accel]
     if index:
@@ -216,8 +216,20 @@ def populate_env(py: Path, wheel: Path, accel: str, cache_dir: Path) -> None:
     # 2. The matching onnxruntime flavour (CPU; GPU is added on demand).
     pip_install(py, [ONNX_PACKAGE[accel]], cache_dir)
 
-    # 3. The PixlStash wheel + remaining deps from PyPI.
-    pip_install(py, [str(wheel)], cache_dir)
+    # 3. The PixlStash wheel + remaining deps from PyPI. Only torch and
+    #    torchvision may come from the PyTorch index: its copies of their
+    #    dependencies lag PyPI (filelock and setuptools with known
+    #    advisories). So every dependency is re-resolved from PyPI (eager),
+    #    with torch and torchvision held to the exact builds from step 1.
+    pins = cache_dir / "torch-pins.txt"
+    pins.write_text(
+        "".join(f"{d}=={installed_version(py, d)}\n" for d in ("torch", "torchvision"))
+    )
+    pip_install(
+        py,
+        ["--upgrade", "--upgrade-strategy", "eager", "-c", str(pins), str(wheel)],
+        cache_dir,
+    )
 
 
 def installed_version(py: Path, dist: str) -> str:
