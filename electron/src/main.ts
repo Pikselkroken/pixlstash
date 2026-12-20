@@ -1286,11 +1286,14 @@ type LibraryRecoveryChoice =
       previousConfig?: string;
     };
 
-/** Replace the server config in one rename, so a crash cannot leave half a file. */
+/**
+ * Replace the server config in one rename, so a crash cannot leave half a file.
+ * The new text is on disk before the rename, so a power cut cannot either.
+ */
 function writeServerConfigAtomically(text: string): void {
   const target = serverConfigPath();
   const staging = `${target}.recovery-${process.pid}.tmp`;
-  writeFileSync(staging, text);
+  writeFileSync(staging, text, { flush: true });
   renameSync(staging, target);
 }
 
