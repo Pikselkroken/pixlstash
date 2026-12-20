@@ -76,6 +76,29 @@ def test_is_vram_oom_ignores_an_out_of_memory_that_is_not_the_gpus():
     assert not is_vram_oom(MemoryError("Unable to allocate 4.00 GiB for an array"))
 
 
+def test_is_vram_oom_recognises_a_full_card_under_llama_server():
+    """JoyCaption's server dies with the driver's message in its log, and the
+    error carries the log's last lines. CUDA says "out of memory"; Vulkan,
+    used on AMD cards, says only ErrorOutOfDeviceMemory."""
+    from pixlstash.tagger_plugins.llama_server import LlamaServerError
+
+    cuda = (
+        "llama-server exited with code 1 while starting: "
+        "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 4693.12 MiB on "
+        "device 0: cudaMalloc failed: out of memory"
+    )
+    vulkan = (
+        "llama-server exited with code 1 while starting: ggml_vulkan: Device "
+        "memory allocation of size 4921000000 failed. "
+        "vk::Device::allocateMemory: ErrorOutOfDeviceMemory"
+    )
+    assert is_vram_oom(LlamaServerError(cuda))
+    assert is_vram_oom(LlamaServerError(vulkan))
+    assert not is_vram_oom(
+        LlamaServerError("error loading model: unknown model architecture")
+    )
+
+
 def test_is_vram_oom_recognises_onnx_runtimes_full_arena():
     """ORT says neither "out of memory" nor a device word; this is the message
     a full card produced on 2026-08-27 with an LLM holding the VRAM."""

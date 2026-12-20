@@ -14,9 +14,20 @@ nothing is run from an archive that was not checked.
 **What the child can reach.** It listens on ``127.0.0.1`` only, on a port
 chosen at start, and every request but ``/health`` needs a key made fresh for
 each start. The key goes to the child in its environment, never on its command
-line, where other users of the machine could read it. Any ``LLAMA_ARG_*``
-variable in our own environment is removed first, so the environment cannot
-switch on a feature the command line leaves off.
+line, where other users of the machine could read it.
+
+**What can change the child's settings.** Only the command line. llama-server
+also reads ``LLAMA_ARG_*`` variables and a ``config.ini`` from
+``/etc/llama.cpp`` and the user's config folder, and either could switch on a
+feature the command line leaves off, such as shell tools. So every
+``LLAMA_*`` variable is removed from the child's environment, its config
+folder variables point at an empty folder of ours, and a start whose log says
+it loaded a config file anyway (the one in ``/etc``) is stopped and refused.
+Credentials in our environment are not passed on either.
+
+**Where the build lives.** Under the user data folder, never the model
+folder: the model folder can be moved to a drive other accounts can write to,
+and this folder holds a program we run.
 """
 
 from __future__ import annotations
@@ -40,9 +51,9 @@ from typing import Any, Callable, Optional
 
 import psutil
 import requests
+from platformdirs import user_data_dir
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.builtin_models import builtin_model_dir
 from pixlstash.services.model_mover import discard_partial_tree
 from pixlstash.utils.accelerator import is_amd_gpu_host
 
@@ -66,6 +77,23 @@ _LOG_TAIL_BYTES = 4000
 # A start that fails on a port another process took between our check and the
 # child's bind. Printed by llama-server before it loads the model.
 _BIND_FAILURE = "couldn't bind HTTP server socket"
+# Printed when llama-server loads a config.ini, which may set any option.
+_CONFIG_LOADED = "using config file:"
+# Variables llama-server reads its config folder from, pointed at an empty one.
+_CONFIG_DIR_VARIABLES = ("XDG_CONFIG_HOME", "APPDATA")
+# Nothing in the child's environment that looks like a credential survives.
+_SECRET_MARKERS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY")
+# llama-server reads LLAMA_ARG_* as options; none of ours may reach it.
+_DROPPED_PREFIX = "LLAMA_"
+# An origin no web page has, so browsers get no CORS grant.
+_NO_ORIGIN = "http://pixlstash-llama-server.invalid"
+_ENGINE_ROOT_ENV = "PIXLSTASH_LLAMA_CPP_DIR"
+_EMPTY_CONFIG = "empty-config"
+_WINDOWS_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 
 
 class LlamaServerError(RuntimeError):
@@ -224,11 +252,30 @@ def select_build(
     )
 
 
+def engine_root() -> str:
+    """The folder every llama.cpp build is unpacked into, created private.
+
+    Under the user data folder and never under the relocatable model folder.
+    ``PIXLSTASH_LLAMA_CPP_DIR`` moves it, for a container that keeps it on a
+    volume.
+    """
+    root = os.environ.get(_ENGINE_ROOT_ENV, "").strip() or os.path.join(
+        user_data_dir("pixlstash"), _ENGINE_FOLDER
+    )
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    return root
+
+
 def install_dir(build: LlamaBuild) -> str:
     """Where *build* is unpacked."""
-    return os.path.join(
-        builtin_model_dir(), _ENGINE_FOLDER, f"{LLAMA_CPP_BUILD}-{build.variant}"
-    )
+    return os.path.join(engine_root(), f"{LLAMA_CPP_BUILD}-{build.variant}")
+
+
+def empty_config_dir() -> str:
+    """An empty folder the child is told is its config folder."""
+    folder = os.path.join(engine_root(), _EMPTY_CONFIG)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    return folder
 
 
 def server_binary(build: LlamaBuild) -> str:
@@ -247,15 +294,14 @@ def is_installed(build: LlamaBuild) -> bool:
 
 def installed_folders() -> list[str]:
     """Every llama.cpp install folder present, of any build or variant."""
-    root = os.path.join(builtin_model_dir(), _ENGINE_FOLDER)
-    try:
-        names = sorted(os.listdir(root))
-    except FileNotFoundError:
-        return []
+    root = engine_root()
     return [
         os.path.join(root, name)
-        for name in names
-        if os.path.isdir(os.path.join(root, name))
+        for name in sorted(os.listdir(root))
+        # Staging folders start with a dot and belong to an install running now.
+        if not name.startswith(".")
+        and name != _EMPTY_CONFIG
+        and os.path.isdir(os.path.join(root, name))
     ]
 
 
@@ -273,10 +319,9 @@ def folder_size(path: str) -> int:
 
 def remove_installs() -> None:
     """Delete every llama.cpp install. A running server must be stopped first."""
-    root = os.path.join(builtin_model_dir(), _ENGINE_FOLDER)
-    if os.path.isdir(root):
-        shutil.rmtree(root)
-        logger.info("Deleted the llama.cpp builds in %s", root)
+    for folder in installed_folders():
+        shutil.rmtree(folder)
+        logger.info("Deleted the llama.cpp build in %s", folder)
 
 
 def install(
@@ -334,11 +379,19 @@ def install(
             ) as fh:
                 for archive in build.archives:
                     fh.write(f"{archive.sha256}  {archive.file}\n")
+            # Another backend sharing this folder may have finished first. Its
+            # install is complete and may be running, so it is kept.
+            if is_installed(build):
+                return final
             if os.path.lexists(final):
-                # An install without its marker: cut off before a rename that
-                # an older build of this code did not make atomic.
+                # A folder without its marker: an install that was cut off.
                 shutil.rmtree(final)
-            os.replace(tree, final)
+            try:
+                os.replace(tree, final)
+            except OSError:
+                if is_installed(build):
+                    return final
+                raise
         except (
             OSError,
             requests.RequestException,
@@ -396,8 +449,15 @@ def _member_parts(name: str) -> list[str]:
     if not name or "\\" in name or name.startswith("/") or ":" in name:
         raise LlamaServerError(f"archive member {name!r} has an unsafe path")
     parts = [part for part in name.split("/") if part not in ("", ".")]
-    if any(part == ".." for part in parts):
-        raise LlamaServerError(f"archive member {name!r} has an unsafe path")
+    for part in parts:
+        # ".." escapes. On Windows a name ending in a dot or a space is saved
+        # without it, and a reserved device name is not a file at all.
+        if (
+            part == ".."
+            or part != part.rstrip(". ")
+            or part.split(".")[0].upper() in _WINDOWS_RESERVED
+        ):
+            raise LlamaServerError(f"archive member {name!r} has an unsafe path")
     return parts
 
 
@@ -494,11 +554,20 @@ def _free_port() -> int:
 
 
 def _child_environment(api_key: str) -> dict[str, str]:
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.upper().startswith("LLAMA_")
-    }
+    """Our environment without llama.cpp settings, config folders or secrets."""
+
+    def _kept(name: str) -> bool:
+        upper = name.upper()
+        return not (
+            upper.startswith(_DROPPED_PREFIX)
+            or any(marker in upper for marker in _SECRET_MARKERS)
+            or upper in _CONFIG_DIR_VARIABLES
+        )
+
+    env = {name: value for name, value in os.environ.items() if _kept(name)}
+    empty = empty_config_dir()
+    for name in _CONFIG_DIR_VARIABLES:
+        env[name] = empty
     env["LLAMA_API_KEY"] = api_key
     return env
 
@@ -638,6 +707,9 @@ class LlamaServer:
             str(self._port),
             "--no-webui",
             "--offline",
+            "--no-slots",
+            "--cors-origins",
+            _NO_ORIGIN,
             "--n-gpu-layers",
             str(self.gpu_layers),
             "--parallel",
@@ -685,6 +757,7 @@ class LlamaServer:
             try:
                 response = self._http.get(f"{self.base_url}/health", timeout=2)
                 if response.status_code == 200:
+                    self._refuse_config_files()
                     return
             except requests.RequestException:
                 # Not listening yet. The exit check above catches a crash.
@@ -693,6 +766,24 @@ class LlamaServer:
         raise LlamaServerError(
             f"llama-server was not ready after {timeout_s:.0f} s: {self._log_tail()}"
         )
+
+    def _refuse_config_files(self) -> None:
+        """Refuse a server that loaded a config.ini, which may set any option."""
+        try:
+            with open(self._log_path, "rb") as fh:
+                log = fh.read().decode("utf-8", "replace")
+        except OSError as exc:
+            raise LlamaServerError(
+                f"could not read llama-server's log {self._log_path} to check "
+                f"which config it loaded: {exc}"
+            ) from exc
+        loaded = [line.strip() for line in log.splitlines() if _CONFIG_LOADED in line]
+        if loaded:
+            raise LlamaServerError(
+                "llama-server loaded a config file, which could switch on features "
+                "PixlStash keeps off, so it was stopped. Remove or rename the file "
+                f"to use JoyCaption: {'; '.join(loaded)}"
+            )
 
     def _kill(self) -> None:
         process, self._process = self._process, None

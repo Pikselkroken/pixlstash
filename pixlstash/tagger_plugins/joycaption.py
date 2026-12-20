@@ -11,7 +11,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 import os
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -25,6 +27,7 @@ from pixlstash.tagger_plugins import llama_server
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.tagger_plugins.llama_server import LlamaServer, LlamaServerError
 from pixlstash.utils.accelerator import is_apple_silicon, physical_memory_mb
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.model_utils import hub_files_local_first
 from pixlstash.utils.service.caption_utils import sanitise_tag
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -144,6 +147,106 @@ def _sha256_of(path: str) -> str:
         for block in iter(lambda: fh.read(8 * 1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+# Which GGUF files were hashed and matched, so the 5-9 GB hash runs once per file.
+_STAMPS_FILE = "verified-gguf.json"
+_STAMPS_LOCK = threading.Lock()
+
+
+def _stamps_path() -> str:
+    return os.path.join(llama_server.engine_root(), _STAMPS_FILE)
+
+
+def _read_stamps() -> dict[str, list]:
+    try:
+        with open(_stamps_path(), encoding="utf-8") as fh:
+            stamps = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "[JoyCaption] Could not read %s (%s); the model files are hashed again.",
+            _stamps_path(),
+            exc,
+        )
+        return {}
+    return stamps if isinstance(stamps, dict) else {}
+
+
+def _write_stamps(stamps: dict[str, list]) -> None:
+    path = _stamps_path()
+    fd, partial = tempfile.mkstemp(
+        prefix=_STAMPS_FILE, suffix=".partial", dir=os.path.dirname(path)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(stamps, fh)
+        replace_file(partial, path)
+    except OSError as exc:
+        logger.warning(
+            "[JoyCaption] Could not record which model files were checked (%s); "
+            "they are hashed again on the next load.",
+            exc,
+        )
+        if os.path.exists(partial):
+            os.remove(partial)
+
+
+def _discard(path: str) -> None:
+    """Delete a cached file: the blob it resolves to, then the link to it.
+
+    Deleting only the link is not enough. The Hub client relinks a blob it
+    still has instead of downloading it again.
+    """
+    for target in dict.fromkeys((os.path.realpath(path), path)):
+        try:
+            os.remove(target)
+        except FileNotFoundError:
+            logger.debug("[JoyCaption] %s was already gone", target)
+
+
+def _verify(path: str, gguf: GgufFile) -> None:
+    """Refuse *path* unless it is *gguf*. A refused file is deleted.
+
+    The full hash runs once per file and is remembered by path, size and
+    modification time, so a file that changes is hashed again.
+    """
+    real = os.path.realpath(path)
+    size = os.stat(real).st_size
+    if size != gguf.size:
+        _discard(path)
+        raise RuntimeError(
+            f"{GGUF_REPO}/{gguf.filename} is {size} bytes, not the pinned "
+            f"{gguf.size}. It was deleted; it is downloaded again on the next try."
+        )
+    with _STAMPS_LOCK:
+        stat = os.stat(real)
+        stamp = [stat.st_size, stat.st_mtime_ns, gguf.sha256]
+        stamps = _read_stamps()
+        if stamps.get(real) == stamp:
+            return
+        logger.info("[JoyCaption] Checking the SHA-256 of %s …", gguf.filename)
+        got = _sha256_of(real)
+        if got != gguf.sha256:
+            _discard(path)
+            raise RuntimeError(
+                f"{GGUF_REPO}/{gguf.filename} has SHA-256 {got}, not the pinned "
+                f"{gguf.sha256}. It was deleted; it is downloaded again on the "
+                "next try."
+            )
+        stamps[real] = stamp
+        _write_stamps(stamps)
+
+
+def _verified_gguf(files: list[GgufFile]) -> list[str]:
+    """Paths to *files*, downloaded on a miss, each checked against its pin."""
+    paths = hub_files_local_first(
+        GGUF_REPO, [gguf.filename for gguf in files], GGUF_REVISION
+    )
+    for gguf, path in zip(files, paths):
+        _verify(path, gguf)
+    return paths
 
 
 def _cached_gguf(files: list[GgufFile]) -> list[str] | None:
@@ -370,12 +473,8 @@ class JoyCaptionService:
                 f"JoyCaption ({self._precision}) needs about {need_mb} MB of RAM "
                 "to run on the CPU and this machine does not have that free"
             )
-        paths = _cached_gguf([_WEIGHTS[self._precision], _PROJECTOR])
-        if paths is None:
-            raise RuntimeError(
-                f"JoyCaption ({self._precision}) is not downloaded yet; download "
-                "it from the Auto-tagging settings first"
-            )
+        # Downloaded here on a miss, as the transformers build did.
+        paths = _verified_gguf([_WEIGHTS[self._precision], _PROJECTOR])
         llama_server.install(build)
         server = LlamaServer(
             llama_server.server_binary(build),
@@ -661,27 +760,16 @@ class JoyCaptionPlugin(TaggerPlugin):
     ) -> None:
         """Download the GGUF files for the chosen precision and check them.
 
-        Each file is checked against its pinned SHA-256 once, after the
-        download. A file that does not match is deleted from the cache.
+        Each file is checked against its pinned SHA-256. A file that does not
+        match is deleted from the cache, blob and all.
 
         Args:
             parameters: Plugin parameters (uses ``precision``).
             progress_callback: Unused; the Hub client reports its own progress.
         """
         precision = resolve_precision((parameters or {}).get("precision"))
-        files = [_WEIGHTS[precision], _PROJECTOR]
         logger.info("[JoyCaption] Downloading %s (%s) …", GGUF_REPO, precision)
-        paths = hub_files_local_first(
-            GGUF_REPO, [gguf.filename for gguf in files], GGUF_REVISION
-        )
-        for gguf, path in zip(files, paths):
-            got = _sha256_of(path)
-            if got != gguf.sha256:
-                os.remove(path)
-                raise RuntimeError(
-                    f"{GGUF_REPO}/{gguf.filename} has SHA-256 {got}, not the "
-                    f"pinned {gguf.sha256}. It was deleted; download it again."
-                )
+        _verified_gguf([_WEIGHTS[precision], _PROJECTOR])
         logger.info("[JoyCaption] Download complete: %s (%s)", GGUF_REPO, precision)
 
     def init(self, parameters: dict[str, Any]) -> None:
@@ -751,6 +839,7 @@ class JoyCaptionPlugin(TaggerPlugin):
         if folders:
             artifacts.append(
                 {
+                    "name": "engine",
                     "id": "engine",
                     "label": "llama.cpp server",
                     "size_bytes": sum(llama_server.folder_size(f) for f in folders),

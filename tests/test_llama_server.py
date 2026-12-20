@@ -17,8 +17,10 @@ import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import zipfile
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -36,6 +38,14 @@ from pixlstash.tagger_plugins.llama_server import (
 posix_only = pytest.mark.skipif(
     os.name == "nt", reason="the stand-in server is a script run by its shebang"
 )
+
+
+@pytest.fixture(autouse=True)
+def _engine_root(tmp_path, monkeypatch):
+    """Every build, stamp and config folder goes to this test's own folder."""
+    root = tmp_path / "engine-root"
+    monkeypatch.setenv("PIXLSTASH_LLAMA_CPP_DIR", str(root))
+    return root
 
 
 # ---------------------------------------------------------------------------
@@ -165,7 +175,19 @@ def test_a_flat_zip_unpacks_in_place(tmp_path):
     assert sorted(os.listdir(dest)) == ["ggml.dll", "llama-server.exe"]
 
 
-@pytest.mark.parametrize("name", ["../evil.dll", "C:/evil.dll", "a\\..\\evil.dll"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../evil.dll",
+        "C:/evil.dll",
+        "a\\..\\evil.dll",
+        "CON",
+        "aux.txt",
+        "lib/com1.dll",
+        "llama-server.exe. ",
+        "llama-server.exe.",
+    ],
+)
 def test_a_zip_member_that_escapes_is_refused(tmp_path, name):
     path = tmp_path / "w.zip"
     with zipfile.ZipFile(path, "w") as archive:
@@ -219,9 +241,6 @@ def _fake_build(tmp_path, monkeypatch, body: bytes, *, sha=None, size=None):
         len(body) if size is None else size,
     )
     build = LlamaBuild("linux-x64-cpu", (archive,), gpu=False)
-    monkeypatch.setattr(
-        llama_server, "builtin_model_dir", lambda: str(tmp_path / "models")
-    )
     monkeypatch.setattr(llama_server.requests, "get", lambda *a, **k: _Response(body))
     return build
 
@@ -272,7 +291,7 @@ def test_an_archive_that_does_not_match_its_pin_installs_nothing(
         llama_server.install(build)
 
     assert not llama_server.is_installed(build)
-    assert os.listdir(tmp_path / "models" / "llama.cpp") == []
+    assert os.listdir(llama_server.engine_root()) == []
 
 
 def test_an_archive_without_the_server_installs_nothing(tmp_path, monkeypatch):
@@ -282,7 +301,44 @@ def test_an_archive_without_the_server_installs_nothing(tmp_path, monkeypatch):
 
     with pytest.raises(LlamaServerError, match="without llama-server"):
         llama_server.install(build)
-    assert os.listdir(tmp_path / "models" / "llama.cpp") == []
+    assert os.listdir(llama_server.engine_root()) == []
+
+
+def test_an_install_another_backend_finished_first_is_kept(tmp_path, monkeypatch):
+    """Two backends can share the folder. The second must not delete the first's
+    finished install, which may already be running."""
+    build = _fake_build(tmp_path, monkeypatch, _good_tarball(tmp_path))
+    real_download = llama_server._download_archive
+
+    def _other_backend_finishes(archive, path, *args):
+        real_download(archive, path, *args)
+        folder = llama_server.install_dir(build)
+        os.makedirs(folder)
+        for name in ("llama-server", ".pixlstash-installed"):
+            with open(os.path.join(folder, name), "w") as fh:
+                fh.write("the other backend's")
+
+    monkeypatch.setattr(llama_server, "_download_archive", _other_backend_finishes)
+
+    folder = llama_server.install(build)
+
+    with open(os.path.join(folder, "llama-server")) as fh:
+        assert fh.read() == "the other backend's"
+    assert os.listdir(llama_server.engine_root()) == [os.path.basename(folder)]
+
+
+def test_the_engine_is_not_kept_in_the_relocatable_model_folder(tmp_path, monkeypatch):
+    """The model folder can be moved to a drive other accounts write to. The
+    engine is a program we run, so it stays in the private user data folder."""
+    monkeypatch.delenv("PIXLSTASH_LLAMA_CPP_DIR")
+    monkeypatch.setattr(llama_server, "user_data_dir", lambda app: str(tmp_path / app))
+    monkeypatch.setenv("PIXLSTASH_BUILTIN_MODEL_DIR", str(tmp_path / "moved"))
+
+    root = llama_server.engine_root()
+
+    assert root == str(tmp_path / "pixlstash" / "llama.cpp")
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(root).st_mode) == 0o700
 
 
 # ---------------------------------------------------------------------------
@@ -301,8 +357,11 @@ count_file = os.path.join(here, "starts")
 starts = int(open(count_file).read()) + 1 if os.path.exists(count_file) else 1
 open(count_file, "w").write(str(starts))
 with open(os.path.join(here, "started.json"), "w") as fh:
-    json.dump({{"argv": sys.argv, "llama_env": sorted(k for k in os.environ if k.startswith("LLAMA_"))}}, fh)
+    json.dump({{"argv": sys.argv, "env": dict(os.environ)}}, fh)
 mode = open(os.path.join(here, "mode")).read().strip() if os.path.exists(os.path.join(here, "mode")) else "serve"
+if mode == "config":
+    print("using config file: /etc/llama.cpp/config.ini", flush=True)
+    print("load_model: a long load log " * 400, flush=True)
 if mode == "crash":
     print("error loading model: out of memory", flush=True)
     sys.exit(3)
@@ -368,8 +427,13 @@ def test_the_server_listens_on_loopback_and_keeps_its_key_off_the_command_line(
     fake_binary, monkeypatch
 ):
     # A variable the user's shell might carry must not reach the child: it
-    # would switch on what the command line leaves off.
+    # would switch on what the command line leaves off. Nor may a credential
+    # the child has no use for.
     monkeypatch.setenv("LLAMA_ARG_TOOLS", "all")
+    monkeypatch.setenv("HF_TOKEN", "test-hf-token")
+    monkeypatch.setenv("SOME_SERVICE_API_KEY", "test-key")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(fake_binary.parent / "user-config"))
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
     server = _server(fake_binary)
     try:
         server.start(timeout_s=30)
@@ -378,8 +442,19 @@ def test_the_server_listens_on_loopback_and_keeps_its_key_off_the_command_line(
         assert argv[argv.index("--host") + 1] == "127.0.0.1"
         assert argv[argv.index("--ctx-size") + 1] == str(2 * 2048)
         assert "--no-webui" in argv
+        assert "--no-slots" in argv
+        assert argv[argv.index("--cors-origins") + 1].endswith(".invalid")
         assert not any(server._api_key in arg for arg in argv)
-        assert started["llama_env"] == ["LLAMA_API_KEY"]
+        env = started["env"]
+        assert sorted(k for k in env if k.upper().startswith("LLAMA_")) == [
+            "LLAMA_API_KEY"
+        ]
+        assert "HF_TOKEN" not in env and "SOME_SERVICE_API_KEY" not in env
+        assert env["PATH"] == os.environ["PATH"], "ordinary variables are kept"
+        # The user's llama.cpp config folder is not where the child looks.
+        empty = llama_server.empty_config_dir()
+        assert env["XDG_CONFIG_HOME"] == env["APPDATA"] == empty
+        assert os.listdir(empty) == []
 
         # The key is what gets in, and nothing else does.
         anonymous = requests.Session()
@@ -423,6 +498,20 @@ def test_a_server_that_dies_while_starting_says_why_and_is_not_retried(fake_bina
 
     assert (fake_binary.parent / "starts").read_text() == "1"
     assert not server.is_running()
+
+
+@posix_only
+def test_a_server_that_loaded_a_config_file_is_stopped(fake_binary):
+    """/etc/llama.cpp/config.ini cannot be hidden by the environment, and it
+    may switch on shell tools. Its line comes early in a long load log."""
+    (fake_binary.parent / "mode").write_text("config")
+    server = _server(fake_binary)
+
+    with pytest.raises(LlamaServerError, match="config file.*/etc/llama.cpp"):
+        server.start(timeout_s=30)
+
+    assert not server.is_running()
+    assert (fake_binary.parent / "starts").read_text() == "1"
 
 
 @posix_only
@@ -558,17 +647,95 @@ def test_needs_download_asks_about_the_chosen_file(monkeypatch):
     ]
 
 
-def test_a_download_that_does_not_match_its_pin_is_deleted(tmp_path, monkeypatch):
-    bad = tmp_path / "model.gguf"
-    bad.write_bytes(b"not the model")
+def _cached(tmp_path, body: bytes):
+    """A file as the Hub cache keeps it: a link in a snapshot to a blob."""
+    blob = tmp_path / "blobs" / "abc"
+    blob.parent.mkdir(exist_ok=True)
+    blob.write_bytes(body)
+    link = tmp_path / "snapshots" / "model.gguf"
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(blob)
+    return link, blob
+
+
+def _pinned(body: bytes, size=None):
+    return joycaption.GgufFile(
+        "model.gguf",
+        hashlib.sha256(body).hexdigest(),
+        len(body) if size is None else size,
+    )
+
+
+@posix_only
+@pytest.mark.parametrize("wrong", ["content", "size"])
+def test_a_cached_file_that_is_not_the_pinned_one_is_deleted_blob_and_all(
+    tmp_path, wrong
+):
+    """Deleting only the link would not help: the Hub client relinks the blob it
+    still has instead of downloading it again."""
+    link, blob = _cached(tmp_path, b"not the model")
+    pinned = (
+        _pinned(b"the model 123")
+        if wrong == "content"
+        else _pinned(b"not the model", size=99)
+    )
+
+    with pytest.raises(RuntimeError, match="not the pinned"):
+        joycaption._verify(str(link), pinned)
+
+    assert not os.path.lexists(link)
+    assert not blob.exists()
+
+
+@posix_only
+def test_a_file_is_hashed_once_until_it_changes(tmp_path, monkeypatch):
+    body = b"the model"
+    link, blob = _cached(tmp_path, body)
+    pinned = _pinned(body)
+    hashed = []
+    real_sha = joycaption._sha256_of
+    monkeypatch.setattr(
+        joycaption, "_sha256_of", lambda path: hashed.append(path) or real_sha(path)
+    )
+
+    joycaption._verify(str(link), pinned)
+    joycaption._verify(str(link), pinned)
+    assert len(hashed) == 1, "a checked file was hashed again"
+
+    os.utime(blob, ns=(1, 1))
+    joycaption._verify(str(link), pinned)
+    assert len(hashed) == 2, "a file that changed was not hashed again"
+
+
+def test_loading_checks_the_files_it_was_handed(monkeypatch):
+    """Files already in the shared cache, from another tool, are checked too."""
+    checked = []
     monkeypatch.setattr(
         joycaption,
         "hub_files_local_first",
-        lambda repo, names, rev: [str(bad), str(bad)],
+        lambda repo, names, rev: [f"/cache/{name}" for name in names],
     )
-    with pytest.raises(RuntimeError, match="not the pinned"):
-        joycaption.JoyCaptionPlugin().download({"precision": "q4_k"})
-    assert not bad.exists()
+    monkeypatch.setattr(
+        joycaption, "_verify", lambda path, gguf: checked.append(gguf.filename)
+    )
+    paths = joycaption._verified_gguf(
+        [joycaption._WEIGHTS["q8_0"], joycaption._PROJECTOR]
+    )
+    assert checked == [
+        joycaption._WEIGHTS["q8_0"].filename,
+        joycaption._PROJECTOR.filename,
+    ]
+    assert paths[0].endswith(joycaption._WEIGHTS["q8_0"].filename)
+
+
+def test_the_engine_artifact_can_be_found_by_the_delete_route(monkeypatch):
+    """The route matches artifacts on "name"."""
+    os.makedirs(os.path.join(llama_server.engine_root(), "b1-linux-x64-cpu"))
+    monkeypatch.setattr(
+        "huggingface_hub.scan_cache_dir", lambda: SimpleNamespace(repos=[])
+    )
+    artifacts = joycaption.JoyCaptionPlugin().list_downloaded_artifacts()
+    assert [a["name"] for a in artifacts] == ["engine"]
 
 
 def _picture(tmp_path, name, color):
@@ -583,8 +750,13 @@ def test_joycaption_sends_the_picture_and_prompt_to_the_server(
 ):
     monkeypatch.setattr(llama_server, "install", lambda build: None)
     monkeypatch.setattr(llama_server, "server_binary", lambda build: str(fake_binary))
+    asked = []
     monkeypatch.setattr(
-        joycaption, "_cached_gguf", lambda files: ["/m/model.gguf", "/m/proj.gguf"]
+        joycaption,
+        "_verified_gguf",
+        lambda files: (
+            asked.extend(f.filename for f in files) or ["/m/model.gguf", "/m/proj.gguf"]
+        ),
     )
     plugin = joycaption.JoyCaptionPlugin()
     plugin.setup("cpu")
@@ -609,6 +781,11 @@ def test_joycaption_sends_the_picture_and_prompt_to_the_server(
         argv = _started(fake_binary)["argv"]
         assert argv[argv.index("--n-gpu-layers") + 1] == "0"
         assert argv[argv.index("--model") + 1] == "/m/model.gguf"
+        # Loading checks the files, as a download does.
+        assert asked == [
+            joycaption._WEIGHTS["q4_k"].filename,
+            joycaption._PROJECTOR.filename,
+        ]
     finally:
         plugin.unload()
     assert not plugin.is_loaded()
@@ -733,4 +910,55 @@ def test_a_folder_cut_off_before_its_marker_is_installed_again(tmp_path, monkeyp
         ".pixlstash-installed",
         "lib.so",
         "llama-server",
+    ]
+
+
+def test_the_download_route_fetches_the_files_the_saved_settings_ask_for(
+    monkeypatch,
+):
+    """It used to ask with no parameters, so an owner who chose Q8_0 was told
+    nothing was needed, or was given Q4_K."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from pixlstash.routes import taggers
+    from pixlstash.server import API_V1_PREFIX
+
+    calls = []
+    downloaded = threading.Event()
+
+    class _Plugin:
+        def needs_download(self, parameters=None):
+            calls.append(("needs_download", parameters))
+            return True
+
+        def download(self, parameters=None, progress_callback=None):
+            calls.append(("download", parameters))
+            downloaded.set()
+
+    settings = {"plugins": {"joycaption": {"params": {"precision": "q8_0"}}}}
+    manager = SimpleNamespace(
+        get_plugin=lambda name: _Plugin() if name == "joycaption" else None,
+        fill_defaults=lambda parsed: parsed,
+    )
+    monkeypatch.setattr(taggers, "get_tagger_plugin_manager", lambda: manager)
+    stub_server = SimpleNamespace(
+        auth=SimpleNamespace(
+            ensure_secure_when_required=lambda request: None,
+            get_user_for_request=lambda request: SimpleNamespace(
+                tagger_settings=json.dumps(settings)
+            ),
+        )
+    )
+    app = FastAPI()
+    # Mounted where the server mounts it; the test client adds the prefix.
+    app.include_router(taggers.create_router(stub_server), prefix=API_V1_PREFIX)
+
+    response = TestClient(app).post("/taggers/joycaption/download")
+
+    assert response.status_code == 202, response.text
+    assert downloaded.wait(5)
+    assert calls == [
+        ("needs_download", {"precision": "q8_0"}),
+        ("download", {"precision": "q8_0"}),
     ]

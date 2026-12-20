@@ -614,7 +614,7 @@ def test_joycaption_refuses_a_cpu_load_that_would_not_fit(monkeypatch):
     def _no_load(*args, **kwargs):
         raise AssertionError("nothing may be fetched or started")
 
-    monkeypatch.setattr(joycaption, "_cached_gguf", _no_load)
+    monkeypatch.setattr(joycaption, "_verified_gguf", _no_load)
     monkeypatch.setattr(llama_server, "install", _no_load)
     monkeypatch.setattr(joycaption, "LlamaServer", _no_load)
     _free_ram(monkeypatch, joycaption.footprint_mb("q4_k", 1) + _RAM_HEADROOM_MB - 1)
