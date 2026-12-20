@@ -1510,6 +1510,19 @@ class TestStartupChecksTheLibraryThatOpens:
         assert raised.value.kind == LibraryUnavailableError.FOLDER_MISSING
         assert [lib.name for lib in raised.value.alternatives] == ["Second"]
 
+    @pytest.mark.skipif(os.name == "nt", reason="chmod does not lock a file there")
+    def test_an_unreadable_active_vault_reaches_the_recovery_report(
+        self, two_libraries
+    ):
+        config_path, drive = two_libraries
+        (drive / "first" / "vault.db").chmod(0o000)
+
+        with pytest.raises(LibraryUnavailableError) as raised:
+            Server(str(config_path))
+
+        assert raised.value.kind == LibraryUnavailableError.UNREADABLE
+        assert [lib.name for lib in raised.value.alternatives] == ["Second"]
+
     def test_the_open_library_is_the_one_checked_for_space(
         self, two_libraries, monkeypatch
     ):
