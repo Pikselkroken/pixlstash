@@ -2914,6 +2914,11 @@ order the task decided it, `outcome` one of `new` / `duplicate` / `scrapheaped` 
 picture for the two match outcomes. `?outcomes_from=N` returns only the tail, so a poll costs what changed. A zip's
 entries share the zip's key; a cancelled run's unreached files have no entry.
 
+**A damaged file inside a zip.** On the staging path, a picture or caption in a zip that cannot be read or written
+(damaged, password protected, an unknown compression method, a full disk) does not stop the others: it counts in
+`staged` and ends as `failed`. A zip with no readable picture or video is listed in `skipped`. The one-shot import
+refuses the whole request with `400` instead. Both paths leave out the `__MACOSX/` files macOS adds to a zip.
+
 **Captions pair within one folder.** A `.txt` caption tags only the picture with the same stem in the same folder,
 on both import paths. On the staging path each `file` part may also carry a `relpath` form field (same order): the
 path the file had in the drop, such as `/holiday/x.png`. The server reads only its folder, as a label for this
