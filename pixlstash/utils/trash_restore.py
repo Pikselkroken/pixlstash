@@ -20,7 +20,8 @@ taken before it was trashed, and kept by every trash), which picks the entry its
 own delete made even when a later delete trashed another file from that path.
 
 Putting back never replaces anything at the original path: a file is published
-there by hard link or exclusive create (``model_mover.publish_no_clobber``), a
+there by hard link, exclusive create or, on Windows, a rename that refuses a
+taken name (``model_mover.publish_no_clobber``), a
 directory by a rename that refuses a non-empty target.
 """
 

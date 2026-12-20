@@ -35,7 +35,7 @@ from pixlstash.services.comfyui_recipe_service import read_lora_chain_untyped
 from pixlstash.services.edit_copies import create_session, edit_copies_root
 from pixlstash.utils import open_with
 from pixlstash.utils.comfyui_utilities import find_comfy_api_prompt
-from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.host_open import open_in_file_manager, show_in_file_manager
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -69,7 +69,6 @@ from pixlstash.utils.query.predicate_filter import (
 )
 
 from pixlstash.routes._helpers import picture_path_for
-from ._crud import scrapheap_pictures
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
@@ -346,6 +345,21 @@ def register_routes(router, server):
         # the historical behaviour; when false, outputs skip the stack but still
         # inherit the source's set/project/face associations.
         stack = bool(payload.get("stack", True))
+        if name == skin_detail_service.PLUGIN_NAME:
+            people = parameters.get("people")
+            if not isinstance(people, str):
+                # The object form is measured as the text it is kept as.
+                try:
+                    people = json.dumps(people) if people is not None else ""
+                except (TypeError, ValueError, RecursionError) as exc:
+                    raise HTTPException(
+                        status_code=422, detail="The people setting is not valid JSON."
+                    ) from exc
+            if len(people) > skin_detail_service.MAX_PEOPLE_TEXT:
+                raise HTTPException(
+                    status_code=422,
+                    detail="The people setting is too long to draw.",
+                )
 
         raw_captions = payload.get("captions")
         captions: list[str] | None = None
@@ -372,24 +386,13 @@ def register_routes(router, server):
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=f"Plugin failed: {exc}")
         if name == skin_detail_service.PLUGIN_NAME:
-            # One result per original: the new one replaces the earlier ones,
-            # which go to the Scrapheap (one undoable move).
-            replaced = skin_detail_service.take_over_renders(
+            skin_detail_service.record_renders(
                 server,
                 picture_ids,
                 result.get("output_picture_ids") or [],
                 result.get("created_picture_ids") or [],
-                allowed=scope_allowed,
+                people=skin_detail_service.people_text(parameters.get("people")),
             )
-            moved, kept = (
-                scrapheap_pictures(server, request, replaced) if replaced else ([], [])
-            )
-            if kept:
-                logger.info(
-                    "Skin detail: earlier results %s are in a locked set and stay",
-                    kept,
-                )
-            result["replaced_picture_ids"] = moved
         return result
 
     @router.get(
@@ -1101,7 +1104,10 @@ def register_routes(router, server):
         "/pictures/{id}/open-location",
         include_in_schema=False,
         summary="Open picture location",
-        description="Opens the containing folder of a picture in the OS file manager.",
+        description=(
+            "Opens the containing folder of a picture in the OS file manager, "
+            "the file selected on Windows and macOS."
+        ),
         response_model=OpenLocationResponse,
     )
     def open_picture_location(id: str):
@@ -1120,15 +1126,20 @@ def register_routes(router, server):
 
         # A library picture's path is relative to the library; a reference
         # picture's is already absolute.
-        folder = os.path.dirname(
-            ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
-        )
+        path = ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
+        folder = os.path.dirname(path)
         if not os.path.isdir(folder):
             raise HTTPException(status_code=404, detail="Location not found on disk")
 
         # The shared opener reads xdg-open's exit status, so a host with no
-        # desktop is a refusal rather than an "ok" that opened nothing.
-        if not open_in_file_manager(folder):
+        # desktop is a refusal rather than an "ok" that opened nothing. A file
+        # gone from a folder still there opens the folder, as it always did.
+        opened = (
+            show_in_file_manager(path)
+            if os.path.isfile(path)
+            else open_in_file_manager(folder)
+        )
+        if not opened:
             raise HTTPException(status_code=500, detail="Failed to open location")
 
         return {"status": "ok"}

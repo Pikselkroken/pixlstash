@@ -43,6 +43,7 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
@@ -648,7 +649,10 @@ class TagTask(BaseTask):
         return QueueType.GPU
 
     def allow_cpu_spillover(self) -> bool:
-        return True
+        return plugin_allows_cpu_spillover(
+            self._tagging_workflow.active_plugin_name(self._engine_override),
+            self._tagging_workflow.tagger_settings,
+        )
 
     def enable_cpu_spillover(self) -> None:
         self._cpu_spillover_enabled = True

@@ -1783,6 +1783,62 @@ def test_a_share_recipient_is_not_sent_a_file_a_link_leads_to_outside_the_librar
     assert kept["range"].content == targets["in"][:4]
 
 
+def test_a_share_recipient_is_not_sent_a_cached_render_of_a_file_outside_the_library(
+    server, tmp_path
+):
+    """§13. The link check runs before the render cache is looked up, so a turned
+    copy cached beside a picture whose file leads outside the library is refused
+    on both routes. Positive control: the cached copy of a picture inside the
+    library is sent, so the cache is what would have answered."""
+    root = server.vault.image_root
+    outside = tmp_path / "outside" / "turned.png"
+    _write_distinct_png(outside)
+    inside = Path(root) / "cached-render-in.png"
+    _write_png(str(inside))
+    link = Path(root) / "cached-render-out.png"
+    os.symlink(outside, link)
+    renders = {}
+    ids = {}
+    for name, stored in (("in", inside), ("out", link)):
+        ids[name] = _add_picture(server, stored.name, format="PNG", orientation=6)
+        render = ImageUtils.render_cache_path(root, stored.name, ORIENTED_CACHE_SUFFIX)
+        # Not a picture: only a cache hit can send these bytes.
+        renders[name] = f"cached render of {name}".encode()
+        Path(render).write_bytes(renders[name])
+
+    owner = _log_in(server)
+    anonymous = TestClient(server.api)
+    served = {}
+    try:
+        for name, pid in ids.items():
+            token = mint_read_token(
+                owner,
+                f"cached {name}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                served[name] = {
+                    "token": recipient.get(f"/pictures/{pid}.png"),
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    "share link": anonymous.get(f"http://testserver/share/{token}.png"),
+                }
+            finally:
+                recipient.close()
+    finally:
+        anonymous.close()
+        owner.close()
+
+    for route in ("token", "share link"):
+        assert served["in"][route].status_code == 200, route
+        assert served["in"][route].content == renders["in"], route
+        assert served["out"][route].status_code == 404, route
+        assert renders["out"] not in served["out"][route].content, route
+
+
 def test_a_share_recipient_is_not_sent_a_library_file_a_reference_link_leads_to(
     server, tmp_path
 ):
@@ -2026,3 +2082,56 @@ def test_an_owner_symlink_with_a_dotdot_row_is_not_served_outside_the_library(
         assert outside_file.read_bytes() not in refused.content
     finally:
         _cleanup(link)
+
+
+def test_rotate_reads_the_orientation_of_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    """Rotate reads a file's orientation only from inside the library: neither
+    the orientation it fills in for a new row nor the one it turns from.
+    Positive control: a reference picture's orientation is read, and the picture
+    is then declined as every reference picture is."""
+    from pixlstash.routes.pictures import _crud
+
+    folder = tmp_path / "refs"
+    ok = folder / "ok.jpg"
+    outside_new = tmp_path / "outside" / "new.jpg"
+    outside_known = tmp_path / "outside" / "known.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    for path in (ok, outside_new, outside_known):
+        path.parent.mkdir(exist_ok=True)
+        Image.new("RGB", (8, 8)).save(path, "JPEG", exif=exif.tobytes())
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    new_id = _add_picture(server, str(outside_new))
+    known_id = _add_picture(server, str(outside_known))
+
+    def _known_orientation(session):
+        session.get(Picture, known_id).orientation = 6
+        session.commit()
+
+    server.vault.db.run_task(_known_orientation)
+    read = []
+
+    def _read_orientation(path):
+        read.append(path)
+        return read_orientation(path)
+
+    monkeypatch.setattr(_crud, "read_orientation", _read_orientation)
+
+    resp = _log_in(server).post(
+        "/pictures/rotate",
+        json={"picture_ids": [ok_id, new_id, known_id], "direction": "cw"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["unsupported_picture_ids"] == [ok_id]
+    assert resp.json()["skipped_picture_ids"] == [new_id, known_id]
+    orientations = server.vault.db.run_immediate_read_task(
+        lambda session: {
+            pid: session.get(Picture, pid).orientation
+            for pid in (ok_id, new_id, known_id)
+        }
+    )
+    assert orientations == {ok_id: 6, new_id: None, known_id: 6}
+    assert read == [str(ok)]

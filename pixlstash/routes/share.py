@@ -22,6 +22,10 @@ from pixlstash.routes.pictures._serving import (
     strip_shared_metadata,
 )
 from pixlstash.services import share_service
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    ImageUtils,
+)
 from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 
 logger = logging.getLogger(__name__)
@@ -117,6 +121,33 @@ def create_router(server) -> APIRouter:
             is_heic or apply_wm or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
 
+        # Turned with no watermark, the render is the same for every link, so
+        # a plain link reads and fills the picture route's cache of it, valid
+        # while at least as new as the picture. A watermarked link renders
+        # every time and reads no cache. None for a reference-folder picture,
+        # which renders per request.
+        cache_path = None
+        if needs_transpose and not (is_heic or apply_wm):
+            cache_path = ImageUtils.render_cache_path(
+                server.vault.image_root, pic.file_path, ORIENTED_CACHE_SUFFIX
+            )
+        if cache_path and os.path.isfile(cache_path):
+            try:
+                checked = os.fstat(handle.fileno())
+                if os.path.getmtime(cache_path) >= checked.st_mtime:
+                    # Sent below as a stored file is, stripped if the link
+                    # says so.
+                    cached = open(cache_path, "rb")
+                    handle.close()
+                    handle, needs_transpose = cached, False
+            except OSError as exc:
+                logger.warning(
+                    "Failed to access derived-render cache for shared picture "
+                    "id=%s: %s",
+                    pic_id,
+                    exc,
+                )
+
         # Transcode HEIC/HEIF to JPEG - browsers cannot display these natively.
         # For watermarked images, re-encode in the original format so the URL
         # extension and Content-Type remain consistent.
@@ -124,7 +155,11 @@ def create_router(server) -> APIRouter:
             try:
                 with handle:
                     content, out_mime = derived_render(
-                        handle, fmt_lower, turn=needs_transpose, watermark=wm_bytes
+                        handle,
+                        fmt_lower,
+                        turn=needs_transpose,
+                        watermark=wm_bytes,
+                        cache_path=cache_path,
                     )
                 if strip:
                     # A ValueError (a file that cannot be walked) falls to

@@ -85,7 +85,12 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
 
 
 def derived_render(
-    source: str | BinaryIO, fmt_lower: str, *, turn: bool, watermark: bytes | None
+    source: str | BinaryIO,
+    fmt_lower: str,
+    *,
+    turn: bool,
+    watermark: bytes | None,
+    cache_path: str | None,
 ) -> tuple[bytes, str]:
     """The picture at *source*, a path or a file open to read, encoded again,
     turned upright if *turn* and with *watermark* drawn on it if given: the
@@ -96,6 +101,10 @@ def derived_render(
     comes out as itself, so the content type matches the URL. Returns the
     bytes and their media type. Raises whatever Pillow raises for a file it
     cannot read or write; the caller answers 500.
+
+    With *cache_path* the bytes are also written there, for the next request
+    to send as they are; a write that fails is logged and the render still
+    returned.
     """
     is_heic = fmt_lower in ("heic", "heif")
     with Image.open(source) as pil_img:
@@ -157,7 +166,14 @@ def derived_render(
             out_mime = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
         buf = BytesIO()
         pil_img.save(buf, format=out_fmt, **save_kwargs)
-        return buf.getvalue(), out_mime
+    encoded = buf.getvalue()
+    # Its validity rule is mtime against the source, so the next rotate
+    # (which rewrites the original) invalidates it by itself.
+    # Through a temp file, never into the file in place: another request may
+    # be sending it, or about to take it as fresh.
+    if cache_path is not None:
+        ImageUtils._write_atomic(cache_path, encoded)
+    return encoded, out_mime
 
 
 def _read_chunks(handle: BinaryIO, size: int) -> Iterator[bytes]:
@@ -503,7 +519,11 @@ def register_routes(router, server):
             try:
                 with original as source:
                     encoded_bytes, out_mime = derived_render(
-                        source, fmt_lower, turn=needs_transpose, watermark=wm_bytes
+                        source,
+                        fmt_lower,
+                        turn=needs_transpose,
+                        watermark=wm_bytes,
+                        cache_path=wm_cache_path,
                     )
             except Exception as exc:
                 logger.error(
@@ -515,20 +535,6 @@ def register_routes(router, server):
                     status_code=500,
                     detail="Failed to process image",
                 )
-
-            # Persist the derived render to disk so future requests are free.
-            # Its validity rule is mtime against the source, so the next rotate
-            # (which rewrites the original) invalidates it by itself.
-            if wm_cache_path is not None:
-                try:
-                    with open(wm_cache_path, "wb") as _f:
-                        _f.write(encoded_bytes)
-                except OSError as exc:
-                    logger.warning(
-                        "Could not write derived-render cache for id=%s: %s",
-                        pic.id,
-                        exc,
-                    )
 
             # After the cache write, so the cache holds one render for every
             # token and the strip is the same last step as on a cache hit.
