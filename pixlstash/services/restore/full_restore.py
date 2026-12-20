@@ -47,6 +47,7 @@ from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.services.snapshot_service import restore_skin_detail_maps
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
 
@@ -56,6 +57,7 @@ from ._models import (
     SafetySnapshotFailedError,
     _MAX_MISSING_RATIO_FOR_CLEANUP,
     _MIN_PICTURES_FOR_MISSING_RATIO_CHECK,
+    failure_detail,
 )
 from .schema_upgrade import snapshot_engine
 
@@ -239,7 +241,7 @@ class FullRestoreMixin:
             except Exception as exc:
                 self._emit_lifecycle(
                     EventType.RESTORE_FAILED,
-                    {**started_payload, "error": str(exc)},
+                    {**started_payload, "error": failure_detail(exc)},
                 )
                 raise
 
@@ -273,7 +275,8 @@ class FullRestoreMixin:
             if not allow_without_safety:
                 msg = (
                     f"Safety snapshot failed and allow_without_safety=False; "
-                    f"refusing to proceed without a rollback point: {exc}"
+                    "refusing to proceed without a rollback point: "
+                    f"{failure_detail(exc)}"
                 )
                 logger.error("RestoreService: %s", msg, exc_info=True)
                 raise SafetySnapshotFailedError(msg) from exc
@@ -1273,7 +1276,7 @@ class FullRestoreMixin:
                         os.fchmod(staged_fd.fileno(), 0o600)
                     staged_fd.flush()
                     os.fsync(staged_fd.fileno())
-                os.replace(staged_db_path, live_db_path)
+                replace_file(staged_db_path, live_db_path)
                 # Directory fsync is a POSIX durability guarantee. Windows
                 # neither lets you open a directory as a file descriptor nor
                 # needs it (NTFS journals its own metadata), so skip it there.

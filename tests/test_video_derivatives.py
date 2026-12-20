@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -80,14 +81,14 @@ def _shade(n: int) -> int:
 
 def _rotate_90(path: str) -> str:
     """Write a 90-degree display matrix into the clip's track header."""
-    data = bytearray(open(path, "rb").read())
+    data = bytearray(Path(path).read_bytes())
     at = data.find(b"tkhd")
     version = data[at + 4]
     header = (8 + 8 + 4 + 4 + 8) if version == 1 else (4 + 4 + 4 + 4 + 4)
     matrix_at = at + 4 + 4 + header + 8 + 2 + 2 + 2 + 2
     matrix = [0, 0x10000, 0, -0x10000 & 0xFFFFFFFF, 0, 0, 0, 0, 0x40000000]
     data[matrix_at : matrix_at + 36] = struct.pack(">9I", *matrix)
-    open(path, "wb").write(data)
+    Path(path).write_bytes(data)
     return path
 
 
@@ -236,7 +237,7 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     if movflags:
         cmd += ["-movflags", movflags]
     subprocess.run([*cmd, source], check=True)
-    data = open(source, "rb").read()
+    data = Path(source).read_bytes()
     assert (data.find(b"moov") < data.find(b"mdat")) == bool(movflags)
 
     cap = cv2.VideoCapture(source)
@@ -261,7 +262,7 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     assert (picture.width, picture.height) == (64, 32)
     assert picture.created_at.isoformat() == "2021-02-03T04:05:06+00:00"
     thumb = ImageUtils.get_thumbnail_path(str(root), picture.file_path)
-    assert open(thumb, "rb").read() == expected_thumb
+    assert Path(thumb).read_bytes() == expected_thumb
 
 
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
@@ -436,7 +437,7 @@ def _insert(server, picture: Picture) -> int:
 
 def _library_clip(server, tmp_path, frames=30) -> int:
     path = _write_clip(str(tmp_path / "src.mp4"), frames)
-    data = open(path, "rb").read()
+    data = Path(path).read_bytes()
     picture = ImageUtils.create_picture_from_bytes(server.vault.image_root, data)
     assert picture.is_video
     return _insert(server, picture)
@@ -773,7 +774,7 @@ def test_backups_leave_the_video_copies_out(tmp_path):
     root = str(tmp_path)
     copy = ImageUtils.video_copy_path(root, 3)
     os.makedirs(os.path.dirname(copy))
-    open(copy, "wb").write(b"copy")
+    Path(copy).write_bytes(b"copy")
     thumb = ImageUtils.write_thumbnail_bytes(root, "clip.mp4", b"thumb")
     payload = [path for path, _ in library_backup_service._library_files(root)]
     assert thumb in payload
@@ -781,7 +782,7 @@ def test_backups_leave_the_video_copies_out(tmp_path):
 
 
 def _sound_clip(server, tmp_path, name="s.mp4", sound=True) -> int:
-    data = open(_ffmpeg_clip(str(tmp_path / name), sound=sound), "rb").read()
+    data = Path(_ffmpeg_clip(str(tmp_path / name), sound=sound)).read_bytes()
     picture = ImageUtils.create_picture_from_bytes(server.vault.image_root, data)
     assert picture.is_video
     return _insert(server, picture)
@@ -964,7 +965,7 @@ def test_settings_count_and_delete_the_copies(copier, server, tmp_path):
     pic = _sound_clip(server, tmp_path)
     size = os.path.getsize(_make_copy(copier, pic))
     stranger = os.path.join(server.vault.image_root, VIDEO_COPY_DIR, "abc.mp4")
-    open(stranger, "wb").write(b"not ours")
+    Path(stranger).write_bytes(b"not ours")
     try:
         assert copier.get(COPIES).json() == {"count": 1, "bytes": size}
         assert copier.delete(COPIES).json() == {"deleted": 1, "bytes": size}
@@ -985,7 +986,7 @@ def test_startup_sweeps_temp_and_orphaned_copy_files(copier, server, tmp_path):
     ]
     strangers = [os.path.join(folder, name) for name in ("notes.txt", "mine.mp4")]
     for path in leftovers + strangers:
-        open(path, "wb").write(b"x")
+        Path(path).write_bytes(b"x")
     server._sweep_video_copies()
     assert os.path.isfile(kept)
     assert not any(os.path.exists(path) for path in leftovers)
@@ -1330,7 +1331,7 @@ def test_a_corrupt_waveform_cache_is_read_again(copier, server, tmp_path):
         server.vault.image_root, _file_path(server, pic), "waveform"
     )
     os.makedirs(os.path.dirname(cached), exist_ok=True)
-    open(cached, "w").write('{"duration": 1.0, "pea')
+    Path(cached).write_text('{"duration": 1.0, "pea')
     r = copier.get(WAVEFORM.format(id=pic))
     assert r.status_code == 200 and len(r.json()["peaks"]) == 512
 
