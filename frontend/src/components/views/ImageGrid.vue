@@ -3788,6 +3788,9 @@ async function removeFromGroup() {
       return;
     }
 
+    // Read once: another set can be opened while the stacks below are read.
+    const setId = selectionStore.selectedSet;
+
     // Build a fast lookup of id → grid image for stack info.
     const imageById = new Map(
       (allGridImages.value || [])
@@ -3856,16 +3859,7 @@ async function removeFromGroup() {
     try {
       // Remove from picture set (all affected IDs in parallel).
       await Promise.all(
-        [...idsToRemoveFromSet].map((id) =>
-          removePictureFromSet(selectionStore.selectedSet, id).catch((err) => {
-            // Expected when the picture was not in the set (the selection can
-            // span sets); log rather than drop it so a real failure is visible.
-            console.debug(
-              `Could not remove picture ${id} from set ${selectionStore.selectedSet}`,
-              err,
-            );
-          }),
-        ),
+        [...idsToRemoveFromSet].map((id) => removePictureFromSet(setId, id)),
       );
 
       // For expanded stacks: also remove the selected picture(s) from the

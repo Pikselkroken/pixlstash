@@ -256,6 +256,59 @@ describe("the Random sort (#3822)", () => {
   });
 });
 
+describe("removing a selection from the open set", () => {
+  async function openSet() {
+    await prepareGrid();
+    const selection = useSelectionStore();
+    selection.selectedCharacter = null;
+    selection.selectedSet = 5;
+    await flushPromises();
+    wrapper.vm.allGridImages = [
+      { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+    ];
+    wrapper.vm.selectedImageIds = [1];
+    return wrapper.vm.$.setupState;
+  }
+
+  it("takes a stack out of that set when another set is opened meanwhile", async () => {
+    const grid = await openSet();
+    const stack = Promise.withResolvers();
+    apiGet.mockImplementation((url) =>
+      String(url).endsWith("/stacks/7")
+        ? stack.promise
+        : Promise.resolve({ data: [] }),
+    );
+
+    const removing = grid.removeFromGroup();
+    useSelectionStore().selectedSet = 6;
+    stack.resolve({ data: { id: 7, picture_ids: [1, 2] } });
+    await removing;
+
+    expect(apiDelete.mock.calls.map(([url]) => url)).toEqual([
+      "/picture_sets/5/members/1",
+      "/picture_sets/5/members/2",
+    ]);
+  });
+
+  it("reports a refused removal, but not a picture that had already left", async () => {
+    const grid = await openSet();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    wrapper.vm.allGridImages = [{ id: 1, stack_id: null, tags: [] }];
+    const notice = () =>
+      useNoticeStore().notices.find((n) => n.key === "set-remove-pictures");
+
+    apiDelete.mockRejectedValue({ response: { status: 404 } });
+    await grid.removeFromGroup();
+    expect(apiDelete).toHaveBeenCalledTimes(1);
+    expect(notice()).toBeUndefined();
+
+    wrapper.vm.selectedImageIds = [1];
+    apiDelete.mockRejectedValue({ response: { status: 503 } });
+    await grid.removeFromGroup();
+    expect(notice()).toMatchObject({ level: "error" });
+  });
+});
+
 describe("the Scrapheap button's count", () => {
   // The pill names how many pictures Scrapheap takes. A collapsed stack's
   // cover stands for the whole stack, an opened one's tiles for themselves.
