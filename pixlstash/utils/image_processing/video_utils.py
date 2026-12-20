@@ -585,12 +585,22 @@ class VideoUtils:
         corrections = 0
         start = max(0.0, target_ms - margin)
         while True:
-            if not cap.set(cv2.CAP_PROP_POS_MSEC, start):
+            # The start is reached by opening the file again, not by a seek.
+            # On a WebM or MKV without an index, as a browser records one,
+            # OpenCV reports every seek done but does not move, or stops
+            # decoding, once frames have been read. A seek that fails or
+            # lands past its target backs off to here and reads forward.
+            if start == 0.0:
+                moved, how = cap.open(file_path), "reopening the file"
+            else:
+                moved, how = cap.set(cv2.CAP_PROP_POS_MSEC, start), "CAP_PROP_POS_MSEC"
+            if not moved:
                 logger.warning(
-                    "%s: the decoder refused a seek to %.0f ms "
-                    "(CAP_PROP_POS_MSEC), so the frame at %.0f ms is not read",
+                    "%s: the decoder refused a seek to %.0f ms (%s), so the "
+                    "frame at %.0f ms is not read",
                     file_path,
                     start,
+                    how,
                     target_ms,
                 )
                 return None

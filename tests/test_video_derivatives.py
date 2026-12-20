@@ -318,13 +318,42 @@ class _SeekRefused:
 
 
 def test_frame_at_gives_nothing_when_the_capture_refuses_the_seek(tmp_path):
-    """After ``first_frame_and_time`` has read two frames, a refused rewind
-    leaves the capture on the third, which is not the frame at 0 s."""
+    """After ``first_frame_and_time`` has read two frames, a refused seek
+    leaves the capture on the third, which is not the frame at 2 s."""
     clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
     cap = cv2.VideoCapture(clip)
     try:
         assert VideoUtils.first_frame_and_time(cap, clip) is not None
-        assert VideoUtils.frame_at(_SeekRefused(cap), clip, 0.0) is None
+        assert VideoUtils.frame_at(_SeekRefused(cap), clip, 2000.0) is None
+    finally:
+        cap.release()
+
+
+def _write_unindexed_mkv(tmp_path) -> str:
+    """A 30-frame MKV written to a pipe, as a browser records a WebM: no index
+    and no duration, so OpenCV reports a seek done but cannot move there."""
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    even = _write_clip(str(tmp_path / "even.mp4"), 30)
+    clip = tmp_path / "recorded.mkv"
+    cmd = [exe, "-y", "-loglevel", "error", "-i", even, "-c:v", "mpeg4"]
+    cmd += ["-q:v", "2", "-f", "matroska", "pipe:1"]
+    with clip.open("wb") as out:
+        subprocess.run(cmd, stdout=out, check=True)
+    return str(clip)
+
+
+def test_frame_at_finds_its_frame_after_reads_on_an_unindexed_recording(tmp_path):
+    """After ``first_frame_and_time`` has read two frames, frame_at goes back
+    to the start and reads forward, at 0 s and later alike, out of order."""
+    clip = _write_unindexed_mkv(tmp_path)
+    cap = VideoUtils.open_capture(clip)
+    try:
+        _, first_ms = VideoUtils.first_frame_and_time(cap, clip)
+        for target in (0, 900, 2500, 400, 0):
+            found = VideoUtils.frame_at(cap, clip, first_ms + target)
+            assert found is not None, target
+            assert abs(float(found[0].mean()) - _shade(target // 100)) < 4, target
     finally:
         cap.release()
 
