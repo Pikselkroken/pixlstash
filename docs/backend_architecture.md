@@ -2295,7 +2295,9 @@ on the same `plugin_install` steps. There is no second installer.
   library, the same reason `POST /studio/figures/install` polls.
 - **Which kinds load without a restart.** An image filter loads at once:
   `GET /pictures/plugins` calls `ImagePluginManager.reload()`, which rescans
-  the user folder. A captioning plugin needs a restart, because
+  the user folder. The grid reads that list each time a menu that offers
+  *Filters…* opens, so a filter shows there however its install ended, even
+  with the pane closed. A captioning plugin needs a restart, because
   `TaggerPluginManager` discovers user plugins at start-up only and its
   `reload()` rebuilds the instances it already has. A replaced package also
   needs one, since the old copy stays imported. So does a package that is new

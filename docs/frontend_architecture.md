@@ -857,7 +857,7 @@ That makes the gesture deliberately a beat late, which is why the tile carries a
 - Embeds `AddToEntityControl` (set/project in the chrome; one `face`-mode instance per detected face in the Faces panel), `StarRatingOverlay`, `ProgressOverlay`, and its own `CharacterEditor` for the create-person-from-a-face flow (#645). That editor is lightbox-hosted because the flow's state (target face, the trigger to refocus) is lightbox-local and must not outlive the lightbox. **Escape while that dialog is open is owned by a capture-phase document handler** (`onCreatePersonKeydownCapture`): `AppDialog` stops the event on its own subtree, so a focused field is already safe, but an Escape targeting `<body>` bubbles document → window into `handleKeydown` and would close the whole lightbox behind the dialog, and a bubble-phase guard cannot fix it because `CharacterEditor`'s own document listener has already flipped the flag by then. Same pattern as `ImageGridContextMenu`.
 - Receives `allImages` array from `ImageGrid` for filmstrip navigation.
 - Key props: `open`, `initialImageId`, `allImages`, `tagUpdate`, `availablePlugins`, `comfyuiProgress`, `guestScores`
-- Emits: `close`, `apply-score`, `set-guest-score`, `update-description`, `lightbox-change`, `added-to-set`, `set-project`, `run-plugin`, `run-recipe`, `use-as-input`
+- Emits: `close`, `apply-score`, `set-guest-score`, `update-description`, `lightbox-change`, `added-to-set`, `set-project`, `run-plugin`, `filters-menu-open` (its Filters menu opened, so `ImageGrid` reads the plugin list again), `run-recipe`, `use-as-input`
 
 #### Overlay side-panels (`views/`)
 The overlay's right-hand panels, extracted from `Lightbox.vue` so each owns its own markup and state:

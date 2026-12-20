@@ -730,12 +730,6 @@ export async function detectFaces(pictureIds, { sensitive = false } = {}) {
 }
 
 /**
- * Window event sent when a picture plugin was installed, so views that keep
- * the plugin list read it again.
- */
-export const PICTURE_PLUGINS_CHANGED_EVENT = "pixlstash:picture-plugins-changed";
-
-/**
  * List the installed picture plugins.
  * @returns {Promise<Object>} the response body, whose `plugins` is the list.
  */
