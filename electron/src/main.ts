@@ -45,8 +45,9 @@ import {
   devInterpreter,
   devPythonPath,
   devRepoRoot,
-  isStartupTimeout,
+  overlayMayBeAtFault,
 } from './backend/ServerProcess';
+import { SAFE_PATH } from './backend/pythonFlags';
 import {
   isPermissionRepairRequired,
   mkdirPrivateIfMissing,
@@ -1037,19 +1038,25 @@ async function startAndLoad(
   // Await teardown so the previous backend has released its port/files before
   // the new one binds (a restart must not race the old process).
   await serverProcess?.stop();
-  serverProcess = new ServerProcess((code) => {
-    if (!quitting) {
-      dialog.showErrorBox(
-        'PixlStash backend stopped',
-        `The PixlStash server exited unexpectedly (code ${code}). Check the log for details.`,
-      );
-    }
-  });
+  serverProcess = new ServerProcess(
+    (code) => {
+      if (!quitting) {
+        dialog.showErrorBox(
+          'PixlStash backend stopped',
+          `The PixlStash server exited unexpectedly (code ${code}). Check the log for details.`,
+        );
+      }
+    },
+    (upgrading) => sendPhase({ phase: upgrading ? 'upgrading' : 'starting' }),
+  );
+  const overlay = overlayFor(accel);
   const running = await serverProcess.start(
-    overlayFor(accel),
+    overlay,
     deviceFor(accel),
     recovery,
-    askKeepWaiting,
+    // A GPU runtime can hang, and then the fallback to the CPU is the way on:
+    // asking would hold it back. Without one, only the user can decide.
+    overlay ? undefined : askKeepWaiting,
   );
   // Setup reads the library folder through this server after the launch
   // returns, so where it is and how to authenticate to it outlive this
@@ -1129,14 +1136,10 @@ async function startWithOverlayFallback(
     // Permission failures and an unopenable library database are unrelated to
     // an accelerator: retrying on the CPU env fails identically and throws the
     // typed error away. Preserve the active overlay and let the caller offer
-    // the dedicated recovery dialog. A start that outlasted the health window
-    // with the server still running is slow, not broken (a long library
-    // upgrade), and a CPU retry would begin the same work again.
-    shouldFallback: (error) =>
-      !isPermissionRepairRequired(error) &&
-      !isVaultUnusable(error) &&
-      !isLibraryUnavailable(error) &&
-      !isStartupTimeout(error),
+    // the dedicated recovery dialog. A start that runs out of time does fall
+    // back: a GPU runtime can hang, and a library upgrade never runs out of
+    // time (ServerProcess holds the window open while the backend reports one).
+    shouldFallback: overlayMayBeAtFault,
   });
 }
 
@@ -1187,11 +1190,11 @@ async function startFromSetup(accel: Accel | null, navigate: boolean): Promise<v
 }
 
 /**
- * Ask, when the start window closes with the server still starting (a long
- * library upgrade), whether to keep waiting or quit. `settled` closes the box
- * when the start ends another way while it is up. It is attached to the window
- * when there is one: on macOS a box without a parent blocks the main process,
- * and with it the polling and the server's log pipes.
+ * Ask, when the start window closes with the server still starting (a library
+ * upgrade holds the window open), whether to keep waiting or quit. `settled`
+ * closes the box when the start ends another way while it is up. It is attached
+ * to the window when there is one: on macOS a box without a parent blocks the
+ * main process, and with it the polling and the server's log pipes.
  */
 async function askKeepWaiting(settled: AbortSignal): Promise<boolean> {
   const options: Electron.MessageBoxOptions = {
@@ -1199,7 +1202,7 @@ async function askKeepWaiting(settled: AbortSignal): Promise<boolean> {
     title: 'PixlStash',
     message: 'PixlStash is still starting',
     detail:
-      'The first start after an update can take several minutes while the library is upgraded. ' +
+      'A start can take several minutes on a slow computer or drive. ' +
       `The log shows the step it is on.\n\nFull log: ${serverLogPath()}`,
     buttons: ['Keep Waiting', 'Quit'],
     defaultId: 0,
@@ -2010,7 +2013,7 @@ function registerIpc(): void {
             execFileP(file, args, { ...options, env: backendEnv() }),
           ),
         recordInstallIdentity: () =>
-          execFileP(backendInterpreter(), ['-m', 'pixlstash.telemetry', serverConfigPath()], {
+          execFileP(backendInterpreter(), [SAFE_PATH, '-m', 'pixlstash.telemetry', serverConfigPath()], {
             env: backendEnv(),
             timeout: 30_000,
           }),
@@ -2398,16 +2401,36 @@ function registerIpc(): void {
     // installOverlay wipes the target directory first, and a backend running on
     // this overlay holds its DLLs open - on Windows that wipe fails outright.
     // Await teardown for the same reason changeBackendsLocation does.
-    if ((await manager.getActiveAccel()) === accel) {
+    const stopped = (await manager.getActiveAccel()) === accel;
+    if (stopped) {
       await serverProcess?.stop();
       serverProcess = null;
     }
-    await manager.installOverlay(
-      accel,
-      runtime,
-      (p) => mainWindow?.webContents.send('install:progress', p),
-      app.getVersion(),
-    );
+    try {
+      await manager.installOverlay(
+        accel,
+        runtime,
+        (p) => mainWindow?.webContents.send('install:progress', p),
+        app.getVersion(),
+      );
+    } catch (installError) {
+      // The stop above left no server: start one on what is still usable, the
+      // old overlay or, once the wipe has run, the bundled env.
+      if (stopped) {
+        try {
+          await startWithOverlayFallback(await activeOverlayAccel());
+        } catch (relaunchError) {
+          // The install's error is the one to report.
+          console.error(
+            `[overlay] backend did not start again after the failed ${accel} install: ${(relaunchError as Error).message}`,
+          );
+        }
+        // The start reloads the window, and can fail after it has, so the
+        // Settings page awaiting this call may be gone and cannot show the error.
+        dialog.showErrorBox('GPU acceleration install failed', (installError as Error).message);
+      }
+      throw installError;
+    }
     // If the freshly-installed overlay fails to start, fall back to CPU - the
     // just-downloaded dir is kept (only the active state is cleared), and the
     // state returned below is computed AFTER, so it reflects the real outcome.
@@ -2439,11 +2462,38 @@ function registerIpc(): void {
   ipcMain.handle('accel:remove', async (event, raw: unknown) => {
     requireAppRenderer(event, 'accel:remove');
     refuseAccelChangeInDev();
-    await manager.remove(requireAccel(raw));
-    // Relaunch on whatever remains active (another overlay or null). A remaining
-    // overlay that fails to start falls back to CPU; a null start failure
-    // rethrows to the IPC caller unchanged, as before.
-    await startWithOverlayFallback(await activeOverlayAccel());
+    const accel = requireAccel(raw);
+    // A backend running on this overlay holds its DLLs open, and on Windows the
+    // delete fails on them: stop it first, as accel:install does.
+    if ((await manager.getActiveAccel()) === accel) {
+      await serverProcess?.stop();
+      serverProcess = null;
+    }
+    let removeError: unknown;
+    try {
+      await manager.remove(accel);
+    } catch (e) {
+      removeError = e;
+    }
+    // Relaunch on whatever remains active (another overlay or null), after a
+    // failed delete too, since the stop above may have left no server. A
+    // remaining overlay that fails to start falls back to CPU; a null start
+    // failure rethrows to the IPC caller, except after a failed delete, whose
+    // error is the one reported.
+    try {
+      await startWithOverlayFallback(await activeOverlayAccel());
+      // The start reloaded the window, so the Settings page awaiting this call
+      // is gone and cannot show the error.
+      if (removeError) {
+        dialog.showErrorBox('GPU acceleration removal failed', (removeError as Error).message);
+      }
+    } catch (relaunchErr) {
+      if (!removeError) throw relaunchErr;
+      console.error(
+        `[overlay] backend did not start again after the failed ${accel} removal: ${(relaunchErr as Error).message}`,
+      );
+    }
+    if (removeError) throw removeError;
     return acceleratorState();
   });
 }
@@ -2514,7 +2564,7 @@ function runPython(
   app.dock?.hide();
   // Same interpreter and import path the backend gets, so a dev run drives this
   // checkout's code and either branch is exercisable without the bundled env.
-  const child = spawn(backendInterpreter(), argv, {
+  const child = spawn(backendInterpreter(), [SAFE_PATH, ...argv], {
     stdio: 'inherit',
     env: { ...backendEnv(), ...extraEnv },
   });

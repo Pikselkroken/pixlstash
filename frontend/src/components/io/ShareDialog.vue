@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { createToken } from '../../api/users'
 import { patchUserConfig } from '../../api/config'
 import { API_BASE_URL } from "../../utils/apiClient";
@@ -22,10 +22,28 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'update:embed-watermark', 'created'])
 
+// The last choice, remembered on this device. On until the owner unticks it:
+// shared copies leave without metadata by default too (#2417, #3143).
+const STRIP_METADATA_KEY = 'pixlstash:shareStripMetadata'
+function rememberedStrip() {
+  try {
+    return localStorage.getItem(STRIP_METADATA_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+// Formats the server can clean without touching the pixels. A HEIC/HEIF goes
+// out as a JPEG, which it can. Anything else (a video, a GIF) goes as stored.
+const STRIPPABLE_FORMATS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'])
+const canStrip = computed(
+  () => !props.resourceFormat || STRIPPABLE_FORMATS.has(props.resourceFormat.toLowerCase()),
+)
+
 const expiresAt = ref(null)
 const expiryError = ref('')
 const includeAttachments = ref(false)
 const watermark = ref(false)
+const stripMetadata = ref(true)
 const loading = ref(false)
 const token = ref('')
 const url = ref('')
@@ -37,6 +55,7 @@ function reset() {
   expiryError.value = ''
   includeAttachments.value = false
   watermark.value = props.embedWatermark
+  stripMetadata.value = rememberedStrip()
   loading.value = false
   token.value = ''
   url.value = ''
@@ -98,6 +117,7 @@ async function confirmCreate() {
           ? includeAttachments.value
           : false,
       watermark: watermark.value,
+      strip_metadata: canStrip.value && stripMetadata.value,
     })
     const tok = created?.token
     if (!tok) throw new Error('No token returned')
@@ -119,6 +139,14 @@ async function confirmCreate() {
           console.warn('Failed to persist the embed-watermark preference:', e)
         })
       emit('update:embed-watermark', watermark.value)
+    }
+
+    if (canStrip.value) {
+      try {
+        localStorage.setItem(STRIP_METADATA_KEY, stripMetadata.value ? 'on' : 'off')
+      } catch (e) {
+        console.warn('Failed to remember the remove-metadata choice:', e)
+      }
     }
 
     emit('created')
@@ -185,6 +213,29 @@ async function copyUrl() {
         density="compact"
         hide-details
       />
+      <v-checkbox
+        :model-value="canStrip && stripMetadata"
+        label="Remove location and generation data"
+        density="compact"
+        hide-details
+        :disabled="!canStrip"
+        @update:model-value="stripMetadata = $event"
+      />
+      <p v-if="!canStrip" class="share-dialog-hint">
+        PixlStash cannot remove metadata from
+        {{ resourceFormat.toUpperCase() }} files yet. This file is shared
+        exactly as stored, including any location it holds.
+      </p>
+      <p v-else-if="stripMetadata" class="share-dialog-hint">
+        Camera details, GPS position, the ComfyUI workflow, the prompt and
+        A1111 parameters are left out. The picture still shows the right way
+        up.
+        <!-- A gallery's downloads keep the original files, and the server
+             cannot clean these formats in them yet. -->
+        <template v-if="isGalleryMode()">
+          Videos, GIFs and HEIC photos in it are shared as stored.
+        </template>
+      </p>
 
       <p v-if="apiError" class="share-dialog-error">{{ apiError }}</p>
     </template>

@@ -9,11 +9,17 @@ import { Writable } from 'node:stream';
 import { existsSync } from 'node:fs';
 import { bundledFfmpeg, bundledInterpreter, isDevBackend, serverConfigPath, serverLogPath } from '../config';
 import {
+  isPermissionRepairRequired,
   parsePermissionRepairRequest,
   PermissionRepairRequiredError,
 } from './StartupPermissions';
-import { parseUnusableVaultReport, VaultUnusableError } from './VaultRecovery';
-import { LibraryUnavailableError, parseLibraryUnavailableReport } from './LibraryRecovery';
+import { isVaultUnusable, parseUnusableVaultReport, VaultUnusableError } from './VaultRecovery';
+import { SAFE_PATH } from './pythonFlags';
+import {
+  isLibraryUnavailable,
+  LibraryUnavailableError,
+  parseLibraryUnavailableReport,
+} from './LibraryRecovery';
 
 /**
  * One-shot authorisations carried into a relaunch, each standing for a native
@@ -76,23 +82,29 @@ export function devPythonPath(
 }
 
 /**
- * The backend's stdio, and the PIXLSTASH_DESKTOP_SHELL_FD value that names the
- * shell pipe in it. On macOS and Linux nothing else tells the backend this
- * process has died: a crash or SIGKILL skips the quit handlers, and a detached
- * backend is not in our process group. The kernel closes our end of the pipe
- * however we end, and the backend stops itself when it sees that
- * (listeners.py). Without the pipe the value is explicitly empty, so a
- * parent-shell value never names a file descriptor the backend was not given.
+ * The backend's stdio, and the values that tell the backend how to see this
+ * process die. Nothing else tells it: a crash or kill skips the quit handlers,
+ * a detached backend is not in our process group, and Windows does not end a
+ * child with its parent. On macOS and Linux PIXLSTASH_DESKTOP_SHELL_FD names a
+ * pipe whose end the kernel closes however we end; on Windows, which gets no
+ * pipe, PIXLSTASH_DESKTOP_SHELL_PID names this process for the backend to wait
+ * on. The backend stops itself when either says we are gone (listeners.py).
+ * The value not in use is explicitly empty, so a parent-shell value never names
+ * a descriptor or process the backend was not given.
  */
-export function backendStdio(platform: NodeJS.Platform): { stdio: IOType[]; shellFd: string } {
+export function backendStdio(platform: NodeJS.Platform): {
+  stdio: IOType[];
+  shellFd: string;
+  shellPid: string;
+} {
   return platform === 'win32'
-    ? { stdio: ['ignore', 'pipe', 'pipe'], shellFd: '' }
-    : { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], shellFd: '3' };
+    ? { stdio: ['ignore', 'pipe', 'pipe'], shellFd: '', shellPid: String(process.pid) }
+    : { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], shellFd: '3', shellPid: '' };
 }
 
 /**
  * Spawn the backend with the shell pipe where {@link backendStdio} puts it, and
- * tell the backend which descriptor that is.
+ * tell the backend how to see this process die.
  */
 export function spawnBackend(
   python: string,
@@ -100,9 +112,9 @@ export function spawnBackend(
   env: NodeJS.ProcessEnv,
   detached: boolean,
 ): ChildProcess {
-  const { stdio, shellFd } = backendStdio(process.platform);
+  const { stdio, shellFd, shellPid } = backendStdio(process.platform);
   const child = spawn(python, args, {
-    env: { ...env, PIXLSTASH_DESKTOP_SHELL_FD: shellFd },
+    env: { ...env, PIXLSTASH_DESKTOP_SHELL_FD: shellFd, PIXLSTASH_DESKTOP_SHELL_PID: shellPid },
     detached,
     stdio,
   });
@@ -176,23 +188,62 @@ async function stableLoopbackPort(): Promise<number> {
 
 /**
  * The backend was still running but had not answered /version when the start
- * window closed; the caller stops it. A slow start, such as a long library
- * upgrade, and not a broken GPU overlay.
+ * window closed; the caller stops it. A GPU runtime that hangs ends here, so the
+ * overlay fallback treats it like a crash. A library upgrade does not: the
+ * window is held open while one runs (see {@link UpgradeMarkerReader}).
  */
 export class StartupTimeoutError extends Error {
   constructor(timeoutMs: number, logPath: string) {
     super(
-      `PixlStash was still starting after ${timeoutMs / 1000} seconds, so it was stopped. ` +
-        'The first start after an update can take longer while the library is upgraded. ' +
-        'Quit and open PixlStash again to try once more; the log shows the step it was on.' +
+      `PixlStash did not finish starting within ${timeoutMs / 1000} seconds, so it was stopped. ` +
+        'The log shows the last step it reached.' +
         `\n\nFull log: ${logPath}`,
     );
     this.name = 'StartupTimeoutError';
   }
 }
 
-export function isStartupTimeout(error: unknown): error is StartupTimeoutError {
-  return error instanceof StartupTimeoutError;
+/**
+ * Whether a failed start may be the GPU overlay's fault, so a CPU retry can
+ * help. A refused file permission or a library that will not open fails the
+ * same way on the CPU, and the retry would throw away the typed error that
+ * offers the user a way out.
+ */
+export function overlayMayBeAtFault(error: unknown): boolean {
+  return (
+    !isPermissionRepairRequired(error) && !isVaultUnusable(error) && !isLibraryUnavailable(error)
+  );
+}
+
+/**
+ * The record the backend prints, on a line of its own, before it upgrades an
+ * existing library (`PIXLSTASH_LIBRARY_UPGRADE=started`) and after
+ * (`...=finished`). See pixlstash/upgrade_notice.py.
+ */
+export const LIBRARY_UPGRADE_PREFIX = 'PIXLSTASH_LIBRARY_UPGRADE=';
+
+/**
+ * Follows the upgrade record on one output stream. The output tail cannot: a
+ * long upgrade logs enough to push the record out of it. A chunk can end inside
+ * a line, so the unfinished line is kept for the next chunk, up to a length no
+ * record reaches.
+ */
+export class UpgradeMarkerReader {
+  private static readonly MAX_LINE = 4096;
+  private partial = '';
+
+  constructor(private readonly onChange: (upgrading: boolean) => void) {}
+
+  push(chunk: Buffer | string): void {
+    const lines = (this.partial + chunk.toString()).split('\n');
+    this.partial = lines.pop() ?? '';
+    if (this.partial.length > UpgradeMarkerReader.MAX_LINE) this.partial = '';
+    for (const line of lines) {
+      const record = line.trim();
+      if (record === `${LIBRARY_UPGRADE_PREFIX}started`) this.onChange(true);
+      else if (record === `${LIBRARY_UPGRADE_PREFIX}finished`) this.onChange(false);
+    }
+  }
 }
 
 /**
@@ -204,16 +255,19 @@ export function isStartupTimeout(error: unknown): error is StartupTimeoutError {
  * window with its preload bridge, so it must echo the per-launch nonce that
  * only our child was given in its environment.
  *
- * When `timeoutMs` has passed it asks `keepWaiting`, and polls again only after
- * the answer: yes gives another `timeoutMs`, no rejects with a
- * {@link StartupTimeoutError} naming `logPath`.
+ * While `keepWaiting()` is true the deadline moves on with the clock, so a
+ * library upgrade is never cut off and the server still has the whole window
+ * once the upgrade ends. When `timeoutMs` has passed without one it asks
+ * `askAtDeadline`, and polls again only after the answer: yes gives another
+ * `timeoutMs`, no rejects with a {@link StartupTimeoutError} naming `logPath`.
  */
 export function pollHealth(
   url: string,
   timeoutMs: number,
   nonce: string,
   logPath: string,
-  keepWaiting: () => Promise<boolean> = async () => false,
+  keepWaiting: () => boolean = () => false,
+  askAtDeadline: () => Promise<boolean> = async () => false,
 ): Promise<void> {
   let deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
@@ -250,8 +304,9 @@ export function pollHealth(
       req.setTimeout(2000, () => req.destroy());
     };
     const retry = () => {
+      if (keepWaiting()) deadline = Math.max(deadline, Date.now() + timeoutMs);
       if (Date.now() > deadline) {
-        keepWaiting().then((wait) => {
+        askAtDeadline().then((wait) => {
           if (!wait) {
             reject(new StartupTimeoutError(timeoutMs, logPath));
             return;
@@ -476,7 +531,15 @@ export class ServerProcess {
   /** Aborted when the start in flight ends, or by stop(); see `start`. */
   private startSettled: AbortController | null = null;
 
-  constructor(private readonly onExit?: (code: number | null) => void) {}
+  /**
+   * @param onExit Called when the backend dies after a healthy start.
+   * @param onUpgrade Called when the backend starts (true) or ends (false) a
+   *   library upgrade during start-up.
+   */
+  constructor(
+    private readonly onExit?: (code: number | null) => void,
+    private readonly onUpgrade?: (upgrading: boolean) => void,
+  ) {}
 
   get info(): RunningServer | null {
     return this.running;
@@ -488,7 +551,7 @@ export class ServerProcess {
    * PYTHONPATH so its torch/onnxruntime shadow the bundled CPU build. `null`
    * runs the bundled CPU/Metal env as-is.
    *
-   * `keepWaiting` is asked when the start window closes with the backend still
+   * `askAtDeadline` is asked when the start window closes with the backend still
    * running; true waits another window. Its signal aborts once the start has
    * succeeded or failed, so a question still on screen can be closed.
    */
@@ -496,7 +559,7 @@ export class ServerProcess {
     overlayDir: string | null,
     device?: string,
     recovery: StartupRecovery = {},
-    keepWaiting: (settled: AbortSignal) => Promise<boolean> = async () => false,
+    askAtDeadline: (settled: AbortSignal) => Promise<boolean> = async () => false,
   ): Promise<RunningServer> {
     const python = isDevBackend() ? devInterpreter() : bundledInterpreter();
     if (!existsSync(python)) {
@@ -561,7 +624,7 @@ export class ServerProcess {
     // server's config. A standalone pip/Docker server (launched without
     // --server-config) keeps using the plain `pixlstash` config, so the two
     // installs stay fully separate and never read or clobber each other.
-    const args = ['-m', 'pixlstash.app', '--server-config', serverConfigPath()];
+    const args = [SAFE_PATH, '-m', 'pixlstash.app', '--server-config', serverConfigPath()];
 
     // Normally we detach the backend into its own process group so we can take
     // down the whole tree with one signal. But under the dev supervisor
@@ -583,6 +646,22 @@ export class ServerProcess {
     const tail = new OutputTail();
     this.child.stdout?.on('data', (c) => tail.push(c));
     this.child.stderr?.on('data', (c) => tail.push(c));
+
+    // While the backend says it is upgrading the library, the start window is
+    // held open: stopping an upgrade leaves the library at its old version, so
+    // the next start would only begin it again. A crash still ends the wait at
+    // once (startupCrash below). Quit stops the backend and then exits the app;
+    // a stop() also lets the window close again.
+    let upgrading = false;
+    const onUpgradeRecord = (value: boolean) => {
+      if (value === upgrading) return;
+      upgrading = value;
+      this.onUpgrade?.(value);
+    };
+    const stdoutRecords = new UpgradeMarkerReader(onUpgradeRecord);
+    const stderrRecords = new UpgradeMarkerReader(onUpgradeRecord);
+    this.child.stdout?.on('data', (c) => stdoutRecords.push(c));
+    this.child.stderr?.on('data', (c) => stderrRecords.push(c));
 
     // If the process dies before it is healthy, reject startup immediately
     // instead of waiting out the health-check window.
@@ -612,15 +691,24 @@ export class ServerProcess {
     // stopped start's poll runs on to its deadline.
     const settled = new AbortController();
     this.startSettled = settled;
-    const askKeepWaiting = async () =>
-      !settled.signal.aborted && (await keepWaiting(settled.signal));
+    const askUnlessSettled = async () =>
+      !settled.signal.aborted && (await askAtDeadline(settled.signal));
     try {
       // The first launch loads torch and runs startup checks; allow a generous
-      // window. /version is auth-excluded so it answers as soon as uvicorn
-      // binds. Race it against an early exit so a crashing backend reports at
-      // once rather than after the full timeout.
+      // window, held open during a library upgrade. /version is auth-excluded
+      // so it answers as soon as uvicorn binds. Race it against an early exit
+      // so a crashing backend reports at once rather than after the full
+      // timeout.
+      const keepWaiting = () => upgrading && !this.exited && !this.stopping;
       await Promise.race([
-        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), askKeepWaiting),
+        pollHealth(
+          `${url}/version`,
+          120_000,
+          healthNonce,
+          serverLogPath(),
+          keepWaiting,
+          askUnlessSettled,
+        ),
         startupCrash,
       ]);
     } catch (e) {

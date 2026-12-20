@@ -15,8 +15,10 @@ import json
 import tempfile
 
 import pytest
+from sqlalchemy import inspect as sa_inspect
 from sqlmodel import select
 
+from pixlstash.database import _HASH_SKIP_COLS
 from pixlstash.db_models import (
     Character,
     Face,
@@ -29,6 +31,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
+from pixlstash.tasks.text_embedding_task import TextEmbeddingTask
 from tests.utils import wipe_tables
 
 
@@ -101,6 +104,67 @@ def test_picture_description_change_changes_hash(server):
         "Picture-column mutation must produce a new metadata_hash; "
         f"got identical hashes before={initial!r} after={after!r}"
     )
+
+
+def test_description_change_clears_text_embedding(server):
+    """Search reads a description only through its text embedding, so an edit
+    must clear it for the finder to embed the new text. Other edits keep it."""
+    pic = _add_picture(server)
+    stored = b"\x01" * 16
+
+    def _set(session, **fields):
+        p = session.get(Picture, pic.id)
+        for name, value in fields.items():
+            setattr(p, name, value)
+        session.commit()
+
+    def _embedding():
+        return server.vault.db.run_immediate_read_task(
+            lambda s: s.get(Picture, pic.id).text_embedding
+        )
+
+    server.vault.db.run_task(_set, description="old")
+    server.vault.db.run_task(_set, text_embedding=stored)
+    assert _embedding() == stored
+
+    server.vault.db.run_task(_set, description="old", score=3)
+    assert _embedding() == stored, "an unchanged description keeps the embedding"
+
+    server.vault.db.run_task(_set, description="a red bicycle")
+    assert _embedding() is None, "an edited description must clear the embedding"
+
+
+def test_embedding_of_a_replaced_description_is_not_stored(server):
+    """An edit that lands while a batch encodes the old text keeps the
+    embedding empty, so the finder embeds the new text next."""
+    pic = _add_picture(server)
+    stored = b"\x02" * 16
+
+    def _set_description(session, text):
+        session.get(Picture, pic.id).description = text
+        session.commit()
+
+    class _Workflow:
+        def __init__(self, edit_to=None):
+            self.edit_to = edit_to
+
+        def encode(self, pictures):
+            if self.edit_to is not None:
+                server.vault.db.run_task(_set_description, self.edit_to)
+            return [stored for _ in pictures]
+
+    def _run(workflow):
+        snapshot = server.vault.db.run_immediate_read_task(
+            lambda s: s.get(Picture, pic.id)
+        )
+        TextEmbeddingTask(server.vault.db, workflow, [snapshot])._run_task()
+        return server.vault.db.run_immediate_read_task(
+            lambda s: s.get(Picture, pic.id).text_embedding
+        )
+
+    server.vault.db.run_task(_set_description, "old caption")
+    assert _run(_Workflow(edit_to="a red bicycle")) is None
+    assert _run(_Workflow()) == stored, "an unchanged description is stored"
 
 
 # ---------------------------------------------------------------------------
@@ -268,3 +332,52 @@ def test_face_character_assignment_changes_hash(server):
         "Re-assigning a face's character_id must change the picture's "
         f"metadata_hash; got identical before={before!r} after={after!r}."
     )
+
+
+# ---------------------------------------------------------------------------
+# Which Picture columns the hash covers
+# ---------------------------------------------------------------------------
+
+# Every Picture column the hash covers. The rest must be in _HASH_SKIP_COLS:
+# a value PixlStash recalculates on its own goes there, since a background
+# rewrite of it would make a picture nobody changed differ from its snapshot.
+# A new Picture column goes in one or the other.
+_HASHED_PICTURE_COLUMNS = frozenset(
+    {
+        "comfyui_loras",
+        "comfyui_models",
+        "comfyui_positive_prompt",
+        "deleted",
+        "deleted_at",
+        "description",
+        "description_file",
+        "description_file_mtime",
+        "favourite",
+        "format",
+        "height",
+        "import_source_folder",
+        "imported_at",
+        "is_video",
+        "library_id",
+        "orientation",
+        "original_file_name",
+        "pending_character_id",
+        "project_id",
+        "reference_folder_id",
+        "run_workflow_id",
+        "run_workflow_version",
+        "score",
+        "size_bytes",
+        "source_picture_id",
+        "stack_id",
+        "stack_position",
+        "tags_file",
+        "tags_file_mtime",
+        "width",
+    }
+)
+
+
+def test_every_picture_column_is_hashed_or_skipped():
+    columns = {attr.key for attr in sa_inspect(Picture).column_attrs}
+    assert columns - _HASH_SKIP_COLS == _HASHED_PICTURE_COLUMNS
