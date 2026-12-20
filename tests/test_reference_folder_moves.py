@@ -348,6 +348,41 @@ def test_the_first_scan_indexes_a_file_still_settling(server, tmp_path):
     assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
 
 
+def test_a_file_that_settles_during_the_scan_is_picked_up_next(
+    server, tmp_path, monkeypatch
+):
+    """The scan leaves a young file for the rescan its last write wakes. Wrong if
+    a wake that comes while the scan still runs is lost under the scan's own
+    stamp: the picture then stays out of the library for the five minutes until
+    the routine rescan."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(
+        os.path.join(folder_dir, "arriving.png"), (10, 20, 30), settled=False
+    )
+    match_moved_paths = ReferenceFolderScanTask._match_moved_paths
+
+    def _settle_and_wake(*args):
+        # A slow scan: the quiet time passes, and the watcher calls in.
+        old = time.time() - 600
+        os.utime(path, (old, old))
+        server.vault._on_reference_folder_fs_changed(folder_id)
+        return match_moved_paths(*args)
+
+    with monkeypatch.context() as slow_scan:
+        slow_scan.setattr(
+            ReferenceFolderScanTask, "_match_moved_paths", _settle_and_wake
+        )
+        _run_scan(server, folder_id, folder_dir)
+    assert _pictures(server, folder_dir) == []
+
+    due = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN].find_task()
+    assert due is not None, "the wake was lost, so no scan is due"
+    assert due.params["folder_id"] == folder_id
+    due._run_task()
+    assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
+
+
 def test_a_new_file_dated_in_the_future_is_indexed(server, tmp_path, monkeypatch):
     """A camera with a wrong clock dates its files ahead. Wrong if the scan
     waits for that date instead of for the copy to settle."""

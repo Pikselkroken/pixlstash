@@ -102,6 +102,12 @@ _ROOT_INTERNAL_DIRS = ROOT_INTERNAL_DIRS
 _ROOT_SETTLE_S = 60.0
 
 
+# Stands in for the watcher's 0.0 in ``last_scanned`` while the scan it woke runs:
+# still long overdue, so a scan that never finishes is retried, but told apart
+# from a wake that comes while the scan is running.
+_WAKE_TAKEN = 1.0
+
+
 def _last_write(path: str) -> float:
     """When *path* was last written, for the settle checks.
 
@@ -303,6 +309,9 @@ class ReferenceFolderScanTask(BaseTask):
             rf = session.get(ReferenceFolder, folder_id)
             if rf is None:
                 return None
+            if rf.last_scanned == 0.0:
+                rf.last_scanned = _WAKE_TAKEN
+                session.commit()
             return (
                 rf.tags_suffix,
                 rf.description_suffix,
@@ -2011,7 +2020,9 @@ class ReferenceFolderScanTask(BaseTask):
             if rf is None:
                 return
             rf.status = status
-            if update_last_scanned:
+            # A wake that came while this scan ran may be for a file it left to
+            # settle, so the folder stays due.
+            if update_last_scanned and rf.last_scanned != 0.0:
                 rf.last_scanned = time.time()
             if clear_pending_reimport:
                 rf.pending_reimport = False
