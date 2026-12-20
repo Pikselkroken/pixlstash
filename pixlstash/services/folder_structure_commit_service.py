@@ -984,13 +984,11 @@ def local_import_pictures(
             # the tagger under the sentinel, as the scan's `_insert_pictures` does.
             for pic in built:
                 sidecar_tags = getattr(pic, "_sidecar_tags", None)
-                if sidecar_tags:
-                    session.add_all(
-                        Tag(picture_id=pic.id, tag=tag, source=TAG_SOURCE_HUMAN)
-                        for tag in sidecar_tags
-                    )
-                else:
-                    session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
+                source = TAG_SOURCE_HUMAN if sidecar_tags else None
+                session.add_all(
+                    Tag(picture_id=pic.id, tag=tag, source=source)
+                    for tag in sidecar_tags or [TAG_PENDING_SENTINEL]
+                )
             session.commit()
             return [pic.id for pic in built] + list(taken.values())
 
