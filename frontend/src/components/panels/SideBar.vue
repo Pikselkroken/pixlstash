@@ -4749,8 +4749,10 @@ watch(
       return;
     }
 
+    // The reference may have been restored before the list was read, so it
+    // may name a person who has since been deleted.
     if (hasCharacters && selectedSort === SIMILARITY_SORT_KEY) {
-      if (!similarityCharacterModel.value) {
+      if (!chars.some((char) => char.id === similarityCharacterModel.value)) {
         similarityCharacterModel.value = chars[0].id;
       }
     }

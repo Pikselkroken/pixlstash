@@ -80,7 +80,7 @@ beforeEach(() => {
  * Mount the sidebar with the people list held back, set a likeness sort the
  * way the detached window does after mount, then let the list arrive.
  */
-async function likenessSortThenPeople(rows) {
+async function likenessSortThenPeople(rows, reference = 6) {
   let releasePeople;
   const people = new Promise((resolve) => {
     releasePeople = () => resolve({ data: rows });
@@ -103,7 +103,7 @@ async function likenessSortThenPeople(rows) {
   });
   const sortStore = useSortStore();
   sortStore.selectedSort = "CHARACTER_LIKENESS";
-  sortStore.selectedSimilarityCharacter = 6;
+  sortStore.selectedSimilarityCharacter = reference;
   // The sidebar's first read of its lists, as on start-up.
   const reading = useEntityListsStore().refresh("characters");
   for (let i = 0; i < 5; i += 1) await flushPromises();
@@ -121,6 +121,12 @@ describe("a likeness sort set before the people list arrives", () => {
     const sortStore = await likenessSortThenPeople(PEOPLE);
     expect(sortStore.selectedSort).toBe("CHARACTER_LIKENESS");
     expect(sortStore.selectedSimilarityCharacter).toBe(6);
+  });
+
+  it("replaces a person who is no longer in the list", async () => {
+    const sortStore = await likenessSortThenPeople(PEOPLE, 9);
+    expect(sortStore.selectedSort).toBe("CHARACTER_LIKENESS");
+    expect(sortStore.selectedSimilarityCharacter).toBe(4);
   });
 
   it("falls back to date order when the library has no people", async () => {
