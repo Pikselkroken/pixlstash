@@ -4,7 +4,8 @@ import { setActivePinia, createPinia } from "pinia";
 
 import { useFilterStore } from "../stores/useFilterStore.js";
 import { useGridScoring } from "./useGridScoring.js";
-import { applyScores } from "../api/pictures";
+import { applyScores, submitGuestScores } from "../api/pictures";
+import { useNoticeStore } from "../stores/useNoticeStore.js";
 
 vi.mock("../api/pictures", () => ({
   applyScores: vi.fn(() => Promise.resolve()),
@@ -30,6 +31,8 @@ function makeHarness() {
     );
   });
   const skipNextWsRefresh = ref(false);
+  const guestConsentState = ref(null);
+  const guestScoreMap = ref(new Map());
   const scoring = useGridScoring({
     backendUrl: "",
     allGridImages,
@@ -45,8 +48,8 @@ function makeHarness() {
     skipNextWsRefresh,
     gridContainer: ref(null),
     guestSessionId: ref(null),
-    guestConsentState: ref(null),
-    guestScoreMap: ref(new Map()),
+    guestConsentState,
+    guestScoreMap,
     guestConsentBannerVisible: ref(false),
     pendingGuestScoreIntent: ref(null),
     emit: vi.fn(),
@@ -57,7 +60,14 @@ function makeHarness() {
     updateVisibleThumbnails: vi.fn(),
     removeImagesById,
   });
-  return { scoring, allGridImages, removeImagesById, skipNextWsRefresh };
+  return {
+    scoring,
+    allGridImages,
+    removeImagesById,
+    skipNextWsRefresh,
+    guestConsentState,
+    guestScoreMap,
+  };
 }
 
 beforeEach(() => {
@@ -119,5 +129,28 @@ describe("a rating the server refuses", () => {
     expect(await h.scoring.applyScore({ id: 2 }, 4)).toBe(false);
     expect(h.skipNextWsRefresh.value).toBe(false);
     expect(h.allGridImages.value.find((i) => i.id === 2).score).toBe(0);
+  });
+});
+
+// A server with too many visitors refuses new ones, and a link can be revoked.
+describe("a visitor's rating the server refuses", () => {
+  it.each([
+    ["a click", "accepted", null],
+    ["the click that accepted the cookie", null, "handleGuestConsentAccepted"],
+    ["the click that refused the cookie", null, "handleGuestConsentRejected"],
+  ])("puts the old stars back and says so after %s", async (_, state, answer) => {
+    const h = makeHarness();
+    h.guestConsentState.value = state;
+    h.guestScoreMap.value = new Map([[1, 2]]);
+    submitGuestScores.mockRejectedValueOnce(new Error("refused"));
+
+    h.scoring.setGuestScore({ id: 1 }, 4);
+    if (answer) h.scoring[answer]();
+    expect(h.guestScoreMap.value.get(1)).toBe(4);
+
+    await vi.waitFor(() =>
+      expect(useNoticeStore().notices.map((n) => n.key)).toEqual(["score-set"]),
+    );
+    expect(h.guestScoreMap.value.get(1)).toBe(2);
   });
 });

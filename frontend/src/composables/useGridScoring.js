@@ -112,6 +112,31 @@ export function useGridScoring({
     await submitGuestScores(payload);
   }
 
+  function _showGuestScore(id, score) {
+    const updated = new Map(guestScoreMap.value);
+    if (score === undefined) updated.delete(id);
+    else updated.set(id, score);
+    guestScoreMap.value = updated;
+  }
+
+  /** Show a guest's stars at once, and put the old ones back on a refusal. */
+  async function _saveGuestScore(id, newScore, setCookie) {
+    const before = guestScoreMap.value.get(id);
+    _showGuestScore(id, newScore);
+    try {
+      await _submitGuestScores({ [String(id)]: newScore }, setCookie);
+    } catch (err) {
+      console.error("Failed to submit guest score:", id, newScore, err);
+      // A newer click on the same picture has its own request to answer for it.
+      if (guestScoreMap.value.get(id) === newScore) _showGuestScore(id, before);
+      noticeStore.error(`Couldn't set that score. ${errorDetail(err)}`, {
+        key: "score-set",
+      });
+      return;
+    }
+    if (isScoreSortActive()) debouncedFetchAllGridImages({ force: true });
+  }
+
   function setGuestScore(img, n) {
     const currentScore = guestScoreMap.value.get(img.id) ?? null;
     const newScore = toggleScore(currentScore, n);
@@ -123,21 +148,11 @@ export function useGridScoring({
       return;
     }
 
-    // Optimistic local update
-    const updated = new Map(guestScoreMap.value);
-    updated.set(img.id, newScore);
-    guestScoreMap.value = updated;
-
-    const setCookie = guestConsentState.value === "accepted";
-    _submitGuestScores({ [String(img.id)]: newScore }, setCookie)
-      .then(() => {
-        if (isScoreSortActive()) {
-          debouncedFetchAllGridImages({ force: true });
-        }
-      })
-      .catch((err) => {
-        console.error("Failed to submit guest score:", err);
-      });
+    void _saveGuestScore(
+      img.id,
+      newScore,
+      guestConsentState.value === "accepted",
+    );
   }
 
   async function handleGuestConsentAccepted() {
@@ -148,19 +163,7 @@ export function useGridScoring({
     // keeping the session_id only in memory is sufficient for the current visit.
     const intent = pendingGuestScoreIntent.value;
     pendingGuestScoreIntent.value = null;
-    if (intent) {
-      const updated = new Map(guestScoreMap.value);
-      updated.set(intent.img.id, intent.newScore);
-      guestScoreMap.value = updated;
-      await _submitGuestScores(
-        { [String(intent.img.id)]: intent.newScore },
-        true,
-      )
-        .then(() => {
-          if (isScoreSortActive()) debouncedFetchAllGridImages({ force: true });
-        })
-        .catch((err) => console.error("Failed to submit guest score:", err));
-    }
+    if (intent) await _saveGuestScore(intent.img.id, intent.newScore, true);
   }
 
   function handleGuestConsentRejected() {
@@ -170,16 +173,7 @@ export function useGridScoring({
     // brand-new session with no connection to these scores.
     const intent = pendingGuestScoreIntent.value;
     pendingGuestScoreIntent.value = null;
-    if (intent) {
-      const updated = new Map(guestScoreMap.value);
-      updated.set(intent.img.id, intent.newScore);
-      guestScoreMap.value = updated;
-      _submitGuestScores({ [String(intent.img.id)]: intent.newScore }, false)
-        .then(() => {
-          if (isScoreSortActive()) debouncedFetchAllGridImages({ force: true });
-        })
-        .catch((err) => console.error("Failed to submit guest score:", err));
-    }
+    if (intent) void _saveGuestScore(intent.img.id, intent.newScore, false);
   }
 
   async function fetchGuestScores() {
