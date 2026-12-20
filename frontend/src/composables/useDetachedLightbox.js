@@ -164,15 +164,13 @@ export function useDetachedLightbox({
   // Main window: the selection a display-2 cursor move made, which must not
   // be sent back as a new picture to show (a stack member selects its cover).
   let selectedByCursor = null;
-  // Main window: the `?listing=` display 2 was last sent.
-  let sentListing = null;
 
   /** Where a picture opens on display 2, and that window's URL for it. */
   function display2Location(id) {
     const query = { ...viewQuery(route.query), overlay: String(id) };
     const listing = listingQuery();
     if (listing) query.listing = listing;
-    sentListing = listing;
+    store.sentListing = listing;
     const location = { path: route.path, query };
     const href = router.resolve({
       ...location,
@@ -306,7 +304,7 @@ export function useDetachedLightbox({
     if (message.type === "here" && message.id != null) {
       // A filter, search or sort change made while display 2 loaded found no
       // window to send to: it goes now, on the picture display 2 answered on.
-      if (store.detached && listingQuery() !== sentListing) {
+      if (store.detached && listingQuery() !== store.sentListing) {
         openOnDisplay2(message.id);
       }
       const ids = selectedImageIds.value || [];
@@ -338,7 +336,17 @@ export function useDetachedLightbox({
   let removeGuard = null;
   onMounted(() => {
     store.setHandler(handle);
-    if (!store.isLightboxWindow) return;
+    if (!store.isLightboxWindow) {
+      // Models and Workflows set filters while no grid is up to send them.
+      if (
+        store.live &&
+        store.shownId != null &&
+        listingQuery() !== store.sentListing
+      ) {
+        openOnDisplay2(store.shownId);
+      }
+      return;
+    }
     removeGuard = router.beforeEach((to) => {
       if (to.query?.window === "lightbox") return true;
       store.sendNavigate(to.fullPath);
@@ -378,7 +386,7 @@ export function useDetachedLightbox({
       if (!open) window.close();
     });
   } else {
-    sentListing = listingQuery();
+    if (!store.detached) store.sentListing = listingQuery();
     // A single selection in the grid follows onto display 2 while it is up.
     watch(selectedImageIds, (ids) => {
       if (!store.detached || !store.live || ids?.length !== 1) return;

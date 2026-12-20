@@ -103,6 +103,11 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
   /** Main window: the picture the detached window shows. */
   const shownId = ref(null);
   /**
+   * Main window: the `?listing=` display 2 was last sent. Kept here because
+   * the grid, which sends it, is unmounted while another workspace is open.
+   */
+  const sentListing = ref(null);
+  /**
    * Main window: counts each picture this window sends to display 2, so the
    * title bar's pill can flash. Steps taken on display 2 itself do not count.
    */
@@ -314,6 +319,7 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     detached,
     live,
     shownId,
+    sentListing,
     showCount,
     connect,
     setHandler,

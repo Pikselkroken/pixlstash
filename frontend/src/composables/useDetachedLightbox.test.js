@@ -216,6 +216,18 @@ describe("the filmstrip lists what the main grid lists (#3886)", () => {
     expect(carriedListing(show)).toEqual({ tagFilter: ["boat"] });
   });
 
+  it("sends a filter set on another workspace once the grid is back", async () => {
+    const first = mountMain();
+    // Models or Workflows opens: the grid is unmounted, display 2 stays up.
+    first.wrapper.unmount();
+    useFilterStore().comfyuiLoraFilter = ["boat-lora"];
+    const { show } = mountMain({ answered: false });
+    await nextTick();
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(show.mock.lastCall[0].query.overlay).toBe("10");
+    expect(carriedListing(show)).toEqual({ comfyuiLoraFilter: ["boat-lora"] });
+  });
+
   it("sends nothing when no Lightbox window is up", async () => {
     const { store, show } = mountMain({ answered: false });
     useFilterStore().tagFilter = ["boat"];
