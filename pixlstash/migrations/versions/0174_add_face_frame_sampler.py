@@ -11,7 +11,7 @@ Schema-only and additive. An older build writes NULL, which is right for it,
 since it still reads frames by number.
 
 Revision ID: 0174_add_face_frame_sampler
-Revises: 0170_add_skin_detail_paint
+Revises: 0171_add_tagger_adds_to_captions
 Create Date: 2026-12-19 00:00:00.000000
 
 """
@@ -23,7 +23,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "0174_add_face_frame_sampler"
-down_revision: Union[str, None] = "0170_add_skin_detail_paint"
+down_revision: Union[str, None] = "0171_add_tagger_adds_to_captions"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

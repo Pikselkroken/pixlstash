@@ -49,6 +49,7 @@ from ._models import (
     RestoreReport,
     ReusedIdError,
     _SUPPORTED_RESOURCE_TYPES,
+    failure_detail,
 )
 from .schema_upgrade import snapshot_engine
 
@@ -338,7 +339,7 @@ class ResourceRestoreMixin:
             except Exception as exc:
                 self._emit_lifecycle(
                     EventType.RESTORE_FAILED,
-                    {**started_payload, "error": str(exc)},
+                    {**started_payload, "error": failure_detail(exc)},
                 )
                 raise
         finally:
@@ -458,7 +459,7 @@ class ResourceRestoreMixin:
                                 msg,
                                 exc_info=True,
                             )
-                            total.errors.append(msg)
+                            total.errors.append(f"{rtype}/{rid}: {failure_detail(exc)}")
                 finally:
                     try:
                         os.remove(upgraded_snapshot)
@@ -483,7 +484,7 @@ class ResourceRestoreMixin:
             except Exception as exc:
                 self._emit_lifecycle(
                     EventType.RESTORE_FAILED,
-                    {**started_payload, "error": str(exc)},
+                    {**started_payload, "error": failure_detail(exc)},
                 )
                 raise
         finally:

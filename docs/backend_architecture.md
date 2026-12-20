@@ -899,7 +899,7 @@ Public guest scoring and shared-link endpoints.
 | PUT    | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Save a person's body freckles on a picture                    |
 | DELETE | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Delete a person's body freckles on a picture                  |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
-| POST   | /api/v1/pictures/{picture_id}/skin-detail/redraw                              | characters      | Draw a skin-detail result again, in place, from its original  |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/versions                            | characters      | The pictures in a stack made from the same original           |
 | GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
 | GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
 | POST   | /api/v1/projects                                                              | projects        | Create a project                                              |
@@ -1492,7 +1492,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `PROMPT_MATCH` | GPU | `MissingPromptMatchFinder` | Whether a picture with a prompt looks like it at all (§26); text side of CLIP only, the image embedding is the stored one |
 | `OCR` | GPU | `MissingOcrFinder` | Reads the text in pictures with `text_score >= OCR_MIN_TEXT_SCORE` (0.01 — the scorer's hard gates do the selecting, returning exactly 0.0 for 98% of a library, so the constant only has to clear zero) into `Picture.ocr_text` / `ocr_words` (#1197). Florence-2 `<OCR_WITH_REGION>` via `InferenceEngine.read_text`, sharing the captioning model; it boxes lines, and each word gets the share of its line's box its characters take. Run on the picture as displayed (EXIF applied), so boxes are fractions of the displayed picture. `""` marks read-with-nothing, and a picture whose file could not be opened; a picture on an unplugged drive is held instead (`hold_if_unreachable`), and the finder and the progress count leave it out until the drive is back; a batch the reader returns nothing for fails the task and writes nothing, so a model that is not loaded or ran out of memory leaves the pictures for a later sweep. Reading is not tied to the captioning switch: `read_text` loads Florence-2 itself, so a library with captioning off or still captioning is read all the same, and the GPU queue plus `TaskPriority.LOW` keep a background read behind captioning. A failed task defers its pictures for the session (the `MissingCheckpointHashFinder` pattern), so a reader that cannot load is not handed the same batch every cycle. The probe reads `ix_picture_ocr_unread` (`ocr_text, deleted, text_score WHERE ocr_text IS NULL`), most text first so a batch holds pages of similar length. The VRAM gate is charged captioning's estimate times the three beams reading decodes with, and an out-of-memory error is re-raised to the runner's retry instead of falling back to CPU. Pictures are read at 1024 px on the long side, so body text on a large screenshot or photographed page can be too small to survive: such a picture is stored as read with nothing found and is not retried. `depends_on=[TEXT_SCORE]` only: the planner holds a finder until every finder it depends on reports no work left, so depending on `DESCRIPTION` as well meant no picture was read until the whole library was captioned. `POST /pictures/{id}/text/read` submits an URGENT task directly and keeps the stored text until that read succeeds; a rotate (`apply_orientation`) clears them too. Completion emits `pictures_changed` with `fields: ["ocr_text"]`. |
 | `COLOUR_SHARES` | CPU | `MissingColourSharesFinder` | Computes `picture.colour_shares` (#2151): twelve swatch shares that add to 100, each pixel of the stored thumbnail counted toward its nearest swatch centre in CIELAB (`pixlstash/utils/image_processing/colour_shares.py`). Probe `ix_picture_colour_shares_missing`; an unreadable thumbnail leaves the row NULL and the picture in the unprocessable-image registry (#585), pinned to that file, so it is skipped until the file changes or the server restarts and a passing read failure is never stored. Writes only rows still NULL, announces nothing. |
-| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass and the server may list and enter it (it opens the folder for listing, since `os.access` misses a Windows access list and a macOS privacy denial, then checks `os.X_OK` for a folder it may list but not enter; the add does not check this, so permissions set later are fine). A refused folder is skipped and logged when its refusal changes; a folder inside it the walk cannot list is logged when the set of such folders changes, and the rest of the watch folder is still imported; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. The import (`WatchFolderImportTask`) checks each file again just before it reads it: a file whose watch folder leads somewhere else since the scan is skipped and offered again on a later pass, and a file or sidecar that resolves outside the folder is refused, and the picture is not offered again until its file's stat signature (size, mtime, ctime) changes or the server restarts; a change to the sidecar alone does not count. Each file is then opened once, by `path_utils.open_within`, and checked on that handle: on POSIX its resolved path is opened by walking from the root without following a link, so a link swapped in after the check fails the open; on Windows the path the open handle resolves to must lie in the watch folder. The hash, the copy into the library and the identity used for the delete all come from that one handle. Sidecars are read the same way (`caption_file_utils.read_caption_text` and `sniff_caption`, for every folder read, not only watch folders); the watch import bounds them by the folder the scan resolved (`attach_sidecars(..., resolved=True)`), so a watch folder swapped for a link before its sidecars are read does not move the bound. Delete after import removes a file only while its folder still resolves inside the watch folder, and removes it through the folders it checked, each opened without following a link (on Windows, through one handle on the file, whose resolved path is checked again), so a folder swapped for a link after the check fails the removal. It also removes only the file that was read: the entry's own `(st_dev, st_ino)` must match the opened file's, so a file put in its place since, or a link, is left and logged. A hard link is the file itself and passes these checks (an accepted risk on macOS). An import that raises, such as one whose save fails, removes the library files and thumbnails it wrote for pictures whose rows were not saved, and the finder offers its whole batch again (`on_task_complete`); a copy the library scan indexed before the save failed (a batch slower than the scan's 60 s settle window) is kept, as the scan's picture, which the retry finds by its hash; once the rows commit, a later failure leaves their files. |
+| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass and the server may list and enter it (it opens the folder for listing, since `os.access` misses a Windows access list and a macOS privacy denial, then checks `os.X_OK` for a folder it may list but not enter; the add does not check this, so permissions set later are fine). A refused folder is skipped and logged when its refusal changes; a folder inside it the walk cannot list is logged when the set of such folders changes, and the rest of the watch folder is still imported; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. The import (`WatchFolderImportTask`) checks each file again just before it reads it: a file whose watch folder leads somewhere else since the scan is skipped and offered again on a later pass, and a file or sidecar that resolves outside the folder is refused, and the picture is not offered again until its file's stat signature (size, mtime, ctime) changes or the server restarts; a change to the sidecar alone does not count. A file whose content cannot be imported (not a picture, past the pixel limit, or a video with no readable frame: a `ValueError` from `create_picture_from_bytes`) is logged and likewise not offered again until its stat signature changes or the server restarts; other import errors, such as a file locked for a moment, are offered again on a later pass. Each file is then opened once, by `path_utils.open_within`, and checked on that handle: on POSIX its resolved path is opened by walking from the root without following a link, so a link swapped in after the check fails the open; on Windows the path the open handle resolves to must lie in the watch folder. The hash, the copy into the library and the identity used for the delete all come from that one handle. Sidecars are read the same way (`caption_file_utils.read_caption_text` and `sniff_caption`, for every folder read, not only watch folders); the watch import bounds them by the folder the scan resolved (`attach_sidecars(..., resolved=True)`), so a watch folder swapped for a link before its sidecars are read does not move the bound. Delete after import removes a file only while its folder still resolves inside the watch folder, and removes it through the folders it checked, each opened without following a link (on Windows, through one handle on the file, whose resolved path is checked again), so a folder swapped for a link after the check fails the removal. It also removes only the file that was read: the entry's own `(st_dev, st_ino)` must match the opened file's, so a file put in its place since, or a link, is left and logged. A hard link is the file itself and passes these checks (an accepted risk on macOS). An import that raises, such as one whose save fails, removes the library files and thumbnails it wrote for pictures whose rows were not saved, and the finder offers its whole batch again (`on_task_complete`); a copy the library scan indexed before the save failed (a batch slower than the scan's 60 s settle window) is kept, as the scan's picture, which the retry finds by its hash; once the rows commit, a later failure leaves their files. |
 | `COMFYUI_EXTRACTION` | CPU | `MissingComfyUIExtractionFinder` | Parse ComfyUI metadata, and file the picture's workflow in the hub (see *The workflow scan rides the ComfyUI extraction* below) |
 | `SOURCE_FACE_LIKENESS` | GPU | `MissingSourceFaceLikenessCharacterFinder` | Face↔reference similarity |
 | `MISSING_FILE_PURGE` | CPU | `MissingFilePurgeFinder` | Remove records for vanished files |
@@ -1978,14 +1978,14 @@ combined, 0 pixels different.
   tint and edge (`soft_variation`, seeded by each mark's seed). Moles are drawn as before. A blemish layer saved
   without the block passes `check_layer` and draws its old bytes; setting its Light angle (the editor sends it on
   every save) gives it today's block, so an old layer opened and saved unchanged is re-lit.
-- **Freckles sit where real faces have them** (the freckle rule's `measured` entry). 18,000 freckles were measured on
-  34 openly licensed photos of 24 people: each found by a black top-hat on the skin's lightness, placed on the face
+- **Freckles sit where real faces have them** (the freckle rule's `measured` entry). 44,288 freckles were measured on
+  100 openly licensed photos of 87 people: each found by a black top-hat on the skin's lightness, placed on the face
   map through the fitted mesh and sized on the skin. Their density, relative to each face's mean, is stored as 35
   circular-harmonic coefficients around the nose tip (`layers.density_weight`; held at its value past `hold_mm`, 75
   mm, where the photos had no skin), and it replaces the centre rule's Gaussian as the program freckles' weight
   (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
   log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
-  shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
+  shares are the measured ones, the freckle map's dots are placed by the same density (`build.placement`, program v7), and new layers
   take Subtle's Size 0.31-1.15 mm, Darkness 0.0115-0.127 and Colour 0.47-1.8 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
   The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
@@ -1994,8 +1994,8 @@ combined, 0 pixels different.
   openings are found on the picture instead: `layers.fade_in_nostrils`, run by `apply.draw_face` on every combined
   stack, blends each layer's change back to the picture where the bottom of the nose is far darker than the skin
   round it (L* under `NOSTRIL_FADE` dark..light of a grey closing wider than a nostril). A broad shadow or a crease,
-  only a little darker, keeps the layer, and where no opening shows nothing is spared. Measured again with only the openings masked it holds 0.41 of a face's mean density; the nose
-  dial's share is `layers.UNDERSIDE_SHARE` (0.32 of the outer cheek), a code value saved layers take too.
+  only a little darker, keeps the layer, and where no opening shows nothing is spared. It holds 0.59 of a face's mean density and 0.52 of the outer cheek's, the rule's `underside` entry. A layer
+  saved without that entry keeps the first study's numbers (`NOSE_DENSITY` 0.41, `UNDERSIDE_SHARE` 0.32).
   Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full), are drawn from a photo of intense freckles.
   Full was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
   a freckle's colour as well as its darkening: the study's detector saw darkening only and missed the faint orange
@@ -2043,7 +2043,7 @@ combined, 0 pixels different.
   measured density; a weighted reveal order counted it again, so below the pool's end sparse parts got about the
   density squared (the nose wings 0.13 of the face's mean at Medium against the measured 0.41, the lower nose bare).
   A layer saved before the measured entry keeps the weighted order its centre rule was tuned with. The underside
-  of the nose is set to its measured 0.41 of the face's mean (`NOSE_DENSITY`; the density's smooth fit gave 0.35),
+  of the nose is set to its own measured share of the face's mean (the rule's `underside` entry, else `NOSE_DENSITY`),
   blended into its neighbours over `NOSE_DENSITY_BLEND` map px.
 - **A program freckle's size and darkness are log-normal** (`layers._size_at`, `_depth_at`), as real freckles' are
   (a photo of intense freckles: log-normal above the detector's cut, KS 0.033 for strength; a normal does not fit):
@@ -2064,12 +2064,31 @@ combined, 0 pixels different.
   dL*. Real freckles (34 photos, against the skin next to them) gain chroma at about 0.56 per unit of darkening
   while faint and 0.35 at their darkest; without the knee the darkest of ours were the most saturated, and read
   red. The colour swatches use the same knee.
+- **The nose shows as many freckles as a real one** (the freckle rule's `nose_fit` entry). The study's detector misses
+  many freckles on a nose, which catches the light and turns its sides away, on real photos and on ours alike. So the
+  density there was set by what it finds: drawn on 12 plain faces at the three presets, the bridge, sides and tip show
+  0.8 to 1.15 of the face's mean, against 0.9 to 1.15 on real faces; before, the map's dots showed 0.45 there. `density`
+  multiplies the measured density per part, and `size` makes nose freckles about a fifth larger than the face's others,
+  as measured (`layers.sized_by_place`). `by_skin` lets the map darken in proportion to the skin under it, as the program
+  freckles do (`layers.by_skin_light`): its fixed L* step faded on a bright nose. The map's dots are placed per cm2 of
+  skin, not per map pixel, which holds twice a cheek's skin on the nose tip. A layer saved without the entry draws as
+  before it, and takes it only with today's density.
+- **Freckles gain less colour on darker skin** (the freckle rule's `tone` entry). On the study's faces and six more
+  with darker skin, freckles gained the same colour per unit of darkening from about L* 55 up, and less and less
+  below it, down to none at 40; their size and darkness did not change with the skin. The entry holds the share of the
+  dial's tint at five base tones, linear between them (`layers.tone_colour`), and scales the program freckles, the
+  map's tint, the haze and the body freckles alike. The tone is the median L* of the face's skin
+  (`layers.face_tone`), read by `apply.freckle_tone` from the picture before anyone's layers were drawn on it
+  (`apply(original=...)`) and kept in the draw cache per picture, face and rule. So it is measured once for a picture
+  being edited: a slider move, or another person's freckles in the same picture, does not measure it again. A layer
+  saved without the entry draws the same tint on every skin; changing it pins the entry.
 - **Freckles gather toward the middle of the face** (the freckle rule's `centre` entry, research idea 64). The
   program freckles outside the nose dial come from one pool of `pool_f` x the full face's count, scattered over every
   face part by skin area x w, where w is a Gaussian of the distance from the nose's middle (vertex 197; 40 mm
   sideways, 90 mm up and down). The pool is put in a weighted random order (Efraimidis-Spirakis), and an amount takes
   as many from its front as `face_scatter`'s fixed counts would: the same number of freckles, and a higher amount
-  keeps every lower amount's freckles where they were. Edge over centre density goes 0.63, 0.54, 0.48 at amounts
+  keeps every lower amount's freckles where they were. The pools are scattered once and kept
+  (`_centre_pool`, by seeds, rule, size and uneven): the amount, strength, colour and edges take from the same ones. Edge over centre density goes 0.63, 0.54, 0.48 at amounts
   0.47, 0.9, 1.5 (`face_scatter` gave 0.85, 0.98, 1.14; real freckled faces about 0.43). The stored map's own dots are
   not moved.
 - **Freckles fade into the character's hairline** (the rule's `hairline` entry, research idea 66).
@@ -2208,38 +2227,32 @@ combined, 0 pixels different.
   the picture. `_stack` leaves those out, for the plugin and the preview alike, unless the person's choice has
   `reapply: true`. A run that leaves every layer out returns the picture unchanged, so no new picture is made.
   The preview answers `X-Skin-Detail-Applied`, the named people's applied layer ids, comma-separated.
-- **A run draws on the original and replaces its earlier result** (`skin_detail_render`, migration 0167, PK
+- **A run draws on the original and keeps every earlier result** (`skin_detail_render`, migration 0167, PK
   `picture_id`, `original_id` indexed, both foreign keys to `picture` with CASCADE and the 0155 triggers;
   `db_models/skin_detail_render.py`). `POST /pictures/plugins/skin_detail` swaps each picture id for its original
   (`originals_of`: the picture a result was drawn on, unless that picture is in the Scrapheap) before the scope
-  guard, so the guard checks the picture that is read. After the run, `take_over_renders` records each new output
-  against its original and returns the original's other results that are not in the Scrapheap, and the route moves
-  them there with `scrapheap_pictures` (one undoable move, locked sets skipped) and answers them as
-  `replaced_picture_ids`. Nothing is replaced when the run left the original unchanged, or when its output is an
-  existing picture that is not one of that original's results; a scoped token's run keeps an earlier result outside
-  its scope. So a layer hidden or changed since the result was made is gone from, or changed on, the new result,
-  instead of being drawn over the old marks. Only the plugin run is redirected: the preview and the face map draw
+  guard, so the guard checks the picture that is read. After the run, `record_renders` records each new output
+  against its original. So a layer hidden or changed since a result was made is gone from, or changed on, the new
+  result, instead of being drawn over the old marks. Nothing is moved to the Scrapheap by a run: only the person
+  decides which versions go. Only the plugin run is redirected: the preview and the face map draw
   the picture in their path, and the client sends them the original. `GET /pictures/{picture_id}/skin-detail/original`
   (picture-scoped) answers `{original_id, format, people}`, all null for a picture that is not a result; the id goes
   through `narrow_cross_object_ids`, so a token that cannot see the original reads null. The new result copies the
-  original's sets and projects like any plugin output; what the user changed on the earlier result stays with it
-  in the Scrapheap. A run with `replace: false` (Apply as a new picture, to keep another copy) records its result
-  and replaces nothing.
-- **A result stays live.** `take_over_renders` keeps the run's `people` parameter with each result
-  (`skin_detail_render.people_json`, migration 0170, nullable), and `original` answers it (never to a resource-scoped token), so the Edit tab shows
-  the result's own sets, hidden layers and body freckles. `POST /pictures/{picture_id}/skin-detail/redraw` (owner only;
-  `redraw_result`) draws a result again from its original with the request's people and writes over the result's
-  own file (the same picture id, the same path and format, through a temporary file and `os.replace`), its
-  thumbnail and crop, its `pixel_sha` (the full sha, the perceptual hash and the colour shares are cleared for their
-  finders), its `skin_detail_applied` rows and its kept people, and announces `updated` with `fields: ["pixels"]`.
-  An empty `people` gives back the original's pixels. A result in a locked set is refused (423), a reference-folder
-  result or one of another format is refused (422) with "apply as a new picture instead". Its tags, scores and
-  embeddings are not recomputed: the change is skin marks on the same picture.
+  original's sets and projects like any plugin output.
+- **A result's file never changes.** `record_renders` keeps the run's `people` parameter with each result
+  (`skin_detail_render.people_json`, migration 0170, nullable), and `original` answers it (never to a resource-scoped
+  token), so the Edit tab shows the result's own sets, hidden layers and body freckles. A change there is a preview
+  drawn on the original until Apply makes another picture.
+- **Versions** (`versions_view`, `GET /pictures/{picture_id}/skin-detail/versions`, picture-scoped): the pictures in
+  the picture's stack made from the same original, as `{original_id, stack_id, versions: [{picture_id}]}`.
+  The original comes first (left out when it is in the Scrapheap), then the results in the order they were made.
+  A picture outside a stack has none, and a resource-scoped token is told of none: the stack may hold pictures outside
+  its scope.
 - **Body freckles** (`skin_detail/paint.py`, `skin_detail_paint`, migration 0170: PK `picture_id` and
   `character_id`, `layer_id` SET NULL, the 0155 triggers). The body has no landmarks, so its freckles belong to one
   picture: a person's area on it is a Mark where selection (`selection_json`, the `services/edit_selection.py`
   document), saved with `PUT`/`GET`/`DELETE /pictures/{picture_id}/skin-detail/paint[/{character_id}]` against the
-  original. A people entry's `paint: {layer_id, selection}` fills it on a preview, a run or a redraw
+  original. A people entry's `paint: {layer_id, selection}` fills it on a preview or a run
   (`draw_people` after the person's set, `_painted`): the selection's mask (`render_mask`) times `body_skin` (the
   face skin's colour range: its lightness span, widened by `BODY_SHADE_MARGIN` below for shade and
   `BODY_LIGHT_MARGIN` above, and at each lightness the hue the face has there, within `BODY_HUE_D2`), filled at
@@ -2251,7 +2264,7 @@ combined, 0 pixels different.
 - **Detail face, then the skin detail again.** A workflow run's `skin_detail` (the people spec, JSON) is handed
   to `_process_comfyui_outputs`, which calls `then_on_outputs` once a kept run's pictures are imported: each
   output of the source's size gets the source's face rows (`_copy_source_faces`; the outputs' own faces are not
-  found yet) and a skin-detail result over it, through the plugin and `take_over_renders(replace=False)`, so the
+  found yet) and a skin-detail result over it, through the plugin and `record_renders`, so the
   detailed face is the picture underneath and its freckles stay live. An output of another size is left as it is,
   and a failure is logged without failing the run. The client runs Detail face on the original of a result, so
   the face is detailed without its freckles.
@@ -2900,8 +2913,8 @@ vault already at head, or creating a new one, prints nothing.
 
 `Snapshot.relative_path` and `Picture.file_path` are database values, so a
 faulty import, a bug, or a restored archive can put a path in them that points
-outside the library. They are contained **before a destructive operation**,
-never on the read path:
+outside the library. They are contained **before a destructive operation**
+and on the reads named in the list below:
 
 - **Snapshot file paths** (`relative_path` / manifest / hashes) go through
   `resolve_path_within(vault_root, …)` at every read/delete site (retention
@@ -2941,7 +2954,7 @@ never on the read path:
   link trustworthy is that restore refuses every non-regular archive member
   (`_safe_member_target`), so PixlStash never creates a symlink from a backup.
   A sampled-hash delete of a reference original reads through the link and
-  unlinks only the link (`os.remove` does not follow it). Every other sink that reads or derives from an original goes
+  unlinks only the link (`os.remove` does not follow it). Other sinks that read or derive from an original go
   through `Vault.library_picture_path(stored)`, which is the same test and
   answers `None` (a missing source) for a refusal or an unreadable folder list:
   the thumbnail, storyboard, waveform and video-copy routes, the zip and
@@ -2993,18 +3006,24 @@ never on the read path:
   `tests/test_path_containment.py` in all three directions. Do not "fix"
   `path_is_within` to match: the read paths and the shelf's four sites want the
   lenient form its docstring promises. If the subfolder case must be allowed
-  again, relax it at this sink.
+  again, relax it at this sink. The route's own reads before the sink (the
+  orientation it fills in for a new row and the one it turns from) use the
+  path `Vault.library_picture_path` would give, against the library folders
+  read once before its database sessions: a picture outside them is skipped,
+  and a folder list that cannot be read answers 503.
 - **Sidecar write-backs** funnel through `caption_file_utils.writeback_path`,
   which only honours a recorded `tags_file`/`description_file` value that is
   exactly the image stem plus a safe suffix, so a fabricated column cannot
   redirect a write.
 
-**Reads are deliberately not contained.** `resolve_picture_path` does not
-police where a picture lives. Whoever can write the vault DB can read those
-files directly, so refusing to serve them buys little, while a false refusal
-(an orphaned reference-folder row, a moved mount, a path-mapper form) presents
-to a desktop user as their pictures failing to load. Over-blocking a delete
-strands a file and is recoverable; over-blocking a read breaks the library.
+**The remaining reads are not contained.** `resolve_picture_path` does not
+police where a picture lives. The background tasks, the import's duplicate
+check, the seed a kept workflow ghost copies, the caption workflow and a
+picture's LoRA list still read through it, as do the uses of a stored path that
+read no bytes (existence checks, keys, paths shown to the owner). A false
+refusal (an orphaned reference-folder row, a moved mount, a path-mapper form)
+leaves a picture without its tags or scores. A new read of an original uses
+`Vault.library_picture_path`.
 Caption files are the exception: `caption_file_utils` reads one only when it
 resolves inside the folder being read, because it is found by its name in that
 folder rather than taken from the database, and its text becomes the picture's
@@ -7077,7 +7096,11 @@ and updates `file_path` on the existing row instead.
   `description_suffix`, migration 0116): with a kind on, the root gets the
   reference folder's reconcile pass for that kind only (a sidecar edited on
   disk is read in, a picture with content and no file gets one exported under
-  the stored or default suffix), an unset suffix is detected over the walked
+  the stored or default suffix; a tags file the picture never recorded, such
+  as one already on disk when tags were switched on, adds its tags to the
+  picture's own rather than replacing them, and once recorded an edit to it
+  replaces them; in a reference folder, which reads on first indexing, a new
+  file still replaces them, #1361), an unset suffix is detected over the walked
   tree and persisted, and `caption_utils.sync_picture_sidecar` writes a
   managed picture's edits back by the same settings. A picture's recorded
   file wins while it exists (`recorded_sidecar`); a file on disk the picture
@@ -7096,7 +7119,22 @@ and updates `file_path` on the existing row instead.
   characters back from its unchanged recorded file on the next scan, the owner's
   other edits kept (`_restore_misread_captions`); and one
   suffix for both kinds is refused everywhere a suffix is stored
-  (`suffixes_collide`). **The root scan
+  (`suffixes_collide`). **A kind that is off is not read on import either.**
+  Every path that brings pictures into the library asks
+  `library_settings_service.caption_read_plan`: upload and zip import (one-shot
+  and staged), watch folders, the local import when the commit carries no
+  caption answer, and the root scan indexing a new file. A kind that is off
+  reads `[]`; on, it reads the stored suffix, or probes the known conventions
+  while none is stored. An upload matches a `.txt` to its picture by stem plus
+  suffix (`_helpers._match_sidecar_tags`), so with `_tags.txt` stored
+  `img_tags.txt` is read and a prompt `img.txt` is not. A `.txt` beside a picture is not a caption until the
+  owner says so: ComfyUI save nodes write the prompt there, and read as tags
+  it put weights, LoRA names and the negative prompt on the picture and kept
+  the tagger off it. `tagger_adds_to_captions` (migration 0171, default off)
+  keeps the pending-tag sentinel beside a caption's tags (`tags_to_write`), so
+  the tagger adds its own; `TagTask` keeps tags it did not write. Reference
+  folders keep their own per-folder fields and still read on first indexing.
+  **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,
   `folder_structure_commit_service`): an empty library over a folder that
   holds pictures is one whose owner has not been asked what those pictures
@@ -7467,6 +7505,8 @@ Metadata mutation sites call `operation_log_service.run_recorded_metadata_task(v
 
 **A batch takes new rows only while it is the newest undoable unit.** Undo takes a batch only when it is whole at the top of the applied history (`_enforce_latest_undo_unit`), and a gesture sent as several requests shares one id, so another change recorded between two of them would leave neither the batch nor that change undoable. The recorder therefore refuses an undoable row whose batch already has applied rows below a newer change, with a **409** before anything is written (`enforce_batch_is_latest`); the earlier requests stay one undo step. Undo pressed while a gesture is still sending reverts the rows recorded so far; the batch then has no applied rows, so the rest is accepted as a new undo step under the same id and nothing is lost. Callers that would otherwise catch that refusal and carry on, or would have changed files by then, check up front: the bulk auto-stack before its first group (a dry run is not checked), the move to another library before it copies anything, and a layout migration pass and `move_to_match` before they rename a file.
 
+**Undo is last-in-first-out, and its refusal says how to get back.** A named undo (`POST /operations/{id}/undo`, `POST /operations/undo` with a body, or the batch route) of a step that is not the newest is refused by `_enforce_latest_undo_unit`, because writing an older `before` over a newer change would leave that change reading `applied` while its effect is gone. The refusal is a **409** whose `detail` is an object, built by `_not_latest_error` (`UndoNotLatestError.detail`): `code: "undo_not_latest"`, a readable `message`, `operation_ids` (the step's applied rows), `batch_id`, `later_change_count` (later steps counted as History shows them, a batch as one), `blocking_operation` (the newest later step outside the batch), and `scrapheap_picture_ids` (pictures the step moved to the Scrapheap that are still there). A bare "stale" read as "the data is gone" to someone who deleted by mistake and kept working, when the pictures were sitting in the Scrapheap. So the message names both ways back: undo to the step from History (which takes the later steps too), or restore from the Scrapheap without undoing anything. It never mentions the Scrapheap for pictures restored or permanently purged since. The builder selects columns only, so a refusal hydrates no history rows beyond the ones it already held (`test_stale_batch_check_builds_only_the_newest_blocking_operation`). Every other `OperationLogError` keeps a plain string `detail`.
+
 **The background layout move counts as another change.** `LayoutMoveTask` records an undoable row with no batch (`source="system"`). Under a project, set or person layout, a membership change stamps its pictures, and once `CHECK_DEBOUNCE_S` (5 s) has passed with no further change to them the task may move them. A long batched action (a tag fan-out, Auto-stack, a move to another library) started within about 5 s of such a change can have that move recorded between two of its requests, so its next request is refused with the same 409 although the person made no other change. System rows are not left out of the check, because the batch would then be split around the move's row and Undo would refuse both.
 
 **The undo notice counts a batch, not a row (#3858).** A delete of 1,284 pictures is sent in requests of 1,000, so its newest row says 284. `GET /operations/{operation_id}/pictures` adds up the rows sharing the `batch_id` (and the status), each picture once, and returns the count, how many are favourites, how many are scored 4 or 5, and the seven ids to show: favourites first, then the highest score. For the op types that send pictures to the Scrapheap (`SCRAPHEAPING_OP_TYPES`) it counts only the pictures whose recorded change is the move, because those rows also name stack siblings that stayed.
@@ -7677,6 +7717,10 @@ worth knowing:
   This response is what "Save image as" hands the user, and a saved copy of a
   rotated picture that had quietly lost its `workflow` / `prompt` would be a
   worse bug than the unturned view. The stored file is untouched regardless.
+  One chunk is not carried: a `zTXt` or `iTXt` chunk whose text is over
+  Pillow's 1 MiB `MAX_TEXT_CHUNK` once decompressed. Pillow refuses the whole
+  picture over it, so `image_utils` swaps in a PNG chunk reader for the whole
+  process that skips that chunk and logs it, and it never reaches `info`.
 - Anything already on the re-encode path — the HEIC→JPEG transcode, watermark
   compositing — is transposed too, JPEG included, because PIL drops the EXIF
   block on save and the tag would not survive to be applied.
@@ -9560,10 +9604,12 @@ forever.
 read `ReferenceFolderScanTask._build_picture` and the watch-folder import go
 through, at the suffixes the owner confirmed (`caption_suffixes` turns the
 commit's `CaptionPattern` rows into one list per kind; `None`, no answer,
-probes the known conventions; `[]` reads nothing). Tags land as real `Tag`
-rows in the same transaction as the picture, and only a picture with no tags
-file gets the pending sentinel, so the tagger runs where nothing was written
-and nowhere else. The answers are stored on `FolderMappingCommit.captions`
+probes the known conventions; `[]` reads nothing). A commit with no answer
+reads what `caption_read_plan` allows, so nothing while the library's
+switches are off. Tags land as real `Tag` rows in the same transaction as the
+picture, and only a picture with no tags file gets the pending sentinel, so
+the tagger runs where nothing was written and nowhere else, unless
+`tagger_adds_to_captions` is on. The answers are stored on `FolderMappingCommit.captions`
 (migration 0115, JSON `null` for no answer) so a resume honours them.
 
 **Confirming a pattern on import turns that kind's root sync on.**

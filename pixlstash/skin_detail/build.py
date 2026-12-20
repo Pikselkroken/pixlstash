@@ -3,8 +3,8 @@
 ``freckle_maps`` runs on the CPU and needs no picture and no image model (research idea 139). Every pixel of the
 map comes from the numbers in ``data/skin_detail/freckle_program.json`` and the layer's seed:
 
-1. Dots: Gaussian pigment spots, placed at random by a smooth density (a 12 x 12 placement grid over the face
-   map times slow noise). Each dot's blur and darkening come from a joint log-normal, its elongation from a
+1. Dots: Gaussian pigment spots, placed at random by the measured density of the freckle rule (per cm2 of skin, as
+   the program freckles are) times slow noise. Each dot's blur and darkening come from a joint log-normal, its elongation from a
    log-normal, its angle at random. Faint dots are kept: they are the fine speckle between the freckles.
 2. Grain: noise in five octave bands, each with its own strength, varied slowly over the face and by the grid.
 3. Colour: dots are brown (0.19 chroma per unit of darkening at 45 deg); grain gets its own colour slopes and a
@@ -29,7 +29,16 @@ import numpy as np
 
 from . import geometry as G
 from . import skin_map as SM
-from .layers import BLEMISH_KINDS, FRECKLE_LIMITS, FRECKLE_RANGES, MAX_BLEMISHES
+from .layers import (
+    BLEMISH_KINDS,
+    FRECKLE_LIMITS,
+    FRECKLE_RANGES,
+    FRECKLE_RULE,
+    MAX_BLEMISHES,
+    _density_field,
+    _density_key,
+    _padded,
+)
 
 # ---- the map's constants (they set the stored map's pixels) ----------------------------------------------------
 
@@ -116,9 +125,16 @@ def _stamp(out, x, y, sig, asp, ang, dep):
     )
 
 
+def placement(w):
+    """Where the dots go on the padded canvas: today's freckle density times the skin each map pixel holds (a pixel on
+    the nose holds up to twice a cheek's), 1 on average over w."""
+    f = _density_field(_density_key(FRECKLE_RULE)) * _padded(SM.area(), _PAD)
+    return f.astype(np.float64) * (float(w.sum()) / float((f * w).sum()))
+
+
 def _dots(rng, P, w):
     """The dots' dL* on the padded canvas."""
-    f = _grid(P, "dots")
+    f = placement(w)
     # float64, as the research density was: the sampling below must see the same probabilities, bit for bit
     dens = np.exp(P["patch"] * _smooth_noise(rng, 60)).astype(np.float64) * f * w
     n = rng.poisson(P["dots_per_10k"] * (float((w * f).sum()) / 1e4))
