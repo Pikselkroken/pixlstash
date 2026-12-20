@@ -375,6 +375,16 @@ def test_allowed_tunable_override_renders():
     assert process["datasets"][0]["folder_path"] == "/work/dataset"
 
 
+def test_a_prodigy_run_renders_with_the_learning_rate_prodigy_expects():
+    """Prodigy sets its own step size and the lr scales it, so the recipe's
+    1e-4 would leave the LoRA all but untrained."""
+    train = _render(overrides=presets.to_patch({"train.optimizer": "prodigy"}))[
+        "config"
+    ]["process"][0]["train"]
+    assert train["optimizer"] == "prodigy"
+    assert train["lr"] == 1.0
+
+
 def test_tunable_value_out_of_range_or_wrong_type_is_refused():
     import pytest
 
