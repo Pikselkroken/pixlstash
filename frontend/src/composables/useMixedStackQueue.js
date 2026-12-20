@@ -82,26 +82,43 @@ export function useMixedStackQueue(store) {
   }
 
   // The list shortens under the cursor on every resolve (that IS the
-  // auto-advance: the row leaves and the next one takes its place), and it can
-  // shorten by more than one when a bulk Keep lands. Clamping here rather than
-  // in each action keeps every path honest, including a reload the page did not
-  // ask for.
+  // auto-advance: the row leaves and the next one takes its place). A row above
+  // the cursor can leave or come back too, because the keys still move while a
+  // request runs, so the cursor follows its stack and not its index. Doing it
+  // here rather than in each action keeps every path honest, including a reload
+  // the page did not ask for. `sync` because a caller may set the focus right
+  // after the list changes, and this must not run after that.
   watch(
-    () => rows.value.length,
-    (length) => {
-      if (length === 0) {
-        focusIndex.value = 0;
-        return;
-      }
-      if (focusIndex.value > length - 1) focusIndex.value = length - 1;
+    rows,
+    (next, previous) => {
+      focusIndex.value = followRow(focusIndex.value, next, previous);
+      anchorIndex.value = followRow(anchorIndex.value, next, previous);
       // A selected row that has left takes its selection with it, or the
       // selection bar counts rows nobody can see.
-      const live = new Set(rows.value.map(keyOf));
+      const live = new Set(next.map(keyOf));
       for (const id of [...selectedIds.value]) {
         if (!live.has(id)) selectedIds.value.delete(id);
       }
     },
+    { flush: "sync" },
   );
+
+  /**
+   * Where the row at `index` of the previous list is in the next one. When it
+   * has left, the first row after it that is still listed takes its place.
+   * @param {number} index
+   * @param {Array<Object>} next
+   * @param {Array<Object>} previous
+   * @returns {number}
+   */
+  function followRow(index, next, previous) {
+    const places = new Map(next.map((row, at) => [keyOf(row), at]));
+    for (const row of previous.slice(index)) {
+      const at = places.get(keyOf(row));
+      if (at !== undefined) return at;
+    }
+    return Math.max(0, Math.min(next.length - 1, index));
+  }
 
   /**
    * Move the cursor to a row, clamped. The queue never wraps and neither does
