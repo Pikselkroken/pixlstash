@@ -171,6 +171,81 @@ describe("the selection bar", () => {
     wrapper.unmount();
   });
 
+  it("moves between the rows of both verb menus with the arrow keys", async () => {
+    // The ⋯ menu and the context menu: Vuetify's activator only focuses the
+    // FIRST row, so every further ArrowDown is this surface's to handle.
+    selectRows([row(1, "present")]);
+    const wrapper = mount(ShelfSelectionBar, {
+      ...globalOpts,
+      attachTo: document.body,
+    });
+    const menus = wrapper.findAll(".shelf-menu[role='menu']");
+    const verbMenus = menus.filter((menu) =>
+      menu.find('[data-verb="copy-filenames"]').exists(),
+    );
+    expect(verbMenus).toHaveLength(2);
+    for (const menu of verbMenus) {
+      const rows = menu
+        .findAll(".ctx-item")
+        .filter(
+          (item) =>
+            !item.element.disabled &&
+            item.element.closest(".ctx-menu") === menu.element,
+        );
+      expect(rows.length).toBeGreaterThan(2);
+      expect(menu.attributes("tabindex")).toBe("-1");
+      await menu.trigger("keydown", { key: "ArrowDown" });
+      await menu.trigger("keydown", { key: "ArrowDown" });
+      expect(document.activeElement).toBe(rows[1].element);
+      await menu.trigger("keydown", { key: "End" });
+      expect(document.activeElement).toBe(rows.at(-1).element);
+    }
+    wrapper.unmount();
+  });
+
+  it("hands focus back to the row when the context menu closes", async () => {
+    // A `target` menu has no activator, so Vuetify's Escape refocuses nothing
+    // and focus fell to the page. The row the menu opened on gets it back.
+    selectRows([row(1, "present")]);
+    const opener = document.createElement("button");
+    const elsewhere = document.createElement("input");
+    document.body.append(opener, elsewhere);
+    const wrapper = mount(ShelfSelectionBar, {
+      ...globalOpts,
+      attachTo: document.body,
+    });
+    const contextMenu = () => wrapper.findAll(".shelf-menu[role='menu']").at(-1);
+
+    // Escape from inside the menu: focus is on a row of the closing menu.
+    opener.focus();
+    wrapper.vm.openContextMenu(1, 2);
+    await wrapper.vm.$nextTick();
+    contextMenu().find(".ctx-item:not([disabled])").element.focus();
+    wrapper.vm.contextOpen = false;
+    await wrapper.vm.$nextTick();
+    expect(document.activeElement).toBe(opener);
+
+    // The menu's rows gone from under focus: it dropped to the page.
+    wrapper.vm.openContextMenu(1, 2);
+    await wrapper.vm.$nextTick();
+    document.activeElement.blur();
+    wrapper.vm.contextOpen = false;
+    await wrapper.vm.$nextTick();
+    expect(document.activeElement).toBe(opener);
+
+    // Something else took focus (a verb's dialog): it keeps it.
+    wrapper.vm.openContextMenu(1, 2);
+    await wrapper.vm.$nextTick();
+    elsewhere.focus();
+    wrapper.vm.contextOpen = false;
+    await wrapper.vm.$nextTick();
+    expect(document.activeElement).toBe(elsewhere);
+
+    wrapper.unmount();
+    opener.remove();
+    elsewhere.remove();
+  });
+
   it("refuses Forget while a copy is still on disk", async () => {
     selectRows([row(1, "present")]);
     const wrapper = mount(ShelfSelectionBar, globalOpts);

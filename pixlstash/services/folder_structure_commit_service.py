@@ -74,9 +74,12 @@ from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
-from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import Tag
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.library_settings_service import seed_caption_suffixes
+from pixlstash.services.library_settings_service import (
+    caption_read_plan,
+    seed_caption_suffixes,
+)
 from pixlstash.services.project_membership_service import (
     set_character_projects,
     set_picture_set_projects,
@@ -86,6 +89,9 @@ from pixlstash.services.set_lock_service import (
     locked_picture_ids,
 )
 from pixlstash.utils.service.label_ledger import POS, record_human_labels
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -846,8 +852,9 @@ def local_import_pictures(
             complete and stays indexed.
         captions: The owner's answers to the read's caption patterns, read
             into tags and descriptions as each picture is built. ``None`` is
-            no answer and probes the known conventions; ``[]`` is an answer
-            of nothing and reads no file.
+            no answer: the library's own caption switches decide
+            (`CaptionReadPlan`), so with them off no file is read. ``[]`` is
+            an answer of nothing and reads no file.
 
     Returns:
         Every matching file's Picture id, existing and newly-created alike.
@@ -912,7 +919,14 @@ def local_import_pictures(
         on_progress(processed, total)
 
     # One answer for the whole import, resolved once rather than per picture.
-    tags_suffixes, description_suffixes = caption_suffixes(captions)
+    # No answer from the owner leaves it to the library's switches; whether
+    # the tagger also runs on a captioned picture is the library's either way.
+    plan = caption_read_plan(server.vault.db)
+    if captions is None:
+        tags_suffixes = plan.tags_suffixes
+        description_suffixes = plan.description_suffixes
+    else:
+        tags_suffixes, description_suffixes = caption_suffixes(captions)
 
     def _build(abs_path: str) -> Optional[Picture]:
         try:
@@ -978,13 +992,12 @@ def local_import_pictures(
             # indexed and would never read its sidecar again.
             session.flush()
             # Sidecar tags land as real tags; a picture without any waits for
-            # the tagger under the sentinel, as the scan's `_insert_pictures` does.
+            # the tagger under the sentinel, as the scan's `_insert_pictures`
+            # does, and so does a captioned one when the library says so.
             session.add_all(
                 Tag(picture_id=pic.id, tag=tag)
                 for pic in built
-                for tag in (
-                    getattr(pic, "_sidecar_tags", None) or [TAG_PENDING_SENTINEL]
-                )
+                for tag in plan.tags_to_write(getattr(pic, "_sidecar_tags", None))
             )
             session.commit()
             return [pic.id for pic in built] + list(taken.values())
@@ -1395,7 +1408,14 @@ def apply_mapping(
         result = CommitResult(
             reference_folder_id=reference_folder_id, pictures_indexed=len(pictures)
         )
-        _link_pictures(session, pictures, assignments, root_path, image_root, result)
+        # The scorer can reach a picture during a long first scan, before this
+        # runs; a folder tag may be a flaw tag.
+        with invalidate_on_anomaly_change(
+            session, [pic.id for pic in pictures], context="folder mapping tags"
+        ):
+            _link_pictures(
+                session, pictures, assignments, root_path, image_root, result
+            )
         linked_ids.extend(int(pic.id) for pic in pictures)
         if task_id:
             _settle_in_session(session, task_id, STATE_DONE)
@@ -1435,7 +1455,14 @@ def apply_local_mapping(
             ).all()
         ]
         result = CommitResult(pictures_indexed=len(pictures))
-        _link_pictures(session, pictures, assignments, root_path, image_root, result)
+        # Some of these pictures were indexed before the wizard ran and can
+        # already carry a smart score; a folder tag may be a flaw tag.
+        with invalidate_on_anomaly_change(
+            session, picture_ids, context="folder mapping tags"
+        ):
+            _link_pictures(
+                session, pictures, assignments, root_path, image_root, result
+            )
         if task_id:
             _settle_in_session(session, task_id, STATE_DONE)
         session.commit()

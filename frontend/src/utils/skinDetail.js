@@ -151,3 +151,16 @@ export function changedLayerIds(saved, current) {
     .filter((id) => Number(current[id]) !== Number(saved?.[id]))
     .map(Number);
 }
+
+/**
+ * A short name for each version in a comparison: "Original", then "Try 1", "Try 2" in the order they were made.
+ * @param {Array<{picture_id: number}>} versions - in the order they were made.
+ * @param {number|null} originalId
+ * @returns {Map<number, string>} picture id to name.
+ */
+export function versionNames(versions, originalId) {
+  let tries = 0;
+  return new Map(
+    versions.map(({ picture_id: id }) => [id, id === originalId ? "Original" : `Try ${(tries += 1)}`]),
+  );
+}

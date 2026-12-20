@@ -138,6 +138,8 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         by_file.setdefault(rel, []).append((number, window))
     assert set(by_file) == {
         "inference/anime_face_detector.py",
+        "studio_figures/figures.py",
+        "studio_figures/swap.py",
         "tagger_plugins/wd14.py",
         "tasks/face_extraction_task.py",
         "utils/insightface_landmarks.py",
@@ -166,6 +168,9 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     assert kinds["inference/anime_face_detector.py"] == ["ladder"], kinds
     assert kinds["tasks/face_extraction_task.py"] == ["cpu", "cuda-budgeted"], kinds
     assert kinds["utils/insightface_landmarks.py"] == ["cpu"], kinds
+    # The Studio's 3D-figure route reads faces on the CPU, as the research did.
+    assert kinds["studio_figures/figures.py"] == ["cpu"], kinds
+    assert kinds["studio_figures/swap.py"] == ["cpu"], kinds
     # And the CUDA FaceAnalysis site's options really come from the budget.
     face_source = (PACKAGE / "tasks" / "face_extraction_task.py").read_text()
     assert "engine.vram_budget.ort_cuda_provider_options(" in face_source
@@ -450,6 +455,28 @@ def test_a_non_memory_detector_failure_still_degrades_to_no_faces():
         assert FaceExtractionTask.detect_faces_in_images(object(), [image]) == [[]]
     finally:
         module.BatchedFaceRunner = original
+
+
+def test_an_image_the_detector_fails_on_costs_only_that_image_its_faces():
+    """The "no faces" verdict is the bad image's alone. A still chunk is up to
+    100 pictures in one call, and each empty result becomes a sentinel row
+    that is never scanned again."""
+
+    class _Detector:
+        def detect(self, img):
+            if img[0, 0, 0] == 255:
+                raise ValueError("fake: the detector cannot read this image")
+            return np.array([[8, 8, 40, 40, 0.9]], dtype=np.float32), None
+
+    good = np.zeros((64, 64, 3), dtype=np.uint8)
+    bad = np.full((64, 64, 3), 255, dtype=np.uint8)
+    app = SimpleNamespace(det_model=_Detector(), models={})
+
+    results = FaceExtractionTask.detect_faces_in_images(app, [good, bad, good])
+
+    assert [len(faces) for faces in results] == [1, 0, 1], (
+        "one image the detector failed on cost the whole batch its faces"
+    )
 
 
 # ── the video path is the still path ────────────────────────────────────────
