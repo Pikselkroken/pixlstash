@@ -458,8 +458,11 @@ def test_a_returning_guest_scores_into_the_session_their_cookie_names():
                 return reader.get(f"{API}/pictures/guest-scores").json()["scores"]
 
             cookie = score(read_token, None, "visit-one", first, 3)
-            cookie = score(read_token, cookie, "visit-two", second, 4)
-            both = {str(first): 3, str(second): 4}
+            score(read_token, cookie, "visit-two", second, 4)
+            # The next score leaves before that answer is in, so it still
+            # carries the cookie the browser came with.
+            cookie = score(read_token, cookie, "visit-two", second, 5)
+            both = {str(first): 3, str(second): 5}
             assert scores_of(read_token, cookie) == both
 
             r = owner_client.post(
