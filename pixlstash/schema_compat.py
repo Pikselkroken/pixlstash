@@ -14,9 +14,8 @@ hotfix that added a migration this build lacks. A sibling's vault is refused,
 as before, rather than opened without this build's own migration.
 
 An older build that opens a newer vault leaves ``older_open:<its head>`` in the
-same table, with the time. It lets a later build find rows an older one wrote
-after the newer build's one-off backfills had run
-(:func:`forget_older_face_frames`).
+same table, with the time. Nothing reads it yet: it lets a later build find
+rows an older one wrote after the newer build's one-off backfills had run.
 
 The floor only holds while migrations stay additive: a new column is nullable
 or has a server default, a new foreign key cascades or sets null, a new table
@@ -36,21 +35,18 @@ import json
 from datetime import datetime, timezone
 from typing import Iterable, Optional
 
-from pixlstash.pixl_logging import get_logger
-
-logger = get_logger(__name__)
-
-# The newest migration a build older than it cannot follow: 0164 changed what a
-# stored Segment box means. Every build that reads the floor knows it.
-SCHEMA_FLOOR = "0164_turn_segment_boxes_upright"
+# The newest migration a build older than it cannot follow. 0164 changed what a
+# stored Segment box means. 0174 reads a video face's frame by time, so on a
+# clip whose frame rate varies its ``frame_index`` is another frame for a build
+# that seeks by frame number, and that build's face refresh would pair a named
+# face with another face's box and embedding.
+SCHEMA_FLOOR = "0174_add_face_frame_sampler"
 
 _TABLE = "schema_compat"
 _FLOOR_KEY = "floor"
 # A JSON array: every revision the build that wrote the floor knew.
 _REVISIONS_KEY = "revisions"
 _OLDER_OPEN_PREFIX = "older_open:"
-# The newest older_open time whose video faces have been looked after.
-_FACE_FRAMES_KEY = "face_frames_unstamped_for"
 
 
 def _execute(conn, sql: str, params: tuple = ()):
@@ -155,39 +151,3 @@ def record_older_open(conn, heads: Iterable[str]) -> None:
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (f"{_OLDER_OPEN_PREFIX}{head}", now),
         )
-
-
-def forget_older_face_frames(conn) -> None:
-    """Stop trusting video faces' frames after an older build opened the vault.
-
-    A build that reads frames by number writes a new box or embedding into an
-    existing ``face`` row and leaves ``frame_sampler`` as it was, so the row
-    says it was read by time when it was not. Which rows it wrote is not
-    recorded, so every later frame's stamp is cleared, once for each time an
-    older build was here. NULL only makes the face refresh compare both reads
-    again.
-    """
-    newest = _execute(
-        conn,
-        f"SELECT MAX(value) FROM {_TABLE} WHERE key LIKE ?",
-        (f"{_OLDER_OPEN_PREFIX}%",),
-    ).fetchone()[0]
-    if newest is None or newest == _read(conn, _FACE_FRAMES_KEY):
-        return
-    result = _execute(
-        conn,
-        "UPDATE face SET frame_sampler = NULL "
-        "WHERE frame_index > 0 AND frame_sampler IS NOT NULL",
-    )
-    logger.info(
-        "An older PixlStash opened this library at %s; %d face(s) on later video "
-        "frames may have been read by it and will be checked again",
-        newest,
-        result.rowcount,
-    )
-    _execute(
-        conn,
-        f"INSERT INTO {_TABLE} (key, value) VALUES (?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        (_FACE_FRAMES_KEY, newest),
-    )

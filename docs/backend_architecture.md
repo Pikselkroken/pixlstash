@@ -2839,18 +2839,15 @@ reads both:
 - **Known floor, and the writer knew every revision this build knows:** the
   vault was written by a newer build. It opens as it is. No migration runs and
   nothing is restamped, so the newer build later finds it as it left it. The
-  older build leaves `older_open:<its head>` with the time. It lets a later
-  build find rows an older one wrote after the newer build's one-off backfills
-  had run. `forget_older_face_frames` reads it: an older build updates a video
-  face in place and leaves `Face.frame_sampler` set, so at the next open by a
-  newer build every stamp on a later frame is cleared, once per older open
-  (`face_frames_unstamped_for` holds the time it was last done for).
+  older build leaves `older_open:<its head>` with the time. Nothing reads that
+  yet: it lets a later build find rows an older one wrote after the newer
+  build's one-off backfills had run.
 - **Anything else** is refused as before, with "last opened by a newer
   PixlStash". That includes a sibling: a branch, a renamed release-candidate
   migration or a hotfix that added a migration this build lacks. Its vault
   would otherwise open without this build's own migration.
 
-`floor`, `revisions` and `older_open:` are what v2.1.0, the first build with the floor, reads and
+These three keys are what v2.1.0, the first build with the floor, reads and
 writes. A later build may add keys, but must keep these meaning the same.
 
 The "missing revision, stamp head" fallbacks are gone. They wrote this build's
@@ -2871,8 +2868,12 @@ migration that has to break that raises `SCHEMA_FLOOR` to its own revision.
 `tests/test_schema_compat.py::test_no_migration_above_the_floor_breaks_an_older_build`
 fails on a drop, rename or alter above the floor. A change of meaning, such as
 0164 turning stored boxes, is not something a test can see: raise the floor
-by hand. The floor starts at 0164 for that reason. Builds from before this
-change ignore the floor and still refuse newer vaults.
+by hand. The floor started at 0164 for that reason. It is now
+`0174_add_face_frame_sampler`: from 0174 a video face's `frame_index` is the
+frame on screen at that point in time, which on a variable frame rate is not
+the frame an older build's frame-number seek reads, and the face refresh
+matches faces on it. Builds from before this change ignore the floor and still
+refuse newer vaults.
 
 The hub keeps the same promise its own way: its schema stays at version 2 and
 only gains tables and columns older builds ignore (`hub/schema.py`).

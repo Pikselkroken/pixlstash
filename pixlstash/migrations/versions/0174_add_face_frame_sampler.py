@@ -7,10 +7,11 @@ their frame was read by an OpenCV frame-number seek, which on a clip whose
 frame rate varies is another frame. The refresh keeps a named NULL face apart
 when the two reads differ, and does not need to for a stamped one.
 
-Schema-only and additive. An older build adds faces with NULL, which is right
-for it, since it still reads frames by number. It also updates stamped faces in
-place and leaves the stamp, so the stamps are cleared when a vault comes back
-from an older build (``schema_compat.forget_older_face_frames``).
+Schema-only, but it gives a video face's ``frame_index`` a new meaning: an
+older build reads frame ``n`` by number, which on a clip whose frame rate
+varies is another frame, and its face refresh matches on ``frame_index``. So
+this migration raises ``schema_compat.SCHEMA_FLOOR`` to itself, and older
+builds refuse a vault it has run on.
 
 Revision ID: 0174_add_face_frame_sampler
 Revises: 0171_add_tagger_adds_to_captions
