@@ -119,11 +119,18 @@ describe("wouldDuplicate", () => {
     ).toBe(false);
     expect(wouldDuplicate(KEPT, { ...SAME, negative: "" })).toBe(false);
     expect(
+      wouldDuplicate({ ...KEPT, negative: null }, { ...SAME, negative: "" }),
+    ).toBe(false);
+    expect(
       wouldDuplicate(KEPT, {
         ...SAME,
         loras: [{ filename: "mira_v2.safetensors", strength: 0.4 }],
       }),
     ).toBe(false);
+    const models = [{ address: "core:c/ckpt_name", filename: "b.safetensors" }];
+    expect(wouldDuplicate(KEPT, { ...SAME, models })).toBe(false);
+    expect(wouldDuplicate({ ...KEPT, models }, SAME)).toBe(false);
+    expect(wouldDuplicate({ ...KEPT, models }, { ...SAME, models })).toBe(true);
     // And the look itself still decides first.
     expect(wouldDuplicate(KEPT, { ...SAME, prompt: "a castle at dusk" })).toBe(
       false,
