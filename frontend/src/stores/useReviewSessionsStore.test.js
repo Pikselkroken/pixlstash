@@ -283,6 +283,34 @@ describe("bumpProgress bucket preservation", () => {
     });
   });
 
+  it("loads the next page when the last loaded card is skipped", async () => {
+    const store = useReviewSessionsStore();
+    seedSession(store, item);
+    const next = { ...item, id: 78, picture_id: 901 };
+    apiClient.get.mockResolvedValueOnce({ data: { items: [next] } });
+
+    await store.skip();
+
+    // One suspect is still pending, so the review must not read as finished.
+    expect(store.queues[1].items.map((i) => i.id)).toEqual([78]);
+  });
+
+  it("keeps a card undone while the next page is loading", async () => {
+    const store = useReviewSessionsStore();
+    seedSession(store, item);
+    const next = { ...item, id: 78, picture_id: 901 };
+    let answer;
+    apiClient.get.mockReturnValueOnce(new Promise((r) => (answer = r)));
+
+    const decided = store.answerBinary("yes");
+    await vi.waitFor(() => expect(apiClient.get).toHaveBeenCalled());
+    await store.undo();
+    answer({ data: { items: [next] } });
+    await decided;
+
+    expect(store.queues[1].items.map((i) => i.id)).toEqual([item.id, 78]);
+  });
+
   it("rolls a failed skip back without disturbing locked", async () => {
     const store = useReviewSessionsStore();
     seedSession(store, item, { locked: 3, skipped: 4 });

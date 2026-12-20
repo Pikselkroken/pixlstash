@@ -511,6 +511,7 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
   }
 
   async function fetchQueue(id, { markNewFrom = null } = {}) {
+    const before = new Set(queueFor(id).items.map((it) => it.id));
     setQueue(id, { loading: true, error: null });
     try {
       const page = await listReviewSuggestions(id, {
@@ -527,7 +528,11 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
           markNewFrom.has(it.id) ? it : { ...it, _isNew: true },
         );
       }
-      setQueue(id, { items: sortQueue(items), loading: false });
+      // A card undone while the page loaded may be missing from it: keep it.
+      const undone = queueFor(id).items.filter((it) => !before.has(it.id));
+      const kept = new Set(undone.map((it) => it.id));
+      items = sortQueue(items.filter((it) => !kept.has(it.id)));
+      setQueue(id, { items: [...undone, ...items], loading: false });
     } catch (e) {
       setQueue(id, {
         loading: false,
@@ -1064,6 +1069,14 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
     });
   }
 
+  // Refill when the local page runs dry but the review still has pending.
+  async function refillWhenDry(id) {
+    const row = sessions.value.find((x) => x.id === id);
+    if (!queueFor(id).items.length && (row?.progress?.pending ?? 0) > 0) {
+      await fetchQueue(id);
+    }
+  }
+
   // Resolve the head card of the ACTIVE session with `action`, mirroring the
   // old store's resolveCurrent: optimistic head-pop, rollback + error surface
   // on failure, background refill when the page runs dry.
@@ -1085,11 +1098,7 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
     pushUndo(id, entry, write);
     try {
       await write;
-      // Refill when the local page runs dry but the review still has pending.
-      const row = sessions.value.find((x) => x.id === id);
-      if (!queueFor(id).items.length && (row?.progress?.pending ?? 0) > 0) {
-        await fetchQueue(id);
-      }
+      await refillWhenDry(id);
       return true;
     } catch (e) {
       // Put it back at the head and surface the error; nothing silently lost.
@@ -1148,11 +1157,13 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
     pushUndo(id, entry, write);
     try {
       await write;
+      await refillWhenDry(id);
     } catch (e) {
       dropUndo(id, entry);
       if (e?.response?.status === 404) {
         // Already gone server-side - the card stays out of the queue, but it is
         // not reopenable, so no undo entry is recorded.
+        await refillWhenDry(id);
         return;
       }
       // Real failure: put the card back, nothing silently lost.
