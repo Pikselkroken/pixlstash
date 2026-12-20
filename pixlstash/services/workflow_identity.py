@@ -943,10 +943,18 @@ def stage_groups(nodes: dict[str, ReducedNode]) -> dict[str, Optional[str]]:
     nothing, and narrowing it would move every such graph's identity.
     """
     groups = node_groups(nodes)
+    # What a node reads as its `sampler` names the algorithm (KSamplerSelect)
+    # and samples nothing itself.
+    algorithms = {
+        source
+        for node in nodes.values()
+        for name, source, _ in node.inputs
+        if name == "sampler"
+    }
     samplers = {
         node_id
         for node_id, node in nodes.items()
-        if _SAMPLER_CLASS_RE.search(node.class_type)
+        if _SAMPLER_CLASS_RE.search(node.class_type) and node_id not in algorithms
     }
 
     upstream = {

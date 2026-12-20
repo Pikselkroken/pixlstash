@@ -381,6 +381,26 @@ def test_a_latent_upscale_of_the_input_is_not_the_upscale_stage():
     assert graph == before
 
 
+def test_a_latent_upscale_before_a_custom_sampler_is_not_the_upscale_stage():
+    """SamplerCustomAdvanced reads its algorithm off KSamplerSelect, which
+    samples nothing: the one pass after the upscale is still the first."""
+    graph = _img2img(_base())
+    graph["63"] = {
+        "class_type": "LatentUpscaleBy",
+        "inputs": {"samples": ["62", 0], "scale_by": 1.5},
+    }
+    graph["64"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}}
+    graph["3"] = {
+        "class_type": "SamplerCustomAdvanced",
+        "inputs": {"sampler": ["64", 0], "latent_image": ["63", 0]},
+    }
+    before = copy.deepcopy(graph)
+
+    assert not has_upscale(graph)
+    assert bypass_stage(graph, UPSCALE, OBJECT_INFO) == []
+    assert graph == before
+
+
 def test_an_upscale_branch_beside_the_sampled_one_is_the_stage():
     """A loaded picture upscaled and saved on its own, beside a sampled one."""
     graph = _base()
