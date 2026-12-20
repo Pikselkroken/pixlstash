@@ -1061,6 +1061,39 @@ def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server
     assert redone.json()["nothing_applied"] is False
 
 
+def test_undo_of_a_stack_does_not_leave_a_main_project_the_picture_is_not_in(
+    client, server
+):
+    """The main project also falls back when the undone action never moved it.
+
+    Stacking a picture of P1 with one of P2 puts both in both projects, and the
+    first keeps P1 as its main project, so the step records only its
+    memberships. Deleting P1 moves its main project to P2. The undo takes it
+    out of P2 and cannot put back P1.
+    """
+    ids = [_upload(client) for _ in range(2)]
+    projects = [
+        client.post(f"{API}/projects", json={"name": name}).json()["id"]
+        for name in ("Stacked first", "Stacked second")
+    ]
+    for picture_id, project_id in zip(ids, projects):
+        added = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+        )
+        assert added.status_code == 200, added.text
+    stacked = client.post(f"{API}/stacks", json={"picture_ids": ids})
+    assert stacked.status_code == 200, stacked.text
+    assert _picture_memberships(server, ids[0]) == (projects[0], projects, [])
+    assert client.delete(f"{API}/projects/{projects[0]}").status_code == 200
+    assert _picture_memberships(server, ids[0]) == (projects[1], [projects[1]], [])
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert _picture_memberships(server, ids[0]) == (None, [], [])
+    assert _picture_memberships(server, ids[1]) == (projects[1], [projects[1]], [])
+
+
 def test_undo_of_a_face_move_leaves_it_unassigned_when_the_old_person_is_gone(
     client, server
 ):

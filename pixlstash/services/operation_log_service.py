@@ -2387,6 +2387,18 @@ def apply_state_in_session(
                         facet,
                         picture_id,
                     )
+            # An action that left the main project alone did not record it, and
+            # it may have moved since to a project this state takes away.
+            if (
+                (facets or {}).get(FACET_PROJECTS) is not None
+                and FACET_PROJECT_ID not in facets
+                and picture.project_id is not None
+            ):
+                session.flush()
+                main_project_gone = (
+                    session.get(PictureProjectMember, (picture_id, picture.project_id))
+                    is None
+                )
             if main_project_gone:
                 session.flush()
                 fallback_id = picture_fallback_project_id(session, picture_id)
