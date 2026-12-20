@@ -113,6 +113,11 @@ class PictureLikeness(LibraryScoped, table=True):
         """
         Bulk insert PictureLikeness rows, ignoring duplicates (SQLite only).
         likeness_results: list of PictureLikeness objects or dicts.
+
+        A pair naming a picture that no longer exists is skipped. The pairs
+        come from candidates read when the sweep started, and ``OR IGNORE``
+        does not cover a foreign key failure: one such pair would fail the
+        whole insert.
         """
         if not likeness_results:
             return
@@ -133,7 +138,9 @@ class PictureLikeness(LibraryScoped, table=True):
         session.exec(
             text("""
                 INSERT OR IGNORE INTO picturelikeness (picture_id_a, picture_id_b, likeness, metric)
-                VALUES (:picture_id_a, :picture_id_b, :likeness, :metric)
+                SELECT :picture_id_a, :picture_id_b, :likeness, :metric
+                WHERE EXISTS (SELECT 1 FROM picture WHERE id = :picture_id_a)
+                AND EXISTS (SELECT 1 FROM picture WHERE id = :picture_id_b)
             """),
             params=rows,
         )
@@ -203,6 +210,9 @@ class PictureLikenessQueue(LibraryScoped, table=True):
 
     @classmethod
     def enqueue(cls, session: Session, picture_ids: List[int]) -> None:
+        """Queue pictures for likeness pairs, skipping ids whose picture no
+        longer exists (a caller's ids can predate a delete for good, and a
+        foreign key failure would fail the whole insert)."""
         if not picture_ids:
             return
         rows = [
@@ -216,7 +226,8 @@ class PictureLikenessQueue(LibraryScoped, table=True):
             text(
                 """
                 INSERT OR IGNORE INTO picturelikenessqueue (picture_id, queued_at)
-                VALUES (:picture_id, :queued_at)
+                SELECT :picture_id, :queued_at
+                WHERE EXISTS (SELECT 1 FROM picture WHERE id = :picture_id)
                 """
             ).bindparams(bindparam("queued_at", type_=UTCDateTime())),
             params=rows,

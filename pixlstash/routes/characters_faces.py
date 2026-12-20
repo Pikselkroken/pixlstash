@@ -36,6 +36,7 @@ from pixlstash.services.project_membership_service import (
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 
 logger = get_logger(__name__)
 
@@ -183,7 +184,9 @@ def create_router(server) -> APIRouter:
             try:
                 picture_id = int(raw["picture_id"])
                 face_id = int(raw["face_id"])
-            except (KeyError, TypeError, ValueError):
+                if max(abs(picture_id), abs(face_id)) > _SQLITE_MAX_INT:
+                    raise OverflowError
+            except (KeyError, TypeError, ValueError, OverflowError):
                 raise HTTPException(
                     status_code=400,
                     detail=(

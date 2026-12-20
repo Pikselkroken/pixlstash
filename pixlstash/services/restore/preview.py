@@ -106,7 +106,9 @@ class PreviewMixin:
                     exc,
                     exc_info=True,
                 )
-                preview.warnings.append(f"Preview computation error: {exc}")
+                preview.warnings.append(
+                    "Preview computation error. The server log says why."
+                )
             finally:
                 snap_engine.dispose()
         finally:
@@ -186,7 +188,9 @@ class PreviewMixin:
                     exc,
                     exc_info=True,
                 )
-                preview.warnings.append(f"Preview computation error: {exc}")
+                preview.warnings.append(
+                    "Preview computation error. The server log says why."
+                )
             finally:
                 snap_engine.dispose()
         finally:
@@ -255,7 +259,9 @@ class PreviewMixin:
                     exc,
                     exc_info=True,
                 )
-                preview.warnings.append(f"Preview computation error: {exc}")
+                preview.warnings.append(
+                    "Preview computation error. The server log says why."
+                )
             finally:
                 snap_engine.dispose()
         finally:

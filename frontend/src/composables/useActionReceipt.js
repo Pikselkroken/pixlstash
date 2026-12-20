@@ -5,9 +5,9 @@
 // dwell timer. What a receipt *reads as* - which glyph, which sentence, which
 // verb on the button, which keycaps, how long the hairline drains, when the
 // countdown freezes - is the same on every surface that shows it. Only the
-// chrome differs: the grid gets a light pill in the selection bar's slot
-// (`ActionReceipt.vue`), the lightbox gets a dark HUD in its own vocabulary
-// (`LightboxActionReceipt.vue`).
+// chrome differs: the grid gets a notice with two sizes in the selection bar's
+// slot (`ActionReceipt.vue`), the lightbox gets a one-line HUD in its own
+// vocabulary (`LightboxActionReceipt.vue`).
 //
 // So the contract lives here and the components are left with markup and
 // styles. That is also what keeps the two honest: a change to the wording, the
@@ -68,12 +68,39 @@ export function useActionReceipt({ announce = true } = {}) {
     undone.value ? redoKeyHint() : undoKeyHint(),
   );
 
+  /** The sentence without its count, for a surface that shows the count itself. */
+  const title = computed(() => {
+    const entry = receipt.value;
+    if (!entry) return "";
+    if (!undone.value) return entry.summary;
+    return entry.steps > 1
+      ? `Undone back to: ${entry.summary}`
+      : `Undone: ${entry.summary}`;
+  });
+
+  /** What the action left alone; dropped once the work is taken back. */
+  const note = computed(() =>
+    receipt.value && !undone.value ? receipt.value.note : "",
+  );
+
+  /** The number the notice leads with: steps for a walk, else pictures. */
+  const count = computed(() => {
+    const entry = receipt.value;
+    if (!entry) return null;
+    if (entry.steps > 1) return { value: entry.steps, noun: "steps" };
+    if (!entry.targetCount) return null;
+    return {
+      value: entry.targetCount,
+      noun: entry.targetCount === 1 ? "picture" : "pictures",
+    };
+  });
+
   /**
    * The sentence. A multi-step undo says how far it went instead of naming only
    * the oldest step it reverted, which would understate what just happened.
    *
    * An action that deliberately left something alone gets a SECOND sentence
-   * here (`entry.note`), on the same pill rather than in a notice of its own:
+   * here (`entry.note`), in the same notice rather than in one of its own:
    * splitting one action across two surfaces is how the half that needed a
    * decision gets dismissed with the half that did not. The note is dropped
    * once the pill flips to "Undone", where it would describe work that has just
@@ -85,8 +112,11 @@ export function useActionReceipt({ announce = true } = {}) {
     if (undone.value && entry.steps > 1) {
       return `Undone ${entry.steps} steps: ${entry.summary}`;
     }
-    if (undone.value) return `Undone: ${entry.summary}`;
-    return entry.note ? `${entry.summary}. ${entry.note}` : entry.summary;
+    const many =
+      entry.targetCount > 1
+        ? ` · ${entry.targetCount.toLocaleString()} pictures`
+        : "";
+    return `${title.value}${many}${note.value ? `. ${note.value}` : ""}`;
   });
 
   /** The standard attribute for "this control has a keyboard shortcut". */
@@ -111,22 +141,39 @@ export function useActionReceipt({ announce = true } = {}) {
   // remounts and the drain restarts from full.
   const pillKey = computed(() => receipt.value?.key ?? 0);
 
-  // WCAG 2.2.1 - the countdown freezes on hover and on focus-within, and each
-  // surface's CSS pauses its hairline on the same two conditions so the two
-  // never disagree.
-  function pause() {
-    store.pauseReceipt();
-  }
-  function resume() {
-    store.resumeReceipt();
-  }
+  // WCAG 2.2.1 - the countdown freezes while the pointer or the keyboard is on
+  // the notice, and while the tab is hidden, or a receipt raised just before a
+  // tab switch expires unread. Each surface pauses its hairline on `held`, so
+  // the two never disagree.
+  //
+  // Only keyboard focus counts: a mouse click also leaves focus on the button
+  // it pressed, and would hold the countdown long after the pointer has gone.
+  const over = ref(false);
+  const focused = ref(false);
+  const held = computed(
+    () => over.value || focused.value || store.receiptPinned,
+  );
 
-  // …and while the tab is hidden, or a receipt raised just before a tab switch
-  // expires unread. Mirrors NoticeHost's handling of the same hazard.
-  function onVisibilityChange() {
-    if (typeof document === "undefined") return;
-    if (document.hidden) store.pauseReceipt();
+  function settleCountdown() {
+    const hidden = typeof document !== "undefined" && document.hidden;
+    if (hidden || over.value || focused.value) store.pauseReceipt();
     else store.resumeReceipt();
+  }
+  function pointerOn() {
+    over.value = true;
+    settleCountdown();
+  }
+  function pointerOff() {
+    over.value = false;
+    settleCountdown();
+  }
+  function focusIn(event) {
+    focused.value = Boolean(event?.target?.matches?.(":focus-visible"));
+    settleCountdown();
+  }
+  function focusOut() {
+    focused.value = false;
+    settleCountdown();
   }
 
   // What the persistent region says. Throttled so a burst announces the outcome
@@ -150,13 +197,13 @@ export function useActionReceipt({ announce = true } = {}) {
 
   onMounted(() => {
     if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
+      document.addEventListener("visibilitychange", settleCountdown);
     }
   });
 
   onBeforeUnmount(() => {
     if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("visibilitychange", settleCountdown);
     }
     if (announceTimer != null) clearTimeout(announceTimer);
     // A surface that unmounts mid-hover (a view change under the pointer)
@@ -167,14 +214,25 @@ export function useActionReceipt({ announce = true } = {}) {
     store.resumeReceipt();
   });
 
-  // A receipt raised while the tab is hidden starts with a running countdown
-  // (the store arms it unconditionally). Re-apply the hidden-tab pause so it
-  // does not expire unseen - the same hazard `onVisibilityChange` covers for a
-  // receipt that was already up.
+  // A new receipt is a new node: the old one's pointer and focus say nothing
+  // about it. And one raised while the tab is hidden starts with a running
+  // countdown (the store arms it unconditionally), so the pause is re-applied.
   watch(pillKey, () => {
+    over.value = false;
+    focused.value = false;
     if (typeof document !== "undefined" && document.hidden) {
       store.pauseReceipt();
     }
+  });
+
+  /** Ctrl+Z takes back the newest step, so it is only offered for that one. */
+  const showKeys = computed(() => {
+    const entry = receipt.value;
+    const next = store.nextUndo;
+    if (!entry || undone.value || entry.operationId == null || !next) return true;
+    return entry.batchId
+      ? next.batch_id === entry.batchId
+      : next.id === entry.operationId;
   });
 
   /**
@@ -194,7 +252,8 @@ export function useActionReceipt({ announce = true } = {}) {
     if (store.busy) return;
     const hadFocus = event?.currentTarget === document.activeElement;
     if (receipt.value?.local) await store.takeLocalReceiptAction();
-    else await (undone.value ? store.redo() : store.undo());
+    else if (undone.value) await store.redo();
+    else await store.undo({ operationId: receipt.value?.operationId ?? null });
     if (!hadFocus) return;
     await nextTick();
     refocus?.();
@@ -210,12 +269,19 @@ export function useActionReceipt({ announce = true } = {}) {
     actionGlyph,
     keyHint,
     text,
+    title,
+    note,
+    count,
+    showKeys,
     actionKeyShortcut,
     drainStyle,
     pillKey,
     announcement,
-    pause,
-    resume,
+    held,
+    pointerOn,
+    pointerOff,
+    focusIn,
+    focusOut,
     takeAction,
   };
 }

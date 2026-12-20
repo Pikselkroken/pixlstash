@@ -26,8 +26,10 @@ import { computed, onScopeDispose, ref } from "vue";
 import { defineStore } from "pinia";
 
 import { isReadOnly, onSessionReset } from "../utils/apiClient";
+import { errorDetail } from "../utils/apiError";
 import { formatUserClock } from "../utils/utils";
 import {
+  getOperationPictures,
   getUndoState,
   listOperations,
   redoOperation,
@@ -42,9 +44,29 @@ import { useWsStore } from "./useWsStore";
 /** How many history steps the popover shows (design rule: capped at 50). */
 const HISTORY_LIMIT = 50;
 
-/** Receipt dwell, in ms. Destructive actions get longer to catch the mistake. */
-export const RECEIPT_MS = 5000;
-export const DESTRUCTIVE_RECEIPT_MS = 8000;
+/**
+ * The 409 `detail.code` for an undo of a step that is not the newest one.
+ * Undo is last-in-first-out; the refusal says how to get back to the step.
+ */
+export const UNDO_NOT_LATEST = "undo_not_latest";
+
+/**
+ * How serious a receipt looks, and how long it stays (#3858).
+ *
+ * Grey for a small change, amber from 100 pictures, red from 500. Red has no
+ * countdown: it stays until it is undone, dismissed or replaced.
+ */
+export const AMBER_AT = 100;
+export const RED_AT = 500;
+export const RECEIPT_MS = 8000;
+export const AMBER_RECEIPT_MS = 15000;
+
+/** The dwell per level. `null`: no countdown. */
+const RECEIPT_MS_BY_LEVEL = {
+  plain: RECEIPT_MS,
+  amber: AMBER_RECEIPT_MS,
+  red: null,
+};
 
 /** Trailing-edge window for WS-driven re-reads. */
 export const WS_REFRESH_DEBOUNCE_MS = 400;
@@ -91,6 +113,23 @@ export const GHOST_ADOPT_TIMEOUT_MS = 2500;
 const MAX_QUEUED_STEPS = 5;
 
 /**
+ * History operations whose undo and redo repaint their own cards. The server
+ * publishes a `pixels` change for them, which the grid applies for every
+ * origin, so the history card refresh leaves their pictures alone.
+ */
+const SELF_RECONCILED_OP_TYPES = new Set(["pictures.rotate"]);
+
+/**
+ * History operations that set a rating or a heart, and the card field each one
+ * sets. An open lightbox takes only these fields from the server after an undo:
+ * any other rating or heart it shows may be an edit still being saved.
+ */
+const RATING_FIELD_BY_OP_TYPE = {
+  "pictures.score": "score",
+  "pictures.favourite": "favourite",
+};
+
+/**
  * `op_type` → mdi glyph. Exact matches first; anything unknown falls through
  * `OP_ICON_RULES` and finally to `FALLBACK_ICON`.
  *
@@ -120,6 +159,7 @@ const OP_ICONS = {
   "picture_sets.members.replace": "mdi-playlist-edit-outline",
   "stacks.create": "mdi-layers-outline",
   "stacks.dissolve": "mdi-layers-off-outline",
+  "stacks.reorder": "mdi-swap-horizontal",
   // The inverse of the mdi-layers-plus the user pressed to build the stack, and
   // the same glyph the menu item and the confirm button carry, so the operation
   // is named identically at all three moments.
@@ -144,24 +184,56 @@ const OP_ICON_RULES = [
 
 const FALLBACK_ICON = "mdi-history";
 
+/** Op types that take nothing away. Checked first: `restore` names the scrapheap. */
+const NO_LOSS_RULES = [
+  /restore/,
+  /\.(bulk_)?add$/,
+  /\.confirm$/,
+  /\.assign$/,
+  /^stacks\.create$/,
+  /^dedup\.(stack|keep_separate)$/,
+];
+
 /**
- * Op types whose receipt holds for 8s instead of 5s. Substring-matched for the
- * same reason as the icons: a scrapheap op type this build has never seen must
- * still get the longer window, because that is the one you most want to catch.
+ * Op types that send pictures to the Scrapheap. A pattern, so a scrapheap op
+ * type this build has never seen is still treated as a loss. The two stack
+ * verbs are named because their op type says what the user asked for, not where
+ * the pictures went.
  */
-const DESTRUCTIVE_RULES = [
+const PICTURE_LOSS_RULES = [
   /scrapheap/,
   /delete/,
-  /remove_all/,
-  /\.clear$/,
-  /dissolve/,
-  // `stack.keep_cover_only` moves every copy but the cover to the scrapheap, so
-  // it earns the long window on consequence. It is named here rather than
-  // caught by /scrapheap/ because the op type describes what the user asked
-  // for, not where the pictures went.
   /keep_cover_only/,
   /keep_recipes_only/,
 ];
+
+/**
+ * What an operation took away: the `"pictures"` themselves, a `"detail"` of
+ * pictures that stay (a tag, a set, a rating), or `"nothing"`.
+ *
+ * @param {string} opType
+ * @returns {"pictures"|"detail"|"nothing"}
+ */
+export function lossOfOpType(opType) {
+  const key = String(opType ?? "");
+  const matches = (pattern) => pattern.test(key);
+  if (!key || NO_LOSS_RULES.some(matches)) return "nothing";
+  return PICTURE_LOSS_RULES.some(matches) ? "pictures" : "detail";
+}
+
+/**
+ * The colour of a receipt. Losing a detail is one step calmer than losing the
+ * pictures: amber from 500, never red.
+ *
+ * @param {"pictures"|"detail"|"nothing"} loss
+ * @param {number} count - pictures touched.
+ * @returns {"plain"|"amber"|"red"}
+ */
+export function receiptLevel(loss, count) {
+  if (loss === "nothing" || count < AMBER_AT) return "plain";
+  if (loss === "pictures") return count < RED_AT ? "amber" : "red";
+  return count < RED_AT ? "plain" : "amber";
+}
 
 /**
  * The mdi glyph for an operation type.
@@ -175,16 +247,6 @@ export function iconForOpType(opType) {
     if (pattern.test(key)) return icon;
   }
   return FALLBACK_ICON;
-}
-
-/**
- * Is this operation destructive enough to earn the longer receipt window?
- * @param {string} opType
- * @returns {boolean}
- */
-export function isDestructiveOpType(opType) {
-  const key = String(opType ?? "");
-  return DESTRUCTIVE_RULES.some((pattern) => pattern.test(key));
 }
 
 /**
@@ -208,6 +270,26 @@ export function summarizeOperation(operation) {
     return `${base} · ${count.toLocaleString()}`;
   }
   return base;
+}
+
+/** The picture count inside a server sentence, with the words joining it on. */
+const COUNT_IN_SUMMARY =
+  /'[^']*'| \u00b7 [\d,]+ pictures? to the Scrapheap$|(?: (?:for|from|to|with))? [\d,]+ (?:picture\(s\)|pictures?|duplicates)(?=\s|$)/g;
+
+/**
+ * The server's sentence without its picture count, for a receipt that shows
+ * the count on its own: "Moved 1284 pictures to the Scrapheap" reads "Moved to
+ * the Scrapheap". A quoted name is left alone, whatever it says.
+ *
+ * @param {Object} operation
+ * @returns {string}
+ */
+export function receiptTitle(operation) {
+  const raw = String(operation?.summary ?? "").trim();
+  if (!raw) return humanizeOpType(operation?.op_type);
+  return raw
+    .replace(COUNT_IN_SUMMARY, (part) => (part.startsWith("'") ? part : ""))
+    .trim();
 }
 
 function humanizeOpType(opType) {
@@ -237,6 +319,12 @@ export const useOperationStore = defineStore("operation", () => {
   // ── Server state ─────────────────────────────────────────────────────────
   /** The newest rows of the log, newest FIRST (the order the API returns). */
   const operations = ref([]);
+  /**
+   * The newest `applied` rows, read on their own: in `operations` the undone
+   * and superseded rows take places in the window, so the undo stack would
+   * shrink with every undo ever made rather than hold the newest 50 steps.
+   */
+  const appliedOperations = ref([]);
   const canUndo = ref(false);
   const canRedo = ref(false);
   const nextUndo = ref(null);
@@ -256,6 +344,10 @@ export const useOperationStore = defineStore("operation", () => {
   let receiptRemaining = 0;
   let receiptStartedAt = 0;
   let receiptPaused = false;
+  /** Is the notice drawn large, with the pictures in it? */
+  const receiptOpen = ref(false);
+  /** Large until it is closed: opened by a click or by itself, not by a hover. */
+  const receiptPinned = ref(false);
 
   /**
    * A second sentence the CALLER wants on the next receipt of one op type.
@@ -318,6 +410,12 @@ export const useOperationStore = defineStore("operation", () => {
   // ── Ghost state ──────────────────────────────────────────────────────────
   /** `{ids}` of the pictures the latest undo/redo brought back, or null. */
   const lastRestore = ref(null);
+  /**
+   * `{ids}` of the pictures the latest undo/redo changed in place (a rating, a
+   * heart, ...), or null. Pictures it moved in or out of the Scrapheap are not
+   * in it: those have their own paths.
+   */
+  const lastHistoryChange = ref(null);
   /** Picture ids whose tiles are ghosted in place, awaiting their undo window. */
   const ghostPictureIds = ref([]);
   /** `none` | `pending` | `committed` - see the constants above. */
@@ -328,6 +426,12 @@ export const useOperationStore = defineStore("operation", () => {
    * not reach into the grid. The grid drains it with `takeCollapsingGhosts()`.
    */
   const collapsingPictureIds = ref([]);
+  /**
+   * The latest "take me back to that step" request from an undo refusal's
+   * notice: `{kind, operationIds?, seq}`, or null. `UndoControl` acts on it.
+   */
+  const recoveryRequest = ref(null);
+  let recoverySeq = 0;
   /** The `receipt.key` that owns the live set, or null while unadopted. */
   let ghostReceiptKey = null;
   let ghostAdoptTimer = null;
@@ -339,7 +443,7 @@ export const useOperationStore = defineStore("operation", () => {
    * cleared by a later action and can never come back.
    */
   const past = computed(() =>
-    operations.value
+    appliedOperations.value
       .filter((op) => op?.status === "applied")
       .slice(0, HISTORY_LIMIT),
   );
@@ -400,7 +504,25 @@ export const useOperationStore = defineStore("operation", () => {
     receiptRemaining = ms;
     receiptStartedAt = Date.now();
     receiptPaused = false;
-    receiptTimer = setTimeout(dismissReceipt, ms);
+    // Red has no countdown.
+    if (ms != null) receiptTimer = setTimeout(dismissReceipt, ms);
+  }
+
+  /** The ids of every loaded row of one step: its batch, or just itself. */
+  function stepRows(operation) {
+    const batchId = operation?.batch_id;
+    const rows = batchId
+      ? operations.value.filter((op) => op?.batch_id === batchId)
+      : [];
+    return rows.length ? rows : [operation];
+  }
+
+  /** Are these two the same undo step? */
+  function isSameStep(entry, operation) {
+    if (!entry || !operation || entry.local) return false;
+    return entry.batchId
+      ? entry.batchId === operation.batch_id
+      : entry.operationId != null && entry.operationId === operation.id;
   }
 
   /**
@@ -412,21 +534,27 @@ export const useOperationStore = defineStore("operation", () => {
    *   when the operation was recorded for audit but cannot be reversed.
    * @param {number} [steps=1] - how many history steps this receipt covers, so
    *   a multi-step undo says so instead of naming only the newest one.
+   * @param {Object|null} [pictures=null] - the step's whole-batch count and
+   *   previews from {@link getOperationPictures}. Without it the count comes
+   *   from the rows already loaded, and there is nothing to show large.
    * @returns {Object} the receipt.
    */
-  function buildReceipt(operation, mode, steps = 1) {
+  function buildReceipt(operation, mode, steps = 1, pictures = null) {
     const opType = operation?.op_type ?? "";
-    const destructive = isDestructiveOpType(opType);
-    // "+N": how many sibling rows of the same bulk action this step carries.
-    // Grouped by batch id, which is the server's own definition of "one user
-    // action", rather than by a client-side time window.
+    const loss = lossOfOpType(opType);
     const batchId = operation?.batch_id ?? null;
-    const merged = batchId
-      ? Math.max(
-          0,
-          operations.value.filter((op) => op?.batch_id === batchId).length - 1,
-        )
-      : 0;
+    // One gesture can be several rows, and they can touch the same pictures.
+    const rows = stepRows(operation);
+    const targets = new Set(rows.flatMap((op) => op?.target_ids ?? []));
+    const targetCount =
+      pictures?.picture_count ??
+      Math.max(targets.size, Number(operation?.target_count) || 0);
+    // A gesture over several tags is named by its newest one, and says so.
+    const title = receiptTitle(operation);
+    const others = new Set(rows.map(receiptTitle));
+    others.delete(title);
+    const level =
+      mode === "did" ? receiptLevel(loss, targetCount) : "plain";
     // Consumed by the first receipt built after it was set, whether or not the
     // op type matches: carrying it forward would eventually land it on an
     // unrelated action, and a wrong second sentence is worse than none.
@@ -443,20 +571,64 @@ export const useOperationStore = defineStore("operation", () => {
       batchId,
       opType,
       icon: iconForOpType(opType),
-      summary: summarizeOperation(operation),
+      summary: others.size ? `${title} and ${others.size} more` : title,
       // What the action deliberately left alone, as a second sentence on the
       // same pill. Empty for everything that has nothing to add.
       note,
-      targetCount: Number(operation?.target_count) || 0,
-      mergedCount: merged,
+      targetCount,
+      pictures,
       steps,
-      destructive,
+      loss,
+      level,
       // Whether the step behind this pill can actually be taken back. The
       // ghosted tiles read it: holding them open for an undo that does not
       // exist would promise something the Undo button cannot deliver.
       undoable: operation?.undoable !== false,
-      durationMs: destructive ? DESTRUCTIVE_RECEIPT_MS : RECEIPT_MS,
+      durationMs: RECEIPT_MS_BY_LEVEL[level],
     };
+  }
+
+  /**
+   * Build and raise the receipt of one undo step, its pictures included.
+   *
+   * The count and the previews are read first, so the notice arrives once, at
+   * its final size and colour. A failed read costs only the previews and is
+   * logged. Dropped when another receipt was raised in the meantime: that one
+   * is newer.
+   *
+   * @param {Object} operation
+   * @param {'did'|'undone'|'blocked'} mode
+   * @param {number} [steps=1]
+   * @returns {Promise<void>}
+   */
+  async function raiseReceipt(operation, mode, steps = 1) {
+    let pictures = null;
+    if (steps === 1 && operation?.target_type !== TARGET_TAG_GROUP) {
+      const live = receipt.value;
+      if (mode === "undone" && isSameStep(live, operation) && live.pictures) {
+        pictures = live.pictures;
+      } else {
+        const raisedBefore = receiptKey;
+        const request = beginRequest();
+        try {
+          pictures = await getOperationPictures(operation.id, {
+            signal: request.controller.signal,
+          });
+        } catch (e) {
+          if (requestIsCurrent(request)) {
+            console.warn(
+              `useOperationStore: no pictures for operation ${operation?.id}; ` +
+                "its notice is shown without them",
+              e,
+            );
+          }
+        } finally {
+          finishRequest(request);
+        }
+        if (!requestIsCurrent(request) || receiptKey !== raisedBefore) return;
+      }
+    }
+    showReceipt(buildReceipt(operation, mode, steps, pictures));
   }
 
   /**
@@ -483,8 +655,45 @@ export const useOperationStore = defineStore("operation", () => {
     if (!entry) return;
     // Before the swap, so a set whose pill is being replaced sees the raise.
     reconcileGhostsWithReceipt(entry);
+    const live = receipt.value;
+    // A large delete can narrate twice, once per request of its batch. The
+    // second one updates the count and keeps what the reader did to the first.
+    const grew =
+      live?.mode === entry.mode &&
+      entry.batchId != null &&
+      live.batchId === entry.batchId &&
+      live.level === entry.level;
     receipt.value = entry;
     armReceiptTimer(entry.durationMs);
+    if (!grew) {
+      const opens = entry.level === "red" && Boolean(entry.pictures);
+      receiptOpen.value = opens;
+      receiptPinned.value = opens;
+    }
+    if (receiptPinned.value) pauseReceipt();
+  }
+
+  /**
+   * Draw the live notice large or small.
+   *
+   * Pinned, it stays large and its countdown stops until it is made small.
+   * Unpinned is the hover's: the countdown is held by the pointer instead.
+   *
+   * @param {boolean} open
+   * @param {Object} [options]
+   * @param {boolean} [options.pinned=open]
+   */
+  function setReceiptOpen(open, { pinned = open } = {}) {
+    if (!receipt.value) return;
+    receiptOpen.value = open;
+    receiptPinned.value = open && pinned;
+    if (receiptPinned.value) pauseReceipt();
+  }
+
+  /** Bumped to ask the toolbar's undo control to open its History list. */
+  const historyRequests = ref(0);
+  function requestHistory() {
+    historyRequests.value += 1;
   }
 
   /**
@@ -512,9 +721,8 @@ export const useOperationStore = defineStore("operation", () => {
    * is no operation row to narrate - but a receipt reads the same wherever it
    * is raised, so the pill is this one rather than a second system. The write
    * brings its own way back: `undo` resolves false when it failed (and said
-   * so), and `redo` redoes the write and raises its own receipt. Never `+N`:
-   * on the grid that means Undo takes the whole batch back, and a local Undo
-   * reverts one write.
+   * so), and `redo` redoes the write and raises its own receipt. Always grey
+   * and small: it touches no pictures, so there is no count and none to show.
    *
    * Dropped when no host screen is showing: a write that lands after the
    * reader left must not put its pill, or its Undo, on the grid.
@@ -522,14 +730,12 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Object} options
    * @param {string} options.summary - what just happened, worded for the user.
    * @param {string} options.icon - the mdi glyph for the action.
-   * @param {boolean} [options.destructive=false] - earns the longer window.
    * @param {Function} options.undo - `() => Promise<boolean>`.
    * @param {Function} options.redo - `() => Promise<*>`, null when it failed.
    */
   function showLocalReceipt({
     summary,
     icon,
-    destructive = false,
     undo,
     redo,
   }) {
@@ -545,11 +751,12 @@ export const useOperationStore = defineStore("operation", () => {
       summary: String(summary ?? "").replace(/\.$/, ""),
       note: "",
       targetCount: 0,
-      mergedCount: 0,
+      pictures: null,
       steps: 1,
-      destructive,
+      loss: "nothing",
+      level: "plain",
       undoable: true,
-      durationMs: destructive ? DESTRUCTIVE_RECEIPT_MS : RECEIPT_MS,
+      durationMs: RECEIPT_MS,
       local: { undo, redo },
     });
   }
@@ -612,6 +819,19 @@ export const useOperationStore = defineStore("operation", () => {
       commitGhosts();
     }
     receipt.value = null;
+    receiptOpen.value = false;
+    receiptPinned.value = false;
+  }
+
+  /**
+   * The reader moved to another view. The receipt goes with the view it spoke
+   * about, except a red one, which has no countdown and stays until it is
+   * undone, dismissed or replaced. Its ghosted tiles close either way: a
+   * filmstrip opened now must not list pictures that are in the Scrapheap.
+   */
+  function leaveView() {
+    if (receipt.value?.level !== "red") dismissReceipt();
+    else if (receipt.value.key === ghostReceiptKey) commitGhosts();
   }
 
   /**
@@ -631,7 +851,7 @@ export const useOperationStore = defineStore("operation", () => {
 
   /** Resume a frozen countdown from where it stopped. */
   function resumeReceipt() {
-    if (!receipt.value || !receiptPaused) return;
+    if (!receipt.value || !receiptPaused || receiptPinned.value) return;
     receiptPaused = false;
     if (receiptRemaining <= 0) {
       dismissReceipt();
@@ -718,9 +938,15 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Array<number|string>} ids
    */
   function unghostPictures(ids) {
-    if (!ghostPictureIds.value.length) return;
     const back = new Set((Array.isArray(ids) ? ids : []).map(String));
     if (!back.size) return;
+    // The grid may hold a collapse back for a moment (behind the lightbox).
+    if (collapsingPictureIds.value.some((id) => back.has(String(id)))) {
+      collapsingPictureIds.value = collapsingPictureIds.value.filter(
+        (id) => !back.has(String(id)),
+      );
+    }
+    if (!ghostPictureIds.value.length) return;
     const remaining = ghostPictureIds.value.filter(
       (id) => !back.has(String(id)),
     );
@@ -756,8 +982,18 @@ export const useOperationStore = defineStore("operation", () => {
    */
   function reconcileGhostsWithReceipt(entry) {
     if (ghostState.value !== GHOST_PENDING) return;
+    // The next request of the same delete narrates in place: same set, new key.
+    if (
+      ghostReceiptKey != null &&
+      entry.mode === "did" &&
+      entry.batchId != null &&
+      entry.batchId === receipt.value?.batchId
+    ) {
+      ghostReceiptKey = entry.key;
+      return;
+    }
     const unadopted = ghostReceiptKey == null;
-    if (unadopted && entry.mode === "did" && entry.destructive) {
+    if (unadopted && entry.mode === "did" && entry.loss === "pictures") {
       ghostReceiptKey = entry.key;
       clearGhostAdoptTimer();
       // Recorded for audit but not reversible: there is no undo to wait for, so
@@ -800,12 +1036,18 @@ export const useOperationStore = defineStore("operation", () => {
     inFlight = true;
     const request = beginRequest();
     try {
-      const [rows, state] = await Promise.all([
+      const [rows, appliedRows, state] = await Promise.all([
         listOperations({ limit: HISTORY_LIMIT, signal: request.controller.signal }),
+        listOperations({
+          status: "applied",
+          limit: HISTORY_LIMIT,
+          signal: request.controller.signal,
+        }),
         getUndoState({ signal: request.controller.signal }),
       ]);
       if (!requestIsCurrent(request)) return;
       operations.value = Array.isArray(rows) ? rows : [];
+      appliedOperations.value = Array.isArray(appliedRows) ? appliedRows : [];
       canUndo.value = Boolean(state?.can_undo);
       canRedo.value = Boolean(state?.can_redo);
       nextUndo.value = state?.next_undo ?? null;
@@ -814,7 +1056,8 @@ export const useOperationStore = defineStore("operation", () => {
       const newest = operations.value[0];
       highWaterMark = Math.max(previous ?? 0, newest?.id ?? 0);
       loaded.value = true;
-      if (narrate) narrateNewest(previous, newest);
+      retireSettledReceipt();
+      if (narrate) await narrateNewest(previous, newest);
     } catch (e) {
       if (!requestIsCurrent(request)) return;
       // The stack is an affordance over a server that stays correct either
@@ -839,11 +1082,25 @@ export const useOperationStore = defineStore("operation", () => {
   }
 
   /**
+   * Retire a notice whose step was undone somewhere else (another tab, or the
+   * History list). A red one has no countdown, so nothing else would end it.
+   */
+  function retireSettledReceipt() {
+    const live = receipt.value;
+    if (busy.value || live?.mode !== "did" || live.operationId == null) return;
+    const row = operations.value.find((op) => op?.id === live.operationId);
+    if (!row || row.status === "applied") return;
+    // The pictures are back, so their tiles must not collapse.
+    if (live.key === ghostReceiptKey) resetGhostSet();
+    dismissReceipt();
+  }
+
+  /**
    * Raise a receipt for a newly-arrived operation, but only for this client's
    * own actions. An operation from another tab or a background job updates the
    * stack silently.
    */
-  function narrateNewest(previousHighWaterMark, newest) {
+  async function narrateNewest(previousHighWaterMark, newest) {
     if (!newest || newest.id == null) return;
     // First load: the whole history is "new". Narrating it would pop a receipt
     // for something that happened before the tab existed.
@@ -853,7 +1110,7 @@ export const useOperationStore = defineStore("operation", () => {
     const mine =
       newest.origin_client_id && newest.origin_client_id === myClientId();
     if (!mine) return;
-    showReceipt(buildReceipt(newest, newest.undoable ? "did" : "blocked"));
+    await raiseReceipt(newest, newest.undoable ? "did" : "blocked");
   }
 
   /**
@@ -893,10 +1150,41 @@ export const useOperationStore = defineStore("operation", () => {
   /**
    * An undo or redo of a change that is not a picture's (filing tags under a
    * group, #2469) announces no picture: re-read what it restored.
+   *
+   * One that changed pictures in place announces them, but to THIS tab the
+   * announcement is its own echo, which the grid suppresses because an
+   * optimistic edit has usually applied it already. An undo or redo has no
+   * optimistic edit, so name the pictures here for the views to re-read.
    * @param {Object} result - the undo/redo response.
    */
   function reloadRestoredDomains(result) {
+    const moved = new Set([
+      ...(result?.restored_picture_ids ?? []),
+      ...(result?.scrapheaped_picture_ids ?? []),
+    ]);
     const ops = result?.operations ?? [];
+    // A turn reconciles itself: its undo or redo publishes a `pixels` event that
+    // the grid applies for every origin, this tab's own echo included. Leave out
+    // the pictures only a turn touched, so a turn's undo costs no card re-read
+    // and, under an open lightbox, no whole-grid refetch on close.
+    const reconciled = new Set();
+    const other = new Set();
+    const ratingFields = {};
+    for (const op of ops) {
+      if (op?.target_type !== "picture") continue;
+      const into = SELF_RECONCILED_OP_TYPES.has(op?.op_type) ? reconciled : other;
+      const field = RATING_FIELD_BY_OP_TYPE[op?.op_type];
+      for (const id of op?.target_ids ?? []) {
+        into.add(id);
+        if (field) (ratingFields[String(id)] ??= []).push(field);
+      }
+    }
+    const changed = (result?.picture_ids ?? []).filter(
+      (id) => !moved.has(id) && (!reconciled.has(id) || other.has(id)),
+    );
+    // A new object per call, so a watcher sees the same ids twice.
+    // `ratingFields` maps a picture id to the rating fields the step set on it.
+    if (changed.length) lastHistoryChange.value = { ids: changed, ratingFields };
     if (ops.some((op) => op?.target_type === TARGET_TAG_GROUP)) {
       const tagGroups = useTagGroupsStore();
       void tagGroups.fetch({ force: true }).then(() => tagGroups.refilterGroupTerms());
@@ -907,37 +1195,103 @@ export const useOperationStore = defineStore("operation", () => {
    * Surface a failed undo/redo. Three shapes, because they mean three things:
    *
    *   409 - the stack moved under you (another tab got there first, or a new
-   *         action superseded the redo stack). Ordinary, not a defect.
+   *         action superseded the redo stack). Ordinary, not a defect. When
+   *         the step asked for is not the newest one (`undo_not_latest`), the
+   *         notice says how to get back to it and offers the way there.
    *   423 - a locked picture set froze one of the targets. A state, not a
    *         failure: the user has to unlock the set, and the server's detail
    *         names it.
    *   else - a real error, on the error level's longest window.
+   *
+   * The text goes through `errorDetail`, never the raw `detail`: the 409, 410
+   * and 423 refusals are objects, and an object pushed as text reads
+   * "[object Object]".
    */
   function reportFailure(action, error) {
-    const detail = error?.response?.data?.detail;
     const status = error?.response?.status;
+    const said = errorDetail(error);
     let level = "error";
     let text;
+    let noticeAction = null;
     if (status === 409) {
       level = "warning";
-      text = detail ?? `Nothing left to ${action}.`;
+      text = said || `Nothing left to ${action}.`;
+      noticeAction = recoveryAction(error?.response?.data?.detail);
     } else if (status === 423) {
       level = "warning";
       text =
-        detail ??
+        said ||
         `Could not ${action}: a locked picture set has frozen one of the pictures. Unlock the set to change it.`;
     } else {
-      text = detail ?? `Could not ${action}. ${error?.message ?? ""}`.trim();
+      text = said || `Could not ${action}. ${error?.message ?? ""}`.trim();
     }
     console.warn(`useOperationStore: ${action} failed`, error);
     // A receipt still offering the action that just failed is a lie; retire it
     // before the notice explains what happened.
     dismissReceipt();
     try {
-      useNoticeStore().push({ level, text, key: `operation-${action}` });
+      useNoticeStore().push({
+        level,
+        text,
+        key: `operation-${action}`,
+        action: noticeAction,
+      });
     } catch (e) {
       console.warn("useOperationStore: could not surface the failure", e);
     }
+  }
+
+  /** A notice's own step is no longer the newest, so it cannot go back alone. */
+  function reportBuriedStep(error) {
+    console.warn("useOperationStore: the notice's step is not the newest", error);
+    dismissReceipt();
+    useNoticeStore().push({
+      level: "warning",
+      text: "Something else changed after this. Open History to undo back to it.",
+      key: "operation-undo",
+    });
+  }
+
+  /**
+   * The one way back offered on an `undo_not_latest` refusal, or null.
+   *
+   * A notice carries one action (§9.4), so it is the recovery that loses
+   * nothing: pictures the step put in the Scrapheap that are still there can
+   * be restored from it without undoing the later work. Otherwise History,
+   * opened on that step, so "undo back to it" is one choice away.
+   *
+   * @param {*} detail - the refusal's `detail`.
+   * @returns {{label: string, handler: Function}|null}
+   */
+  function recoveryAction(detail) {
+    if (detail?.code !== UNDO_NOT_LATEST) return null;
+    if (detail.scrapheap_picture_ids?.length) {
+      return {
+        label: "Open Scrapheap",
+        handler: () => requestRecovery({ kind: "scrapheap" }),
+      };
+    }
+    return {
+      label: "Show history",
+      handler: () =>
+        requestRecovery({
+          kind: "history",
+          operationIds: detail.operation_ids ?? [],
+        }),
+    };
+  }
+
+  /**
+   * Hand a recovery to the toolbar's History control, which owns the popover
+   * and the router. A hand-off, like `collapsingPictureIds`: the store does not
+   * reach into components. The sequence number makes a repeat of the same
+   * request a new one.
+   *
+   * @param {{kind: "history"|"scrapheap", operationIds?: number[]}} request
+   */
+  function requestRecovery(request) {
+    recoverySeq += 1;
+    recoveryRequest.value = { ...request, seq: recoverySeq };
   }
 
   /**
@@ -965,9 +1319,15 @@ export const useOperationStore = defineStore("operation", () => {
    * (up to `MAX_QUEUED_STEPS`) rather than dropped, or four of five presses
    * would silently do nothing.
    *
+   * A notice names its own step (`operationId`). A red one can outlive the top
+   * of the stack (another tab, a background file move), and its Undo must never
+   * take back something else: the server refuses a step that is not the newest.
+   *
+   * @param {Object} [options]
+   * @param {number|null} [options.operationId=null]
    * @returns {Promise<Object|null>} the API result, or null when it failed.
    */
-  async function undo() {
+  async function undo({ operationId = null } = {}) {
     if (isReadOnly.value) return null;
     if (busy.value) {
       if (queuedUndos < MAX_QUEUED_STEPS) queuedUndos += 1;
@@ -977,11 +1337,17 @@ export const useOperationStore = defineStore("operation", () => {
       reportNothingToDo("undo");
       return null;
     }
-    const target = nextUndo.value;
+    const target =
+      operationId == null
+        ? nextUndo.value
+        : (operations.value.find((op) => op?.id === operationId) ?? null);
     busy.value = true;
     const request = beginRequest();
     try {
-      const result = await undoLastOperation({ signal: request.controller.signal });
+      const result = await undoLastOperation({
+        operationId,
+        signal: request.controller.signal,
+      });
       if (!requestIsCurrent(request)) return null;
       // Before the receipt: the raise below would otherwise read as "a pill
       // that is not this set's" and collapse the very tiles the undo just
@@ -991,12 +1357,16 @@ export const useOperationStore = defineStore("operation", () => {
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return null;
       const reverted = target ?? result?.operations?.[0] ?? null;
-      if (reverted) showReceipt(buildReceipt(reverted, "undone"));
+      if (reverted) await raiseReceipt(reverted, "undone");
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;
       queuedUndos = 0;
-      reportFailure("undo", e);
+      if (operationId != null && e?.response?.status === 409) {
+        reportBuriedStep(e);
+      } else {
+        reportFailure("undo", e);
+      }
       await refresh({ narrate: false });
       return null;
     } finally {
@@ -1040,7 +1410,7 @@ export const useOperationStore = defineStore("operation", () => {
         markGhosted(rescrapheaped);
       }
       const replayed = target ?? result?.operations?.[0] ?? null;
-      if (replayed) showReceipt(buildReceipt(replayed, "did"));
+      if (replayed) await raiseReceipt(replayed, "did");
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;
@@ -1116,7 +1486,7 @@ export const useOperationStore = defineStore("operation", () => {
       }
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return reverted;
-      if (oldest) showReceipt(buildReceipt(oldest, "undone", steps));
+      if (oldest) await raiseReceipt(oldest, "undone", steps);
       return reverted;
     } catch (e) {
       if (!requestIsCurrent(request)) return reverted;
@@ -1161,7 +1531,7 @@ export const useOperationStore = defineStore("operation", () => {
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return null;
       const reverted = target ?? result?.operations?.[0] ?? null;
-      if (reverted) showReceipt(buildReceipt(reverted, "undone"));
+      if (reverted) await raiseReceipt(reverted, "undone");
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;
@@ -1186,6 +1556,7 @@ export const useOperationStore = defineStore("operation", () => {
     dismissReceipt();
     resetGhostSet();
     collapsingPictureIds.value = [];
+    recoveryRequest.value = null;
     if (wsDebounceTimer != null) clearTimeout(wsDebounceTimer);
     wsDebounceTimer = null;
     wsNarrate = false;
@@ -1197,6 +1568,7 @@ export const useOperationStore = defineStore("operation", () => {
       console.warn("useOperationStore: could not retire stale undo progress", e);
     }
     operations.value = [];
+    appliedOperations.value = [];
     canUndo.value = false;
     canRedo.value = false;
     nextUndo.value = null;
@@ -1213,6 +1585,7 @@ export const useOperationStore = defineStore("operation", () => {
   return {
     // state
     operations,
+    appliedOperations,
     canUndo,
     canRedo,
     nextUndo,
@@ -1220,10 +1593,15 @@ export const useOperationStore = defineStore("operation", () => {
     busy,
     loaded,
     receipt,
+    receiptOpen,
+    receiptPinned,
+    historyRequests,
     ghostPictureIds,
     lastRestore,
+    lastHistoryChange,
     ghostState,
     collapsingPictureIds,
+    recoveryRequest,
     // computed
     past,
     future,
@@ -1238,12 +1616,15 @@ export const useOperationStore = defineStore("operation", () => {
     undoTo,
     undoBatchById,
     showReceipt,
+    setReceiptOpen,
+    requestHistory,
     showLocalReceipt,
     takeLocalReceiptAction,
     setLocalReceiptHost,
     buildReceipt,
     noteNextReceipt,
     dismissReceipt,
+    leaveView,
     pauseReceipt,
     resumeReceipt,
     markGhosted,
