@@ -3,74 +3,79 @@
        edit workflow, say what should change, run it. The lightbox stays on the
        picture; the result joins its stack and the tab says where it went. -->
   <div class="edit-pane">
-    <!-- No ComfyUI: nothing to run, but the picture can still be turned,
-         cropped and filtered. -->
-    <div v-if="!comfyuiConfigured" class="edit-scroll">
-          <template v-if="paint">
-            <div class="section-label section-label--on-dark edit-sec">
-              <span>What</span>
-            </div>
-            <Segmented
-              :model-value="shownWhat"
-              full
-              aria-label="What"
-              data-testid="edit-what"
-              :options="whatOptions"
-              @update:model-value="(value) => emit('update:what', value)"
-            />
-          </template>
-      <slot v-if="shownWhat === 'change'" name="quick-changes" />
-      <slot v-if="shownWhat === 'skin'" name="skin" />
-    </div>
-    <div v-else-if="loading" class="edit-note">Reading your workflows…</div>
-    <div v-else-if="loadError" class="edit-note">{{ loadError }}</div>
-
-    <div v-else-if="!cards.length" class="edit-empty">
-      <RunReasonNotice
-        v-if="packReason"
-        class="edit-missing-notice edit-pack-notice"
-        :reason="packReason"
-        on-dark
-        @retry="reloadCards"
-      />
-      <p v-if="unrunnable" class="edit-empty-lead">
-        None of your edit workflows can run as they stand. Open one in
-        Workflows and press Run… to see why.
-      </p>
-      <p v-else class="edit-empty-lead">
-        None of your workflows takes a single picture as its input, so there is
-        nothing to run this picture through.
-      </p>
-      <p class="edit-note">
-        An image-to-image, inpaint or outpaint workflow with one open picture
-        input shows up here.
-      </p>
-      <AppButton
-        size="sm"
-        block
-        on-dark
-        @click="router.push({ name: 'workflows' })"
-      >
-        Open Workflows
-      </AppButton>
+    <!-- No ComfyUI, or none of its workflows takes a picture: nothing to run,
+         but the picture can still be turned, cropped, filtered and given skin
+         detail. -->
+    <div v-if="nothingToRun" class="edit-empty">
+      <template v-if="comfyuiConfigured">
+        <RunReasonNotice
+          v-if="packReason"
+          class="edit-missing-notice edit-pack-notice"
+          :reason="packReason"
+          on-dark
+          @retry="reloadCards"
+        />
+        <p v-if="unrunnable" class="edit-empty-lead">
+          None of your edit workflows can run as they stand. Open one in
+          Workflows and press Run… to see why.
+        </p>
+        <p v-else class="edit-empty-lead">
+          None of your workflows takes a single picture as its input, so there is
+          nothing to run this picture through.
+        </p>
+        <p class="edit-note">
+          An image-to-image, inpaint or outpaint workflow with one open picture
+          input shows up here.
+        </p>
+        <AppButton
+          size="sm"
+          block
+          on-dark
+          @click="router.push({ name: 'workflows' })"
+        >
+          Open Workflows
+        </AppButton>
+      </template>
       <div class="edit-scroll">
-          <template v-if="paint">
-            <div class="section-label section-label--on-dark edit-sec">
-              <span>What</span>
-            </div>
-            <Segmented
-              :model-value="shownWhat"
-              full
-              aria-label="What"
-              data-testid="edit-what"
-              :options="whatOptions"
-              @update:model-value="(value) => emit('update:what', value)"
-            />
-          </template>
+        <template v-if="paint">
+          <div class="section-label section-label--on-dark edit-sec">
+            <span>What</span>
+          </div>
+          <Segmented
+            :model-value="shownWhat"
+            full
+            aria-label="What"
+            data-testid="edit-what"
+            :options="whatOptions"
+            @update:model-value="(value) => emit('update:what', value)"
+          />
+          <!-- Skin's Body part draws in the selection, so it needs the tools.
+               Extend is left out: only a workflow reads it. -->
+          <PaintToolbox
+            v-if="shownWhat === 'skin'"
+            :paint="paint"
+            :can-extend="false"
+          />
+          <div
+            v-if="hasSelection"
+            class="section-label section-label--on-dark edit-sec"
+          >
+            <span>Selection</span>
+            <button
+              class="edit-sec-act edit-sec-act--clear"
+              type="button"
+              @click="paint.clear()"
+            >
+              Clear
+            </button>
+          </div>
+        </template>
         <slot v-if="shownWhat === 'change'" name="quick-changes" />
         <slot v-if="shownWhat === 'skin'" name="skin" />
       </div>
     </div>
+    <div v-else-if="loading" class="edit-note">Reading your workflows…</div>
+    <div v-else-if="loadError" class="edit-note">{{ loadError }}</div>
 
     <template v-else>
       <div class="edit-scroll">
@@ -864,6 +869,13 @@ const formShown = computed(
     !loading.value &&
     !loadError.value &&
     cards.value.length > 0,
+);
+
+/** Only the Quick changes and Skin: no ComfyUI, or no workflow for a picture. */
+const nothingToRun = computed(
+  () =>
+    !props.comfyuiConfigured ||
+    (!loading.value && !loadError.value && !cards.value.length),
 );
 
 const chosenCard = computed(

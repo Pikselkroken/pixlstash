@@ -6122,6 +6122,8 @@ watch(
 );
 watch(editWhat, (what) => {
   if (what !== "change" && facePick.state.active) facePick.stop();
+  // Its toolbox goes with Skin when there is no ComfyUI.
+  if (what === "change" && !comfyuiConfigured.value) paint.setTool(null);
 });
 watch(
   () => runDialogStore.facePickAgain,
@@ -6368,9 +6370,16 @@ function handlePaintKey(key) {
     paint.stepBrushSize(lower === "-" ? -1 : 1);
     return true;
   }
-  // Without a ComfyUI nothing reads a selection: only crop is a tool here.
+  // Without a ComfyUI only Skin reads a selection, and nothing reads Extend.
   const keyTool = PAINT_KEYS.get(lower);
-  if (keyTool && keyTool !== "crop" && !comfyuiConfigured.value) return false;
+  if (
+    keyTool &&
+    keyTool !== "crop" &&
+    !comfyuiConfigured.value &&
+    (editWhat.value !== "skin" || keyTool === "extend")
+  ) {
+    return false;
+  }
   if (PAINT_KEYS.has(lower)) {
     paint.tool.value = PAINT_KEYS.get(lower);
     return true;

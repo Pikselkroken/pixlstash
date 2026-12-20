@@ -1560,6 +1560,23 @@ describe("the Edit tab's What and Scope", () => {
     expect(wrapper.find(".pane-quick").exists()).toBe(false);
   });
 
+  // Body freckles are drawn in the selection and need no ComfyUI.
+  it("without ComfyUI, Skin has the mark tools and Clear, but no Extend", async () => {
+    const paint = fakePaint([RECT]);
+    const wrapper = await mountPanel({
+      paint,
+      comfyuiConfigured: false,
+      what: "skin",
+      slots: { skin: SKIN },
+    });
+    await wrapper.get('[aria-label="Brush (B)"]').trigger("click");
+    expect(paint.setTool).toHaveBeenCalledWith("brush");
+    expect(wrapper.find('[aria-label="Extend (X)"]').exists()).toBe(false);
+    const clear = wrapper.findAll("button").find((b) => b.text() === "Clear");
+    await clear.trigger("click");
+    expect(paint.clear).toHaveBeenCalled();
+  });
+
   it("with a selection the scope counts its areas, and Undo stroke stays in every What", async () => {
     const wrapper = await mountPanel({ paint: fakePaint([RECT, RECT]), what: "skin", slots: { skin: SKIN } });
     expect(wrapper.get('[data-testid="edit-scope-value"]').text()).toBe("Selection · 2 areas");

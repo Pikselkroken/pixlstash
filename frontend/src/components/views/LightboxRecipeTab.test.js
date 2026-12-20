@@ -809,6 +809,25 @@ describe("the lightbox Edit tab", () => {
     expect(wrapper.vm.paint.tool.value).toBe("eraser");
   });
 
+  it("without ComfyUI takes the mark tools' keys on Skin, where a selection is used", async () => {
+    const wrapper = await openOn(7);
+    await wrapper.findAll(".inspector-tab")[2].trigger("click");
+    const press = (key) =>
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    press("b");
+    expect(wrapper.vm.paint.tool.value).toBeNull();
+    wrapper.vm.editWhat = "skin";
+    await flush();
+    press("b");
+    expect(wrapper.vm.paint.tool.value).toBe("brush");
+    press("x");
+    expect(wrapper.vm.paint.tool.value).toBe("brush");
+    // Change has no toolbox to put the brush down with.
+    wrapper.vm.editWhat = "change";
+    await flush();
+    expect(wrapper.vm.paint.tool.value).toBeNull();
+  });
+
   it("wears the edit glyph, not the workflow one", async () => {
     const wrapper = await openOn(7, undefined, configured);
     const edit = wrapper.vm.sidebarTabs.find((tab) => tab.value === "edit");
