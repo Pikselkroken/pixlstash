@@ -42,6 +42,7 @@ from pixlstash import auth, maintenance
 from pixlstash.server import Server
 from pixlstash.services import layout_move_service, library_backup_service
 from pixlstash.services.folder_structure_commit_service import _build_managed_picture
+from pixlstash.services.library_settings_service import CaptionReadPlan
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
@@ -344,6 +345,9 @@ def test_an_indexed_video_is_dated_without_reading_its_media(
     monkeypatch.setattr(builtins, "open", counting_open)
     if build == "reference_scan":
         task = ReferenceFolderScanTask(None, 1, str(tmp_path), str(tmp_path))
+        # `_run_task` loads the caption plan before any build; this calls the
+        # builder alone, so it sets one that reads no captions.
+        task._caption_plan = CaptionReadPlan(None, None, False)
         picture = task._build_picture(str(clip), "sha-for-test", 1)
     else:
         picture = _build_managed_picture(str(clip), "clip.mp4", str(tmp_path))
