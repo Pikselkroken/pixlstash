@@ -470,7 +470,6 @@ import { useSkinDetail } from "../../composables/useSkinDetail.js";
 import { listPictureFaces, pictureMediaUrl } from "../../api/pictures.js";
 import { getCharacterName } from "../../api/characters.js";
 import {
-  copySkinLayer,
   deleteSkinPaint,
   getSkinDetail,
   getSkinDetailOriginal,
@@ -1047,7 +1046,7 @@ async function deleteBody(event) {
     if (work.value?.id === target.id) {
       paints.value = paints.value.filter((p) => p.character_id !== characterId);
     }
-  });
+  }, characterId);
   // Only for the person it was deleted for: a switch of person meanwhile keeps its own area.
   if (personId.value === characterId) body.value = null;
   root.value?.querySelector('[data-testid="skin-body-fill"]')?.focus?.();
@@ -1272,12 +1271,13 @@ onUnmounted(() => {
 // A strength is saved when the slider is let go. Keyboard steps each fire a change, so a burst on one
 // layer is saved once, STRENGTH_SAVE_MS after the last step, and its row's Undo goes back to before the burst.
 const STRENGTH_SAVE_MS = 500;
-/** Strengths let go of and not saved yet: layerId -> {setId, layerId, name, value, before, timer}. */
+/** Strengths let go of and not saved yet: layerId -> {characterId, setId, layerId, name, value, before, timer}. */
 const pendingStrengths = new Map();
 /** Saves queued or in flight and not landed yet: layerId -> the save. A drag made meanwhile starts from its value. */
 const queuedStrengths = new Map();
-// Every save runs after the one before it lands. A membership save sends the whole set, read when it
-// runs, so two saves in flight cannot each put back the strength the other changed.
+// Every save runs after the one before it lands. A membership save sends the whole set, read from the
+// server when it runs, so it cannot put back the strength another save changed. The person and set it was
+// made for may be out of view by then.
 let saveChain = Promise.resolve();
 
 function queueSave(job) {
@@ -1293,6 +1293,7 @@ function commitStrength(layer, value) {
   if (!set) return;
   const queued = queuedStrengths.get(layer.id);
   const pending = pendingStrengths.get(layer.id) ?? {
+    characterId: personId.value,
     setId: set.id,
     layerId: layer.id,
     name: layer.name,
@@ -1318,14 +1319,15 @@ function dropDraft(setId, layerId) {
 
 /** Saves one layer's strength in its set and offers Undo; answers whether it was saved. `before` null
  * is the Undo itself, which also replaces a change to that layer still waiting to be saved. */
-function saveStrength({ setId, layerId, name, value, before }) {
+function saveStrength(change) {
+  const { setId, layerId, value } = change;
   clearTimeout(pendingStrengths.get(layerId)?.timer);
   pendingStrengths.delete(layerId);
   const queued = { setId, value };
   queuedStrengths.set(layerId, queued);
   return queueSave(async () => {
     try {
-      return await writeStrength({ setId, layerId, name, value, before });
+      return await writeStrength(change);
     } finally {
       if (queuedStrengths.get(layerId) === queued) queuedStrengths.delete(layerId);
     }
@@ -1333,29 +1335,26 @@ function saveStrength({ setId, layerId, name, value, before }) {
 }
 
 /** The save itself, run in its turn on the queue. */
-async function writeStrength({ setId, layerId, name, value, before }) {
-  const set = skin.sets.value.find((s) => s.id === setId);
-  if (!set?.layers.some((m) => m.layer_id === layerId)) {
-    console.warn(
-      `Skin detail: not saving ${name} (layer ${layerId}) at ${value}: it is no longer in set ${setId}.`,
-    );
-    dropDraft(setId, layerId);
-    return false;
-  }
-  const ok = await attemptSave(() =>
-    skin.saveSet(setId, {
-      layers: set.layers.map((m) => ({
-        layer_id: m.layer_id,
-        strength: m.layer_id === layerId ? value : m.strength,
-      })),
-    }),
-  );
+async function writeStrength({ characterId, setId, layerId, name, value, before }) {
+  let gone = false;
+  const ok = await attemptSave(async () => {
+    const membership = await skin.readMembership(characterId, setId);
+    gone = !membership?.some((m) => m.layer_id === layerId);
+    if (gone) {
+      console.warn(`Skin detail: not saving ${name} (layer ${layerId}) at ${value}: it is no longer in set ${setId}.`);
+      return;
+    }
+    await skin.saveSet(characterId, setId, {
+      layers: membership.map((m) => ({ layer_id: m.layer_id, strength: m.layer_id === layerId ? value : m.strength })),
+    });
+  });
   // Saved, or not and the error says so: either way the slider shows what the set holds.
   dropDraft(setId, layerId);
-  if (!ok || before == null || before === value) return ok;
+  if (!ok || gone) return false;
+  if (before == null || before === value) return true;
   // The row's Undo is the only one: no notice for a save that worked.
   if (selectedSetId.value === setId) {
-    undoable.value = { ...undoable.value, [layerId]: { setId, layerId, name, value, before } };
+    undoable.value = { ...undoable.value, [layerId]: { characterId, setId, layerId, name, value, before } };
   }
   return true;
 }
@@ -1371,13 +1370,12 @@ async function undoStrength(saved) {
   nextTick(() => root.value?.querySelector(`[data-testid="skin-detail-strength-${saved.layerId}"]`)?.focus());
 }
 
-/** Saves a change to the person in view after any save still out. On a result it counts as a change to that person,
- * whoever is in view once it lands, and not on another picture opened meanwhile. */
-function runSave(run) {
-  const who = personId.value;
+/** Saves a change to a person, the one in view unless told, after any save still out: `run` is given that person. On a
+ * result it counts as a change to them, whoever is in view once it lands, and not on another picture opened meanwhile. */
+function runSave(run, who = personId.value) {
   const pictureId = props.picture?.id;
   return queueSave(async () => {
-    const ok = await attemptSave(run);
+    const ok = await attemptSave(() => run(who));
     if (ok && props.picture?.id === pictureId) noteUserChange(who);
     return ok;
   });
@@ -1398,9 +1396,13 @@ async function attemptSave(run) {
   }
 }
 
-/** The set's saved membership with `change(layer)` as each strength; order kept. Unsaved drafts stay drafts. */
-function savedMembership(change = (l) => l.strength) {
-  return members.value.map((l) => ({ layer_id: l.id, strength: change(l) }));
+/** Saves a person's set with its layers as `change` makes them from the ones the server holds when the save runs. */
+function saveMembership(characterId, set, change) {
+  return runSave(async (who) => {
+    const membership = await skin.readMembership(who, set.id);
+    if (!membership) throw new Error(`${set.name} no longer exists.`);
+    await skin.saveSet(who, set.id, { layers: change(membership) });
+  }, characterId);
 }
 
 // ---- layer editor ----------------------------------------------------------
@@ -1571,21 +1573,22 @@ async function undoSettings(saved) {
 async function reshuffleEditor() {
   const layer = editor.value?.layer;
   if (!layer) return;
+  const characterId = personId.value;
   // The settings written before the reshuffle go first, so it moves the moles it was given.
   await saveLayerSettings(layer.id);
-  await runSave(() => skin.saveLayer(layer.id, { reshuffle: true }));
+  await runSave((who) => skin.saveLayer(who, layer.id, { reshuffle: true }), characterId);
 }
 
 async function copyForSet(layer) {
   const set = selectedSet.value;
   if (!layer || !set) return;
+  const characterId = personId.value;
   await saveLayerSettings(layer.id);
   let copy = null;
-  const ok = await runSave(async () => {
-    copy = await copySkinLayer(personId.value, layer.id, { replaceInSet: set.id });
-    await skin.load();
-  });
-  if (ok && copy) openEditor(copy);
+  const ok = await runSave(async (who) => {
+    copy = await skin.copyLayer(who, layer.id, { replaceInSet: set.id });
+  }, characterId);
+  if (ok && copy && personId.value === characterId) openEditor(copy);
 }
 
 // ---- membership ------------------------------------------------------------
@@ -1593,23 +1596,16 @@ async function copyForSet(layer) {
 async function removeFromSet(layer) {
   const set = selectedSet.value;
   if (!set || saving.value) return;
+  const characterId = personId.value;
   if (editor.value?.layer.id === layer.id) await closeEditor();
-  const ok = await runSave(() =>
-    skin.saveSet(set.id, {
-      layers: savedMembership().filter((m) => m.layer_id !== layer.id),
-    }),
-  );
+  const ok = await saveMembership(characterId, set, (saved) => saved.filter((m) => m.layer_id !== layer.id));
   if (ok) focusBand();
 }
 
 async function addExisting(layer) {
   const set = selectedSet.value;
   if (!set || saving.value) return;
-  const ok = await runSave(() =>
-    skin.saveSet(set.id, {
-      layers: [...savedMembership(), { layer_id: layer.id, strength: rangeOf(layer.kind).default }],
-    }),
-  );
+  const ok = await saveMembership(personId.value, set, (saved) => [...saved, { layer_id: layer.id, strength: rangeOf(layer.kind).default }]);
   if (ok) focusEdit(layer.id);
 }
 
@@ -1619,8 +1615,8 @@ async function addAndEdit(body) {
   const set = selectedSet.value;
   if (!set || saving.value) return;
   let layer = null;
-  const ok = await runSave(async () => {
-    layer = await skin.addLayer({ ...body, set_id: set.id });
+  const ok = await runSave(async (who) => {
+    layer = await skin.addLayer(who, { ...body, set_id: set.id });
   });
   if (ok && layer?.id != null) openEditor(layer);
 }
@@ -1651,11 +1647,11 @@ async function saveSetDialog(body) {
   if (saving.value) return;
   const { mode, set } = setDialog.value;
   let created = null;
-  const ok = await runSave(async () => {
+  const ok = await runSave(async (who) => {
     if (mode === "new") {
-      created = await skin.createSet(body);
+      created = await skin.createSet(who, body);
     } else {
-      await skin.saveSet(set.id, body);
+      await skin.saveSet(who, set.id, body);
     }
   });
   if (!ok) return;
@@ -1686,7 +1682,7 @@ function closeDeleteDialog() {
 async function confirmDeleteSet({ deleteLayers }) {
   if (saving.value || !deleteDialog.value.open) return;
   const set = deleteDialog.value.set;
-  const ok = await runSave(() => skin.removeSet(set.id, { deleteLayers }));
+  const ok = await runSave((who) => skin.removeSet(who, set.id, { deleteLayers }));
   if (!ok) return;
   deleteDialog.value = { ...deleteDialog.value, open: false };
   if (selectedSetId.value === set.id) {
@@ -1703,6 +1699,7 @@ function onSetAct(verb, set) {
 }
 
 async function deleteLayer(layer) {
+  const characterId = personId.value;
   const ok = await confirm({
     title: `Delete “${layer.name}”?`,
     message: "It leaves every set. Pictures already drawn with it keep it.",
@@ -1711,7 +1708,7 @@ async function deleteLayer(layer) {
   });
   if (!ok) return;
   dropLayerPending(layer.id);
-  if (await runSave(() => skin.removeLayer(layer.id))) focusBand();
+  if (await runSave((who) => skin.removeLayer(who, layer.id), characterId)) focusBand();
 }
 
 // Keep the list's deep watcher from holding a stale editor.

@@ -59,22 +59,28 @@ export function useSkinDetail(characterIdRef) {
     }
   }
 
-  // Each mutation re-reads on success. A failure is thrown to the caller, which
-  // shows the server's sentence; nothing here guesses at the new state.
-  async function mutate(run) {
-    const id = characterIdRef.value;
-    const answer = await run(id);
+  // Each mutation names its person: it may run after another one came into view.
+  // It re-reads the person in view on success. A failure is thrown to the caller,
+  // which shows the server's sentence; nothing here guesses at the new state.
+  async function mutate(request) {
+    const answer = await request;
     await load();
     return answer;
   }
 
-  const createSet = (body) => mutate((id) => createSkinSet(id, body));
-  const saveSet = (setId, body) => mutate((id) => patchSkinSet(id, setId, body));
-  const removeSet = (setId, options) => mutate((id) => deleteSkinSet(id, setId, options));
-  const saveLayer = (layerId, body) => mutate((id) => patchSkinLayer(id, layerId, body));
-  const copyLayer = (layerId, options) => mutate((id) => copySkinLayer(id, layerId, options));
-  const removeLayer = (layerId) => mutate((id) => deleteSkinLayer(id, layerId));
-  const addLayer = (body) => mutate((id) => createSkinLayer(id, body));
+  const createSet = (id, body) => mutate(createSkinSet(id, body));
+  const saveSet = (id, setId, body) => mutate(patchSkinSet(id, setId, body));
+  const removeSet = (id, setId, options) => mutate(deleteSkinSet(id, setId, options));
+  const saveLayer = (id, layerId, body) => mutate(patchSkinLayer(id, layerId, body));
+  const copyLayer = (id, layerId, options) => mutate(copySkinLayer(id, layerId, options));
+  const removeLayer = (id, layerId) => mutate(deleteSkinLayer(id, layerId));
+  const addLayer = (id, body) => mutate(createSkinLayer(id, body));
+
+  /** A set's layers and strengths as the server holds them now, or null when the set is gone. */
+  async function readMembership(id, setId) {
+    const { sets: current } = await getSkinDetail(id);
+    return current?.find((s) => s.id === setId)?.layers ?? null;
+  }
 
   watch(characterIdRef, () => load(), { immediate: true });
 
@@ -95,6 +101,7 @@ export function useSkinDetail(characterIdRef) {
     load,
     createSet,
     saveSet,
+    readMembership,
     removeSet,
     saveLayer,
     copyLayer,
