@@ -92,6 +92,10 @@ function serve(url) {
     const limit = Number(params.get("batch_limit") || 100);
     return { pictures: view.slice(offset, offset + limit) };
   }
+  if (path.startsWith("/pictures?") && params.has("id")) {
+    const ids = params.getAll("id");
+    return view.filter((p) => ids.includes(String(p.id)));
+  }
   const members = path.match(/^\/stacks\/(\d+)\/pictures/);
   if (members) return stackMembers(Number(members[1])).map((p) => ({ ...p }));
   const stack = path.match(/^\/stacks\/(\d+)$/);
@@ -125,6 +129,14 @@ function scrapheap(ids) {
     });
   }
   return { deleted_count: gone.size };
+}
+// An undo gives each member back the position it had before the delete.
+function undoTo(positions) {
+  for (const p of pictures) {
+    if (!positions.has(p.id)) continue;
+    p.stack_position = positions.get(p.id);
+    p.deleted = false;
+  }
 }
 
 let wrapper;
@@ -239,6 +251,33 @@ describe("deleting pictures from a stack", () => {
     await settle(5000);
     expect(shownIds()).toEqual(["1300", "1190", "1100"]);
     expect([...grid.expandedStackIds]).toEqual([]);
+  }, 30000);
+
+  it("puts an undone cover back first in its open stack", async () => {
+    const grid = await mountGrid();
+    const header = wrapper.vm.allGridImages.find((img) => img.stack_id === 22);
+    await grid.toggleStackExpand(header);
+    await flushPromises();
+    const opened = shownIds();
+    const steps = [];
+    for (const id of [1201, 1200]) {
+      steps.push([id, new Map(live().map((p) => [p.id, p.stack_position]))]);
+      await deleteOne(id);
+      // Past the undo window: the ghost is gone from the grid.
+      await settle(20000);
+    }
+
+    for (const [id, positions] of steps.reverse()) {
+      undoTo(positions);
+      await wrapper.vm.insertGridImagesById([id], { highlight: false });
+      await settle(5000);
+      expect(shownIds()).toEqual(liveIds());
+    }
+    expect(shownIds()).toEqual(opened);
+    const badges = wrapper.vm.allGridImages
+      .filter((img) => img.stack_id === 22 && img.stackCount)
+      .map((img) => [String(img.id), img.stackCount]);
+    expect(badges).toEqual([["1201", 9]]);
   }, 30000);
 
   it("still removes a whole folded stack when its tile is deleted", async () => {
