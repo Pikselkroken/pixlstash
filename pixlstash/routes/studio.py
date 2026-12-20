@@ -259,17 +259,19 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="No scene with that id.")
         return scene
 
-    def _check_refs(session: Session, payload, holders=None) -> None:
+    def _check_refs(session: Session, payload, holders=None, scene=None) -> None:
         """Every id the request names is there: a 404 names the one that is not.
 
-        Only what is sent is checked, so a scene whose person or set was
-        deleted since can still be renamed. A prop's holder must be in
-        *holders*, the cast the scene will have (the sent one by default).
+        Only what is sent is checked, less what *scene*, the scene changed,
+        already names: its cast and props are sent whole, so one person or
+        set deleted since would refuse every later change to them. A prop's
+        holder must be in *holders*, the cast the scene will have (the sent
+        one by default).
         """
         if getattr(payload, "project_id", None) is not None:
             if session.get(Project, payload.project_id) is None:
                 raise HTTPException(status_code=404, detail="No project with that id.")
-        set_ids = {payload.location_set_id} if payload.location_set_id else set()
+        set_ids: set[int] = set()
         character_ids: set[int] = set()
         for member in getattr(payload, "cast", None) or []:
             character_ids.add(member.character_id)
@@ -284,6 +286,14 @@ def create_router(server) -> APIRouter:
                     status_code=422,
                     detail="A prop can only be held by someone in the scene's cast.",
                 )
+        if scene is not None:
+            for member in scene.cast or []:
+                character_ids.discard(member.get("character_id"))
+                set_ids.discard(member.get("outfit_set_id"))
+            set_ids -= {prop.get("set_id") for prop in scene.props or []}
+        # The location is a foreign key, so it is checked even when a prop names it.
+        if payload.location_set_id:
+            set_ids.add(payload.location_set_id)
         for set_id in set_ids:
             if session.get(PictureSet, set_id) is None:
                 raise HTTPException(
@@ -679,7 +689,7 @@ def create_router(server) -> APIRouter:
         description=(
             "Only the fields sent change; `cast` and `props` are replaced "
             "whole. A prop's `held_by` must be in the cast. 404 for an id "
-            "that names nothing."
+            "that names nothing, unless the scene named it already."
         ),
         response_model=SceneResponse,
     )
@@ -694,7 +704,7 @@ def create_router(server) -> APIRouter:
                 if "cast" in sent and payload.cast is not None
                 else {m.get("character_id") for m in scene.cast or []}
             )
-            _check_refs(session, payload, holders)
+            _check_refs(session, payload, holders, scene)
             if payload.name is not None:
                 scene.name = payload.name.strip()
             if "project_id" in sent:

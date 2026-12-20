@@ -1341,6 +1341,37 @@ def test_a_scene_whose_person_was_deleted_can_still_be_renamed(env):
     assert "Person" not in shot["prompt"]
 
 
+def test_a_scene_naming_deleted_things_can_still_be_changed(env):
+    client = env.client
+    stays, gone = _person(client), _person(client)
+    outfit, prop = _item(client, "outfit"), _item(client, "prop")
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Left"}).json()
+    url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
+    cast = [
+        {"character_id": stays, "outfit_set_id": outfit},
+        {"character_id": gone},
+    ]
+    props = [{"set_id": prop}]
+    resp = client.patch(url, json={"cast": cast, "props": props})
+    assert resp.status_code == 200, resp.text
+    assert client.delete(f"{API_PREFIX}/characters/{gone}").status_code == 200
+    for set_id in (outfit, prop):
+        resp = client.delete(f"{API_PREFIX}/picture_sets/{set_id}")
+        assert resp.status_code == 200, resp.text
+    # The cast and props go whole, so these still name what was deleted.
+    cast[0]["doing"] = "waves"
+    props[0]["state"] = "open"
+    resp = client.patch(url, json={"cast": cast, "props": props})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["cast"][0]["doing"] == "waves"
+    assert resp.json()["props"][0]["state"] == "open"
+    # An id the scene did not name yet is still checked.
+    resp = client.patch(url, json={"props": [*props, {"set_id": 987654}]})
+    assert resp.status_code == 404, resp.text
+    resp = client.patch(url, json={"location_set_id": prop})
+    assert resp.status_code == 404, resp.text
+
+
 def test_a_name_of_spaces_alone_is_no_name(env):
     client = env.client
     assert (
