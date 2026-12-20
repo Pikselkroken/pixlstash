@@ -1686,6 +1686,61 @@ def test_a_folder_tag_is_stored_the_way_it_reads(owner_env):
     assert created == 2
 
 
+def test_a_folder_tag_labels_the_spelling_the_picture_holds(owner_env):
+    """The human label goes on the stored spelling, not on the normal form.
+
+    The tagger adds every human POS the picture lacks, by exact text. A POS on
+    "raw shots" for a picture that holds "Raw Shots" would add a second tag, and
+    would bring the tag back after the owner removed it.
+    """
+    from pixlstash.db_models.picture import Picture
+    from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
+    from pixlstash.services.bulk_tag_remove_service import remove_tag_in_session
+    from pixlstash.services.folder_structure_commit_service import (
+        Assignment,
+        CommitResult,
+        _link_pictures,
+    )
+    from pixlstash.tasks.tag_task import TagTask
+    from sqlmodel import select
+
+    server = owner_env["server"]
+    image_root = server.vault.image_root
+
+    def scenario(session):
+        pic = Picture(file_path="label-spelling/Raw_Shots/a.jpg")
+        session.add(pic)
+        session.flush()
+        session.add(Tag(picture_id=pic.id, tag="Raw Shots"))
+        session.flush()
+        _link_pictures(
+            session,
+            [pic],
+            [Assignment(relative_path="Raw_Shots", kind="tag")],
+            os.path.join(image_root, "label-spelling"),
+            image_root,
+            CommitResult(),
+        )
+        session.commit()
+
+        def retag():
+            session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
+            session.commit()
+            TagTask._add_tags_bulk(session, [{"pic_id": pic.id, "tags": ["outdoor"]}])
+            return set(
+                session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()
+            )
+
+        kept = retag()
+        remove_tag_in_session(session, [pic.id], "Raw Shots")
+        session.commit()
+        return kept, retag()
+
+    kept, removed = server.vault.db.run_task(scenario)
+    assert kept == {"Raw Shots", "outdoor"}
+    assert removed == {"outdoor"}
+
+
 def test_the_commit_holds_a_library_lease_for_its_whole_run(owner_env, monkeypatch):
     """The commit thread re-reads `server.vault` at every step and used to hold
     no lease, so `LibraryGenerationCoordinator.begin_switch` saw zero readers

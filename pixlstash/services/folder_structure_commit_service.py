@@ -1263,7 +1263,9 @@ def _link_pictures(
     linked_ids = [pic.id for pic in pictures if pic.id is not None]
     existing_projects: set[tuple[int, int]] = set()
     existing_sets: set[tuple[int, int]] = set()
-    existing_tags: set[tuple[int, str]] = set()
+    # The spellings a picture already holds of each tag, by the tag's normal
+    # form: a tag stored before folder tags were normalised keeps its spelling.
+    stored_spellings: dict[tuple[int, str], set[str]] = {}
     for chunk in chunked(linked_ids):
         batch = list(chunk)
         existing_projects.update(
@@ -1280,13 +1282,11 @@ def _link_pictures(
                 select(PictureSetMember).where(PictureSetMember.picture_id.in_(batch))
             ).all()
         )
-        # Compared in normal form, so a tag stored before folder tags were
-        # normalised still counts as the picture's tag.
-        existing_tags.update(
-            (row.picture_id, normalise_tag(row.tag))
-            for row in session.exec(select(Tag).where(Tag.picture_id.in_(batch))).all()
-            if not is_tag_sentinel(row.tag)
-        )
+        for row in session.exec(select(Tag).where(Tag.picture_id.in_(batch))).all():
+            if not is_tag_sentinel(row.tag):
+                stored_spellings.setdefault(
+                    (row.picture_id, normalise_tag(row.tag)), set()
+                ).add(row.tag)
 
     tag_created: set[str] = set()
 
@@ -1334,14 +1334,17 @@ def _link_pictures(
     # `model_tags | human_POS - human_NEG`. The general upsert, not
     # `record_human_label_if_relevant`: a folder tag is usually outside the
     # tagger's anomaly vocabulary, which is exactly the case that variant
-    # declines to record.
+    # declines to record. The label goes on the spelling the picture holds: the
+    # tagger compares exact text, so a POS on any other spelling would add a
+    # second tag, and would bring the tag back after its removal.
     record_human_labels(
         session,
         (
-            (pic.id, tag_name)
+            (pic.id, spelling)
             for folder_relpath, (_, _, _, tag_names) in resolved.items()
             for tag_name in tag_names
             for pic in by_folder[folder_relpath]
+            for spelling in stored_spellings.get((pic.id, tag_name), (tag_name,))
         ),
         POS,
     )
@@ -1369,9 +1372,9 @@ def _link_pictures(
             for tag_name in tag_names:
                 # The ledger entry for this pair was written by the batched
                 # pass above; this is only the Tag row itself.
-                if (pic.id, tag_name) in existing_tags:
+                if (pic.id, tag_name) in stored_spellings:
                     continue
-                existing_tags.add((pic.id, tag_name))
+                stored_spellings[(pic.id, tag_name)] = {tag_name}
                 session.add(Tag(picture_id=pic.id, tag=tag_name))
             session.add(pic)
 

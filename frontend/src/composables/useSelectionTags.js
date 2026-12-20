@@ -54,8 +54,8 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
   // Likewise for the rejected tags: set when any picture's read failed.
   const predictionReadFailed = ref(false);
   const tagDataCapped = ref(false);
-  // Past the cap: `{ total, tags: [{ tag, count, locked }] }` over the whole
-  // selection, so coverage is true however many are selected. Null under it.
+  // Past the cap: `{ total, tags: [{ tag, any_spelling, any_spelling_locked }] }`
+  // over the whole selection, so coverage is true however many are selected. Null under it.
   const tagSummary = ref(null);
   const fetchedPredictionData = ref([]);
   const predictionLoading = ref(false);
@@ -259,15 +259,14 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
       return entry;
     };
     // Past the cap the counts are the summary's, over every selected picture;
-    // `tagsByImageId` still holds only the pictures read one by one. A picture
-    // that holds two spellings is counted twice there, so the sum is capped.
-    for (const { tag, count, locked } of summary?.tags || []) {
-      const entry = entryFor(tag, { count: 0, locked: 0 });
-      entry.count = Math.min(
-        entry.count + (Number(count) || 0),
-        Number(summary.total) || 0,
-      );
-      entry.locked = Math.min(entry.locked + (Number(locked) || 0), entry.count);
+    // `tagsByImageId` still holds only the pictures read one by one. Every
+    // spelling of a tag carries the same `any_spelling` counts, which count a
+    // picture that holds two of them once.
+    for (const row of summary?.tags || []) {
+      entryFor(row.tag, {
+        count: Number(row.any_spelling) || 0,
+        locked: Number(row.any_spelling_locked) || 0,
+      });
     }
     for (const img of fetchedTagData.value) {
       const id = Number(img.id);

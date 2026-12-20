@@ -1169,6 +1169,16 @@ describe("the library's tag list", () => {
   });
 });
 
+// A tag of the selection summary. `any` is the count over every spelling of the
+// tag, which differs from its own count only where a tag has several.
+const summaryRow = (tag, count, locked, any = [count, locked]) => ({
+  tag,
+  count,
+  locked,
+  any_spelling: any[0],
+  any_spelling_locked: any[1],
+});
+
 describe("a large selection's tags (#3323)", () => {
   const ids = Array.from({ length: 600 }, (_, i) => i + 1);
 
@@ -1186,8 +1196,8 @@ describe("a large selection's tags (#3323)", () => {
     fetchTagSummary.mockReset().mockResolvedValue({
       total: 600,
       tags: [
-        { tag: "output", count: 600, locked: 0 },
-        { tag: "night", count: 550, locked: 0 },
+        summaryRow("output", 600, 0),
+        summaryRow("night", 550, 0),
       ],
     });
   });

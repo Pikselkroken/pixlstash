@@ -110,10 +110,37 @@ def test_summary_counts_every_picture_and_the_locked_ones_and_skips_sentinels():
 
         summary = summarise_tags(s, [*ids, sentinel])
 
-        assert summary == [
-            {"tag": "output", "count": 253, "locked": 1},
-            {"tag": "night", "count": 3, "locked": 1},
+        assert [(t["tag"], t["count"], t["locked"]) for t in summary] == [
+            ("output", 253, 1),
+            ("night", 3, 1),
         ]
+        # One spelling each, so the count over every spelling is the same.
+        for t in summary:
+            assert (t["any_spelling"], t["any_spelling_locked"]) == (
+                t["count"],
+                t["locked"],
+            )
+
+
+def test_summary_counts_a_picture_with_two_spellings_of_a_tag_once():
+    with _session() as s:
+        both = _add(s, 1, ["Cat", "cat"])
+        old = _add(s, 2, ["Cat"])
+        new = _add(s, 3, ["cat"])
+        other = _add(s, 4, ["dog"])
+        _lock(s, both)
+        s.commit()
+
+        summary = {t.pop("tag"): t for t in summarise_tags(s, [both, old, new, other])}
+
+        for spelling in ("Cat", "cat"):
+            assert summary[spelling] == {
+                "count": 2,
+                "locked": 1,
+                "any_spelling": 3,
+                "any_spelling_locked": 1,
+            }
+        assert summary["dog"]["any_spelling"] == 1
 
 
 def test_removing_a_penalised_tag_recomputes_the_anomaly_uncertainty():

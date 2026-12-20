@@ -206,6 +206,16 @@ class TagSummaryItem(BaseModel):
     tag: str
     count: int
     locked: int = Field(0, description="How many of those a locked set freezes.")
+    any_spelling: int = Field(
+        ...,
+        description=(
+            "How many of the pictures carry this tag in any spelling that "
+            "normalises to the same tag. A picture with two spellings counts once."
+        ),
+    )
+    any_spelling_locked: int = Field(
+        0, description="How many of the any_spelling pictures a locked set freezes."
+    )
 
 
 class TagSummaryResponse(BaseModel):
