@@ -11,6 +11,7 @@ from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from pixlstash.db_models.project import ProjectAttachment
 from pixlstash.server import Server
@@ -459,6 +460,35 @@ def test_project_duplicate_name_rejected():
         client.post("/projects", json={"name": "DupProject"})
         resp = client.post("/projects", json={"name": "DupProject"})
         assert resp.status_code == 409
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_names_with_an_accented_capital_are_found_and_stay_unique():
+    """SQLite's ``lower()`` folds ASCII only and Python's folds every letter, so
+    comparing one with the other never matched a name such as ``Ärzte``."""
+    temp_dir, client, server = _setup()
+    try:
+        resp = client.post("/projects", json={"name": "Ärzte"})
+        assert resp.status_code == 200, resp.text
+        project_id = resp.json()["id"]
+        found = {"project": client.get("/projects/Ärzte").status_code}
+        twice = {}
+        for kind in ("picture_sets", "characters"):
+            body = {"name": "Émilie", "project_id": project_id}
+            first = client.post(f"/{kind}", json=body)
+            assert first.status_code == 200, first.text
+            found[kind] = client.get(f"/projects/Ärzte/{kind}/Émilie").status_code
+            try:
+                twice[kind] = client.post(f"/{kind}", json=body).status_code
+            except IntegrityError:
+                twice[kind] = "IntegrityError"
+        assert found == {"project": 200, "picture_sets": 200, "characters": 200}
+        assert twice == {"picture_sets": 409, "characters": 409}
+        names = [s["name"] for s in client.get("/picture_sets").json()]
+        assert names.count("Émilie") == 1, "the refused set must leave nothing behind"
     finally:
         server.close()
         temp_dir.cleanup()

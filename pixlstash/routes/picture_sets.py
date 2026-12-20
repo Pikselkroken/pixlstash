@@ -385,7 +385,7 @@ def create_router(server) -> APIRouter:
             )
             .where(
                 PictureSetProjectMember.project_id.in_(wanted),
-                func.lower(PictureSet.name) == name.lower(),
+                func.lower(PictureSet.name) == func.lower(name),
             )
         )
         if exclude_set_id is not None:
@@ -792,7 +792,9 @@ def create_router(server) -> APIRouter:
 
         def fetch(session):
             project = session.exec(
-                select(Project).where(func.lower(Project.name) == project_name.lower())
+                select(Project).where(
+                    func.lower(Project.name) == func.lower(project_name)
+                )
             ).first()
             # Scope guard on the PROJECT half of the path, before the membership
             # query below can answer from it (#708 condition 2). Without it the
@@ -810,7 +812,7 @@ def create_router(server) -> APIRouter:
             picture_set = session.exec(
                 select(PictureSet).where(
                     picture_set_in_project(project.id),
-                    func.lower(PictureSet.name) == picture_set_name.lower(),
+                    func.lower(PictureSet.name) == func.lower(picture_set_name),
                 )
             ).first()
             if picture_set is None:

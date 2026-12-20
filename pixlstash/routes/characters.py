@@ -500,7 +500,7 @@ def create_router(server) -> APIRouter:
             )
             .where(
                 CharacterProjectMember.project_id.in_(wanted),
-                func.lower(Character.name) == name.lower(),
+                func.lower(Character.name) == func.lower(name),
             )
         )
         if exclude_char_id is not None:
@@ -1429,7 +1429,9 @@ def create_router(server) -> APIRouter:
 
         def fetch(session):
             project = session.exec(
-                select(Project).where(func.lower(Project.name) == project_name.lower())
+                select(Project).where(
+                    func.lower(Project.name) == func.lower(project_name)
+                )
             ).first()
             # Scope guard on the PROJECT half of the path - the picture-set twin
             # in picture_sets.py::get_picture_set_by_name has the same guard for
@@ -1445,7 +1447,7 @@ def create_router(server) -> APIRouter:
             character = session.exec(
                 select(Character).where(
                     character_in_project(project.id),
-                    func.lower(Character.name) == character_name.lower(),
+                    func.lower(Character.name) == func.lower(character_name),
                 )
             ).first()
             if character is None:

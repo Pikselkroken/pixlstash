@@ -1590,7 +1590,8 @@ def test_a_start_up_with_background_workers_off_does_not_resume(tmp_path):
         assert _record_for(second, "left-for-a-worker")["state"] == "pending"
 
 
-def test_a_taken_project_name_does_not_wedge_the_commit(owner_env):
+@pytest.mark.parametrize("name", ["Taken Name", "Ärzte"])
+def test_a_taken_project_name_does_not_wedge_the_commit(owner_env, name):
     """`Project.name` is unique case-insensitively across the library. Marking a
     folder as a project and choosing "start a new one" while that name is taken
     raised IntegrityError, which is neither CommitError nor CommitStopped - so
@@ -1612,16 +1613,16 @@ def test_a_taken_project_name_does_not_wedge_the_commit(owner_env):
     image_root = server.vault.image_root
 
     def scenario(session):
-        session.add(Project(name="Taken Name"))
+        session.add(Project(name=name))
         session.flush()
-        pic = Picture(file_path="name-clash/Taken Name/a.jpg")
+        pic = Picture(file_path=f"name-clash/{name}/a.jpg")
         session.add(pic)
         session.flush()
 
         _link_pictures(
             session,
             [pic],
-            [Assignment(relative_path="Taken Name", kind="project")],
+            [Assignment(relative_path=name, kind="project")],
             os.path.join(image_root, "name-clash"),
             image_root,
             CommitResult(),
@@ -1629,13 +1630,13 @@ def test_a_taken_project_name_does_not_wedge_the_commit(owner_env):
         session.commit()
         names = sorted(
             session.exec(
-                select(Project.name).where(Project.name.like("Taken Name%"))
+                select(Project.name).where(Project.name.like(f"{name}%"))
             ).all()
         )
         return names, session.get(Picture, pic.id).project_id
 
     names, project_id = server.vault.db.run_task(scenario)
-    assert names == ["Taken Name", "Taken Name (2)"], names
+    assert names == [name, f"{name} (2)"], names
     assert project_id is not None, "the picture must still be filed"
 
 
