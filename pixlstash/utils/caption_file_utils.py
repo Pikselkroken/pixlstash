@@ -17,8 +17,9 @@ classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 import codecs
 import os
 import re
-import tempfile
+import stat
 import threading
+import uuid
 from collections import Counter
 from collections.abc import Collection
 
@@ -744,6 +745,30 @@ def attach_sidecars(
     return tags
 
 
+def _caption_mode(path: str) -> int | None:
+    """Return the permissions of the caption file *path* to keep, or ``None``.
+
+    ``None`` stands for the permissions any new file gets: the caption does not
+    exist yet or is a link, or this is not a POSIX system.
+    """
+    if os.name != "posix":
+        return None
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        logger.debug("Caption file %s is new, so it has no mode to keep", path)
+        return None
+    except OSError as exc:
+        logger.warning(
+            "Could not read the permissions of caption file %s, so it gets those "
+            "of a new file: %s",
+            path,
+            exc,
+        )
+        return None
+    return stat.S_IMODE(mode) if stat.S_ISREG(mode) else None
+
+
 def write_sidecar(path: str, content: str, folder: str) -> float | None:
     """Write *content* to *path* atomically (temp file + rename).
 
@@ -789,12 +814,34 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
             "Could not read sidecar %s for compare (will rewrite): %s", path, exc
         )
 
-    dir_path = os.path.dirname(path)
+    # Not ``mkstemp``: its file is for this user only, and the caption would keep
+    # that mode, so no other user or container could read it.
+    tmp_path = os.path.join(os.path.dirname(path), f"{uuid.uuid4().hex}.tmp")
     try:
-        fd, tmp_path = tempfile.mkstemp(dir=dir_path, suffix=".tmp")
+        mode = _caption_mode(path)
+        # Made with that mode, so a private caption is private from the start.
+        create_mode = 0o666 if mode is None else mode
+        fh = open(
+            tmp_path,
+            "x",
+            encoding="utf-8",
+            opener=lambda name, flags: os.open(name, flags, create_mode),
+        )
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            with fh:
                 fh.write(content)
+            if mode is not None:
+                # The umask may have taken some of it away.
+                try:
+                    os.chmod(tmp_path, mode)
+                except OSError as exc:
+                    # Some network and FAT drives refuse it. The text matters
+                    # more than the mode, so the write goes on.
+                    logger.warning(
+                        "Could not keep the permissions of caption file %s: %s",
+                        path,
+                        exc,
+                    )
             replace_file(tmp_path, path)
         except Exception:
             try:

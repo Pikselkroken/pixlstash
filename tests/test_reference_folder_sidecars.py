@@ -180,6 +180,47 @@ def test_write_sidecar_does_not_compare_through_a_link_out_of_its_folder(tmp_pat
     assert (tmp_path / "secret.txt").read_text(encoding="utf-8") == "test-hunter2"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_write_sidecar_leaves_a_caption_other_users_can_read(tmp_path):
+    """A new caption gets the mode any new file gets here, and a rewritten one
+    keeps its own, so a trainer or a share run by another user still reads it."""
+    beside = tmp_path / "beside.txt"
+    beside.write_text("")
+    shared = tmp_path / "photo_tags.txt"
+    shared.write_text("cat")
+    shared.chmod(0o664)
+    private = tmp_path / "private_tags.txt"
+    private.write_text("cat")
+    private.chmod(0o600)
+
+    new = tmp_path / "new_tags.txt"
+    for path in (new, shared, private):
+        assert write_sidecar(str(path), "cat, dog", str(tmp_path)) is not None
+
+    def mode(path):
+        return stat.S_IMODE(path.stat().st_mode)
+
+    assert mode(new) == mode(beside)
+    assert mode(shared) == 0o664
+    assert mode(private) == 0o600
+
+
+def test_write_sidecar_writes_on_a_drive_that_refuses_permissions(
+    tmp_path, monkeypatch
+):
+    """Some network and FAT drives refuse ``chmod``. The text is still written."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("chmod refused")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+    assert caption.read_text() == "cat, dog"
+
+
 def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
     """A caption another tool saved in a legacy encoding is replaced by new
     text that holds no U+FFFD."""
