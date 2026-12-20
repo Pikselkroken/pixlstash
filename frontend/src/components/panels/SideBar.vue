@@ -1436,6 +1436,11 @@ const sortedCharacters = computed(() => {
     );
 });
 
+// Until the people list is read, an empty list says nothing about the
+// library. The likeness-sort checks below wait for it, so a sort set before
+// it arrives (the second display's, from its URL) is not dropped.
+const charactersLoaded = computed(() => entityLists.has("characters"));
+
 const selectedCharacterObj = computed(() => {
   if (
     selectionStore.selectedCharacter &&
@@ -4089,7 +4094,10 @@ async function fetchSortOptions() {
     }));
 
     // Reset sortModel if it is not in the available options
-    if (!sortOptions.value.some((opt) => opt.value === sortModel.value)) {
+    if (
+      charactersLoaded.value &&
+      !sortOptions.value.some((opt) => opt.value === sortModel.value)
+    ) {
       sortModel.value = sortOptions.value.length
         ? sortOptions.value[0].value
         : null;
@@ -4702,7 +4710,7 @@ watch(
 watch(
   () => sortModel.value,
   (newSort) => {
-    if (newSort === SIMILARITY_SORT_KEY) {
+    if (newSort === SIMILARITY_SORT_KEY && charactersLoaded.value) {
       // Check if the current similarityCharacter is valid
       if (
         !sortedCharacters.value.some(
@@ -4727,8 +4735,13 @@ watch(
 );
 
 watch(
-  [() => sortedCharacters.value, () => sortStore.selectedSort],
-  ([chars, selectedSort]) => {
+  [
+    () => sortedCharacters.value,
+    () => sortStore.selectedSort,
+    () => charactersLoaded.value,
+  ],
+  ([chars, selectedSort, loaded]) => {
+    if (!loaded) return;
     const hasCharacters = Array.isArray(chars) && chars.length > 0;
     if (!hasCharacters && selectedSort === SIMILARITY_SORT_KEY) {
       sortModel.value = DATE_SORT_KEY;
