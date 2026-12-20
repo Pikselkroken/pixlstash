@@ -5,8 +5,8 @@
   person in a very large number of pictures.
 - Fixed: exporting a very large set with bounding boxes, or as faces, now
   finishes without an error.
-- Fixed: the Train dialog and a training run now work for a person in a very
-  large number of pictures.
+- Fixed: the Train dialog, a suggested training set and a training run now work
+  for a person in a very large number of pictures.
 - Fixed: a very large picture set sorted by smart score now opens without an
   error.
 - Fixed: a very large picture set sorted by likeness now opens without an

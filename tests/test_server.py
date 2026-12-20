@@ -3504,6 +3504,51 @@ def test_training_preview_of_a_person_beyond_the_sqlite_variable_limit(server, c
         assert capped.json() == uncapped.json()
 
 
+def test_training_suggestion_for_a_person_beyond_the_sqlite_variable_limit(
+    server, client
+):
+    """The training-set picker ranks a person in more stacks than SQLite binds.
+
+    Every picture is the cover of a stack of its own, and the first stack has a
+    second member that is never trained on. The picker runs once on the normal
+    connection limit and once with every new connection capped below the number
+    of stacks; both must suggest the same.
+    """
+    with _background_work_stopped(server):
+        _, character_id, ranked, _ = _seed_large_scope(
+            server, client, with_hidden_tags=False
+        )
+        now = datetime.now(timezone.utc)
+
+        def stack_each(session):
+            session.execute(
+                sa_insert(PictureStack),
+                [{"id": pid, "created_at": now, "updated_at": now} for pid in ranked],
+            )
+            stack_of = {pid: (pid, 0) for pid in ranked}
+            stack_of[2] = (1, 1)
+            session.execute(
+                update(Picture),
+                [
+                    {"id": pid, "stack_id": stack, "stack_position": position}
+                    for pid, (stack, position) in stack_of.items()
+                ],
+            )
+            session.commit()
+
+        server.vault.db.run_task(stack_each)
+        params = {"character_id": character_id}
+
+        uncapped = client.get("/training/character_set_suggestion", params=params)
+        assert uncapped.status_code == 200, uncapped.text
+        assert uncapped.json()["stills"]["candidates"] == len(ranked) - 1
+
+        with _sqlite_variables_capped(server):
+            capped = client.get("/training/character_set_suggestion", params=params)
+        assert capped.status_code == 200, capped.text
+        assert capped.json() == uncapped.json()
+
+
 @pytest.mark.parametrize("variant", ["set", "people", "cluster", "set-link"])
 def test_stats_over_a_scope_beyond_the_sqlite_variable_limit(
     server, client, monkeypatch, variant
