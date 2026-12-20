@@ -764,6 +764,19 @@ def test_frames_without_times_give_only_the_first_frame(caplog):
     assert "untimed.mp4: its frames carry no usable times" in caplog.text
 
 
+def test_a_last_frame_without_a_time_keeps_the_frames_before_it(tmp_path):
+    """The numbers are spread up to the last frame's time. One that reads back
+    as 0 ms left only the first and the last frame, or only the first."""
+    cap = cv2.VideoCapture(_write_b_frame_avi(tmp_path))
+    try:
+        frames = VideoUtils.frames_by_number(cap, "b-frames.avi", [0, 9, 18, 29])
+    finally:
+        cap.release()
+    assert [n for n, _ in frames] == [0, 9, 18, 29]
+    for n, frame in frames:
+        assert abs(_mean(frame) - _shade(n)) < 4, (n, _mean(frame))
+
+
 class _UntimedLong:
     """A capture of 1000 frames at 10 fps that seeks by time but whose
     frames all read back as 0 ms, as a long stream without timestamps does."""

@@ -623,7 +623,7 @@ class VideoUtils:
         if not ok or frame is None:
             return None
         if cap.grab():
-            second = cap.get(cv2.CAP_PROP_POS_MSEC)
+            second = VideoUtils._next_frame_time(cap, first)
             if second <= first + _FRAME_TIME_EPSILON_MS:
                 logger.warning(
                     "%s: its frames carry no usable times (the first at %.3f ms, "
