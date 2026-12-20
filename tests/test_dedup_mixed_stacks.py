@@ -64,6 +64,7 @@ from pixlstash.db_models import Picture, PictureSetMember, PictureStack
 from pixlstash.db_models.mixed_stack import MixedStackDismissal, StackCohesion
 from pixlstash.server import Server
 from pixlstash.services import mixed_stack_service
+from pixlstash.tasks import TaskType
 from pixlstash.tasks.missing_stack_cohesion_finder import MissingStackCohesionFinder
 from pixlstash.tasks.stack_cohesion_task import StackCohesionTask
 from tests.authz_guard import no_spa_fallback  # noqa: F401
@@ -1548,6 +1549,28 @@ def test_the_cache_is_keyed_on_its_inputs_and_the_finder_refreshes_it():
             "the list must recompute a stale stack inline rather than serve the "
             "cached (now wrong) answer"
         )
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_the_tasks_row_counts_the_stacks_left_to_cache():
+    """The row counts stacks, not pictures: every live stack, less those with
+    a cached cohesion row."""
+    temp_dir, _client, server, stacks, _token = _env()
+    try:
+
+        def row():
+            progress = server.vault._build_worker_progress_snapshot()
+            entry = progress[TaskType.STACK_COHESION.value]
+            return entry["current"], entry["total"], entry["remaining"]
+
+        assert row() == (0, 3, 3)
+        _run(
+            server,
+            mixed_stack_service.refresh_cohesion_in_session,
+            [stacks["mixed"][0]],
+        )
+        assert row() == (1, 3, 2)
     finally:
         _teardown(temp_dir, server)
 
