@@ -404,6 +404,44 @@ def test_the_sweep_keeps_a_session_an_import_or_a_save_touched(tmp_path):
     assert sorted(os.listdir(root)) == sorted([imported["session"], saved["session"]])
 
 
+def test_the_sweep_keeps_an_old_edit_until_its_library_is_active_again(tmp_path):
+    picture, image_root = _picture(tmp_path)
+    root = str(tmp_path / "edit-copies")
+    made = create_session(
+        picture,
+        image_root,
+        root,
+        library_uuid="first",
+        app_name=None,
+        resolve_source=_resolver(image_root),
+    )
+    folder = os.path.dirname(made["path"])
+    with open(made["path"], "wb") as fh:
+        fh.write(_png((1, 2, 3)))
+    day_ago = time.time() - edit_copies.EDIT_COPY_MAX_AGE_SECONDS - 60
+
+    def age():
+        for path in [folder, *(os.path.join(folder, n) for n in os.listdir(folder))]:
+            os.utime(path, (day_ago, day_ago))
+
+    # The other library is open, so the edit cannot be imported yet.
+    other = SimpleNamespace(vault=SimpleNamespace(library_uuid="second"))
+    assert edit_copies.process_session(other, folder) == []
+    age()
+    assert edit_copies.sweep_edit_sessions(root) == 0
+    assert os.path.isfile(made["path"])
+
+    # Once the edit is imported, its old session goes as before.
+    session = read_session(folder)
+    with open(made["path"], "rb") as fh:
+        session["seen"]["sunset.png"] = ImageUtils.calculate_full_hash_from_bytes(
+            fh.read()
+        )
+    edit_copies.write_session(folder, session)
+    age()
+    assert edit_copies.sweep_edit_sessions(root) == 1
+
+
 def test_a_sweep_that_cannot_read_a_session_logs_and_carries_on(tmp_path, monkeypatch):
     class Unreadable:
         name = "d" * 32
