@@ -504,6 +504,7 @@ def test_a_tagger_that_cannot_load_fails_the_batch(tmp_path):
     tagger = SimpleNamespace(
         is_loaded=lambda: False,
         files_missing=lambda: False,
+        download_due=lambda: False,
         init_or_cpu_fallback=lambda: False,
     )
     inference = SimpleNamespace(
@@ -592,6 +593,37 @@ def test_a_failed_tagger_does_not_hold_up_another(tmp_path):
     settings["active_tag_plugin"] = "joycaption"
     task = finder.find_task()
     assert task is not None and task.params["picture_ids"] == [1]
+
+
+def test_a_tag_task_names_the_tagger_it_runs_when_the_settings_change():
+    """Wrong if a switch of tagger during the read makes the task run the new
+    tagger but name the old one: its failure then pauses the wrong tagger, and
+    the failing one is handed work again at once."""
+    picture = SimpleNamespace(id=1, width=64, height=48, tags=[])
+
+    class _Engine:
+        tagger_settings = {"active_tag_plugin": "pixlstash_tagger"}
+
+        @property
+        def tagging_workflow(self):
+            active = self.tagger_settings["active_tag_plugin"]
+            return SimpleNamespace(suggested_task_size=lambda: 8, runs=active)
+
+    engine = _Engine()
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn):
+            # The user saves another tagger while the read runs.
+            engine.tagger_settings = {"active_tag_plugin": "wd14"}
+            return [picture]
+
+    task = MissingTagFinder(_Db(), engine_getter=lambda: engine).find_task()
+    assert task._tagging_workflow.runs == task.tagger
 
 
 class _FakeFace:

@@ -85,12 +85,15 @@ class MissingTagFinder(BaseTaskFinder):
         active_tag_plugin = (tagger_settings or {}).get("active_tag_plugin")
         if not active_tag_plugin:
             return None
+        # Built with the settings just read and handed to the task: a tagger
+        # saved during the read below must not run under the old one's name.
+        tagging_workflow = engine.tagging_workflow
         now = time.monotonic()
         paused = {name for name, until in self._paused_until.items() if until > now}
 
         batch_limit = max(
             1,
-            int(engine.tagging_workflow.suggested_task_size()),
+            int(tagging_workflow.suggested_task_size()),
         )
         # Fetch enough candidates that _filter_and_claim can always fill one
         # additional task even when all max_inflight slots are already in-flight.
@@ -148,7 +151,7 @@ class MissingTagFinder(BaseTaskFinder):
 
         return TagTask(
             database=self._db,
-            tagging_workflow=engine.tagging_workflow,
+            tagging_workflow=tagging_workflow,
             pictures=selected,
             engine_override=first_engine,
             tagger=first_engine or active_tag_plugin,
