@@ -965,7 +965,11 @@ def create_router(server) -> APIRouter:
         # reaches. Closing a TemporaryFile deletes it, and it has no name to
         # leave behind if the export fails.
         buf = tempfile.TemporaryFile()
-        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        # A ZIP holds dates from 1980 to 2107. A file outside that range gets the
+        # nearest one instead of failing the export.
+        with zipfile.ZipFile(
+            buf, mode="w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False
+        ) as zf:
             pictures_sink = zf
             # A share link that removes metadata (#3143) holds its export to
             # the same. Wrapped first, so a watermarked render is stripped too.

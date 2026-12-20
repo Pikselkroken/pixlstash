@@ -1840,7 +1840,11 @@ class ExportUtils:
             export_tasks[task_id]["total"] = total_items
             export_tasks[task_id]["processed"] = 0
 
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            # A ZIP holds dates from 1980 to 2107. A file outside that range gets
+            # the nearest one instead of failing the export.
+            with zipfile.ZipFile(
+                zip_path, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False
+            ) as zip_file:
                 ExportUtils._write_export_pictures(
                     zip_file,
                     server,
