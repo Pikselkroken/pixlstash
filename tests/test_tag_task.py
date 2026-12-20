@@ -502,7 +502,9 @@ def test_a_tagger_that_cannot_load_fails_the_batch(tmp_path):
     path = _png(tmp_path, "a.png")
     db = _PredictionDb(str(tmp_path), [1])
     tagger = SimpleNamespace(
-        is_loaded=lambda: False, init_or_cpu_fallback=lambda: False
+        is_loaded=lambda: False,
+        files_missing=lambda: False,
+        init_or_cpu_fallback=lambda: False,
     )
     inference = SimpleNamespace(
         lifecycle=ModelLifecycleManager("cpu"),
