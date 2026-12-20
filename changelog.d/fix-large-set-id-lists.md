@@ -17,3 +17,5 @@
   load without an error.
 - Fixed: finding similar pictures, or a face, inside a very large set now
   answers without an error.
+- Fixed: a very large selection can now be added to or removed from a set or a
+  person without an error.

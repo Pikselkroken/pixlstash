@@ -1153,7 +1153,13 @@ def create_router(server) -> APIRouter:
             )
 
             # Find all set memberships for the expanded id set.
-            filters = [PictureSetMember.picture_id.in_(expanded_ids)]
+            filters = [
+                PictureSetMember.picture_id.in_(
+                    scope_id_subquery(
+                        session, expanded_ids, name="_pixlstash_membership_ids"
+                    )
+                )
+            ]
             if not include_deleted:
                 filters.append(Picture.deleted.is_(False))
             rows = session.exec(

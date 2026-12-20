@@ -3236,6 +3236,36 @@ def test_set_listing_over_a_scope_beyond_the_sqlite_variable_limit(
         assert capped == uncapped
 
 
+def test_set_and_person_menus_over_a_selection_beyond_the_sqlite_variable_limit(
+    server, client
+):
+    """The set and person menus answer for more pictures than SQLite will bind.
+
+    Each menu first asks which of the selected pictures are already in a set or
+    on a person. Removing the person from all of them then passes the same ids.
+    """
+    with _background_work_stopped(server):
+        set_id, character_id, ranked, _ = _seed_large_scope(
+            server, client, with_hidden_tags=False
+        )
+        ids = sorted(ranked)
+        with _sqlite_variables_capped(server):
+            in_sets = client.post("/picture_sets/membership", json={"picture_ids": ids})
+            on_people = client.post("/characters/membership", json={"picture_ids": ids})
+            removed = client.request(
+                "DELETE",
+                f"/api/v1/characters/{character_id}/faces",
+                json={"picture_ids": ids},
+            )
+            left = client.post("/characters/membership", json={"picture_ids": ids})
+    assert in_sets.status_code == 200, in_sets.text
+    assert sorted(in_sets.json()[str(set_id)]) == ids
+    assert on_people.status_code == 200, on_people.text
+    assert sorted(on_people.json()["character_assignments"][str(character_id)]) == ids
+    assert removed.status_code == 200, removed.text
+    assert left.json()["character_assignments"] == {}
+
+
 def test_person_listing_over_a_scope_beyond_the_sqlite_variable_limit(server, client):
     """Opening a person on more pictures than SQLite will bind succeeds.
 
