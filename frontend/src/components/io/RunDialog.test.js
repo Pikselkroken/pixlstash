@@ -6209,6 +6209,34 @@ describe("Save what you ran", () => {
   });
 });
 
+describe("the set the last run was filed to", () => {
+  const LAST_SET = "pixlstash:runDialogSetId";
+  beforeEach(() => localStorage.setItem(LAST_SET, "7"));
+  afterEach(() => localStorage.removeItem(LAST_SET));
+
+  async function ranInto() {
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    await wrapper.vm.submit();
+    return runWorkflowCard.mock.calls[0][0].destination?.set_id;
+  }
+
+  it("is not asked for once that set has been deleted", async () => {
+    listPictureSets.mockResolvedValue([{ id: 8, name: "Portraits" }]);
+    expect(await ranInto()).toBe(undefined);
+  });
+
+  it("is kept while it exists, and when the sets could not be read", async () => {
+    listPictureSets.mockResolvedValue([{ id: 7, name: "Portraits" }]);
+    expect(await ranInto()).toBe(7);
+
+    // The list read before knows nothing of a set another window made.
+    localStorage.setItem(LAST_SET, "9");
+    runWorkflowCard.mockClear();
+    listPictureSets.mockRejectedValue(new Error("offline"));
+    expect(await ranInto()).toBe(9);
+  });
+});
+
 describe("a LoRA row's ×, for the keyboard", () => {
   // The × goes with its row, and focus with it: to the page, unless it is
   // handed on. To the × that moved up, else to Add LoRA.
