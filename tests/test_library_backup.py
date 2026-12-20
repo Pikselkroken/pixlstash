@@ -15,6 +15,7 @@ import tarfile
 import pytest
 import zstandard
 
+from pixlstash import trusted_sqlite
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services.library_backup_service import BackupError, create_backup
@@ -416,6 +417,31 @@ class TestConsistencyAndSafety:
         )
 
         assert stat.S_IMODE(os.stat(result.path).st_mode) == 0o600
+
+    def test_a_system_without_fchmod_writes_a_private_backup(
+        self, registry, library, tmp_path, monkeypatch
+    ):
+        """Windows has no ``os.fchmod`` before Python 3.13.
+
+        ``mkstemp`` does not make a file private there either, so the archive
+        has to come from the helper that does.
+        """
+        monkeypatch.delattr(os, "fchmod", raising=False)
+        created = []
+        real_create = trusted_sqlite.create_private_file
+
+        def record(path, **kwargs):
+            created.append(os.path.dirname(path))
+            return real_create(path, **kwargs)
+
+        monkeypatch.setattr(trusted_sqlite, "create_private_file", record)
+
+        result = create_backup(
+            library, str(tmp_path / "out.tar.zst"), registry.hub_path
+        )
+
+        assert "vault.db" in read_archive(result.path)
+        assert str(tmp_path) in created
 
     def test_hub_path_swap_cannot_replace_the_validated_backup_source(
         self, registry, library, tmp_path, monkeypatch
