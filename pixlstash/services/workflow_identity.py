@@ -967,6 +967,16 @@ def stage_groups(nodes: dict[str, ReducedNode]) -> dict[str, Optional[str]]:
             if source in downstream:
                 downstream[source].append(node_id)
 
+    # ComfyUI runs only what an output reads, so a sampler none reads is no
+    # pass for a node whose picture is saved.
+    live: set[str] = set()
+    pending = [i for i, node in nodes.items() if _SINK_CLASS_RE.search(node.class_type)]
+    while pending:
+        node_id = pending.pop()
+        if node_id in nodes and node_id not in live:
+            live.add(node_id)
+            pending.extend(upstream[node_id])
+
     def meets_a_sampler(node_id: str, edges: dict[str, list[str]]) -> bool:
         seen: set[str] = set()
         stack = list(edges[node_id])
@@ -974,7 +984,7 @@ def stage_groups(nodes: dict[str, ReducedNode]) -> dict[str, Optional[str]]:
             current = stack.pop()
             if current in seen or current not in nodes:
                 continue
-            if current in samplers:
+            if current in samplers and (current in live or node_id not in live):
                 return True
             seen.add(current)
             stack.extend(edges[current])
