@@ -28,6 +28,7 @@ from pixlstash.routes._helpers import (
     check_search_upload_bytes,
     check_search_upload_count,
     open_search_image,
+    search_models_unavailable,
 )
 from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.filter_helpers import (
@@ -63,10 +64,7 @@ def _encode_query_image(server, pil_image: Image.Image) -> np.ndarray:
     """
     engine = getattr(server.vault, "_engine", None)
     if engine is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Inference engine not available; CLIP model not loaded.",
-        )
+        raise search_models_unavailable(server.vault)
 
     workflow = engine.clip_embedding_workflow
     try:

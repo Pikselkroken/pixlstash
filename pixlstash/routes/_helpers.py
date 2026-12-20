@@ -22,6 +22,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
+from pixlstash.utils.search_models_state import SEARCH_MODELS_FAILED
 
 
 def picture_referenced_by_project(
@@ -113,6 +114,26 @@ SEARCH_UPLOAD_MAX_PIXELS = 25_000_000
 SEARCH_UPLOAD_MAX_TOTAL_PIXELS = 100_000_000
 
 _search_logger = get_logger(__name__)
+
+
+#: On a search answer whose query could not be encoded: ``loading`` while the
+#: models are on their way, ``failed`` when they could not be loaded.
+SEARCH_MODELS_HEADER = "X-PixlStash-Search-Models"
+
+
+def search_models_unavailable(vault) -> HTTPException:
+    """The 503 for a search by picture on a vault without its models."""
+    state = vault.search_models_state
+    if state is None:
+        return HTTPException(status_code=503, detail="Inference engine not available.")
+    if state == SEARCH_MODELS_FAILED:
+        detail = (
+            "The search models could not be loaded, so searching by picture "
+            "does not work. The server log says why."
+        )
+    else:
+        detail = "The search models are still loading. Try again in a moment."
+    return HTTPException(status_code=503, detail=detail)
 
 
 def check_search_upload_count(files: Sequence) -> None:

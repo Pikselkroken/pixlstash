@@ -71,6 +71,11 @@ from .utils.vram_utils import empty_device_cache
 from . import worker_config
 
 from pixlstash.event_types import EventType
+from pixlstash.utils.search_models_state import (
+    SEARCH_MODELS_FAILED,
+    SEARCH_MODELS_LOADING,
+    SEARCH_MODELS_READY,
+)
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.service.smart_score_invalidation import InteractiveRescoreRegistry
 from pixlstash.tagger_plugins.registry import (
@@ -441,6 +446,8 @@ class Vault:
         self._engine: InferenceEngine | None = None
         # Two imports can both find no engine; one builds it, the other waits.
         self._engine_build_lock = threading.Lock()
+        # The last build raised, so no models are coming until another one runs.
+        self._engine_build_failed = False
         self._force_cpu = force_cpu
         self._fast_captions = fast_captions
         self._insightface_model_pack = insightface_model_pack
@@ -765,7 +772,12 @@ class Vault:
             # starts. One that would start after the close must not run.
             if self._closed or self._engine:
                 return
-            engine = self._create_engine()
+            self._engine_build_failed = False
+            try:
+                engine = self._create_engine()
+            except Exception:
+                self._engine_build_failed = True
+                raise
             if load_search_models:
                 _load_search_models(engine)
             self._engine = engine
@@ -1477,6 +1489,21 @@ class Vault:
             None if retention_days is None else int(retention_days)
         )
         self._scrapheap_retention_reduced_at = reduced_at
+
+    @property
+    def search_models_state(self) -> str | None:
+        """Whether a search can encode its query: ready, loading or failed.
+
+        ``None`` for a vault that never builds an engine (its workers are off,
+        or its planner is restricted), where no models are coming.
+        """
+        if self._engine is not None:
+            return SEARCH_MODELS_READY
+        if self._disable_background_workers or self._planner_finders is not None:
+            return None
+        if self._engine_build_failed:
+            return SEARCH_MODELS_FAILED
+        return SEARCH_MODELS_LOADING
 
     @property
     def disable_background_workers(self) -> bool:

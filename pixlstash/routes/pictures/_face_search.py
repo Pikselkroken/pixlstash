@@ -41,6 +41,7 @@ from pixlstash.routes._helpers import (
     check_search_upload_bytes,
     check_search_upload_count,
     open_search_image,
+    search_models_unavailable,
 )
 from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT, numeric_id
 from pixlstash.utils.service.filter_helpers import (
@@ -543,10 +544,7 @@ def register_routes(router, server):
             # FaceDetectionTask runs at URGENT priority, loads InsightFace if not
             # yet initialised, and returns list[list[FaceResult]] - one per image.
             if engine is None:
-                raise HTTPException(
-                    status_code=503,
-                    detail="Inference engine not available.",
-                )
+                raise search_models_unavailable(server.vault)
             task_runner = getattr(server.vault, "_task_runner", None)
             if task_runner is None:
                 raise HTTPException(

@@ -294,3 +294,37 @@ def test_a_search_model_that_fails_to_load_does_not_fail_the_build(caplog):
     assert engine.loaded() == (False, True)
     assert "Could not load CLIP for search" in caplog.text
     assert "example-missing-weights" in caplog.text
+
+
+def _search_models_state(stand_in):
+    return Vault.search_models_state.fget(stand_in)
+
+
+def test_the_search_models_state_follows_the_build():
+    """Loading until the build ends, then ready; failed if it raised, and
+    loading again while the next build runs."""
+    create_engine, inside, release = _held_build(_Engine())
+    stand_in = _stand_in_vault(create_engine)
+    stand_in._engine_build_failed = False
+    assert _search_models_state(stand_in) == "loading"
+
+    def broken():
+        raise RuntimeError("no disk space")
+
+    stand_in._create_engine = broken
+    Vault.start_engine_build(stand_in).join(5)
+    assert _search_models_state(stand_in) == "failed"
+
+    stand_in._create_engine = create_engine
+    try:
+        thread = Vault.start_engine_build(stand_in)
+        assert inside.wait(5), "the build never started"
+        assert _search_models_state(stand_in) == "loading"
+    finally:
+        release.set()
+    thread.join(5)
+    assert _search_models_state(stand_in) == "ready"
+
+    stand_in._engine = None
+    stand_in._disable_background_workers = True
+    assert _search_models_state(stand_in) is None

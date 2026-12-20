@@ -311,6 +311,7 @@ import {
 } from "../../api/pictures";
 import { errorDetail } from "../../utils/apiError";
 import { PIL_IMAGE_EXTENSIONS } from "../../utils/media";
+import { noteSearchWithoutModels } from "../../utils/searchModelsNotice";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import KeyCap from "./KeyCap.vue";
@@ -637,7 +638,12 @@ async function load({ append = false } = {}) {
     if (text) {
       // Search answers in one shot, so there is nothing to page through - and
       // no ceiling on the way back either, so one is applied here.
-      const rows = await searchPictures(text, { query: scopeParams().toString() });
+      const rows = await searchPictures(text, {
+        query: scopeParams().toString(),
+        onWithoutModels: (state) => {
+          if (seq === loadSeq) noteSearchWithoutModels(state);
+        },
+      });
       if (seq !== loadSeq) return;
       let all = Array.isArray(rows) ? rows : [];
       if (tiles) {

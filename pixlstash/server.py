@@ -102,6 +102,7 @@ from pixlstash.telemetry import (
     start_periodic_sender,
 )
 from pixlstash.vault import Vault
+from pixlstash.routes._helpers import SEARCH_MODELS_HEADER
 from pixlstash.routes.config import create_router as create_config_router
 from pixlstash.routes.character_face_clusters import (
     create_router as create_character_face_clusters_router,
@@ -969,8 +970,11 @@ class Server(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            # The skin-detail preview's counts and the layers already on the picture, which the lightbox reads.
+            # The skin-detail preview's counts and the layers already on the
+            # picture, which the lightbox reads, and what a search says when it
+            # ran without its models.
             expose_headers=[
+                SEARCH_MODELS_HEADER,
                 "X-Skin-Detail-Drawn",
                 "X-Skin-Detail-Skipped",
                 "X-Skin-Detail-Applied",

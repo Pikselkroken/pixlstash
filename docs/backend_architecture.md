@@ -2536,6 +2536,12 @@ the request thread behind the worker's model loads and could pass the app's
 load at start-up would take VRAM outside a GPU lease. An import's build and a
 library switch do not preload, so neither waits for the models.
 
+`Vault.search_models_state` says whether a search can encode its query:
+`ready`, `loading`, `failed` (the last build raised), or `None` for a vault that
+never builds an engine. `find_pictures_by_text` reads it before the encode and
+puts it in the `X-PixlStash-Search-Models` header only when an embedding is
+missing.
+
 **The anomaly-region route.** `GET /pictures/{id}/anomaly_region` hands the
 tagger load and the Grad-CAM pass to an `AnomalyRegionTask`
 (`tasks/anomaly_region_task.py`) on the GPU queue at `URGENT` priority and waits

@@ -149,6 +149,22 @@ describe("api/pictures", () => {
     );
   });
 
+  it("searchPictures reports a search that ran without its models", async () => {
+    const onWithoutModels = vi.fn();
+    apiClient.get.mockResolvedValue({ data: [], headers: {} });
+    await searchPictures("red car", { onWithoutModels });
+    expect(onWithoutModels).not.toHaveBeenCalled();
+
+    apiClient.get.mockResolvedValue({
+      data: [{ id: 1 }],
+      headers: { "x-pixlstash-search-models": "loading" },
+    });
+    expect(await searchPictures("red car", { onWithoutModels })).toEqual([
+      { id: 1 },
+    ]);
+    expect(onWithoutModels).toHaveBeenCalledWith("loading");
+  });
+
   it("getPictureStats merges the filter query with the section params", async () => {
     apiClient.get.mockResolvedValue({ data: {} });
     await getPictureStats("character_id=2", { include: "cooc" });

@@ -2983,6 +2983,12 @@ def test_dedup_and_export_utils_import_first_in_a_fresh_interpreter(target):
     _ml_modules_loaded_by(target)
 
 
+def test_vault_imports_first_in_a_fresh_interpreter():
+    """The vault reaches ``routes._helpers`` through its tasks, so importing the
+    vault there is a cycle that only shows when the vault is imported first."""
+    _ml_modules_loaded_by("pixlstash.vault")
+
+
 def test_server_import_pulls_no_ml_libraries():
     """Importing the server must not drag in torch/onnxruntime/etc."""
     loaded = _ml_modules_loaded_by("pixlstash.server")

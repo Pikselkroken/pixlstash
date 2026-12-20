@@ -2786,6 +2786,61 @@ def test_text_search_encodes_the_query_off_the_db_writer_thread(
     assert searches[0]["clip_query_embedding"] is encodes[1][3]
 
 
+@pytest.mark.parametrize(
+    ("state", "encoded", "header"),
+    [
+        ("loading", False, "loading"),
+        ("failed", False, "failed"),
+        # The engine is there but one of its models did not load.
+        ("ready", False, "failed"),
+        (None, False, None),
+        ("ready", True, None),
+        # The build finished between the state read and the encode.
+        ("loading", True, None),
+    ],
+)
+def test_text_search_says_when_it_ran_without_its_models(
+    server, client, monkeypatch, state, encoded, header
+):
+    _record_query_encoding(server, monkeypatch)
+    monkeypatch.setattr(type(server.vault), "search_models_state", state)
+    if not encoded:
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda query: None
+        )
+
+    resp = client.get(
+        "/pictures/search",
+        params={"query": "a red bicycle"},
+        headers={"Origin": "http://localhost"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.headers.get("X-PixlStash-Search-Models") == header
+    exposed = resp.headers["Access-Control-Expose-Headers"]
+    assert "X-PixlStash-Search-Models" in exposed
+
+
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [("loading", "still loading"), ("failed", "could not be loaded")],
+)
+@pytest.mark.parametrize("route", ["likeness-search", "face-search"])
+def test_search_by_picture_says_why_it_has_no_models(
+    server, client, monkeypatch, route, state, said
+):
+    monkeypatch.setattr(server.vault, "_engine", None)
+    monkeypatch.setattr(type(server.vault), "search_models_state", state)
+    image = BytesIO()
+    Image.new("RGB", (32, 32), "red").save(image, "PNG")
+
+    resp = client.post(
+        f"/pictures/{route}",
+        files=[("files", ("query.png", image.getvalue(), "image/png"))],
+    )
+    assert resp.status_code == 503, resp.text
+    assert said in resp.json()["detail"]
+
+
 def test_text_search_reads_offset_and_limit_as_the_route_types_them(
     server, client, monkeypatch
 ):

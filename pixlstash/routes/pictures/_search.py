@@ -5,6 +5,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
 )
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import select
@@ -17,6 +18,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.inference.cpu_query_encoders import CpuQueryEncodersNotReadyError
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import SEARCH_MODELS_HEADER
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
     fetch_assignment_scope,
@@ -33,6 +35,10 @@ from pixlstash.utils.query.predicate_filter import (
     inbox_character_id,
     is_truthy_flag,
     numeric_id,
+)
+from pixlstash.utils.search_models_state import (
+    SEARCH_MODELS_FAILED,
+    SEARCH_MODELS_READY,
 )
 
 from ._helpers import (
@@ -74,6 +80,7 @@ def find_pictures_by_text(
     unassigned_by: str | None = None,
     only_deleted: bool = False,
     select_fields=None,
+    response: Response | None = None,
 ):
     """Run a text search the way ``GET /pictures/search`` does.
 
@@ -94,6 +101,8 @@ def find_pictures_by_text(
         only_deleted: Search the Scrapheap instead of the live library.
         select_fields: Picture fields to load; ``Picture.metadata_fields()``
             by default.
+        response: Gets ``SEARCH_MODELS_HEADER`` when the query could not be
+            encoded, so the results match only words and tags.
 
     Returns:
         ``(picture, score)`` pairs in result order, hidden pictures removed.
@@ -419,6 +428,9 @@ def find_pictures_by_text(
 
     # Encoded here, never inside the database task: the DB writer is one
     # thread, and an encode there holds every write for a model call.
+    # Read before the encode: a build that finishes in between must not turn
+    # "loading" into "failed".
+    search_models_state = server.vault.search_models_state
     try:
         search_arguments = text_search_arguments(server.vault, query)
     except CpuQueryEncodersNotReadyError as exc:
@@ -429,6 +441,14 @@ def find_pictures_by_text(
             status_code=503,
             detail=str(exc),
         ) from exc
+    if response is not None and (
+        search_arguments["query_embedding"] is None
+        or search_arguments["clip_query_embedding"] is None
+    ):
+        if search_models_state == SEARCH_MODELS_READY:
+            search_models_state = SEARCH_MODELS_FAILED
+        if search_models_state is not None:
+            response.headers[SEARCH_MODELS_HEADER] = search_models_state
 
     def find_by_text(session, query, offset, limit):
         words = re.findall(r"\b\w+\b", query.lower())
@@ -578,6 +598,7 @@ def register_routes(router, server):
     )
     def search_pictures(
         request: Request,
+        response: Response,
         query: str,
         offset: int = Query(0, ge=0, le=MAX_LISTING_PAGINATION),
         limit: int = Query(sys.maxsize, ge=0, le=MAX_LISTING_PAGINATION),
@@ -598,6 +619,7 @@ def register_routes(router, server):
             threshold=threshold,
             unassigned_by=unassigned_by,
             only_deleted=only_deleted,
+            response=response,
         )
         rows = [Picture.serialize_with_likeness(r) for r in results]
         # Per row, whether the picture's own text matched: the result pill counts

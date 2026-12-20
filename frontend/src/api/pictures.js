@@ -362,12 +362,21 @@ export async function likenessSearch(
  * @param {number} [options.topN=10000]
  * @param {string} [options.query=""] - pre-encoded filter query string to
  *   narrow the search to the current scope.
+ * @param {(state: "loading"|"failed") => void} [options.onWithoutModels] -
+ *   called when the server searched without its models, so the rows match only
+ *   words and tags.
  * @returns {Promise<Array<Object>>} the matching pictures (the response body).
  */
-export async function searchPictures(text, { topN = 10000, query = "" } = {}) {
-  return unwrap(apiClient.get(
+export async function searchPictures(
+  text,
+  { topN = 10000, query = "", onWithoutModels } = {},
+) {
+  const res = await apiClient.get(
     `/pictures/search?query=${encodeURIComponent(text)}&top_n=${topN}${query ? `&${query}` : ""}`,
-  ));
+  );
+  const state = res.headers?.["x-pixlstash-search-models"];
+  if (state) onWithoutModels?.(state);
+  return res.data;
 }
 
 /**
