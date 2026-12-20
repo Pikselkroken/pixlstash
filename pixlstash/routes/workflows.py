@@ -202,6 +202,7 @@ from pixlstash.services.comfyui_service import (
 )
 from pixlstash.services import (
     comfyui_pack_service,
+    face_passes,
     run_log,
     vram_history,
     workflow_bindings,
@@ -213,6 +214,10 @@ from pixlstash.services.model_icons import MAX_ICON_BYTES, IconRefused, store_ic
 from pixlstash.services.character_sheet import (
     SheetConversionRefused,
     convert_to_sheet,
+)
+from pixlstash.services.face_detailer_conversion import (
+    convert_to_face_detailer,
+    is_detailer,
 )
 from pixlstash.services.inpaint_conversion import (
     InpaintConversionRefused,
@@ -228,7 +233,12 @@ from pixlstash.services.edit_selection import (
     write_masked_picture,
     write_reference_picture,
 )
-from pixlstash.services import prompt_assist, prompt_llm
+from pixlstash.services import prompt_assist, prompt_llm, studio_db
+from pixlstash.db_models.studio import Scene
+from pixlstash.services.edit_copies import PinnedVaultServer
+from pixlstash.studio_figures import extra as figure_extra
+from pixlstash.studio_figures import graphs as figure_graphs
+from pixlstash.studio_figures import shoot as figure_shoot
 from pixlstash.services import workflow_run_service as run_service
 from pixlstash.services.workflow_card_service import (
     BASE_MODEL_KINDS,
@@ -278,7 +288,9 @@ from pixlstash.services.model_shelf_service import (
     VIA_GROUPED,
 )
 from pixlstash.services.comfyui_link_service import locate
+from pixlstash.services.workflow_declared_parameters import seed_declared_parameters
 from pixlstash.services.workflow_events import announce_changed_workflows
+from pixlstash.routes.workflow_operations import Operation
 from pixlstash.routes.comfyui import (
     MAX_RUNS_PER_REQUEST,
     _comfyui_url,
@@ -311,6 +323,8 @@ from pixlstash.services.workflow_export import (
 from pixlstash.services.workflow_identity import (
     CHECKPOINT_WIDGETS,
     CORE_ADDRESS_PREFIX,
+    DECLARED_TYPE_KEY,
+    DETAILER,
     LIKENESS_GATE,
     UPSCALE_LATENT,
     UPSCALE_MODEL,
@@ -322,6 +336,7 @@ from pixlstash.services.workflow_identity import (
     TWO_PASS,
     loader_swaps,
     core_node_labels,
+    declared_workflow_type,
     node_addresses,
     match_type,
     model_fix_kind,
@@ -1233,6 +1248,12 @@ MAX_RUN_LORAS = 32
 # is a request no row could answer, and the driver says so with a 500.
 MAX_PICTURE_ID = 2**63 - 1
 MAX_PROMPT_LENGTH = 20000
+# A skin-detail people spec carries Mark where selections, which hold up to 20,000 points.
+MAX_SKIN_DETAIL_SPEC = 1_000_000
+# A typed expression is a phrase, not a prompt.
+MAX_EXPRESSION_LENGTH = 500
+# Faces one run redraws: each is a whole pass over the picture.
+MAX_RUN_FACES = 20
 
 # How deep the runnable-source resolver looks for a picture or an instance to
 # run. The tiers want the card's BEST, and one candidate is not enough: the
@@ -1775,9 +1796,10 @@ class RunInput(ParameterAddress):
     (`services/workflow_fan_out.py`). They need a ``picture_id`` to fan out
     from: a selection has no single picture to clone.
 
-    ``composition`` is a collage built from the input's picture 1 and these
-    boxed pictures, wired in as one more picture after the fanned ones
-    (`services/workflow_composition.py`). It counts against the input's
+    ``composition`` is a collage of these boxed items (pictures, and people's
+    grey figures) drawn over the input's picture 1, which it then stands in for
+    as picture 1
+    (`services/workflow_composition.py`). It takes no slot of the input's
     capacity and is never saved to the library. It needs a ``picture_id`` too.
     """
 
@@ -2001,6 +2023,23 @@ class PromptAssistRequest(BaseModel):
     )
 
 
+class RunFace(BaseModel):
+    """One face of a run that redraws several (Detail faces).
+
+    What differs for this face, over the request it is in: ``values`` win over
+    the request's at the same address, ``add_loras`` come before the request's,
+    and ``prompt`` and ``expression`` stand in for the request's when given.
+    """
+
+    selection: Selection
+    add_loras: list[RunAddedLora] = Field(
+        default_factory=list, max_length=MAX_RUN_LORAS
+    )
+    values: list[RunValue] = Field(default_factory=list, max_length=MAX_DEFAULTS)
+    prompt: str | None = Field(None, max_length=MAX_PROMPT_LENGTH)
+    expression: str | None = Field(None, max_length=MAX_EXPRESSION_LENGTH)
+
+
 class RunRequest(BaseModel):
     """``POST /workflows/run`` and its dry run, which take the same body.
 
@@ -2115,6 +2154,10 @@ class RunRequest(BaseModel):
     # the caller to keep or discard. "Create a training set…"'s character
     # sheets, which are not the library's until one is chosen.
     hold: bool = False
+    # Detail face's "Then apply the skin detail again": the skin-detail plugin's
+    # people spec (JSON text) to draw on each output, as a skin-detail result over
+    # it. The run's source is the picture underneath, with no skin detail drawn.
+    skin_detail: str | None = Field(None, max_length=MAX_SKIN_DETAIL_SPEC)
     # What fills each picture input of the workflow (#1457), first answer wins:
     # an entry here, a `fixed` pin whose picture is still kept, a stored
     # `selection` fed from `picture_ids`, and - once those have been applied
@@ -2149,6 +2192,15 @@ class RunRequest(BaseModel):
     # selection belongs to the picture it was drawn on. A workflow whose
     # loader's MASK nothing reads is refused with `mask_not_read`.
     selection: Selection | None = None
+    # What a face detailer draws the face with ("wide grin, eyes half closed"),
+    # in place of the description it writes from the face itself. Flagged
+    # `expression_not_applied` on a workflow that takes none.
+    expression: str | None = Field(None, max_length=MAX_EXPRESSION_LENGTH)
+    # Several faces of the one picture, redrawn in turn by this workflow in one
+    # prompt: each starts from the picture the one before it made, and one
+    # picture is saved (`services/face_passes.py`). Each carries its own
+    # selection, so the request has none.
+    faces: list[RunFace] = Field(default_factory=list, max_length=MAX_RUN_FACES)
     # How far the Extend tool extends the one picture: written into the
     # `ImagePadForOutpaint` its loader feeds. A workflow with none is refused
     # with `extend_not_read`. Never with a selection: a run inpaints or
@@ -2214,6 +2266,13 @@ class RunRequest(BaseModel):
             )
         if self.selection is not None and len(self.picture_ids) != 1:
             raise ValueError("A selection runs on exactly one picture.")
+        if self.faces and len(self.picture_ids) != 1:
+            raise ValueError("Faces are redrawn on exactly one picture.")
+        if self.faces and (self.selection is not None or self.extend is not None):
+            raise ValueError(
+                "Each face carries its own selection: send no selection or "
+                "extension beside faces."
+            )
         if self.extend is not None and len(self.picture_ids) != 1:
             raise ValueError("An extension runs on exactly one picture.")
         if self.extend is not None and self.selection is not None:
@@ -2250,10 +2309,43 @@ class LlmLoader(BaseModel):
 class EmbellishRequest(BaseModel):
     loader: LlmLoader
     prompt: str = Field(min_length=1, max_length=4000)
+    # Names the rewrite, so POST .../embellish/{ask_id}/stop can stop it.
+    ask_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class EmbellishStopped(BaseModel):
+    stopped: bool
 
 
 class Embellished(BaseModel):
     prompt: str
+
+
+class FiguresStatus(BaseModel):
+    """Whether the Studio's 3D-figure route can shoot (``studio_figures``)."""
+
+    installed: bool
+    installing: bool
+    error: str | None = None
+    size_mb: int
+    running: bool
+
+
+class FigureShootStarted(BaseModel):
+    job_id: str
+
+
+class FigureShootJob(BaseModel):
+    """One 3D-figure shoot: what it is doing, and the take it made."""
+
+    job_id: str
+    scene_id: int
+    state: Literal["running", "done", "failed"]
+    step: str
+    error: str | None = None
+    picture_id: int | None = None
+    notes: list[str] = Field(default_factory=list)
+    started_at: str
 
 
 class UpscaleRequest(BaseModel):
@@ -2744,6 +2836,8 @@ class RunPrompt(BaseModel):
     # was found, or it keeps its text in a field PixlStash does not write.
     positive_settable: bool = False
     negative_settable: bool = False
+    # True where the graph takes a typed expression (`RunRequest.expression`).
+    expression_settable: bool = False
     # The graph's own positive prompt, before this request's was written. Null
     # where it is not a literal or the graph's prompt nodes disagree.
     positive_text: str | None = None
@@ -3674,6 +3768,31 @@ class CloneLoras(BaseModel):
         return self
 
 
+class NamedCopy(BaseModel):
+    """What a copy of a workflow is called."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(
+        None,
+        max_length=MAX_NAME_LENGTH,
+        description="The copy's name; null or blank for one made from the workflow's.",
+    )
+
+
+class WorkflowDuplicate(NamedCopy):
+    """``POST /workflows/{workflow_id}/duplicate``."""
+
+    operation: Operation | None = Field(
+        None,
+        description=(
+            "The operation the copy is to be changed into a workflow for. Only "
+            "`face_detailer` changes what is stored: the copy says it is one, "
+            "which its nodes alone cannot, and counts as one once it inpaints."
+        ),
+    )
+
+
 class CloneWithModels(BaseModel):
     """``POST /workflows/{workflow_id}/clone-with-models``."""
 
@@ -3921,16 +4040,32 @@ def _masked(body: "RunRequest") -> tuple[int, str] | None:
     return body.picture_ids[0], digest[:16]
 
 
-def _extend_pads(graph: dict, feeds: list[Feed], picture_id: int) -> list[str]:
-    """Every ``ImagePadForOutpaint`` reading output 0 of a loader fed
-    *picture_id* directly. A pad behind a resize gets pixels at another scale,
-    so it does not count."""
-    loaders = {
+def _loaders_fed(graph: dict, feeds: list[Feed], picture_id: int) -> set[str]:
+    """The nodes of *graph* fed *picture_id*: by the selection, or pinned to it."""
+    return {
         str(workflow_bindings.target_node(graph, target.get("path")))
         for feed in feeds
         if feed.picture_id in (None, picture_id)
         for target in feed.targets
     }
+
+
+def _chained(plan: "Plan", graphs: list[dict]) -> tuple[dict, list[str]]:
+    """``face_passes.chain`` over *graphs*, one per face of *plan* in order."""
+    picture_id = plan.body.picture_ids[0]
+    return face_passes.chain(
+        [
+            (graph, _loaders_fed(graph, face.submittable[0][2], picture_id))
+            for graph, face in zip(graphs, [plan, *plan.more_faces])
+        ]
+    )
+
+
+def _extend_pads(graph: dict, feeds: list[Feed], picture_id: int) -> list[str]:
+    """Every ``ImagePadForOutpaint`` reading output 0 of a loader fed
+    *picture_id* directly. A pad behind a resize gets pixels at another scale,
+    so it does not count."""
+    loaders = _loaders_fed(graph, feeds, picture_id)
     return [
         node_id
         for node_id, node in graph.items()
@@ -4000,6 +4135,9 @@ class Plan:
     # ``(graph, source, card, swapped)`` per graph built, refused or not: what
     # Open in ComfyUI opens, since a refusal is often the thing to fix there.
     built: list[tuple] = dataclass_field(default_factory=list)
+    # The plans of the second face on, for a run of several (`_plan_faces`):
+    # this plan is the first one's, and its `groups` speak for them all.
+    more_faces: list["Plan"] = dataclass_field(default_factory=list)
 
 
 def _shelf_digest(hub, kind: str):
@@ -7998,6 +8136,94 @@ def create_router(server) -> APIRouter:
             )
         return [(key, ids, []) for key, ids in sorted(grouped.items())] + orphans
 
+    def _plan_faces(request: Request, body: RunRequest, cached: bool) -> Plan:
+        """:func:`_plan` for a run of several faces: one plan per face, each the
+        run that face alone would be, answered as one.
+
+        It runs only if every face does and the workflow can be chained
+        (``face_passes``). The one group speaks for all: every face's reasons
+        and reports, each said once.
+        """
+        if body.count * len(body.faces) > MAX_RUNS_PER_REQUEST:
+            # Each face is a whole pass, which is what the cap on runs bounds.
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{body.count} pictures of {len(body.faces)} faces is more than "
+                    f"one request starts; at most {MAX_RUNS_PER_REQUEST} faces in all."
+                ),
+            )
+        faces: list[Plan] = []
+        for face in body.faces:
+            own = {(value.slot_label, value.input_name) for value in face.values}
+            last = face is body.faces[-1]
+            update = {
+                "faces": [],
+                "selection": face.selection,
+                "add_loras": [*face.add_loras, *body.add_loras],
+                "values": [
+                    value
+                    for value in body.values
+                    if (value.slot_label, value.input_name) not in own
+                ]
+                + face.values,
+                # Once, on the finished picture: the next face's mask is drawn
+                # at the original's size.
+                "upscale": body.upscale if last else None,
+            }
+            if face.prompt is not None:
+                update["prompt"] = face.prompt
+            if face.expression is not None:
+                update["expression"] = face.expression
+            faces.append(
+                _plan(
+                    request,
+                    body.model_copy(update=update),
+                    cached=cached,
+                    object_info_read=(faces[0].object_info, faces[0].object_info_error)
+                    if faces
+                    else None,
+                )
+            )
+        plan, plan.more_faces = faces[0], faces[1:]
+        group = plan.groups[0]
+        for report in (
+            "reasons",
+            "flags",
+            "substitutions",
+            "bypassed_loras",
+            "unplaced_loras",
+            "replaced_nodes",
+            "swapped_loaders",
+        ):
+            said: list[dict] = []
+            for face in faces:
+                for entry in getattr(face.groups[0], report):
+                    if entry not in said:
+                        said.append(entry)
+            setattr(group, report, said)
+        runs = all(face.submittable for face in faces)
+        if runs:
+            try:
+                _chained(plan, [face.submittable[0][0] for face in faces])
+            except face_passes.NotChainable as exc:
+                group.reasons.append(
+                    run_service.Reason(
+                        run_service.FACES_NOT_CHAINED, {"message": str(exc)}
+                    ).as_dict()
+                )
+                runs = False
+        if not runs:
+            # As a blocked batch in `_plan`: nothing runs, so nothing it would
+            # have done differently is true.
+            group.runs = 0
+            for entry in run_service.REPAIRS:
+                setattr(group, entry.report, [])
+            group.swapped_loaders = []
+            plan.submittable = []
+            plan.loader_swaps = []
+        return plan
+
     def _plan(
         request: Request,
         body: RunRequest,
@@ -8007,8 +8233,12 @@ def create_router(server) -> APIRouter:
         saving: Literal["over", "new"] | None = None,
         cached: bool = False,
         version: int | None = None,
+        object_info_read: tuple[dict | None, str | None] | None = None,
     ) -> Plan:
         """Resolve, judge and prepare every run this body asks for.
+
+        *object_info_read* is ComfyUI's answer where the caller has it: a run
+        of several faces plans each on the same one (``_plan_faces``).
 
         ``opening`` is Open in ComfyUI's plan: the owner's and the recipe's
         choices, none of Run's workarounds. The savers stay PixlStash ones,
@@ -8044,6 +8274,13 @@ def create_router(server) -> APIRouter:
         default recipe it had then, as a saved recipe's is built on its own
         (an opening of an earlier version, #1792).
         """
+        if body.faces:
+            if opening:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Open one face at a time: this run redraws several.",
+                )
+            return _plan_faces(request, body, cached)
         hub = _hub()
         opening = opening or saving is not None
         _require_one_source(body)
@@ -8117,6 +8354,8 @@ def create_router(server) -> APIRouter:
                 None,
                 "not asked: the workflow is extracted, not run",
             )
+        elif object_info_read is not None:
+            object_info, object_info_error = object_info_read
         elif cached:
             object_info, object_info_error = _read_object_info(comfyui_url, cached=True)
         else:
@@ -8333,6 +8572,8 @@ def create_router(server) -> APIRouter:
                 if asked and asked.on and offered
                 else None
             )
+            # Only while the words are placed: everything after reads nodes.
+            graph.update(source.hints)
             placed = run_service.apply_prompts(
                 graph,
                 body.prompt,
@@ -8346,6 +8587,7 @@ def create_router(server) -> APIRouter:
             group.prompt = RunPrompt(
                 positive_settable=placed["positive_settable"],
                 negative_settable=placed["negative_settable"],
+                expression_settable=face_passes.expression_input(graph) is not None,
                 positive_text=placed["positive_text"],
                 enhancer=placed["enhancer"],
                 blank_picture=placed["blank_picture"],
@@ -8377,6 +8619,12 @@ def create_router(server) -> APIRouter:
                 {"code": "prompt_not_applied", "side": side}
                 for side in placed["unplaced"]
             ]
+            if (body.expression or "").strip() and not run_service.set_expression(
+                graph, body.expression
+            ):
+                group.flags.append({"code": "expression_not_applied"})
+            for hint in source.hints:
+                graph.pop(hint, None)
             group.flags += _prompt_assist_flags(asked, offered, stamp, placed, body)
             if alone and recipe is not None:
                 # First, so every step below reads the graph without them.
@@ -9180,10 +9428,141 @@ def create_router(server) -> APIRouter:
                 prepare=lambda graph: _swap_in_shelf_loaders(
                     request, "embellish", graph, object_info
                 ),
+                ask_id=payload.ask_id,
+                scope=request.state.library_lease.library_uuid,
             )
         except prompt_llm.PromptLlmUnavailable as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return Embellished(prompt=text)
+
+    @router.post(
+        "/item-sheets/prompt/embellish/{ask_id}/stop",
+        summary="Stop a prompt rewrite",
+        description=(
+            "Stops the rewrite POST /item-sheets/prompt/embellish was asked "
+            "for with this ask_id in this library: taken off ComfyUI's queue, "
+            "or interrupted while it writes. That request then answers 409. "
+            "stopped is false when no such rewrite is being asked for: it "
+            "ended already, or another library asked for it."
+        ),
+        response_model=EmbellishStopped,
+    )
+    def stop_embellish(request: Request, ask_id: str):
+        server.auth.ensure_secure_when_required(request)
+        return EmbellishStopped(
+            stopped=prompt_llm.stop(
+                ask_id, scope=request.state.library_lease.library_uuid
+            )
+        )
+
+    def _figures_status() -> FiguresStatus:
+        return FiguresStatus(**figure_extra.status(), running=figure_shoot.running())
+
+    @router.get(
+        "/studio/figures",
+        summary="Whether the Studio's 3D-figure route can shoot",
+        description=(
+            "Whether the packages the Qwen-Image 2.1 3D-figure route needs (the "
+            "Anny body model and the RTMW pose detector) are installed or being "
+            "installed, the last install's error, about how much they add, and "
+            "whether a shoot is running."
+        ),
+        response_model=FiguresStatus,
+    )
+    def figures_status(request: Request):
+        server.auth.ensure_secure_when_required(request)
+        return _figures_status()
+
+    @router.post(
+        "/studio/figures/install",
+        summary="Install the Studio's 3D-figure packages",
+        description=(
+            "Starts installing the pinned packages the 3D-figure route needs "
+            "into PixlStash's own data folder, in the background: wheels only, "
+            "each checked against its published hash, none of their "
+            "dependencies (PixlStash has them). Answers the status at once; "
+            "poll GET /studio/figures. Runs pip on this computer, so the local "
+            "owner only."
+        ),
+        response_model=FiguresStatus,
+    )
+    def install_figures(request: Request):
+        server.auth.ensure_secure_when_required(request)
+        figure_extra.start_install()
+        return _figures_status()
+
+    @router.post(
+        "/studio/scenes/{scene_id}/figure-shoot",
+        summary="Shoot a scene with the 3D-figure route",
+        description=(
+            "Starts one still of the scene with the Qwen-Image 2.1 3D-figure "
+            "route, in the background: the room read (once per location), a 3D "
+            "figure per cast member on their box's feet, the depth guide, the "
+            "words by fixed code, the render, a face edit per person and the "
+            "location's grain. The finished picture becomes one of the scene's "
+            "takes; nothing in between reaches the library. Poll GET "
+            "/studio/figure-shoots/{job_id}. 409 when the packages are not "
+            "installed, a shoot is running or ComfyUI cannot be read; 422 when "
+            "the scene is not ready (no location picture, no cast, someone "
+            "with no box or no reference picture)."
+        ),
+        response_model=FigureShootStarted,
+    )
+    def start_figure_shoot(request: Request, scene_id: int):
+        server.auth.ensure_secure_when_required(request)
+        if not figure_extra.activate():
+            raise HTTPException(
+                status_code=409,
+                detail="Install the 3D figure packages first.",
+            )
+        vault = server.vault
+
+        def read(session):
+            scene = session.get(Scene, scene_id)
+            if scene is None:
+                raise HTTPException(status_code=404, detail="No scene with that id.")
+            return figure_shoot.plan_scene(session, vault, scene)
+
+        try:
+            plan = studio_db.run_read(vault, read)
+        except figure_shoot.NotReady as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        comfyui_url = _comfyui_url(_user(request))
+        object_info = _require_object_info(
+            _read_object_info(comfyui_url), "to shoot with the 3D figures"
+        )
+        render = figure_graphs.template(figure_graphs.RENDER)
+        face = figure_graphs.template(figure_graphs.FACE_EDIT)
+        _swap_in_shelf_loaders(request, "studio-figures", render, object_info)
+        _swap_in_shelf_loaders(request, "studio-figures", face, object_info)
+        try:
+            job_id = figure_shoot.start(
+                PinnedVaultServer(server, vault), plan, comfyui_url, render, face
+            )
+        except figure_shoot.Busy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return FigureShootStarted(job_id=job_id)
+
+    @router.get(
+        "/studio/figure-shoots/{job_id}",
+        summary="How a 3D-figure shoot is going",
+        description=(
+            "The step a 3D-figure shoot is on, or how it ended: done with the "
+            "take's picture_id, or failed with the reason. notes say what the "
+            "route decided on its own or what the owner should look at, such as "
+            "a person nudged off furniture or a box with no floor under it. "
+            "Kept in memory, so a restart answers 404."
+        ),
+        response_model=FigureShootJob,
+    )
+    def figure_shoot_job(request: Request, job_id: str):
+        server.auth.ensure_secure_when_required(request)
+        found = figure_shoot.job(job_id)
+        if found is None:
+            raise HTTPException(
+                status_code=404, detail="No 3D figure shoot with that id."
+            )
+        return found
 
     @router.post(
         "/workflows/upscale",
@@ -9191,8 +9570,8 @@ def create_router(server) -> APIRouter:
         description=(
             "Upscales each picture in ComfyUI by upscale.factor, through the "
             "shelf's upscale model upscale.model_sha256 and a Lanczos resize, "
-            "or the resize alone without one. Each result joins the end of its "
-            "picture's stack, which keeps its cover. One run per picture, followed "
+            "or the resize alone without one. Each result goes first in its "
+            "picture's stack, as its new cover. One run per picture, followed "
             "as any run is (GET /workflows/runs/{prompt_id})."
         ),
         response_model=RunResult,
@@ -9424,6 +9803,74 @@ def create_router(server) -> APIRouter:
                 ) from exc
             return _upload_image_to_comfyui(plan.comfyui_url, with_mask, upload_name)
 
+    def _upload_every(plans: list[Plan]) -> list[dict[int, str]]:
+        """Upload what each of *plans* feeds: ``{picture_id: name}`` per plan.
+
+        Each distinct upload once, so a reference every face of a run reads
+        goes up once and only the masked pictures differ.
+        """
+        names: dict[str, str] = {}
+        uploads: list[dict[int, str]] = []
+        for plan in plans:
+            masked = _masked(plan.body)
+            # The masked picture first: it is the one upload that can be refused
+            # (a file that is not a picture), and nothing should be up before it.
+            masked_picture_id = masked[0] if masked else None
+            uploaded: dict[int, str] = {}
+            for picture_id in sorted(
+                plan.files, key=lambda picture_id: picture_id != masked_picture_id
+            ):
+                name = plan.files[picture_id][1]
+                if name not in names:
+                    names[name] = _upload_planned(plan, picture_id)
+                uploaded[picture_id] = names[name]
+            uploads.append(uploaded)
+        return uploads
+
+    def _fill_feeds(
+        plan: Plan,
+        graph: dict,
+        feeds: list[Feed],
+        uploaded: dict[int, str],
+        selected: int | None,
+    ) -> None:
+        """Write each feed's picture into *graph*'s loaders, in place.
+
+        *selected* is this submission's picture of the group's selection.
+        """
+        masked = _masked(plan.body)
+        for feed in feeds:
+            picture_id = feed.picture_id if feed.picture_id is not None else selected
+            # The picture a selection is drawn on loads as an upload
+            # even where a PixlStash loader would fetch it by id.
+            by_id = feed.by_id and not (masked and picture_id == masked[0])
+            if feed.by_id and not by_id:
+                for target in feed.targets:
+                    loader = workflow_bindings.target_node(graph, target.get("path"))
+                    if loader in graph:
+                        # Same outputs in the same order: IMAGE, MASK.
+                        graph[loader] = {
+                            **graph[loader],
+                            "class_type": "LoadImage",
+                            "inputs": {"image": uploaded[picture_id]},
+                        }
+                continue
+            value = str(picture_id) if by_id else uploaded[picture_id]
+            for target in feed.targets:
+                workflow_bindings.fill(
+                    graph,
+                    {workflow_bindings.IMAGE: [target]},
+                    {workflow_bindings.IMAGE: value},
+                )
+                loader = workflow_bindings.target_node(graph, target.get("path"))
+                if by_id and loader in graph:
+                    # With the id and never apart from it: whose it
+                    # is, for whoever reads this graph back out of
+                    # the picture (`own_picture_ids`).
+                    graph[loader]["inputs"][PICTURE_LOADER_LIBRARY] = (
+                        _library_uuid() or ""
+                    )
+
     def _submit_every(
         request: Request,
         plan: Plan,
@@ -9444,16 +9891,22 @@ def create_router(server) -> APIRouter:
         distinct picture once per request however many runs read it, so an
         upload that fails has queued nothing.
         """
-        masked = _masked(body)
-        # The masked picture first: it is the one upload that can be refused
-        # (a file that is not a picture), and nothing should be up before it.
-        masked_picture_id = masked[0] if masked else None
-        order = sorted(
-            plan.files, key=lambda picture_id: picture_id != masked_picture_id
-        )
-        uploaded = {
-            picture_id: _upload_planned(plan, picture_id) for picture_id in order
-        }
+        skin_detail_spec = None
+        if body.skin_detail:
+            try:
+                skin_detail_spec = json.loads(body.skin_detail)
+            except (ValueError, RecursionError) as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="skin_detail must be the skin-detail people spec, as JSON.",
+                ) from exc
+            if not isinstance(skin_detail_spec, dict):
+                raise HTTPException(
+                    status_code=422,
+                    detail="skin_detail must be a JSON object keyed by person id.",
+                )
+        faces = [plan, *plan.more_faces]
+        uploads = _upload_every(faces)
         # How large each picture put in is: what a run's VRAM need is sized by.
         pixels_of = read_picture_pixels(
             server.vault,
@@ -9500,15 +9953,24 @@ def create_router(server) -> APIRouter:
                 group.workflow_id
                 if (group.workflow_id or "").startswith(MANUAL_PREFIX)
                 or group.workflow_id in saved_over
+                # A graph once per face reduces to a workflow nobody has.
+                or plan.more_faces
                 else None
             )
             run_workflow_version = group.workflow_version if run_workflow_id else None
             if body.character_ids is not None:
                 lora_character_ids = body.character_ids
             else:
-                lora_character_ids = _lora_people(graph, object_info) or (
-                    [body.character_id] if body.character_id is not None else []
-                )
+                lora_character_ids = list(
+                    dict.fromkeys(
+                        person
+                        for face in faces
+                        for person in _lora_people(
+                            face.submittable[0][0] if plan.more_faces else graph,
+                            object_info,
+                        )
+                    )
+                ) or ([body.character_id] if body.character_id is not None else [])
             # A selection feeding an input is the run's repeat axis: one pass
             # per picture, each its own source and, with `stack`, its own
             # stack. Otherwise one pass, and the group's first picture is the
@@ -9532,7 +9994,13 @@ def create_router(server) -> APIRouter:
                 # One picture's recipe: the seed to keep is that picture's. The
                 # graph that runs is the workflow's, whose own seed is a saved
                 # document's (none) or its best picture's.
-                _keep_seeds_of(graph, seed_targets, group.picture_ids[0], object_info)
+                for kept in [graph, *(f.submittable[0][0] for f in plan.more_faces)]:
+                    _keep_seeds_of(
+                        kept,
+                        run_service.run_seed_targets(kept, object_info),
+                        group.picture_ids[0],
+                        object_info,
+                    )
             for selected in passes or [None]:
                 # Hoisted out of the loop below: it is a WRITE task, idempotent,
                 # and `count` runs of one pass all land in the one stack.
@@ -9543,46 +10011,21 @@ def create_router(server) -> APIRouter:
                     else None
                 )
                 filled = deepcopy(graph)
+                _fill_feeds(plan, filled, feeds, uploads[0], selected)
+                face_nodes = None
+                if plan.more_faces:
+                    graphs = [filled]
+                    for face, names_of in zip(plan.more_faces, uploads[1:]):
+                        own_graph, _group, own_feeds = face.submittable[0]
+                        own_graph = deepcopy(own_graph)
+                        _fill_feeds(face, own_graph, own_feeds, names_of, selected)
+                        graphs.append(own_graph)
+                    filled, face_nodes = _chained(plan, graphs)
+                    output_node_ids = face_nodes[-1:]
+                    seed_targets = run_service.run_seed_targets(filled, object_info)
                 if stack_id:
                     _tag_for_stack(filled, stack_id, source_id)
                 _tag_for_workflow(filled, run_workflow_id)
-                for feed in feeds:
-                    picture_id = (
-                        feed.picture_id if feed.picture_id is not None else selected
-                    )
-                    # The picture a selection is drawn on loads as an upload
-                    # even where a PixlStash loader would fetch it by id.
-                    by_id = feed.by_id and not (masked and picture_id == masked[0])
-                    if feed.by_id and not by_id:
-                        for target in feed.targets:
-                            loader = workflow_bindings.target_node(
-                                filled, target.get("path")
-                            )
-                            if loader in filled:
-                                # Same outputs in the same order: IMAGE, MASK.
-                                filled[loader] = {
-                                    **filled[loader],
-                                    "class_type": "LoadImage",
-                                    "inputs": {"image": uploaded[picture_id]},
-                                }
-                        continue
-                    value = str(picture_id) if by_id else uploaded[picture_id]
-                    for target in feed.targets:
-                        workflow_bindings.fill(
-                            filled,
-                            {workflow_bindings.IMAGE: [target]},
-                            {workflow_bindings.IMAGE: value},
-                        )
-                        loader = workflow_bindings.target_node(
-                            filled, target.get("path")
-                        )
-                        if by_id and loader in filled:
-                            # With the id and never apart from it: whose it
-                            # is, for whoever reads this graph back out of
-                            # the picture (`own_picture_ids`).
-                            filled[loader]["inputs"][PICTURE_LOADER_LIBRARY] = (
-                                _library_uuid() or ""
-                            )
                 fed_pixels = [
                     pixels_of.get(
                         feed.picture_id if feed.picture_id is not None else selected
@@ -9598,6 +10041,7 @@ def create_router(server) -> APIRouter:
                     pixels = vram_history.run_pixels(instance, fed_pixels)
                     library = request.state.library_lease
                     poll_kwargs = {
+                        "skin_detail": skin_detail_spec,
                         "hold": body.hold,
                         "view_context": destination,
                         "origin_generation": library.generation,
@@ -9608,6 +10052,7 @@ def create_router(server) -> APIRouter:
                         "lora_character_ids": lora_character_ids,
                         "label": label,
                         "vram_pixels": pixels,
+                        "face_nodes": face_nodes,
                     }
                     prompts.append(
                         _queue_run(
@@ -9846,6 +10291,7 @@ def create_router(server) -> APIRouter:
             workflow_id=poll_kwargs["workflow_id"],
             library_uuid=poll_kwargs["origin_library_uuid"],
             run_id=run_id,
+            faces=len(poll_kwargs.get("face_nodes") or []),
         )
         threading.Thread(
             target=_process_comfyui_outputs,
@@ -10124,6 +10570,10 @@ def create_router(server) -> APIRouter:
         """
         stem = name or (os.path.splitext(card.file_name)[0] if card.file_name else "")
         return download_stem(stem or _display_name(card)) or "workflow"
+
+    def _copy_name(payload: NamedCopy | None) -> str:
+        """The name the owner typed for a copy, or ``""`` when they typed none."""
+        return download_stem(payload.name if payload else None)
 
     # Which of the two cleanings is the authority: for a file written on THIS
     # machine it is `_normalize_workflow_name` + `resolve_path_within` in
@@ -11340,6 +11790,7 @@ def create_router(server) -> APIRouter:
                 "(`GET …/versions`), not the current one (#1792)."
             ),
         ),
+        payload: WorkflowDuplicate | None = Body(None),
     ):
         server.auth.ensure_secure_when_required(request)
         hub = _hub()
@@ -11352,11 +11803,15 @@ def create_router(server) -> APIRouter:
         )
         # Unscrubbed on purpose: this file stays on the owner's machine and is
         # meant to RUN, and a copy with its models blanked would not.
+        graph = source.graph
+        if payload and payload.operation == "face_detailer":
+            graph = {**graph, DECLARED_TYPE_KEY: DETAILER}
         name, landed = _store_copy(
             hub,
-            f"{_file_stem(card, workflow.name)} "
+            _copy_name(payload)
+            or f"{_file_stem(card, workflow.name)} "
             + (f"(version {version})" if version is not None else "(copy)"),
-            source.graph,
+            graph,
             source.bindings,
             "duplicate",
             workflow,
@@ -11388,7 +11843,9 @@ def create_router(server) -> APIRouter:
             500: {"description": "The copy could not be written."},
         },
     )
-    def inpaint_copy_workflow(request: Request, workflow_id: str):
+    def inpaint_copy_workflow(
+        request: Request, workflow_id: str, payload: NamedCopy | None = Body(None)
+    ):
         server.auth.ensure_secure_when_required(request)
         hub = _hub()
         workflow, card = _require_base(hub, workflow_id)
@@ -11411,7 +11868,7 @@ def create_router(server) -> APIRouter:
         # but `pull`. Where the copy came from is `from_workflow_id`.
         name, landed = _store_copy(
             hub,
-            f"{_file_stem(card, workflow.name)} (inpaint)",
+            _copy_name(payload) or f"{_file_stem(card, workflow.name)} (inpaint)",
             graph,
             source.bindings,
             "duplicate",
@@ -11446,7 +11903,9 @@ def create_router(server) -> APIRouter:
             500: {"description": "The copy could not be written."},
         },
     )
-    def outpaint_copy_workflow(request: Request, workflow_id: str):
+    def outpaint_copy_workflow(
+        request: Request, workflow_id: str, payload: NamedCopy | None = Body(None)
+    ):
         server.auth.ensure_secure_when_required(request)
         hub = _hub()
         workflow, card = _require_base(hub, workflow_id)
@@ -11466,7 +11925,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=422, detail=exc.reason) from exc
         name, landed = _store_copy(
             hub,
-            f"{_file_stem(card, workflow.name)} (outpaint)",
+            _copy_name(payload) or f"{_file_stem(card, workflow.name)} (outpaint)",
             graph,
             # A new graph: the source's bindings name its nodes, not these.
             None,
@@ -11474,6 +11933,73 @@ def create_router(server) -> APIRouter:
             workflow,
             card,
         )
+        _announce(request, [landed], "imported")
+        return WorkflowFile(name=name, workflow_id=landed)
+
+    @router.post(
+        "/workflows/{workflow_id}/face-detailer-copy",
+        summary="Convert a workflow to a face detailer",
+        description=(
+            "Store a new manual workflow that Detail face can run. A workflow "
+            "that finds faces itself (the Impact Pack's FaceDetailer and "
+            "Detailer nodes) keeps its model, prompts and sampler settings, "
+            "and redraws the face Detail face sends instead. Any other is "
+            "converted to inpainting and marked as a face detailer. The "
+            "original is not changed."
+        ),
+        response_model=WorkflowFile,
+        status_code=201,
+        responses={
+            404: {"description": "This machine has no such card."},
+            409: {"description": "There is no graph to convert."},
+            413: {
+                "description": "The graph is past the size a stored workflow may be."
+            },
+            422: {
+                "description": "This graph cannot be converted; the detail says why."
+            },
+            500: {"description": "The copy could not be written."},
+        },
+    )
+    def face_detailer_copy_workflow(
+        request: Request, workflow_id: str, payload: NamedCopy | None = Body(None)
+    ):
+        server.auth.ensure_secure_when_required(request)
+        hub = _hub()
+        workflow, card = _require_base(hub, workflow_id)
+        source = _card_source(
+            card,
+            workflow_id=workflow.workflow_id,
+            comfyui_url=_comfyui_url(_user(request)),
+        )
+        try:
+            graph = convert_to_face_detailer(source.graph)
+        except InpaintConversionRefused as exc:
+            logger.info(
+                "[workflows] Workflow %s was not converted to a face detailer: %s",
+                workflow.workflow_id,
+                exc.reason,
+            )
+            raise HTTPException(status_code=422, detail=exc.reason) from exc
+        rebuilt = any(
+            is_detailer(str(node.get("class_type")))
+            for node in source.graph.values()
+            if isinstance(node, dict)
+        )
+        name, landed = _store_copy(
+            hub,
+            _copy_name(payload) or f"{_file_stem(card, workflow.name)} (face detailer)",
+            graph,
+            # Around a detailer node the graph is a new one: the source's
+            # bindings name its nodes, not these.
+            None if rebuilt else source.bindings,
+            "duplicate",
+            workflow,
+            card,
+        )
+        if rebuilt:
+            # How strongly it redraws, as a row in the Run popup.
+            seed_declared_parameters(hub, landed, graph)
         _announce(request, [landed], "imported")
         return WorkflowFile(name=name, workflow_id=landed)
 
@@ -11503,7 +12029,9 @@ def create_router(server) -> APIRouter:
             500: {"description": "The copy could not be written."},
         },
     )
-    def sheet_copy_workflow(request: Request, workflow_id: str):
+    def sheet_copy_workflow(
+        request: Request, workflow_id: str, payload: NamedCopy | None = Body(None)
+    ):
         server.auth.ensure_secure_when_required(request)
         hub = _hub()
         workflow, card = _require_base(hub, workflow_id)
@@ -11524,7 +12052,7 @@ def create_router(server) -> APIRouter:
         # Stored as a duplicate, as the inpaint copy is.
         name, landed = _store_copy(
             hub,
-            f"{_file_stem(card, workflow.name)} (sheet)",
+            _copy_name(payload) or f"{_file_stem(card, workflow.name)} (sheet)",
             graph,
             source.bindings,
             "duplicate",
@@ -15314,10 +15842,15 @@ def create_router(server) -> APIRouter:
             # owner to discard or save as new.
             clear_changes(conn, workflow_id, None if payload.waiting_applied else RAN)
 
+        # What the file said it is, which no graph sent here carries: without
+        # it a face detailer saved from ComfyUI would come back an inpaint one.
+        declared = declared_workflow_type(
+            manual_document_and_version(hub, workflow_id)[0]
+        )
         version = _store_over(
             hub,
             workflow,
-            graph,
+            {**graph, DECLARED_TYPE_KEY: declared} if declared else graph,
             before.bindings,
             source,
             before.workflow_version,

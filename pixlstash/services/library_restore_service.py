@@ -55,7 +55,7 @@ from pixlstash.trusted_sqlite import create_private_temp_file
 from pixlstash.services.library_backup_service import (
     human_bytes,
 )
-from pixlstash.utils.atomic_write import write_json_atomic
+from pixlstash.utils.atomic_write import replace_file, write_json_atomic
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 
@@ -936,7 +936,7 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
     staged_hub = _stage_hub_beside_config(scratch, plan)
     preserved = _preserve_current_config(plan)
     try:
-        os.replace(staged_hub, os.path.join(plan.config_dir, _HUB_NAME))
+        replace_file(staged_hub, os.path.join(plan.config_dir, _HUB_NAME))
     except OSError as exc:
         raise RestoreError(
             f"Could not install the restored hub: {exc}. The previous "

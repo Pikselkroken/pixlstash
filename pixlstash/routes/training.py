@@ -1933,7 +1933,7 @@ def create_router(server) -> APIRouter:
         if set_id is None:
             return None, character_id
 
-        owner = server.vault.db.run_task(owning_character_id, set_id)
+        owner = server.vault.db.run_immediate_read_task(owning_character_id, set_id)
         if character_id is not None and owner != character_id:
             raise HTTPException(
                 status_code=400,
@@ -2555,6 +2555,7 @@ def create_router(server) -> APIRouter:
             zip_path,
             media_type="application/zip",
             filename=f"{stem}_dataset.zip",
+            headers={"X-Content-Type-Options": "nosniff"},
             background=BackgroundTask(os.remove, zip_path),
         )
 
@@ -3036,13 +3037,15 @@ def create_router(server) -> APIRouter:
             server, set_id=set_id, character_id=character_id
         )
         scoped_set = (
-            server.vault.db.run_task(lambda session: session.get(PictureSet, set_id))
+            server.vault.db.run_immediate_read_task(
+                lambda session: session.get(PictureSet, set_id)
+            )
             if set_id is not None
             else None
         )
         character = None
         if character_id is not None:
-            row = server.vault.db.run_task(
+            row = server.vault.db.run_immediate_read_task(
                 lambda session: session.get(Character, character_id)
             )
             if row is None:

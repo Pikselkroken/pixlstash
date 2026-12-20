@@ -11,6 +11,7 @@ import functools
 import cv2
 import numpy as np
 
+from . import geometry as G
 from .geometry import MAP, TRIS, UV_PX, V
 
 FACE_MM = 135.0  # adult face width at the cheekbones (landmarks 234-454), mm
@@ -78,16 +79,20 @@ LOOPS = {
         40,
         185,
     ],
-    "nostrils": [64, 98, 97, 2, 326, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48],
 }
-FEATURE_PAD = {
-    "eye_l": 34,
-    "eye_r": 34,
-    "brow_l": 22,
-    "brow_r": 22,
-    "lips": 22,
-    "nostrils": 10,
+FEATURE_PAD = {  # map px (about 0.18 mm each): a thin edge only; the face parser keeps marks off the features
+    "eye_l": 4,
+    "eye_r": 4,
+    "brow_l": 4,
+    "brow_r": 4,
+    "lips": 4,
 }
+
+
+def pad_kernel(k):
+    """The round kernel that keeps feature k clear by its FEATURE_PAD (a square one made boxy corners)."""
+    r = FEATURE_PAD[k]
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
 
 
 def _frozen(a):
@@ -95,21 +100,34 @@ def _frozen(a):
     return a
 
 
+# The features a freckle layer is cut away from on the map. Not the brows: the mesh's brow outline is wider than
+# a real brow and sits off it, and freckles stopped in a bare band about 3 mm round the brows. The face parser
+# keeps them off the brow hair itself (NOT_SKIN_CLASSES).
+FRECKLE_CUT = ("eye_l", "eye_r", "lips")
+
+
 @functools.cache
-def skin_mask(edge_erode=EDGE_ERODE):
-    """1 on skin of the standard face map, 0 on features and outside the face; soft edges. edge_erode 0 keeps
-    the band along the outline (moles may sit right up to the jaw and hairline). Blemishes are placed on the
-    default, trimmed mask."""
+def skin_mask(edge_erode=EDGE_ERODE, cut=tuple(LOOPS)):
+    """1 on skin of the standard face map, 0 on the features in cut and outside the face; soft edges. edge_erode
+    0 keeps the band along the outline (moles may sit right up to the jaw and hairline). Blemishes are placed on
+    the default, trimmed mask; freckles use freckle_skin."""
     hull = cv2.convexHull(UV_PX.astype(np.float32)).astype(np.int32)
     m = np.zeros((MAP, MAP), np.uint8)
     cv2.fillConvexPoly(m, hull, 1)
     m = cv2.erode(m, np.ones((edge_erode * 2 + 1,) * 2, np.uint8))
     for k, loop in LOOPS.items():
+        if k not in cut:
+            continue
         f = np.zeros_like(m)
         cv2.fillPoly(f, [UV_PX[loop].astype(np.int32)], 1)
-        f = cv2.dilate(f, np.ones((FEATURE_PAD[k] * 2 + 1,) * 2, np.uint8))
+        f = cv2.dilate(f, pad_kernel(k))
         m[f > 0] = 0
     return _frozen(cv2.GaussianBlur(m.astype(np.float32), (0, 0), 6))
+
+
+def freckle_skin():
+    """Where a freckle layer draws on the map: skin_mask with only FRECKLE_CUT cut out."""
+    return skin_mask(EDGE_ERODE, FRECKLE_CUT)
 
 
 def mole_skin():
@@ -206,6 +224,10 @@ NOSE_LOOP = [
     193,
 ]
 HOLES = [[79, 166, 59, 75, 60, 20, 238, 239], [309, 392, 289, 305, 290, 250, 458, 459]]
+# The bottom of the nose, from the tip's lowest row to the upper lip and both wing bases: the "underside" part. The
+# mesh's nostrils are not exact, so nothing is cut out for them here: what is dark on the picture is spared when a
+# layer is drawn (layers.fade_in_nostrils).
+NOSE_BOTTOM = [64, 98, 97, 2, 326, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48]
 UNDERSIDE = [239, 238, 20, 242, 141, 94, 370, 462, 250, 458, 459, 457, 274, 1, 44, 237]
 
 
@@ -251,7 +273,7 @@ PART_LOOPS = {  # map-left half; True = midline part, drawn whole
     "inner cheek": ([114, 47, 121, 120, 100, 101, 36, 203, 129, 209, 198, 217], False),
 }
 NOSE_ONLY_PARTS = ("bridge", "upper side", "lower side", "tip", "wing")
-NOSE_REGION_PARTS = list(PART_LOOPS) + ["outer cheek"]
+NOSE_REGION_PARTS = list(PART_LOOPS) + ["underside", "outer cheek"]
 EXTRA_PARTS = {"forehead": "forehead", "temple": "temple", "side cheek": "outer cheek", "upper lip": "upper lip",
                "jaw": "jaw", "chin": "chin"}  # fmt: skip
 PARTS = NOSE_REGION_PARTS + list(EXTRA_PARTS) + ["cheek rest"]
@@ -285,6 +307,9 @@ def _nose_region_parts():
         m &= ~taken  # first listed part wins on shared edges
         out[name] = m
         taken |= m
+    under = _poly(NOSE_BOTTOM) & ~taken
+    out["underside"] = under
+    taken |= under
     out["outer cheek"] = cheek() & ~taken
     return out
 
@@ -332,3 +357,73 @@ def part_of(x, y):
         ]
     )
     return PARTS[i] if i >= 0 else ""
+
+
+EXT_KNOWN = 0.95  # inside the mesh where the skin mask is at least this, the extension weight is the skin mask
+# Under the chin the reach fades from the jaw to nothing over CHIN_REACH x MAP_H, where the jaw's own shadow hides
+# it: reaching a third of the way down the neck, the map, the haze and the outer freckles stopped in a line there,
+# and faded over the whole neck their fine texture still showed. The change from the sides' fade to this one takes
+# CHIN_BLEND x MAP_H of rows, ending at the chin.
+CHIN_REACH = 0.06
+CHIN_BLEND = 0.17
+
+
+@functools.cache
+def _oval_distance():
+    """Padded map: (inside the mesh's outline, map px to the outline)."""
+    N, P = G.EXT_N, G.PAD
+    old = np.zeros((N, N), np.uint8)
+    cv2.fillPoly(old, [(UV_PX[G.OVAL] + P).astype(np.int32)], 1)
+    d = cv2.distanceTransform((1 - old).astype(np.uint8), cv2.DIST_L2, 5)
+    return old > 0, d
+
+
+@functools.cache
+def map_weight(cut=tuple(LOOPS)):
+    """How far a stored freckle map reaches, on the padded map (EXT_N square, map px + PAD), as it was made: the
+    skin mask inside the mesh; past it a fade over the grown rings, whole to EXT_FADE_START of EXT_REACH and gone at
+    EXT_REACH, with the features in cut cut out (idea 113). build.generate's weight, with every feature cut: the
+    stored maps keep it, and chin_taper is laid over them when they are drawn."""
+    N, P = G.EXT_N, G.PAD
+    ext = np.zeros((N, N), np.uint8)
+    cv2.fillPoly(
+        ext, [G.EXT_UV[468 + (G.EXT_K - 1) * len(G.OVAL) :].astype(np.int32)], 1
+    )
+    _, d = _oval_distance()
+    span = (1 - G.EXT_FADE_START) * G.EXT_REACH * G.MAP_H
+    fade = np.clip((G.EXT_REACH * G.MAP_H - d) / span, 0, 1).astype(np.float32)
+    feat = np.zeros((N, N), np.uint8)
+    for k in cut:
+        f = np.zeros_like(feat)
+        cv2.fillPoly(f, [(UV_PX[LOOPS[k]] + P).astype(np.int32)], 1)
+        feat |= cv2.dilate(f, pad_kernel(k))
+    feat = feat > 0
+    skin = np.zeros((N, N), np.float32)
+    skin[P : P + MAP, P : P + MAP] = skin_mask(EDGE_ERODE, cut)
+    soft_feat = cv2.GaussianBlur((~feat).astype(np.float32), (0, 0), 6)
+    w = np.where(skin > EXT_KNOWN, skin, soft_feat * fade * ((ext > 0) & ~feat))
+    return _frozen(w.astype(np.float32))
+
+
+@functools.cache
+def chin_taper():
+    """The share of map_weight kept, on the padded map: 1 but under the chin, where the reach fades linearly from
+    the mesh's outline to 0 at CHIN_REACH x MAP_H (blended in over CHIN_BLEND x MAP_H of rows above the chin)."""
+    inside, d = _oval_distance()
+    w = map_weight()
+    reach = CHIN_REACH * G.MAP_H
+    linear = np.clip((reach - d) / reach, 0, 1)
+    kept = np.where(w > 1e-6, np.minimum(w, linear) / np.maximum(w, 1e-6), 1.0)
+    blend = CHIN_BLEND * G.MAP_H
+    chin = float(UV_PX[152, 1]) + G.PAD
+    below = np.clip((np.arange(G.EXT_N)[:, None] - (chin - blend)) / blend, 0, 1)
+    taper = np.where(inside, 1.0, 1.0 - below * (1.0 - kept))
+    return _frozen(taper.astype(np.float32))
+
+
+@functools.cache
+def extension_weight():
+    """How far a freckle layer reaches when drawn: map_weight with only FRECKLE_CUT cut out, and chin_taper. The
+    haze and the outer freckles reach this far, above the mesh and below it alike; the stored map reaches as far
+    as it was made (round the brows too) and is tapered under the chin as it is drawn."""
+    return _frozen((map_weight(FRECKLE_CUT) * chin_taper()).astype(np.float32))

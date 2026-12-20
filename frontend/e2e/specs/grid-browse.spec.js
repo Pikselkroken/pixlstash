@@ -28,6 +28,25 @@ test.describe('grid browsing', () => {
     await expect.poll(() => grid.firstThumbnailKey()).not.toBe(before)
   })
 
+  test('keeps the selection and follows it when the sort order flips (#3823)', async ({ page, grid }) => {
+    await grid.waitForThumbnailLoaded()
+    const picked = await grid.firstThumbnailKey()
+    await grid.selectCards(1)
+
+    await grid.openSortMenu()
+    await grid.sortDirectionButton.click()
+    await page.keyboard.press('Escape')
+    await expect.poll(() => grid.firstThumbnailKey()).not.toBe(picked)
+
+    // Still selected after the re-sort, in view at its new place, with the
+    // keyboard cursor on it.
+    await expect(grid.selectionCountLabel).toHaveText('1 selected')
+    const card = page.locator(`.image-card:has(img[src^="${picked}"])`).first()
+    await expect(card.locator('.selection-overlay')).toHaveCount(1)
+    await expect(card).toHaveClass(/image-card-cursor/)
+    await expect(card).toBeInViewport()
+  })
+
   test('reflows the grid when the column count changes (§3.1)', async ({ page, grid }) => {
     const trackCount = () =>
       grid.grid.evaluate(
