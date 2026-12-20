@@ -41,13 +41,18 @@ from typing import Optional
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.builtin_caches import is_insightface_models_dir
+from pixlstash.services.builtin_caches import (
+    insightface_models_dir_under,
+    is_insightface_models_dir,
+)
 from pixlstash.services.builtin_models import (
     BUILTIN_KIND,
     BUILTIN_OWNER,
     MOVABLE_ROOT_ONLY,
+    _recorded_model_dir_quietly,
     is_builtin_model_dir,
 )
+from pixlstash.utils.insightface_model_utils import recorded_insightface_root
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
@@ -222,6 +227,35 @@ def refused_by_path_rules(row: dict) -> Optional[str]:
     if row["owner"] in (BUILTIN_OWNER, MANAGED_OWNER):
         return None
     return validate_reference_folder_path(row["path"])
+
+
+def refused_after_relocation(row: dict, config_dir: str) -> Optional[str]:
+    """Why the path rules refuse *row*'s folder, when it is one PixlStash owns
+    that a relocation moved; None otherwise.
+
+    :func:`refused_by_path_rules` exempts these folders where they start, a
+    place PixlStash or the operator chose. A relocation puts one where a
+    request chose, which the path rules checked once, at the move. The managed
+    store starts at :func:`managed_store_path` of *config_dir*; the download
+    folder and the InsightFace packs leave their start only by a relocation,
+    which records where they went.
+
+    Args:
+        row: A ``model_folder`` row.
+        config_dir: The directory ``hub.db`` lives in.
+    """
+    if row["owner"] not in (BUILTIN_OWNER, MANAGED_OWNER):
+        return None
+    path = os.path.realpath(row["path"])
+    if row["kind"] == MANAGED_KIND:
+        moved = path != os.path.realpath(managed_store_path(config_dir))
+    else:
+        insightface_root = recorded_insightface_root()[0]
+        recorded = [_recorded_model_dir_quietly()]
+        if insightface_root:
+            recorded.append(insightface_models_dir_under(insightface_root))
+        moved = any(r and path == os.path.realpath(r) for r in recorded)
+    return validate_reference_folder_path(row["path"]) if moved else None
 
 
 def ensure_managed_folder(hub: HubDatabase, config_dir: str) -> Optional[dict]:

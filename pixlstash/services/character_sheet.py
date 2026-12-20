@@ -443,8 +443,17 @@ def _in_style(
 def _phrase(text: str) -> str:
     """*text* as a clause inside a sentence: trimmed, no closing full stop."""
     text = " ".join((text or "").split()).rstrip(".")
-    # "Adult woman…" reads "adult woman…" mid-sentence; an acronym stays.
-    if len(text) > 1 and text[0].isupper() and not text[1].isupper():
+    # "Adult woman…" reads "adult woman…" mid-sentence; a first word with
+    # another capital ("LEDs", "PVC/leather") or a digit ("N95-grade",
+    # "B-52") stays; a decade or age after a hyphen ("Late-90s") is no code.
+    first = text.split(" ", 1)[0]
+    code = re.sub(r"-\d+s\b", "", first)
+    if (
+        len(text) > 1
+        and text[0].isupper()
+        and not any(c.isupper() for c in first[1:])
+        and not any(c.isdigit() for c in code)
+    ):
         text = text[0].lower() + text[1:]
     return text
 
@@ -789,9 +798,13 @@ def item_sheet_prompt(
     return _in_style(text, style, custom_style)
 
 
-# A location's single wide picture: 16:9, the size *MiniMax H3 Restore a
-# Frame* restores the views filmed from it at.
-LOCATION_VIEW_SIZE = (2560, 1440)
+# A location's single wide picture at each size the owner picks, in
+# megapixels: the shape of *MiniMax H3 Restore a Frame*'s 5440 x 3072, which
+# restores the views filmed from it, so 16 is that size and 4 is half of each
+# side. Every side is a multiple of MiniMax H3's 32. 2560 x 1440 drew too
+# little detail for MiniMax H3 Image.
+LocationViewMegapixels = Literal[4, 8, 16]
+LOCATION_VIEW_SIZES = {4: (2720, 1536), 8: (3840, 2176), 16: (5440, 3072)}
 
 
 def location_view_prompt(
@@ -843,8 +856,7 @@ def _text_to_sheet(out: dict, nodes: dict, inputs: dict) -> dict:
     Raises:
         SheetConversionRefused: The sampler does not start from an empty
             latent, the prompt is not read from one ``CLIPTextEncode`` of its
-            own (the negative's too would be read as regions), or the graph
-            already encodes it as a layout.
+            own (the negative's too would be read as regions).
     """
     source = nodes.get(str(inputs["latent_image"][0])) or {}
     source_class = source.get("class_type", "")
@@ -863,8 +875,7 @@ def _text_to_sheet(out: dict, nodes: dict, inputs: dict) -> dict:
         positive, negative = (), ()
     if not positive:
         raise SheetConversionRefused(
-            "PixlStash does not find one prompt in this workflow. Only a "
-            "workflow with one prompt can be made into a sheet workflow."
+            "PixlStash does not find one prompt in it to write the sheet into."
         )
     # Every encoder of the one prompt takes the layout, so none of them draws
     # a sheet the others do not.
@@ -876,7 +887,7 @@ def _text_to_sheet(out: dict, nodes: dict, inputs: dict) -> dict:
             )
         encoder = out[node_id]
         if encoder["class_type"] == SHEET_LAYOUT_ENCODER:
-            raise SheetConversionRefused("This workflow already draws sheets.")
+            continue
         # ponytail: CLIPTextEncode only, the encoder of nearly every text-to-image
         # template. One with fields of its own (SDXL's text_g / text_l, Flux 1's
         # clip_l / t5xxl) needs a layout encoder that takes them.
@@ -889,7 +900,7 @@ def _text_to_sheet(out: dict, nodes: dict, inputs: dict) -> dict:
     for node_id in positive:
         encoder = out[node_id]
         encoder["class_type"] = SHEET_LAYOUT_ENCODER
-        encoder.setdefault("inputs", {})["region_strength"] = 1.0
+        encoder.setdefault("inputs", {}).setdefault("region_strength", 1.0)
     # As the edit path's copy: a sheet PixlStash cannot collect is lost.
     _save_with_save_image(nodes)
     return out
@@ -908,9 +919,9 @@ def convert_to_sheet(graph: dict) -> dict:
     saves with ``SaveImage``. *graph* is not modified.
 
     Raises:
-        SheetConversionRefused: There is not exactly one sampler, the canvas
-            already has a size of its own, the sampler starts from something
-            this cannot replace, or the picture does not reach a reference
+        SheetConversionRefused: There is not exactly one sampler, the sampler
+            starts from something this cannot replace, or the picture does not
+            reach a reference
             input. A graph that reads no picture is text to image, made over
             by :func:`_text_to_sheet` instead and refused as it refuses.
     """
@@ -929,15 +940,13 @@ def convert_to_sheet(graph: dict) -> dict:
     ]
     if len(samplers) != 1:
         raise SheetConversionRefused(
-            f"This workflow samples in {len(samplers)} passes. Only a "
-            "single-pass workflow can be made into a sheet workflow."
+            f"It samples in {len(samplers)} passes, and a sheet is drawn in one."
         )
     inputs = samplers[0]["inputs"]
     if not any(is_picture_loader(cls) for cls in classes):
         return _text_to_sheet(out, nodes, inputs)
     source = nodes.get(str(inputs["latent_image"][0])) or {}
     source_class = source.get("class_type", "")
-    switched = False
     if "Switch" in source_class:
         # A switch between the picture's own latent and an empty canvas
         # (Qwen-Image 2.1's template): the copy takes the canvas.
@@ -957,7 +966,6 @@ def convert_to_sheet(graph: dict) -> dict:
             inputs["latent_image"] = list(canvas)
             source = nodes[str(canvas[0])]
             source_class = source["class_type"]
-            switched = True
     width, height = SIZES["large"]
     if re.search(r"Empty.*Latent", source_class):
         size = source.setdefault("inputs", {})
@@ -966,11 +974,6 @@ def convert_to_sheet(graph: dict) -> dict:
             for name in ("width", "height")
             if is_link(size.get(name))
         }
-        if not linked and not switched:
-            raise SheetConversionRefused(
-                "This workflow already draws at a size of its own, so it can "
-                "draw a sheet as it is."
-            )
         size["width"], size["height"] = width, height
         # Whatever else was sized from the picture (FLUX.2's scheduler, which
         # shifts its sigmas by the canvas's area) follows the canvas.

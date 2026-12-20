@@ -2,10 +2,10 @@ name: Rebuild release
 
 # Re-runs a whole release for a tag that already exists, using main's current
 # workflows: everything a tag push starts that produces or publishes something
-# (installers, desktop app, Docker images, PyPI, install smoke). For when a
-# release build failed for a CI reason - a retired runner image, a signing
-# outage - and the fix landed on main, where re-running the tag's own runs
-# would only replay the tag's broken copies of the workflows.
+# (installers, desktop app, Docker images, PyPI with its install smoke). For
+# when a release build failed for a CI reason - a retired runner image, a
+# signing outage - and the fix landed on main, where re-running the tag's own
+# runs would only replay the tag's broken copies of the workflows.
 #
 # Each workflow is dispatched as its own ordinary run with release_tag set, so
 # it keeps its own environment protection, PyPI trusted publishing and the
@@ -71,9 +71,10 @@ jobs:
       # Every workflow is dispatched even if another's dispatch is refused, and
       # PyPI goes last and never fails this job: it is the part most likely to
       # fail (the version is usually already published) and nothing else
-      # consumes it - Docker installs from source, the installers and the smoke
-      # test build their own wheel. Each dispatched run succeeds or fails on
-      # its own, so a red PyPI run never holds up the rest either.
+      # consumes it - Docker installs from source and the installers build their
+      # own wheel. The install smoke runs inside the PyPI run, so a refused PyPI
+      # dispatch skips it too. Each dispatched run succeeds or fails on its own,
+      # so a red PyPI run never holds up the rest either.
       - name: Dispatch the release workflows
         run: |
           set -uo pipefail
@@ -82,7 +83,7 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
           failed=()
-          for wf in windows-installer.yml electron.yml docker-publish.yml install-smoke.yml publish-pypi.yml; do
+          for wf in windows-installer.yml electron.yml docker-publish.yml publish-pypi.yml; do
             link="[$wf](${GITHUB_SERVER_URL}/${GH_REPO}/actions/workflows/$wf?query=event%3Aworkflow_dispatch)"
             if gh workflow run "$wf" --ref main -f release_tag="$RELEASE_TAG"; then
               echo "Dispatched $wf"
