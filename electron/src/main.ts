@@ -1054,6 +1054,9 @@ async function offerServerRestart(code: number | null): Promise<void> {
       showWindow();
       return;
     }
+    // Closing the window may only have hidden it in the tray, where nobody would
+    // see the splash or a failure.
+    showWindow();
     await mainWindow.loadFile(join(__dirname, 'renderer', 'index.html'));
     await boot();
     return;

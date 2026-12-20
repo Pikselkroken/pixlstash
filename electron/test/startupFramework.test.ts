@@ -156,5 +156,10 @@ describe('a server that stops after it started', () => {
       /if \(!mainWindow\) \{\s*showWindow\(\);/,
       'with the window closed, Restart must open one to show its progress and any failure',
     );
+    assert.match(
+      body,
+      /\n    showWindow\(\);\s*await mainWindow\.loadFile\(/,
+      'with the window hidden in the tray, Restart must bring it back first',
+    );
   });
 });
