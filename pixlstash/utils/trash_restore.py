@@ -38,6 +38,7 @@ from urllib.parse import unquote_to_bytes
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import (
     PARTIAL_SUFFIX,
+    _give_claim_back,
     discard_partial,
     discard_partial_tree,
     publish_no_clobber,
@@ -147,6 +148,7 @@ def _put_back(data: str, original: str) -> None:
     partial = original + PARTIAL_SUFFIX
     try:
         _copy_flushed(data, partial)
+        restored = os.lstat(partial)
         publish_no_clobber(partial, original)
     except OSError:
         discard_partial(partial)
@@ -154,7 +156,7 @@ def _put_back(data: str, original: str) -> None:
     try:
         _fsync_directory(os.path.dirname(original))
     except OSError:
-        discard_partial(original)  # ours, and in the way of a retry
+        _give_claim_back(original, restored)  # it is in the way of a retry
         raise
     os.remove(data)
 

@@ -118,6 +118,42 @@ def test_a_copy_from_another_drive_is_on_disk_before_the_trash_entry_goes(
     assert weights.stat().st_mode & 0o777 == 0o444
 
 
+@pytest.mark.parametrize("saved_meanwhile", [False, True])
+def test_a_copy_that_cannot_be_flushed_gives_the_name_back(
+    home_trash, tmp_path, monkeypatch, saved_meanwhile
+):
+    """The trash entry stays and the undo can run again. Wrong if the name stays
+    taken by the copy, or if a file another program saved there is removed."""
+    original = tmp_path / "models" / "alice.safetensors"
+    original.parent.mkdir()
+    original.write_bytes(b"weights")
+    home_trash(str(original))
+    in_trash = tmp_path / "share" / "Trash" / "files" / original.name
+    publish = trash_restore.publish_no_clobber
+
+    def another_drive(source, destination):
+        if str(source) == str(in_trash):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        publish(source, destination)
+
+    def failing_flush(folder):
+        if saved_meanwhile:
+            newer = original.with_suffix(".new")
+            newer.write_bytes(b"newer")
+            os.replace(newer, original)
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(trash_restore, "publish_no_clobber", another_drive)
+    monkeypatch.setattr(trash_restore, "_fsync_directory", failing_flush)
+
+    with pytest.raises(OSError, match="Input/output error"):
+        restore_from_trash(str(original))
+
+    assert in_trash.read_bytes() == b"weights"
+    left = [(p.name, p.read_bytes()) for p in original.parent.iterdir()]
+    assert left == ([(original.name, b"newer")] if saved_meanwhile else [])
+
+
 def test_the_newest_of_two_entries_from_one_path_comes_back(home_trash, tmp_path):
     original = tmp_path / "alice.safetensors"
     original.write_bytes(b"old")
