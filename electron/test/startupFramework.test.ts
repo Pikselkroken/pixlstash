@@ -163,3 +163,20 @@ describe('a server that stops after it started', () => {
     );
   });
 });
+
+/**
+ * A launch stops the previous backend first. One still waiting for its port has
+ * no process to stop yet, so it would spawn afterwards with nothing tracking it.
+ */
+describe('a launch that starts while another is still starting', () => {
+  it('waits for the earlier launch before stopping its backend', () => {
+    const start = mainSrc.indexOf('async function startAndLoad(');
+    const body = mainSrc.slice(start, mainSrc.indexOf('\n}\n', start));
+    const waited = body.indexOf('await previousLaunch;');
+    assert.ok(waited > 0, 'startAndLoad must wait for the launch already running');
+    assert.ok(
+      waited < body.indexOf('await serverProcess?.stop();'),
+      'the wait must come before the previous backend is stopped',
+    );
+  });
+});
