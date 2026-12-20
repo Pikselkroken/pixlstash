@@ -499,15 +499,36 @@ class VideoUtils:
         return moment
 
     @staticmethod
+    def _read_stopped_early(
+        cap: cv2.VideoCapture, last_ms: float, target_ms: float
+    ) -> bool:
+        """Whether a read that ended at *last_ms*, before *target_ms*, broke
+        off in a damaged stretch instead of reaching the end of the clip.
+
+        ``grab()`` fails the same way for both. Only a break has frames
+        after it, so this seeks to the end and looks for one more than
+        ``_FRAME_AT_MARGIN_MS`` later. Less does not count: a seek can reach
+        a few frames that reading on does not, at the end of a file that was
+        cut off. Moves the capture, unless the target is that near.
+        """
+        if target_ms - last_ms <= _FRAME_AT_MARGIN_MS:
+            return False
+        cap.set(cv2.CAP_PROP_POS_FRAMES, cap.get(cv2.CAP_PROP_FRAME_COUNT) - 1)
+        return (
+            cap.grab()
+            and cap.get(cv2.CAP_PROP_POS_MSEC) > last_ms + _FRAME_AT_MARGIN_MS
+        )
+
+    @staticmethod
     def frame_at(cap: cv2.VideoCapture, target_ms: float) -> Optional[tuple]:
         """The frame on screen at *target_ms* into the clip, and its own time.
 
         That is the last frame whose timestamp is at or before the target,
         the one a paused player shows: a browser's ``<video>`` and mpv both
         pick it. ``(BGR array, time in ms)``, or ``None`` when that frame, or
-        one decoded on the way to it, cannot be read. A target past the last frame gives
-        the last frame, and one before the first gives the first, as a
-        player clamps a seek to the clip.
+        one decoded on the way to it, cannot be read. A target past the last
+        frame gives the last frame, and one before the first gives the first,
+        as a player clamps a seek to the clip.
 
         OpenCV's own seeks do not land there on a variable frame rate.
         ``CAP_PROP_POS_MSEC`` and ``CAP_PROP_POS_FRAMES`` both become a frame
@@ -547,6 +568,9 @@ class VideoUtils:
                 # earlier frame would be the wrong answer.
                 return None
             frame, landed = later, moment
+        else:
+            if VideoUtils._read_stopped_early(cap, landed, target_ms):
+                return None
         return frame, landed
 
     @staticmethod
@@ -698,6 +722,16 @@ class VideoUtils:
                 times.append(
                     VideoUtils._next_frame_time(cap, times[-1] if times else 0.0)
                 )
+            if times and VideoUtils._read_stopped_early(
+                cap, times[-1], times[0] + moments[-1]
+            ):
+                logger.warning(
+                    "Storyboard: could not read past %.0f ms of %s; no "
+                    "storyboard is made",
+                    times[-1] - times[0],
+                    file_path,
+                )
+                return []
         finally:
             cap.release()
         tile_indices = VideoUtils.storyboard_frame_indices(times, moments, file_path)
