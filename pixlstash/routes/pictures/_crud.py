@@ -55,6 +55,8 @@ from pixlstash.utils.image_processing.orientation import (
     rotate_orientation,
     supports_in_place_rotation,
 )
+from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
+from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.service.caption_utils import (
     read_in_outside_description,
     serialize_tag_objects,
@@ -62,13 +64,18 @@ from pixlstash.utils.service.caption_utils import (
 )
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    GENERATION_DATA_FIELDS,
+    GENERATION_DATA_REFUSAL,
     fetch_scope_allowed_set_ids,
     narrow_cross_object_ids,
     narrow_picture_project_ids,
 )
+from pixlstash.utils.watermark import request_requires_metadata_strip
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anchor_change,
+    invalidate_on_anomaly_change,
 )
 from pixlstash.utils.serialization_utils import safe_model_dict
 
@@ -372,7 +379,7 @@ def _parse_scrapheap_ids(payload: dict | None) -> list[int] | None:
     if not isinstance(maybe_ids, list) or not maybe_ids:
         raise HTTPException(status_code=400, detail="ids must be a non-empty list")
     try:
-        return [int(pid) for pid in maybe_ids]
+        return [json_id(pid) for pid in maybe_ids]
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="ids must contain valid integers")
 
@@ -514,9 +521,9 @@ def register_routes(router, server):
         try:
             picture_ids = sorted(
                 {
-                    int(pid)
+                    json_id(pid)
                     for pid in picture_ids_raw
-                    if pid is not None and int(pid) > 0
+                    if pid is not None and json_id(pid) > 0
                 }
             )
         except Exception as exc:
@@ -549,6 +556,8 @@ def register_routes(router, server):
         else:
             try:
                 project_id_value = int(project_id_raw)
+                if abs(project_id_value) > _SQLITE_MAX_INT:
+                    raise OverflowError
             except Exception as exc:
                 raise HTTPException(
                     status_code=400,
@@ -737,7 +746,7 @@ def register_routes(router, server):
                     status_code=400,
                     detail="scores keys must be valid positive integer picture ids",
                 ) from exc
-            if picture_id <= 0:
+            if not 0 < picture_id <= _SQLITE_MAX_INT:
                 raise HTTPException(
                     status_code=400,
                     detail="scores keys must be valid positive integer picture ids",
@@ -903,7 +912,7 @@ def register_routes(router, server):
         if not isinstance(favourite, bool):
             raise HTTPException(status_code=400, detail="favourite must be a boolean")
         # Strict: int() would read `true` and `1.9` as picture 1.
-        if not all(type(pid) is int for pid in raw_ids):
+        if not all(type(pid) is int and abs(pid) <= _SQLITE_MAX_INT for pid in raw_ids):
             raise HTTPException(
                 status_code=400, detail="picture_ids must be integer picture ids"
             )
@@ -964,6 +973,24 @@ def register_routes(router, server):
                     "change_kind": "updated",
                 },
             )
+        if covers_changed:
+            # The stacks' order moved too. The new cover may not be on a tab's
+            # grid at all, so the refresh of single cards above cannot show it.
+            context = operation_log_service.request_context(request)
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": sorted(
+                        c[key]
+                        for c in covers_changed
+                        for key in ("picture_id", "previous_cover_id")
+                    ),
+                    "origin_client_id": context["origin_client_id"],
+                    "change_kind": "updated",
+                    "fields": ["stack_position"],
+                    "source": context["source"],
+                },
+            )
 
         return {
             "status": "success",
@@ -1010,7 +1037,11 @@ def register_routes(router, server):
             )
         try:
             picture_ids = sorted(
-                {int(pid) for pid in raw_ids if pid is not None and int(pid) > 0}
+                {
+                    json_id(pid)
+                    for pid in raw_ids
+                    if pid is not None and json_id(pid) > 0
+                }
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(
@@ -1157,17 +1188,21 @@ def register_routes(router, server):
 
         embedded_metadata = {}
         file_path = None
+        # A share link that removes metadata (#3143) is not handed the file's
+        # EXIF and generation text here either.
+        strip = request_requires_metadata_strip(request)
         try:
             file_path = server.vault.library_picture_path(pic.file_path)
             if file_path is None:
                 # Refused like a missing file: the same warning, and no metadata.
                 raise FileNotFoundError(f"{pic.file_path} is not a library picture")
-            logger.debug(
-                "[metadata] Extracting embedded metadata for id=%s path=%s",
-                pic.id,
-                file_path,
-            )
-            embedded_metadata = ImageUtils.extract_embedded_metadata(file_path)
+            if not strip:
+                logger.debug(
+                    "[metadata] Extracting embedded metadata for id=%s path=%s",
+                    pic.id,
+                    file_path,
+                )
+                embedded_metadata = ImageUtils.extract_embedded_metadata(file_path)
         except Exception as exc:
             logger.warning(
                 "Failed to read embedded metadata for picture id=%s: %s",
@@ -1247,6 +1282,8 @@ def register_routes(router, server):
         # authorization is not this check's job and must not be added here --
         # the AuthzGate has already run (issue #721, §16.6).
         require_servable_field(Picture, field, PICTURE_EXTRA_SERVABLE_FIELDS)
+        if field in GENERATION_DATA_FIELDS and request_requires_metadata_strip(request):
+            raise HTTPException(status_code=403, detail=GENERATION_DATA_REFUSAL)
 
         pics = server.vault.db.run_immediate_read_task(
             lambda session: Picture.find(
@@ -1311,9 +1348,11 @@ def register_routes(router, server):
 
         json_body = None
         if "application/json" in content_type:
+            # Only a malformed body reads as none: the size limit's 413 must
+            # end the request before the query string is applied.
             try:
                 json_body = await request.json()
-            except Exception:
+            except (ValueError, RecursionError):
                 json_body = None
 
         try:
@@ -1331,17 +1370,16 @@ def register_routes(router, server):
         if json_body and isinstance(json_body, dict):
             params.update(json_body)
 
+        announcement = {
+            "picture_ids": [picture_id],
+            "origin_client_id": getattr(request.state, "origin_client_id", None),
+            "change_kind": "updated",
+        }
         if "description" in params and read_in_outside_description(server, picture_id):
-            server.vault.notify(
-                EventType.CHANGED_PICTURES,
-                {
-                    "picture_ids": [picture_id],
-                    "origin_client_id": getattr(
-                        request.state, "origin_client_id", None
-                    ),
-                    "change_kind": "updated",
-                },
-            )
+            server.vault.notify(EventType.CHANGED_PICTURES, announcement)
+            # The grid's rail holds the description apart from the card and
+            # re-reads it on a description event, not on pictures_changed.
+            server.vault.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -1397,9 +1435,14 @@ def register_routes(router, server):
                         old_tags = session.exec(
                             select(Tag.tag).where(Tag.picture_id == pid)
                         ).all()
-                        session.exec(delete(Tag).where(Tag.picture_id == pid))
-                        session.add_all([Tag(picture_id=pid, tag=t) for t in new_tags])
-                        session.flush()
+                        with invalidate_on_anomaly_change(
+                            session, [pid], context="replace picture tags"
+                        ):
+                            session.exec(delete(Tag).where(Tag.picture_id == pid))
+                            session.add_all(
+                                [Tag(picture_id=pid, tag=t) for t in new_tags]
+                            )
+                            session.flush()
                         return list(old_tags)
 
                     old_tags, _ = operation_log_service.run_recorded_metadata_task(
@@ -1467,16 +1510,9 @@ def register_routes(router, server):
                 )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Picture not found")
-            server.vault.notify(
-                EventType.CHANGED_PICTURES,
-                {
-                    "picture_ids": [picture_id],
-                    "origin_client_id": getattr(
-                        request.state, "origin_client_id", None
-                    ),
-                    "change_kind": "updated",
-                },
-            )
+            server.vault.notify(EventType.CHANGED_PICTURES, announcement)
+            if "description" in updated_fields:
+                server.vault.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
 
         # Write back description to caption sidecar when enabled.
         sync_picture_sidecar(server, picture_id, edited_tags=edited_tags)
@@ -1509,7 +1545,7 @@ def register_routes(router, server):
                         detail="picture_ids must be a non-empty list",
                     )
                 try:
-                    picture_ids = [int(pid) for pid in ids]
+                    picture_ids = [json_id(pid) for pid in ids]
                 except (TypeError, ValueError):
                     raise HTTPException(
                         status_code=400,
@@ -1841,7 +1877,7 @@ def register_routes(router, server):
                 ),
             )
         try:
-            pic_ids = [int(pid) for pid in maybe_ids]
+            pic_ids = [json_id(pid) for pid in maybe_ids]
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400, detail="picture_ids must contain valid integers"
@@ -1891,7 +1927,7 @@ def register_routes(router, server):
                 ),
             )
         try:
-            pic_ids = [int(pid) for pid in maybe_ids]
+            pic_ids = [json_id(pid) for pid in maybe_ids]
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400, detail="picture_ids must contain valid integers"
@@ -1904,6 +1940,31 @@ def register_routes(router, server):
             )
 
         image_root = server.vault.image_root
+        # Read once, here: the reference-folder list is itself a database read,
+        # and the two sessions below run on the database writer.
+        try:
+            library_roots = server.vault.library_picture_roots()
+        except LibraryRootsUnavailable as exc:
+            logger.warning(
+                "Refusing to rotate: the library's folders could not be listed: %s",
+                exc,
+            )
+            raise HTTPException(
+                status_code=503, detail="The library's folders could not be checked."
+            ) from exc
+
+        def library_file(stored_path):
+            """``Vault.library_picture_path``, against the roots read above."""
+            joined = ImageUtils.resolve_picture_path(image_root, stored_path)
+            path = os.path.normpath(joined) if joined else None
+            if path and not lexically_within(path, library_roots):
+                logger.error(
+                    "rotate_pictures: refusing %s: it resolves outside the "
+                    "library and its reference folders",
+                    stored_path,
+                )
+                return None
+            return path
 
         def prime_orientation(session, ids):
             """Fill the orientation mirror of any target that has none yet.
@@ -1928,7 +1989,7 @@ def register_routes(router, server):
                 pic = session.get(Picture, pid)
                 if pic is None or pic.orientation is not None or not pic.file_path:
                     continue
-                path = ImageUtils.resolve_picture_path(image_root, pic.file_path)
+                path = library_file(pic.file_path)
                 # A file that is not there reads as 1, and a picture on an
                 # unplugged drive would keep that once the drive is back.
                 if not path or not os.path.exists(path):
@@ -1958,7 +2019,7 @@ def register_routes(router, server):
                 if pic.reference_folder_id is not None:
                     unsupported.append(pid)
                     continue
-                path = ImageUtils.resolve_picture_path(image_root, pic.file_path)
+                path = library_file(pic.file_path)
                 if not path:
                     # A file problem, not a format one - so `skipped`, beside the
                     # other "there is nothing on disk to turn" cases above. The

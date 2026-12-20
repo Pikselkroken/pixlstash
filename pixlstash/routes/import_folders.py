@@ -16,6 +16,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.missing_watch_folder_import_finder import (
+    watch_folder_missing,
     watch_folder_overlap_roots,
     watch_folder_refusal,
 )
@@ -115,7 +116,7 @@ def create_router(server) -> APIRouter:
             last_checked=folder.last_checked,
             picture_count=picture_count,
             last_imported_at=last_imported_at,
-            missing=not os.path.isdir(folder.folder),
+            missing=watch_folder_missing(folder.folder),
         )
 
     def _notify_changed(request: Request) -> None:

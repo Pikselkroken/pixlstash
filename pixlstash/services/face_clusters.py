@@ -525,7 +525,7 @@ def person_cluster_ids(
         return None
     faces, reference = found
     # The grid asks once for its count and again for every stream batch; the
-    # linkage is what costs (about 1 s at 5k faces), the read is not. Keyed on
+    # linkage is what costs (about 3 s at 5k faces), the read is not. Keyed on
     # the faces read, so any change to them clusters afresh.
     digest = hashlib.blake2b(digest_size=16)
     for face in faces:
