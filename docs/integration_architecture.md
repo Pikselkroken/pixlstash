@@ -4191,7 +4191,8 @@ abandoning the second does not undo the first.
 its next check, and the status then ends at `abandoned` or `deferred` with no
 `result`. On a library's first import, `defer` ("Organise later") keeps the
 pictures indexed so far and finishes the library before `deferred` is reported,
-and `abort` gives the folder back.
+and `abort` gives the folder back. A stopped commit applied no mapping, so its
+read can be committed again.
 
 `stage` progresses `registering` (creating the reference folder row) →
 `indexing` → `assigning` (creating the accepted entities and linking pictures
@@ -4226,7 +4227,7 @@ The result, once `status` is `completed`:
   follow: the read is marked committed the instant a commit for it starts
   (backend §24.2), and a second `POST` against the same `task_id` — whether the first
   commit is still running or long since `completed` — is refused with a
-  **409**, never re-run. Changing what a folder means afterwards is ordinary
+  **409**, never re-run. A commit that was stopped gives its read back. Changing what a folder means afterwards is ordinary
   entity editing (rename a project, move a picture between sets), not a
   second commit.
 - **No placement of *future* pictures.** This writes the accepted mapping onto

@@ -2249,6 +2249,22 @@ def test_organising_a_first_import_later_keeps_the_library(
     after = _snapshot(folder)
     assert {rel: after.get(rel) for rel in before} == before, "a picture changed"
 
+    # "Finish organising…" sends the same read back, now with the mapping.
+    monkeypatch.undo()
+    resumed = owner.post(
+        _COMMIT,
+        json={
+            "task_id": server.folder_structure_read["task_id"],
+            "mode": "local_import",
+            "assignments": [{"relative_path": "Holiday", "kind": "set"}],
+        },
+    )
+    assert resumed.status_code == 200, resumed.text
+    body = _settled_status(owner, resumed.json()["task_id"])
+    assert body["status"] == "completed", body
+    assert body["result"]["sets_created"] == 1
+    assert body["result"]["pictures_indexed"] == 2
+
 
 def test_an_abandoned_first_import_gives_the_folder_back(
     owner_env, first_import, monkeypatch

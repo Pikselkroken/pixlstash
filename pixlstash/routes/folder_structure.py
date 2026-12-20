@@ -675,6 +675,22 @@ def create_router(server) -> APIRouter:
             if state and state["task_id"] == task_id:
                 state.update(outcome)
 
+    def _release_read(task_id: str) -> None:
+        """Let the read behind a stopped commit be committed again.
+
+        A read commits once so its mapping is never applied twice. A stopped
+        commit applied none of it, and "Finish organising…" sends the same read.
+        """
+        with server.folder_structure_commit_lock:
+            state = server.folder_structure_commit
+            if not state or state["task_id"] != task_id:
+                return
+            read_task_id = state.get("read_task_id")
+            with server.folder_structure_lock:
+                read_state = server.folder_structure_read
+                if read_state and read_state["task_id"] == read_task_id:
+                    read_state["committed"] = False
+
     def _run_commit_holding_the_library(
         task_id: str,
         root_path: str,
@@ -751,6 +767,7 @@ def create_router(server) -> APIRouter:
             # a transaction, because there is no transaction left to settle it
             # in: the assigning step is exactly what did not run.
             commit_service.settle_pending_commit(server, task_id, exc.state)
+            _release_read(task_id)
             logger.info(
                 "Folder-structure commit %s stopped by the owner (%s)",
                 task_id,
@@ -1060,6 +1077,7 @@ def create_router(server) -> APIRouter:
             task_id = str(uuid.uuid4())
             server.folder_structure_commit = {
                 "task_id": task_id,
+                "read_task_id": payload.task_id,
                 "status": "queued",
                 "stage": "registering",
                 "processed": 0,

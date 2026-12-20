@@ -9665,7 +9665,9 @@ and "done" is not a difference in whether a second commit may start, only in
 what the client is told. Checked and set separately from — and nested inside
 — the single global "a commit is already running" reservation, so a `POST`
 that loses to an *unrelated* read's in-flight commit is refused before it
-spends the read's one commit on a 409 it never got to act on.
+spends the read's one commit on a 409 it never got to act on. A commit stopped
+by the owner clears the flag again: it applied nothing, and "Finish organising…"
+commits the same read.
 
 #### Person is `pending_character_id`, not a fabricated Face
 
