@@ -1971,8 +1971,14 @@ function selectCharacter(id, label = null, event = null) {
     return;
   }
 
-  // Keep the primary view unchanged on ctrl-click
-  const primaryId = selectionStore.selectedCharacter ?? nextIds[0];
+  // Keep the primary view unchanged on ctrl-click, unless the click let go of
+  // that person: the view and the URL would go back to them alone.
+  const keepsPrimary = nextIds.includes(
+    Number(selectionStore.selectedCharacter),
+  );
+  const primaryId = keepsPrimary
+    ? selectionStore.selectedCharacter
+    : nextIds[0];
   const multiProjectIds = {};
   for (const cid of nextIds) {
     const c = characters.value.find((ch) => ch.id === cid);
@@ -1980,7 +1986,9 @@ function selectCharacter(id, label = null, event = null) {
   }
   emit("select-character", {
     id: primaryId,
-    label: null,
+    label: keepsPrimary
+      ? null
+      : (characters.value.find((ch) => ch.id === primaryId)?.name ?? null),
     ids: nextIds,
     projectIds: multiProjectIds,
   });

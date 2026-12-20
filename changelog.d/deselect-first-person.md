@@ -1,0 +1,1 @@
+- Fixed: With several people selected in the sidebar, Ctrl-clicking the first one now lets go of that person and keeps the others. Before, only that person stayed selected.
