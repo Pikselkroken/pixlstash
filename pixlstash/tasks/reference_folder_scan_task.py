@@ -22,8 +22,6 @@ from pixlstash.db_models.reference_folder import (
 )
 from pixlstash.db_models.tag import (
     Tag,
-    TAG_PENDING_SENTINEL,
-    TAG_SOURCE_HUMAN,
     description_caption_content,
     is_tag_sentinel,
 )
@@ -32,6 +30,7 @@ from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.services.folder_structure_commit_service import root_import_answered
+from pixlstash.services.library_settings_service import CaptionReadPlan
 from pixlstash.utils.caption_file_utils import (
     DEFAULT_DESCRIPTION_SUFFIX,
     DEFAULT_TAGS_SUFFIX,
@@ -203,6 +202,10 @@ class ReferenceFolderScanTask(BaseTask):
         # _run_task(); None means "use known conventions / module defaults".
         self._tags_suffix: str | None = None
         self._description_suffix: str | None = None
+        # What a NEW picture reads from the caption files beside it, set once
+        # the suffixes are known in _run_task(). The root reads only the kinds
+        # whose switch is on; a reference folder reads as it always has.
+        self._caption_plan: CaptionReadPlan | None = None
         # The folder's layout, loaded at the start of _run_task(); None means
         # "no layout", same as an unset column (v1.11 Phase 5).
         self._layout = None
@@ -252,7 +255,7 @@ class ReferenceFolderScanTask(BaseTask):
             if self._is_root:
                 settings = session.exec(select(LibrarySettings)).first()
                 if settings is None:
-                    return (None, None, False, False, False, None, None)
+                    return (None, None, False, False, False, None, None, False)
                 return (
                     settings.tags_suffix,
                     settings.description_suffix,
@@ -261,6 +264,7 @@ class ReferenceFolderScanTask(BaseTask):
                     False,
                     settings.layout,
                     settings.layout_unfiled,
+                    bool(settings.tagger_adds_to_captions),
                 )
             rf = session.get(ReferenceFolder, folder_id)
             if rf is None:
@@ -273,6 +277,7 @@ class ReferenceFolderScanTask(BaseTask):
                 bool(rf.pending_reimport),
                 rf.layout,
                 rf.layout_unfiled,
+                False,
             )
 
         config = self._db.run_task(fetch_folder_config, priority=DBPriority.LOW)
@@ -284,7 +289,8 @@ class ReferenceFolderScanTask(BaseTask):
             pending_reimport,
             layout_text,
             layout_unfiled,
-        ) = config or (None, None, False, False, False, None, None)
+            tagger_adds_to_captions,
+        ) = config or (None, None, False, False, False, None, None, False)
         # v1.11 Phase 5: only a laid-out root has a vocabulary a folder name
         # can contradict, so only a laid-out root's moves are worth queuing for
         # reconciliation at all (see move_reconciliation_service.record_pending_reviews).
@@ -334,6 +340,22 @@ class ReferenceFolderScanTask(BaseTask):
                 seed["description_suffix"] = self._description_suffix
             if seed:
                 self._persist_suffixes(seed)
+
+        def read_suffixes(on: bool, suffix: str | None) -> list[str] | None:
+            # A configured suffix is read at exactly that name; an unset one
+            # probes the known conventions; a root kind switched off reads
+            # nothing (`CaptionReadPlan`).
+            if self._is_root and not on:
+                return []
+            return [suffix] if suffix else None
+
+        self._caption_plan = CaptionReadPlan(
+            tags_suffixes=read_suffixes(sync_tags, self._tags_suffix),
+            description_suffixes=read_suffixes(
+                sync_descriptions, self._description_suffix
+            ),
+            tagger_adds_to_captions=tagger_adds_to_captions,
+        )
 
         # Collect all supported files currently on disk.
         # Skip PixlStash-generated thumbnail files (e.g. foo_thumb.webp) that
@@ -1019,9 +1041,9 @@ class ReferenceFolderScanTask(BaseTask):
         # The root reconciles an already-indexed picture only once the owner
         # turned sync on: with it off, a stray .txt that appears beside a
         # managed picture is not a caption, and reading it as one would retag
-        # the picture. A picture's FIRST indexing reads the sidecar beside it
-        # either way (`_build_picture` -> `attach_sidecars`), as the local
-        # import does.
+        # the picture. The same holds for a picture's FIRST indexing under the
+        # root (`_build_picture` reads by `CaptionReadPlan`); a reference
+        # folder reads the sidecars beside a new picture either way.
         sidecar_candidates = (
             ()
             if self._is_root and not (sync_tags or sync_descriptions)
@@ -1146,9 +1168,18 @@ class ReferenceFolderScanTask(BaseTask):
                             pic_db.description = u["new_description"]
                         session.add(pic_db)
                         if "new_tags" in u:
-                            # Replace tags - an empty list means all tags were removed.
+                            # Replace tags - an empty list means all tags were
+                            # removed. A caption file the picture never tracked
+                            # only adds: with the library's tags switch off, the
+                            # root indexes a picture without recording the file
+                            # beside it, and the tagger and the owner tag it.
+                            # Switching tags on later must not swap those tags
+                            # for the file's.
                             replace_tags_from_caption_file(
-                                session, u["pic_id"], u["new_tags"]
+                                session,
+                                u["pic_id"],
+                                u["new_tags"],
+                                keep_own=bool(u.get("merge_tags")),
                             )
                         self._write_restored_captions(pic_db, u)
                         applied.append(u["pic_id"])
@@ -1310,6 +1341,13 @@ class ReferenceFolderScanTask(BaseTask):
                 update[mtime_key] = current_mtime
                 if is_tags:
                     update["new_tags"] = parse_caption_tags(raw)
+                    if self._is_root and stored_path is None:
+                        # A root picture indexed while tags were off never
+                        # tracked the file already beside it: switching tags
+                        # on adds its tags to the picture's own rather than
+                        # replacing them. A reference folder reads on first
+                        # indexing, so a new file there is a reset (#1361).
+                        update["merge_tags"] = True
                 else:
                     update["new_description"] = content or None
             return
@@ -1675,25 +1713,18 @@ class ReferenceFolderScanTask(BaseTask):
             for pic in pictures_batch:
                 session.refresh(pic)
 
-            sidecar_tags_to_add = []
-            sentinel_tags_to_add = []
             imported_ids: list[int] = []
+            tags_to_add: list[Tag] = []
             for pic in pictures_batch:
-                if pic.id is not None:
-                    imported_ids.append(int(pic.id))
-                sidecar_tags = getattr(pic, "_sidecar_tags", None)
-                if sidecar_tags and pic.id is not None:
-                    for tag_str in sidecar_tags:
-                        sidecar_tags_to_add.append(
-                            Tag(picture_id=pic.id, tag=tag_str, source=TAG_SOURCE_HUMAN)
-                        )
-                elif pic.id is not None:
-                    sentinel_tags_to_add.append(
-                        Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL)
-                    )
+                if pic.id is None:
+                    continue
+                imported_ids.append(int(pic.id))
+                tags_to_add += self._plan().tag_rows(
+                    pic.id, getattr(pic, "_sidecar_tags", None)
+                )
 
-            if sidecar_tags_to_add or sentinel_tags_to_add:
-                session.add_all(sidecar_tags_to_add + sentinel_tags_to_add)
+            if tags_to_add:
+                session.add_all(tags_to_add)
                 session.commit()
             return imported_ids
 
@@ -1776,18 +1807,28 @@ class ReferenceFolderScanTask(BaseTask):
         if created_at:
             pic.created_at = created_at
 
-        # A configured suffix is read at exactly that name; an unset one
-        # probes the known conventions. Any tags read are stashed on the row
-        # for `_insert_pictures` to persist once it has an id.
+        # Which kinds are read, and at which names, is the caption plan's
+        # answer. Any tags read are stashed on the row for `_insert_pictures`
+        # to persist once it has an id.
+        plan = self._plan()
         attach_sidecars(
             pic,
             file_path,
             self._resolved_path,
-            [self._tags_suffix] if self._tags_suffix else None,
-            [self._description_suffix] if self._description_suffix else None,
+            plan.tags_suffixes,
+            plan.description_suffixes,
         )
 
         return pic
+
+    def _plan(self) -> CaptionReadPlan:
+        """The caption plan `_run_task` set; never read before it runs."""
+        if self._caption_plan is None:
+            raise RuntimeError(
+                f"Reference folder {self._folder_path}: a picture was built "
+                "before the scan loaded its caption settings."
+            )
+        return self._caption_plan
 
     def _persist_suffixes(self, suffixes: dict[str, str]) -> None:
         """Store auto-detected sidecar suffixes on the folder (only fills NULLs).

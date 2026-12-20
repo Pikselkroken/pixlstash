@@ -139,7 +139,12 @@ def serialize_tag_objects(tags: list | None, empty_sentinel: str = "") -> list[d
 
 
 def replace_tags_from_caption_file(
-    session: Session, pic_id: int, tags: list[str]
+    session: Session,
+    pic_id: int,
+    tags: list[str],
+    *,
+    keep_own: bool = False,
+    keep_pending: bool = False,
 ) -> None:
     """Make *tags*, read from a caption file, the picture's only tags.
 
@@ -147,26 +152,33 @@ def replace_tags_from_caption_file(
     PixlStash writes the tagger's tags to the same files, so a tag the picture
     holds from the tagger stays the tagger's. An empty list leaves the picture
     waiting to be tagged.
+
+    Args:
+        session: The writer's session; not committed here.
+        pic_id: The picture the caption file belongs to.
+        tags: The file's tags.
+        keep_own: Add the file's tags to the picture's own, which stay with
+            their source. The pending-tag sentinel is not one of them: a file
+            with tags still stands in for the tagger.
+        keep_pending: Leave the picture waiting to be tagged as well, for a
+            library whose tagger also runs on captioned pictures.
     """
-    model_tags = set(
-        session.exec(
-            select(Tag.tag).where(
-                Tag.picture_id == pic_id, Tag.source == TAG_SOURCE_MODEL
-            )
-        ).all()
+    held = dict(
+        session.exec(select(Tag.tag, Tag.source).where(Tag.picture_id == pic_id)).all()
     )
+    sources = {}
+    if keep_own:
+        sources = {t: s for t, s in held.items() if t and not is_tag_sentinel(t)}
+    for tag in tags:
+        from_tagger = held.get(tag) == TAG_SOURCE_MODEL
+        sources[tag] = TAG_SOURCE_MODEL if from_tagger else TAG_SOURCE_HUMAN
     session.exec(delete(Tag).where(Tag.picture_id == pic_id))
-    if not tags:
-        session.add(Tag(picture_id=pic_id, tag=TAG_PENDING_SENTINEL))
-        return
     session.add_all(
-        Tag(
-            picture_id=pic_id,
-            tag=tag,
-            source=TAG_SOURCE_MODEL if tag in model_tags else TAG_SOURCE_HUMAN,
-        )
-        for tag in tags
+        Tag(picture_id=pic_id, tag=tag, source=source)
+        for tag, source in sources.items()
     )
+    if keep_pending or not sources:
+        session.add(Tag(picture_id=pic_id, tag=TAG_PENDING_SENTINEL))
 
 
 def normalize_hidden_tags(value):
