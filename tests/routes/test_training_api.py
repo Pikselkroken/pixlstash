@@ -2686,10 +2686,10 @@ def test_create_job_refuses_a_set_with_no_pictures():
                 },
             )
             assert r.status_code == 200, r.text
-            assert (
-                server.vault.training_service.enqueue_calls[-1]["caption_mode"]
-                == captions
-            )
+            call = server.vault.training_service.enqueue_calls[-1]
+            assert call["caption_mode"] == captions
+            # On the row too, where Retry reads it.
+            assert call["resolution"]["captions"] == captions
         r = owner.post(
             "/training/jobs",
             json={**body, "subject": "thing", "captions": "booru"},
