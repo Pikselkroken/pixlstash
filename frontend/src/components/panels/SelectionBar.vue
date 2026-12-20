@@ -208,10 +208,11 @@
           shape="round"
           icon="arrow-expand-all"
           data-testid="selection-upscale"
+          aria-label="Upscale…"
           :tooltip="`Upscale the ${selectedCount === 1 ? 'selected picture' : `${selectedCount} selected pictures`}`"
           @click="upscale.openFor(props.selectedImageIds)"
         >
-          <span class="bar-btn-apply-label">Upscale…</span>
+          <span class="pill-verb-label">Upscale…</span>
         </AppBarButton>
         <AppBarButton
           v-if="
@@ -943,12 +944,6 @@ defineExpose({ openTagInput, openPluginPanel });
   background: rgba(var(--v-theme-background), 0.7);
   color: rgb(var(--v-theme-on-background));
   padding: 0 var(--space-3);
-}
-
-.bar-btn-apply-label {
-  white-space: nowrap;
-  font-size: var(--text-base);
-  flex-shrink: 1;
 }
 
 :deep(.bar-btn-chevron) {

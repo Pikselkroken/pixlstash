@@ -136,6 +136,23 @@ describe("SelectionBar - the verbs on the selection (#2160)", () => {
     expect(wrapper.find(".ate-btn").text()).toBe("Add to set");
   });
 
+  // The narrow rules hide .pill-verb-label only. A worded verb outside that
+  // class keeps its word and pushes Scrapheap and Clear out of the pill.
+  it("lets every worded verb fold to its glyph, and keeps its name", () => {
+    wrapper = mountBar({
+      comfyuiConfigured: true,
+      selectedMediaSupport: { hasImages: true, hasVideos: false },
+    });
+    const worded = ["tag", "export", "train"].map((name) =>
+      verb(wrapper, name),
+    );
+    worded.push(wrapper.find('[data-testid="selection-upscale"]'));
+    for (const button of worded) {
+      expect(button.find(".pill-verb-label").exists()).toBe(true);
+      expect(button.attributes("aria-label")).toBeTruthy();
+    }
+  });
+
   // The grid hands over only the selection's own cards, never the whole grid
   // (#3336), so the label is decided from those alone.
   it("offers Unfavourite only when every selected picture is a favourite", () => {

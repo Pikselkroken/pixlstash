@@ -1,0 +1,1 @@
+- Fixed: in a narrow window, the bar for selected pictures no longer cuts off its Scrapheap and Clear buttons.
