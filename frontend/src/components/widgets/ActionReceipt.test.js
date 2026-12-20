@@ -11,6 +11,8 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 import { mount } from "@vue/test-utils";
 
+const { routerPush } = vi.hoisted(() => ({ routerPush: vi.fn() }));
+
 vi.mock("../../utils/apiClient", async () => {
   const { ref } = await import("vue");
   return {
@@ -18,12 +20,16 @@ vi.mock("../../utils/apiClient", async () => {
     onSessionReset: () => () => {},
     sessionContext: { value: null },
     apiClient: { get: vi.fn(), post: vi.fn() },
+    appendShareToken: (url) => url,
     isReadOnly: ref(false),
     setRequestClientId: vi.fn(),
   };
 });
 
+vi.mock("vue-router", () => ({ useRouter: () => ({ push: routerPush }) }));
+
 vi.mock("../../api/operations", () => ({
+  getOperationPictures: vi.fn().mockResolvedValue(null),
   listOperations: vi.fn().mockResolvedValue([]),
   getUndoState: vi.fn().mockResolvedValue({ can_undo: false, can_redo: false }),
   undoLastOperation: vi.fn().mockResolvedValue({ operations: [] }),
@@ -53,10 +59,10 @@ function op(overrides = {}) {
 }
 
 /** Mount the pill with one receipt already raised in the given mode. */
-function mountWith(operation, mode = "did", steps = 1) {
+function mountWith(operation, mode = "did", steps = 1, pictures = null) {
   const store = useOperationStore();
   const wrapper = mount(ActionReceipt, globalOpts);
-  store.showReceipt(store.buildReceipt(operation, mode, steps));
+  store.showReceipt(store.buildReceipt(operation, mode, steps, pictures));
   return { store, wrapper };
 }
 
@@ -71,11 +77,12 @@ describe("ActionReceipt - states", () => {
     expect(document.querySelector(".receipt")).toBeNull();
   });
 
-  it("shows the summary, an Undo button and the shortcut hint by default", async () => {
+  it("shows the count once, the summary, an Undo button and the shortcut hint by default", async () => {
     const { wrapper } = mountWith(op());
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.find(".r-text").text()).toBe("Added tag 'portrait' · 12");
+    expect(wrapper.find(".r-count").text()).toBe("12pictures");
+    expect(wrapper.find(".r-text").text()).toBe("Added tag 'portrait'");
     expect(wrapper.find(".r-btn").text()).toContain("Undo");
     expect(wrapper.find(".kbdhint").exists()).toBe(true);
     // The hint is decorative: announcing "Ctrl Z" on every action would make
@@ -116,29 +123,7 @@ describe("ActionReceipt - states", () => {
 
     vi.advanceTimersByTime(400);
     await wrapper.vm.$nextTick();
-    expect(region()).toBe("Third \u00b7 12");
-  });
-
-  it("shows the coalesced +N when the step carries batch siblings", async () => {
-    const store = useOperationStore();
-    store.operations = [
-      op({ id: 12, batch_id: "b1" }),
-      op({ id: 11, batch_id: "b1" }),
-      op({ id: 10, batch_id: "b1" }),
-    ];
-    const wrapper = mount(ActionReceipt, globalOpts);
-    store.showReceipt(
-      store.buildReceipt(op({ id: 12, batch_id: "b1" }), "did"),
-    );
-    await wrapper.vm.$nextTick();
-
-    expect(wrapper.find(".r-more").text()).toBe("+2");
-  });
-
-  it("omits the +N for a lone step", async () => {
-    const { wrapper } = mountWith(op());
-    await wrapper.vm.$nextTick();
-    expect(wrapper.find(".r-more").exists()).toBe(false);
+    expect(region()).toBe("Third \u00b7 12 pictures");
   });
 
   it("flips in place to the undone state and offers Redo", async () => {
@@ -146,7 +131,7 @@ describe("ActionReceipt - states", () => {
     await wrapper.vm.$nextTick();
 
     expect(wrapper.find(".r-text").text()).toBe(
-      "Undone: Added tag 'portrait' · 12",
+      "Undone: Added tag 'portrait'",
     );
     expect(wrapper.find(".r-btn").text()).toContain("Redo");
     // One pill, never a second stacked below it.
@@ -156,8 +141,9 @@ describe("ActionReceipt - states", () => {
   it("says how far a multi-step undo went", async () => {
     const { wrapper } = mountWith(op(), "undone", 3);
     await wrapper.vm.$nextTick();
+    expect(wrapper.find(".r-count").text()).toBe("3steps");
     expect(wrapper.find(".r-text").text()).toBe(
-      "Undone 3 steps: Added tag 'portrait' · 12",
+      "Undone back to: Added tag 'portrait'",
     );
   });
 
@@ -184,9 +170,9 @@ describe("ActionReceipt - states", () => {
     );
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.find(".r-text").text()).toBe(
-      "Kept the cover of 3 stacks · 414 pictures to the Scrapheap. " +
-        "2 stacks skipped: held by a locked picture set.",
+    expect(wrapper.find(".r-text").text()).toBe("Kept the cover of 3 stacks");
+    expect(wrapper.find(".r-note").text()).toBe(
+      "2 stacks skipped: held by a locked picture set.",
     );
   });
 
@@ -210,6 +196,7 @@ describe("ActionReceipt - states", () => {
     expect(wrapper.find(".r-text").text()).toBe(
       "Undone: Kept the cover of 3 stacks",
     );
+    expect(wrapper.find(".r-note").exists()).toBe(false);
   });
 
   it("states the limit instead of a dead button when the action is one-way", async () => {
@@ -226,16 +213,21 @@ describe("ActionReceipt - the drain window", () => {
     const { wrapper } = mountWith(op());
     await wrapper.vm.$nextTick();
     expect(wrapper.find(".receipt").attributes("style")).toContain(
-      "--r-drain-dur: 5000ms",
+      "--r-drain-dur: 8000ms",
     );
   });
 
-  it("uses the longer window for a destructive action", async () => {
-    const { wrapper } = mountWith(op({ op_type: "pictures.scrapheap.move" }));
+  it("uses the longer window in amber, and has none in red", async () => {
+    const move = { op_type: "pictures.scrapheap.move" };
+    const { wrapper } = mountWith(op({ ...move, target_count: 100 }));
     await wrapper.vm.$nextTick();
     expect(wrapper.find(".receipt").attributes("style")).toContain(
-      "--r-drain-dur: 8000ms",
+      "--r-drain-dur: 15000ms",
     );
+    const { wrapper: red } = mountWith(op({ ...move, target_count: 500 }));
+    await red.vm.$nextTick();
+    expect(red.find(".receipt--red").exists()).toBe(true);
+    expect(red.find(".r-progress").exists()).toBe(false);
   });
 });
 
@@ -244,12 +236,12 @@ describe("ActionReceipt - pause on hover and focus (WCAG 2.2.1)", () => {
     const { store, wrapper } = mountWith(op());
     await wrapper.vm.$nextTick();
 
-    await wrapper.find(".receipt").trigger("mouseenter");
+    await wrapper.find(".receipt").trigger("pointerover");
     vi.advanceTimersByTime(60000);
     expect(store.receipt).not.toBeNull();
 
-    await wrapper.find(".receipt").trigger("mouseleave");
-    vi.advanceTimersByTime(5000);
+    await wrapper.find(".receipt").trigger("pointerleave");
+    vi.advanceTimersByTime(8000);
     expect(store.receipt).toBeNull();
   });
 
@@ -260,7 +252,7 @@ describe("ActionReceipt - pause on hover and focus (WCAG 2.2.1)", () => {
     const { store, wrapper } = mountWith(op());
     await wrapper.vm.$nextTick();
 
-    await wrapper.find(".receipt").trigger("mouseenter");
+    await wrapper.find(".receipt").trigger("pointerover");
     wrapper.unmount();
     vi.advanceTimersByTime(60000);
     expect(store.receipt).toBeNull();
@@ -270,12 +262,18 @@ describe("ActionReceipt - pause on hover and focus (WCAG 2.2.1)", () => {
     const { store, wrapper } = mountWith(op());
     await wrapper.vm.$nextTick();
 
-    await wrapper.find(".receipt").trigger("focusin");
+    // Keyboard focus, which jsdom does not tell from a click's.
+    const verb = wrapper.find(".r-btn");
+    const visible = vi.spyOn(verb.element, "matches").mockReturnValue(true);
+    await verb.trigger("focusin");
     vi.advanceTimersByTime(60000);
     expect(store.receipt).not.toBeNull();
 
-    await wrapper.find(".receipt").trigger("focusout");
-    vi.advanceTimersByTime(5000);
+    await verb.trigger("focusout");
+    visible.mockReturnValue(false);
+    // A mouse click leaves focus on the button too, and must not hold it.
+    await verb.trigger("focusin");
+    vi.advanceTimersByTime(8000);
     expect(store.receipt).toBeNull();
   });
 });
@@ -342,6 +340,133 @@ describe("ActionReceipt - the action button", () => {
 
     await wrapper.find(".r-btn").trigger("click");
     expect(redo).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ActionReceipt - small and large (#3858)", () => {
+  const MOVE = {
+    op_type: "pictures.scrapheap.move",
+    summary: "Moved 240 pictures to the Scrapheap",
+  };
+  const pictures = (picture_count, overrides = {}) => ({
+    picture_count,
+    favourite_count: 9,
+    high_score_count: 31,
+    picture_ids: [1, 2, 3, 4, 5, 6, 7].slice(0, picture_count),
+    ...overrides,
+  });
+  async function raise(count, operation = MOVE, overrides = {}) {
+    const raised = mountWith(op(operation), "did", 1, pictures(count, overrides));
+    await raised.wrapper.vm.$nextTick();
+    return raised;
+  }
+  const isOpen = (wrapper) => wrapper.find(".receipt--open").exists();
+
+  it("starts small with three previews, and a click anywhere opens it for good", async () => {
+    const { store, wrapper } = await raise(240);
+    expect(isOpen(wrapper)).toBe(false);
+    expect(wrapper.findAll(".r-pics img")).toHaveLength(3);
+    expect(wrapper.find(".r-open").exists()).toBe(false);
+
+    await wrapper.find(".r-text").trigger("click");
+    expect(isOpen(wrapper)).toBe(true);
+    expect(wrapper.findAll(".r-pics img")).toHaveLength(6);
+    expect(wrapper.find(".r-rest").text()).toBe("+ 234");
+    expect(wrapper.find(".r-fact").text()).toBe("9 favourites, 31 rated 4 or 5");
+
+    await wrapper.find(".receipt").trigger("pointerleave");
+    vi.advanceTimersByTime(60000);
+    await wrapper.vm.$nextTick();
+    expect(isOpen(wrapper)).toBe(true);
+    expect(store.receipt).not.toBeNull();
+
+    await wrapper.find(".r-toggle").trigger("click");
+    expect(isOpen(wrapper)).toBe(false);
+  });
+
+  it.each([
+    [1, 1, false],
+    [7, 7, false],
+    [8, 6, true],
+  ])("large, %i pictures show %i squares", async (count, squares, rest) => {
+    const { wrapper } = await raise(count);
+    await wrapper.find(".r-toggle").trigger("click");
+    expect(wrapper.findAll(".r-pics img")).toHaveLength(squares);
+    expect(wrapper.find(".r-rest").exists()).toBe(rest);
+  });
+
+  it("opens under a pointer that rests 2 seconds, and goes small when it leaves", async () => {
+    const { wrapper } = await raise(12);
+    await wrapper.find(".r-text").trigger("pointerover");
+    vi.advanceTimersByTime(1999);
+    await wrapper.vm.$nextTick();
+    expect(isOpen(wrapper)).toBe(false);
+    vi.advanceTimersByTime(1);
+    await wrapper.vm.$nextTick();
+    expect(isOpen(wrapper)).toBe(true);
+
+    await wrapper.find(".receipt").trigger("pointerleave");
+    vi.advanceTimersByTime(300);
+    await wrapper.vm.$nextTick();
+    expect(isOpen(wrapper)).toBe(false);
+  });
+
+  it("never opens under a pointer resting on a button", async () => {
+    const { wrapper } = await raise(12);
+    await wrapper.find(".r-text").trigger("pointerover");
+    vi.advanceTimersByTime(1500);
+    await wrapper.find(".r-btn").trigger("pointerover");
+    vi.advanceTimersByTime(10000);
+    await wrapper.vm.$nextTick();
+    expect(isOpen(wrapper)).toBe(false);
+  });
+
+  it("arrives large in red, and Dismiss ends it", async () => {
+    const { store, wrapper } = await raise(1284);
+    expect(wrapper.find(".receipt--red").exists()).toBe(true);
+    expect(isOpen(wrapper)).toBe(true);
+    expect(wrapper.find(".r-count").text()).toBe("1,284pictures");
+    await wrapper.find(".r-dismiss").trigger("click");
+    expect(store.receipt).toBeNull();
+  });
+
+  it("Open shows the Scrapheap after a delete and the History after a tag change", async () => {
+    const { store, wrapper } = await raise(12);
+    await wrapper.find(".r-toggle").trigger("click");
+    await wrapper.find(".r-open").trigger("click");
+    expect(routerPush).toHaveBeenCalledWith({ name: "scrapheap" });
+    expect(store.historyRequests).toBe(0);
+
+    routerPush.mockClear();
+    const tagged = await raise(12, { op_type: "pictures.tags.bulk_remove" });
+    await tagged.wrapper.find(".r-toggle").trigger("click");
+    // A tag change loses no picture, so it does not count the prized ones.
+    expect(tagged.wrapper.find(".r-fact").exists()).toBe(false);
+    await tagged.wrapper.find(".r-open").trigger("click");
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(store.historyRequests).toBe(1);
+  });
+
+  it("has nothing to open without pictures", async () => {
+    const { wrapper } = mountWith(op(MOVE));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".r-toggle").exists()).toBe(false);
+    await wrapper.find(".r-text").trigger("click");
+    expect(isOpen(wrapper)).toBe(false);
+  });
+
+  it("undoes its own step, and shows the shortcut only while that is the newest", async () => {
+    const { store, wrapper } = await raise(1284);
+    const undo = vi.spyOn(store, "undo").mockResolvedValue(null);
+    store.nextUndo = op({ id: 99 });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".kbdhint").exists()).toBe(false);
+    await wrapper.find(".r-btn").trigger("click");
+    expect(undo).toHaveBeenCalledWith({ operationId: 10 });
+
+    store.nextUndo = op({ id: 10 });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".kbdhint").exists()).toBe(true);
   });
 });
 
@@ -423,9 +548,8 @@ describe("ActionReceipt - local receipts (#1573)", () => {
     finish(true);
     await pending;
     expect(store.receipt.mode).toBe("undone");
-    expect(store.receipt.mergedCount).toBe(0);
     // The flipped pill drains on its own window; the hold was the call's only.
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(8000);
     expect(store.receipt).toBe(null);
 
     raiseLocal(store, vi.fn().mockResolvedValue(false));
@@ -443,7 +567,6 @@ describe("ActionReceipt - local receipts (#1573)", () => {
         store.showLocalReceipt({
           summary: "Deleted the set",
           icon: "mdi-layers-remove",
-          destructive: true,
           undo: vi.fn(),
           redo: vi.fn(),
         });

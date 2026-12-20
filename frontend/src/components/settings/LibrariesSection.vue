@@ -44,6 +44,7 @@ import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
 import AppInput from "../widgets/AppInput.vue";
 import LibraryCaptionsDialog from "./LibraryCaptionsDialog.vue";
+import LibraryDowngradeSection from "./LibraryDowngradeSection.vue";
 import LibraryLayoutDialog from "./LibraryLayoutDialog.vue";
 import SettingsSection from "./SettingsSection.vue";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
@@ -491,6 +492,9 @@ onUnmounted(() => window.clearTimeout(copyResetTimer));
         settings.
       </p>
     </SettingsSection>
+
+    <!-- The route is the local owner's only, as switching is. -->
+    <LibraryDowngradeSection v-if="canManage" />
 
     <SettingsSection title="The same things from a terminal">
       <p class="libraries-note">

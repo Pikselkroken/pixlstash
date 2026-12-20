@@ -15,7 +15,6 @@ import {
   isComfyuiOutOfMemoryMessage,
   normalizePluginProgressMessage,
   getStackColorIndexFromId,
-  applyStackBackgroundAlpha,
   applyStackBadgeTint,
   getStackColor,
   spanGaps,
@@ -332,30 +331,6 @@ describe('getStackColorIndexFromId', () => {
     const b = getStackColorIndexFromId('abc')
     expect(a).toBe(b)
     expect(a).not.toBeNull()
-  })
-})
-
-describe('applyStackBackgroundAlpha', () => {
-  it('returns non-colour values unchanged', () => {
-    expect(applyStackBackgroundAlpha('')).toBe('')
-    expect(applyStackBackgroundAlpha(null)).toBeNull()
-  })
-
-  it('does not re-process already-alpha colours', () => {
-    const hsla = 'hsla(220, 60%, 48%, 0.6)'
-    expect(applyStackBackgroundAlpha(hsla)).toBe(hsla)
-    const rgba = 'rgba(0, 128, 255, 0.6)'
-    expect(applyStackBackgroundAlpha(rgba)).toBe(rgba)
-  })
-
-  it('adds alpha to hsl() (space-separated syntax)', () => {
-    const result = applyStackBackgroundAlpha('hsl(220 60% 48%)')
-    expect(result).toContain('0.6')
-  })
-
-  it('adds alpha to rgb()', () => {
-    const result = applyStackBackgroundAlpha('rgb(0, 128, 255)')
-    expect(result).toContain('0.6')
   })
 })
 

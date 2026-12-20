@@ -22,6 +22,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore.js";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
+const apiDelete = vi.fn(async () => ({ data: {} }));
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref: makeRef, computed: makeComputed } = await import("vue");
@@ -32,7 +33,7 @@ vi.mock("../../utils/apiClient", async () => {
       post: (...args) => apiPost(...args),
       patch: vi.fn(),
       put: vi.fn(),
-      delete: vi.fn(),
+      delete: (...args) => apiDelete(...args),
     },
     activateShareToken: vi.fn(),
     appendShareToken: (url) => url,
@@ -45,6 +46,8 @@ vi.mock("../../utils/apiClient", async () => {
     sessionContext: makeRef({ scope: "ALL" }),
     setRequestClientId: vi.fn(),
     API_BASE_URL: "/api/v1",
+    newOperationBatchId: () => "batch-1",
+    operationBatchHeaders: () => ({}),
   };
 });
 
@@ -76,7 +79,10 @@ function mountGrid() {
     global: {
       // The lightbox, as far as a finished filter run reaches into it.
       stubs: {
-        Lightbox: { template: "<div />", methods: { showRunResult, showPicture } },
+        Lightbox: {
+          template: "<div />",
+          methods: { showRunResult, showPicture, removePictures: () => true },
+        },
       },
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
@@ -312,6 +318,24 @@ describe("ImageGrid - a filter run from the lightbox", () => {
     // Through the lightbox, which reads the new picture in: it is in none of
     // its lists yet, so a bare `lightboxImageId` move would show nothing new.
     expect(showPicture).toHaveBeenCalledWith("9");
+    wrapper.unmount();
+  });
+});
+
+// The comparison's trays name every picture that goes. The grid folds a stack
+// under its cover, and deleting a folded cover takes every member with it.
+describe("ImageGrid - tidying the versions in a comparison", () => {
+  it("moves only the named pictures, also when one is the folded stack's cover", async () => {
+    apiGet.mockImplementation(async (url) => ({
+      data: String(url).includes("/stacks/") ? { id: "s1", picture_ids: [42, 43, 44] } : {},
+    }));
+    const wrapper = mountGrid();
+    wrapper.vm.lightboxOpen = true;
+    wrapper.vm.allGridImages = [{ id: 42, stack_id: "s1", stackCount: 3, stack_position: 0 }];
+    await wrapper.vm.handleLightboxDelete(null, { ids: ["42"], exact: true });
+    const [url, options] = apiDelete.mock.calls.at(-1);
+    expect(url).toBe("/pictures");
+    expect(options.data.picture_ids).toEqual(["42"]);
     wrapper.unmount();
   });
 });

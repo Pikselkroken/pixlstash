@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest'
+import { computed, isReactive, ref } from 'vue'
 import {
   getPictureStackId,
   groupCardsByStackId,
   indexCardsById,
+  rawRows,
   normalizeStackIdValue,
   getStackPositionValue,
   getStackSmartScoreValue,
@@ -286,5 +288,49 @@ describe('groupCardsByStackId', () => {
     expect([...byStack.keys()]).toEqual(['7', '9'])
     expect(byStack.get('7')).toEqual([a, b])
     expect(byStack.get('9')).toEqual([c])
+  })
+})
+
+// Passes over a whole library read plain rows (#4156).
+describe('rawRows', () => {
+  it('follows the list, with one dependency however many rows it has', () => {
+    const rows = ref(Array.from({ length: 500 }, (_, i) => ({ id: i })))
+    let tracked = 0
+    const ids = computed(() => rawRows(rows.value).map((row) => row.id), {
+      onTrack: () => (tracked += 1),
+    })
+    expect(ids.value).toHaveLength(500)
+    // The ref and its array. Through the proxies it would be 500 and more.
+    expect(tracked).toBeLessThan(5)
+
+    rows.value[1] = { id: 'replaced' }
+    expect(ids.value[1]).toBe('replaced')
+    rows.value.push({ id: 'added' })
+    expect(ids.value.at(-1)).toBe('added')
+    rows.value = rows.value.slice(0, 2)
+    expect(ids.value).toEqual([0, 'replaced'])
+  })
+
+  it('unwraps rows that were stored as proxies, and takes a missing list', () => {
+    const rows = ref([{ id: 1 }, { id: 2 }])
+    rows.value = rows.value.filter((row) => row.id === 2)
+    expect(rawRows(rows.value).some(isReactive)).toBe(false)
+    expect(rawRows(null)).toEqual([])
+  })
+})
+
+describe('the card indexes', () => {
+  it('hand out the reactive card, but depend on the list alone', () => {
+    const cards = ref(Array.from({ length: 500 }, (_, i) => ({ id: i, stack_id: 1 })))
+    for (const index of [indexCardsById, groupCardsByStackId]) {
+      const keys = new Set()
+      const built = computed(() => index(cards.value), {
+        onTrack: ({ key }) => keys.add(key),
+      })
+      const card = [...built.value.values()].flat()[0]
+      expect(isReactive(card)).toBe(true)
+      expect(keys.has('id')).toBe(false)
+      expect(keys.has('stack_id')).toBe(false)
+    }
   })
 })
