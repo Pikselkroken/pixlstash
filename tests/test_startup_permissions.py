@@ -260,7 +260,7 @@ def _hub_with_active_library(path: str, library: str) -> None:
 def test_the_active_library_is_read_only_from_the_hub_that_was_checked(
     tmp_path, monkeypatch
 ):
-    """R3-3: ``_active_library_root`` verifies the hub before its first row.
+    """R3-3: ``active_library_root`` verifies the hub before its first row.
 
     A hub replaced while SQLite opens it must not decide which library the
     permission scan walks; the read reports no active library instead.
@@ -271,7 +271,7 @@ def test_the_active_library_is_read_only_from_the_hub_that_was_checked(
     _hub_with_active_library(hub_path, "/home/me/library")
     _hub_with_active_library(decoy, "/home/me/elsewhere")
 
-    assert startup_permissions._active_library_root(hub_path) == "/home/me/library"
+    assert startup_permissions.active_library_root(hub_path) == "/home/me/library"
 
     real_connect = sqlite3.connect
 
@@ -281,4 +281,4 @@ def test_the_active_library_is_read_only_from_the_hub_that_was_checked(
 
     monkeypatch.setattr(sqlite3, "connect", swapping_connect)
 
-    assert startup_permissions._active_library_root(hub_path) is None
+    assert startup_permissions.active_library_root(hub_path) is None

@@ -215,7 +215,7 @@ def _deduplicated(issues: Iterable[PermissionIssue]) -> list[PermissionIssue]:
     return unique
 
 
-def _active_library_root(hub_path: str) -> str | None:
+def active_library_root(hub_path: str) -> str | None:
     """Read the active registered library after the hub has passed its guard."""
 
     if not os.path.isfile(hub_path):
@@ -284,7 +284,7 @@ def find_startup_permission_issues(
     # A second discovery pass after repair then picks up a switched active library.
     roots = [configured_image_root] if configured_image_root else []
     if not issues:
-        active = _active_library_root(hub_path)
+        active = active_library_root(hub_path)
         if active:
             roots.append(active)
 
