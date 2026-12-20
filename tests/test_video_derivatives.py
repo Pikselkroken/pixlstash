@@ -361,6 +361,32 @@ def test_a_refused_old_read_counts_as_another_frame(tmp_path, monkeypatch):
     assert FaceModelRefreshTask._frames_read_elsewhere(clip, [(10, first)]) == {10}
 
 
+@pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])
+def test_a_clip_damaged_in_the_middle_makes_no_strip(
+    tmp_path, monkeypatch, read_through
+):
+    """Reading stops at the damage as it does at the end of a clip, but there
+    are frames after it, so no earlier frame stands in for the unread ones."""
+    clip = Path(_write_clip(str(tmp_path / "damaged.mp4"), 30))
+    data = bytearray(clip.read_bytes())
+    start = data.find(b"mdat") + 4
+    size = int.from_bytes(data[start - 8 : start - 4], "big") - 8
+    low, high = start + int(size * 0.3), start + int(size * 0.4)
+    data[low:high] = bytes(high - low)
+    clip.write_bytes(data)
+    cap = cv2.VideoCapture(str(clip))
+    try:
+        decoded = 0
+        while cap.grab():
+            decoded += 1
+    finally:
+        cap.release()
+    assert 0 < decoded < 18, decoded
+    if not read_through:
+        monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
+    assert VideoUtils.extract_storyboard_frames(str(clip), STORYBOARD_FRAMES) == []
+
+
 def test_tiles_follow_frame_times_put_back_in_order():
     """A time that repeats is one moment, and one that goes back is put where
     it belongs, as a browser shows such frames."""
