@@ -318,6 +318,30 @@ describe("removing a selection from the open set", () => {
     expect(notice()).toMatchObject({ level: "error" });
     expect(wrapper.vm.selectedImageIds).toEqual([]);
   });
+
+  it("still takes a picture that left the set out of its open stack when another is refused", async () => {
+    const grid = await openSet();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    wrapper.vm.allGridImages = [
+      { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+      { id: 3, stack_id: null, tags: [] },
+    ];
+    grid.expandedStackIds = new Set(["7"]);
+    wrapper.vm.selectedImageIds = [1, 3];
+    apiDelete.mockImplementation((url) =>
+      url === "/picture_sets/5/members/3"
+        ? Promise.reject({ response: { status: 503 } })
+        : Promise.resolve({ data: {} }),
+    );
+
+    await grid.removeFromGroup();
+
+    const stackCalls = apiDelete.mock.calls.filter(([url]) => url === "/stacks/7/members");
+    expect(stackCalls).toEqual([["/stacks/7/members", { data: { picture_ids: [1] } }]]);
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "set-remove-pictures"),
+    ).toMatchObject({ level: "error" });
+  });
 });
 
 describe("the Scrapheap button's count", () => {
