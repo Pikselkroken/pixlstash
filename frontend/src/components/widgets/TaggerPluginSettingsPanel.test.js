@@ -272,6 +272,20 @@ describe("TaggerPluginSettingsPanel: saves as you go", () => {
     warn.mockRestore();
   });
 
+  // While the panel is open its own error line says it; a notice would say it twice.
+  it("shows a failed save in the panel, not in a notice, while Settings is open", async () => {
+    notice.error.mockReset();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    patchUserConfig.mockRejectedValue(new Error("offline"));
+    const wrapper = mountPanel({ threshold_offset: 0 }, OFFSET_PLUGIN);
+    await edit(wrapper, { threshold_offset: 0.2 });
+
+    expect(wrapper.find(".tagger-panel-error").text()).toBe("Failed to save settings.");
+    expect(notice.error).not.toHaveBeenCalled();
+    warn.mockRestore();
+    wrapper.unmount();
+  });
+
   // The save echoes back through `settings`; that must not overwrite what was
   // typed while the save was in flight.
   it("keeps an edit typed while the previous save was in flight", async () => {

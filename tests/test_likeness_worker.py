@@ -6,6 +6,7 @@ import numpy as np
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server import Server
+from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks.likeness_task import LikenessTask
 from pixlstash.tasks.missing_likeness_finder import MissingLikenessFinder
 from pixlstash.tasks.task_type import TaskType
@@ -377,6 +378,60 @@ def test_a_full_restore_lets_the_likeness_finder_sweep_again(tmp_path):
         assert finder.find_task() is None
 
 
+def _add_look_alikes(vault, names) -> list[int]:
+    """Add likeness candidates that all pair with one another: the same
+    parameters, perceptual hash and embedding."""
+
+    def seed(session):
+        pictures = [
+            Picture(
+                file_path=name,
+                filename=name,
+                format="png",
+                width=64,
+                height=64,
+                image_embedding=np.ones(8, dtype=np.float32).tobytes(),
+                likeness_parameters=np.zeros(
+                    len(LikenessParameter), dtype=np.float32
+                ).tobytes(),
+                perceptual_hash="0" * 16,
+                size_bin_index=0,
+            )
+            for name in names
+        ]
+        session.add_all(pictures)
+        session.commit()
+        return [picture.id for picture in pictures]
+
+    return vault.db.run_task(seed)
+
+
+def test_a_picture_ready_during_a_sweep_is_paired(tmp_path):
+    """A sweep scores every batch against the candidates it read when it
+    started. A look-alike that becomes ready after that read, while the sweep
+    runs, is still paired with the pictures before it."""
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        first, second = _add_look_alikes(vault, ["a.png", "b.png"])
+        finder = MissingLikenessFinder(vault.db)
+        task = finder.find_task()
+        assert isinstance(task, LikenessTask)
+
+        # Its parameters land, which queues it, before the task runs.
+        (late,) = _add_look_alikes(vault, ["c.png"])
+        vault.db.run_task(LikenessParameterUtils.reset_likeness_for_pictures, [late])
+        task.run()
+        while (task := finder.find_task()) is not None:
+            task.run()
+
+        def partners(session):
+            pairs = session.exec(
+                select(PictureLikeness.picture_id_a, PictureLikeness.picture_id_b)
+            ).all()
+            return {b if a == late else a for a, b in pairs if late in (a, b)}
+
+        assert vault.db.run_task(partners) == {first, second}
+
+
 def test_write_blob_updates_skips_hard_deleted_pictures():
     """Regression: a likeness batch containing a picture hard-deleted mid-flight
     (e.g. scrapheap 'delete forever' racing a queued LikenessParametersTask)
@@ -461,3 +516,72 @@ def test_write_blob_updates_skips_hard_deleted_pictures():
             assert (
                 server.vault.db.run_task(lambda s: s.get(Picture, deleted_id)) is None
             )
+
+            # The task's next write queues the same ids for new likeness pairs.
+            server.vault.db.run_task(
+                LikenessParameterUtils.reset_likeness_for_pictures, ids
+            )
+            queued = server.vault.db.run_task(
+                lambda s: set(s.exec(select(PictureLikenessQueue.picture_id)).all())
+            )
+            assert queued == set(live_ids)
+
+
+def test_a_picture_deleted_for_good_mid_sweep_leaves_the_other_pairs(tmp_path):
+    """A sweep scores every batch against the candidates it read when it
+    started. A candidate deleted for good after that read has no pairs left to
+    write, and the queued pictures are still paired with the others."""
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+
+        def add_look_alike(session, name):
+            picture = Picture(
+                file_path=name,
+                filename=name,
+                format="png",
+                width=64,
+                height=64,
+                image_embedding=np.ones(8, dtype=np.float32).tobytes(),
+                likeness_parameters=np.zeros(
+                    len(LikenessParameter), dtype=np.float32
+                ).tobytes(),
+                perceptual_hash="0" * 16,
+                size_bin_index=0,
+            )
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        def bin_picture(session, picture_id):
+            session.get(Picture, picture_id).deleted = True
+            session.commit()
+
+        def partners(session, picture_id):
+            pairs = session.exec(
+                select(PictureLikeness.picture_id_a, PictureLikeness.picture_id_b)
+            ).all()
+            return {
+                b if a == picture_id else a for a, b in pairs if picture_id in (a, b)
+            }
+
+        first, second, gone = (
+            vault.db.run_task(add_look_alike, name)
+            for name in ("a.png", "b.png", "c.png")
+        )
+        finder = MissingLikenessFinder(vault.db)
+        while (task := finder.find_task()) is not None:
+            task.run()
+
+        # A new look-alike's parameters land, which queues it, and the next
+        # sweep reads the candidates before the Scrapheap is emptied.
+        new = vault.db.run_task(add_look_alike, "d.png")
+        vault.db.run_task(LikenessParameterUtils.reset_likeness_for_pictures, [new])
+        task = finder.find_task()
+        assert isinstance(task, LikenessTask)
+        vault.db.run_task(bin_picture, gone)
+        purge_scrapheap_pictures(vault, [gone], include_protected=False)
+
+        task.run()
+        while (task := finder.find_task()) is not None:
+            task.run()
+
+        assert vault.db.run_task(partners, new) == {first, second}

@@ -58,8 +58,13 @@
       <!-- The camera band: how close, from which of the location's pictures,
            and how far the camera may move from it. Pictures only; each name
            is its tooltip and its radio's name. -->
-      <div v-if="draft" class="scene-camera" data-testid="scene-camera">
+      <div
+        v-if="draft && (showShot || viewOptions.length)"
+        class="scene-camera"
+        data-testid="scene-camera"
+      >
         <Segmented
+          v-if="showShot"
           v-model="draft.camera.shot"
           variant="media"
           :options="SHOTS"
@@ -91,7 +96,7 @@
           </template>
         </Segmented>
         <template v-if="viewOptions.length">
-          <span class="scene-camera__div" aria-hidden="true"></span>
+          <span v-if="showShot" class="scene-camera__div" aria-hidden="true"></span>
           <Segmented
             :model-value="draft.camera.view"
             variant="media"
@@ -143,8 +148,9 @@
             </template>
           </Segmented>
           <!-- The hold is how far from the picture: no picture, nothing to hold. -->
-          <span class="scene-camera__div" aria-hidden="true"></span>
+          <span v-if="showHold" class="scene-camera__div" aria-hidden="true"></span>
           <Segmented
+            v-if="showHold"
             v-model="draft.camera.hold"
             variant="media"
             :options="HOLDS"
@@ -348,7 +354,6 @@
           :in-scene="castInScene"
           :prop-counts="propCounts"
           :landing="landing"
-          :narrowed="store.scope === 'any'"
           @add="shelfAdd"
           @recast="shelfRecast"
           @new="shelfNew"
@@ -497,18 +502,32 @@
           <details class="studio-group" open>
             <summary>What it is doing</summary>
             <div class="studio-group__body">
-              <AppInput v-model="draft.setting.weather" label="Weather" placeholder="heavy rain" @blur="save(['setting'])" />
-              <AppInput v-model="draft.setting.time" label="Time" placeholder="night" @blur="save(['setting'])" />
+              <AppInput
+                v-model="draft.setting.weather"
+                label="Weather"
+                placeholder="heavy rain"
+                @update:model-value="saveSoon(['setting'])"
+                @blur="save(['setting'])"
+              />
+              <AppInput
+                v-model="draft.setting.time"
+                label="Time"
+                placeholder="night"
+                @update:model-value="saveSoon(['setting'])"
+                @blur="save(['setting'])"
+              />
               <AppInput
                 v-model="draft.setting.happening"
                 label="Happening"
                 placeholder="a taxi pulling up, steam from a grate"
+                @update:model-value="saveSoon(['setting'])"
                 @blur="save(['setting'])"
               />
               <AppInput
                 v-model="draft.setting.light"
                 label="Light on the cast"
                 placeholder="pink neon from the left"
+                @update:model-value="saveSoon(['setting'])"
                 @blur="save(['setting'])"
               />
             </div>
@@ -552,18 +571,54 @@
             <p v-if="framePixels" class="studio-hint" data-testid="scene-frame-pixels">
               About {{ framePixels.width }} × {{ framePixels.height }} pixels
             </p>
-            <Segmented v-model="count" full :options="COUNTS" aria-label="How many takes" />
+            <Segmented v-if="!figuresRoute" v-model="count" full :options="COUNTS" aria-label="How many takes" />
+            <template v-if="figuresRoute && figures && !figures.installed">
+              <p class="studio-hint" data-testid="scene-figures-install-hint">
+                {{
+                  figures.installing
+                    ? "Installing the 3D figure packages. This takes a few minutes."
+                    : `This workflow builds a 3D figure of each person first. It needs about ${figures.size_mb} MB of extra packages, installed once.`
+                }}
+              </p>
+              <AppButton
+                v-if="!figures.installing"
+                variant="secondary"
+                icon-left="download"
+                block
+                data-testid="scene-figures-install"
+                @click="installFigurePackages"
+                >Install the 3D figure packages</AppButton
+              >
+              <p v-if="figures.error" class="studio-hint scene-error" role="alert">{{ figures.error }}</p>
+            </template>
             <AppButton
               variant="primary"
               icon-left="camera-iris"
               key-hint="ctrl+enter"
               block
-              :disabled="!stillWorkflow || shooting"
-              :loading="shooting"
+              :disabled="
+                !stillWorkflow ||
+                shooting ||
+                (figuresRoute && (!figures?.installed || figures?.running || figureJob?.state === 'running'))
+              "
+              :loading="shooting || (figuresRoute && figureJob?.state === 'running')"
               data-testid="scene-shoot"
               @click="shoot('still')"
-              >Shoot {{ count }}</AppButton
+              >{{ figuresRoute ? "Shoot 1" : `Shoot ${count}` }}</AppButton
             >
+            <p v-if="figureJob?.state === 'running'" class="studio-hint" data-testid="scene-figures-step">
+              {{ figureJob.step }}…
+            </p>
+            <p
+              v-else-if="figuresRoute && figures?.running"
+              class="studio-hint"
+              data-testid="scene-figures-busy"
+            >
+              A 3D figure shoot is running. Shoot again when it ends.
+            </p>
+            <p v-for="note in figureJob?.notes || []" :key="note" class="studio-hint" data-testid="scene-figures-note">
+              {{ note }}
+            </p>
             <template v-if="SCENE_CLIPS">
             <AppSelect
               :model-value="clipWorkflow ?? ''"
@@ -759,10 +814,14 @@ import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
   deleteScene,
   followSceneRuns,
+  getFigureShoot,
+  getFiguresStatus,
   getScene,
+  installFigures,
   patchScene,
   removeTake,
   setStudioFavourite,
+  startFigureShoot,
   writeShot,
 } from "../../api/studio";
 import {
@@ -773,6 +832,7 @@ import {
 import { useConfirm } from "../../composables/useConfirm";
 import {
   SCENE_CLIPS,
+  isFiguresWorkflow,
   isSceneClipCandidate,
   isSceneStillWorkflow,
   isSceneWorkflow,
@@ -780,7 +840,7 @@ import {
 } from "../../utils/studioWorkflows";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { errorMessage } from "../../utils/apiError";
+import { errorMessage, noServerAnswer } from "../../utils/apiError";
 import { runKey } from "../../utils/gpuMemory";
 import {
   LOCATION_VIEWS,
@@ -850,6 +910,10 @@ let alive = true;
 let pollTimer = null;
 let saveTimer = null;
 let pendingFields = new Set();
+// Each field's last save sent: a failed save is sent again only if no later one carries its field.
+const lastSent = new Map();
+// Settles once every save sent so far has answered; the next save waits for it.
+let saved = Promise.resolve();
 // The drag in progress lets go of the window when the lightbox closes under it.
 let stopDrag = null;
 
@@ -912,13 +976,14 @@ function schedulePoll() {
   }
 }
 
-/** Write the fields changed; the answer is the scene, the draft stays. */
+/** Write the fields changed; the answer is the scene, the draft stays.
+ * Returns `saved`, so a shot asked for after it reads the scene as saved. */
 async function save(fields) {
   for (const f of fields) pendingFields.add(f);
   clearTimeout(saveTimer);
   const sending = [...pendingFields];
   pendingFields = new Set();
-  if (!draft.value || !sending.length) return;
+  if (!draft.value || !sending.length) return saved;
   const body = {};
   for (const f of sending) {
     if (f === "name") {
@@ -932,13 +997,26 @@ async function save(fields) {
       body[f] = draft.value[f];
     }
   }
-  if (!Object.keys(body).length) return;
+  if (!Object.keys(body).length) return saved;
+  for (const f of Object.keys(body)) lastSent.set(f, body);
   try {
-    const answer = await patchScene(props.sceneId, body);
+    // One save at a time: two out together can reach the server out of
+    // order, and the older one would then be the one stored.
+    const sent = saved.then(() => patchScene(props.sceneId, body));
+    // Settled to nothing: the barrier must not keep each answer (a whole
+    // scene) reachable from the next one. A field whose save got no answer
+    // waits for the next save, which sends what the draft holds by then; one
+    // the server refused would only be refused again.
+    saved = sent.then(
+      () => {},
+      (e) => {
+        if (!noServerAnswer(e)) return;
+        for (const f of Object.keys(body)) if (lastSent.get(f) === body) pendingFields.add(f);
+      },
+    );
+    const answer = await sent;
     if (!alive) return;
     scene.value = { ...scene.value, ...answer };
-    // A cast change can put a prop down: take the props back.
-    if (body.cast && !body.props) draft.value.props = answer.props.map((p) => ({ ...p }));
     emit("changed");
     refreshShot();
   } catch (e) {
@@ -946,12 +1024,20 @@ async function save(fields) {
       key: "studio-scene-save",
     });
   }
+  return saved;
 }
 
 function saveSoon(fields) {
   for (const f of fields) pendingFields.add(f);
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => save([]), 600);
+}
+
+/** Send what is waiting and wait for every save; a change still not saved
+ * stops the shot, which would be written without it. */
+async function saveForShot() {
+  await save([]);
+  if (pendingFields.size) throw new Error("The scene's last change isn't saved.");
 }
 
 // ── who and what ──────────────────────────────────────────────────────────
@@ -1079,23 +1165,16 @@ const propCounts = computed(() => {
   return counts;
 });
 const shelfFind = ref("");
-// One project's cast and props fit the shelf; Any project's would not, so
-// there it lists favourites, whoever is in the scene and the scene's project,
-// until Find asks for everyone.
-const shelfKeeps = (item, inScene) => {
-  if (store.scope !== "any" || shelfFind.value.trim()) return true;
-  const project = scene.value?.project_id;
-  return item.favourite || inScene || (project != null && (item.project_ids || []).includes(project));
-};
+// Everyone and every prop in the scope; Find is the only filter.
 const shelfCast = computed(() =>
-  store.overview.cast
-    .filter((c) => shelfKeeps(c, castInScene.value.has(c.id)))
-    .map((c) => ({ id: c.id, name: c.name, picture: c.thumbnail_picture_id ?? c.headshot_ids?.[0] ?? null })),
+  store.overview.cast.map((c) => ({
+    id: c.id,
+    name: c.name,
+    picture: c.thumbnail_picture_id ?? c.headshot_ids?.[0] ?? null,
+  })),
 );
 const shelfProps = computed(() =>
-  store.overview.props
-    .filter((p) => shelfKeeps(p, propCounts.value.has(p.id)))
-    .map((p) => ({ id: p.id, name: p.name, picture: p.picture_ids?.[0] ?? null })),
+  store.overview.props.map((p) => ({ id: p.id, name: p.name, picture: p.picture_ids?.[0] ?? null })),
 );
 const shelfName = (drag) => (drag.kind === "cast" ? personName(drag.id) : propName(drag.id));
 
@@ -1654,7 +1733,12 @@ function onPickerKey(event) {
 
 // ── the prompt and the shoot ──────────────────────────────────────────────
 const cards = ref([]);
-const stillWorkflow = ref(readChoice("still"));
+// "loading", "read" or "failed": until the cards answer, an empty list says
+// nothing about which workflows there are.
+const cardsState = ref("loading");
+// Set from the kept choice once the cards are read: only a card says whether
+// a workflow is the 3D-figure route, which Shoot must not run as a workflow.
+const stillWorkflow = ref(null);
 const clipWorkflow = ref(readChoice("clip"));
 
 function readChoice(kind) {
@@ -1672,7 +1756,10 @@ function keepChoice(kind, id) {
     console.warn("Couldn't keep the Studio's workflow choice; it resets on reload", kind, e);
   }
 }
-watch(stillWorkflow, (id) => keepChoice("still", id));
+watch(stillWorkflow, (id) => {
+  keepChoice("still", id);
+  refreshShot();
+});
 const showOutlines = ref(readOutlines());
 function readOutlines() {
   try {
@@ -1689,18 +1776,24 @@ watch(showOutlines, (on) => {
     console.warn("Couldn't keep the Studio's box outline choice; it resets on reload", e);
   }
 });
-// The workflow's own size, as its pre-flight reports its canvas.
+// The workflow's own size, as its pre-flight reports its canvas, and whether
+// it reads box lines (Krea 2 BBOX), as `shoot` asks it.
 const ownMegapixels = ref(null);
+const stillReadsBoxes = ref(false);
 watch(
   () => stillWorkflow.value,
   async (id) => {
     ownMegapixels.value = null;
+    stillReadsBoxes.value = false;
     if (!id) return;
     try {
       const check = await preflightWorkflowRun({ workflow_id: id, count: 1, prompt: "a scene" }, { cached: true });
       if (stillWorkflow.value !== id) return;
       const canvas = (check?.groups || []).map((g) => g.canvas).find(Boolean);
       ownMegapixels.value = canvas?.megapixels ?? null;
+      stillReadsBoxes.value = (check?.groups || [])
+        .flatMap((g) => g.picture_inputs || [])
+        .some((input) => input.mode !== "fixed" && input.box_lines);
     } catch (e) {
       console.warn("Couldn't read the workflow's own frame size", id, e);
     }
@@ -1741,12 +1834,24 @@ const stillCards = computed(() =>
 const stillOptions = computed(() =>
   stillCards.value.length
     ? stillCards.value.map((c) => ({
-        label: isSceneWorkflow(c)
+        label: isFiguresWorkflow(c)
+          ? `${c.name} · one take, people as 3D figures`
+          : isSceneWorkflow(c)
           ? `${c.name} · takes every picture`
           : `${c.name} · ${c.reference_inputs} ${c.reference_inputs === 1 ? "picture" : "pictures"} in`,
         value: c.id,
       }))
-    : [{ label: "No workflow here takes reference pictures in", value: "", disabled: true }],
+    : [
+        {
+          label: {
+            loading: "Loading workflows…",
+            failed: "Couldn't list the workflows",
+            read: "No workflow here takes reference pictures in",
+          }[cardsState.value],
+          value: "",
+          disabled: true,
+        },
+      ],
 );
 // A clip starts from a still: a video workflow that takes a picture, as its
 // pre-flight says (a card cannot). Each is asked once.
@@ -1787,9 +1892,11 @@ async function loadCards() {
     const { cards: list } = await listWorkflowCards();
     if (!alive) return;
     cards.value = list;
+    cardsState.value = "read";
     // A choice kept from before that is no longer offered gives way.
     const stills = new Set(stillCards.value.map((c) => c.id));
-    if (!stills.has(stillWorkflow.value)) stillWorkflow.value = stillCards.value[0]?.id ?? null;
+    const kept = readChoice("still");
+    stillWorkflow.value = stills.has(kept) ? kept : stillCards.value[0]?.id ?? null;
     if (!SCENE_CLIPS) return;
     await weighClipWorkflows(list);
     if (!alive) return;
@@ -1800,17 +1907,23 @@ async function loadCards() {
     }
   } catch (e) {
     console.warn("Couldn't list the workflows for the Studio", e);
+    cardsState.value = "failed";
+    shootError.value = `Couldn't list the workflows, so Shoot is off. ${errorMessage(e, "Please open the scene again.")}`;
   }
 }
 
 let shotEpoch = 0;
 async function refreshShot() {
   const asked = (shotEpoch += 1);
+  const workflowId = stillWorkflow.value;
   try {
-    const answer = await writeShot(props.sceneId, { kind: "still" });
+    const ask = workflowId ? shotAsk("still", await pictureInputs(workflowId)) : { kind: "still" };
+    const answer = await writeShot(props.sceneId, ask);
     if (alive && asked === shotEpoch) shot.value = answer;
   } catch (e) {
-    console.warn("Couldn't write the scene's prompt", props.sceneId, e);
+    console.warn("Couldn't write the scene's prompt", props.sceneId, workflowId, e);
+    // The prompt shown before is no longer the one Shoot would send.
+    if (alive && asked === shotEpoch) shot.value = null;
   }
 }
 
@@ -1823,6 +1936,30 @@ async function pictureInputs(workflowId) {
   return (check?.groups || [])
     .flatMap((g) => g.picture_inputs || [])
     .filter((input) => input.mode !== "fixed");
+}
+
+/** The shot to ask the scene for, to run through a workflow with *inputs*:
+ * as many references as they take, named in their tag. */
+function shotAsk(kind, inputs) {
+  // An input that fans out takes more pictures than its one slot. A still
+  // through one such input of a MiniMax workflow (its <Picture N> tags)
+  // also gets a rough collage of the boxes, built in the run's graph, which
+  // MiniMax follows for placement. Krea 2 and MOSS-Image paste a collage in
+  // as content instead (tried on the same scene), so they get none.
+  const fans =
+    kind === "still" &&
+    inputs.length === 1 &&
+    (inputs[0].more_pictures || 0) > 0 &&
+    inputs[0].picture_tag === "<Picture {n}>";
+  // A model trained on box lines (Krea 2 BBOX) is told each box as one.
+  const grounded = kind === "still" && inputs.some((input) => input.box_lines);
+  return {
+    kind,
+    max_references: inputs.reduce((n, input) => n + 1 + (input.more_pictures || 0), 0),
+    picture_tag: inputs[0]?.picture_tag || "picture {n}",
+    ...(fans ? { composition: true } : {}),
+    ...(grounded ? { grounded: true } : {}),
+  };
 }
 
 /** The run's picture inputs for *references*, in order: one each, then the
@@ -1846,37 +1983,23 @@ function fillInputs(inputs, references) {
 async function shoot(kind, fromPictureId = null) {
   const workflowId = kind === "clip" ? clipWorkflow.value : stillWorkflow.value;
   if (!workflowId || shooting.value) return;
+  if (kind === "still" && figuresRoute.value) return figureShoot();
   shooting.value = true;
   shootError.value = "";
   try {
     // Whatever is being typed goes in first.
-    await save([]);
+    await saveForShot();
     const inputs = await pictureInputs(workflowId);
     if (fromPictureId != null && !inputs.length) {
       throw new Error("That video workflow takes no picture, so it can't start from a still. Pick an image-to-video workflow.");
     }
-    // An input that fans out takes more pictures than its one slot. A still
-    // through one such input of a MiniMax workflow (its <Picture N> tags)
-    // also gets a rough collage of the boxes, built in the run's graph, which
-    // MiniMax follows for placement. Krea 2 and MOSS-Image paste a collage in
-    // as content instead (tried on the same scene), so they get none.
-    const fans =
-      kind === "still" &&
-      inputs.length === 1 &&
-      (inputs[0].more_pictures || 0) > 0 &&
-      inputs[0].picture_tag === "<Picture {n}>";
-    // A model trained on box lines (Krea 2 BBOX) is told each box as one.
-    const grounded = kind === "still" && inputs.some((input) => input.box_lines);
+    const ask = shotAsk(kind, inputs);
     const written = await writeShot(props.sceneId, {
-      kind,
+      ...ask,
       ...(fromPictureId != null ? { from_picture_id: fromPictureId } : {}),
-      max_references: inputs.reduce((n, input) => n + 1 + (input.more_pictures || 0), 0),
-      picture_tag: inputs[0]?.picture_tag || "picture {n}",
-      ...(fans ? { composition: true } : {}),
-      ...(grounded ? { grounded: true } : {}),
     });
     const fills = fillInputs(inputs, written.references);
-    if (fans && fills[0] && written.composition?.length) fills[0].composition = written.composition;
+    if (ask.composition && fills[0] && written.composition?.length) fills[0].composition = written.composition;
     const camera = draft.value.camera;
     const canvas =
       kind === "still" && (camera.aspect || camera.megapixels)
@@ -1902,6 +2025,132 @@ async function shoot(kind, fromPictureId = null) {
     shootError.value = `Couldn't shoot. ${errorMessage(e, "Please try again.")}`;
   } finally {
     shooting.value = false;
+  }
+}
+
+// ── the 3D-figure route ───────────────────────────────────────────────────
+// The Qwen-Image 2.1 3D Figures Scene workflow is not run as a workflow: the
+// server builds each person's 3D figure in the room, renders over their depth,
+// swaps the heads and files the one finished picture as a take
+// (`POST /studio/scenes/{id}/figure-shoot`). Its packages are installed on
+// demand, once.
+const figuresRoute = computed(() =>
+  isFiguresWorkflow(cards.value.find((c) => c.id === stillWorkflow.value)),
+);
+// The camera band offers only what the shot will say (services/studio.py).
+// The 3D-figure route says neither: it draws over the location picture from
+// its own camera. A laid-out still (the location pictured, something unheld
+// in a box) does not say the shot size, since the boxes frame it, unless the
+// model reads box lines.
+const laidOut = computed(
+  () =>
+    !!draft.value &&
+    !!stageUrl.value &&
+    [...draft.value.cast, ...draft.value.props].some((e) => e.box && e.held_by == null),
+);
+const showShot = computed(() => !figuresRoute.value && (!laidOut.value || stillReadsBoxes.value));
+const showHold = computed(() => !figuresRoute.value);
+const figures = ref(null);
+const figureJob = ref(null);
+let figureTimer = null;
+let installTimer = null;
+
+async function readFigures() {
+  try {
+    const status = await getFiguresStatus();
+    if (!alive) return;
+    const untracked = figureJob.value?.state !== "running";
+    const ended = untracked && figures.value?.running && !status.running;
+    figures.value = status;
+    clearTimeout(installTimer);
+    // Installing, or a shoot running (another scene's, or this one's from
+    // before the panel was opened): ask again until it ends.
+    if (status.installing || (status.running && untracked)) {
+      installTimer = setTimeout(readFigures, POLL_MS);
+    } else if (ended) {
+      // That shoot may have filed its take in this scene.
+      await load({ keepDraft: true });
+      emit("changed");
+    }
+  } catch (e) {
+    console.warn("Couldn't read whether the 3D figure packages are installed", e);
+    // Ask again while nothing has been read yet (Shoot is off with no hint),
+    // or an install or an untracked shoot may still be going.
+    const waiting =
+      !figures.value ||
+      figures.value.installing ||
+      (figures.value.running && figureJob.value?.state !== "running");
+    if (waiting) installTimer = setTimeout(readFigures, POLL_MS);
+  }
+}
+watch(figuresRoute, (on) => on && readFigures(), { immediate: true });
+
+async function installFigurePackages() {
+  try {
+    figures.value = await installFigures();
+    readFigures();
+  } catch (e) {
+    noticeStore.error(`Couldn't install the 3D figure packages. ${errorMessage(e, "Please try again.")}`, {
+      key: "studio-figures-install",
+    });
+  }
+}
+
+async function figureShoot() {
+  // Ctrl+Enter reaches here past the disabled button.
+  if (!figures.value?.installed || figures.value?.running || figureJob.value?.state === "running") return;
+  shooting.value = true;
+  shootError.value = "";
+  try {
+    await saveForShot();
+    const { job_id: jobId } = await startFigureShoot(props.sceneId);
+    figureJob.value = { job_id: jobId, state: "running", step: "Starting", notes: [] };
+    figureReadFailures = 0;
+    followFigureShoot(jobId);
+  } catch (e) {
+    shootError.value = `Couldn't shoot. ${errorMessage(e, "Please try again.")}`;
+  } finally {
+    shooting.value = false;
+  }
+}
+
+// Reads of a shoot that may fail in a row before the panel stops asking.
+const FIGURE_READ_TRIES = 20;
+let figureReadFailures = 0;
+
+async function followFigureShoot(jobId) {
+  try {
+    const job = await getFigureShoot(jobId);
+    if (!alive || figureJob.value?.job_id !== jobId) return;
+    figureReadFailures = 0;
+    figureJob.value = job;
+    if (job.state === "running") {
+      figureTimer = setTimeout(() => followFigureShoot(jobId), POLL_MS);
+      return;
+    }
+    if (job.state === "failed") shootError.value = `Couldn't shoot. ${job.error || "Please try again."}`;
+    readFigures();
+    await load({ keepDraft: true });
+    emit("changed");
+  } catch (e) {
+    if (!alive) return;
+    // A lost answer may come next time; a 404 means the server restarted.
+    if (e?.response?.status === 404) {
+      figureJob.value = null;
+      shootError.value = "The server restarted during the 3D figure shoot. Please shoot again.";
+      readFigures();
+      return;
+    }
+    console.warn("Couldn't read how the 3D figure shoot is going", jobId, e);
+    figureReadFailures += 1;
+    if (figureReadFailures >= FIGURE_READ_TRIES) {
+      figureJob.value = null;
+      shootError.value = "Lost track of the 3D figure shoot. Its picture joins the takes if it finishes.";
+      // Status polling takes over: it reloads the scene when the shoot ends.
+      readFigures();
+      return;
+    }
+    figureTimer = setTimeout(() => followFigureShoot(jobId), POLL_MS);
   }
 }
 
@@ -2193,12 +2442,20 @@ function onEscape(event) {
 
 function onKey(event) {
   if (event.defaultPrevented) return;
+  // A dialog open over the scene keeps its keys, Ctrl+Enter included, also
+  // when nothing in it has focus: Vuetify draws a scrim for every open dialog.
+  if (
+    event.target?.closest?.("[role=dialog]") ||
+    document.querySelector(".v-overlay--active .v-overlay__scrim")
+  ) {
+    return;
+  }
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     shoot("still");
     return;
   }
-  if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
+  if (event.target?.closest?.("input, textarea, [role=listbox]")) return;
   // With the menu open its keys are its own.
   if (takeMenu.value || moreViewsOpen.value) return;
   if ((event.key === "Delete" || event.key === "Backspace") && selectedTakes.value.length) {
@@ -2231,12 +2488,13 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   alive = false;
+  clearTimeout(figureTimer);
+  clearTimeout(installTimer);
   stopDrag?.();
   clearTimeout(pollTimer);
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    save([]);
-  }
+  // Typing not sent yet, or a change whose save failed.
+  clearTimeout(saveTimer);
+  save([]);
   window.removeEventListener("keydown", onEscape, true);
   window.removeEventListener("keydown", onKey);
   document.removeEventListener("mousedown", onOutside);

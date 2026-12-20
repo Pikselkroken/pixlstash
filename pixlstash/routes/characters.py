@@ -68,7 +68,10 @@ from pixlstash.routes._helpers import (
     read_json_object,
 )
 from pixlstash.routes.pictures import FaceListResponse
-from pixlstash.routes.pictures._helpers import _token_scope_clause
+from pixlstash.routes.pictures._helpers import (
+    _get_hidden_tags_from_request,
+    _token_scope_clause,
+)
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.field_allowlist import (
     CHARACTER_CROSS_OBJECT_FIELDS,
@@ -85,11 +88,10 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.query.predicate_filter import is_truthy_flag
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.scoring import (
     select_reference_faces_for_character,
 )
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.filter_helpers import (
     combine_likeness_scores,
     fetch_scope_allowed_character_ids,
@@ -537,21 +539,27 @@ def create_router(server) -> APIRouter:
                     status_code=400, detail="project_ids must be a list"
                 )
             try:
-                return sorted({int(v) for v in raw_ids if v is not None}), True
-            except (TypeError, ValueError) as exc:
+                project_ids = sorted({int(v) for v in raw_ids if v is not None})
+                if any(abs(v) > _SQLITE_MAX_INT for v in project_ids):
+                    raise OverflowError
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(
                     status_code=400, detail="Invalid project_id"
                 ) from exc
+            return project_ids, True
         if "project_id" in data:
             raw = data.get("project_id")
             if raw is None:
                 return [], True
             try:
-                return [int(raw)], True
-            except (TypeError, ValueError) as exc:
+                project_id = int(raw)
+                if abs(project_id) > _SQLITE_MAX_INT:
+                    raise OverflowError
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(
                     status_code=400, detail="Invalid project_id"
                 ) from exc
+            return [project_id], True
         return (list(current) if current is not None else []), False
 
     def _project_membership_exists(project_id_value: int):
@@ -743,22 +751,6 @@ def create_router(server) -> APIRouter:
         """
         enforce_character_scope(server, request, character_id)
 
-    def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        # Owner only, as _get_hidden_tags_from_request in pictures/_helpers.py.
-        if not (
-            is_truthy_flag(request.query_params.get("apply_tag_filter"))
-            and server.auth.is_unscoped_owner_request(request)
-        ):
-            return []
-        try:
-            user = server.auth.get_user_for_request(request)
-        except HTTPException:
-            user = server.auth.get_user()
-        if not user:
-            return []
-        normalized = normalize_hidden_tags(getattr(user, "hidden_tags", None))
-        return normalized or []
-
     @router.get(
         "/characters/{id}/summary",
         summary="Get character category summary",
@@ -777,7 +769,7 @@ def create_router(server) -> APIRouter:
         - If character_id is set: that character's pictures
         """
         start = time.time()
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
         hidden_tag_filter = None
         if hidden_tag_set:
@@ -961,10 +953,8 @@ def create_router(server) -> APIRouter:
                 picture_ids.append(pic_id)
             return picture_ids
 
-        picture_ids = server.vault.db.run_task(
-            fetch_reference_pictures,
-            id,
-            priority=DBPriority.IMMEDIATE,
+        picture_ids = server.vault.db.run_immediate_read_task(
+            fetch_reference_pictures, id
         )
         logger.info(
             "[reference_pictures] character_id=%s picture_ids=%s",
@@ -1010,7 +1000,9 @@ def create_router(server) -> APIRouter:
         if thumbnail_picture_id is not _UNSET and thumbnail_picture_id is not None:
             try:
                 thumbnail_picture_id = int(thumbnail_picture_id)
-            except (TypeError, ValueError):
+                if abs(thumbnail_picture_id) > _SQLITE_MAX_INT:
+                    raise OverflowError
+            except (TypeError, ValueError, OverflowError):
                 raise HTTPException(
                     status_code=400,
                     detail="thumbnail_picture_id must be a picture id or null",
@@ -1113,6 +1105,7 @@ def create_router(server) -> APIRouter:
                     # this change takes out of that set.
                     identity_changed = identity_changed or project_change.changed
                 local_project_membership_updated = False
+                cleared_description_ids: list[int] = []
                 if updated:
                     session.add(character)
 
@@ -1157,8 +1150,12 @@ def create_router(server) -> APIRouter:
                         for pic_id in character_pic_ids:
                             pic = session.get(Picture, pic_id)
                             if pic:
-                                if pic.id not in locked_pics:
+                                if (
+                                    pic.id not in locked_pics
+                                    and pic.description is not None
+                                ):
                                     pic.description = None
+                                    cleared_description_ids.append(pic.id)
                                 pic.text_embedding = None
                                 session.add(pic)
 
@@ -1192,9 +1189,17 @@ def create_router(server) -> APIRouter:
                 # (and its attributes expired) by the time the handler returns.
                 payload = character.model_dump(exclude_unset=False)
                 payload["project_ids"] = character_project_ids(session, id)
-                return (payload, local_project_membership_updated)
+                return (
+                    payload,
+                    local_project_membership_updated,
+                    cleared_description_ids,
+                )
 
-            char, project_membership_updated = server.vault.db.run_task(
+            (
+                char,
+                project_membership_updated,
+                cleared_description_ids,
+            ) = server.vault.db.run_task(
                 alter_char,
                 id,
                 name,
@@ -1206,6 +1211,17 @@ def create_router(server) -> APIRouter:
                 EventType.CHANGED_CHARACTERS,
                 {"origin_client_id": origin_client_id},
             )
+            if cleared_description_ids:
+                # The rail and an open lightbox re-read the description on this
+                # event; without it they keep showing the cleared text.
+                server.vault.notify(
+                    EventType.CHANGED_DESCRIPTIONS,
+                    {
+                        "picture_ids": cleared_description_ids,
+                        "origin_client_id": origin_client_id,
+                        "change_kind": "updated",
+                    },
+                )
             if project_membership_updated:
                 server.vault.notify(
                     EventType.CHANGED_PICTURES,
@@ -1809,7 +1825,11 @@ def create_router(server) -> APIRouter:
                 )
                 buf = BytesIO()
                 crop.save(buf, **save_kwargs)
-                return Response(content=buf.getvalue(), media_type="image/webp")
+                return Response(
+                    content=buf.getvalue(),
+                    media_type="image/webp",
+                    headers={"X-Content-Type-Options": "nosniff"},
+                )
         try:
             if field == "project_id":
                 # The stored scalar names the character's *primary* project,

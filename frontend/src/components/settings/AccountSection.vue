@@ -68,6 +68,16 @@ const tokenStripMetadata = ref(true);
 const shareResourceOptions = ref([]);
 const shareResourceLoading = ref(false);
 const shareLinkCopied = ref(false);
+// What the token just made covers, as the form sent it: the reveal describes
+// that token, not whatever the form says afterwards. Null is the whole library.
+const createdShareResource = ref(null);
+
+// The route and the reveal wording for each kind of resource a share covers.
+const SHARE_RESOURCES = {
+  picture_set: { route: "set", label: "picture set" },
+  character: { route: "character", label: "character" },
+  project: { route: "project", label: "project" },
+};
 
 
 function resetForm() {
@@ -93,6 +103,7 @@ function resetForm() {
   tokenStripMetadata.value = true;
   shareResourceOptions.value = [];
   shareLinkCopied.value = false;
+  createdShareResource.value = null;
 }
 
 async function fetchSettingsAuth() {
@@ -189,8 +200,20 @@ const shareUrl = computed(() => {
   // trailing slash there would double the one the path starts with.
   const origin =
     prefs.publicUrl?.trim().replace(/\/$/, "") || window.location.origin;
-  const base = origin + window.location.pathname;
-  return `${base}?token=${newlyCreatedToken.value}`;
+  // The link opens on what the token covers, never on the page behind
+  // Settings: a whole-library link minted on /set/10 looked like a share of
+  // set 10, and a set link minted there opened on the wrong set.
+  const res = createdShareResource.value;
+  const path = res ? `/${SHARE_RESOURCES[res.type].route}/${res.id}` : "/";
+  return `${origin}${path}?token=${newlyCreatedToken.value}`;
+});
+
+// What the reveal says the link gives access to.
+const shareAccessText = computed(() => {
+  const res = createdShareResource.value;
+  return res
+    ? `the chosen ${SHARE_RESOURCES[res.type].label}`
+    : "your whole library";
 });
 
 async function copyShareLink() {
@@ -238,6 +261,12 @@ async function createUserToken() {
       strip_metadata: tokenScope.value === "READ" && tokenStripMetadata.value,
     });
     newlyCreatedToken.value = created?.token || "";
+    // The server refuses a resource type without an id, so a created READ
+    // token covers either both or neither.
+    createdShareResource.value =
+      tokenScope.value === "READ" && tokenResourceType.value
+        ? { type: tokenResourceType.value, id: tokenResourceId.value }
+        : null;
     tokenDialogOpen.value = Boolean(newlyCreatedToken.value);
     if (newlyCreatedToken.value) createTokenDialogOpen.value = false;
     tokenDescription.value = "";
@@ -690,6 +719,9 @@ watch(
           clearable
           :disabled="tokensLoading"
         />
+        <div v-if="!tokenResourceType" class="account-token-warning">
+          No resource chosen: anyone with the link can see your whole library.
+        </div>
         <v-select
           v-if="tokenResourceType"
           v-model="tokenResourceId"
@@ -780,8 +812,8 @@ watch(
       </div>
       <template v-if="shareUrl">
         <div class="account-token-warning">
-          Share this URL - anyone with it gets read access to the selected
-          resource.
+          Share this URL - anyone with it gets read access to
+          {{ shareAccessText }}.
         </div>
         <div class="account-token-value-row">
           <div class="account-token-value account-token-value--url">
