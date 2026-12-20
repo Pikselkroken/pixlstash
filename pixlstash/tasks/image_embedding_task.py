@@ -1,5 +1,4 @@
 import hashlib
-import io
 import logging
 import os
 import threading
@@ -25,6 +24,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.torch_checkpoint import CheckpointError, read_state_dict
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
@@ -32,6 +32,43 @@ from pixlstash.utils.service.scope_table import without_ids
 
 
 logger = get_logger(__name__)
+
+
+class AestheticHead:
+    """The aesthetic predictor: one linear layer over a CLIP image embedding.
+
+    Args:
+        weight: ``(1, dim)`` weights of the layer.
+        bias: ``(1,)`` bias of the layer.
+    """
+
+    def __init__(self, weight: np.ndarray, bias: np.ndarray) -> None:
+        self._weight = np.asarray(weight, dtype=np.float32)
+        self._bias = np.asarray(bias, dtype=np.float32)
+
+    @classmethod
+    def from_state_dict(cls, state: dict, dim: int) -> "AestheticHead":
+        """The head stored in a ``torch.nn.Linear(dim, 1)`` state dict.
+
+        Raises:
+            CheckpointError: The state dict is not that layer's.
+        """
+        weight, bias = state.get("weight"), state.get("bias")
+        if set(state) != {"weight", "bias"} or (
+            weight.shape != (1, dim) or bias.shape != (1,)
+        ):
+            raise CheckpointError(
+                f"expected the weight (1, {dim}) and bias (1,) of one linear "
+                f"layer, found { {k: v.shape for k, v in state.items()} }"
+            )
+        return cls(weight, bias)
+
+    def __call__(self, embeddings: np.ndarray) -> np.ndarray:
+        """One score per row of *embeddings*, as a 1-D float32 array."""
+        rows = np.asarray(embeddings, dtype=np.float32).reshape(
+            -1, self._weight.shape[1]
+        )
+        return rows @ self._weight[0] + self._bias[0]
 
 
 class EmbeddingBackendError(RuntimeError):
@@ -465,12 +502,6 @@ class ImageEmbeddingTask(BaseTask):
             ImageEmbeddingTask._aesthetic_disabled = True
             return
 
-        # Local import: torch costs seconds to import and this module is on the
-        # server's import path. By the time an aesthetic model is being built,
-        # the CLIP workflow has already loaded torch anyway.
-        import torch
-        import torch.nn as nn
-
         try:
             model_path = config["path"]
             model_url = config["url"]
@@ -507,17 +538,10 @@ class ImageEmbeddingTask(BaseTask):
                     f"{model_path} has SHA-256 {actual}, not the pinned "
                     f"{config['sha256']}; it is deleted and downloaded again."
                 )
-            # Loaded from the bytes that were checked, not from the path again.
-            state_dict = torch.load(
-                io.BytesIO(weights), map_location="cpu", weights_only=True
-            )
-            model = nn.Linear(model_dim, 1)
-            model.load_state_dict(state_dict)
-            model.eval()
-
-            if self._clip_workflow is not None:
-                model = model.to(self._clip_workflow.device)
-
+            # Read from the bytes that were checked, not from the path again.
+            # The reader resolves only the names a state dict of tensors uses,
+            # so the file cannot call code (see utils/torch_checkpoint.py).
+            model = AestheticHead.from_state_dict(read_state_dict(weights), model_dim)
             ImageEmbeddingTask._aesthetic_model = model
             logger.info("ImageEmbeddingTask: Aesthetic model loaded.")
 
@@ -705,26 +729,8 @@ class ImageEmbeddingTask(BaseTask):
 
         aesthetic_scores = []
         if ImageEmbeddingTask._aesthetic_model is not None and len(embeddings):
-            # Local import (see _ensure_model): reaching here means the
-            # aesthetic model is already built, so torch is resident.
-            import torch
-
             try:
-                with torch.no_grad():
-                    model_param = next(ImageEmbeddingTask._aesthetic_model.parameters())
-                    emb_tensor = torch.from_numpy(embeddings).to(
-                        dtype=model_param.dtype,
-                        device=model_param.device,
-                    )
-
-                    scores = ImageEmbeddingTask._aesthetic_model(emb_tensor).squeeze()
-                    if scores.ndim == 0:
-                        scores = scores.unsqueeze(0)
-                    scores = scores.cpu().numpy()
-
-                    if scores.ndim == 0:
-                        scores = [float(scores)]
-                    aesthetic_scores = scores
+                aesthetic_scores = ImageEmbeddingTask._aesthetic_model(embeddings)
             except Exception as exc:
                 logger.error("ImageEmbeddingTask: Aesthetic scoring failed: %s", exc)
         inference_s = time.perf_counter() - inference_start

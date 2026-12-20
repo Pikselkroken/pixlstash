@@ -1,15 +1,18 @@
 import hashlib
 import io
+import json
 import logging
 import os
+import pickle
 import shutil
 import time
+import zipfile
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
 from huggingface_hub.errors import LocalEntryNotFoundError
 from PIL import Image as PILImage
 
@@ -17,6 +20,7 @@ from sqlmodel import Session, text
 
 from pixlstash.db_models import Picture
 from pixlstash.tagger_plugins.clip_service import (
+    CLIP_MODEL_NAME,
     CLIP_ONNX_REPO,
     CLIP_ONNX_REVISION,
     CLIP_TEXTUAL_FILE,
@@ -28,10 +32,12 @@ from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks import missing_image_embedding_finder as embedding_finder_module
 from pixlstash.tasks.image_embedding_task import (
+    AestheticHead,
     EmbeddingBackendError,
     ImageEmbeddingTask,
 )
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
+from pixlstash.utils.torch_checkpoint import CheckpointError, read_state_dict
 from pixlstash.vault import Vault
 from tests.utils import serve_bytes
 
@@ -658,6 +664,10 @@ def test_a_clip_that_fails_on_every_picture_alone_pauses_embedding(
         assert finder.find_task() is None, "embedding did not pause"
 
 
+class _OrtCudaOutOfMemory(RuntimeError):
+    """What ONNX Runtime's CUDA provider raises when the card is full."""
+
+
 class _ClipWithAFullGpu(_RecordingWorkflow):
     """Runs out of GPU memory on every batch, as a GPU another model fills."""
 
@@ -666,7 +676,10 @@ class _ClipWithAFullGpu(_RecordingWorkflow):
 
     def encode_images(self, images, tensors=None):
         super().encode_images(images, tensors)
-        raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2 GiB")
+        raise _OrtCudaOutOfMemory(
+            "[ONNXRuntimeError] : 1 : FAIL : CUDA failure 2: out of memory ; "
+            "GPU=0 ; expr=cudaMalloc((void**)&p, size);"
+        )
 
 
 def test_a_full_gpu_neither_sets_pictures_aside_nor_pauses_embedding(
@@ -691,7 +704,7 @@ def test_a_full_gpu_neither_sets_pictures_aside_nor_pauses_embedding(
         finder.on_task_complete(task, error)
         again = finder.find_task()
 
-    assert isinstance(error, torch.OutOfMemoryError), repr(error)
+    assert isinstance(error, _OrtCudaOutOfMemory), repr(error)
     assert [call["n"] for call in workflow.calls] == [2] * task.VRAM_OOM_ATTEMPTS
     assert again is not None, "embedding paused for a full GPU"
     assert again.params["picture_ids"] == [a_id, b_id]
@@ -776,13 +789,52 @@ def test_a_scorer_download_whose_file_cannot_be_created_warns_of_no_cleanup(
     ] == []
 
 
+_CHECKPOINTS_DIR = Path(__file__).parent / "regression" / "torch_checkpoints"
+
+
+def _linear4_head() -> AestheticHead:
+    """The ``linear4_pinned.pth`` fixture as a loaded head."""
+    state = read_state_dict((_CHECKPOINTS_DIR / "linear4_pinned.pth").read_bytes())
+    return AestheticHead.from_state_dict(state, 4)
+
+
+def test_the_aesthetic_scorer_gives_the_scores_torch_gave():
+    """Wrong if the scores stored in a library would change: the head read
+    without torch must score as ``torch.nn.Linear`` did, on the very file
+    PixlStash downloads."""
+    reference = json.loads(
+        (_CHECKPOINTS_DIR / "aesthetic_reference_scores.json").read_text()
+    )
+    weights = (_CHECKPOINTS_DIR / reference["file"]).read_bytes()
+    pinned = ImageEmbeddingTask.AESTHETIC_MODELS[CLIP_MODEL_NAME]
+    assert hashlib.sha256(weights).hexdigest() == pinned["sha256"]
+
+    head = AestheticHead.from_state_dict(read_state_dict(weights), pinned["dim"])
+    rng = np.random.default_rng(reference["embeddings_seed"])
+    embeddings = rng.standard_normal((4, 512)).astype(np.float32)
+    embeddings /= np.linalg.norm(embeddings, axis=1, keepdims=True)
+
+    scores = head(embeddings)
+    assert scores.shape == (4,)
+    np.testing.assert_allclose(scores, reference["scores"], rtol=0, atol=1e-5)
+    assert head(embeddings[:1]).shape == (1,), "one picture is one score"
+
+
+def test_a_scorer_file_of_the_wrong_shape_is_refused():
+    """Wrong if a head of another width loads and scores garbage."""
+    state = read_state_dict((_CHECKPOINTS_DIR / "linear4_pinned.pth").read_bytes())
+    with pytest.raises(CheckpointError, match="weight"):
+        AestheticHead.from_state_dict(state, 512)
+    with pytest.raises(CheckpointError):
+        AestheticHead.from_state_dict({**state, "extra": state["bias"]}, 4)
+
+
 def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
     monkeypatch, tmp_path
 ):
     """Wrong if one failed download leaves pictures unscored until a restart."""
     path = tmp_path / "scorer.pth"
-    weights = io.BytesIO()
-    torch.save(torch.nn.Linear(4, 1).state_dict(), weights)
+    weights = io.BytesIO((_CHECKPOINTS_DIR / "linear4_pinned.pth").read_bytes())
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
@@ -815,7 +867,7 @@ _CALLS_FROM_SCORER_FILE = []
 
 def _call_from_scorer_file():
     _CALLS_FROM_SCORER_FILE.append(True)
-    return torch.nn.Linear(4, 1).state_dict()
+    return {"weight": np.zeros((1, 4), np.float32), "bias": np.zeros(1, np.float32)}
 
 
 class _ScorerFileThatCalls:
@@ -825,11 +877,12 @@ class _ScorerFileThatCalls:
 
 def test_a_scorer_file_cannot_call_code_when_it_is_loaded(monkeypatch, tmp_path):
     """Wrong if loading the scorer file can call any function it names."""
-    # This variable turns weights-only loading off for every torch.load call
-    # that does not pass weights_only itself.
-    monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    # The layout torch.save writes, with a pickle that names a function. Any
+    # reader that unpickles it unrestricted calls it and loads a valid head.
     path = tmp_path / "scorer.pth"
-    torch.save(_ScorerFileThatCalls(), path)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("archive/data.pkl", pickle.dumps(_ScorerFileThatCalls()))
+        archive.writestr("archive/version", "3\n")
     _CALLS_FROM_SCORER_FILE.clear()
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
@@ -856,9 +909,8 @@ def test_a_scorer_file_with_the_wrong_hash_is_refused_and_replaced(
 ):
     """Wrong if a scorer file that does not match its pin is loaded or kept."""
     path = tmp_path / "scorer.pth"
-    pinned, wrong = io.BytesIO(), io.BytesIO()
-    torch.save(torch.nn.Linear(4, 1).state_dict(), pinned)
-    torch.save(torch.nn.Linear(4, 1).state_dict(), wrong)
+    pinned = io.BytesIO((_CHECKPOINTS_DIR / "linear4_pinned.pth").read_bytes())
+    wrong = io.BytesIO((_CHECKPOINTS_DIR / "linear4_other.pth").read_bytes())
     pin = hashlib.sha256(pinned.getvalue()).hexdigest()
     path.write_bytes(wrong.getvalue())
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
@@ -896,7 +948,7 @@ def test_a_picture_with_an_embedding_is_embedded_again_only_to_be_scored(
     monkeypatch.setattr(
         ImageEmbeddingTask,
         "_aesthetic_model",
-        torch.nn.Linear(4, 1) if scorer_loaded else None,
+        _linear4_head() if scorer_loaded else None,
     )
     monkeypatch.setattr(
         ImageEmbeddingTask,
@@ -972,7 +1024,7 @@ def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
     completion lands while the next sweep reads its candidates."""
     PILImage.new("RGB", (32, 24), "blue").save(tmp_path / "a.png")
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
-    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", torch.nn.Linear(4, 1))
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", _linear4_head())
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
 
     class _NanWorkflow(_RecordingWorkflow):
