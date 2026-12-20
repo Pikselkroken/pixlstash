@@ -456,3 +456,19 @@ describe("rapid lightbox deletes", () => {
     expect(apiDelete).not.toHaveBeenCalled();
   });
 });
+
+describe("removing a picture's share links", () => {
+  it("says so when the server refuses", async () => {
+    await prepareGrid();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    apiDelete.mockReset().mockRejectedValue(new Error("Library is busy"));
+    wrapper.vm.$.setupState.revokeSharesPending = { pictureId: 1 };
+
+    await wrapper.vm.$.setupState.confirmRevokePictureShares();
+
+    expect(apiDelete).toHaveBeenCalledTimes(1);
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "revoke-shares"),
+    ).toMatchObject({ level: "error" });
+  });
+});

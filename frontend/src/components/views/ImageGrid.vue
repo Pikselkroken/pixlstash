@@ -9651,6 +9651,10 @@ async function confirmRevokePictureShares() {
     sharedPictureIds.value = next;
   } catch (e) {
     console.error("[ImageGrid] Failed to revoke picture shares", e);
+    noticeStore.error(
+      `Couldn't remove the shares. Existing links may still work. ${errorDetail(e)}`,
+      { key: "revoke-shares" },
+    );
   }
 }
 

@@ -90,9 +90,10 @@ vi.mock("vue-router", async () => {
   };
 });
 
-import { isReadOnly, sessionContext } from "../../utils/apiClient";
+import { apiClient, isReadOnly, sessionContext } from "../../utils/apiClient";
 import { useSidebarRefresh } from "../../composables/useSidebarRefresh";
 import { useFilterStore } from "../../stores/useFilterStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import unknownPerson from "../../assets/unknown-person.png";
@@ -663,5 +664,23 @@ describe("character thumbnail object URLs", () => {
     expect(shownThumbnail(wrapper, GRACE.name)).toBe(unknownPerson);
     watched = null;
     wrapper.unmount();
+  });
+});
+
+describe("removing a person's share links", () => {
+  it("says so when the server refuses", async () => {
+    const wrapper = await mountSidebar();
+    apiClient.delete.mockRejectedValueOnce(new Error("Library is busy"));
+    wrapper.vm.$.setupState.revokeSharesPending = {
+      resourceType: "character",
+      resourceId: ADA.id,
+      label: ADA.name,
+    };
+
+    await wrapper.vm.$.setupState.confirmRevokeShares();
+
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "revoke-shares"),
+    ).toMatchObject({ level: "error" });
   });
 });
