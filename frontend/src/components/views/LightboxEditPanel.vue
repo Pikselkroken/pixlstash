@@ -538,8 +538,12 @@
     </template>
 
     <!-- The footer, Run at the very bottom. Detail faces is a quick change, so
-         it also works with no edit workflow to run: its button shows then too. -->
-    <div v-if="formShown || facePicking" class="edit-foot">
+         it also works with no edit workflow to run: its button shows then too.
+         So does Skin, whose selection is undone here. -->
+    <div
+      v-if="formShown || facePicking || (nothingToRun && shownWhat === 'skin')"
+      class="edit-foot"
+    >
       <p v-if="submitError && shownWhat === 'change'" class="edit-note" role="alert">
         {{ submitError }}
       </p>
