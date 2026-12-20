@@ -440,7 +440,10 @@ def find_pictures_by_text(
             else candidate_ids & project_candidate_ids
         )
 
-    if request.query_params.keys() - _NOT_LISTING_FILTERS - _SEARCH_SCOPE_KEYS:
+    # With a set, the branch above leaves the person out; the listing takes both.
+    if (set_filter_ids and character_id is not None) or (
+        request.query_params.keys() - _NOT_LISTING_FILTERS - _SEARCH_SCOPE_KEYS
+    ):
         listed_ids = set(
             select_pictures_for_listing(
                 server=server,

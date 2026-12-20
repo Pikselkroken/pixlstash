@@ -1314,6 +1314,10 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
         views = {
             "set": ([("set_id", set_id)], [scored, in_person]),
             "person": ([("character_id", char_id)], [in_person]),
+            "person in a set": (
+                [("set_id", set_id), ("character_id", char_id)],
+                [in_person],
+            ),
             "project": ([("project_id", project_id)], [scored]),
             "min score": ([("min_score", 3)], [scored]),
             "max score": ([("max_score", 4)], [in_person]),
