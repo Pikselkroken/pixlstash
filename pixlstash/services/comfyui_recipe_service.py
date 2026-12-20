@@ -33,6 +33,7 @@ from typing import Any, Callable
 import requests
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.comfyui_ui_graph import control_by_name
 from pixlstash.services.workflow_hash import (
     MODEL_EXTENSIONS,
     SHELF_ID_FIELD,
@@ -1206,7 +1207,9 @@ def detect_seed_targets(prompt_graph: dict, object_info: dict) -> list[dict]:
     covers core samplers and every custom node pack for free, with no list to
     maintain. Both serialisations count: legacy nodes emit ``true``, V3-schema
     nodes emit the string ``"fixed"`` / ``"randomize"``, so truthiness is the
-    test, not identity.
+    test, not identity. Most packs (Impact's ``FaceDetailer``, rgthree's
+    ``Seed``) declare no flag, and the frontend then goes by the input's name
+    (:func:`control_by_name`), so this does too.
 
     :data:`SEED_PASSTHROUGH_CLASSES` are the exception and are reached **only**
     by following a link from a real seed consumer. ``PrimitiveInt`` carries
@@ -1242,7 +1245,9 @@ def detect_seed_targets(prompt_graph: dict, object_info: dict) -> list[dict]:
             type_field, opts = found
             if type_field != "INT":
                 continue
-            if not opts.get("control_after_generate"):
+            if not opts.get("control_after_generate") and not control_by_name(
+                field, type_field, opts
+            ):
                 continue
             if isinstance(value, bool):
                 continue
