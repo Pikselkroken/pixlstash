@@ -103,18 +103,34 @@ VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
 # hold changes, and none written by an earlier version is served.
 # "_watermarked" renders could be unmarked (#3047); "_watermarked-v2" and
 # "_oriented" ones could keep an orientation in their XMP or EXIF text, or
-# drop the EXIF (#3023, #3117).
-WATERMARK_CACHE_SUFFIX = "_watermarked-v3"
-ORIENTED_CACHE_SUFFIX = "_oriented-v2"
+# drop the EXIF (#3023, #3117); "_watermarked-v3" and "_oriented-v2" ones could
+# lose the colour profile.
+WATERMARK_CACHE_SUFFIX = "_watermarked-v4"
+ORIENTED_CACHE_SUFFIX = "_oriented-v3"
 #: Every suffix a cached render has been written under. Only the first two are
 #: served; renders under the others stay on disk from earlier versions.
 RENDER_CACHE_SUFFIXES = (
     WATERMARK_CACHE_SUFFIX,
     ORIENTED_CACHE_SUFFIX,
+    "_watermarked-v3",
     "_watermarked-v2",
     "_watermarked",
+    "_oriented-v2",
     "_oriented",
 )
+
+
+def rgb_icc_profile(info: dict) -> Optional[bytes]:
+    """The colour profile in a Pillow image's *info*, to save an RGB copy with.
+
+    None when there is none, or when it describes CMYK or grey: the copy's
+    pixels are RGB by then, which such a profile would misdescribe.
+    """
+    icc_profile = info.get("icc_profile")
+    # Bytes 16-19 of an ICC header name the colour space of the pixels.
+    if icc_profile and icc_profile[16:20] == b"RGB ":
+        return icc_profile
+    return None
 
 
 class _PngStreamSkippingLargeText(PngImagePlugin.PngStream):

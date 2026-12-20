@@ -258,10 +258,10 @@ def test_our_own_thumbnails_are_not_counted_or_sampled():
 
 
 def test_a_read_of_the_library_leaves_out_the_renders_cached_there():
-    """The picture route caches `<stem>_oriented-v2<ext>` beside a picture in
+    """The picture route caches `<stem>_oriented-v3<ext>` beside a picture in
     the library's own folder, and the import there skips it. In a reference
     folder a file with that name is the owner's, and the scan indexes it."""
-    with _tree({"": [], "shoot": [*_CAPTIONED, "a_oriented-v2.jpg"]}) as root:
+    with _tree({"": [], "shoot": [*_CAPTIONED, "a_oriented-v3.jpg"]}) as root:
         library = FolderStructureRead(root, in_library=True).run()
         reference = FolderStructureRead(root).run()
 
