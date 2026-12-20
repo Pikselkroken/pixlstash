@@ -800,7 +800,7 @@ def test_a_last_frame_without_a_time_keeps_the_frames_before_it(tmp_path):
         cap.release()
     assert [n for n, _ in frames] == [0, 9, 18, 29]
     for n, frame in frames:
-        assert abs(_mean(frame) - _shade(n)) < 4, (n, _mean(frame))
+        assert abs(frame.mean() - _shade(n)) < 4, (n, frame.mean())
 
 
 class _UntimedLong:
