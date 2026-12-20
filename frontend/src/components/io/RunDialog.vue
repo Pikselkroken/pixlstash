@@ -2617,6 +2617,9 @@ const recipePins = computed(() =>
     : [],
 );
 
+/** A pin's file, or its digest where it names the model by that. */
+const pinName = (pin) => pin?.filename ?? pin?.sha256;
+
 /**
  * The checkpoint the recipe names: the saved recipe's pin, else the picture's
  * own, else the default's. The row stands for every loader of its file, so a
@@ -2624,9 +2627,8 @@ const recipePins = computed(() =>
  */
 const checkpointNamed = computed(() => {
   const pinned = new Set(
-    checkpointModels.value.map(
-      (model) =>
-        recipePins.value.find((pin) => pin.address === model.address)?.filename,
+    checkpointModels.value.map((model) =>
+      pinName(recipePins.value.find((pin) => pin.address === model.address)),
     ),
   );
   const own =
@@ -2659,10 +2661,14 @@ function setCheckpoint(raw, typed = true) {
 const checkpointRunModels = computed(() =>
   checkpointModel.value && checkpointValue.value && !checkpointFiles.value
     ? // Every loader of the one file: two loaders of it read as one row.
-      checkpointModels.value.map((model) => ({
-        address: model.address,
-        filename: checkpointValue.value,
-      }))
+      checkpointModels.value.map((model) =>
+        // A recipe's pin by digest goes back as a digest, not as a file name.
+        recipePins.value.some(
+          (pin) => pin.sha256 && pin.sha256 === checkpointValue.value,
+        )
+          ? { address: model.address, sha256: checkpointValue.value }
+          : { address: model.address, filename: checkpointValue.value },
+      )
     : [],
 );
 /**
@@ -2674,7 +2680,7 @@ const checkpointRunModels = computed(() =>
 const runModels = computed(() => {
   const row = checkpointRunModels.value;
   const shown = (pin) =>
-    pin.filename === checkpointNamed.value &&
+    pinName(pin) === checkpointNamed.value &&
     row.some((model) => model.address === pin.address);
   const models = recipePins.value.filter((pin) => !shown(pin));
   return over(over({ models: row }, { models }), { models: runChanges.value.models })

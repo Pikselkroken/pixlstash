@@ -2158,6 +2158,16 @@ describe("the body it sends", () => {
       ]);
     });
 
+    it("shows a checkpoint pinned by its digest, and the default can take its place", async () => {
+      const digest = { address: CKPT, sha256: "a".repeat(64) };
+      const wrapper = await openPinned([digest]);
+      expect(wrapper.vm.checkpointValue).toBe(digest.sha256);
+      wrapper.vm.setCheckpoint("default.safetensors");
+      expect(wrapper.vm.runModels).toEqual([
+        { address: CKPT, filename: "default.safetensors" },
+      ]);
+    });
+
     it("runs a checkpoint pinned for one of two loaders on that loader only", async () => {
       const second = { address: "core:ckpt2/ckpt_name", filename: "default.safetensors" };
       const wrapper = await openPinned([PIN], [{ ...second, kind: "checkpoint" }]);
