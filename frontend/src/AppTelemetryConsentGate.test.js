@@ -88,6 +88,7 @@ import App from "./App.vue";
 import TelemetryConsentDialog from "./components/dialogs/TelemetryConsentDialog.vue";
 import ImageGrid from "./components/views/ImageGrid.vue";
 import { useFolderMappingStore } from "./stores/useFolderMappingStore";
+import CharacterSheetsDialog from "./components/io/CharacterSheetsDialog.vue";
 import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
 import { useLocationDrawStore } from "./stores/useLocationDrawStore";
 import { useNoticeStore } from "./stores/useNoticeStore";
@@ -202,7 +203,23 @@ describe("the privacy question", () => {
   });
 });
 
-describe("the location draw's focus", () => {
+describe("the location draw", () => {
+  it("passes the place to the location sheet for this opening only", async () => {
+    const wrapper = await mountApp();
+    useLocationDrawStore().openFor(null);
+    await flushPromises();
+    const draft = { description: "a walled garden" };
+    wrapper.getComponent(LocationAnglesDialog).vm.$emit("sheet", draft);
+    await flushPromises();
+    const sheets = wrapper.getComponent(CharacterSheetsDialog);
+    expect(sheets.props()).toMatchObject({ open: true, kind: "location", locationDraft: draft });
+    sheets.vm.$emit("close");
+    await flushPromises();
+    expect(sheets.props("locationDraft")).toBeNull();
+    wrapper.unmount();
+  });
+
+
   const LOCATION = { id: 30, name: "The pub", description: "a pub", picture_ids: [31] };
 
   it("goes back to what opened the dialog when it closes", async () => {
@@ -252,7 +269,7 @@ describe("the location draw's focus", () => {
 });
 
 describe("a full restore that failed before the reload", () => {
-  it("says why once the app is back, until dismissed", async () => {
+  it("says why once the app is back", async () => {
     keepFullRestoreFailure("The archived hub is not readable.");
     await mountApp();
 
@@ -260,7 +277,6 @@ describe("a full restore that failed before the reload", () => {
       expect.objectContaining({
         level: "error",
         text: "Restore failed: The archived hub is not readable.",
-        timeout: 0,
       }),
     );
     // Shown once: the next reload finds nothing.

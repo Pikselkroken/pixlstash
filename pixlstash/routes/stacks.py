@@ -28,6 +28,7 @@ from pixlstash.services.stack_membership import (
 )
 from pixlstash.database import DBPriority
 from pixlstash.db_models.user import User
+from pixlstash.event_types import EventType
 from pixlstash.stacking import (
     DEFAULT_STACK_COVER_ORDER,
     lead_with_a_still,
@@ -43,6 +44,7 @@ from pixlstash.scoring import (
     prepare_smart_score_inputs,
 )
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
+from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.request_origin import require_client_batch_id
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.service.filter_helpers import (
@@ -609,7 +611,7 @@ def create_router(server) -> APIRouter:
         ids = []
         for raw_id in raw_ids:
             try:
-                ids.append(int(raw_id))
+                ids.append(json_id(raw_id))
             except (TypeError, ValueError):
                 raise HTTPException(
                     status_code=400,
@@ -630,6 +632,15 @@ def create_router(server) -> APIRouter:
             .order_by(stack_position_order, Picture.stack_position, Picture.id)
         ).all()
 
+    def _live_member_ids(pictures: list[Picture]) -> list[int]:
+        """The member ids a stack response names: live ones, in order.
+
+        A scrapheaped member keeps its ``stack_id`` and its position, but
+        ``/stacks/{id}/pictures`` leaves it out. Naming it here gave the client
+        a count it could never match against the members it shows.
+        """
+        return [pic.id for pic in pictures if not pic.deleted]
+
     def _scope_sees_stack(request: Request, stack_id: int) -> bool:
         """Whether a resource-scoped token holds two live members of the stack.
 
@@ -648,7 +659,7 @@ def create_router(server) -> APIRouter:
                 .limit(1)
             ).first()
 
-        return server.vault.db.run_task(fetch_member) is not None
+        return server.vault.db.run_immediate_read_task(fetch_member) is not None
 
     def _stack_payload(stack, pictures, scope_allowed: set[int] | None) -> dict:
         """The stack row and its ordered member ids, as the reader may see them.
@@ -659,7 +670,7 @@ def create_router(server) -> APIRouter:
         and ``created_at`` can predate every member the grant shows.
         """
         payload = safe_model_dict(stack)
-        payload["picture_ids"] = [pic.id for pic in pictures]
+        payload["picture_ids"] = _live_member_ids(pictures)
         if scope_allowed is not None:
             payload["name"] = None
             payload["created_at"] = None
@@ -785,6 +796,79 @@ def create_router(server) -> APIRouter:
         """
         normalize_stack_positions(session, stack_id)
 
+    def _announce(context: dict, picture_ids, fields: list[str]) -> None:
+        """Send one ``CHANGED_PICTURES`` event naming the *fields* that changed."""
+        if not picture_ids:
+            return
+        server.vault.notify(
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": sorted({int(pid) for pid in picture_ids}),
+                "origin_client_id": context["origin_client_id"],
+                "change_kind": "updated",
+                "fields": fields,
+                "source": context["source"],
+            },
+        )
+
+    def _announce_membership_change(context: dict, picture_ids) -> None:
+        """Tell every open tab that these pictures' stacks changed.
+
+        ``stack_count`` is the badge, which only the listing computes.
+        ``stack_id`` says the membership moved: pictures joined or left a
+        stack, or a stack was made, merged or dissolved. A badge patch cannot
+        show that, because cards have to appear or fold away, so a tab that did
+        not make the change re-reads its grid. The acting tab re-reads it
+        itself.
+        """
+        _announce(context, picture_ids, ["stack_count", "stack_id"])
+
+    def _announce_set_ids(context: dict, picture_ids) -> None:
+        """Name the pictures whose sets a stacking may have changed.
+
+        Stacking gives every member the union of the stack's sets, and a card's
+        set tabs read ``set_ids``, which only the listing carries. The grid
+        re-reads those for the named cards (#3701).
+        """
+        _announce(context, picture_ids, ["set_ids"])
+
+    def _record_reorder(
+        request: Request, work, stack_id: int, *args
+    ) -> list[int] | None:
+        """Run a reorder as one undoable operation and tell the other tabs.
+
+        *work* returns the stack's ids in order, or ``None`` for a stack that is
+        gone. Every member is captured, Scrapheap ones included, because
+        normalizing renumbers those too. ``stack_position`` is the field of a
+        change that moved nothing in or out: the acting tab already shows it.
+        """
+
+        def summary(_before, after):
+            new_cover = any(
+                facets.get(operation_log_service.FACET_STACK, {}).get("position") == 0
+                for facets in after.values()
+            )
+            return "Changed the cover of a stack" if new_cover else "Reordered a stack"
+
+        context = operation_log_service.request_context(request)
+        ordered_ids, operation = operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            work,
+            stack_id,
+            *args,
+            op_type="stacks.reorder",
+            picture_ids=[],
+            resolve_picture_ids=lambda session: session.exec(
+                select(Picture.id).where(Picture.stack_id == stack_id)
+            ).all(),
+            summary=summary,
+            **context,
+        )
+        server.vault.likeness_rankings.clear()
+        if operation is not None:
+            _announce(context, ordered_ids, ["stack_position"])
+        return ordered_ids
+
     @router.get(
         "/stacks/{stack_id}",
         summary="Get stack details",
@@ -802,7 +886,7 @@ def create_router(server) -> APIRouter:
             pictures = _fetch_stack_pictures(session, stack_id)
             return stack, pictures
 
-        stack, pictures = server.vault.db.run_task(fetch_stack, stack_id)
+        stack, pictures = server.vault.db.run_immediate_read_task(fetch_stack, stack_id)
         if not stack:
             raise HTTPException(status_code=404, detail="Stack not found")
 
@@ -875,7 +959,7 @@ def create_router(server) -> APIRouter:
             )
             return select_fields, pictures
 
-        select_fields, pictures = server.vault.db.run_task(
+        select_fields, pictures = server.vault.db.run_immediate_read_task(
             fetch_stack_pictures,
             stack_id,
             fields,
@@ -935,7 +1019,7 @@ def create_router(server) -> APIRouter:
         if scope_allowed is not None and picture_id not in scope_allowed:
             raise HTTPException(status_code=404, detail="Stack not found")
 
-        stack_id, stack, pictures = server.vault.db.run_task(
+        stack_id, stack, pictures = server.vault.db.run_immediate_read_task(
             fetch_stack_for_picture, picture_id
         )
         if not stack_id or not stack:
@@ -1140,7 +1224,12 @@ def create_router(server) -> APIRouter:
             session.flush()
             if stack.id is None:
                 raise HTTPException(status_code=500, detail="Failed to create stack")
-            return stack.id
+            # Every row of the resulting stack: the requested pictures plus
+            # every member, Scrapheap ones included, of each stack merged in.
+            changed_ids = session.exec(
+                select(Picture.id).where(Picture.stack_id == stack.id)
+            ).all()
+            return stack.id, changed_ids
 
         def fetch_stack_payload(session: Session, stack_id_value: int) -> dict:
             stack = session.get(PictureStack, stack_id_value)
@@ -1151,7 +1240,8 @@ def create_router(server) -> APIRouter:
         # Stacking is stack-atomic: a merge moves every member of the pictures'
         # pre-existing stacks and reconciles the whole stack's set/project
         # membership, so the snapshot has to cover those siblings too.
-        stack_id, _operation = operation_log_service.run_recorded_metadata_task(
+        context = operation_log_service.request_context(request)
+        (stack_id, changed_ids), _ = operation_log_service.run_recorded_metadata_task(
             server.vault,
             create_or_assign_stack,
             picture_ids,
@@ -1159,14 +1249,18 @@ def create_router(server) -> APIRouter:
             op_type="stacks.create",
             picture_ids=picture_ids,
             expand_stacks=True,
+            # A merge moves the Scrapheap members of every stack it takes in.
+            expand_stacks_include_deleted=True,
             summary=f"Stacked {len(picture_ids)} picture(s)",
-            **operation_log_service.request_context(request),
+            **context,
         )
+        _announce_membership_change(context, changed_ids)
+        _announce_set_ids(context, changed_ids)
         server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = server.vault.db.run_task(fetch_stack_payload, stack_id)
-        payload["picture_ids"] = [pic.id for pic in pictures]
+        payload["picture_ids"] = _live_member_ids(pictures)
         return payload
 
     @router.patch(
@@ -1215,11 +1309,10 @@ def create_router(server) -> APIRouter:
 
             stack.updated_at = datetime.now(timezone.utc)
             session.add(stack)
-            session.commit()
+            session.flush()
             return ordered_ids
 
-        result = server.vault.db.run_task(update_stack_order, stack_id, unique_ids)
-        server.vault.likeness_rankings.clear()
+        result = _record_reorder(request, update_stack_order, stack_id, unique_ids)
         if result is None:
             raise HTTPException(status_code=404, detail="Stack not found")
         return {"stack_id": stack_id, "picture_ids": result}
@@ -1308,9 +1401,13 @@ def create_router(server) -> APIRouter:
         stack = server.vault.db.run_task(add_members, stack_id, picture_ids)
         server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
+        context = operation_log_service.request_context(request)
+        member_ids = [*picture_ids, *(pic.id for pic in pictures)]
+        _announce_membership_change(context, member_ids)
+        _announce_set_ids(context, member_ids)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = safe_model_dict(stack)
-        payload["picture_ids"] = [pic.id for pic in pictures]
+        payload["picture_ids"] = _live_member_ids(pictures)
         return payload
 
     @router.delete(
@@ -1359,6 +1456,11 @@ def create_router(server) -> APIRouter:
             enforce_stack_detach_not_locked(
                 session, stack_id, "remove pictures from a locked stack"
             )
+            # Read before the change: the compaction below renumbers every row,
+            # Scrapheap ones included, and a dissolve clears them all.
+            changed_ids = session.exec(
+                select(Picture.id).where(Picture.stack_id == stack_id)
+            ).all()
 
             picture_scope = scope_id_subquery(
                 session, picture_ids, name="_pixlstash_stack_route_picture_ids"
@@ -1393,7 +1495,7 @@ def create_router(server) -> APIRouter:
                     session.add(pic)
                 session.delete(stack)
                 session.flush()
-                return None
+                return None, changed_ids
 
             # Compact to close gaps left by the removed pictures.
             _compact_stack_positions_in_session(session, stack_id)
@@ -1401,7 +1503,7 @@ def create_router(server) -> APIRouter:
             stack.updated_at = datetime.now(timezone.utc)
             session.add(stack)
             session.flush()
-            return stack
+            return stack, changed_ids
 
         # Expanding to the whole stack is what makes the dissolve branch
         # reversible: when one or fewer members remain the stack row is deleted
@@ -1415,7 +1517,8 @@ def create_router(server) -> APIRouter:
         # snapshot, those changes are simply not undoable. `mixed_stack_service.
         # _apply_removal` passes `include_deleted=True` for exactly this hazard;
         # this route now agrees with its sibling.
-        stack, _operation = operation_log_service.run_recorded_metadata_task(
+        context = operation_log_service.request_context(request)
+        (stack, changed_ids), _ = operation_log_service.run_recorded_metadata_task(
             server.vault,
             remove_members,
             stack_id,
@@ -1425,8 +1528,9 @@ def create_router(server) -> APIRouter:
             expand_stacks=True,
             expand_stacks_include_deleted=True,
             summary=f"Unstacked {len(picture_ids)} picture(s)",
-            **operation_log_service.request_context(request),
+            **context,
         )
+        _announce_membership_change(context, changed_ids)
         server.vault.likeness_rankings.clear()
         if stack is None:
             return {"status": "success", "stack_id": None, "picture_ids": picture_ids}
@@ -1476,11 +1580,13 @@ def create_router(server) -> APIRouter:
                     status_code=404, detail="Picture not found in stack"
                 )
 
-            # Fetch all members in current stack order.
+            # Fetch all members in current stack order, Scrapheap ones last:
+            # the caller counts the position among the members it can see.
             all_pics = session.exec(
                 select(Picture)
                 .where(Picture.stack_id == stack_id_value)
                 .order_by(
+                    Picture.deleted,
                     case(
                         (Picture.stack_position.is_(None), 1),
                         else_=0,
@@ -1508,7 +1614,7 @@ def create_router(server) -> APIRouter:
 
             stack.updated_at = datetime.now(timezone.utc)
             session.add(stack)
-            session.commit()
+            session.flush()
             return [
                 p.id
                 for p in sorted(
@@ -1516,10 +1622,9 @@ def create_router(server) -> APIRouter:
                 )
             ]
 
-        ordered_ids = server.vault.db.run_task(
-            update_member_position, stack_id, picture_id, position
+        ordered_ids = _record_reorder(
+            request, update_member_position, stack_id, picture_id, position
         )
-        server.vault.likeness_rankings.clear()
         return {"stack_id": stack_id, "picture_ids": ordered_ids}
 
     # ── Keep cover only (docs/design/keep-cover-only.md) ─────────────────────

@@ -1,8 +1,8 @@
 <template>
   <!-- A concept's picture: its real screenshot of the Demo Data library
        (frontend/e2e/screenshots/guide.spec.js). New in 2.x is a mosaic of its
-       headlines' shots. A concept with no shot yet, Studio while it is
-       unstable, draws its icon on a plain tile. -->
+       headlines' shots. A concept with no shot yet draws its icon on a
+       plain tile. -->
   <div class="gil" :class="{ 'gil--grey': grey }">
     <div v-if="mosaic.length" class="gil-mosaic" aria-hidden="true">
       <img v-for="src in mosaic" :key="src" :src="src" alt="" loading="lazy" />

@@ -21,13 +21,16 @@
  *   • Steps that have been undone stay visible, struck through, until a new
  *     action supersedes them.
  *
- * Keyboard: the list is a real listbox-style menu of buttons in tab order, and
- * the preview follows focus as well as hover, so a keyboard user sees the same
+ * Keyboard: the list is buttons in tab order, and ArrowDown/ArrowUp, Home and
+ * End also move between them, so a long history is not one Tab per row. The
+ * preview follows focus as well as hover, so a keyboard user sees the same
  * range a mouse user does.
  */
 import { computed, nextTick, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 
 import { isReadOnly } from "../../utils/apiClient";
+import { onMenuKeydown } from "../../utils/menuKeyboard";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import {
   formatOperationTime,
@@ -35,6 +38,7 @@ import {
   summarizeOperation,
   useOperationStore,
 } from "../../stores/useOperationStore";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import {
   isApplePlatform,
   redoKeyHint,
@@ -42,6 +46,8 @@ import {
 } from "../../utils/shortcutHints";
 
 const store = useOperationStore();
+const userPrefs = useUserPrefsStore();
+const router = useRouter();
 
 const menuOpen = ref(false);
 /**
@@ -172,7 +178,7 @@ function rowLabel(op) {
 }
 
 function rowTime(op) {
-  return formatOperationTime(op?.created_at);
+  return formatOperationTime(op?.created_at, userPrefs.dateFormat);
 }
 
 function onUndo() {
@@ -198,6 +204,12 @@ async function onPick(row) {
 }
 
 /**
+ * The operation ids an undo refusal asked History to open on, held until the
+ * popover's rows are in the DOM, then cleared.
+ */
+let recoveryIds = null;
+
+/**
  * The popover is opened long after mount, and Vuetify keeps menu content in the
  * DOM once it has been opened, so the read is driven by the open flag rather
  * than by `onMounted` - otherwise the list would show whatever the stack looked
@@ -205,13 +217,75 @@ async function onPick(row) {
  */
 watch(menuOpen, async (isOpen) => {
   previewId.value = null;
-  if (!isOpen) return;
+  if (!isOpen) {
+    recoveryIds = null;
+    return;
+  }
   store.refresh({ narrate: false });
   await nextTick();
+  if (recoveryIds) {
+    focusRecoveryStep();
+    return;
+  }
   // Focus the newest undoable step so the popover is operable from the keyboard
   // the moment it opens.
   listEl.value?.querySelector?.("button.uc-row--past")?.focus?.();
 });
+
+/**
+ * Focus, and so preview, the step an undo refusal named: the range "undo back
+ * to it" would take, ready for one Enter. The deepest row of the step's ids,
+ * so a bulk action shown as several rows is covered whole. A step older than
+ * the popover's list falls back to the newest row.
+ */
+function focusRecoveryStep() {
+  const ids = new Set(recoveryIds ?? []);
+  recoveryIds = null;
+  let index = -1;
+  past.value.forEach((op, at) => {
+    if (ids.has(op?.id)) index = at;
+  });
+  const buttons = listEl.value?.querySelectorAll?.("button.uc-row--past") ?? [];
+  const target = buttons[index >= 0 ? index : 0];
+  target?.focus?.();
+  if (index >= 0) previewId.value = past.value[index].id;
+}
+
+/**
+ * Act on the store's recovery hand-off: the action on an "undo not on its own"
+ * notice. History opens on the step; the Scrapheap opens as a view.
+ */
+watch(
+  () => store.recoveryRequest,
+  async (request) => {
+    if (!request) return;
+    if (request.kind === "scrapheap") {
+      try {
+        await router?.push({ name: "scrapheap" });
+      } catch (e) {
+        console.warn("UndoControl: could not open the Scrapheap", e);
+      }
+      return;
+    }
+    if (request.kind !== "history") return;
+    recoveryIds = request.operationIds ?? [];
+    if (!menuOpen.value) {
+      menuOpen.value = true;
+      return;
+    }
+    await nextTick();
+    focusRecoveryStep();
+  },
+);
+
+// The notice's Open asks for the list. The lightbox mounts a second control
+// over the grid's, but its own notice has no Open.
+watch(
+  () => store.historyRequests,
+  () => {
+    menuOpen.value = true;
+  },
+);
 
 defineExpose({
   /** Open the History popover (for a future menu/command-palette entry). */
@@ -283,7 +357,11 @@ defineExpose({
               }}</span
             >
           </div>
-          <div ref="listEl" class="uc-list">
+          <div
+            ref="listEl"
+            class="uc-list"
+            @keydown="onMenuKeydown($event, '.uc-row')"
+          >
             <p v-if="isReadOnly" class="uc-empty">
               History is only available in your own library. There, every change
               is listed here newest first, and you can step back to any of them.
@@ -463,17 +541,19 @@ defineExpose({
    Both host bars name their container `toolbar`, so these steps degrade
    identically everywhere the control mounts. Undo itself NEVER hides: the
    recovery control stays a single visible target at every width, which is
-   also what keeps the "Changed elsewhere" warning surfaced. The hidden
-   History popover stays reachable through the hosts' ⋯ "History…" row, which
-   calls the exposed openHistory(). ─────────────────────────────────────── */
+   also what keeps the "Changed elsewhere" warning surfaced. No host offers a
+   History row, so at this width the popover opens only from an action
+   receipt's Open; undo, redo and their shortcuts remain. ────── */
 @container toolbar (max-width: 480px) {
   .uc-btn--chevron {
     display: none;
   }
 }
 
+/* `.uc` raises this above the global `.bar-btn.bar-btn--icon { display: flex }`
+   in App.css, which has the same specificity and loads later. */
 @container toolbar (max-width: 420px) {
-  .uc-btn--redo {
+  .uc .uc-btn--redo {
     display: none;
   }
 }

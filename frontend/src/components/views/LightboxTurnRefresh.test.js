@@ -49,10 +49,13 @@ enableAutoUnmount(afterEach);
 // tests move it the way a rotate and its undo do.
 let metadataOrientation = 6;
 const getMock = vi.fn(async (url) => {
+  if (typeof url === "string" && url.includes("/skin-detail/original")) {
+    return { data: null };
+  }
   if (typeof url === "string" && url.includes("/metadata")) {
     return {
       data: {
-        id: 7,
+        id: Number(url.match(/pictures\/(\d+)/)?.[1] ?? 7),
         format: "jpg",
         orientation: metadataOrientation,
         tags: [],
@@ -264,5 +267,97 @@ describe("the open lightbox follows a turn made elsewhere", () => {
     await flush();
 
     expect(getMock.mock.calls.length).toBe(before);
+  });
+
+  // A reopened socket replays none of the frames above, and its signal names no
+  // picture.
+  it("re-reads the open picture when the live stream reopens", async () => {
+    const wrapper = await openLightboxOnCard7();
+    const detectionsBefore = callsMatching("/detections");
+    const facesBefore = callsMatching("/faces");
+
+    metadataOrientation = 1;
+    await wrapper.setProps({ resync: { key: 1 } });
+    await flush();
+    await flush();
+
+    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+    expect(callsMatching("/detections")).toBeGreaterThan(detectionsBefore);
+    expect(callsMatching("/faces")).toBeGreaterThan(facesBefore);
+  });
+});
+
+describe("a picture's new pixels", () => {
+  // A redraw rewrites a picture under the same id: the pixels signal gives the full picture a `p=` stamp, so the
+  // browser reads it again. Stepping between pictures must stamp none of them, or every step refetches.
+  it("are fetched again for that picture only, never for a step to another", async () => {
+    const card = (id, thumb) => ({
+      id,
+      format: "jpg",
+      orientation: 1,
+      tags: [],
+      thumbnail: `http://test/thumbnails/${id}.webp?v=${thumb}`,
+    });
+    metadataOrientation = 1;
+    const wrapper = mount(Lightbox, {
+      props: {
+        open: false,
+        initialImageId: 7,
+        allImages: [card(7, "a"), card(8, "a")],
+        backendUrl: "http://test",
+      },
+      global: { stubs: STUBS },
+    });
+    await wrapper.setProps({ open: true });
+    await flush();
+    await flush();
+    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+
+    await wrapper.setProps({ initialImageId: 8 });
+    await flush();
+    await flush();
+    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/8.jpg");
+    await wrapper.setProps({ initialImageId: 7 });
+    await flush();
+    await flush();
+    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+
+    // Picture 7 redrawn: the pixels signal re-reads it under the same id.
+    await wrapper.setProps({ pixelsUpdate: { key: 1, pictureIds: [7] } });
+    await flush();
+    await flush();
+    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg?p=1");
+    await wrapper.setProps({ initialImageId: 8 });
+    await flush();
+    await flush();
+    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/8.jpg");
+  });
+
+  // The grid draws a card under an address made from its import date until the server's own arrives. The new
+  // address is not new pixels, so the full picture must not be downloaded a second time.
+  it("are not read into a thumbnail address the server has only now answered", async () => {
+    const card = (version) => ({
+      id: 7,
+      format: "jpg",
+      orientation: 1,
+      tags: [],
+      thumbnail: `http://test/pictures/thumbnails/7.webp?v=${version}`,
+    });
+    metadataOrientation = 1;
+    const wrapper = mount(Lightbox, {
+      props: {
+        open: true,
+        initialImageId: 7,
+        allImages: [card("1700000000")],
+        backendUrl: "http://test",
+      },
+      global: { stubs: STUBS },
+    });
+    await flush();
+    await wrapper.setProps({ allImages: [card("64x48-c5f5bd41")] });
+    await flush();
+    await flush();
+    expect(wrapper.vm.image.thumbnail).toContain("v=64x48-c5f5bd41");
+    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
   });
 });
