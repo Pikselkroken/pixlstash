@@ -408,6 +408,30 @@ describe("the GPU queue", () => {
     }
   });
 
+  it("shows ComfyUI's memory on the running run only, not on one queued behind it", async () => {
+    // Each granted ComfyUI lease reports all of what ComfyUI holds.
+    const store = await pollWith({
+      runs: [
+        { run_id: "run-a", prompt_id: "p-a", label: "Location shots", status: "running", percent: 40 },
+        { run_id: "run-b", prompt_id: "p-b", label: "Scene", status: "queued", percent: 0 },
+      ],
+      resources: resourcesAnswer({
+        leases: [
+          lease({ id: "lease-a", tenant: "comfyui", kind: "heavy", run_id: "run-a", held_mb: 27955 }),
+          lease({ id: "lease-b", tenant: "comfyui", kind: "heavy", run_id: "run-b", held_mb: 27955 }),
+        ],
+      }),
+    });
+    try {
+      expect(store.runningEntries.filter((e) => e.kind === "comfyui")).toEqual([
+        expect.objectContaining({ key: "run:run-a", figureMb: 27955 }),
+        expect.objectContaining({ key: "run:run-b", figureMb: null }),
+      ]);
+    } finally {
+      store.stopPolling();
+    }
+  });
+
   it("gives a waiting run with no lease yet its own waiting row", async () => {
     const store = await pollWith({
       runs: [{ run_id: "run-z", prompt_id: null, label: "Upscale", status: "waiting", percent: 0 }],

@@ -412,11 +412,13 @@ def create_router(server) -> APIRouter:
             "`picture_ids` are its angles in order. A person's `headshot_ids` "
             "(up to four) and `body_ids` (up to two) fill their card as a "
             "character sheet does, and `picture_count` is how many pictures "
-            "they are in."
+            "they are in. Set `stills_only` to exclude videos from item angles and cast cards."
         ),
         response_model=Overview,
     )
-    def overview(request: Request, project_id: Optional[str] = None):
+    def overview(
+        request: Request, project_id: Optional[str] = None, stills_only: bool = False
+    ):
         scope = _parse_scope(project_id)
 
         def fetch(session: Session):
@@ -475,7 +477,7 @@ def create_router(server) -> APIRouter:
                 if (c.name or "").strip()
             ]
             people_ids = {c.id for c in people}
-            tiles = studio.sheet_tiles(session, people)
+            tiles = studio.sheet_tiles(session, people, stills_only=stills_only)
 
             item_rows = session.exec(
                 select(StudioItem, PictureSet)
@@ -497,6 +499,7 @@ def create_router(server) -> APIRouter:
                     .where(
                         PictureSetMember.set_id.in_(set_ids),
                         Picture.deleted.is_(False),
+                        Picture.is_video.is_(False) if stills_only else True,
                     )
                     # Stills first, in angle order, then videos: a view number
                     # names the same picture here as in the shot's `angles`.
@@ -772,9 +775,11 @@ def create_router(server) -> APIRouter:
             "written as `picture_tag` says the workflow's model reads them. A "
             "clip `from_picture_id` (a still take) has that still as its one "
             "reference. With `composition`, a laid-out still also gets its "
-            "collage: the picture after the last reference, named in the prompt, "
-            "and listed in `composition` with each boxed item's picture and box, "
-            "for `POST /workflows/run`'s input `composition`. With `grounded` "
+            "collage: the run draws it over the place's picture, which it then "
+            "stands in for as picture 1, and the prompt says how to read it. "
+            "`composition` lists each boxed item's box with a prop's picture or "
+            "a person's grey figure, for `POST /workflows/run`'s input "
+            "`composition`. With `grounded` "
             "(a model trained on box lines, the pre-flight's `box_lines`), a "
             "still with boxes is written as that model's box lines instead, "
             "with no collage. Stores nothing."

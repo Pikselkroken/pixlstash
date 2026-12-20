@@ -289,30 +289,6 @@ export function getInfoFont(el) {
   return `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
 }
 
-export function applyStackBackgroundAlpha(color) {
-  if (!color || typeof color !== 'string') return color;
-  const trimmed = color.trim();
-  if (!trimmed) return color;
-  if (trimmed.startsWith('hsla(') || trimmed.startsWith('rgba(')) {
-    return trimmed;
-  }
-  if (trimmed.startsWith('hsl(')) {
-    const inner = trimmed.slice(4, -1).trim();
-    if (inner.includes(',')) {
-      return `hsla(${inner}, 0.6)`;
-    }
-    return `hsl(${inner} / 0.6)`;
-  }
-  if (trimmed.startsWith('rgb(')) {
-    const inner = trimmed.slice(4, -1).trim();
-    if (inner.includes(',')) {
-      return `rgba(${inner}, 0.6)`;
-    }
-    return `rgb(${inner} / 0.6)`;
-  }
-  return trimmed;
-}
-
 export function getStackColorIndexFromId(stackId) {
   if (stackId === null || stackId === undefined) return null;
   const numeric = Number(stackId);
