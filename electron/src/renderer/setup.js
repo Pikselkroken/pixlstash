@@ -792,6 +792,16 @@ api.onPhase((p) => {
       value: '',
       fraction: -1,
     });
+  } else if (p.phase === 'upgrading') {
+    // An existing library made by an older PixlStash. The backend reports the
+    // upgrade's start and end, and 'starting' follows its end.
+    setLine('server', {
+      name: 'Upgrading your library',
+      state: 'running',
+      note: '',
+      value: 'This can take several minutes',
+      fraction: -1,
+    });
   } else if (p.phase === 'error' && p.message) {
     showError(String(p.message));
   }

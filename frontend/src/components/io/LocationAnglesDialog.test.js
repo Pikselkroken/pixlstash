@@ -31,8 +31,10 @@ const api = vi.hoisted(() => ({
   locationPictureThings: vi.fn(),
   listPicturesByIds: vi.fn(),
   embellishPrompt: vi.fn(),
+  stopEmbellish: vi.fn(),
   exportWorkflow: vi.fn(),
   getWorkflowFormInputs: vi.fn(),
+  turnLocationPicture: vi.fn(),
 }));
 vi.mock("../../api/characterSheets", () => ({
   buildLocationShotsPrompt: api.buildLocationShotsPrompt,
@@ -41,6 +43,8 @@ vi.mock("../../api/characterSheets", () => ({
   checkLocationShots: api.checkLocationShots,
   locationPictureThings: api.locationPictureThings,
   embellishPrompt: api.embellishPrompt,
+  stopEmbellish: api.stopEmbellish,
+  turnLocationPicture: api.turnLocationPicture,
 }));
 vi.mock("../../api/pictureSets", () => ({
   bulkAddPicturesToSet: api.bulkAddPicturesToSet,
@@ -69,6 +73,7 @@ import LocationAnglesDialog from "./LocationAnglesDialog.vue";
 import BaseModelInput from "../widgets/BaseModelInput.vue";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import ZoomPopout from "../widgets/ZoomPopout.vue";
 
@@ -83,6 +88,8 @@ const OUTPUTS = { "run-video": [500], "run-r1": [601], "run-r2": [602], "run-r3"
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  // The MiniMax H3 video draws below; Qwen-Image 2.1's turns have their own block.
+  localStorage.setItem("pixlstash:locationAnglesModel", "minimax");
   for (const fn of Object.values(api)) fn.mockReset();
   api.listWorkflowCards.mockResolvedValue({
     cards: [
@@ -223,6 +230,7 @@ describe("More angles", () => {
       kind: "location",
       description: "a walled garden",
       single: true,
+      megapixels: 8,
       style: "photo",
     });
     const wide = api.runWorkflowCard.mock.calls[0][0];
@@ -459,6 +467,7 @@ describe("More angles", () => {
       kind: "location",
       description: "a pub",
       single: true,
+      megapixels: 8,
       style: "photo",
     });
     const shown = wrapper.find('[data-testid="la-prompt"]');
@@ -521,8 +530,11 @@ describe("More angles", () => {
     expect(wrapper.find('[data-testid="la-prompt-again"]').text()).toBe("WIDE");
     api.buildSheetPrompt.mockImplementation(async ({ description }) => ({ prompt: `WIDE ${description}` }));
     await wrapper.find('[data-testid="la-description-again"] textarea').setValue("a pub at dusk");
+    // Too little detail: drawn again larger, from the same step.
+    await wrapper.find('[data-testid="la-size-16"]').trigger("click");
     await wrapper.find('[data-testid="la-wide-again"]').trigger("click");
     await flushPromises();
+    expect(api.buildSheetPrompt).toHaveBeenLastCalledWith(expect.objectContaining({ megapixels: 16 }));
     expect(api.runWorkflowCard.mock.calls[1][0]).toMatchObject({ prompt: "WIDE a pub at dusk", count: 4, hold: true });
     expect(ids()).toEqual(["/thumb/51.webp", "/thumb/52.webp"]);
     expect(wrapper.find('[data-testid="la-source-0"]').attributes("aria-checked")).toBe("true");
@@ -553,6 +565,7 @@ describe("More angles", () => {
     expect(api.embellishPrompt).toHaveBeenCalledWith(
       { class_type: "CLIPLoader", inputs: { clip_name: "krea2.safetensors", type: "krea2" } },
       "a pub",
+      expect.stringMatching(/^embellish-/),
     );
     expect(wrapper.find('[data-testid="la-description"] textarea').element.value).toBe("A richer pub.");
     wrapper.unmount();
@@ -661,9 +674,11 @@ describe("More angles", () => {
     }));
     const wrapper = mountDialog();
     expect(wrapper.text()).toContain("From these pictures");
+    expect(wrapper.text()).toContain("8 s of video");
     await wrapper.find('[data-testid="la-source-2"]').trigger("click", { ctrlKey: true });
     const badges = wrapper.findAll(".la-source__end").map((b) => b.text());
     expect(badges).toEqual(["Start", "End"]);
+    expect(wrapper.text()).toContain("10 s of video");
 
     await wrapper.find('[data-testid="la-draw"]').trigger("click");
     await flushPromises();
@@ -816,8 +831,43 @@ describe("More angles", () => {
 
   it("offers the 2×2 sheet instead of a new location's video", async () => {
     const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
-    await wrapper.find('[data-testid="la-sheet"]').trigger("click");
-    expect(wrapper.emitted("sheet")).toHaveLength(1);
+    const field = wrapper.get('[data-testid="la-description"] textarea');
+    expect(field.element.rows).toBeGreaterThanOrEqual(5);
+    await field.setValue("a walled garden");
+    await wrapper.get('[data-testid="la-name"] input').setValue("Garden");
+    await wrapper.get('[data-testid="la-style-custom"]').trigger("click");
+    await wrapper.get('[data-testid="la-custom-style"] input').setValue("ink wash");
+    await wrapper.get('[data-testid="la-sheet"]').trigger("click");
+    expect(wrapper.emitted("sheet")).toEqual([[{
+      name: "Garden", description: "a walled garden", style: "custom", custom_style: "ink wash",
+    }]]);
+    await wrapper.setProps({ open: false });
+    useSheetDrawsStore().keep("location:", {
+      snapshot: { phase: "describe", form: { description: "a winter garden" } },
+    });
+    await wrapper.setProps({ open: true });
+    expect(wrapper.find('[data-testid="la-custom-style"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="la-style-custom"]').trigger("click");
+    expect(wrapper.get('[data-testid="la-custom-style"] input').element.value).toBe("");
+    await wrapper.get('[data-testid="la-sheet"]').trigger("click");
+    expect(wrapper.emitted("sheet").at(-1)).toEqual([null]);
+    wrapper.unmount();
+  });
+
+  it.each([
+    { phase: "drawing" },
+    { phase: "pick" },
+    { phase: "describe", runs: [{ key: "run-1" }] },
+    { phase: "describe", order: [41] },
+  ])("resumes a sheet without replacing its prompt or losing the draft ($phase)", async (snapshot) => {
+    useSheetDrawsStore().keep("location:", { snapshot });
+    const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
+    const field = wrapper.get('[data-testid="la-description"] textarea');
+    await field.setValue("a garden");
+    await wrapper.get('[data-testid="la-sheet"]').trigger("click");
+    expect(wrapper.emitted("sheet")).toEqual([[null]]);
+    expect(field.element.value).toBe("a garden");
+    wrapper.unmount();
   });
 
   it("keeps the views a video with too few shots made, numbered rather than misnamed", async () => {
@@ -1266,6 +1316,66 @@ describe("More angles", () => {
     expect(place.element.value).toBe("a pub by the sea");
   });
 
+  it("turns Embellish into Abort while it waits, and Abort stops that rewrite", async () => {
+    let refuse;
+    api.embellishPrompt.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+    api.stopEmbellish.mockResolvedValue({ stopped: true });
+    const wrapper = newLocation();
+    await flushPromises();
+    const place = wrapper.find('[data-testid="la-description"] textarea');
+    await place.setValue("a pub");
+    const button = () => wrapper.find('[data-testid="la-embellish"]');
+    expect(button().text()).toMatch(/Embellish$/);
+    await button().trigger("click");
+    await flushPromises();
+    expect(button().text()).toMatch(/Abort$/);
+    expect(button().attributes("disabled")).toBeUndefined();
+    await button().trigger("click");
+    await flushPromises();
+    // The rewrite it stops is the one it asked for, and no second one starts.
+    const ask = api.embellishPrompt.mock.calls[0][2];
+    expect(api.stopEmbellish).toHaveBeenCalledWith(ask);
+    expect(api.embellishPrompt).toHaveBeenCalledTimes(1);
+    expect(button().text()).toMatch(/Embellish$/);
+    // The stopped request's 409 is the stop itself, not an error to show.
+    refuse(Object.assign(new Error("Stopped."), { response: { status: 409 } }));
+    await flushPromises();
+    expect(wrapper.find(".la-error").exists()).toBe(false);
+    expect(place.element.value).toBe("a pub");
+    expect(button().text()).toMatch(/Embellish$/);
+  });
+
+  it("stops a waiting Embellish when the dialog goes away", async () => {
+    api.embellishPrompt.mockReturnValue(new Promise(() => {}));
+    api.stopEmbellish.mockResolvedValue({ stopped: true });
+    const wrapper = newLocation();
+    await flushPromises();
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
+    await wrapper.find('[data-testid="la-embellish"]').trigger("click");
+    await flushPromises();
+    wrapper.unmount();
+    await flushPromises();
+    expect(api.stopEmbellish).toHaveBeenCalledWith(api.embellishPrompt.mock.calls[0][2]);
+  });
+
+  it("turns Abort back into Embellish once the rewrite comes back", async () => {
+    let answer;
+    api.embellishPrompt.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const wrapper = newLocation();
+    await flushPromises();
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
+    await wrapper.find('[data-testid="la-embellish"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="la-embellish"]').text()).toMatch(/Abort$/);
+    answer({ prompt: "A richer pub." });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="la-embellish"]').text()).toMatch(/Embellish$/);
+    expect(wrapper.find('[data-testid="la-description"] textarea').element.value).toBe(
+      "A richer pub.",
+    );
+    expect(api.stopEmbellish).not.toHaveBeenCalled();
+  });
+
   it("drops an Embellish answer that comes back after the session changed", async () => {
     let answer;
     api.embellishPrompt.mockReturnValue(new Promise((resolve) => (answer = resolve)));
@@ -1385,13 +1495,115 @@ describe("More angles", () => {
     await custom.setValue(" ");
     expect(wrapper.find('[data-testid="la-wide"]').attributes("disabled")).toBeDefined();
     await custom.setValue("heraldic art");
+    // The size picked goes with the prompt; the server answers the canvas.
+    await wrapper.find('[data-testid="la-size-16"]').trigger("click");
     await wrapper.find('[data-testid="la-wide"]').trigger("click");
     await flushPromises();
     expect(api.buildSheetPrompt).toHaveBeenCalledWith(
-      expect.objectContaining({ single: true, style: "custom", custom_style: "heraldic art" }),
+      expect.objectContaining({ single: true, megapixels: 16, style: "custom", custom_style: "heraldic art" }),
     );
     const kept = JSON.parse(localStorage.getItem("pixlstash:characterSheetChoices")).recent;
     expect(kept.custom_style).toEqual(["heraldic art", "stained glass"]);
     localStorage.clear();
+  });
+});
+
+// Qwen-Image 2.1's turned views (ideas 260, 297): the server turns the
+// picture's camera and imports each turned picture; one Location Turn run
+// outpaints each, held until kept. No video, layout or light.
+describe("More angles with Qwen-Image 2.1", () => {
+  beforeEach(() => {
+    localStorage.removeItem("pixlstash:locationAnglesModel");
+    api.listWorkflowCards.mockResolvedValue({
+      cards: [{ id: "manual:turn", name: "Qwen-Image 2.1 Location Turn (PixlStash)" }],
+    });
+    api.preflightWorkflowRun.mockResolvedValue({
+      groups: [
+        {
+          reasons: [{ code: "picture_input_unfilled" }],
+          picture_inputs: [
+            { slot_label: "core:t1", title: "The turned view", input_name: "image", mode: "picker" },
+          ],
+        },
+      ],
+    });
+    api.turnLocationPicture.mockImplementation(async (_id, sides) => ({
+      picture_ids: sides.map((side) => (side === "left" ? 901 : 902)),
+    }));
+  });
+
+  it("turns the picture both ways, outpaints each turn, and keeps the views with no video", async () => {
+    const wrapper = mountDialog();
+    // Opens on Qwen-Image 2.1: only the way to turn is asked.
+    expect(wrapper.find('[data-testid="la-turn"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="la-light"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="la-draw"]').text()).toBe("Draw 2 new views");
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+
+    expect(api.turnLocationPicture).toHaveBeenCalledWith(31, ["left", "right"]);
+    const runs = api.runWorkflowCard.mock.calls.map(([body]) => body);
+    expect(runs).toHaveLength(2);
+    expect(runs[0]).toMatchObject({
+      workflow_id: "manual:turn",
+      hold: true,
+      inputs: [{ slot_label: "core:t1", input_name: "image", picture_id: 901 }],
+    });
+    expect(runs[1].inputs[0].picture_id).toBe(902);
+    expect(api.buildLocationShotsPrompt).not.toHaveBeenCalled();
+    expect(api.takeLocationShots).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("Turned left");
+    expect(wrapper.text()).toContain("Turned right");
+
+    await wrapper.find('[data-testid="la-use"]').trigger("click");
+    await flushPromises();
+    expect(api.restoreScrapheap).toHaveBeenCalledWith([601, 602]);
+    // No video to file beside them.
+    expect(api.bulkAddPicturesToSet).toHaveBeenCalledWith(30, [601, 602]);
+    // The turned pictures were only the runs' inputs.
+    expect(api.deletePictures).toHaveBeenCalledWith([901, 902]);
+    expect(wrapper.emitted("done")[0]).toEqual([2]);
+    expect(localStorage.getItem("pixlstash:locationAnglesModel")).toBe("qwen");
+  });
+
+  it("turns one way only when one is picked", async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-turn-right"]').trigger("click");
+    expect(wrapper.find('[data-testid="la-draw"]').text()).toBe("Draw 1 new view");
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    expect(api.turnLocationPicture).toHaveBeenCalledWith(31, ["right"]);
+    expect(api.runWorkflowCard).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("Turned right");
+  });
+
+  it("sends the turned pictures of a discarded draw to the Scrapheap", async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-testid="la-discard"]').trigger("click");
+    await flushPromises();
+    expect(api.deletePictures).toHaveBeenCalledWith([901, 902]);
+  });
+
+  it("takes no end picture: only the video is filmed between two", async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-source-2"]').trigger("click", { ctrlKey: true });
+    expect(wrapper.find('[data-testid="la-source-0"]').attributes("aria-checked")).toBe("false");
+    expect(wrapper.find('[data-testid="la-source-2"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.text()).not.toContain("End");
+  });
+
+  it("films with MiniMax H3 again once it is picked, and opens on it next time", async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-model-minimax"]').trigger("click");
+    expect(wrapper.find('[data-testid="la-light"]').exists()).toBe(true);
+    api.listWorkflowCards.mockResolvedValue({ cards: [] });
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    expect(api.turnLocationPicture).not.toHaveBeenCalled();
+    expect(localStorage.getItem("pixlstash:locationAnglesModel")).toBe("minimax");
+    wrapper.unmount();
+    expect(mountDialog().find('[data-testid="la-light"]').exists()).toBe(true);
   });
 });

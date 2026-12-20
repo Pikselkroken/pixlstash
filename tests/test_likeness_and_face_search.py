@@ -1149,6 +1149,65 @@ def test_likeness_search_by_set_still_scope_filters_results_for_a_share_token(
     assert ids["far"] not in returned, "out-of-scope picture leaked"
 
 
+def test_likeness_search_by_set_uses_only_the_members_a_project_token_sees(set_env):
+    """A picture taken out of a project stays in the project's sets. For a
+    project token, the centroid, cohesion and signature tags come from the
+    members in the project, so ``m3`` changes nothing the link is told."""
+    client, server, ids, _sets = set_env
+    resp = client.post(f"{API_PREFIX}/projects", json={"name": "Shoot"})
+    assert resp.status_code == 200, resp.text
+    project_id = resp.json()["id"]
+    set_id = _create_set(client, "Shoot picks", [ids[k] for k in ("m1", "m2", "m3")])
+    resp = client.patch(
+        f"{API_PREFIX}/picture_sets/{set_id}", json={"project_ids": [project_id]}
+    )
+    assert resp.status_code == 200, resp.text
+    for key, mode in (("near", "add"), ("m3", "remove")):
+        resp = client.patch(
+            f"{API_PREFIX}/pictures/project",
+            json={"picture_ids": [ids[key]], "project_id": project_id, "mode": mode},
+        )
+        assert resp.status_code == 200, resp.text
+    resp = client.post(
+        f"{API_PREFIX}/users/me/token",
+        json={
+            "description": "project share",
+            "scope": "READ",
+            "resource_type": "project",
+            "resource_id": project_id,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    headers = {"Authorization": f"Bearer {resp.json()['token']}"}
+
+    def near(search_client, headers=None):
+        resp = _likeness_search(
+            search_client,
+            headers,
+            source_set_id=set_id,
+            exclude_set_id=set_id,
+            include_tag_counts=True,
+            top_n=500,
+        )
+        assert resp.status_code == 200, resp.text
+        row = next(r for r in resp.json() if r["picture_id"] == ids["near"])
+        return row["likeness"], row["cohesion"], row["tags_total"]
+
+    # m1 and m2: the centroid leans towards m2, the two agree at 0.9, and
+    # `dog` is on half of them.
+    assert near(TestClient(server.api), headers) == (
+        pytest.approx(0.955, abs=1e-3),
+        pytest.approx(0.9, abs=1e-3),
+        3,
+    )
+    # All three: the centroid is +x and `dog` is on one member of three.
+    assert near(client) == (
+        pytest.approx(0.98, abs=1e-3),
+        pytest.approx(0.78, abs=1e-2),
+        2,
+    )
+
+
 def test_likeness_search_by_set_survives_mixed_embedding_widths(set_env):
     """A set (and a library) spanning a CLIP model change still searches: the
     odd-width member is left out of the centroid and out of the candidates."""
@@ -1203,6 +1262,87 @@ def test_character_likeness_answers_a_person_id_that_is_no_number(set_env, perso
         assert r.status_code == 422, (r.request.url, r.text)
 
 
+def test_picture_faces_score_likeness_to_a_source_face(set_env):
+    """``source_face_id`` answers "which face here is most like that one".
+
+    Not comparable means null, never a score: a hand-drawn box has no
+    embedding, and another model pack's embedding is in another space. A share
+    token may only name a face it can reach.
+    """
+    client, server, ids, sets = set_env
+    near_x = [0.8, 0.6, 0, 0]
+
+    def _write(session):
+        def add(key, index, vec, pack="buffalo_l"):
+            face = Face(
+                picture_id=ids[key],
+                # Clear of the rows face extraction writes.
+                face_index=40 + index,
+                bbox=[index, 0, index + 10, 10],
+                features=_unit(vec) if vec else None,
+                model_pack=pack,
+            )
+            session.add(face)
+            session.flush()
+            return face.id
+
+        made = {
+            "source": add("m1", 0, [1, 0, 0, 0]),
+            "outside": add("far", 0, [1, 0, 0, 0]),
+            "alike": add("near", 0, near_x),
+            "unlike": add("near", 1, [0, 1, 0, 0]),
+            "drawn": add("near", 2, None),
+            "other_pack": add("near", 3, near_x, "auraface"),
+        }
+        session.commit()
+        return made
+
+    made = server.vault.db.run_task(_write)
+    url = f"{API_PREFIX}/pictures/{ids['near']}/faces"
+
+    def scores(who, source, headers=None):
+        resp = who.get(url, params={"source_face_id": source}, headers=headers)
+        assert resp.status_code == 200, resp.text
+        assert all("features" not in row for row in resp.json()["faces"])
+        return {row["id"]: row["likeness"] for row in resp.json()["faces"]}
+
+    try:
+        got = scores(client, made["source"])
+        assert got[made["alike"]] == pytest.approx(0.8, abs=1e-4)
+        assert got[made["unlike"]] == pytest.approx(0.0, abs=1e-4)
+        assert got[made["drawn"]] is None
+        assert got[made["other_pack"]] is None
+
+        # A source that is gone, or has no embedding, compares with nothing.
+        assert set(scores(client, 987654).values()) == {None}
+        assert set(scores(client, made["drawn"]).values()) == {None}
+
+        plain = client.get(url).json()["faces"]
+        assert all("likeness" not in row for row in plain)
+
+        # "Shared" holds m1 and near, not far.
+        token = _set_share_token(client, sets["shared"])
+        headers = {"Authorization": f"Bearer {token}"}
+        anon = TestClient(server.api)
+        in_scope = scores(anon, made["source"], headers)
+        assert in_scope[made["alike"]] == pytest.approx(0.8, abs=1e-4)
+        refusals = [
+            anon.get(url, params={"source_face_id": source}, headers=headers)
+            for source in (made["outside"], 987654, 2**70)
+        ]
+        assert [r.status_code for r in refusals] == [403, 403, 403]
+        # Word for word the same, or the refusal says which faces exist.
+        assert len({r.text for r in refusals}) == 1, [r.text for r in refusals]
+    finally:
+
+        def _remove(session):
+            for face_id in made.values():
+                session.delete(session.get(Face, face_id))
+            session.commit()
+
+        server.vault.db.run_task(_remove)
+
+
 def test_batch_character_likeness_reads_a_zero_padded_person_id(set_env):
     """Leading zeros name the same person, however many, even past the 4,300
     digits int() accepts."""
@@ -1244,7 +1384,7 @@ def test_face_and_likeness_search_refuse_a_person_id_that_is_no_number(set_env, 
 def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
     """``face_cluster=N`` narrows a person's grid to the cluster view's
     "Cluster N", in the view's order (reference first), on both the plain and
-    the likeness-sorted path, and the count agrees."""
+    the likeness-sorted path, and the count and the stats agree."""
     client, server, ids, sets = set_env
     resp = client.post(f"{API_PREFIX}/characters", json={"name": "Ida"})
     assert resp.status_code == 200, resp.text
@@ -1318,10 +1458,14 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         assert sorted(p["id"] for p in resp.json()["pictures"]) == sorted(
             ids[k] for k in small
         )
-        # Search and the likeness groups read it too: without a person they
-        # refuse it rather than ignore it. (The fixture's embeddings are not
-        # CLIP's, so a text search finds nothing to narrow.)
-        for path, extra in (("search", {"query": "picture"}), ("likeness-groups", {})):
+        # Search, the likeness groups and the stats read it too: without a
+        # person they refuse it rather than ignore it. (The fixture's
+        # embeddings are not CLIP's, so a text search finds nothing to narrow.)
+        for path, extra in (
+            ("search", {"query": "picture"}),
+            ("likeness-groups", {}),
+            ("stats", {}),
+        ):
             resp = client.get(
                 f"{API_PREFIX}/pictures/{path}", params={"face_cluster": 1, **extra}
             )
@@ -1350,6 +1494,25 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
             headers=shared,
         )
         assert resp.status_code == 403, resp.text
+        resp = anon.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida},
+            headers=shared,
+        )
+        assert resp.status_code == 200, resp.text
+        resp = anon.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 1},
+            headers=shared,
+        )
+        assert resp.status_code == 403, resp.text
+        # Cached before the swap below, after which Cluster 2 is other pictures.
+        resp = client.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 2},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["total"] == len(small)
 
         # Picking the small cluster as the reference moves it to Cluster 1.
         resp = client.put(
@@ -1373,6 +1536,12 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["count"] == len(big)
+        resp = client.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 2},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["total"] == len(big)
 
         # A cluster belongs to one person.
         resp = client.get(f"{API_PREFIX}/pictures", params={"face_cluster": 1})
@@ -1621,6 +1790,21 @@ def test_search_upload_refuses_missing_or_oversize_content_length(path):
     reached, sent = _run_upload_middleware(
         full, [(b"content-length", str(limit // 2).encode())]
     )
+    assert reached and not sent
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_upload_refuses_a_transfer_encoding(path):
+    """A chunked body is framed by its chunks, not by a Content-Length sent
+    beside it, so that length bounds nothing. httptools refuses the pair, but
+    h11 hands both headers to the app."""
+    full = f"/api/v1{path}"
+    length = (b"content-length", b"10")
+    reached, sent = _run_upload_middleware(
+        full, [length, (b"transfer-encoding", b"chunked")]
+    )
+    assert not reached and _status(sent) == 411
+    reached, sent = _run_upload_middleware(full, [length])
     assert reached and not sent
 
 

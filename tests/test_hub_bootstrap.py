@@ -1046,8 +1046,6 @@ class TestCrashSafeOrdering:
         assert vault_query(library_folder, "SELECT COUNT(*) FROM usertoken") == [(1,)]
 
     def test_startup_refuses_a_foreign_stamped_vault_before_alembic(self, tmp_path):
-        import json
-
         from pixlstash.server import Server
 
         config_path = tmp_path / "server-config.json"
@@ -1113,8 +1111,6 @@ class TestCrashSafeOrdering:
             prevalidate_library_fingerprint(library)
 
     def test_unstamped_malformed_fingerprint_table_fails_before_alembic(self, tmp_path):
-        import json
-
         from pixlstash.server import Server
 
         folder = str(tmp_path / "library")
@@ -1208,8 +1204,6 @@ class TestCrashSafeOrdering:
         result.hub.close()
 
     def test_server_startup_wires_upgrade_copy_migrate_stamp_and_blank(self, tmp_path):
-        import json
-
         from fastapi.testclient import TestClient
         from passlib.hash import bcrypt
 

@@ -344,6 +344,10 @@ def register_routes(router, server):
             set_member_ids = search_query_service.fetch_set_member_ids(
                 server.vault.db, source_set_id
             )
+            # A project's set can hold pictures outside the project: the
+            # centroid, cohesion and signature tags use only those in scope.
+            if scope_allowed is not None:
+                set_member_ids &= scope_allowed
             member_embeddings = [
                 emb
                 for _pic_id, emb in search_query_service.fetch_candidate_clip_embeddings(

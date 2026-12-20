@@ -52,6 +52,40 @@ export async function writeShot(sceneId, body) {
   return unwrap(apiClient.post(`/studio/scenes/${sceneId}/shot`, body));
 }
 
+/**
+ * Whether the Qwen-Image 2.1 3D-figure route can shoot: its packages are
+ * installed (or installing, or the last install's error), about how much they
+ * add, and whether a shoot is running.
+ *
+ * @returns {Promise<{installed: boolean, installing: boolean, error: ?string, size_mb: number, running: boolean}>}
+ */
+export async function getFiguresStatus() {
+  return unwrap(apiClient.get("/studio/figures"));
+}
+
+/** Start installing the 3D-figure route's packages; answers the status. */
+export async function installFigures() {
+  return unwrap(apiClient.post("/studio/figures/install"));
+}
+
+/**
+ * Start one 3D-figure still of the scene, in the background. The finished
+ * picture becomes one of the scene's takes.
+ *
+ * @returns {Promise<{job_id: string}>}
+ */
+export async function startFigureShoot(sceneId) {
+  return unwrap(apiClient.post(`/studio/scenes/${sceneId}/figure-shoot`));
+}
+
+/**
+ * How a 3D-figure shoot is going: `state` running, done or failed, the `step`
+ * it is on, `picture_id` when done, `error` when failed, and `notes`.
+ */
+export async function getFigureShoot(jobId) {
+  return unwrap(apiClient.get(`/studio/figure-shoots/${jobId}`));
+}
+
 /** Follow the runs a shoot started, so their pictures become takes. */
 export async function followSceneRuns(sceneId, runs) {
   return unwrap(apiClient.post(`/studio/scenes/${sceneId}/runs`, { runs }));
