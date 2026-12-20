@@ -34,6 +34,7 @@ import torch
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.insightface_model_utils import (
     DEFAULT_MODEL_PACK,
@@ -628,7 +629,7 @@ def _gender_votes(paths: list[Path]) -> list[tuple[str, int]]:
     app = _face_app()
     votes = []
     for path in paths:
-        img = cv2.imread(str(path))
+        img = ImageUtils.load_image_or_video_bgr(str(path))
         if img is None:
             logger.warning(
                 "Could not read reference picture %s for the gender check; it is not counted",

@@ -364,3 +364,23 @@ def test_a_reference_stored_on_its_side_is_read_upright(monkeypatch, tmp_path: P
     F._read_reference({"a": path}, {"a": F._skeleton(path)})
     assert seen["pose"] == ((200, 100), [[0, 0, 100, 200]])
     assert seen["parse"] == (100, 200)
+
+
+def test_the_gender_check_reads_no_picture_past_pillows_limit(
+    monkeypatch, tmp_path: Path
+):
+    """OpenCV's own pixel limit is far higher than the one Pillow applies."""
+    small, large = tmp_path / "small.png", tmp_path / "large.png"
+    Image.new("RGB", (10, 10), (255, 0, 0)).save(small)
+    Image.new("RGB", (50, 50), (255, 0, 0)).save(large)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    read = []
+
+    def get(img):
+        read.append((img.shape, img[0, 0].tolist()))
+        return []
+
+    monkeypatch.setattr(F, "_face_app", lambda: SimpleNamespace(get=get))
+
+    assert F._gender_votes([small, large]) == []
+    assert read == [((10, 10, 3), [0, 0, 255])]
