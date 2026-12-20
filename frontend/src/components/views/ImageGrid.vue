@@ -3857,10 +3857,13 @@ async function removeFromGroup() {
     }
 
     try {
-      // Remove from picture set (all affected IDs in parallel).
-      await Promise.all(
+      // Remove from picture set (all affected IDs in parallel). A refusal waits
+      // for the others, so the refresh below reads what the server ended with.
+      const removals = await Promise.allSettled(
         [...idsToRemoveFromSet].map((id) => removePictureFromSet(setId, id)),
       );
+      const refused = removals.find((r) => r.status === "rejected");
+      if (refused) throw refused.reason;
 
       // For expanded stacks: also remove the selected picture(s) from the
       // stack itself so they become standalone images.

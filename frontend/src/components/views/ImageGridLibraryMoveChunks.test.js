@@ -302,10 +302,21 @@ describe("removing a selection from the open set", () => {
     expect(apiDelete).toHaveBeenCalledTimes(1);
     expect(notice()).toBeUndefined();
 
-    wrapper.vm.selectedImageIds = [1];
-    apiDelete.mockRejectedValue({ response: { status: 503 } });
-    await grid.removeFromGroup();
+    // The grid is read again only once the other removals have ended too.
+    wrapper.vm.allGridImages = [1, 2].map((id) => ({ id, stack_id: null, tags: [] }));
+    wrapper.vm.selectedImageIds = [1, 2];
+    const second = Promise.withResolvers();
+    apiDelete
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockReturnValueOnce(second.promise);
+    const removing = grid.removeFromGroup();
+    await flushPromises();
+    expect(wrapper.vm.selectedImageIds).toEqual([1, 2]);
+
+    second.resolve({ data: {} });
+    await removing;
     expect(notice()).toMatchObject({ level: "error" });
+    expect(wrapper.vm.selectedImageIds).toEqual([]);
   });
 });
 
