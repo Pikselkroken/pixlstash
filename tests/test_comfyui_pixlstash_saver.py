@@ -791,9 +791,19 @@ class _FakeServer:
 
 class TestOutputProcessing:
     def _run(
-        self, monkeypatch, images, pixlstash_ids, imported=(), duplicates=(), **kwargs
+        self,
+        monkeypatch,
+        images,
+        pixlstash_ids,
+        imported=(),
+        duplicates=(),
+        source=None,
+        **kwargs,
     ):
         server = _FakeServer()
+        if source is not None:
+            # The source's row is read for its reference folder; none here.
+            server.vault.db = SimpleNamespace(run_immediate_read_task=lambda fn: None)
         calls = {
             "downloads": 0,
             "stacked": None,
@@ -828,7 +838,7 @@ class TestOutputProcessing:
         )
         monkeypatch.setattr(
             comfyui_service,
-            "_assign_outputs_to_stack_end",
+            "_assign_outputs_to_stack_front",
             lambda srv, stack_id, ids: calls.__setitem__("stacked", (stack_id, ids)),
         )
         monkeypatch.setattr(
@@ -848,9 +858,28 @@ class TestOutputProcessing:
         )
 
         comfyui_service._process_comfyui_outputs(
-            server, "http://comfy", "prompt-1", ["9"], 7, None, **kwargs
+            server, "http://comfy", "prompt-1", ["9"], 7, source, **kwargs
         )
         return server, calls
+
+    def test_detail_face_then_draws_the_skin_detail_on_what_the_run_made(
+        self, monkeypatch
+    ):
+        """Only with a spec, a source and pictures kept (not held)."""
+        seen = []
+        monkeypatch.setattr(
+            comfyui_service.skin_detail_service,
+            "then_on_outputs",
+            lambda srv, pinned, src, ids, spec: seen.append((src, ids, spec)),
+        )
+        out = [{"filename": "out_00001.png", "subfolder": "", "type": "output"}]
+        spec = {"1": {"set_id": 2}}
+        self._run(monkeypatch, out, None, imported=[40], source=5, skin_detail=spec)
+        assert seen == [(5, [40], spec)]
+        seen.clear()
+        self._run(monkeypatch, out, None, imported=[40], source=5)
+        self._run(monkeypatch, out, None, imported=[40], skin_detail=spec)
+        assert seen == []
 
     @staticmethod
     def _ending(event):
@@ -1164,6 +1193,42 @@ class TestWaitingOutARun:
         assert comfyui_service._wait_for_comfyui_outputs(
             "http://comfy", "prompt-1", ["7"]
         ) == ([], None)
+
+    def test_a_history_read_that_fails_once_does_not_end_the_run(self, monkeypatch):
+        """A busy ComfyUI can be slow to answer one poll while the run goes on."""
+        done = _history({"7": {"images": [{"filename": "out_00001_.png"}]}})
+        answers = [comfyui_service.requests.ReadTimeout("slow"), done]
+
+        def get(url, **kwargs):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return type("R", (), {"status_code": 200, "json": lambda self: answer})()
+
+        monkeypatch.setattr(comfyui_service.requests, "get", get)
+        monkeypatch.setattr(comfyui_service.time, "sleep", lambda _s: None)
+        images, _ids = comfyui_service._wait_for_comfyui_outputs(
+            "http://comfy", "prompt-1", ["7"]
+        )
+        assert [image["filename"] for image in images] == ["out_00001_.png"]
+
+    def test_a_comfyui_that_stops_answering_ends_the_wait_after_a_queue_interval(
+        self, monkeypatch
+    ):
+        def refuse(*a, **k):
+            raise comfyui_service.requests.ConnectionError("refused")
+
+        now = [0.0]
+        monkeypatch.setattr(comfyui_service.time, "time", lambda: now[0])
+        monkeypatch.setattr(
+            comfyui_service.time, "sleep", lambda s: now.__setitem__(0, now[0] + s)
+        )
+        monkeypatch.setattr(comfyui_service.requests, "get", refuse)
+        with pytest.raises(comfyui_service.HTTPException, match="stopped answering"):
+            comfyui_service._wait_for_comfyui_outputs(
+                "http://comfy", "prompt-1", None, timeout_s=30.0
+            )
+        assert now[0] >= 30.0
 
     def test_a_prompt_that_finishes_as_it_leaves_the_queue_is_collected(
         self, monkeypatch
@@ -1579,3 +1644,130 @@ def demo() -> None:
 
 if __name__ == "__main__":
     demo()
+
+
+class TestARunOfSeveralFaces:
+    """One prompt that redraws several faces in turn (``face_passes.chain``)."""
+
+    NODES = ["face1-done", "face2-done", "save"]
+
+    def _fail(self, monkeypatch, done: list[str], error=ERROR_EVENT, name=None):
+        """A prompt that failed with the pictures of the nodes *done* written;
+        ``(event payloads, outcome, files downloaded)``."""
+        prompt_id = f"faces-{name or len(done)}"
+        server = _FakeServer()
+        history = _ended("execution_error", error)["prompt-1"]
+        history["outputs"] = {
+            node: {"images": [{"filename": f"{node}.png", "type": "temp"}]}
+            for node in done
+        }
+        monkeypatch.setattr(
+            comfyui_service,
+            "_fetch_comfyui_history",
+            lambda *a: {prompt_id: history},
+        )
+        files = []
+
+        def download(base_url, entry):
+            files.append(entry["filename"])
+            return b"png-bytes", ".png"
+
+        monkeypatch.setattr(comfyui_service, "_download_comfyui_image", download)
+        monkeypatch.setattr(
+            comfyui_service, "_import_comfyui_outputs", lambda *a, **k: ([41], [])
+        )
+        monkeypatch.setattr(
+            comfyui_service, "_assign_outputs_to_lora_people", lambda *a: None
+        )
+        comfyui_service._process_comfyui_outputs(
+            server,
+            "http://comfy",
+            prompt_id,
+            ["save"],
+            None,
+            None,
+            face_nodes=self.NODES,
+        )
+        return server.vault.events, comfyui_service.run_outcome(prompt_id), files
+
+    def test_a_failed_face_keeps_the_ones_before_it_as_one_picture(self, monkeypatch):
+        """The third face fails: the picture with the first two is imported, the
+        run is failed, and it says which face. Wrong if nothing is kept, if the
+        older picture (one face) is, or if the run reads as done."""
+        events, outcome, files = self._fail(monkeypatch, ["face1-done", "face2-done"])
+        assert files == ["face2-done.png"]
+        assert [event[0] for event in events] == [
+            comfyui_service.EventType.PICTURE_IMPORTED,
+            comfyui_service.EventType.PLUGIN_PROGRESS,
+        ]
+        assert events[0][1]["ids"] == [41]
+        assert events[1][1]["status"] == "failed"
+        assert (outcome["status"], outcome["picture_ids"]) == ("failed", [41])
+        assert outcome["message"].startswith("Face 3 of 3: ")
+        assert outcome["message"].endswith(
+            "The 2 faces done before it are kept as a new picture."
+        )
+
+    def test_a_first_face_that_fails_keeps_nothing(self, monkeypatch):
+        events, outcome, files = self._fail(monkeypatch, [])
+        assert files == []
+        assert [event[0] for event in events] == [
+            comfyui_service.EventType.PLUGIN_PROGRESS
+        ]
+        assert outcome["message"].startswith("Face 1 of 3: ")
+        assert "kept" not in outcome["message"]
+
+    def test_out_of_memory_on_a_later_face_is_still_out_of_memory(self, monkeypatch):
+        """The code is what the Tasks tab acts on; keeping a picture must not
+        turn it into an ordinary failure."""
+        _events, outcome, files = self._fail(
+            monkeypatch,
+            ["face1-done"],
+            error={
+                **ERROR_EVENT,
+                "exception_type": "torch.OutOfMemoryError",
+                "exception_message": "Allocation on device",
+            },
+            name="oom",
+        )
+        assert files == ["face1-done.png"]
+        assert outcome["code"] == "vram_oom"
+        assert outcome["message"].endswith(
+            "The face done before it is kept as a new picture."
+        )
+
+    def test_the_task_counts_the_face_it_is_on(self):
+        """ "Detail faces · face 2 of 3", off the node ComfyUI says it runs. A
+        node the passes share keeps the first one's id and never counts back."""
+
+        def says(node):
+            comfyui_service._note_run_message(
+                json.dumps(
+                    {"type": "executing", "data": {"node": node, "prompt_id": "p-f"}}
+                )
+            )
+            [run] = comfyui_service.live_runs("lib-faces")
+            return run["label"]
+
+        with comfyui_service._run_outcomes_lock:
+            comfyui_service._live_runs["p-f"] = {
+                "run_id": None,
+                "prompt_id": "p-f",
+                "label": "Detail faces",
+                "workflow_id": None,
+                "status": "queued",
+                "percent": 0.0,
+                "library_uuid": "lib-faces",
+                "base_url": "http://comfy.invalid",
+                "faces": 3,
+            }
+        try:
+            [queued] = comfyui_service.live_runs("lib-faces")
+            assert queued["label"] == "Detail faces"
+            assert says("ckpt") == "Detail faces · face 1 of 3"
+            assert says("face2-sample") == "Detail faces · face 2 of 3"
+            assert says("vae") == "Detail faces · face 2 of 3"
+            assert says("face3-sample") == "Detail faces · face 3 of 3"
+        finally:
+            with comfyui_service._run_outcomes_lock:
+                comfyui_service._live_runs.pop("p-f", None)

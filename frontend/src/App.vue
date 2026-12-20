@@ -260,7 +260,6 @@ const photosDialogOpen = ref(false);
 // still refreshes it for everything else that reads this ref.
 const installType = ref(defaultInstallType());
 const appVersion = ref("");
-const downgradeTo = ref("");
 const dockerVariant = ref("gpu");
 const loading = ref(null);
 const error = ref(null);
@@ -319,6 +318,9 @@ const {
   refreshSidebarDebounced: () => refreshSidebarDebounced(),
   refreshSidebarPicturesDebounced: (flash) =>
     refreshSidebarPicturesDebounced(flash),
+  onCharactersChanged: () => {
+    if (isStudioView.value) studioStore.refreshSoon();
+  },
   // `?model=` scrolls the shelf to that row and selects it.
   openModel: (modelId) =>
     router.push({ name: "models", query: { model: String(modelId) } }),
@@ -627,6 +629,7 @@ const sheetsCharacter = ref(null);
 const sheetsKind = ref("character");
 
 const sheetsOpen = ref(false);
+const sheetsLocationDraft = ref(null);
 const sheetsReturnFocus = ref(null);
 // The Studio's "Generate new person": the dialog makes the person first.
 const sheetsNewPerson = ref(false);
@@ -673,11 +676,11 @@ function closeNewLocation() {
   });
 }
 
-function newLocationToSheet() {
+function newLocationToSheet(locationDraft) {
   const trigger = newLocationTrigger;
   newLocationTrigger = null;
   locationDraw.closeDialog();
-  openSheets({ kind: "location", sheet: true, returnFocusTo: trigger });
+  openSheets({ kind: "location", sheet: true, locationDraft, returnFocusTo: trigger });
 }
 
 function onLocationDrawn(n, set, ids) {
@@ -690,6 +693,7 @@ function openSheets({
   character = null,
   returnFocusTo = null,
   sheet = false,
+  locationDraft = null,
   newPerson = false,
   projectId = null,
 }) {
@@ -699,6 +703,7 @@ function openSheets({
     return;
   }
   sheetsKind.value = kind;
+  sheetsLocationDraft.value = locationDraft;
   sheetsCharacter.value = character;
   sheetsNewPerson.value = newPerson;
   sheetsProjectId.value = projectId;
@@ -714,6 +719,7 @@ function onSheetsPeopleChanged() {
 
 function closeSheets() {
   sheetsOpen.value = false;
+  sheetsLocationDraft.value = null;
   sheetsCharacter.value = null;
 }
 
@@ -986,11 +992,12 @@ useViewStore().startRouteSync(route, { watch });
 // A navigation retires the live undo receipt (owner decision, 2026-07-29): the
 // pill narrates something that happened on the view being left, and a receipt
 // carried into the next view reads as a fresh event there. Ctrl+Z keeps working
-// regardless - the receipt is narration, not the undo affordance itself.
+// regardless - the receipt is narration, not the undo affordance itself. A red
+// one stays (#3858): it waits for an answer, wherever the reader goes.
 watch(
   () => route.fullPath,
   (next, prev) => {
-    if (prev !== undefined && next !== prev) operationStore.dismissReceipt();
+    if (prev !== undefined && next !== prev) operationStore.leaveView();
   },
 );
 
@@ -1057,9 +1064,6 @@ onMounted(async () => {
       }
       if (typeof data?.docker_variant === "string") {
         dockerVariant.value = data.docker_variant;
-      }
-      if (typeof data?.downgrade_to === "string") {
-        downgradeTo.value = data.downgrade_to;
       }
     })
     .catch(() => {});
@@ -1152,7 +1156,6 @@ defineExpose({
         :check-for-updates="userPrefsStore.checkForUpdates"
         :active-library-name="activeLibraryName"
         :lightbox-open="lightboxOpen"
-        :downgrade-to="downgradeTo"
         @open-settings="openSettingsDialog"
         @detach-lightbox="gridContainer?.detachLightbox()"
         @attach-lightbox="attachLightbox"
@@ -1542,6 +1545,7 @@ defineExpose({
     <CharacterSheetsDialog
       :open="sheetsOpen"
       :kind="sheetsKind"
+      :location-draft="sheetsLocationDraft"
       :character="sheetsCharacter"
       :new-person="sheetsNewPerson"
       :project-id="sheetsProjectId"
