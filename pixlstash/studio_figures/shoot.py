@@ -248,8 +248,11 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
             )
             .order_by(Face.face_index)
         ).all():
-            if face.bbox:
-                face_boxes.setdefault(files[face.picture_id], []).append(face.bbox)
+            # `bbox` is rounded up to 64 px steps: a small face at the picture's
+            # edge can be further from its centre than the neighbour's is.
+            near = face.detail_bbox or face.bbox
+            if near:
+                face_boxes.setdefault(files[face.picture_id], []).append(near)
         outfit = studio.item(session, member.get("outfit_set_id"))
         cast.append(
             CastPlan(
