@@ -1469,6 +1469,7 @@ import {
   openPictureWith,
   detectPictures,
   listPicturePlugins,
+  PICTURE_PLUGINS_CHANGED_EVENT,
   runPicturePlugin,
   resetPicturesTags,
   resetPicturesDescriptions,
@@ -2755,6 +2756,8 @@ onMounted(() => {
   window.addEventListener("drop", clearGridDragOverlay, true);
   window.addEventListener("dragend", clearGridDragOverlay, true);
   window.addEventListener("keydown", handleKeyDown);
+  // A filter installed in Settings loads the next time the list is read.
+  window.addEventListener(PICTURE_PLUGINS_CHANGED_EVENT, fetchAvailablePlugins);
 
   // Restore lightbox from URL on initial page load (e.g. after a page refresh).
   const lightboxIdFromUrl = _lightboxRoute.query.overlay;
@@ -2819,6 +2822,10 @@ onUnmounted(() => {
   window.removeEventListener("drop", clearGridDragOverlay, true);
   window.removeEventListener("dragend", clearGridDragOverlay, true);
   window.removeEventListener("keydown", handleKeyDown);
+  window.removeEventListener(
+    PICTURE_PLUGINS_CHANGED_EVENT,
+    fetchAvailablePlugins,
+  );
   if (gridResizeObserver) {
     gridResizeObserver.disconnect();
     gridResizeObserver = null;

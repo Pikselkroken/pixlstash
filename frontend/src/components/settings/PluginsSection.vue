@@ -238,6 +238,7 @@ import {
   getPluginInstall,
   installPlugin,
 } from "../../api/plugins";
+import { PICTURE_PLUGINS_CHANGED_EVENT } from "../../api/pictures";
 import { errorDetail } from "../../utils/apiError";
 
 const props = defineProps({
@@ -392,8 +393,14 @@ async function loadCatalogue() {
 function applyJob(next) {
   job.value = { changes: [], options: [], ...next };
   pending.value = next.pending_restart ?? [];
-  if (next.plugin_installed && next.name) {
+  if (
+    next.plugin_installed &&
+    next.name &&
+    !installedHere.value.has(next.name)
+  ) {
     installedHere.value = new Set([...installedHere.value, next.name]);
+    // The grid's Filters menu keeps its own copy of the plugin list.
+    window.dispatchEvent(new Event(PICTURE_PLUGINS_CHANGED_EVENT));
   }
   clearTimeout(pollTimer);
   pollTimer = null;

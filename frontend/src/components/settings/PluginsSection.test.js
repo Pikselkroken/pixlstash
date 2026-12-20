@@ -18,6 +18,7 @@ vi.mock("../../api/plugins", () => ({
   installPlugin: (...a) => installPlugin(...a),
 }));
 
+import { PICTURE_PLUGINS_CHANGED_EVENT } from "../../api/pictures";
 import PluginsSection from "./PluginsSection.vue";
 
 const globalOpts = {
@@ -132,11 +133,15 @@ describe("PluginsSection", () => {
       changes: [],
       pending_restart: [],
     });
+    // The grid's Filters menu reads the plugin list again on this.
+    const listChanged = vi.fn();
+    window.addEventListener(PICTURE_PLUGINS_CHANGED_EVENT, listChanged);
     const wrapper = await mountPane();
 
     await wrapper.find("[data-testid='plugin-install-sepia']").trigger("click");
     await flushPromises();
     expect(installPlugin).toHaveBeenCalledWith("sepia", {});
+    expect(listChanged).not.toHaveBeenCalled();
     expect(wrapper.find("[data-testid='plugin-row-sepia']").text()).toContain(
       "Downloading…",
     );
@@ -150,6 +155,8 @@ describe("PluginsSection", () => {
     expect(
       wrapper.find("[data-testid='plugin-installed-sepia']").exists(),
     ).toBe(true);
+    expect(listChanged).toHaveBeenCalledTimes(1);
+    window.removeEventListener(PICTURE_PLUGINS_CHANGED_EVENT, listChanged);
     expect(wrapper.find("[data-testid='plugins-restart-bar']").exists()).toBe(
       false,
     );

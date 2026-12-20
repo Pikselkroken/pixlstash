@@ -62,6 +62,7 @@ vi.mock("vue-router", () => ({
   }),
 }));
 
+import { PICTURE_PLUGINS_CHANGED_EVENT } from "../../api/pictures";
 import ImageGrid from "./ImageGrid.vue";
 
 /** Keyed by plugin name - what `POST /pictures/plugins/{name}` answers. */
@@ -383,6 +384,27 @@ describe("ImageGrid - a Skin detail run that replaced an earlier result", () => 
     await runPlugin(wrapper, "blur", [42], { compare: true });
 
     expect(removePictures).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});
+
+// A filter installed in Settings while the grid is open (#3297). The server
+// loads a new image filter the next time its list is read, so the grid reads
+// the list again when Settings says one was installed.
+describe("ImageGrid - a filter installed while the grid is open", () => {
+  it("reads the plugin list again, so the Filters menu shows it", async () => {
+    const wrapper = mountGrid();
+    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+    const listReads = () =>
+      apiGet.mock.calls.filter(([url]) =>
+        String(url ?? "").endsWith("/pictures/plugins"),
+      ).length;
+    const before = listReads();
+
+    window.dispatchEvent(new Event(PICTURE_PLUGINS_CHANGED_EVENT));
+    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+
+    expect(listReads()).toBe(before + 1);
     wrapper.unmount();
   });
 });
