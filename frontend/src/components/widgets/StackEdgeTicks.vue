@@ -2,6 +2,8 @@
   <span
     v-if="layers > 0"
     class="sticks"
+    :class="{ 'sticks--hued': hue != null }"
+    :style="hue != null ? { '--stack-hue': hue } : null"
     aria-hidden="true"
     data-testid="stack-edge-ticks"
   >
@@ -34,6 +36,11 @@ import { computed } from "vue";
 const props = defineProps({
   /** How many pictures the tile stands for. Below 2 there is no deck to draw. */
   count: { type: Number, default: 0 },
+  /**
+   * The stack's hue (0-360). Set, the edges take the stack's mat colour, so a
+   * closed stack in the picture grid wears the colour it has when open.
+   */
+  hue: { type: Number, default: null },
 });
 
 const layers = computed(() => {
@@ -68,5 +75,16 @@ const layers = computed(() => {
 
 .stick--2 {
   transform: translate(calc(var(--space-1) * 2), calc(var(--space-1) * -2));
+}
+
+.sticks--hued .stick {
+  background: hsl(
+    var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness)
+  );
+}
+
+/* The far edge a step quieter, so the two still read as two layers. */
+.sticks--hued .stick--2 {
+  opacity: 0.7;
 }
 </style>

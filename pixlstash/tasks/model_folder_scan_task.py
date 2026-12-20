@@ -108,13 +108,17 @@ def forget_scan(folder_id: int) -> None:
         _scans.pop(folder_id, None)
 
 
-def scan_state(folder_id: int) -> tuple[Optional[str], Optional[str]]:
-    """Return ``(scan_status, scan_error)`` for a folder's most recent scan."""
+def scan_state(
+    folder_id: int,
+) -> tuple[Optional[str], Optional[str], Optional[int]]:
+    """Return ``(scan_status, scan_error, skipped_links)`` for a folder's most
+    recent scan. ``skipped_links`` is ``None`` until that scan completes, and
+    for a root PixlStash declares rather than walks."""
     with _scans_lock:
         task = _scans.get(folder_id)
     if task is None:
-        return None, None
-    return task.status.value, task.error
+        return None, None, None
+    return task.status.value, task.error, (task.result or {}).get("skipped_links")
 
 
 class ModelFolderScanTask(BaseTask):

@@ -19,7 +19,7 @@ from pixlstash.image_plugins import service as plugin_service
 from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail.apply import new_layer
-from tests.test_skin_detail import _landmarks, _picture
+from tests.utils import synthetic_face_landmarks, synthetic_face_picture
 
 PLUGIN_PATH = (
     Path(__file__).resolve().parent.parent
@@ -38,13 +38,14 @@ def _plugin_class():
 
 
 def _face():
-    lm = _landmarks()
+    lm = synthetic_face_landmarks()
     return lm, G.fit_face(lm.lm68, lm.lm106, None)
 
 
 def _picture_image():
     _lm, fitted = _face()
-    return Image.fromarray(_picture(fitted)[..., ::-1].copy())  # RGB for PIL
+    # RGB for PIL
+    return Image.fromarray(synthetic_face_picture(fitted)[..., ::-1].copy())
 
 
 def _mole_layer(fitted):

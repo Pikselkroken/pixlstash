@@ -3292,7 +3292,7 @@ def test_object_info_requests_arriving_together_share_one_get(monkeypatch):
         status_code = 200
         text = json.dumps({"KSampler": {"input": {}}})
 
-    def slow_get(url, timeout=None):
+    def slow_get(url, timeout=None, allow_redirects=True, proxies=None):
         asked.append(url)
         release.wait(5)
         return Answer()
@@ -3336,7 +3336,7 @@ def test_an_object_info_timeout_is_not_said_as_unreachable(monkeypatch, failure,
     """A ComfyUI that accepted the connection and never answered is running:
     telling the owner it could not be reached sends them to the wrong fix."""
 
-    def failing_get(url, timeout=None):
+    def failing_get(url, timeout=None, allow_redirects=True, proxies=None):
         raise failure
 
     monkeypatch.setattr(
@@ -3354,7 +3354,7 @@ def test_a_shutdown_signal_in_the_shared_get_reaches_waiters_as_a_failure(
 
     release = threading.Event()
 
-    def interrupted_get(url, timeout=None):
+    def interrupted_get(url, timeout=None, allow_redirects=True, proxies=None):
         release.wait(5)
         raise KeyboardInterrupt
 

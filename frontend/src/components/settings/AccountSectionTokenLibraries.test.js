@@ -68,6 +68,7 @@ vi.mock("vuetify/components", () => ({
 
 import AccountSection from "./AccountSection.vue";
 import Tooltip from "../widgets/Tooltip.vue";
+import { createToken } from "../../api/users";
 
 const stubs = {
   VIcon: true,
@@ -106,8 +107,8 @@ describe("the Every library switch", () => {
     const wrapper = await table();
 
     expect(wrapper.find("thead").text()).not.toMatch(/every library/i);
-    // Only the watermark switch is left on each row.
-    expect(wrapper.findAll("tbody tr")[0].findAll('[role="switch"]')).toHaveLength(1);
+    // Only the watermark and strip-metadata switches are left on each row.
+    expect(wrapper.findAll("tbody tr")[0].findAll('[role="switch"]')).toHaveLength(2);
   });
 
   it("widens the token it is on, and shows it", async () => {
@@ -198,13 +199,74 @@ describe("the share link", () => {
 
   it("uses the public URL, trimmed of spaces and a trailing slash", async () => {
     expect(await shareLink(" https://share.example.com/ ")).toBe(
-      `https://share.example.com${window.location.pathname}?token=example-token`,
+      "https://share.example.com/?token=example-token",
     );
   });
 
   it("falls back to this page's address without one", async () => {
     expect(await shareLink(null)).toBe(
-      `${window.location.origin}${window.location.pathname}?token=example-token`,
+      `${window.location.origin}/?token=example-token`,
+    );
+  });
+});
+
+// A read-only share with no resource chosen reads the whole library. The form
+// and the reveal have to say so, and the link must not open on the page that
+// happened to be behind Settings, which looks like a share of that set.
+describe("a read-only share made from Settings", () => {
+  async function createShare(resource) {
+    createToken.mockResolvedValue({ token: "example-token" });
+    window.history.pushState({}, "", "/set/10");
+    const wrapper = mount(AccountSection, {
+      props: { open: true },
+      global: {
+        stubs: { ...stubs, AppDialog: { template: "<div><slot /></div>" } },
+      },
+    });
+    for (let i = 0; i < 4; i += 1) await nextTick();
+    wrapper.vm.tokenScope = "READ";
+    await nextTick();
+    if (resource) {
+      wrapper.vm.tokenResourceType = resource.type;
+      await nextTick();
+      wrapper.vm.tokenResourceId = resource.id;
+      await nextTick();
+    }
+    const formText = wrapper.find(".account-token-form").text();
+    await wrapper.vm.createUserToken();
+    await nextTick();
+    const url = wrapper.find(".account-token-value--url").text();
+    const reveal = wrapper.find(".account-token-reveal").text();
+    wrapper.unmount();
+    window.history.pushState({}, "", "/");
+    return { formText, url, reveal };
+  }
+
+  it("says in the form that no resource means the whole library", async () => {
+    const { formText } = await createShare(null);
+    expect(formText).toMatch(/whole library/i);
+  });
+
+  it("opens a whole-library link on the front page and names what it shares", async () => {
+    const { url, reveal } = await createShare(null);
+    expect(url).toBe(`${window.location.origin}/?token=example-token`);
+    expect(reveal).toMatch(/your whole library/i);
+    expect(reveal).not.toMatch(/selected resource/i);
+  });
+
+  it("opens a set link on that set, whatever page was behind Settings", async () => {
+    const { formText, url, reveal } = await createShare({ type: "picture_set", id: 7 });
+    expect(formText).not.toMatch(/whole library/i);
+    expect(url).toBe(`${window.location.origin}/set/7?token=example-token`);
+    expect(reveal).toMatch(/the chosen picture set/i);
+  });
+
+  it("opens a character or project link on its own page", async () => {
+    expect((await createShare({ type: "character", id: 4 })).url).toBe(
+      `${window.location.origin}/character/4?token=example-token`,
+    );
+    expect((await createShare({ type: "project", id: 2 })).url).toBe(
+      `${window.location.origin}/project/2?token=example-token`,
     );
   });
 });

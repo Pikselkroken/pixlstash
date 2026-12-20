@@ -99,6 +99,7 @@ Retention policy (settled with the maintainer, do not redesign):
   ``auto_purge_exempt_reason`` names which exemption applies.
 """
 
+import errno
 import math
 import os
 import secrets
@@ -122,6 +123,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
+from pixlstash.services.layout_move_service import pictures_at_renders
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.services.workflow_ghost_service import (
@@ -564,7 +566,11 @@ def restore_pictures(
     def restore(session: Session, ids: Optional[list[int]]):
         query = select(Picture).where(Picture.deleted.is_(True))
         if ids is not None:
-            query = query.where(Picture.id.in_(ids))
+            query = query.where(
+                Picture.id.in_(
+                    scope_id_subquery(session, ids, name="_pixlstash_restore_ids")
+                )
+            )
         pics = session.exec(query).all()
         affected_stack_ids: set[int] = set()
         for pic in pics:
@@ -591,7 +597,13 @@ def restore_pictures(
         # session so the snapshot covers exactly what the write touches.
         query = select(Picture.id).where(Picture.deleted.is_(True))
         if picture_ids is not None:
-            query = query.where(Picture.id.in_(picture_ids))
+            query = query.where(
+                Picture.id.in_(
+                    scope_id_subquery(
+                        session, picture_ids, name="_pixlstash_restore_target_ids"
+                    )
+                )
+            )
         return list(session.exec(query).all())
 
     restored_ids, _operation = operation_log_service.run_recorded_metadata_task(
@@ -1486,6 +1498,10 @@ def file_location_is_unreachable(
     lists nothing, as the mount point an unplugged drive leaves behind does, the
     location is unreachable and we must not claim anything about the file.
     Below a library folder that is there, a missing file or folder was deleted.
+    A file whose own path cannot be read, in a folder it cannot enter or after
+    an I/O error, is unreachable too. A path through a link loop, or with a
+    name too long for the file system, names no file and is judged as a
+    missing one.
     A path outside every library folder is judged by its own folder. A link is
     judged by where it points, so a link into a drive that is not mounted is
     unreachable and a link to a deleted file is not.
@@ -1521,6 +1537,17 @@ def file_location_is_unreachable(
             away,
         )
         return True
+    try:
+        os.stat(target)
+    except OSError as exc:
+        if exc.errno not in (
+            errno.ENOENT,
+            errno.ENOTDIR,
+            errno.ELOOP,
+            errno.ENAMETOOLONG,
+        ):
+            logger.warning("%s; the file counts as unreachable, not deleted", exc)
+            return True
     location = next(
         (root for root in roots if path_is_within(target, root)),
         os.path.dirname(target),
@@ -1576,6 +1603,7 @@ def remove_picture_files(
     targets: list[tuple[Optional[int], str, bool, Optional[str]]],
     reference_roots: tuple[str, ...] = (),
     mount_points: tuple[str, ...] = (),
+    keep: Optional[Callable[[str], bool]] = None,
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
 
@@ -1598,6 +1626,8 @@ def remove_picture_files(
             means only *image_root* is honoured.
         mount_points: :meth:`Vault.reference_folder_mount_points`, so a file
             under an unplugged drive is not reported as removed.
+        keep: Passed to :meth:`ImageUtils.remove_thumbnail`: a cached render
+            it answers ``True`` for is a picture and stays.
 
     Returns:
         ``path_sha`` of every target whose file is NOT confirmed gone - the
@@ -1689,7 +1719,8 @@ def remove_picture_files(
             logger.error(
                 "Delete-forever: cannot reach the location of picture id=%s "
                 "path=%s (its library folder, or a link target's folder, is "
-                "missing or empty - unplugged drive or network share?) "
+                "missing or empty, or a folder on its path cannot be read - "
+                "unplugged drive, network share or permissions?) "
                 "reference_protected=%s; the file may "
                 "still exist, so the ledger will be corrected to "
                 "file_removed=False rather than claiming it is gone",
@@ -1707,7 +1738,7 @@ def remove_picture_files(
                 file_path,
                 was_reference_protected,
             )
-        ImageUtils.remove_thumbnail(image_root, rel_path)
+        ImageUtils.remove_thumbnail(image_root, rel_path, keep)
         if pic_id is not None:
             # Its row went with the picture's (ON DELETE CASCADE).
             ImageUtils.remove_video_copy(image_root, pic_id)
@@ -1816,8 +1847,30 @@ def remove_picture_files_and_reconcile_ledger(
             exc,
         )
         reference_roots = mount_points = ()
+    # A file at a render's name may be a picture the owner renamed there, and
+    # stays.
+    try:
+        pictures = vault.db.run_immediate_read_task(
+            pictures_at_renders, vault.image_root, [target[1] for target in targets]
+        )
+    except Exception as exc:
+        # The rows are already purged, so the removal and the ledger correction
+        # below must still run; a render that cannot be told from a picture
+        # stays.
+        logger.warning(
+            "Purge could not tell the cached renders of %d picture(s) in %s from "
+            "pictures renamed to their names; every render is kept: %s",
+            len(targets),
+            vault.image_root,
+            exc,
+        )
+        pictures = None
     unconfirmed = remove_picture_files(
-        vault.image_root, targets, reference_roots, mount_points
+        vault.image_root,
+        targets,
+        reference_roots,
+        mount_points,
+        lambda stored: pictures is None or stored.casefold() in pictures,
     )
     if unconfirmed:
         vault.db.run_task(
@@ -1941,6 +1994,8 @@ def purge_scrapheap_pictures(
         removal_targets.append(target)
     purged_ids = [pid for pid in plan.picture_ids if pid not in skipped_restored]
     vault.revoke_share_links("picture", purged_ids)
+    for picture_id in purged_ids:
+        vault.db.unprocessable_images.discard(picture_id)
     # The hub reach (§B4). It runs HERE — after the rows are gone and before the
     # files are removed — because a retained ghost copies the thumbnail off disk,
     # and because a `deleted_file_log` entry in the vault says nothing about a
