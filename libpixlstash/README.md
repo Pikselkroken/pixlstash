@@ -161,20 +161,26 @@ spin between runs, because here they would spin while other threads decode.
 vectors and against the Python task path, within 1e-5.
 `tests/test_wd14_chain.py` checks WD14's probabilities against the Python
 tagger's within 1e-5, and its tags exactly, at thresholds of 0.85, 0.35
-and 0.05. The CLIP chain's speed:
+and 0.05.
 
-`benches/bench_chain.py` times it against the Python path. On 4 CPU cores, 16 JPEG files, in
-pictures per second (two runs on a shared machine, so a range):
+`benches/bench_chain.py` times both chains against the Python paths. On 4
+CPU cores, 16 JPEG files, in pictures per second. Four runs on a shared
+machine varied a lot, so each figure is a range:
 
-| Picture | Python task path | Rust chain |
-|---|---|---|
-| 4000x3000 | 5.5 to 5.6 | 7.5 to 9.6 |
-| 1920x1080 | 5.4 to 5.9 | 12.3 to 15.7 |
-| 4000x3000, no model | 7.5 to 13.1 | 12.3 to 20.3 |
-| 1920x1080, no model | 69 to 80 | 108 to 132 |
+| Picture | Step | Python task path | Rust chain |
+|---|---|---|---|
+| 4000x3000 | CLIP | 5.5 to 10.2 | 7.3 to 13.8 |
+| 1920x1080 | CLIP | 5.4 to 19.9 | 12.3 to 17.6 |
+| 4000x3000 | WD14 | 1.4 | 1.7 |
+| 1920x1080 | WD14 | 1.7 to 1.8 | 1.8 |
+| 4000x3000 | decode and prepare only | 7.5 to 14.9 | 12.3 to 25.9 |
+| 1920x1080 | decode and prepare only | 69 to 85 | 108 to 138 |
 
-On the CPU the model sets the pace. Without it, Rust decodes and prepares
-1.5 to 1.75 times as many pictures; that is what sets the pace on a GPU.
+On the CPU the model sets the pace, and neither side is clearly ahead.
+Python runs CLIP on all 16 pictures at once; the chain runs one picture
+at a time. Without the model, Rust decodes and prepares 1.6 to 1.9 times
+as many pictures, and that is what sets the pace on a GPU.
+
 Turning off spinning made the most difference: with it on, the Rust chain was
 no faster than Python on camera photos. The Python backend's own sessions
 spin, and may gain from the same change.
