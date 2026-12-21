@@ -1,8 +1,10 @@
 # libpixlstash: a Rust core for the ML and media work
 
-Status: **step 2 started.** Torch is gone from the backend (step 1). The crate
-is at `libpixlstash/` with the resizes, EXIF orientation and the CLIP and WD14
-preprocessing. The backend does not call it yet. See "Progress" at the end.
+Status: **step 3 started.** Torch is gone from the backend (step 1). The crate
+at `libpixlstash/` decodes pictures and runs CLIP and WD14 from a file to a
+vector or tags (steps 2 and 3). The backend does not call it yet. The next
+step is the background task system in Rust; see that section. "Progress" is
+at the end.
 
 ## Goal
 
@@ -121,7 +123,100 @@ style as it is moved to ONNX Runtime, before any Rust work starts.
 3. Move the models one at a time behind the same bindings: CLIP and SBERT
    first (their references exist), then WD14 and the PixlStash tagger.
 4. Move the OpenCV-based Studio and quality code.
-5. Decide then how much of the server itself moves to Rust.
+5. Decide then how much of the server itself moves to Rust. Decided: the
+   background task system moves, and the routes, services and database
+   schema stay in Python. See the next section.
+
+## The background task system in Rust
+
+The processing moves to Rust together with the task system that runs it.
+Porting only the per-picture work is not enough: the planner, the workers,
+the finders' queries and the result writes would still run in Python, and
+they would still queue on the GIL.
+
+### What each side owns
+
+- **Rust:** the work planner, the finders, the CPU and GPU queues and their
+  workers, the VRAM arbiter, the per-picture processing (decode, prepare,
+  run the model, post-process) and writing the results.
+- **Python:** the routes, the services, the ORM models, the Alembic
+  migrations, authentication and authorization, and the hub services.
+
+It runs in the backend's own process, as part of the PyO3 module. Every call
+across the line is plain data, never a Python object, so the runtime can
+move to a process of its own later without changing a caller. A separate
+process was considered: it would isolate a Rust abort from the server, but
+it needs an IPC protocol, a second binary to ship, and authentication on
+the socket. That move stays open.
+
+### Contract 1: the database
+
+Rust opens its own SQLite connections to the library and the hub. Finders
+become SQL queries in Rust, and tasks write their own results.
+
+- **Alembic still owns the schema.** The runtime checks the revision at
+  start and refuses a library newer than it knows, as an older build does
+  (`SCHEMA_FLOOR`, `docs/backend_architecture.md` §12.4).
+- **The rules in SQLAlchemy flush hooks move into SQLite triggers.** Seven
+  hooks in `database.py` hold data rules: the hash tracker and updater, the
+  layout tracker and marker, the face box tracker, the smart score reset and
+  the text embedding reset. Rust writes do not pass through them. As
+  triggers, each rule holds whoever writes. The triggers are additive, so
+  an older build still opens the library.
+- **One writer at a time.** SQLite lets one connection write at a time. Rust
+  writes each batch's results in one short transaction (`BEGIN IMMEDIATE`,
+  with a busy timeout). It never holds a write transaction while it decodes
+  or runs a model, so the owner's edits do not wait behind background work.
+  Lock waits are measured from the first ported task on.
+
+### Contract 2: the control API, Python to Rust
+
+Every call returns quickly and holds no GIL while it waits.
+
+- `start(library, hub, settings)` and `stop()`.
+- `update_settings(settings)`: tagger, model and VRAM settings, as JSON.
+- `wake(reason, picture_ids)`: something changed, so look for work now. The
+  import, an edit and a settings change send it.
+- `submit(task)` for work a person starts (detect, import) and
+  `cancel(task_id)`.
+- `suspend()` and `resume()`: drain the workers and close every connection
+  before a restore or a library switch swaps the database file, and open
+  them again after.
+- `status()`: queue lengths, tasks running and progress counts, for the
+  screens that show them today.
+
+### Contract 3: the event stream, Rust to Python
+
+Rust sends task done, task failed, pictures changed, out of GPU memory, and
+progress events. One Python thread reads them with `next_events(timeout)`,
+which waits without the GIL, and passes them on to the vault's notifications
+and the websocket. Events are plain data. Rust never calls Python on its
+hot path.
+
+### Python plugins
+
+Third-party tagger and image plugins stay Python. A Rust worker takes the
+GIL only to call one, with file paths in and tags or captions out. They are
+the only background work left on the GIL. The built-in taggers become Rust.
+
+### Order
+
+The Python and Rust task systems run side by side, and each task type
+belongs to exactly one of them at a time.
+
+1. The VRAM arbiter (`pixlstash/resources/arbiter.py`) moves first. Both
+   task systems then lease the GPU from one budget.
+2. The flush hooks become triggers.
+3. The runtime itself: the planner, the queues, the workers, the control API
+   and the event stream, with one task type.
+4. Task types move one at a time, with the same parity tests the chains
+   have. The per-picture work with the most CPU goes first: image embedding
+   and WD14 (their chains exist), then quality, text score, colour shares,
+   hashes and thumbnails, then faces (InsightFace on ONNX Runtime).
+5. The file and import tasks go last, because they lean most on Python
+   services.
+
+When the Python task runner has no task type left, it is deleted.
 
 ## Progress
 
