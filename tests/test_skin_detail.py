@@ -9,7 +9,11 @@ the approved limits are enforced, and every stored drawing number is read.
 """
 
 import copy
+import hashlib
+import io
 import json
+import os
+import threading
 
 import cv2
 import numpy as np
@@ -35,6 +39,7 @@ from pixlstash.skin_detail.apply import (
     save_maps,
 )
 from pixlstash.skin_detail.colour import (
+    HairFinderError,
     apply_drop,
     bgr_to_lab,
     edge_sigma,
@@ -1644,6 +1649,129 @@ def test_a_parser_that_cannot_be_had_is_not_fetched_again_at_once(
     with pytest.raises(ValueError):
         FP._net()
     assert len(calls) == 2
+
+
+def _parser_file(tmp_path, monkeypatch, weights):
+    """Serve weights as the parser's file, pinned to their own SHA-256, with nothing loaded or failed yet."""
+    (tmp_path / FP.PARSER_FILENAME).write_bytes(weights)
+    monkeypatch.setattr(FP, "_NET", [])
+    monkeypatch.setattr(FP, "_FAILED", {})
+    monkeypatch.setattr(FP, "model_path", lambda: str(tmp_path / FP.PARSER_FILENAME))
+    monkeypatch.setattr(FP, "PARSER_SHA256", hashlib.sha256(weights).hexdigest())
+
+
+def test_the_parsers_weights_load_in_torchs_format_from_before_1_6(
+    tmp_path, monkeypatch
+):
+    """facexlib's parsing_bisenet.pth was saved before torch 1.6, a format torch 2.16 no longer loads with
+    weights_only=True. The safe reader reads it, so the parser loads on any torch, with every tensor as saved."""
+    torch.manual_seed(0)
+    saved = FP.BiSeNet(19).state_dict()
+    buf = io.BytesIO()
+    torch.save(saved, buf, _use_new_zipfile_serialization=False)
+    _parser_file(tmp_path, monkeypatch, buf.getvalue())
+    loaded = FP._net().state_dict()
+    assert loaded.keys() == saved.keys()
+    for key, tensor in saved.items():
+        assert loaded[key].dtype == tensor.dtype and torch.equal(loaded[key], tensor), (
+            key
+        )
+
+
+def test_a_parser_file_that_is_not_the_pinned_one_is_deleted_unread(
+    tmp_path, monkeypatch
+):
+    """A .pth can run code when it is loaded, so only the pinned file is read. Any other file under the parser's
+    name (an edited one, or a new release put in its place) is deleted before a byte of it is unpickled."""
+    path = tmp_path / FP.PARSER_FILENAME
+    path.write_bytes(b"a parser file someone put in place of the pinned one")
+    monkeypatch.setattr(FP, "_NET", [])
+    monkeypatch.setattr(FP, "_FAILED", {})
+    monkeypatch.setattr(FP, "model_path", lambda: str(path))
+    monkeypatch.setattr(
+        FP, "read_state_dict", lambda data: pytest.fail("an unpinned file was read")
+    )
+    with pytest.raises(HairFinderError, match="not the pinned"):
+        FP._net()
+    assert not path.exists()
+
+
+def test_the_parser_file_is_read_only_up_to_its_size_cap(tmp_path, monkeypatch):
+    """Wrong if a file larger than the cap is read whole: a huge file under the parser's name filled the memory.
+    The cap's first extra byte fails the pin, so the file is deleted as any other that is not the pinned one."""
+    weights = b"x" * 64
+    _parser_file(tmp_path, monkeypatch, weights)
+    monkeypatch.setattr(FP, "PARSER_MAX_BYTES", 16)
+    with pytest.raises(HairFinderError, match="not the pinned"):
+        FP._net()
+    assert not (tmp_path / FP.PARSER_FILENAME).exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX only")
+def test_a_pipe_under_the_parsers_name_is_refused_without_waiting(
+    tmp_path, monkeypatch
+):
+    """Wrong if a pipe is opened: the read waits for a writer that never comes, and the drawing hangs."""
+    path = tmp_path / FP.PARSER_FILENAME
+    os.mkfifo(path)
+    monkeypatch.setattr(FP, "_NET", [])
+    monkeypatch.setattr(FP, "_FAILED", {})
+    monkeypatch.setattr(FP, "model_path", lambda: str(path))
+    outcome = []
+
+    def load():
+        try:
+            FP._net()
+        except HairFinderError as exc:
+            outcome.append(str(exc))
+
+    worker = threading.Thread(target=load, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    if worker.is_alive():
+        # Let the stuck open return before failing, so the thread ends.
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(timeout=5)
+        pytest.fail("the parser waited on a pipe")
+    assert outcome and "not a regular file" in outcome[0]
+
+
+def test_a_download_that_is_not_the_pinned_parser_is_never_written(
+    tmp_path, monkeypatch
+):
+    """The download is checked against the pin before it is written, so a changed file at the release URL never
+    reaches the parser's name, nor leaves a partial file behind."""
+
+    class _Raw:
+        def read(self, n, decode_content=True):
+            return b"a new release of the parser"
+
+    class _Response:
+        raw = _Raw()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(FP.requests, "get", lambda *args, **kwargs: _Response())
+    path = tmp_path / "models" / FP.PARSER_FILENAME
+    with pytest.raises(ValueError, match="not the pinned"):
+        FP._download(str(path))
+    assert not path.parent.exists() or not any(path.parent.iterdir())
+
+
+def test_a_parser_file_the_reader_refuses_skips_the_faces(tmp_path, monkeypatch):
+    """A file the safe reader will not read is a load failure like any other: the faces are skipped with the
+    hair finder's reason and it is tried again later, not an error out of the drawing."""
+    _parser_file(tmp_path, monkeypatch, b"not a checkpoint")
+    with pytest.raises(HairFinderError, match="hair finder could not be loaded"):
+        FP._net()
+    assert FP._FAILED["until"] > 0 and not FP._NET
 
 
 def test_character_fade_survives_a_cropped_hairline_and_respects_local_hair(

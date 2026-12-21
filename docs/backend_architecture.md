@@ -2120,7 +2120,24 @@ combined, 0 pixels different.
   comes from `skin_detail/face_parser.py`: facexlib's BiSeNet face parser (CelebAMask-HQ, classes 17 hair and 18
   hat; architecture vendored, Apache-2.0), run on the CPU on a square of 2.4 x the face's height scaled to 512 px.
   Its 53 MB weights are a declared built-in engine (`face-parser-bisenet`), downloaded from facexlib's release on
-  first use, checked against their SHA-256 before they are renamed into place, and loaded with `weights_only`. A
+  first use and checked against their SHA-256 before they are renamed into place. They are in torch's format from
+  before 1.6, which `torch.load(weights_only=True)` no longer reads (torch 2.16 refuses it), so
+  `utils/torch_checkpoint.read_state_dict` reads them into numpy arrays, handed to the network as tensors. Its
+  unpickler resolves only the names a state dict of tensors uses (`collections.OrderedDict`, torch's tensor and
+  parameter rebuild functions, the `torch.*Storage` classes), so a file that names any other function is refused
+  before it runs, as `weights_only` refused it. It runs the pickles through Python's pure-Python unpickler so that
+  `BUILD` can be refused (only a state dict's `_metadata` is let through, and dropped), and refuses extension codes
+  (copyreg's cache of them is shared by the process and skips `find_class`) and the buffer opcodes (`BYTEARRAY8`
+  makes its bytearray at the length the file names before reading a byte). A tensor is built only on a storage the
+  file holds, never on another tensor (a 2-D array's slices count rows, and the bounds check counts elements), and
+  never with more elements than its storage. All the tensors together may copy out at most twice the bytes their
+  storages hold (two names may share one, as tied weights do), so a small file cannot repeat one storage into a
+  large dict. A compressed archive entry is refused before any entry is read, and a legacy storage that names more
+  bytes than the file has left is refused before it is read. Every refusal, a damaged archive and a pickle nested
+  too deep, a cut-off opcode and a request for more memory than there is included, is raised as `CheckpointError`, a
+  `ValueError`. `_net()` opens the parser's file without waiting and reads it only if the open file is a regular
+  file (so a pipe swapped in after a check by path cannot hang it), and at most `PARSER_MAX_BYTES` plus one byte. `tests/regression/torch_checkpoints/`
+  holds files torch wrote, in both formats. A
   failed download (offline) skips the face with a plain reason, like any other face that cannot be drawn, and is
   not tried again for `RETRY_AFTER_FAILURE_S` (5 minutes). Only the part of the parser's square inside the picture
   is scaled, both ways, so a large face costs no more memory than its picture. `apply.parse_hair` imports the parser (and torch) only
