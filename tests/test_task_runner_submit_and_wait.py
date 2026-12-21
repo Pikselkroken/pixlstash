@@ -1,9 +1,11 @@
 """``TaskRunner.submit_and_wait``: a request that gives up leaves nothing behind.
-A stop waits for its stuck workers once, not once each.
+A stop waits for its stuck workers once, not once each. A GPU task's clean-up
+does not stop every thread for a full garbage collection.
 
 No ``Server`` here: a bare runner with fake tasks reaches everything under test.
 """
 
+import gc
 import logging
 import subprocess
 import sys
@@ -88,6 +90,50 @@ def test_a_stop_waits_for_its_stuck_workers_once_not_once_each(monkeypatch, capl
     # runner 0.9 s over the budget.
     assert elapsed < 1.9, f"stop() took {elapsed:.2f} s on a 1 s budget"
     assert "waiting up to 1 s for running work to finish (GpuTask)" in caplog.text
+
+
+def test_a_gpu_task_does_not_end_with_a_full_garbage_collection():
+    """A full collection walks every long-lived object while it holds the
+    GIL: about 0.25 s on a running server, with every route waiting. Its
+    garbage after a task was a few SQLAlchemy cycles, never picture memory,
+    so the runner leaves it to Python's own collector.
+
+    Automatic collection is off for the test, so a collection seen on the
+    runner's thread is one the runner asked for.
+    """
+    runner = TaskRunner(name="test-gc-runner")
+    full_collections = []
+    finished = threading.Event()
+
+    def watch(phase, info):
+        name = threading.current_thread().name
+        if (
+            phase == "start"
+            and info["generation"] == 2
+            and name.startswith("test-gc-runner")
+        ):
+            full_collections.append(name)
+
+    runner.add_task_complete_callback(lambda task, error: finished.set())
+    was_enabled = gc.isenabled()
+    gc.disable()
+    gc.callbacks.append(watch)
+    try:
+        runner.start()
+        task = _GpuTask()
+        runner.submit(task)
+        # Fired after the runner's clean-up of the task, collection included.
+        assert finished.wait(timeout=30), "the task never finished"
+        assert task.ran.is_set()
+    finally:
+        gc.callbacks.remove(watch)
+        if was_enabled:
+            gc.enable()
+        runner.stop()
+
+    assert full_collections == [], (
+        f"the runner ran a full collection after the task: {full_collections}"
+    )
 
 
 @pytest.mark.parametrize("module", ["pixlstash.task_runner", "pixlstash.work_planner"])
