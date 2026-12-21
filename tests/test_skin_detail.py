@@ -24,6 +24,7 @@ from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import face_parser as FP
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import layers as L
+from pixlstash.skin_detail import paint as P
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.skin_detail.apply import (
     ArrayCache,
@@ -2087,8 +2088,6 @@ def body(scene):
 
 
 def test_body_freckles_land_only_on_the_marked_skin(scene, body):
-    from pixlstash.skin_detail import paint as P
-
     img, H = body["img"], body["H"]
     layer = _freckle_layer(scene, amount=25.0)
     out, n = P.draw_filled(img, img, body["face"], layer, body["marked"], 1.0, 1.0)
@@ -2102,8 +2101,6 @@ def test_body_freckles_land_only_on_the_marked_skin(scene, body):
 
 
 def test_more_area_or_a_higher_amount_keeps_every_body_freckle(scene, body):
-    from pixlstash.skin_detail import paint as P
-
     H = body["H"]
     small = np.zeros_like(body["marked"])
     small[H - 200 :, 20:200] = 1.0
