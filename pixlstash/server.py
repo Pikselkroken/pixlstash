@@ -1552,7 +1552,14 @@ class Server(
         # under the handler it found. Under the default action SIGTERM would
         # end the process before ``finally`` runs, so it raises the same
         # KeyboardInterrupt as Ctrl-C.
-        previous_sigterm = signal.signal(signal.SIGTERM, signal.default_int_handler)
+        # Like uvicorn, only the main thread may set handlers; elsewhere
+        # uvicorn captures no signal, so there is none to raise again.
+        stop_signals = []
+        if threading.current_thread() is threading.main_thread():
+            stop_signals = [signal.SIGTERM]
+        previous_handlers = {
+            sig: signal.signal(sig, signal.default_int_handler) for sig in stop_signals
+        }
         try:
             listener.run()
         except KeyboardInterrupt:
@@ -1563,7 +1570,8 @@ class Server(
             # repeated here. SIGTERM arrives here too (see above).
             logger.info("Interrupted; shutting down.")
         finally:
-            signal.signal(signal.SIGTERM, previous_sigterm)
+            for sig, handler in previous_handlers.items():
+                signal.signal(sig, handler)
             if getattr(self, "vault", None) is not None:
                 self._close_active_vault()
             self._close_hub()

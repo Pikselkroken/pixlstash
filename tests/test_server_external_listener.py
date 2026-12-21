@@ -325,6 +325,47 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     )
 
 
+def test_a_server_started_off_the_main_thread_runs_and_closes(monkeypatch):
+    """Only the main thread may set signal handlers; uvicorn skips them elsewhere."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
+    monkeypatch.delenv("PIXLSTASH_PORT", raising=False)
+    events = []
+
+    class _Listener:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def run(self):
+            events.append("served")
+
+    monkeypatch.setattr(uvicorn, "Server", _Listener)
+    monkeypatch.setattr(uvicorn, "Config", lambda *a, **k: None)
+    server = SimpleNamespace(
+        api=object(),
+        _server_config={"host": "127.0.0.1", "port": 9537},
+        vault=SimpleNamespace(),
+        _get_version=lambda: "0.0.0-test",
+        _print_banner=lambda *a, **k: None,
+        _close_active_vault=lambda: events.append("vault"),
+        _close_hub=lambda: events.append("hub"),
+    )
+    errors = []
+
+    def _run():
+        try:
+            Server.run(server)
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=_run)
+    worker.start()
+    worker.join(timeout=10)
+
+    assert errors == []
+    assert events == ["served", "vault", "hub"]
+
+
 def test_run_bounds_how_long_shutdown_waits_for_open_requests(monkeypatch):
     """A stopping server cancels requests still open after a bound."""
     monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
