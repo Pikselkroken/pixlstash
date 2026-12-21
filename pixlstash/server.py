@@ -1549,14 +1549,16 @@ class Server(
         listener = uvicorn.Server(uvicorn.Config(self.api, **uvicorn_kwargs))
         self._uvicorn_servers = [listener]
         # After its own shutdown, uvicorn raises each signal it caught again
-        # under the handler it found. Under the default action SIGTERM would
-        # end the process before ``finally`` runs, so it raises the same
-        # KeyboardInterrupt as Ctrl-C.
+        # under the handler it found. Under the default action SIGTERM, and
+        # SIGBREAK from Ctrl+Break on Windows, would end the process before
+        # ``finally`` runs, so they raise the same KeyboardInterrupt as Ctrl-C.
         # Like uvicorn, only the main thread may set handlers; elsewhere
         # uvicorn captures no signal, so there is none to raise again.
         stop_signals = []
         if threading.current_thread() is threading.main_thread():
             stop_signals = [signal.SIGTERM]
+            if hasattr(signal, "SIGBREAK"):
+                stop_signals.append(signal.SIGBREAK)
         previous_handlers = {
             sig: signal.signal(sig, signal.default_int_handler) for sig in stop_signals
         }
@@ -1567,7 +1569,7 @@ class Server(
             # must not print a traceback. ``uvicorn.run()`` swallows this for
             # exactly that reason; constructing the listener above to keep its
             # handle opts out of that wrapper, so the suppression has to be
-            # repeated here. SIGTERM arrives here too (see above).
+            # repeated here. SIGTERM and SIGBREAK arrive here too (see above).
             logger.info("Interrupted; shutting down.")
         finally:
             for sig, handler in previous_handlers.items():

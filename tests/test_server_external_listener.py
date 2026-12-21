@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -498,16 +499,41 @@ Server.run(stand_in)
 """
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGTERM to send")
-def test_sigterm_still_closes_the_vault_and_the_hub():
-    """``kill`` and ``systemctl stop`` end a server with SIGTERM, not Ctrl-C."""
+# Ctrl+Break on Windows, sent on a POSIX runner. uvicorn captures SIGBREAK only
+# on win32, so the child names SIGUSR1 as SIGBREAK and adds it to uvicorn's list.
+_AS_IF_CTRL_BREAK = """
+import signal
+import uvicorn.server
+
+signal.SIGBREAK = signal.SIGUSR1
+uvicorn.server.HANDLED_SIGNALS += (signal.SIGBREAK,)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the signals are sent the POSIX way")
+@pytest.mark.parametrize(
+    ("prelude", "stop_signal"),
+    [
+        pytest.param("", getattr(signal, "SIGTERM", None), id="SIGTERM"),
+        pytest.param(
+            _AS_IF_CTRL_BREAK, getattr(signal, "SIGUSR1", None), id="SIGBREAK"
+        ),
+    ],
+)
+def test_a_stop_signal_still_closes_the_vault_and_the_hub(prelude, stop_signal):
+    """A stop signal closes the library like Ctrl-C does.
+
+    ``kill`` and ``systemctl stop`` send SIGTERM, and Ctrl+Break on Windows
+    sends SIGBREAK. After its own shutdown uvicorn raises the signal again,
+    which under the default action ends the process before the clean-up.
+    """
     env = {
         key: value
         for key, value in os.environ.items()
         if key not in ("PIXLSTASH_INSTALL_TYPE", "PIXLSTASH_HOST", "PIXLSTASH_PORT")
     }
     backend = subprocess.Popen(
-        [sys.executable, "-c", _STANDARD_SERVER],
+        [sys.executable, "-c", prelude + _STANDARD_SERVER],
         cwd=REPO_ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -521,7 +547,7 @@ def test_sigterm_still_closes_the_vault_and_the_hub():
         for line in backend.stderr:
             if "Uvicorn running on" in line:
                 break
-        backend.terminate()
+        backend.send_signal(stop_signal)
         stdout, stderr = backend.communicate(timeout=15)
     finally:
         watchdog.cancel()
