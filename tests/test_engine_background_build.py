@@ -20,7 +20,11 @@ import logging
 import threading
 import types
 
+import pytest
+
 from pixlstash import vault as vault_module
+from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
+from pixlstash.tagger_plugins.wd14 import WD14Service
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.vault import Vault
 
@@ -238,6 +242,97 @@ class _SearchModel:
         if self.error is not None:
             raise self.error
         self.loaded = True
+
+
+def test_a_close_during_a_first_start_says_what_it_waits_for(monkeypatch):
+    """The person who pressed Ctrl-C saw nothing for a minute."""
+    create_engine, inside, release = _held_build(_Engine())
+    stand_in = _stand_in_vault(create_engine)
+    stand_in._changed_tags_notify_lock = threading.Lock()
+    stand_in._changed_tags_flush_timer = None
+    stand_in._changed_tags_pending_ids = set()
+    stand_in._started = False
+    stand_in._task_runner = None
+    stand_in.db = None
+    stand_in.stop = lambda: Vault.stop(stand_in)
+    monkeypatch.setattr(
+        vault_module.FaceExtractionTask, "release_detection_models", lambda: None
+    )
+    monkeypatch.setattr(vault_module.ImageEmbeddingTask, "release_models", lambda: None)
+    waiting = threading.Event()
+    monkeypatch.setattr(
+        vault_module.logger,
+        "info",
+        lambda message, *_: "waiting for the AI model" in message and waiting.set(),
+    )
+    close = threading.Thread(target=Vault.close, args=(stand_in,))
+
+    try:
+        thread = Vault.start_engine_build(stand_in)
+        assert inside.wait(5), "the build never started"
+        close.start()
+        assert waiting.wait(5), "the close waited without saying so"
+    finally:
+        release.set()
+    thread.join(5)
+    close.join(5)
+
+
+def test_a_download_stopped_by_ctrl_c_is_not_an_unhandled_error(caplog):
+    """huggingface_hub raises KeyboardInterrupt on the thread that downloads."""
+
+    def create_engine():
+        raise KeyboardInterrupt
+
+    stand_in = _stand_in_vault(create_engine)
+    with caplog.at_level(logging.INFO, logger="pixlstash.vault"):
+        Vault._build_engine_in_background(stand_in)
+
+    assert stand_in._engine is None
+    assert [r.levelname for r in caplog.records] == ["INFO"]
+
+
+@pytest.mark.parametrize("closed_during", ["taggers", "clip"])
+def test_no_search_model_is_begun_after_the_close(closed_during):
+    """A first start downloads CLIP and SBERT after the taggers. The close
+    waits for the build, so a download begun after it only made that longer."""
+    engine = _search_engine("cpu")
+
+    def close():
+        stand_in._closed = True
+
+    def create_engine():
+        if closed_during == "taggers":
+            close()
+        else:
+            load_clip = engine.clip_service.ensure_ready
+            engine.clip_service.ensure_ready = lambda: (load_clip(), close())
+        return engine
+
+    stand_in = _stand_in_vault(create_engine)
+    Vault.start_engine_build(stand_in).join(5)
+
+    assert engine.loaded() == (closed_during == "clip", False)
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_the_second_tagger_is_not_downloaded_after_the_close(closed, monkeypatch):
+    """WD14 downloads after the PixlStash tagger, so a close can come between."""
+    begun = []
+    monkeypatch.setattr(PixlStashTaggerService, "needs_download", lambda self: False)
+    monkeypatch.setattr(WD14Service, "needs_download", lambda self: True)
+    monkeypatch.setattr(WD14Service, "download", lambda self: begun.append("wd14"))
+
+    stand_in = _stand_in_vault(None)
+    stand_in._closed = closed
+    stand_in.image_root = None
+    stand_in._force_cpu = True
+    stand_in._fast_captions = True
+    stand_in._insightface_model_pack = "buffalo_l"
+
+    Vault._create_engine(stand_in)
+
+    assert begun == ([] if closed else ["wd14"])
 
 
 def _search_engine(device, clip_error=None):
