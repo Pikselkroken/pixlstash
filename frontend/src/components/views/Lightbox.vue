@@ -1262,6 +1262,7 @@
                 :text-read-busy="pictureText.readAgainBusy.value"
                 :read-failed="descriptionUnread"
                 @update-description="handleDescriptionUpdate"
+                @retry-read="image && fetchLightboxMetadata(image.id)"
                 @editing-finished="focusLightboxCanvas"
                 @pick-tab="pictureText.pickTab"
                 @select-word="pictureText.selectWord"
@@ -2390,7 +2391,9 @@ function setLightboxImageById(nextId) {
       // Preserve the existing description when re-setting the same image from filmstrip
       // data, which may only carry partial fields (no description). The full description
       // is loaded separately by fetchLightboxMetadata and must not be overwritten here.
-      ...(isSameImage && existingDescription != null
+      // A known empty one (null) too: no read follows a re-resolve, and a missing
+      // description is unknown, which the panel will not let anyone edit.
+      ...(isSameImage && existingDescription !== undefined
         ? { description: existingDescription }
         : {}),
       // Preserve smartScore fetched by fetchLightboxMetadata - grid images don't carry it.
@@ -7612,10 +7615,10 @@ const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);
 let metadataRequestId = 0;
-// The picture whose last metadata read failed, as a string id. Until a read
-// lands, a picture opened from the grid has no description at all (the grid
-// rows do not carry it), and an empty box there would let a save write over
-// the one on the server.
+// The picture whose last metadata read failed or did not carry the
+// description, as a string id. Until a read lands, a picture opened from the
+// grid has no description at all (the grid rows do not carry it), and an
+// empty box there would let a save write over the one on the server.
 const metadataReadFailedId = ref(null);
 const descriptionUnread = computed(
   () =>
@@ -7695,13 +7698,31 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
   pendingServerRating = ratingFields.size
     ? { id: String(imageId), fields: ratingFields, before: ratingBefore }
     : null;
+  // Reading again: the description is loading, not failed, until this read
+  // lands. A second failure is then a new message, which is said again.
+  metadataReadFailedId.value = null;
   try {
     const data = await getPictureMetadata(imageId, {
       smartScore: true,
     });
     if (metadataRequestId !== requestId) return;
     if (!image.value || image.value.id !== imageId) return;
-    if (!data || Array.isArray(data)) return;
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      // An empty or malformed answer says nothing about the description.
+      console.error(
+        `Picture ${imageId}'s metadata read returned no metadata:`,
+        data,
+      );
+      metadataReadFailedId.value = String(imageId);
+      return;
+    }
+    // Every metadata answer carries the description, `null` when the picture
+    // has none. One without it leaves the description unknown.
+    if (data.description === undefined) {
+      console.error(
+        `Picture ${imageId}'s metadata read did not carry its description.`,
+      );
+    }
     const merged = { ...data, ...image.value };
     // The picture's own BYTES, where the server is unconditionally
     // authoritative and this component never holds an optimistic value. The
@@ -7765,7 +7786,8 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
       merged.metadata = { ...currentMeta, ...dataMeta };
     }
     image.value = merged;
-    metadataReadFailedId.value = null;
+    metadataReadFailedId.value =
+      merged.description === undefined ? String(imageId) : null;
     // Carry the orientation into the snapshot frozen on open as well. Every
     // re-resolve of the picture reads that snapshot - the grid's list refresh
     // after a rotate, and moving to a neighbour and back - so a stale entry
