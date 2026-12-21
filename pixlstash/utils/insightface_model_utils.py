@@ -32,6 +32,7 @@ import time
 from typing import Optional
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.model_mover import PARTIAL_SUFFIX
 from pixlstash.utils.path_utils import resolve_path_within
 
 logger = get_logger(__name__)
@@ -60,6 +61,13 @@ _DOWNLOADABLE_PACKS: dict[str, tuple[str, str]] = {
     "auraface": (_AURAFACE_REPO, _AURAFACE_REVISION),
 }
 
+# Every file a provisioned pack needs before it counts as installed.
+# FaceAnalysis loads whatever .onnx files it finds, so a pack without its
+# recogniser still loads, and every face is then stored with no embedding.
+_PACK_FILES: dict[str, tuple[str, ...]] = {
+    "auraface": ("scrfd_10g_bnkps.onnx", "glintr100.onnx"),
+}
+
 # Root InsightFace searches for model packs. FaceAnalysis defaults to
 # ``~/.insightface`` and looks under ``<root>/models/<pack>/``.
 DEFAULT_INSIGHTFACE_ROOT = os.path.expanduser(os.path.join("~", ".insightface"))
@@ -80,6 +88,10 @@ INSIGHTFACE_ROOT_POINTER = "insightface.location"
 _DOWNLOAD_BACKOFF_SECONDS = 300.0
 _download_failures: dict[str, float] = {}
 _download_failures_lock = threading.Lock()
+# Held from the presence check to the pack's rename into place: face
+# extraction's GPU and CPU workers can both find the pack missing on the first
+# run, and they would copy into the same staging folder.
+_provision_lock = threading.Lock()
 
 
 def _pointer_path() -> str:
@@ -242,12 +254,21 @@ def _pack_dir(model_pack: str) -> str:
     return os.path.join(insightface_root(), "models", model_pack)
 
 
+def pack_is_complete(pack_dir: str, model_pack: str) -> bool:
+    """Return ``True`` if *pack_dir* holds every file *model_pack* needs.
+
+    A pack PixlStash does not provision has no file list, so its folder alone
+    counts.
+    """
+    return all(
+        os.path.isfile(os.path.join(pack_dir, name))
+        for name in _PACK_FILES.get(model_pack, ())
+    )
+
+
 def _pack_is_present(model_pack: str) -> bool:
-    """Return ``True`` if *model_pack*'s directory already holds ``.onnx`` files."""
-    pack_dir = _pack_dir(model_pack)
-    if not os.path.isdir(pack_dir):
-        return False
-    return any(name.lower().endswith(".onnx") for name in os.listdir(pack_dir))
+    """Return ``True`` if *model_pack*'s directory holds every file of the pack."""
+    return pack_is_complete(_pack_dir(model_pack), model_pack)
 
 
 def ensure_model_pack_available(model_pack: str) -> None:
@@ -257,7 +278,10 @@ def ensure_model_pack_available(model_pack: str) -> None:
     auto-downloads (e.g. ``buffalo_l``) this is a no-op - ``FaceAnalysis`` fetches
     them itself. For packs PixlStash provisions (e.g. ``auraface``), the pack is
     downloaded from a pinned HuggingFace revision into
-    ``<insightface_root()>/models/<pack>/`` if it is not already present.
+    ``<insightface_root()>/models/<pack>/`` if it is not already present. The
+    files are copied into ``<pack>.pixlstash-partial`` first, which is renamed to
+    ``<pack>`` once all of them are there, so a copy that stops part-way leaves
+    the pack absent.
 
     Args:
         model_pack: The configured InsightFace model pack name.
@@ -278,6 +302,12 @@ def ensure_model_pack_available(model_pack: str) -> None:
         )
         return
 
+    with _provision_lock:
+        _provision_pack(model_pack)
+
+
+def _provision_pack(model_pack: str) -> None:
+    """Download *model_pack* unless it is present; called with ``_provision_lock`` held."""
     if _pack_is_present(model_pack):
         logger.debug(
             "InsightFace pack %r already present at %s; skipping download.",
@@ -318,7 +348,6 @@ def ensure_model_pack_available(model_pack: str) -> None:
     try:
         from huggingface_hub import snapshot_download  # type: ignore[import]
 
-        os.makedirs(pack_dir, exist_ok=True)
         # AuraFace lays its .onnx files at the repo root, so the snapshot contents
         # need flattening into pack_dir. Download into a cache, then copy the
         # .onnx files to the exact layout FaceAnalysis expects:
@@ -328,6 +357,10 @@ def ensure_model_pack_available(model_pack: str) -> None:
             revision=revision,
             allow_patterns=["*.onnx"],
         )
+        # Copied beside pack_dir first, so a copy that stops part-way leaves
+        # pack_dir as it was.
+        staging_dir = pack_dir + PARTIAL_SUFFIX
+        os.makedirs(staging_dir, exist_ok=True)
         copied = 0
         for root, _dirs, files in os.walk(snapshot_path):
             for name in files:
@@ -337,13 +370,52 @@ def ensure_model_pack_available(model_pack: str) -> None:
                 # Harden against a crafted filename escaping pack_dir (defence in
                 # depth beyond the SHA pin + allow_patterns); also marks the join
                 # as sanitised for CodeQL.
-                dst = resolve_path_within(pack_dir, name)
+                dst = resolve_path_within(staging_dir, name)
                 shutil.copy2(src, dst)
                 copied += 1
         if copied == 0:
             raise RuntimeError(
                 f"No .onnx files found in downloaded snapshot for {repo_id}"
             )
+        if os.path.islink(pack_dir) or (
+            os.path.isdir(pack_dir) and os.listdir(pack_dir)
+        ):
+            # Not a whole pack (checked above), but a link or a folder holding
+            # files: ones an older version stopped copying part-way, a pack
+            # placed by hand in part, or the user's own files. Only the pack's
+            # own files are replaced.
+            logger.warning(
+                "InsightFace pack folder %s held %s; moving the downloaded files "
+                "into it.",
+                pack_dir,
+                sorted(os.listdir(pack_dir)),
+            )
+            # A move to another drive copies, so every file lands under a
+            # temporary name before any is renamed into place. A copy cut short
+            # then changes none of the pack's own files, where an older short
+            # file beside a new one would count as a whole pack. Each rename
+            # also replaces a link at its name rather than writing through it.
+            moved = []
+            for name in sorted(os.listdir(staging_dir)):
+                target = os.path.join(pack_dir, name)
+                partial = target + PARTIAL_SUFFIX
+                shutil.move(os.path.join(staging_dir, name), partial)
+                moved.append((partial, target))
+            # A name that does not count as present yet is renamed last, so a
+            # stop or a refused rename before it leaves the pack incomplete
+            # rather than a new file beside an older short one.
+            moved.sort(key=lambda pair: not os.path.isfile(pair[1]))
+            for partial, target in moved:
+                os.replace(partial, target)
+            os.rmdir(staging_dir)
+        else:
+            # One rename, so the pack appears whole or not at all. pack_dir can
+            # exist empty (left by a download that failed after making it, or
+            # made to place the pack by hand), and Windows will not rename a
+            # folder onto an existing one.
+            if os.path.isdir(pack_dir):
+                os.rmdir(pack_dir)
+            os.replace(staging_dir, pack_dir)
         logger.info(
             "InsightFace pack %r downloaded: copied %d .onnx file(s) into %s",
             model_pack,

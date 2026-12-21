@@ -11,6 +11,7 @@ from pixlstash.services.restore import (
     RestoreInProgressError,
     ReusedIdError,
     SafetySnapshotFailedError,
+    failure_detail,
 )
 
 logger = get_logger(__name__)
@@ -22,7 +23,6 @@ _PREVIEW_RESOURCE_LIMIT = 200
 # The context menu fans out N pictures × ~5 recent snapshots; without a cap a
 # 10k-image selection floods the writer queue with metadata-hash backfills.
 _HASH_COMPARE_PICTURE_LIMIT = 1000
-
 
 # ----------------------------------------------------------------------
 # Response models (declared so Scalar renders real 200 bodies, not null)
@@ -235,7 +235,7 @@ def create_router(server) -> APIRouter:
             )
         except Exception as exc:
             logger.error("Failed to create snapshot: %s", exc, exc_info=True)
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         manifest = server.vault.snapshot_service.load_manifest(cp.id)
         live_schema = server.vault.snapshot_service.get_live_schema_version()
         return _serialize_snapshot(cp, manifest, live_schema)
@@ -287,7 +287,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
 
     # ------------------------------------------------------------------
     # GET /snapshots/{id}/restore/preview  (full-restore dry-run preview)
@@ -316,7 +316,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         cp = server.vault.snapshot_service.get_snapshot(snapshot_id)
         live_schema = server.vault.snapshot_service.get_live_schema_version()
         is_compatible = True
@@ -357,7 +357,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         cp = server.vault.snapshot_service.get_snapshot(snapshot_id)
         live_schema = server.vault.snapshot_service.get_live_schema_version()
         is_compatible = True
@@ -395,7 +395,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         cp = server.vault.snapshot_service.get_snapshot(snapshot_id)
         live_schema = server.vault.snapshot_service.get_live_schema_version()
         is_compatible = True
@@ -451,7 +451,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         return {
             "snapshot_id": report.snapshot_id,
             "resource_type": report.resource_type,
@@ -515,7 +515,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         return {
             "snapshot_id": report.snapshot_id,
             "resource_type": report.resource_type,
@@ -572,7 +572,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         return result
 
     # ------------------------------------------------------------------
@@ -652,7 +652,7 @@ def create_router(server) -> APIRouter:
                 exc,
                 exc_info=True,
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=failure_detail(exc)) from exc
         return {
             "snapshot_id": report.snapshot_id,
             "resource_type": report.resource_type,
