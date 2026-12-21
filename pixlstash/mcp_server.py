@@ -312,7 +312,9 @@ READ_TOOLS = [
         "name": "list_sets",
         "description": "Every picture set: the owner's named collections, with "
         "id, name and how many pictures each holds. Answers 'how many sets are "
-        "there' and gives the set_id the picture tools filter by.",
+        "there' and gives the set_id the picture tools filter by. A character's "
+        "reference pictures are not a set of the owner's and are left out: "
+        "list_characters gives their set_id as reference_picture_set_id.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -966,7 +968,10 @@ def call_tool(
     if name == "list_tags":
         return _json_content(_get(fetch, "/tags")[1])
     if name == "list_sets":
-        return _json_content(_get(fetch, "/picture_sets")[1])
+        # The sidebar hides each character's reference set, so the count agrees.
+        sets = json.loads(_get(fetch, "/picture_sets")[1])
+        sets = [row for row in sets if not row.get("reference_character")]
+        return [{"type": "text", "text": json.dumps(sets, indent=1)}]
     if name == "list_characters":
         return _json_content(_get(fetch, "/characters")[1])
     if name == "list_projects":
