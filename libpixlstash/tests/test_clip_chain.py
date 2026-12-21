@@ -11,16 +11,13 @@ The model is the pinned Immich export the backend downloads; the ONNX
 Runtime library is the ``onnxruntime`` package's own copy.
 """
 
-import glob
 import json
 import os
-import random
 from pathlib import Path
 
 import libpixlstash
 import numpy as np
 import onnx
-import onnxruntime
 import pytest
 from onnx import TensorProto, helper
 from PIL import Image
@@ -36,6 +33,8 @@ from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.model_utils import hub_files_local_first
 from tests.test_clip_text_embedding_similarity import clip_reference_images
 
+from chain_support import onnxruntime_library, sample_files
+
 REFERENCE = (
     Path(__file__).resolve().parents[2]
     / "tests"
@@ -43,16 +42,6 @@ REFERENCE = (
     / "clip_reference_vectors.json"
 )
 TOLERANCE = 1e-5
-
-
-def onnxruntime_library() -> Path:
-    """The shared library inside the ``onnxruntime`` package."""
-    capi = Path(onnxruntime.__file__).parent / "capi"
-    for pattern in ("libonnxruntime.so.*", "libonnxruntime.*.dylib", "onnxruntime.dll"):
-        found = sorted(glob.glob(str(capi / pattern)))
-        if found:
-            return Path(found[-1]).resolve()
-    raise FileNotFoundError(f"no ONNX Runtime library in {capi}")
 
 
 @pytest.fixture(scope="module")
@@ -90,43 +79,11 @@ def test_reference_pictures_give_open_clips_vectors(model, tmp_path):
         )
 
 
-def _files(directory: Path) -> list[Path]:
-    """JPEG, PNG and WebP files in the modes the task meets, some with an
-    EXIF orientation."""
-    rng = np.random.default_rng(3)
-    r = random.Random(3)
-    y, x = np.mgrid[0:300, 0:420]
-    base = np.stack([x * 255 / 419, y * 255 / 299, (x + y) % 256], -1)
-    photo = Image.fromarray(
-        np.clip(base + rng.normal(0, 20, base.shape), 0, 255).astype(np.uint8)
-    )
-    paths = []
-    for i, (mode, fmt) in enumerate(
-        [
-            ("RGB", "JPEG"),
-            ("L", "JPEG"),
-            ("CMYK", "JPEG"),
-            ("RGBA", "PNG"),
-            ("P", "PNG"),
-            ("RGB", "WEBP"),
-            ("RGBA", "WEBP"),
-        ]
-    ):
-        picture = photo.convert(mode)
-        exif = Image.Exif()
-        exif[0x0112] = r.choice([1, 3, 6, 8])
-        path = directory / f"{i}.{fmt.lower()}"
-        options = {"exif": exif.tobytes()} if fmt != "PNG" else {}
-        picture.save(path, fmt, **options)
-        paths.append(path)
-    return paths
-
-
 @pytest.mark.parametrize("upright", [False, True])
 def test_files_give_the_python_task_paths_vectors(
     model, python_clip, tmp_path, upright
 ):
-    paths = _files(tmp_path)
+    paths = sample_files(tmp_path)
 
     def python_picture(path):
         with Image.open(path) as picture:
@@ -143,7 +100,7 @@ def test_files_give_the_python_task_paths_vectors(
 
 
 def test_one_bad_file_does_not_stop_the_others(model, tmp_path):
-    good = _files(tmp_path)[0]
+    good = sample_files(tmp_path)[0]
     damaged = tmp_path / "damaged.jpg"
     damaged.write_bytes(good.read_bytes()[:500])
     text = tmp_path / "notes.txt"
@@ -160,7 +117,7 @@ def test_one_bad_file_does_not_stop_the_others(model, tmp_path):
 
 
 def test_the_number_of_workers_does_not_change_the_vectors(model, tmp_path):
-    paths = _files(tmp_path)
+    paths = sample_files(tmp_path)
     one, _ = model.embed_files(paths, workers=1)
     many, _ = model.embed_files(paths, workers=8)
     np.testing.assert_array_equal(one, many)
@@ -211,6 +168,36 @@ def test_a_model_that_gives_no_512_value_vector_fails_each_file(model, tmp_path)
     vectors, errors = flat.embed_files([picture])
     assert np.isnan(vectors).all()
     assert isinstance(errors[0], RuntimeError) and "512" in str(errors[0])
+
+
+def test_a_model_that_gives_nan_fails_the_picture_with_an_error(model, tmp_path):
+    """A NaN row always comes with an error: a model whose output is not
+    finite fails each picture rather than storing NaN silently."""
+    zero = helper.make_node("Sub", ["image", "image"], ["zero"])
+    nan = helper.make_node("Div", ["zero", "zero"], ["nan"])
+    flat = helper.make_node("Flatten", ["nan"], ["flat"], axis=1)
+    first = helper.make_node("Slice", ["flat", "start", "end", "axis"], ["embedding"])
+    graph = helper.make_graph(
+        [zero, nan, flat, first],
+        "nan",
+        [helper.make_tensor_value_info("image", TensorProto.FLOAT, [1, 3, 224, 224])],
+        [helper.make_tensor_value_info("embedding", TensorProto.FLOAT, None)],
+        [
+            helper.make_tensor("start", TensorProto.INT64, [1], [0]),
+            helper.make_tensor("end", TensorProto.INT64, [1], [512]),
+            helper.make_tensor("axis", TensorProto.INT64, [1], [1]),
+        ],
+    )
+    onnx_model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    onnx_model.ir_version = 8
+    onnx.save(onnx_model, tmp_path / "nan.onnx")
+    picture = tmp_path / "one.png"
+    Image.new("RGB", (10, 10), (200, 30, 30)).save(picture)
+    vectors, errors = libpixlstash.ClipImageModel(tmp_path / "nan.onnx").embed_files(
+        [picture]
+    )
+    assert np.isnan(vectors).all()
+    assert isinstance(errors[0], RuntimeError) and "nan" in str(errors[0]).lower()
 
 
 def test_onnxruntime_is_loaded_from_an_absolute_path_and_only_once(model):

@@ -18,6 +18,7 @@
 //! so running several side by side scales with the cores and needs no
 //! coordination inside a picture.
 
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -28,7 +29,7 @@ use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-use crate::chain::{ChainError, ClipImage};
+use crate::chain::{ChainError, ClipImage, Wd14};
 use crate::decode::DecodeError;
 use crate::image::{Image, ImageError, ImageView, check_size};
 use crate::runtime::{self, ModelError};
@@ -436,7 +437,6 @@ fn wd14_preprocess_batch<'py>(
     to_float_array(py, out, vec![images.len(), size, size, 3])
 }
 
-/// The ``libpixlstash`` Python module.
 fn model_error(err: ModelError) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
 }
@@ -524,12 +524,130 @@ impl ClipImageModel {
     }
 }
 
+/// One picture's tags, or `None` when it failed.
+type PictureTags = Option<Vec<String>>;
+
+/// WD14's model and tag list
+/// (``SmilingWolf/wd-*-tagger-v3``), from a picture's file to its
+/// tags, as the tagging task makes them. Call ``load_onnxruntime`` first.
+///
+/// ``model`` is its ``model.onnx`` and ``tags`` its ``selected_tags.csv``.
+/// ``threads`` is ONNX Runtime's thread count for one run; by default it
+/// uses every core.
+#[pyclass(frozen)]
+struct Wd14Model {
+    inner: Wd14,
+}
+
+#[pymethods]
+impl Wd14Model {
+    #[new]
+    #[pyo3(signature = (model, tags, threads = None))]
+    fn new(
+        py: Python<'_>,
+        model: PathBuf,
+        tags: PathBuf,
+        threads: Option<usize>,
+    ) -> PyResult<Self> {
+        if threads == Some(0) {
+            return Err(PyValueError::new_err("threads must be at least 1"));
+        }
+        let inner = py
+            .detach(|| Wd14::open(&model, &tags, threads))
+            .map_err(model_error)?;
+        Ok(Wd14Model { inner })
+    }
+
+    /// The general tags' names as the tag file gives them, in the order of
+    /// ``probabilities``' columns.
+    #[getter]
+    fn general_tags(&self) -> Vec<String> {
+        self.inner.general_tags().map(str::to_owned).collect()
+    }
+
+    /// The probability of each general tag for the pictures in ``paths``,
+    /// turned upright as the tagging task reads them, ``workers`` pictures at
+    /// a time.
+    ///
+    /// Returns ``(probabilities, errors)``: a ``float32`` array of shape
+    /// ``(len(paths), len(general_tags))``, and a dict from the place of each
+    /// picture that failed to its exception. A failed picture's row is NaN.
+    #[pyo3(signature = (paths, workers = None))]
+    fn probabilities<'py>(
+        &self,
+        py: Python<'py>,
+        paths: Vec<PathBuf>,
+        workers: Option<usize>,
+    ) -> PyResult<(Bound<'py, PyArrayDyn<f32>>, Bound<'py, PyDict>)> {
+        let n = paths.len();
+        let workers = batch_threads(workers, n)?;
+        let results = py.detach(|| self.inner.probabilities_files(&paths, workers));
+        let tags = self.inner.general_tags().len();
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(n * tags)
+            .map_err(|e| PyMemoryError::new_err(format!("{n} pictures of {tags} tags: {e}")))?;
+        let errors = PyDict::new(py);
+        for (i, result) in results.into_iter().enumerate() {
+            match result {
+                Ok(row) => values.extend(row),
+                Err(err) => {
+                    values.extend(std::iter::repeat_n(f32::NAN, tags));
+                    errors.set_item(i, chain_error(py, err))?;
+                }
+            }
+        }
+        Ok((to_float_array(py, values, vec![n, tags])?, errors))
+    }
+
+    /// The tags of the pictures in ``paths``, as the tagging task stores
+    /// them: each general tag at or above ``threshold`` and not named in
+    /// ``exclude`` (by its name in the tag file), most probable first, with
+    /// underscores turned to spaces and in lower case.
+    ///
+    /// Returns ``(tags, errors)``: one list of tags per picture, ``None`` for
+    /// a picture that failed, and a dict from its place to its exception.
+    #[pyo3(signature = (paths, *, threshold, exclude = Vec::new(), workers = None))]
+    fn tag_files<'py>(
+        &self,
+        py: Python<'py>,
+        paths: Vec<PathBuf>,
+        threshold: f64,
+        exclude: Vec<String>,
+        workers: Option<usize>,
+    ) -> PyResult<(Vec<PictureTags>, Bound<'py, PyDict>)> {
+        let workers = batch_threads(workers, paths.len())?;
+        let exclude: HashSet<String> = exclude.into_iter().collect();
+        let results = py.detach(|| {
+            self.inner
+                .probabilities_files(&paths, workers)
+                .into_iter()
+                .map(|r| r.map(|p| self.inner.tags(&p, threshold, &exclude)))
+                .collect::<Vec<_>>()
+        });
+        let errors = PyDict::new(py);
+        let mut tags = Vec::with_capacity(results.len());
+        for (i, result) in results.into_iter().enumerate() {
+            match result {
+                Ok(picked) => tags.push(Some(picked)),
+                Err(err) => {
+                    tags.push(None);
+                    errors.set_item(i, chain_error(py, err))?;
+                }
+            }
+        }
+        Ok((tags, errors))
+    }
+}
+
+/// The ``libpixlstash`` Python module.
 #[pymodule]
 fn libpixlstash(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(decode, m)?)?;
     m.add_function(wrap_pyfunction!(load_onnxruntime, m)?)?;
     m.add_class::<ClipImageModel>()?;
+    m.add_class::<Wd14Model>()?;
     m.add_function(wrap_pyfunction!(read, m)?)?;
     m.add_function(wrap_pyfunction!(resize_pillow, m)?)?;
     m.add_function(wrap_pyfunction!(resize_area, m)?)?;

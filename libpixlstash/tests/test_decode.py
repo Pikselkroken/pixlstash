@@ -497,3 +497,45 @@ def test_read_refuses_a_file_over_a_gibibyte(tmp_path):
         f.truncate((1 << 30) + 1)
     with pytest.raises(OSError, match="larger than"):
         libpixlstash.read(path)
+
+
+def _too_large_ztxt(i: int, damaged: bool = False) -> bytes:
+    """A zTXt chunk that unpacks past Pillow's 1 MiB, or with a damaged
+    checksum after unpacking 1 MiB."""
+    if damaged:
+        packed = bytearray(zlib.compress(b"a" * (1 << 20)))
+        packed[-1] ^= 0xFF
+        return _chunk(b"zTXt", b"k%d\0\0" % i + bytes(packed))
+    return _chunk(b"zTXt", b"k%d\0\0" % i + zlib.compress(b"a" * ((1 << 20) + 1)))
+
+
+@pytest.mark.parametrize("damaged", [False, True], ids=["too-large", "bad-checksum"])
+def test_unpacking_work_is_bounded_even_for_chunks_that_give_no_text(damaged):
+    """Chunks skipped for size, or damaged, add no text but still cost their
+    unpacking. A file can hold thousands; past 128 MiB of work it is
+    refused."""
+    some = _text_png([_too_large_ztxt(i, damaged) for i in range(100)])
+    many = _text_png([_too_large_ztxt(i, damaged) for i in range(140)])
+    libpixlstash.decode(some)
+    with pytest.raises(ValueError, match="inflate"):
+        libpixlstash.decode(many)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX")
+def test_read_refuses_a_named_pipe_without_waiting_on_it(tmp_path):
+    """Opening a named pipe waits for a writer, so it is checked first. In a
+    child process, so a regression fails here instead of hanging the run."""
+    pipe = tmp_path / "pipe.jpg"
+    os.mkfifo(pipe)
+    script = (
+        "import sys, libpixlstash\n"
+        "try:\n    libpixlstash.read(sys.argv[1])\n"
+        "except OSError as e:\n    print(e)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(pipe)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "not a regular file" in result.stdout, result.stderr

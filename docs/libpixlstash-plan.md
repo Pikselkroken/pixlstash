@@ -160,9 +160,13 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   (loaded at run time through `ort`), as the image-embedding task does.
   Proved within 1e-5 by `libpixlstash/tests/test_clip_chain.py`, against
   open_clip's reference vectors and the Python task path.
+- The WD14 chain, file to tags: `chain::Wd14` reads, decodes, turns
+  upright, preprocesses, runs the tagger and picks and names the tags as
+  `WD14Service.tag_images` does. Proved by
+  `libpixlstash/tests/test_wd14_chain.py`: the same tags, exactly.
 - Not done:
   - GIF, BMP, TIFF and HEIC decoding.
   - GPU execution providers for the Rust sessions.
-  - The WD14 chain and the other models.
+  - The other models, and video frames for the tagger.
   - Wiring into the backend and shipping the native wheel with the desktop
     app.

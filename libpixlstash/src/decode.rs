@@ -76,13 +76,20 @@ pub const MAX_FILE_BYTES: u64 = 1 << 30;
 /// The I/O error, `InvalidInput` for a directory, device or pipe, and
 /// `FileTooLarge` for a file over the limit.
 pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let not_a_file = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        )
+    };
+    // Checked before opening too: opening a named pipe waits for a writer.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_a_file());
+    }
     let file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{} is not a regular file", path.display()),
-        ));
+        return Err(not_a_file());
     }
     let too_large = || {
         io::Error::new(

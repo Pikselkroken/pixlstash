@@ -1,4 +1,4 @@
-"""Time the CLIP chain, file to vector, in Rust against the Python task path.
+"""Time the CLIP and WD14 chains in Rust against the Python task paths.
 
 Run after building the module into the environment, from the repository root::
 
@@ -14,7 +14,10 @@ work is spread over the cores.
 - Rust is ``ClipImageModel.embed_files``: one worker per core reads,
   decodes, preprocesses and runs each picture; runs take turns on the model.
 
-The second table leaves the model out: decoding and preparing only, as
+For WD14, Python is ``WD14Service.tag_images`` (its loader threads, then
+the model on batches of 8) and Rust is ``Wd14Model.tag_files``.
+
+The last table leaves the model out: decoding and preparing only, as
 both sides do it on a thread per core. On a machine with a GPU the model
 runs far faster than here, and this part sets the pace.
 
@@ -41,7 +44,15 @@ from pixlstash.tagger_plugins.clip_service import (
     ClipService,
     preprocess_image,
 )
+from pixlstash.tagger_plugins.wd14 import (
+    WD14_CAPTION_SEPARATOR,
+    WD14_CSV_FILE,
+    WD14_GENERAL_THRESHOLD,
+    WD14_UNDESIRED_TAGS,
+    WD14Service,
+)
 from pixlstash.utils.model_utils import hub_files_local_first
+from platformdirs import user_data_dir
 
 SIZES = {"camera 4000x3000": (4000, 3000), "screenshot 1920x1080": (1920, 1080)}
 COUNT = 16
@@ -133,6 +144,37 @@ def main() -> None:
             print(
                 f"{label:22} {rates['python']:8.1f} {rates['rust1']:15.1f} {rates['rust']:8.1f}"
             )
+
+    wd14 = WD14Service(
+        "cpu",
+        os.path.join(user_data_dir("pixlstash"), "downloaded_models"),
+        batch_size_fn=lambda: 8,
+    )
+    if wd14.needs_download():
+        wd14.download()
+    wd14.init()
+    rust_wd14 = libpixlstash.Wd14Model(
+        os.path.join(wd14._model_location, "model.onnx"),
+        os.path.join(wd14._model_location, WD14_CSV_FILE),
+    )
+    undesired = [
+        t.strip()
+        for t in WD14_UNDESIRED_TAGS.split(WD14_CAPTION_SEPARATOR.strip())
+        if t.strip()
+    ]
+    print()
+    print("WD14 tags; pictures per second")
+    print(f"{'Picture':22} {'Python':>8} {'Rust':>8}")
+    with tempfile.TemporaryDirectory() as tmp:
+        for label, size in SIZES.items():
+            paths = make_files(Path(tmp), size)
+            python_rate = COUNT / best(lambda: wd14.tag_images(paths))
+            rust_rate = COUNT / best(
+                lambda: rust_wd14.tag_files(
+                    paths, threshold=WD14_GENERAL_THRESHOLD, exclude=undesired
+                )
+            )
+            print(f"{label:22} {python_rate:8.1f} {rust_rate:8.1f}")
 
     print()
     print("Decoding and preparing only, no model; pictures per second")

@@ -47,7 +47,10 @@ impl From<ort::Error> for ModelError {
 pub const MIN_ONNXRUNTIME: &str = "1.24";
 
 static RUNTIME: OnceLock<(PathBuf, Environment)> = OnceLock::new();
-static LOADING: Mutex<()> = Mutex::new(());
+/// The library ONNX Runtime was loaded from. `ort` keeps it even when making
+/// the environment then fails, so a later load from another path would
+/// silently use this one; it is refused instead.
+static LOADING: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Load ONNX Runtime from `library`, an absolute path to its shared library
 /// (`libonnxruntime.so.1.x`, `libonnxruntime.1.x.dylib` or
@@ -66,21 +69,23 @@ pub fn load(library: &Path) -> Result<(), ModelError> {
             library.display()
         )));
     }
-    let _loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((loaded, _)) = RUNTIME.get() {
-        return if loaded == library {
-            Ok(())
-        } else {
-            Err(ModelError::new(format!(
+    let mut loaded = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(first) = loaded.as_deref() {
+        if first != library {
+            return Err(ModelError::new(format!(
                 "ONNX Runtime is already loaded from {}; a process can load it once",
-                loaded.display()
-            )))
-        };
+                first.display()
+            )));
+        }
+        if RUNTIME.get().is_some() {
+            return Ok(());
+        }
     }
-    let environment = ort::init_from(library)
-        .map_err(|e| ModelError::new(e.to_string()))?
-        .with_name("libpixlstash")
-        .build()?;
+    let builder = ort::init_from(library).map_err(|e| ModelError::new(e.to_string()))?;
+    // The library is loaded from here on, whether or not the environment
+    // can be made.
+    *loaded = Some(library.to_path_buf());
+    let environment = builder.with_name("libpixlstash").build()?;
     // Cannot fail: `LOADING` is held and the cell was empty.
     let _ = RUNTIME.set((library.to_path_buf(), environment));
     Ok(())

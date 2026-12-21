@@ -98,16 +98,19 @@ Damaged files are refused where Pillow refuses them:
 
 Memory is bounded where a small file could ask for much of it:
 
-- `read` takes only a regular file of at most 1 GiB.
+- `read` takes only a regular file of at most 1 GiB. A named pipe or a
+  device is refused before it is opened.
 - A PNG's ICC profile, text chunks and their total are held to Pillow's
   limits (1 MiB each, 64 MiB in all) and refused past them, as Pillow
   refuses them. The profile is never unpacked further: `convert("RGB")`
   ignores it.
+- The unpacking work for a PNG's compressed chunks is bounded in all
+  (128 MiB), including chunks that fail to unpack.
 - The size is checked from the header before the pixels are allocated. A
-  PNG or WebP picture that fits the size limit but not in memory raises
-  `MemoryError`. `zune-jpeg` and the upright turn allocate without asking,
-  so a JPEG that does not fit still stops the process, as any out-of-memory
-  Rust allocation does.
+  PNG that fits the size limit but not in memory raises `MemoryError`.
+  `zune-jpeg`, `image-webp` and the upright turn allocate without asking,
+  so a JPEG or WebP picture that does not fit still stops the process, as
+  any out-of-memory Rust allocation does.
 
 Known limits, all on damaged files:
 
@@ -136,6 +139,17 @@ picture's file to a model's answer the way a backend task does:
   and, for each picture that failed, its exception: `OSError` for a file
   that cannot be read, `ValueError` for one that does not decode,
   `RuntimeError` for a failed run. The others are still made.
+- `chain::Wd14`, from Python `Wd14Model`: the tagging task. It reads the
+  file, decodes it and turns it upright, as the tagger's loader does,
+  preprocesses it, runs the WD14 model, and picks the general tags at or
+  above the threshold, most probable first, named as the backend names
+  them. The tag list is read from `selected_tags.csv` with Python's CSV
+  rules. `tag_files` gives the tags; `probabilities` gives the numbers.
+  The threshold is compared in `float32`, as numpy compares it.
+
+A model output that is not finite fails that picture with a
+`RuntimeError`, so a NaN row always comes with its error. Videos are not
+read here yet: the tagger takes their first frame through OpenCV.
 
 ONNX Runtime is not linked in. `runtime::load` (`load_onnxruntime` in Python)
 loads its shared library at run time, once per process; the `onnxruntime`
@@ -144,8 +158,12 @@ API level is that of 1.24, the oldest the backend allows. Its threads do not
 spin between runs, because here they would spin while other threads decode.
 
 `tests/test_clip_chain.py` checks the vectors against open_clip's reference
-vectors and against the Python task path, within 1e-5, and
-`benches/bench_chain.py` times both. On 4 CPU cores, 16 JPEG files, in
+vectors and against the Python task path, within 1e-5.
+`tests/test_wd14_chain.py` checks WD14's probabilities against the Python
+tagger's within 1e-5, and its tags exactly, at thresholds of 0.85, 0.35
+and 0.05. The CLIP chain's speed:
+
+`benches/bench_chain.py` times it against the Python path. On 4 CPU cores, 16 JPEG files, in
 pictures per second (two runs on a shared machine, so a range):
 
 | Picture | Python task path | Rust chain |
@@ -161,8 +179,8 @@ Turning off spinning made the most difference: with it on, the Rust chain was
 no faster than Python on camera photos. The Python backend's own sessions
 spin, and may gain from the same change.
 
-Not done yet: GPU execution providers, WD14 and the other models, and the
-backend calling the chain.
+Not done yet: GPU execution providers, the other models, batches of
+several pictures in one run, and the backend calling the chains.
 
 ## Why byte for byte
 

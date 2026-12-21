@@ -7,10 +7,15 @@
 //!   not turned upright (the task opens it with `Image.open(...).convert("RGB")`),
 //!   preprocessed as `clip_service.preprocess_image` does, run through the
 //!   CLIP visual model and scaled to unit length.
+//! - [`Wd14`]: the WD14 tagger. The file is decoded and turned upright, as
+//!   `ImageLoadingDatasetPrepper` reads it, preprocessed as its
+//!   `preprocess_image` does, run through the model, and the general tags at
+//!   or above the threshold are named as `WD14Service` names them.
 //!
 //! Pictures are prepared on several threads at once, and take turns on the
 //! model, whose runs ONNX Runtime spreads over its own threads.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -126,6 +131,7 @@ impl ClipImage {
                 Self::DIMENSIONS
             ))));
         }
+        finite(&output)?;
         Ok(unit(output))
     }
 
@@ -160,6 +166,237 @@ impl ClipImage {
             self.embed_file(&paths[i], upright)
         })
     }
+}
+
+/// A WD14 tagger (`SmilingWolf/wd-*-tagger-v3`): one BGR picture of
+/// `size` x `size` in, as rows of pixels with values 0 to 255, and one
+/// probability per tag in its `selected_tags.csv` out.
+#[derive(Debug)]
+pub struct Wd14 {
+    model: Model,
+    size: usize,
+    /// The output index and name of each general tag, in the file's order.
+    general: Vec<(usize, String)>,
+}
+
+impl Wd14 {
+    /// The tag file's category for general tags. The others are ratings (9)
+    /// and characters (4), which `WD14Service` does not store.
+    const GENERAL: &'static str = "0";
+
+    /// Load the model from `model` and its tag list from `tags`. ONNX
+    /// Runtime must be loaded first ([`crate::runtime::load`]).
+    ///
+    /// # Errors
+    ///
+    /// The model does not load or does not take one square BGR picture; the
+    /// tag file cannot be read, or its header is not `tag_id,name,category`.
+    pub fn open(model: &Path, tags: &Path, threads: Option<usize>) -> Result<Wd14, ModelError> {
+        let text = std::fs::read_to_string(tags)
+            .map_err(|e| ModelError::new(format!("{}: {e}", tags.display())))?;
+        let general =
+            general_tags(&text).map_err(|e| ModelError::new(format!("{}: {e}", tags.display())))?;
+        let model_path = model;
+        let model = Model::open(model_path, threads)?;
+        let size = match model.input_shape() {
+            [batch, height, width, 3] if (*batch == -1 || *batch == 1) && height == width => {
+                usize::try_from(*height).ok().filter(|&s| s > 0)
+            }
+            _ => None,
+        };
+        let Some(size) = size else {
+            return Err(ModelError::new(format!(
+                "{}: the input is {:?}, not 1 x size x size x 3 BGR pictures",
+                model_path.display(),
+                model.input_shape()
+            )));
+        };
+        Ok(Wd14 {
+            model,
+            size,
+            general,
+        })
+    }
+
+    /// The general tags' names as the tag file gives them, in the order of
+    /// [`Wd14::probabilities`].
+    pub fn general_tags(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.general.iter().map(|(_, name)| name.as_str())
+    }
+
+    /// The probability of each general tag for an RGB picture.
+    ///
+    /// # Errors
+    ///
+    /// The picture cannot be prepared, or the model fails or gives fewer
+    /// values than the tag file has rows.
+    pub fn probabilities<'a>(
+        &self,
+        picture: impl Into<ImageView<'a>>,
+    ) -> Result<Vec<f32>, ChainError> {
+        let input = preprocess::wd14_preprocess(picture, self.size)?;
+        let output = self.model.run(&[1, self.size, self.size, 3], input)?;
+        let needed = self.general.last().map_or(0, |&(at, _)| at + 1);
+        if output.len() < needed {
+            return Err(ChainError::Model(ModelError::new(format!(
+                "the model gave {} values; the tag file needs {needed}",
+                output.len()
+            ))));
+        }
+        let probabilities: Vec<f32> = self.general.iter().map(|&(at, _)| output[at]).collect();
+        finite(&probabilities)?;
+        Ok(probabilities)
+    }
+
+    /// [`Wd14::probabilities`] for the file at `path`, decoded and turned
+    /// upright as the tagging task reads it.
+    ///
+    /// # Errors
+    ///
+    /// See [`ChainError`].
+    pub fn probabilities_file(&self, path: &Path) -> Result<Vec<f32>, ChainError> {
+        let bytes = decode::read_file(path)?;
+        let decoded = decode::decode(&bytes)?;
+        drop(bytes);
+        self.probabilities(&decoded.upright())
+    }
+
+    /// [`Wd14::probabilities_file`] for each of `paths`, `workers` pictures
+    /// at a time, in the order given.
+    pub fn probabilities_files(
+        &self,
+        paths: &[PathBuf],
+        workers: usize,
+    ) -> Vec<Result<Vec<f32>, ChainError>> {
+        parallel_map(paths.len(), workers, |i| self.probabilities_file(&paths[i]))
+    }
+
+    /// The tags `WD14Service` stores for `probabilities`: each general tag
+    /// at or above `threshold` and not in `exclude` (by its name in the tag
+    /// file), most probable first, named as `sanitise_tag` names it.
+    ///
+    /// The threshold is compared in `f32`, as numpy compares a `float32`
+    /// with a Python float. Equal probabilities keep the file's order, as
+    /// Python's stable sort keeps it.
+    pub fn tags(
+        &self,
+        probabilities: &[f32],
+        threshold: f64,
+        exclude: &HashSet<String>,
+    ) -> Vec<String> {
+        let threshold = threshold as f32;
+        let mut picked: Vec<(&str, f32)> = self
+            .general
+            .iter()
+            .zip(probabilities)
+            .filter(|&((_, name), &p)| p >= threshold && !exclude.contains(name))
+            .map(|((_, name), &p)| (name.as_str(), p))
+            .collect();
+        picked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        picked
+            .into_iter()
+            .map(|(name, _)| sanitise_tag(name))
+            .filter(|tag| !tag.is_empty())
+            .collect()
+    }
+}
+
+/// An error when the model gave a value that is not finite, so that a NaN
+/// row always means a picture that failed with an error to say why.
+fn finite(values: &[f32]) -> Result<(), ChainError> {
+    match values.iter().position(|v| !v.is_finite()) {
+        Some(at) => Err(ChainError::Model(ModelError::new(format!(
+            "the model gave {} at value {at}",
+            values[at]
+        )))),
+        None => Ok(()),
+    }
+}
+
+/// The output index and name of every general tag in a `selected_tags.csv`,
+/// read as Python's `csv.reader` reads it.
+fn general_tags(text: &str) -> Result<Vec<(usize, String)>, String> {
+    let rows = parse_csv(text);
+    let Some((header, rows)) = rows.split_first() else {
+        return Err("the tag file is empty".into());
+    };
+    if header.len() < 3 || header[..3] != ["tag_id", "name", "category"] {
+        return Err(format!("unexpected tag file header {header:?}"));
+    }
+    let mut general = Vec::new();
+    for (at, row) in rows.iter().enumerate() {
+        if row.len() < 3 {
+            return Err(format!(
+                "row {} has {} fields, not 3 or more",
+                at + 2,
+                row.len()
+            ));
+        }
+        if row[2] == Wd14::GENERAL {
+            general.push((at, row[1].clone()));
+        }
+    }
+    Ok(general)
+}
+
+/// Rows of comma-separated fields, as Python's `csv.reader` gives them with
+/// its default dialect: a field in double quotes may hold commas, line
+/// breaks and doubled quotes; a quote inside an unquoted field is kept as it
+/// is; a blank line is a row with no fields.
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut quoted = false;
+    let mut field_start = true;
+    let mut line_started = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quoted {
+            if c != '"' {
+                field.push(c);
+            } else if chars.peek() == Some(&'"') {
+                chars.next();
+                field.push('"');
+            } else {
+                quoted = false;
+            }
+            continue;
+        }
+        match c {
+            '\r' | '\n' => {
+                if c == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                if line_started {
+                    row.push(std::mem::take(&mut field));
+                }
+                rows.push(std::mem::take(&mut row));
+                field_start = true;
+                line_started = false;
+                continue;
+            }
+            '"' if field_start => quoted = true,
+            ',' => row.push(std::mem::take(&mut field)),
+            _ => field.push(c),
+        }
+        field_start = c == ',';
+        line_started = true;
+    }
+    if line_started {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+/// `caption_utils.sanitise_tag`: `tag.replace("_", " ").strip().lower()`.
+/// Python's `strip` also takes the separators U+001C to U+001F, which Rust's
+/// `trim` keeps.
+fn sanitise_tag(tag: &str) -> String {
+    tag.replace('_', " ")
+        .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+        .to_lowercase()
 }
 
 /// `vector` scaled to unit length, as `clip_service._unit` scales it. The
@@ -222,6 +459,43 @@ mod tests {
             assert_eq!(squares, (0..10).map(|i| i * i).collect::<Vec<_>>());
         }
         assert!(parallel_map(0, 4, |i| i).is_empty());
+    }
+
+    #[test]
+    fn csv_reads_as_pythons_csv_reader() {
+        let rows = parse_csv("a,b\r\n\n\"x,\"\"y\"\"\",z\"q\n,\n\"\"\nlast");
+        let want: Vec<Vec<&str>> = vec![
+            vec!["a", "b"],
+            vec![],
+            vec!["x,\"y\"", "z\"q"],
+            vec!["", ""],
+            vec![""],
+            vec!["last"],
+        ];
+        assert_eq!(rows, want);
+    }
+
+    #[test]
+    fn general_tags_keep_their_output_index() {
+        let text = "tag_id,name,category,count\n1,general,9,5\n2,1girl,0,4\n3,someone,4,1\n4,\"don't_say_\"\"lazy\"\"\",0,1\n";
+        let tags = general_tags(text).unwrap();
+        assert_eq!(
+            tags,
+            vec![
+                (1, "1girl".to_string()),
+                (3, "don't_say_\"lazy\"".to_string())
+            ]
+        );
+        assert!(general_tags("id,name,category\n").is_err());
+        assert!(general_tags("tag_id,name,category\n1,a\n").is_err());
+    }
+
+    #[test]
+    fn sanitise_tag_is_pythons() {
+        assert_eq!(sanitise_tag("Open_Mouth"), "open mouth");
+        assert_eq!(sanitise_tag("_x_"), "x");
+        assert_eq!(sanitise_tag("\u{1c}^_^\u{1f}"), "^ ^");
+        assert_eq!(sanitise_tag("_"), "");
     }
 
     #[test]

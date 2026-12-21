@@ -22,6 +22,12 @@ const MAX_TEXT_CHUNK: usize = 1024 * 1024;
 /// in all is refused.
 const MAX_TEXT_MEMORY: usize = 64 * MAX_TEXT_CHUNK;
 
+/// The most inflating one PNG's metadata may cost: the bytes read plus the
+/// bytes made, over every compressed chunk. Chunks that fail to inflate cost
+/// work but no text, so [`MAX_TEXT_MEMORY`] alone does not bound it. Twice
+/// that total leaves room for any file Pillow opens with text in it.
+const MAX_INFLATE_WORK: usize = 2 * MAX_TEXT_MEMORY;
+
 const ORIENTATION_TAG: u16 = 0x0112;
 
 /// The metadata blocks a picture carries, as Pillow keeps them in `info`.
@@ -338,12 +344,10 @@ pub(crate) fn png_metadata(data: &[u8]) -> Result<Metadata, String> {
     let mut meta = Metadata::default();
     // Pillow counts the characters of every text value with a key.
     let mut text_memory = 0usize;
-    // Pillow sets no total for ICC profiles; this one bounds the work of
-    // inflating many, and only a file with dozens of them reaches it.
-    let mut icc_memory = 0usize;
+    let mut inflater = Inflater::default();
     let mut at = 8; // after the signature
     while at + 8 <= data.len() {
-        if text_memory > MAX_TEXT_MEMORY || icc_memory > MAX_TEXT_MEMORY {
+        if text_memory > MAX_TEXT_MEMORY {
             return Err(format!(
                 "the text chunks hold more than {MAX_TEXT_MEMORY} characters"
             ));
@@ -376,7 +380,7 @@ pub(crate) fn png_metadata(data: &[u8]) -> Result<Metadata, String> {
                     // Pillow refuses the picture; the pixel decoder will too.
                     break;
                 }
-                match inflate(rest.get(1..).unwrap_or(&[])) {
+                match inflater.inflate(rest.get(1..).unwrap_or(&[]))? {
                     Inflated::Ok(value) => {
                         if !key.is_empty() {
                             text_memory += value.len();
@@ -389,8 +393,8 @@ pub(crate) fn png_metadata(data: &[u8]) -> Result<Metadata, String> {
                     Inflated::TooLarge => {}
                 }
             }
-            b"iTXt" => text_memory += itxt(&mut meta, body),
-            b"iCCP" => icc_memory += iccp(body)?,
+            b"iTXt" => text_memory += itxt(&mut meta, body, &mut inflater)?,
+            b"iCCP" => iccp(body, &mut inflater)?,
             b"IEND" => break,
             _ => {}
         }
@@ -401,17 +405,11 @@ pub(crate) fn png_metadata(data: &[u8]) -> Result<Metadata, String> {
             "the text chunks hold more than {MAX_TEXT_MEMORY} characters"
         ));
     }
-    if icc_memory > MAX_TEXT_MEMORY {
-        return Err(format!(
-            "the ICC profiles inflate to more than {MAX_TEXT_MEMORY} bytes"
-        ));
-    }
     Ok(meta)
 }
 
-/// Check an `iCCP` chunk as Pillow's `chunk_iCCP` reads it, and return the
-/// bytes it inflates to.
-fn iccp(body: &[u8]) -> Result<usize, String> {
+/// Check an `iCCP` chunk as Pillow's `chunk_iCCP` reads it.
+fn iccp(body: &[u8], inflater: &mut Inflater) -> Result<(), String> {
     // Pillow takes the byte after the first NUL as the method; with no NUL,
     // `find` gives -1 and it takes the first byte.
     let start = body.iter().position(|&b| b == 0).map_or(0, |at| at + 1);
@@ -421,10 +419,9 @@ fn iccp(body: &[u8]) -> Result<usize, String> {
     if method != 0 {
         return Err(format!("unknown compression method {method} in iCCP"));
     }
-    match inflate(&body[start + 1..]) {
-        Inflated::Ok(profile) => Ok(profile.len()),
+    match inflater.inflate(&body[start + 1..])? {
         // zlib.error: Pillow keeps no profile.
-        Inflated::Corrupt => Ok(0),
+        Inflated::Ok(_) | Inflated::Corrupt => Ok(()),
         Inflated::TooLarge => Err(format!(
             "the ICC profile inflates to more than {MAX_TEXT_CHUNK} bytes"
         )),
@@ -433,24 +430,24 @@ fn iccp(body: &[u8]) -> Result<usize, String> {
 
 /// Read an `iTXt` chunk into `meta`, and return the characters Pillow
 /// counts for it.
-fn itxt(meta: &mut Metadata, body: &[u8]) -> usize {
+fn itxt(meta: &mut Metadata, body: &[u8], inflater: &mut Inflater) -> Result<usize, String> {
     let (key, rest) = split_nul(body);
     if rest.len() < 2 || rest.len() == body.len() {
-        return 0;
+        return Ok(0);
     }
     let (compressed, method, rest) = (rest[0], rest[1], &rest[2..]);
     let mut parts = rest.splitn(3, |&b| b == 0);
     let (Some(lang), Some(translated), Some(value)) = (parts.next(), parts.next(), parts.next())
     else {
-        return 0;
+        return Ok(0);
     };
     let value = if compressed != 0 {
         if method != 0 {
-            return 0;
+            return Ok(0);
         }
-        match inflate(value) {
+        match inflater.inflate(value)? {
             Inflated::Ok(value) => value,
-            Inflated::Corrupt | Inflated::TooLarge => return 0,
+            Inflated::Corrupt | Inflated::TooLarge => return Ok(0),
         }
     } else {
         value.to_vec()
@@ -459,14 +456,14 @@ fn itxt(meta: &mut Metadata, body: &[u8]) -> usize {
         meta.xmp = Some(value.clone());
     }
     if std::str::from_utf8(lang).is_err() || std::str::from_utf8(translated).is_err() {
-        return 0;
+        return Ok(0);
     }
     let Ok(text) = std::str::from_utf8(&value) else {
-        return 0;
+        return Ok(0);
     };
     let characters = text.chars().count();
     set_text(meta, key, value);
-    characters
+    Ok(characters)
 }
 
 fn set_text(meta: &mut Metadata, key: &[u8], value: Vec<u8>) {
@@ -490,14 +487,34 @@ enum Inflated {
     TooLarge,
 }
 
-/// zlib-inflate at most [`MAX_TEXT_CHUNK`] bytes, as Pillow's
-/// `_safe_zlib_decompress` does.
-fn inflate(data: &[u8]) -> Inflated {
-    use miniz_oxide::inflate::{TINFLStatus, decompress_to_vec_zlib_with_limit};
-    match decompress_to_vec_zlib_with_limit(data, MAX_TEXT_CHUNK) {
-        Ok(value) => Inflated::Ok(value),
-        Err(e) if e.status == TINFLStatus::HasMoreOutput => Inflated::TooLarge,
-        Err(_) => Inflated::Corrupt,
+/// zlib-inflates chunks of one file, each to at most [`MAX_TEXT_CHUNK`]
+/// bytes as Pillow's `_safe_zlib_decompress` does, and all within
+/// [`MAX_INFLATE_WORK`].
+#[derive(Default)]
+struct Inflater {
+    spent: usize,
+}
+
+impl Inflater {
+    fn inflate(&mut self, data: &[u8]) -> Result<Inflated, String> {
+        use miniz_oxide::inflate::{TINFLStatus, decompress_to_vec_zlib_with_limit};
+        if self.spent > MAX_INFLATE_WORK {
+            return Err(format!(
+                "the compressed chunks take more than {MAX_INFLATE_WORK} bytes to inflate"
+            ));
+        }
+        let (inflated, made) = match decompress_to_vec_zlib_with_limit(data, MAX_TEXT_CHUNK) {
+            Ok(value) => {
+                let made = value.len();
+                (Inflated::Ok(value), made)
+            }
+            Err(e) if e.status == TINFLStatus::HasMoreOutput => {
+                (Inflated::TooLarge, MAX_TEXT_CHUNK)
+            }
+            Err(e) => (Inflated::Corrupt, e.output.len()),
+        };
+        self.spent += data.len() + made;
+        Ok(inflated)
     }
 }
 
