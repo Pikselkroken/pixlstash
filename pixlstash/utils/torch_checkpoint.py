@@ -24,6 +24,7 @@ from __future__ import annotations
 import io
 import math
 import pickle
+import struct
 import zipfile
 from collections import OrderedDict
 
@@ -219,6 +220,16 @@ class _RestrictedUnpickler(pickle._Unpickler):
         dispatch[_code[0]] = load_ext
     del _code
 
+    def load_buffer(self):
+        # BYTEARRAY8 makes its bytearray at the length the file names before
+        # it reads a byte, so a few bytes could ask for gigabytes; the two
+        # buffer opcodes need out-of-band buffers. No state_dict uses them.
+        raise CheckpointError("the checkpoint uses a pickle buffer opcode")
+
+    for _code in (pickle.BYTEARRAY8, pickle.NEXT_BUFFER, pickle.READONLY_BUFFER):
+        dispatch[_code[0]] = load_buffer
+    del _code
+
 
 def _load(unpickler: pickle._Unpickler):
     """``unpickler.load()``, with every way a bad file fails as CheckpointError."""
@@ -228,6 +239,7 @@ def _load(unpickler: pickle._Unpickler):
         raise
     except (
         pickle.UnpicklingError,
+        struct.error,
         EOFError,
         ValueError,
         TypeError,
@@ -422,17 +434,21 @@ def read_state_dict(data: bytes) -> dict[str, np.ndarray]:
     except (
         zipfile.BadZipFile,
         zipfile.LargeZipFile,
-        NotImplementedError,
+        struct.error,
+        MemoryError,
+        RuntimeError,
         OverflowError,
-        RecursionError,
         EOFError,
         KeyError,
         IndexError,
         TypeError,
         ValueError,
     ) as exc:
-        # A damaged archive (a bad CRC, an unknown compression method), or a
-        # pickle nested too deep: every way a bad file fails is CheckpointError.
+        # A damaged archive (a bad CRC, an unknown compression method, an
+        # encrypted entry), a cut-off opcode, a pickle nested too deep
+        # (RecursionError and NotImplementedError are RuntimeErrors), or one
+        # that asks for more memory than there is: every way a bad file
+        # fails is CheckpointError.
         raise CheckpointError(
             f"not a PyTorch checkpoint ({type(exc).__name__}: {exc})"
         ) from exc

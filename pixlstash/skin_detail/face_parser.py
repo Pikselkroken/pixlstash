@@ -246,10 +246,15 @@ def _net() -> BiSeNet:
         if not os.path.exists(path):
             _download(path)
         # Only a regular file, and never more than the cap: a pipe or a huge file under the parser's name would
-        # otherwise hang the read or fill the memory. One byte past the cap fails the hash below.
-        if not stat.S_ISREG(os.stat(path).st_mode):
-            raise ValueError(f"{path} is not a regular file")
-        with open(path, "rb") as fh:
+        # otherwise hang the read or fill the memory. One byte past the cap fails the hash below. Opened without
+        # waiting and checked on the open file, so a pipe swapped in after a check by path cannot hang the open.
+        fd = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0),
+        )
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise ValueError(f"{path} is not a regular file")
             weights = fh.read(PARSER_MAX_BYTES + 1)
         got = hashlib.sha256(weights).hexdigest()
         if got != PARSER_SHA256:

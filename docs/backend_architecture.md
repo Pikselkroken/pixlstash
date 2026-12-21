@@ -2127,14 +2127,16 @@ combined, 0 pixels different.
   parameter rebuild functions, the `torch.*Storage` classes), so a file that names any other function is refused
   before it runs, as `weights_only` refused it. It runs the pickles through Python's pure-Python unpickler so that
   `BUILD` can be refused (only a state dict's `_metadata` is let through, and dropped), and refuses extension codes
-  (copyreg's cache of them is shared by the process and skips `find_class`). A tensor is built only on a storage the
+  (copyreg's cache of them is shared by the process and skips `find_class`) and the buffer opcodes (`BYTEARRAY8`
+  makes its bytearray at the length the file names before reading a byte). A tensor is built only on a storage the
   file holds, never on another tensor (a 2-D array's slices count rows, and the bounds check counts elements), and
   never with more elements than its storage. All the tensors together may copy out at most twice the bytes their
   storages hold (two names may share one, as tied weights do), so a small file cannot repeat one storage into a
   large dict. A compressed archive entry is refused before any entry is read, and a legacy storage that names more
   bytes than the file has left is refused before it is read. Every refusal, a damaged archive and a pickle nested
-  too deep included, is raised as `CheckpointError`, a `ValueError`. `_net()` reads the parser's file only if it
-  is a regular file, and at most `PARSER_MAX_BYTES` plus one byte of it. `tests/regression/torch_checkpoints/`
+  too deep, a cut-off opcode and a request for more memory than there is included, is raised as `CheckpointError`, a
+  `ValueError`. `_net()` opens the parser's file without waiting and reads it only if the open file is a regular
+  file (so a pipe swapped in after a check by path cannot hang it), and at most `PARSER_MAX_BYTES` plus one byte. `tests/regression/torch_checkpoints/`
   holds files torch wrote, in both formats. A
   failed download (offline) skips the face with a plain reason, like any other face that cannot be drawn, and is
   not tried again for `RETRY_AFTER_FAILURE_S` (5 minutes). Only the part of the parser's square inside the picture

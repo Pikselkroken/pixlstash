@@ -424,3 +424,26 @@ def test_a_global_named_by_extension_code_is_refused(capsys):
     finally:
         copyreg.remove_extension("builtins", "print", code)
     assert "ran code" not in capsys.readouterr().out
+
+
+# Found in the second round of the review, by mutating the fixtures at random.
+
+
+def test_a_pickle_buffer_opcode_is_refused_before_it_allocates():
+    """Wrong if BYTEARRAY8 runs: it makes its bytearray at the length the file
+    names before reading a byte, so 142 bytes of file took 4 GB, and a larger
+    length escaped as MemoryError."""
+    for opcode in (
+        pickle.BYTEARRAY8 + struct.pack("<Q", 1 << 50),
+        pickle.NEXT_BUFFER,
+        pickle.READONLY_BUFFER,
+    ):
+        state = _text("w") + opcode + b"s"
+        with pytest.raises(CheckpointError, match="buffer opcode"):
+            read_state_dict(_crafted(state, []))
+
+
+def test_a_cut_off_opcode_is_a_checkpoint_error():
+    """Wrong if struct.error escapes: callers catch CheckpointError only."""
+    with pytest.raises(CheckpointError):
+        read_state_dict(b"\x80\x02M\x01")
