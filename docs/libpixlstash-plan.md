@@ -651,10 +651,19 @@ The background task system:
     for 2.7 %, and the waiting thread was 2.3 ms late at the 95th
     percentile. On this machine the rule says step C is not needed.
   - Most stalls over 100 ms came from one place: the full `gc.collect()`
-    that `TaskRunner._handle` runs after every GPU-queue task. 244 of them
-    took 63 s, about 0.26 s each, and every route waited behind them. This
-    is a Python fix, not a Rust one.
+    that `TaskRunner._handle` ran after every GPU-queue task. 244 of them
+    took 63 s, about 0.26 s each, and every route waited behind them. Its
+    garbage was a few SQLAlchemy cycles, never picture memory, so it was
+    removed.
   - The writer thread's longest runs were the ComfyUI extraction task's
     writes (up to 6 s each); other writes waited up to 5 s behind them.
+    Each picture looked up on its own autoflushed the one before, and every
+    flush recomputed metadata hashes: 256 statements per batch, each giving
+    up the GIL. The task now loads its batch first, and hashes are written
+    once per commit.
+  - After both fixes, the same run: 9 stalls over 100 ms instead of 249,
+    the GIL held for 9.4 % instead of 13.2 %, the longest writer-queue wait
+    1.4 s instead of 5.3 s, and the backlog done in 21 minutes instead of
+    24.
   - Still to run: the same on a machine with a GPU, and on real pictures
     (`--pictures-from`).

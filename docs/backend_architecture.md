@@ -6840,7 +6840,7 @@ The authz refactor (§16.2) moved this class off `require_user_id` and onto decl
 
 ### 16.4 How authentication reaches the database (issue #651)
 
-**Authentication reads run on the read path, never the serialised writer queue.** `VaultDatabase` has a single writer thread (§13); `run_task` enqueues onto it and `run_immediate_read_task` bypasses it entirely (opening its own `Session` under the `_EngineRWLock` read side). `DBPriority.IMMEDIATE` only wins queue *ordering* — the worker loop still runs the in-flight task's session to completion before it dequeues anything — so every authenticated request used to inherit the full duration of whatever background batch happened to be committing (amplified by the `metadata_hash` after-flush hook, which issues several queries per dirty picture inside the write transaction). The four auth reads therefore use `run_immediate_read_task`:
+**Authentication reads run on the read path, never the serialised writer queue.** `VaultDatabase` has a single writer thread (§13); `run_task` enqueues onto it and `run_immediate_read_task` bypasses it entirely (opening its own `Session` under the `_EngineRWLock` read side). `DBPriority.IMMEDIATE` only wins queue *ordering* — the worker loop still runs the in-flight task's session to completion before it dequeues anything — so every authenticated request used to inherit the full duration of whatever background batch happened to be committing (amplified by the `metadata_hash` hook, which then issued several queries per dirty picture at every flush; see §18.3). The four auth reads therefore use `run_immediate_read_task`:
 
 | Read | `auth.py` |
 |---|---|
@@ -7163,7 +7163,11 @@ it. The whole schedule is gated by the
 
 ### 18.3 `metadata_hash`
 
-Every `Picture` row carries a `metadata_hash` column — a SHA-256 fingerprint of its user-visible columns plus its tag list. The hash is recomputed by an `after_flush` hook (`_after_flush_hash_updater` in `database.py`) on any write that mutates a picture or its tags/faces, using a Core SQL `UPDATE` so the change commits with the same transaction without re-firing the hook. The hook sees only ORM objects, so a write it cannot see (a Core `UPDATE` or `DELETE`, or membership rows removed with their set) sets `metadata_hash` to `NULL` instead, and `compare_hashes`, the snapshot manifest and `preview_full` compute a `NULL` hash when they read it.
+Every `Picture` row carries a `metadata_hash` column — a SHA-256 fingerprint of its user-visible columns plus its tag list. It is recomputed on any write that mutates a picture or its tags/faces, using a Core SQL `UPDATE` so the change commits with the same transaction without re-firing the flush hooks.
+
+The recompute happens **once per commit, not once per flush.** Each flush only notes the dirty picture ids (`_after_flush_hash_updater` in `database.py`). A `before_commit` hook (`_before_commit_hash_writer`) flushes once more and then hashes them all in one batched read and one executemany `UPDATE`. A writer task that looks pictures up one at a time with `session.get` autoflushes once per picture. When every flush hashed, a 32-picture batch cost about 256 statements. Each statement lets go of the GIL and waits to get it back, so such writes took seconds under load, with every other write queued behind them. `before_commit` also fires when a savepoint is released. There the hashes are written but the ids stay pending, because an enclosing savepoint rolled back later would undo those writes. The real commit hashes them again. For the same reason pending ids are never dropped on a rollback. Hashing a picture whose change was rolled back writes its current hash, which is correct.
+
+Even so, a writer task should load its batch with one query before it changes anything, as `ComfyUIExtractionTask`'s `persist` does: each `session.get` that misses the identity map still costs a flush and a SELECT.
 
 The hash is used to:
 

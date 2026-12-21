@@ -535,3 +535,71 @@ def test_all_dirty_pictures_get_their_own_hash_in_one_flush(server):
         "pictures dirtied in one flush share a hash; the executemany UPDATE is "
         "not binding per-row values"
     )
+
+
+def test_a_commit_writes_its_hashes_once_however_many_flushes_it_took(server):
+    """A task that looks each picture up with ``session.get`` autoflushes the
+    picture before it, once per picture. The hashes are written once, at the
+    commit, and each is the hash of the picture as committed."""
+    picture_ids = _create_pictures(server, 20)
+    counter = _HashHookStatementCounter(server)
+
+    def _describe_one_at_a_time(session):
+        counter.bind_current_thread()
+        for pid in picture_ids:
+            picture = session.get(Picture, pid)
+            picture.description = f"described {pid}"
+        session.commit()
+
+    with counter:
+        server.vault.db.run_task(_describe_one_at_a_time)
+
+    hash_writes = [
+        s for s in counter.statements if s.startswith("update picture set metadata")
+    ]
+    assert len(hash_writes) == 1, (
+        f"{len(hash_writes)} hash writes for one commit of 20 pictures; the hook "
+        f"is hashing at every autoflush again: {hash_writes}"
+    )
+
+    def _stored_and_fresh(session):
+        stored = dict(
+            session.execute(
+                sa_select(Picture.id, Picture.metadata_hash).where(
+                    Picture.id.in_(picture_ids)
+                )
+            ).all()
+        )
+        return stored, _compute_picture_metadata_hashes(session, picture_ids)
+
+    stored, fresh = server.vault.db.run_immediate_read_task(_stored_and_fresh)
+    assert stored == fresh, "a stored hash is not the hash of the committed picture"
+
+
+def test_a_hash_survives_a_rolled_back_savepoint_around_a_released_one(server):
+    """Releasing a savepoint fires ``before_commit``. The hashes written there
+    sit inside any enclosing savepoint, so they stay pending until the real
+    commit: rolling the enclosing savepoint back must not leave the outer
+    change committed with an old hash."""
+    (picture_id,) = _create_pictures(server, 1)
+
+    def _change_around_savepoints(session):
+        picture = session.get(Picture, picture_id)
+        picture.description = "changed outside the savepoints"
+        session.flush()
+        outer = session.begin_nested()
+        inner = session.begin_nested()
+        inner.commit()
+        outer.rollback()
+        session.commit()
+
+    server.vault.db.run_task(_change_around_savepoints)
+
+    def _stored_and_fresh(session):
+        stored = session.execute(
+            sa_select(Picture.metadata_hash).where(Picture.id == picture_id)
+        ).scalar_one()
+        return stored, _compute_picture_metadata_hash(session, picture_id)
+
+    stored, fresh = server.vault.db.run_immediate_read_task(_stored_and_fresh)
+    assert stored == fresh, "the committed change kept the hash from before it"

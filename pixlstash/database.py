@@ -288,7 +288,7 @@ def _compute_picture_metadata_hash(session: Session, picture_id: int) -> Optiona
 
 
 def _before_flush_hash_tracker(session, flush_context, instances) -> None:
-    """Record picture IDs whose metadata hash needs recomputing after flush."""
+    """Record picture IDs whose metadata hash needs recomputing at commit."""
     dirty_pids: set = session.info.setdefault("_hash_dirty_pids", set())
     new_pics: list = session.info.setdefault("_hash_new_pics", [])
     for obj in itertools.chain(session.new, session.dirty, session.deleted):
@@ -312,23 +312,50 @@ def _before_flush_hash_tracker(session, flush_context, instances) -> None:
 
 
 def _after_flush_hash_updater(session, flush_context) -> None:
-    """Recompute and persist metadata_hash for dirty pictures in the same txn.
+    """Note the pictures this flush dirtied. Their hashes are written at commit.
+
+    A task that changes pictures one at a time, looking each up with
+    ``session.get``, autoflushes once per picture. Recomputing here cost six
+    statements per flush, so a 32-picture batch ran about 256 statements on
+    the single writer thread. Each one lets go of the GIL and waits to get it
+    back, which made such writes take seconds under load. The ids collect
+    here, and :func:`_before_commit_hash_writer` hashes them once.
+    """
+    dirty_pids: set = session.info.pop("_hash_dirty_pids", set())
+    new_pics: list = session.info.pop("_hash_new_pics", [])
+    pending: set = session.info.setdefault("_hash_pending_pids", set())
+    pending.update(dirty_pids)
+    pending.update(pic.id for pic in new_pics if pic.id is not None)
+
+
+def _before_commit_hash_writer(session) -> None:
+    """Recompute and persist metadata_hash for the transaction's dirty pictures.
 
     Runs on the single writer thread INSIDE the write transaction, so its cost
     is held against the SQLite write lock: the old shape issued five SELECTs
     plus one UPDATE per dirty picture, which turned a 64-picture tag batch into
-    ~384 extra statements before the lock could be released (#651). It is now a
-    constant number of statements per flush - the batched hash read plus one
+    ~384 extra statements before the lock could be released (#651). It is a
+    constant number of statements per commit - the batched hash read plus one
     executemany UPDATE.
+
+    ``before_commit`` fires before the commit's own last flush, so this
+    flushes first: a change made just before ``commit()`` is hashed too.
+
+    It also fires when a savepoint is released. There the hashes are written
+    but the ids stay pending: an enclosing savepoint rolled back later would
+    take those writes with it, while a change from outside it stays. The real
+    commit hashes them again. For the same reason pending ids are never
+    dropped on a rollback. Hashing a picture whose change was rolled back
+    writes its current hash, which is correct.
 
     Uses Core SQL UPDATE so the change is committed with the same transaction
     without triggering a second ORM flush cycle.
     """
-    dirty_pids: set = session.info.pop("_hash_dirty_pids", set())
-    new_pics: list = session.info.pop("_hash_new_pics", [])
-    for pic in new_pics:
-        if pic.id is not None:
-            dirty_pids.add(pic.id)
+    session.flush()
+    if session.in_nested_transaction():
+        dirty_pids = set(session.info.get("_hash_pending_pids", ()))
+    else:
+        dirty_pids = session.info.pop("_hash_pending_pids", set())
     if not dirty_pids:
         return
     with session.no_autoflush:
@@ -338,7 +365,7 @@ def _after_flush_hash_updater(session, flush_context) -> None:
         # One prepared statement, N parameter sets. Target ``Picture.__table__``
         # (Core ``Table``) rather than the ORM ``Picture`` mapper so SQLAlchemy
         # does not route this through the ORM bulk-by-primary-key path (which
-        # clashes with the explicit WHERE bindparam) and so this very hook does
+        # clashes with the explicit WHERE bindparam) and so the flush hooks do
         # not re-fire. Same precedent as ``tasks/smart_score_task.py``.
         stmt = (
             sa_update(Picture.__table__)
@@ -545,13 +572,15 @@ def _attach_session_hooks(session: Session) -> None:
     face-box tracker, plus the text-embedding reset. The writer thread runs
     every task inside a session with these listeners, so any picture mutation
     (or tag/face mutation that affects a picture) refreshes the
-    ``metadata_hash`` column in the same transaction, any change to a picture's
-    project / set / person membership stamps it as owing a layout check, any
+    ``metadata_hash`` column in the same transaction, once, at its commit;
+    any change to a picture's project / set / person membership stamps it as
+    owing a layout check, any
     change to its face boxes clears its smart score, and any change to its
     description clears its text embedding.
     """
     event.listen(session, "before_flush", _before_flush_hash_tracker)
     event.listen(session, "after_flush", _after_flush_hash_updater)
+    event.listen(session, "before_commit", _before_commit_hash_writer)
     event.listen(session, "before_flush", _before_flush_layout_tracker)
     event.listen(session, "after_flush", _after_flush_layout_marker)
     event.listen(session, "before_flush", _before_flush_face_box_tracker)
