@@ -225,16 +225,25 @@ script lives in `libpixlstash/benches/` so each step can run it again.
   a development run of the same runtime. In Docker it needs `SYS_PTRACE`.
 - **Who waits for it:** one thread that sleeps 5 ms in a loop and records
   how late it wakes. This works on every platform and in the packaged app.
+- **Who caused each stall:** a sample every 10 ms cannot say what held the
+  GIL during one 300 ms stall. So the waiting thread also writes a
+  heartbeat to a shared file, and a watchdog in its own interpreter
+  (`gil_watchdog.py`) runs `py-spy dump` when the heartbeat is 100 ms old.
+  The dump names the thread that holds the GIL and its stack.
 - **Speed:** pictures per second per task type, and each batch split into
   prepare, model and write. The `[EMBED_TIMING]`, `[TAG_PRELOAD]` and
-  `[PIPELINE_PASS]` log lines exist already. Add a write-queue wait time.
+  `[PIPELINE_PASS]` log lines exist already; the script raises the two task
+  loggers to DEBUG to get them. The writer thread already times every
+  write's wait and run for its slow-write warning; the script records those
+  times for every write.
 - **Routes:** how fast a grid page, search and a picture's detail answer.
 - **Three loads:** an import of a few thousand pictures; a backlog with no
   import (a library whose derived columns are empty); and the routes during
   the backlog. Each on a machine with a GPU and on one without. On a GPU
   the model is quick, so Python is a larger share.
-- **Snapshots:** the time a snapshot capture takes during a backlog. It
-  computes every empty metadata hash, and step C would leave many empty.
+- **Snapshots:** the time a snapshot capture takes during a backlog (the
+  script takes a manual one each minute). It computes every empty metadata
+  hash, and step C would leave many empty.
 
 **The rule for step C, written before the numbers:** step C goes ahead only
 if, during a backlog on either machine, step C's bucket holds the GIL for
@@ -632,3 +641,20 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   - The other models, and video frames for the tagger.
   - Wiring into the backend and shipping the native wheel with the desktop
     app.
+
+The background task system:
+
+- A0's script is `libpixlstash/benches/measure_gil.py`, with its watchdog
+  `gil_watchdog.py`. A first CPU baseline: 200 made-up pictures on 4 cores
+  without a GPU, a backlog of 24 minutes.
+  - Any thread held the GIL for 13 % of the backlog. Step C's bucket held it
+    for 2.7 %, and the waiting thread was 2.3 ms late at the 95th
+    percentile. On this machine the rule says step C is not needed.
+  - Most stalls over 100 ms came from one place: the full `gc.collect()`
+    that `TaskRunner._handle` runs after every GPU-queue task. 244 of them
+    took 63 s, about 0.26 s each, and every route waited behind them. This
+    is a Python fix, not a Rust one.
+  - The writer thread's longest runs were the ComfyUI extraction task's
+    writes (up to 6 s each); other writes waited up to 5 s behind them.
+  - Still to run: the same on a machine with a GPU, and on real pictures
+    (`--pictures-from`).
