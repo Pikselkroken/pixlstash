@@ -3041,6 +3041,10 @@ and on the reads named in the list below:
   and `bootstrap._folders_overlap` now compare `path_utils.plain_path` of both
   sides, which strips the prefix before a drive or a UNC share and keeps a
   volume GUID or device path, which has no plain spelling. A no-op off Windows.
+  The reference folder validator uses the same helper: its system-folder
+  blocklist and `canonical_path` (the duplicate and data-folder checks) compare
+  `plain_path` of the resolved path, and `whole_disk_refusal`, a pure `ntpath`
+  check, calls `strip_windows_namespace` itself.
 - **Sidecar write-backs** funnel through `caption_file_utils.writeback_path`,
   which only honours a recorded `tags_file`/`description_file` value that is
   exactly the image stem plus a safe suffix, so a fabricated column cannot

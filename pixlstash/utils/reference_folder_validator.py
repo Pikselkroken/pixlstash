@@ -11,6 +11,7 @@ from sqlmodel import select
 
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import plain_path, strip_windows_namespace
 
 if TYPE_CHECKING:
     from sqlmodel import Session
@@ -100,21 +101,6 @@ def _get_blocklist() -> frozenset[str]:
     return _LINUX_BLOCKLIST
 
 
-def _without_namespace_prefix(norm: str) -> str:
-    r"""*norm*, a case-folded path, without a Windows ``\\?\`` or ``\\.\`` prefix.
-
-    ``realpath`` keeps a ``\\?\`` prefix the caller wrote, so a string
-    comparison would read ``\\?\C:\Windows`` as a folder other than
-    ``C:\Windows``. A share's ``\\?\UNC\`` becomes the ``\\`` it stands for. A
-    resolved POSIX path starts with ``/`` and is returned as it is.
-    """
-    if norm.startswith("\\\\?\\unc\\"):
-        return "\\\\" + norm[len("\\\\?\\unc\\") :]
-    if norm.startswith(("\\\\?\\", "\\\\.\\")):
-        return norm[len("\\\\?\\") :]
-    return norm
-
-
 def validate_reference_folder_path(path: str) -> str | None:
     """Validate a proposed reference folder path.
 
@@ -140,9 +126,9 @@ def validate_reference_folder_path(path: str) -> str | None:
     # of them came to be missing it. `realpath` never raises: an unmounted or
     # not-yet-created path resolves as far as it exists, which keeps the Docker
     # pending-mount callers working.
-    norm = _without_namespace_prefix(
-        os.path.normcase(os.path.realpath(os.path.normpath(path)))
-    )
+    # Plain too: Windows' `realpath` keeps a `\\?\` prefix the caller wrote,
+    # and `\\?\C:\Windows` must meet the `C:\Windows` entry.
+    norm = os.path.normcase(plain_path(os.path.realpath(os.path.normpath(path))))
 
     for allowed in (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA):
         allowed_norm = os.path.normcase(os.path.normpath(allowed))
@@ -217,7 +203,7 @@ def whole_disk_refusal(
         if norm in {pathmod.normcase(c) for c in _CONTAINER_ROOTS}:
             return _CONTAINER_REFUSAL
         return None
-    norm = _without_namespace_prefix(norm)
+    norm = strip_windows_namespace(norm)
     # Windows drops trailing dots and spaces from a name: `Users.` is `Users`.
     norm = "\\".join(part.rstrip(". ") or part for part in norm.split("\\"))
     drive, tail = ntpath.splitdrive(norm)
@@ -298,9 +284,7 @@ def canonical_path(path: str) -> str:
     case so the scan walks the directory the owner named, and every refusal
     message quotes the caller's own spelling.
     """
-    return _without_namespace_prefix(
-        os.path.normcase(os.path.realpath(os.path.normpath(path)))
-    )
+    return os.path.normcase(plain_path(os.path.realpath(os.path.normpath(path))))
 
 
 def data_folder_conflict_detail(
