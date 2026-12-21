@@ -18,6 +18,13 @@ logger = get_logger(__name__)
 
 # MP4/MOV timestamps count seconds since midnight, 1 January 1904 (UTC).
 _MP4_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
+# 1 January 1970 in those seconds. Some encoders count from there, the Unix
+# epoch, instead; a time below it is read as such, as ffmpeg and ExifTool do.
+_UNIX_EPOCH_MP4_SECONDS = 2_082_844_800
+# How far past the present a movie date may lie and still be kept. Many
+# cameras write local time where the format wants UTC, and clocks run as far
+# as UTC+14; a day covers that and a clock set a little fast.
+_MOVIE_DATE_LEEWAY = timedelta(days=1)
 
 # Supported video file extensions (lowercase).
 VIDEO_EXTENSIONS = (".mp4", ".webm", ".avi", ".mov", ".mkv")
@@ -300,6 +307,8 @@ class VideoUtils:
         stepped over by their size, so the media data is never read as a
         header, and a file that is not a movie has no ``moov`` box to find.
         The first ``moov`` is the one read, as ffmpeg does and as the tags are.
+        A time before 1970 is read as counting from 1970, as ffmpeg and
+        ExifTool read it. A time more than a day ahead of now is refused.
 
         Args:
             data: Raw file bytes.
@@ -325,6 +334,20 @@ class VideoUtils:
         seconds = int.from_bytes(header[4 : 4 + width], "big")
         if seconds == 0:
             return None  # Not recorded.
+        if seconds < _UNIX_EPOCH_MP4_SECONDS:
+            logger.info(
+                "A movie header records %d, before 1970; reading it as Unix time",
+                seconds,
+            )
+            seconds += _UNIX_EPOCH_MP4_SECONDS
+        latest = datetime.now(timezone.utc) + _MOVIE_DATE_LEEWAY - _MP4_EPOCH
+        if seconds > latest.total_seconds():
+            logger.warning(
+                "Not dating a movie from its header: %d seconds since 1904 is "
+                "in the future",
+                seconds,
+            )
+            return None
         return _MP4_EPOCH + timedelta(seconds=seconds)
 
     @staticmethod

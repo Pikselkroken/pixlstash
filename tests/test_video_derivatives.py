@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -325,6 +325,23 @@ def test_a_damaged_movie_header_dates_nothing_and_says_so(caplog):
         with caplog.at_level(logging.WARNING):
             assert date(_FTYP + movie) is None
         assert "Not dating a movie from its damaged header" in caplog.text
+
+
+def test_a_movie_date_counted_from_1970_or_in_the_future(caplog):
+    """An encoder that counts from 1970 is read as ffmpeg and ExifTool read
+    it; a date more than a day ahead is refused and logged."""
+    date = ImageUtils.extract_created_at_from_metadata
+    assert date(_FTYP + _moov(_since(1970))) == _WHEN
+    assert date(_FTYP + _moov(_since(1970), version=1)) == _WHEN
+
+    soon = datetime.now(timezone.utc) + timedelta(hours=12)
+    assert date(_FTYP + _moov(_since(1904, soon))) is not None
+    later = datetime.now(timezone.utc) + timedelta(days=2)
+    for movie in (_moov(_since(1904, later)), _moov(2**64 - 1, version=1)):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert date(_FTYP + movie) is None
+        assert "in the future" in caplog.text
 
 
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
