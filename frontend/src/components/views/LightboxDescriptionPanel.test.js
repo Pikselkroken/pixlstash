@@ -344,6 +344,30 @@ describe("LightboxDescriptionPanel - a description that changed during the edit"
     w.unmount();
   });
 
+  it("Save, Enter and Ctrl+Enter send nothing until a choice is made", async () => {
+    const w = await refusedEdit();
+    const save = w.find('button[aria-label="Save description"]');
+    await save.trigger("click");
+    const area = w.find("textarea");
+    await area.trigger("keydown.enter");
+    await area.trigger("keydown", { key: "Enter", ctrlKey: true });
+    await Promise.resolve();
+    await w.vm.$nextTick();
+
+    // Each would send the base the server just refused.
+    expect(patchPicture).toHaveBeenCalledTimes(1);
+    // Held back, not disabled: the button keeps its focus, and the strip's
+    // text says why.
+    expect(save.attributes("disabled")).toBeUndefined();
+    expect(save.attributes("aria-disabled")).toBe("true");
+    const reason = w.find(".description-conflict-text span").attributes("id");
+    expect(reason).toBeTruthy();
+    expect(save.attributes("aria-describedby")).toBe(reason);
+    expect(w.vm.isEditingDescription).toBe(true);
+    expect(w.find(".description-conflict").exists()).toBe(true);
+    w.unmount();
+  });
+
   it("Save mine anyway sends the text again without the base", async () => {
     const w = await refusedEdit();
     const save = w

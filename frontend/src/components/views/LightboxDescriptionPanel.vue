@@ -307,7 +307,9 @@
             <v-icon size="12" class="description-conflict-icon"
               >mdi-alert-outline</v-icon
             >
-            <span>This description changed after you started editing.</span>
+            <span :id="conflictTextId"
+              >This description changed after you started editing.</span
+            >
           </div>
           <div class="description-conflict-actions">
             <button
@@ -332,11 +334,15 @@
         </div>
         <div class="description-actions">
           <template v-if="isEditingDescription">
+            <!-- Held back, not disabled, while the conflict shows: it keeps
+                 its focus, so the edit stays open, and says why. -->
             <button
               class="lightbox-icon-btn"
               type="button"
               aria-label="Save description"
               :disabled="isSavingDescription"
+              :aria-disabled="descriptionConflict ? 'true' : undefined"
+              :aria-describedby="descriptionConflict ? conflictTextId : undefined"
               @mousedown.prevent
               @click.stop="saveDescription"
             >
@@ -441,6 +447,7 @@ const emit = defineEmits([
 const descTabId = useId();
 const textTabId = useId();
 const descPanelId = useId();
+const conflictTextId = useId();
 const textPanelId = useId();
 const descTabRef = ref(null);
 const textTabRef = ref(null);
@@ -734,6 +741,9 @@ function cancelEditDescription() {
 }
 
 function saveDescription() {
+  // The base was just refused: sending it again is refused again. The
+  // person picks one of the conflict's two choices instead.
+  if (descriptionConflict.value) return;
   return submitDescription({
     checkBase: true,
     stored: editBaseDescription.value,
@@ -1058,8 +1068,13 @@ defineExpose({
   font-size: 1em;
 }
 
-.lightbox-icon-btn:hover {
+.lightbox-icon-btn:not([aria-disabled="true"]):hover {
   background: rgba(var(--v-theme-on-dark-surface), 0.16);
+}
+
+.lightbox-icon-btn[aria-disabled="true"] {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
 }
 
 /* ── Description / Text tabs ─────────────────────────────────────────────
