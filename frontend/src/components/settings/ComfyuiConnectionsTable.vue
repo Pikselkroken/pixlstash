@@ -11,7 +11,7 @@
 // Overlays here are opened programmatically, so Vuetify does not hand focus
 // back: after a menu action, an inline edit or a confirm, focus goes to the
 // row's ⋯ button by hand (`focusMore`).
-import { computed, nextTick, reactive, ref } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
 import { VIcon, VMenu, VProgressCircular } from "vuetify/components";
 import {
   probeComfyui,
@@ -188,6 +188,22 @@ async function test(row) {
     testing[row.id] = false;
   }
 }
+
+// The server has no answer for an address that was only just saved: Connect,
+// Edit address and Add connection all save it after any probe. So a row
+// without a status is tested when it is shown, once while it stays listed: an
+// answer that could not be stored must not ask again on every read of the list.
+let askedUrls = new Set();
+watch(
+  () => props.connections,
+  (connections) => {
+    const unchecked = connections.filter((row) => !row.status);
+    const fresh = unchecked.filter((row) => !askedUrls.has(row.url));
+    askedUrls = new Set(unchecked.map((row) => row.url));
+    fresh.forEach(test);
+  },
+  { immediate: true },
+);
 
 // ── Rename and edit address, in place ──────────────────────────────────────
 

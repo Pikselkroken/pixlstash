@@ -435,4 +435,30 @@ describe("notes under a row", () => {
     );
     wrapper.unmount();
   });
+
+  it("tests a row nobody has asked when it is shown, once while it is listed", async () => {
+    comfyui.probeComfyui.mockResolvedValue({ reachable: true, url: BOX.url });
+    const unasked = { ...BOX, status: null, nodes: null };
+    const wrapper = mountTable([PC, unasked]);
+    await flushPromises();
+    expect(comfyui.probeComfyui.mock.calls).toEqual([[BOX.url]]);
+    expect(wrapper.emitted("changed")).toEqual([[null]]);
+
+    // Read again with the answer still missing: not asked in a loop.
+    await wrapper.setProps({ connections: [PC, { ...unasked }] });
+    await flushPromises();
+    expect(comfyui.probeComfyui).toHaveBeenCalledTimes(1);
+
+    // Moved to an address nobody has asked.
+    const moved = { ...unasked, url: LAPTOP.url };
+    await wrapper.setProps({ connections: [PC, moved] });
+    await flushPromises();
+    expect(comfyui.probeComfyui).toHaveBeenLastCalledWith(LAPTOP.url);
+
+    // And back: the server dropped the first address's answer with the move.
+    await wrapper.setProps({ connections: [PC, { ...unasked }] });
+    await flushPromises();
+    expect(comfyui.probeComfyui).toHaveBeenCalledTimes(3);
+    wrapper.unmount();
+  });
 });

@@ -213,6 +213,26 @@ describe("connecting ComfyUI", () => {
     );
   });
 
+  it("asks a connection just saved for its state and shows the answer", async () => {
+    probeAnswers({ "http://127.0.0.1:8188/": "http://127.0.0.1:8188/" });
+    const wrapper = await mountPane();
+    // The server notes a probe's answer only on an address it has listed.
+    comfyui.probeComfyui.mockImplementation(async (url) => {
+      comfyui.listComfyuiConnections.mockResolvedValue(
+        list(
+          [entry("saved", "This PC", url, { status: "connected", nodes: false })],
+          "saved",
+        ),
+      );
+      return { reachable: true, url };
+    });
+    await byTestId(wrapper, "comfyui-connect-found").trigger("click");
+    await flushPromises();
+    const row = byTestId(wrapper, "comfyui-connection-saved").text();
+    expect(row).toContain("Connected");
+    expect(row).toContain("Missing");
+  });
+
   it("refuses a port out of range without probing it", async () => {
     probeAnswers({});
     const wrapper = await mountPane();
@@ -245,7 +265,9 @@ describe("the table of connections", () => {
     nodes: true,
     link: { linked: true, linked_at: "2026-10-03T09:00:00Z", bound_address: "127.0.0.1" },
   });
-  const BOX = entry("box", "Render box", "http://192.0.2.20:8188/");
+  const BOX = entry("box", "Render box", "http://192.0.2.20:8188/", {
+    status: "offline",
+  });
 
   beforeEach(() => {
     comfyui.listComfyuiConnections.mockResolvedValue(list([PC, BOX], "pc"));
