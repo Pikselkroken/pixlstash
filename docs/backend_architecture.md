@@ -1990,6 +1990,9 @@ combined, 0 pixels different.
   its freckles evenly over the nose's parts, the freckle map's dots are placed by the same density (`build.placement`, program v8, which also leaves out the darkest 5 % of its dots), and new layers
   take Subtle's Size 0.31-1.15 mm, Darkness 0.0115-0.127 and Colour 0.47-1.8 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
+  A layer saved with the nose's own rules (`nose_fit`, `underside`, `nose_scatter.part_share`) is rewritten to
+  today's shape by migration `0172`, which keeps its `by_skin` and gives it today's density; its map file stays as
+  it was built.
   The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
   lip, is its own part (`underside`). It once fell in the nostrils' cut-out, so neither the map nor the program
   freckles drew there and the photos' freckles there were thrown away. The mesh's nostrils are not exact, so the
