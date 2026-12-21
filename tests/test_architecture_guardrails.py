@@ -2395,6 +2395,42 @@ def test_fastapi_floor_covers_route_inventory_dependency():
     )
 
 
+def test_torch_stays_below_the_release_that_cannot_load_the_face_parser():
+    """torch 2.16 refuses a pre-1.6 checkpoint with ``weights_only=True``, and the face parser's pinned weights
+    (pixlstash/skin_detail/face_parser.py) are one: every freckle layer failed on it. Like the FastAPI floor,
+    the reason is invisible in the specifier, so a tidy-up that drops the ceiling must fail here first. Lift it
+    only once the parser's weights load another way."""
+    specs = _parse_pyproject_specifiers()
+    assert not specs["torch"].contains("2.16.0"), (
+        "pyproject.toml lets torch 2.16 in; it cannot load the face parser's weights"
+    )
+    assert specs["torch"].contains("2.15.0")
+
+
+def test_ci_installs_torch_at_pyprojects_specifiers():
+    """CI installs torch and torchvision first, from the CPU index, at specifiers written out by hand in two
+    places that say they are pyproject.toml's own. When they drift, CI tests a torch no user gets (torch 2.16
+    went unnoticed this way)."""
+    from packaging.requirements import Requirement
+
+    specs = _parse_pyproject_specifiers()
+    want = {name: str(specs[name]) for name in ("torch", "torchvision")}
+    sources = [
+        REPO_ROOT / ".github" / "actions" / "setup-backend" / "action.yml",
+        REPO_ROOT / ".github" / "workflows" / "ci.yml",
+    ]
+    for path in sources:
+        text = path.read_text(encoding="utf-8")
+        for line in re.findall(r"^\s*\"torch[^\n]*$", text, re.M):
+            for req in (Requirement(q) for q in re.findall(r'"([^"]+)"', line)):
+                assert str(req.specifier) == want[req.name], (
+                    f"{path.name} installs {req}, pyproject.toml has {req.name}{want[req.name]}"
+                )
+        assert re.search(r'^\s*"torch[>=<~]', text, re.M), (
+            f"{path.name} no longer installs torch first"
+        )
+
+
 # ---------------------------------------------------------------------------
 # Guardrail: every SQLite engine comes from create_configured_engine (#651/#709)
 # ---------------------------------------------------------------------------

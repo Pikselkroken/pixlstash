@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import pickle
 import tempfile
 import threading
 import time
@@ -251,7 +252,15 @@ def _net() -> BiSeNet:
             torch.load(io.BytesIO(weights), map_location="cpu", weights_only=True),
             strict=True,
         )
-    except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
+    # pickle.UnpicklingError: a torch that refuses the file (2.16 and later refuse its pre-1.6 format with
+    # weights_only=True). Handled like any other load failure, so the faces are skipped, not the whole picture.
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        pickle.UnpicklingError,
+        requests.RequestException,
+    ) as exc:
         _FAILED.update(until=time.monotonic() + RETRY_AFTER_FAILURE_S, reason=str(exc))
         logger.error(
             "Face parser %s could not be loaded: %s; freckle layers that fade to the hairline skip their faces, "

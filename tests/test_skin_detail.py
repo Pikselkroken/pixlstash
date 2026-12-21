@@ -9,7 +9,10 @@ the approved limits are enforced, and every stored drawing number is read.
 """
 
 import copy
+import hashlib
+import io
 import json
+import pickle
 
 import cv2
 import numpy as np
@@ -1448,6 +1451,43 @@ def test_a_parser_that_cannot_be_had_is_not_fetched_again_at_once(
     with pytest.raises(ValueError):
         FP._net()
     assert len(calls) == 2
+
+
+def test_a_parser_file_torch_refuses_skips_the_faces(tmp_path, monkeypatch):
+    """A torch that refuses the weights' format (2.16 refuses a pre-1.6 file with weights_only=True) is a load
+    failure like any other: logged, the faces skipped and tried again later, not an error out of the drawing."""
+    weights = b"not a checkpoint this torch will read"
+    path = tmp_path / FP.PARSER_FILENAME
+    path.write_bytes(weights)
+
+    def refuse(*args, **kwargs):
+        raise pickle.UnpicklingError(
+            "Cannot use weights_only=True with a checkpoint that is not in the zipfile format"
+        )
+
+    monkeypatch.setattr(FP, "_NET", [])
+    monkeypatch.setattr(FP, "_FAILED", {})
+    monkeypatch.setattr(FP, "model_path", lambda: str(path))
+    monkeypatch.setattr(FP, "PARSER_SHA256", hashlib.sha256(weights).hexdigest())
+    monkeypatch.setattr(FP.torch, "load", refuse)
+    with pytest.raises(ValueError, match="hair finder.*zipfile format"):
+        FP._net()
+    assert FP._FAILED["until"] > 0
+
+
+def test_this_torch_loads_the_parsers_old_checkpoint_format_safely():
+    """The face parser's pinned weights are a pre-1.6 (non-zip) checkpoint, loaded with weights_only=True. torch
+    2.16 dropped that, and every freckle layer failed; pyproject.toml keeps torch below it. Fails on a torch
+    that cannot do it, before any user meets it."""
+    state = {
+        "w": torch.arange(6, dtype=torch.float32).reshape(2, 3),
+        "b": torch.ones(3),
+    }
+    buf = io.BytesIO()
+    torch.save(state, buf, _use_new_zipfile_serialization=False)
+    buf.seek(0)
+    got = torch.load(buf, map_location="cpu", weights_only=True)
+    assert set(got) == {"w", "b"} and torch.equal(got["w"], state["w"])
 
 
 def test_character_fade_survives_a_cropped_hairline_and_respects_local_hair(

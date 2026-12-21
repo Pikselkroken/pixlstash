@@ -2012,7 +2012,12 @@ combined, 0 pixels different.
   comes from `skin_detail/face_parser.py`: facexlib's BiSeNet face parser (CelebAMask-HQ, classes 17 hair and 18
   hat; architecture vendored, Apache-2.0), run on the CPU on a square of 2.4 x the face's height scaled to 512 px.
   Its 53 MB weights are a declared built-in engine (`face-parser-bisenet`), downloaded from facexlib's release on
-  first use, checked against their SHA-256 before they are renamed into place, and loaded with `weights_only`. A
+  first use, checked against their SHA-256 before they are renamed into place, and loaded with `weights_only`. They
+  are in torch's pre-1.6 (non-zip) format, which torch 2.16 no longer loads with `weights_only`, so `pyproject.toml`
+  keeps torch below 2.16 (`test_torch_stays_below_the_release_that_cannot_load_the_face_parser`) until the weights
+  are loaded another way; CI's own torch install must use the same specifier
+  (`test_ci_installs_torch_at_pyprojects_specifiers`). A torch that refuses the file (`pickle.UnpicklingError`) is
+  handled like a failed download. A
   failed download (offline) skips the face with a plain reason, like any other face that cannot be drawn, and is
   not tried again for `RETRY_AFTER_FAILURE_S` (5 minutes). Only the part of the parser's square inside the picture
   is scaled, both ways, so a large face costs no more memory than its picture. `apply.parse_hair` imports the parser (and torch) only

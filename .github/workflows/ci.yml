@@ -957,7 +957,7 @@ jobs:
           # index shadow PyPI names. Nothing a user installs changes —
           # `pip install -e .` still resolves the GPU build.
           pip install --index-url https://download.pytorch.org/whl/cpu \
-            "torch~=2.12" "torchvision~=0.27"
+            "torch>=2.12,<2.16" "torchvision~=0.27"
           # Only torch and torchvision may come from that index: its mirrors
           # of their dependencies lag PyPI. Re-resolve the rest from PyPI
           # (eager), holding torch to the +cpu builds just installed. Same as

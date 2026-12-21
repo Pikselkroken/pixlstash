@@ -75,7 +75,9 @@ dependencies = [
     "accelerate~=1.15",
     "transformers~=5.12",
     "bitsandbytes>=0.44.0",
-    "torch~=2.12",
+    # Below 2.16: torch 2.16 no longer loads a pre-1.6 checkpoint with weights_only=True, and the face
+    # parser's pinned weights (skin_detail/face_parser.py) are one. Lift it once those load another way.
+    "torch>=2.12,<2.16",
     "torchvision~=0.27",
     "insightface>=0.7.3",
     "rapidfuzz>=3.14.3",
