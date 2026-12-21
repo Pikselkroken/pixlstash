@@ -60,6 +60,9 @@ const undesiredTags = ref([]);
 const undesiredTagInput = ref("");
 const undesiredTagsError = ref("");
 const undesiredTagsSuccess = ref("");
+// False until a read has answered. Each save sends the whole list, so a save
+// made from a list that never loaded would replace the stored one.
+const undesiredTagsLoaded = ref(false);
 
 // Reads and edits run one at a time, in order, in the same turns as the Smart
 // score pane's tag lists. Each save sends the whole list, so an edit builds
@@ -69,8 +72,13 @@ const undesiredTagsSuccess = ref("");
 const inUndesiredTurn = useUserPrefsStore().inSmartScoreTurn;
 
 async function saveUndesiredTags(nextTags) {
-  undesiredTagsError.value = "";
   undesiredTagsSuccess.value = "";
+  if (!undesiredTagsLoaded.value) {
+    undesiredTagsError.value =
+      "Could not read your undesired tags. Close and reopen Settings to try again.";
+    return;
+  }
+  undesiredTagsError.value = "";
   try {
     const body = await patchUserConfig({ undesired_tags: nextTags });
     // The saved list, as the server normalised it ("Male_Focus" reads back
@@ -103,6 +111,7 @@ async function removeUndesiredTag(tag) {
 
 async function fetchBehaviourSettings() {
   keepModelsInMemoryError.value = "";
+  undesiredTagsLoaded.value = false;
   try {
     const cfg = await getUserConfig();
     if (typeof cfg?.keep_models_in_memory === "boolean") {
@@ -113,6 +122,7 @@ async function fetchBehaviourSettings() {
     undesiredTags.value = Array.isArray(cfg?.undesired_tags)
       ? cfg.undesired_tags
       : [];
+    undesiredTagsLoaded.value = true;
   } catch {
     keepModelsInMemoryError.value = "Failed to load behaviour settings.";
   }

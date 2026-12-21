@@ -547,6 +547,20 @@ describe("the Undesired Tags list", () => {
     expect(chips(wrapper)).toEqual(["test-c"]);
   });
 
+  it("saves nothing when the list could not be read", async () => {
+    getUserConfig.mockRejectedValueOnce(new Error("offline"));
+    const wrapper = mountPane();
+    await flushPromises();
+
+    const addRow = wrapper.findComponent(SettingsAddTagRow);
+    addRow.vm.$emit("update:modelValue", "solo");
+    addRow.vm.$emit("add");
+    await flushPromises();
+
+    expect(savedLists()).toEqual([]);
+    expect(wrapper.text()).toContain("Could not read your undesired tags.");
+  });
+
   it("keeps the list and says so when a save fails", async () => {
     getUserConfig.mockResolvedValueOnce({ undesired_tags: ["solo"] });
     patchUserConfig.mockRejectedValueOnce(new Error("offline"));

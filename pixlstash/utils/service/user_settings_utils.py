@@ -117,7 +117,7 @@ def serialize_user_config(user) -> dict:
     from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
     from pixlstash.utils.service.caption_utils import (
         normalize_hidden_tags,
-        normalize_undesired_tags,
+        stored_undesired_tags,
     )
 
     default_user = User()
@@ -215,9 +215,8 @@ def serialize_user_config(user) -> dict:
         default_weight=DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
     )
     config["hidden_tags"] = normalize_hidden_tags(getattr(source, "hidden_tags", None))
-    # A stored value that no longer parses reads as none, like a missing one.
-    config["undesired_tags"] = (
-        normalize_undesired_tags(getattr(source, "undesired_tags", None)) or []
+    config["undesired_tags"] = stored_undesired_tags(
+        getattr(source, "undesired_tags", None)
     )
     config["sort_order"] = config["sort"]
     if config.get("max_vram_gb") is None:

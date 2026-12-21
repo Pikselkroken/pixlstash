@@ -219,6 +219,10 @@ def test_patch_user_config():
         cfg = client.get("/users/me/config").json()
         assert cfg["undesired_tags"] == ["male focus", "solo"]
         assert server.vault._undesired_tags == ["male focus", "solo"]
+        # A restart or a library switch hands the stored list to the vault.
+        server.vault.set_undesired_tags([])
+        server.apply_user_settings_to_vault(server.vault)
+        assert server.vault._undesired_tags == ["male focus", "solo"]
         resp = client.patch("/users/me/config", json={"undesired_tags": []})
         assert resp.status_code == 200
         assert client.get("/users/me/config").json()["undesired_tags"] == []
