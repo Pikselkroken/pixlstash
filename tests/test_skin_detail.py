@@ -1730,7 +1730,7 @@ def test_a_pipe_under_the_parsers_name_is_refused_without_waiting(
     worker.join(timeout=5)
     if worker.is_alive():
         # Let the stuck open return before failing, so the thread ends.
-        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        os.close(os.open(path, os.O_RDWR | os.O_NONBLOCK))
         worker.join(timeout=5)
         pytest.fail("the parser waited on a pipe")
     assert outcome and "not a regular file" in outcome[0]
