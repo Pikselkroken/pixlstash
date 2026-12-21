@@ -1,5 +1,4 @@
 import ctypes
-import gc
 import itertools
 import platform
 import queue
@@ -860,10 +859,17 @@ class TaskRunner:
                         task.type,
                         traceback.format_exc(),
                     )
-                # Collect Python objects freed during inference (e.g. preloaded
-                # image dicts) and trim glibc's malloc arena so that resident
-                # set size drops back towards the true working set.
-                gc.collect()
+                # Trim glibc's malloc arena so that resident set size drops
+                # back towards the true working set. ctypes lets go of the GIL
+                # for the call.
+                #
+                # No gc.collect() here. A full collection walks every
+                # long-lived object (about half a million on a running server)
+                # while it holds the GIL: about 0.25 s after every task, with
+                # every route waiting. What it found was a few hundred
+                # SQLAlchemy objects in cycles, never picture memory, which
+                # reference counting frees when the task lets go of it.
+                # Python's own collector takes the cycles in its own time.
                 if platform.system().lower().startswith("linux"):
                     try:
                         trim = getattr(ctypes.CDLL("libc.so.6"), "malloc_trim", None)
