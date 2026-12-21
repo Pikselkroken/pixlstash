@@ -300,6 +300,14 @@ def test_a_plugin_that_cannot_load_fails_rather_than_finding_no_tags(monkeypatch
         workflow.tag_images(["/tmp/a.png"])
 
 
+def test_a_missing_tagger_plugin_fails_rather_than_finding_no_tags(monkeypatch):
+    """Wrong if a plugin that is gone reads as "no tags": the finder never
+    pauses on it, and hands the same pictures out on every planner sweep."""
+    workflow = _workflow(monkeypatch, _StubTagger(), active="removed_tagger")
+    with pytest.raises(RuntimeError, match="removed_tagger"):
+        workflow.tag_images(["/tmp/a.png"])
+
+
 def test_plugin_predictions_are_stamped_with_the_plugin_and_version(monkeypatch):
     workflow = _workflow(monkeypatch, _StubTagger("2026-01"))
     assert workflow.active_model_version() == "stub_tagger@2026-01"

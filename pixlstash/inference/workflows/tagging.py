@@ -270,7 +270,8 @@ class TaggingWorkflow:
             ``{path: [tag, ...]}`` mapping.
 
         Raises:
-            RuntimeError: The PixlStash tagger could not be loaded.
+            RuntimeError: The PixlStash tagger could not be loaded, or the
+                active plugin is not installed or does not tag.
             Exception: Whatever a third-party plugin raised while loading or
                 tagging.
         """
@@ -454,7 +455,8 @@ class TaggingWorkflow:
                 of the configured ``active_tag_plugin``.
 
         Raises:
-            RuntimeError: The PixlStash tagger could not be loaded.
+            RuntimeError: The PixlStash tagger could not be loaded, or the
+                active plugin is not installed or does not tag.
         """
         active = self.active_plugin_name(engine_override)
         if not active:
@@ -559,9 +561,10 @@ class TaggingWorkflow:
                 the caller cannot tell "no confidence" from "scored zero".
 
         Returns:
-            ``{path: [tag, ...]}``, or an empty dict when the plugin is missing.
+            ``{path: [tag, ...]}``.
 
         Raises:
+            RuntimeError: No plugin of that name is loaded, or it does not tag.
             Exception: Whatever the plugin raised while loading or tagging.
         """
         from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
@@ -569,12 +572,14 @@ class TaggingWorkflow:
         mgr = get_tagger_plugin_manager()
         plugin = mgr.get_plugin(plugin_name)
         if plugin is None or not plugin.supports_tags:
-            logger.warning(
-                "[TaggingWorkflow] active_tag_plugin %r not found or does not support tags; "
-                "returning empty results.",
-                plugin_name,
+            # Not an empty answer: the pictures would keep their pending mark,
+            # and the finder, which pauses only on a failure, would hand them
+            # out on every sweep. The registry loads once, so this lasts until
+            # a restart or another tagger is picked.
+            raise RuntimeError(
+                f"Tagger plugin {plugin_name!r} is not installed or does not "
+                "support tags"
             )
-            return {}
 
         plugins_cfg = self._tagger_settings.get("plugins", {})
         cfg = plugins_cfg.get(plugin_name, {})
