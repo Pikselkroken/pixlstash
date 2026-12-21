@@ -815,9 +815,12 @@ class JoyCaptionPlugin(TaggerPlugin):
 
     def list_downloaded_artifacts(self) -> list[dict[str, Any]]:
         """Return one entry per downloaded artifact in the HF cache."""
-        try:
-            from huggingface_hub import scan_cache_dir  # type: ignore[import]
+        from huggingface_hub import (  # type: ignore[import]
+            CacheNotFound,
+            scan_cache_dir,
+        )
 
+        try:
             cache_info = scan_cache_dir()
             for repo in cache_info.repos:
                 if repo.repo_id == _MODEL_NAME:
@@ -828,8 +831,14 @@ class JoyCaptionPlugin(TaggerPlugin):
                             "size_bytes": repo.size_on_disk,
                         }
                     ]
+        except CacheNotFound as exc:
+            # The usual case before the first download.
+            logger.debug("No HuggingFace cache yet, so no JoyCaption: %s", exc)
         except Exception:
-            logger.error("Failed to list JoyCaption artifacts from cache")
+            logger.exception(
+                "Could not read the HuggingFace cache; JoyCaption is shown as "
+                "not downloaded"
+            )
         return []
 
     def delete_artifact(self, artifact_id: str) -> None:
