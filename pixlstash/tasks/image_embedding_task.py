@@ -24,6 +24,7 @@ from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.service.scope_table import without_ids
@@ -816,6 +817,9 @@ class ImageEmbeddingTask(BaseTask):
     ) -> np.ndarray | None:
         """CLIP vectors for *images*, one row each, or None when encoding failed.
 
+        A full GPU is not a failed encode: it says nothing about the images or
+        the model, so it is raised for the task's retry and the finder.
+
         Args:
             images: The PIL images, in batch order.
             tensors: Their CLIP-preprocessed tensors, or None to preprocess here.
@@ -831,6 +835,8 @@ class ImageEmbeddingTask(BaseTask):
                     else self._clip_workflow.encode_images(images)
                 )
             except Exception as exc:
+                if is_vram_oom(exc):
+                    raise
                 logger.error(
                     "ImageEmbeddingTask: Failed to use CLIP workflow model on %d "
                     "images: %s",
@@ -848,6 +854,8 @@ class ImageEmbeddingTask(BaseTask):
                     _embeddings=True,
                 )
             except Exception as exc:
+                if is_vram_oom(exc):
+                    raise
                 logger.error(
                     "ImageEmbeddingTask: Failed to use local CLIP model on %d "
                     "images: %s",

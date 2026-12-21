@@ -683,6 +683,45 @@ def test_a_clip_that_fails_on_every_picture_alone_pauses_embedding(
         assert finder.find_task() is None, "embedding did not pause"
 
 
+class _ClipWithAFullGpu(_RecordingWorkflow):
+    """Runs out of GPU memory on every batch, as a GPU another model fills."""
+
+    def suggested_batch_size(self):
+        return 8
+
+    def encode_images(self, images, tensors=None):
+        super().encode_images(images, tensors)
+        raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2 GiB")
+
+
+def test_a_full_gpu_neither_sets_pictures_aside_nor_pauses_embedding(
+    monkeypatch, tmp_path
+):
+    """Wrong if a GPU that is full for a moment is taken for bad pictures or a
+    broken model: the batch is tried one picture at a time, and then its
+    pictures are set aside until a restart or all embedding pauses. The
+    out-of-memory error must reach the task, which retries it, and the
+    finder, which hands the same pictures out again."""
+    for name in ("a.png", "b.png"):
+        PILImage.new("RGB", (32, 24), "blue").save(tmp_path / name)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", True)
+    with Vault(image_root=str(tmp_path)) as vault:
+        a_id, b_id = _seed_unembedded(vault, ["a.png", "b.png"])
+        workflow = _ClipWithAFullGpu()
+        engine = SimpleNamespace(clip_embedding_workflow=workflow)
+        finder = MissingImageEmbeddingFinder(vault.db, engine_getter=lambda: engine)
+
+        task = finder.find_task()
+        error = _run(task)
+        finder.on_task_complete(task, error)
+        again = finder.find_task()
+
+    assert isinstance(error, torch.OutOfMemoryError), repr(error)
+    assert [call["n"] for call in workflow.calls] == [2] * task.VRAM_OOM_ATTEMPTS
+    assert again is not None, "embedding paused for a full GPU"
+    assert again.params["picture_ids"] == [a_id, b_id]
+
+
 def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):
     """Wrong if a body past the cap is saved for the next load to read."""
     path = tmp_path / "scorer.pth"
