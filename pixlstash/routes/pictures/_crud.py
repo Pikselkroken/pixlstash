@@ -1341,7 +1341,10 @@ def register_routes(router, server):
             'refused with 409 and detail `{code: "description_changed", '
             "message, description}` when the stored description is no longer "
             "that one, compared in the transaction that writes it; NULL, an "
-            "empty string and a pending caption all count as no description."
+            "empty string and a pending caption all count as no description. "
+            "A field that already holds the sent value is not written: a "
+            "description that already has the sent text answers 200 with no "
+            "change, whatever the base, even on a locked picture."
         ),
         response_model=PicturePatchResponse,
     )
@@ -1361,16 +1364,18 @@ def register_routes(router, server):
             except (ValueError, RecursionError):
                 json_body = None
 
-        try:
-            pic_list = server.vault.db.run_task(
-                lambda session: Picture.find(session, id=id, include_deleted=True)
-            )
+        def _read_picture() -> Picture:
+            try:
+                pic_list = server.vault.db.run_task(
+                    lambda session: Picture.find(session, id=id, include_deleted=True)
+                )
+            except KeyError:
+                raise HTTPException(status_code=404, detail="Picture not found")
             if not pic_list:
                 raise HTTPException(status_code=404, detail="Picture not found")
-            pic = pic_list[0]
-        except KeyError:
-            raise HTTPException(status_code=404, detail="Picture not found")
+            return pic_list[0]
 
+        pic = _read_picture()
         picture_id = pic.id
         logger.debug(f"Updating picture id={id}")
         if json_body and isinstance(json_body, dict):
@@ -1399,6 +1404,9 @@ def register_routes(router, server):
         # A base is compared in the write's own transaction, with the text
         # just read in too, so a client that sends one gets one 409 for it.
         check_base = has_base and "description" in params
+        if read_in and check_base:
+            # The fields below are compared with the picture as read in.
+            pic = _read_picture()
         if read_in and not check_base:
             raise HTTPException(
                 status_code=409,
@@ -1456,9 +1464,10 @@ def register_routes(router, server):
                     value = int(value)
                 except Exception:
                     value = None
-            # With a base the description always reaches the write, whose
-            # transaction compares the base with the row as it is then.
-            if getattr(pic, key) != value or (key == "description" and check_base):
+            # A field that already holds its value is not written, with or
+            # without a base: the change has already been made (RFC 9110
+            # §13.1.1), so a lock does not refuse it and nothing is announced.
+            if getattr(pic, key) != value:
                 updated_fields[key] = value
                 updated = True
 
@@ -1486,9 +1495,15 @@ def register_routes(router, server):
                     enforce_pictures_not_locked(
                         session, [picture_id], "replace tags on a locked picture"
                     )
-                if check_base and description_caption_content(
-                    pic_db.description
-                ) != description_caption_content(base_description):
+                # A description that became this text meanwhile is no
+                # conflict either.
+                if (
+                    "description" in fields
+                    and check_base
+                    and pic_db.description != fields["description"]
+                    and description_caption_content(pic_db.description)
+                    != description_caption_content(base_description)
+                ):
                     logger.info(
                         "Picture %s: refused a description edit started from "
                         "%.80r; the description is now %.80r",

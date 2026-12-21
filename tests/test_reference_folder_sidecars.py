@@ -1576,6 +1576,36 @@ def test_a_description_written_while_an_edit_is_saved_is_kept(
     assert _picture_tags(server, pic_id) == ["cat"]
 
 
+def test_an_edit_whose_text_was_saved_while_it_ran_is_no_conflict(
+    server, tmp_path, monkeypatch
+):
+    """The same text saved by another tab after the route first read the
+    picture is no conflict: the change the edit asks for is already made."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img)
+
+    def _same_text_lands(srv, picture_id):
+        def _write(session: Session):
+            session.get(Picture, picture_id).description = "A tabby."
+            session.commit()
+
+        srv.vault.db.run_task(_write)
+        return False
+
+    monkeypatch.setattr(crud_routes, "read_in_outside_description", _same_text_lands)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": ""},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+
+
 def test_a_description_edit_with_repeated_tags_saves_both_at_once(server, tmp_path):
     """A request that names a tag twice saves the tag once, with its
     description, and an undo takes the whole request back in one step."""
@@ -1664,6 +1694,47 @@ def test_a_description_edit_started_from_the_stored_description_is_saved(
     assert _picture(server, pic_id).description == "A tabby."
 
 
+def _newest_operation(client):
+    resp = client.get("/operations", params={"limit": 1})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["unlocked", "locked"])
+@pytest.mark.parametrize("base", ["A black cat.", ""], ids=["same-base", "older-base"])
+def test_a_save_of_the_stored_description_writes_nothing(
+    server, tmp_path, monkeypatch, base, locked
+):
+    """A save that sends the description already stored has nothing to do:
+    the change was made already (RFC 9110 §13.1.1). It answers 200, even from
+    an older base and on a locked picture, and records, announces and writes
+    nothing."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description="A black cat.")
+    description_file = os.path.splitext(img)[0] + "_description.txt"
+    _write(description_file, "A black cat.")
+    _set_picture_sidecars(server, pic_id, description_file=description_file)
+    if locked:
+        _lock_picture(server, pic_id)
+    file_mtime = os.stat(description_file).st_mtime_ns
+    newest = _newest_operation(client)
+    announced = _announced_descriptions(server, monkeypatch)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A black cat.", "base_description": base},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A black cat."
+    assert announced == []
+    assert _newest_operation(client) == newest
+    assert os.stat(description_file).st_mtime_ns == file_mtime
+
+
 def test_a_description_edit_without_a_base_is_saved_over_any_description(
     server, tmp_path
 ):
@@ -1680,11 +1751,14 @@ def test_a_description_edit_without_a_base_is_saved_over_any_description(
     assert _picture(server, pic_id).description == "A tabby."
 
 
+@pytest.mark.parametrize("draft", ["A tabby.", "A cat."], ids=["edited", "as-started"])
 def test_a_description_edit_with_a_base_over_a_file_changed_outside_is_refused_once(
-    server, tmp_path
+    server, tmp_path, draft
 ):
     """The file read in is newer than the editor's base: one 409 that names
-    it, not the file's 409 and then a second one on the next save."""
+    it, not the file's 409 and then a second one on the next save. A draft
+    still holding the base is compared with the text read in, not with the
+    picture as it was before."""
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
@@ -1694,7 +1768,7 @@ def test_a_description_edit_with_a_base_over_a_file_changed_outside_is_refused_o
 
     resp = client.patch(
         f"/pictures/{pic_id}",
-        json={"description": "A tabby.", "base_description": "A cat."},
+        json={"description": draft, "base_description": "A cat."},
     )
 
     assert resp.status_code == 409, resp.text
@@ -1702,9 +1776,9 @@ def test_a_description_edit_with_a_base_over_a_file_changed_outside_is_refused_o
     assert resp.json()["detail"]["description"] == "A black cat."
     assert _picture(server, pic_id).description == "A black cat."
 
-    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": draft})
     assert resp.status_code == 200, resp.text
-    assert _read(paths["description"]) == "A tabby."
+    assert _read(paths["description"]) == draft
 
 
 def _waiting_for_a_caption(server, pic_ids):
