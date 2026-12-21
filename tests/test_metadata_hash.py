@@ -458,6 +458,18 @@ def _delete_set(session, pic_id):
     return "DELETE", f"/picture_sets/{picture_set.id}", None
 
 
+def _remove_tag_everywhere(session, pic_id):
+    session.add(Tag(picture_id=pic_id, tag="drop"))
+    session.commit()
+    return "POST", f"/pictures/{pic_id}/tags/remove_all", {"tag": "drop"}
+
+
+def _clear_tags(session, pic_id):
+    session.add(Tag(picture_id=pic_id, tag="drop"))
+    session.commit()
+    return "DELETE", f"/pictures/{pic_id}/tags", None
+
+
 def _changed_since_snapshot(server, pic_id, change) -> bool:
     """Snapshot the library, run ``change``, and ask the snapshot compare.
 
@@ -477,6 +489,8 @@ def _changed_since_snapshot(server, pic_id, change) -> bool:
         _favourite,
         _reset_description,
         _remove_tag_in_bulk,
+        _remove_tag_everywhere,
+        _clear_tags,
         _delete_second_project,
         _delete_pending_character,
         _delete_set,
