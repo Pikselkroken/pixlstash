@@ -155,7 +155,14 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   `exif_transposed` reads, including its rules for broken EXIF. Proved by
   `libpixlstash/tests/test_decode.py`. Damaged files are refused where
   Pillow refuses them; the limits are listed in the crate's README.
+- The first processing chain, file to vector: `chain::ClipImage` reads,
+  decodes, preprocesses and runs CLIP's visual model with ONNX Runtime
+  (loaded at run time through `ort`), as the image-embedding task does.
+  Proved within 1e-5 by `libpixlstash/tests/test_clip_chain.py`, against
+  open_clip's reference vectors and the Python task path.
 - Not done:
   - GIF, BMP, TIFF and HEIC decoding.
+  - GPU execution providers for the Rust sessions.
+  - The WD14 chain and the other models.
   - Wiring into the backend and shipping the native wheel with the desktop
     app.

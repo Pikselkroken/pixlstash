@@ -2,7 +2,7 @@
 name = "libpixlstash"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.92"
 license = "GPL-3.0-only"
 description = "PixlStash's image and ML preprocessing, byte for byte as Pillow and OpenCV do it"
 repository = "https://github.com/pikselkroken/pixlstash"
@@ -15,7 +15,10 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 # The Python module. Off by default, so `cargo test` needs no Python.
-python = ["dep:pyo3", "dep:numpy"]
+python = ["dep:pyo3", "dep:numpy", "onnx"]
+# Running models with ONNX Runtime, loaded from its shared library at run
+# time (`load-dynamic`), so nothing is downloaded or linked at build time.
+onnx = ["dep:ort"]
 
 [dependencies]
 # abi3: one wheel serves every CPython from 3.11, the backend's floor.
@@ -24,6 +27,8 @@ numpy = { version = "0.30.0", optional = true }
 zune-jpeg = "0.5.17"
 png = "0.18.1"
 image-webp = "0.2.5"
+# api-24: ONNX Runtime 1.24, the oldest the backend allows.
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-24"] }
 miniz_oxide = "0.8.9"
 
 [profile.release]

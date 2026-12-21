@@ -24,12 +24,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyMemoryError, PyValueError};
+use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict};
 
+use crate::chain::{ChainError, ClipImage};
 use crate::decode::DecodeError;
 use crate::image::{Image, ImageError, ImageView, check_size};
+use crate::runtime::{self, ModelError};
 use crate::{opencv, orient, pillow, preprocess};
 
 fn value_error(err: ImageError) -> PyErr {
@@ -435,10 +437,99 @@ fn wd14_preprocess_batch<'py>(
 }
 
 /// The ``libpixlstash`` Python module.
+fn model_error(err: ModelError) -> PyErr {
+    PyRuntimeError::new_err(err.to_string())
+}
+
+/// The Python exception for one picture's [`ChainError`]: an `OSError` (with
+/// its errno) for a file that cannot be read, so a caller can tell a missing
+/// drive from a damaged picture; a `ValueError` for a picture that does not
+/// decode or cannot be prepared; a `RuntimeError` for a failed model.
+fn chain_error(py: Python<'_>, err: ChainError) -> Py<PyAny> {
+    let err = match err {
+        ChainError::Read(e) => PyErr::from(e),
+        ChainError::Model(e) => model_error(e),
+        ChainError::Decode(e) => decode_error(e),
+        other => PyValueError::new_err(other.to_string()),
+    };
+    err.into_value(py).into_any()
+}
+
+/// Load ONNX Runtime from its shared library, given as an absolute path
+/// (``libonnxruntime.so.1.x``, ``libonnxruntime.1.x.dylib`` or
+/// ``onnxruntime.dll``). Once per process; loading the same library again
+/// does nothing. The ``onnxruntime`` Python package's copy works:
+/// ``onnxruntime/capi/`` holds it.
+#[pyfunction]
+fn load_onnxruntime(py: Python<'_>, library: PathBuf) -> PyResult<()> {
+    py.detach(|| runtime::load(&library)).map_err(model_error)
+}
+
+/// CLIP's visual model, from a picture's file to its unit-length embedding,
+/// as the image-embedding task makes it. Call ``load_onnxruntime`` first.
+///
+/// ``path`` is the visual half of Immich's ViT-B-32 export
+/// (``visual/model.onnx``). ``threads`` is ONNX Runtime's thread count for
+/// one run; by default it uses every core.
+#[pyclass(frozen)]
+struct ClipImageModel {
+    inner: ClipImage,
+}
+
+#[pymethods]
+impl ClipImageModel {
+    #[new]
+    #[pyo3(signature = (path, threads = None))]
+    fn new(py: Python<'_>, path: PathBuf, threads: Option<usize>) -> PyResult<Self> {
+        if threads == Some(0) {
+            return Err(PyValueError::new_err("threads must be at least 1"));
+        }
+        let inner = py
+            .detach(|| ClipImage::open(&path, threads))
+            .map_err(model_error)?;
+        Ok(ClipImageModel { inner })
+    }
+
+    /// The embeddings of the pictures in ``paths``, read as stored (or
+    /// turned upright with ``upright=True``), ``workers`` pictures at a time.
+    ///
+    /// Returns ``(vectors, errors)``: a ``float32`` array of shape
+    /// ``(len(paths), 512)``, and a dict from the place of each picture that
+    /// failed to its exception. A failed picture's row is NaN; the others are
+    /// still made.
+    #[pyo3(signature = (paths, workers = None, upright = false))]
+    fn embed_files<'py>(
+        &self,
+        py: Python<'py>,
+        paths: Vec<PathBuf>,
+        workers: Option<usize>,
+        upright: bool,
+    ) -> PyResult<(Bound<'py, PyArrayDyn<f32>>, Bound<'py, PyDict>)> {
+        let n = paths.len();
+        let workers = batch_threads(workers, n)?;
+        let results = py.detach(|| self.inner.embed_files(&paths, workers, upright));
+        let dims = ClipImage::DIMENSIONS;
+        let mut vectors = Vec::with_capacity(n * dims);
+        let errors = PyDict::new(py);
+        for (i, result) in results.into_iter().enumerate() {
+            match result {
+                Ok(vector) => vectors.extend(vector),
+                Err(err) => {
+                    vectors.extend(std::iter::repeat_n(f32::NAN, dims));
+                    errors.set_item(i, chain_error(py, err))?;
+                }
+            }
+        }
+        Ok((to_float_array(py, vectors, vec![n, dims])?, errors))
+    }
+}
+
 #[pymodule]
 fn libpixlstash(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(decode, m)?)?;
+    m.add_function(wrap_pyfunction!(load_onnxruntime, m)?)?;
+    m.add_class::<ClipImageModel>()?;
     m.add_function(wrap_pyfunction!(read, m)?)?;
     m.add_function(wrap_pyfunction!(resize_pillow, m)?)?;
     m.add_function(wrap_pyfunction!(resize_area, m)?)?;

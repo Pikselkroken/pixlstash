@@ -112,6 +112,12 @@ jobs:
           maturin build --release --locked --out "$RUNNER_TEMP/wheels"
           pip install --no-deps "$RUNNER_TEMP"/wheels/libpixlstash-*.whl
 
+      # test_clip_chain runs the CLIP model from Rust. Restore the model set
+      # ci.yml's `warm_models` saves, read-only, so the model is not fetched
+      # from Hugging Face on every run. Only `warm_models` writes this cache.
+      - name: Restore the model cache
+        uses: ./.github/actions/model-cache
+
       - name: Parity tests
         run: python -m pytest -ra libpixlstash/tests
 

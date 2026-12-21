@@ -9,6 +9,8 @@
 //! - [`opencv::resize_area`]: OpenCV's `cv2.resize` with `INTER_AREA`.
 //! - [`orient::exif_transpose`]: Pillow's `ImageOps.exif_transpose`.
 //! - [`preprocess`]: CLIP's and WD14's preprocessing.
+//! - With the `onnx` feature, [`runtime`] runs ONNX models, and [`chain`]
+//!   takes a picture's file to a model's answer, as a backend task does.
 //!
 //! "Byte for byte" is the point. Vectors, tags and scores already stored in
 //! people's libraries came from Pillow and OpenCV. A resize that differs by
@@ -18,6 +20,8 @@
 //! name (see [`python`]), so the Python backend can use it, and the tests can
 //! compare it with Pillow and OpenCV directly.
 
+#[cfg(feature = "onnx")]
+pub mod chain;
 pub mod decode;
 mod exif;
 pub mod image;
@@ -27,6 +31,8 @@ pub mod pillow;
 pub mod preprocess;
 #[cfg(feature = "python")]
 pub mod python;
+#[cfg(feature = "onnx")]
+pub mod runtime;
 mod simd;
 
 pub use image::{Image, ImageError};

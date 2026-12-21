@@ -1,7 +1,8 @@
 # libpixlstash
 
 The first part of a Rust core for PixlStash: the image steps its models start
-with, reproduced byte for byte. The plan for the rest is in
+with, reproduced byte for byte, and the first processing chain, from a
+picture's file to its CLIP vector. The plan for the rest is in
 `docs/libpixlstash-plan.md`.
 
 The backend does not use it yet. This crate and its tests come first, so the
@@ -121,6 +122,48 @@ Known limits, all on damaged files:
   animations through its video path.
 - GIF, BMP, TIFF and HEIC are not decoded here yet.
 
+## Processing chains
+
+The goal is a backend without Python, and the processing chain comes first:
+the work every new picture goes through. With the `onnx` feature (on in the
+Python module), the crate runs models with ONNX Runtime, and `chain` takes a
+picture's file to a model's answer the way a backend task does:
+
+- `chain::ClipImage`, from Python `ClipImageModel`: the image-embedding task.
+  It reads the file, decodes it as stored (the task does not turn it
+  upright), preprocesses it, runs the CLIP visual model and scales the vector
+  to unit length. `embed_files` takes a list of paths and gives the vectors
+  and, for each picture that failed, its exception: `OSError` for a file
+  that cannot be read, `ValueError` for one that does not decode,
+  `RuntimeError` for a failed run. The others are still made.
+
+ONNX Runtime is not linked in. `runtime::load` (`load_onnxruntime` in Python)
+loads its shared library at run time, once per process; the `onnxruntime`
+package's copy works, and so will a copy shipped beside a Rust binary. The
+API level is that of 1.24, the oldest the backend allows. Its threads do not
+spin between runs, because here they would spin while other threads decode.
+
+`tests/test_clip_chain.py` checks the vectors against open_clip's reference
+vectors and against the Python task path, within 1e-5, and
+`benches/bench_chain.py` times both. On 4 CPU cores, 16 JPEG files, in
+pictures per second (two runs on a shared machine, so a range):
+
+| Picture | Python task path | Rust chain |
+|---|---|---|
+| 4000x3000 | 5.5 to 5.6 | 7.5 to 9.6 |
+| 1920x1080 | 5.4 to 5.9 | 12.3 to 15.7 |
+| 4000x3000, no model | 7.5 to 13.1 | 12.3 to 20.3 |
+| 1920x1080, no model | 69 to 80 | 108 to 132 |
+
+On the CPU the model sets the pace. Without it, Rust decodes and prepares
+1.5 to 1.75 times as many pictures; that is what sets the pace on a GPU.
+Turning off spinning made the most difference: with it on, the Rust chain was
+no faster than Python on camera photos. The Python backend's own sessions
+spin, and may gain from the same change.
+
+Not done yet: GPU execution providers, WD14 and the other models, and the
+backend calling the chain.
+
 ## Why byte for byte
 
 People's libraries already hold vectors, tags and scores made from Pillow's
@@ -154,5 +197,6 @@ Python code.
 GPL-3.0-only, as PixlStash. The Pillow and OpenCV ports keep their sources'
 notices; see `THIRD_PARTY_NOTICES.md`. The decoders are dependencies, not
 ports: `zune-jpeg` (MIT, Apache-2.0 or Zlib), `png`, `image-webp` and
-`miniz_oxide` (each MIT or Apache-2.0). Their notices must ship with any
-built wheel.
+`miniz_oxide` (each MIT or Apache-2.0), and for models `ort` and `ort-sys`
+(MIT or Apache-2.0) and `libloading` (ISC). Their notices must ship with any
+built wheel, as must ONNX Runtime's (MIT) when a build ships its library.
