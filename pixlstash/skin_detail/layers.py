@@ -48,7 +48,7 @@ KINDS = ("freckles", "moles", "blemishes")
 # ---- the drawing rules (stored in each layer's ``draw`` entry) -------------------------------------------------
 
 FRECKLE_RULE = dict(
-    reference_strength=0.93,  # mean |dL*| on map skin the strength dial scales to
+    reference_strength=0.8987,  # mean |dL*| on map skin the strength dial scales to
     map_amount=0.24,  # the saved map alone, as a share of a real freckled face's visible freckles
     half_amount=0.67,  # the judged "half" face; twice its program share (amount 1.10) is the full face
     nose_default=0.3,
@@ -73,13 +73,13 @@ FRECKLE_RULE = dict(
         recall=0.82,
         tries=20,
         part_share={  # measured on real faces, against the outer cheek (research: freckles measured on real faces)
-            "bridge": 0.72,
-            "upper side": 0.83,
-            "lower side": 0.53,
-            "tip": 0.40,
-            "wing": 0.39,
-            "under eye": 1.18,
-            "inner cheek": 1.29,
+            "bridge": 1.10,
+            "upper side": 1.01,
+            "lower side": 0.88,
+            "tip": 0.80,
+            "wing": 0.50,
+            "under eye": 1.20,
+            "inner cheek": 1.26,
         },  # fmt: skip
     ),
     face_scatter=dict(
@@ -106,7 +106,7 @@ FRECKLE_RULE = dict(
     # weighted random order; an amount takes as many from its front as face_scatter's counts would. A layer saved
     # without this entry draws by face_scatter's fixed counts per part.
     centre=dict(vertex=197, sx_mm=40.0, sy_mm=90.0, pool_f=2.0),
-    # Measured on real faces (research: 18,000 freckles on 34 photos of 24 people). density: where freckles sit,
+    # Measured on real faces (research: 44,288 freckles on 100 photos of 87 people). density: where freckles sit,
     # relative to the face's mean, as circular harmonics around the nose tip (map vertex ``vertex``): the sum over
     # radii r_j and harmonics m of coef x exp(-(r - r_j)^2 / 2 sigma^2) x cos(m theta), r in mm on the face, theta
     # from straight up (cosines only: the face is folded left onto right). It replaces the centre rule's Gaussian
@@ -121,45 +121,81 @@ FRECKLE_RULE = dict(
             harmonics=5,
             hold_mm=75.0,
             coef=[
-                -1.1294,
-                2.5086,
-                -2.4485,
-                1.2292,
-                -0.2173,
-                0.7303,
-                -0.4429,
-                1.0161,
-                -0.1386,
-                -0.1654,
-                0.7361,
-                0.3483,
-                -0.8100,
-                -0.3398,
-                0.0013,
-                0.6712,
-                -0.0313,
-                -0.0336,
-                0.0886,
-                0.2311,
-                0.5084,
-                -0.2043,
-                -0.3057,
-                0.3478,
-                0.1382,
-                0.8430,
-                0.6995,
-                0.0735,
-                0.2722,
-                0.2528,
-                0.4390,
-                -1.7269,
-                -0.2289,
-                -1.0785,
-                -0.3985,
+                -0.7435,
+                2.7990,
+                -2.4132,
+                1.0219,
+                -0.1533,
+                0.7965,
+                -0.2796,
+                1.1139,
+                0.0302,
+                -0.2402,
+                0.8588,
+                0.1746,
+                -0.7647,
+                -0.4663,
+                0.0768,
+                0.6809,
+                0.0199,
+                0.0247,
+                0.0334,
+                0.2441,
+                0.5360,
+                -0.1767,
+                -0.2198,
+                0.1969,
+                0.1358,
+                0.7084,
+                0.3926,
+                0.1728,
+                -0.0322,
+                0.1973,
+                0.3020,
+                -0.7827,
+                -0.3820,
+                -0.2070,
+                -0.5008,
             ],
         ),
         size_t=[0.3, 0.4],
     ),  # fmt: skip
+    # The bottom of the nose, its own part (skin_map.nose_part_masks): the density there as a share of the face's mean
+    # (_density_field) and the nose dial's share against the outer cheek (nose_marks), both measured with the density
+    # above. A layer saved without this entry keeps NOSE_DENSITY and UNDERSIDE_SHARE, the first study's.
+    underside=dict(density=0.59, share=0.52),
+    # Freckles on the nose, so that the study's detector finds as many on our faces as on real ones. It misses many
+    # there, on both: the nose catches the light and its sides turn away. density: the measured density times this, per
+    # part (_density_field, nose_marks). size: a nose freckle's size against the face's other freckles. by_skin: the
+    # share of the map's darkening that follows the skin's own lightness, as a program freckle's does; a fixed L* step
+    # fades on the bright nose. A layer saved without this entry draws as before it.
+    nose_fit=dict(
+        density={
+            "bridge": 1.05,
+            "upper side": 1.25,
+            "lower side": 1.25,
+            "tip": 1.0,
+            "wing": 1.0,
+        },
+        size={
+            "bridge": 1.18,
+            "upper side": 1.18,
+            "lower side": 1.18,
+            "tip": 1.0,
+            "wing": 1.1,
+        },
+        by_skin=1.0,
+    ),
+    # The share of the darkness log-normal drawn: everything below this percentile, so none is darker than the Darkness
+    # setting's top end. The few past it, up to three times as dark, stood out from the rest and were three times as
+    # many as on real faces. A layer saved without this entry draws them as before it.
+    depth_top=0.95,
+    # How much of their colour freckles gain on a skin tone: the share of the dial's tint at five base tones (the
+    # face's median L*, face_tone), linear between them and level past the ends. Measured on 93 people: from about
+    # L* 55 up freckles gain the same colour per unit of darkening, and below it less and less, down to none at 40,
+    # where they are only darker than the skin. Size, darkness and place do not change with the tone, so nothing
+    # else is read from it. A layer saved without this entry draws the same tint on every skin.
+    tone=dict(skin_l=[40.0, 45.0, 50.0, 55.0, 60.0], colour=[0.0, 0.2, 0.5, 0.9, 1.0]),
     # The haze between freckles on a heavily freckled face: a mottle of mottle_mm blobs and specks of speck_mm
     # (the speck_share of the face above a noise's cut), darkening L* by mottle_l and speck_l per noise sd on a
     # face at the top amount, less in proportion below it. It only darkens, lies where the measured density puts
@@ -330,10 +366,11 @@ LEGACY_AMOUNT_TOP = 4.0
 # The size dial grows a freckle by at most this factor. Past it, the largest few read as flat ovals. A code limit,
 # not a stored number, so it holds for saved layers too.
 MAX_GROWTH = 2.0
-# The face parser's classes that are not skin (CelebAMask-HQ): background, eyes, glasses, earring, mouth, lips,
-# necklace, clothes, hair and hat. Freckles are kept off them; skin, nose, ears, neck and brows keep them: real
-# freckles carry on under the brows and show between the hairs (fade_on_brow_hair keeps the hairs themselves).
-NOT_SKIN_CLASSES = [0, 4, 5, 6, 9, 11, 12, 13, 15, 16, 17, 18]
+# The face parser's classes that are not skin (CelebAMask-HQ): background, eyes, glasses, earring, mouth (the
+# inside: teeth and tongue), necklace, clothes, hair and hat. Freckles are kept off them; skin, nose, ears, neck,
+# brows and lips keep them: real freckles carry on under the brows and show between the hairs (fade_on_brow_hair
+# keeps the hairs themselves), and run up to the lip line and onto the lips.
+NOT_SKIN_CLASSES = [0, 4, 5, 6, 9, 11, 15, 16, 17, 18]
 SKIN_FEATHER = (
     0.01  # x the face's width: how far freckles fade in from where the skin ends
 )
@@ -424,10 +461,11 @@ def colour_fields(shape, colour):
     )
 
 
-def fields_drop(out, D, r, exponent, F):
-    """apply_drop of D with each freckle's own tint: the layer's at its colour, scaled and turned."""
+def fields_drop(out, D, r, exponent, F, tone=1.0):
+    """apply_drop of D with each freckle's own tint: the layer's at its colour, scaled and turned. tone: the share
+    of that colour the skin's tone gives (tone_colour)."""
     return apply_drop(
-        out, D, freckle_tint(r, F[2]), exponent, F[0], F[1], COLOUR_KNEE_L
+        out, D, freckle_tint(r, F[2], tone), exponent, F[0], F[1], COLOUR_KNEE_L
     )
 
 
@@ -682,13 +720,20 @@ def dial_rule(r):
     return r.get("dials") or FRECKLE_RULE["dials"]
 
 
-def freckle_tint(r, colour):
+def freckle_tint(r, colour, tone=1.0):
     """The freckles' (da*/dL*, db*/dL*) at a colour dial value (a number or an array): from the marks' chroma and
-    hue at 0 towards the dial rule's at 1."""
+    hue at 0 towards the dial rule's at 1, times the skin tone's share of it (tone_colour)."""
     m, dr = r["marks"], dial_rule(r)["colour"]
-    chroma = m["chroma"] + colour * (dr["chroma"] - m["chroma"])
+    chroma = tone * (m["chroma"] + colour * (dr["chroma"] - m["chroma"]))
     hue = np.radians(m["hue_deg"] + colour * (dr["hue_deg"] - m["hue_deg"]))
     return (-chroma * np.cos(hue), -chroma * np.sin(hue))
+
+
+def tone_colour(r, skin_l):
+    """The share of their colour freckles gain on skin of this L* by the rule's tone entry (1 without one)."""
+    if "tone" not in r or not np.isfinite(skin_l):
+        return 1.0
+    return float(np.interp(skin_l, r["tone"]["skin_l"], r["tone"]["colour"]))
 
 
 # What a colour swatch shows: a freckle's core darkened by SWATCH_DROP on a light skin (CIELAB). The darkening is
@@ -822,7 +867,7 @@ def _scatter(rng, counts, masks, tries, r, vary=None, weight=None):
 
 # A freckle's darkness (and its size, _size_at) by the measured rule is log-normal, as real freckles' are (a photo of intense freckles: KS
 # 0.033 against a log-normal above the detector's cut; a normal does not fit at all): many faint ones, a few far
-# stronger. The Darkness ends are its 5th and 95th percentiles; none passes the slider's top.
+# stronger. The Darkness ends are its 5th and 95th percentiles, and the rule's depth_top cuts it there.
 DEPTH_ENDS_Z = 1.6449
 SIZE_TOP_SHARE = 0.95  # the share of the size log-normal drawn: everything below its 95th percentile, the top end
 
@@ -834,7 +879,7 @@ def _depth_at(u, ends, r):
     if "measured" not in r or lo <= 0 or hi <= lo:
         return lo + (hi - lo) * u
     sigma = np.log(hi / lo) / (2 * DEPTH_ENDS_Z)
-    z = ndtri(np.clip(u, 1e-9, 1 - 1e-9))
+    z = ndtri(np.clip(u * r.get("depth_top", 1.0), 1e-9, 1 - 1e-9))
     return np.minimum(
         np.sqrt(lo * hi) * np.exp(sigma * z), FRECKLE_RANGES["darkness"][1]
     )
@@ -902,14 +947,19 @@ def nose_marks(seed, nose, r, dials=None):
     masks, area = SM.nose_part_masks(), SM.area()
     rng = np.random.default_rng(seed)
     # The underside, measured once only the nostril openings were masked (0.41 of a face's mean against the outer
-    # cheek's 1.27): a layer's stored shares predate it.
+    # cheek's 1.27): a layer saved without the underside entry predates it.
     shares = dict(
         ns["part_share"],
-        underside=ns["part_share"].get("underside", UNDERSIDE_SHARE),
+        underside=r["underside"]["share"] if "underside" in r else UNDERSIDE_SHARE,
     )
+    if "nose_fit" in r:
+        shares = {
+            k: s * r["nose_fit"]["density"].get(k, 1.0) for k, s in shares.items()
+        }
     counts = [(name, int(round(float(np.where(masks[name], area, 0.0).sum()) * per_cm2 * sh / ns["recall"])))
               for name, sh in shares.items()]  # fmt: skip
-    return _scatter(rng, counts, masks, ns["tries"], r, _vary(seed, dials, r))
+    marks = _scatter(rng, counts, masks, ns["tries"], r, _vary(seed, dials, r))
+    return sized_by_place(marks, r)
 
 
 def _labels(marks):
@@ -946,25 +996,41 @@ def density_weight(u, v, d):
 
 # Freckles per area on parts of the lower nose, as a share of the face's mean: the measured density's smooth fit
 # runs low under the nose (0.35 against the 0.41 measured there once only the nostril openings were masked).
+# A layer with an underside entry has its own number for it.
 NOSE_DENSITY = {"underside": 0.41}
 NOSE_DENSITY_BLEND = 8.0  # map px over which a part's density meets its neighbours'
 
 
+def _density_key(r):
+    """What _density_field needs of the rule, as JSON."""
+    return json.dumps(
+        dict(
+            density=r["measured"]["density"],
+            underside=r["underside"]["density"]
+            if "underside" in r
+            else NOSE_DENSITY["underside"],
+            parts=r["nose_fit"]["density"] if "nose_fit" in r else {},
+        ),
+        sort_keys=True,
+    )
+
+
 @functools.lru_cache(maxsize=2)
 def _density_field(key):
-    """density_weight over every padded map pixel, for the density whose JSON is key (row, column = v, u + PAD),
-    with the parts in NOSE_DENSITY set to their share of the face's mean."""
+    """density_weight over every padded map pixel for a _density_key (row, column = v, u + PAD), times the rule's own
+    factor on each part of the nose, and with its underside set to its share of the face's mean."""
+    k = json.loads(key)
     yy, xx = np.mgrid[0 : G.EXT_N, 0 : G.EXT_N] - G.PAD
-    field = density_weight(xx, yy, json.loads(key)).astype(np.float32)
+    field = density_weight(xx, yy, k["density"]).astype(np.float32)
     P, area, ground = G.PAD, SM.area(), face_ground()
     inner = field[P : P + G.MAP, P : P + G.MAP]
     mean = float((inner * area)[ground].sum() / area[ground].sum())
     parts = {**SM.part_masks(), **SM.nose_part_masks()}
     gain = np.zeros((G.MAP, G.MAP), np.float32)
-    for name, share in NOSE_DENSITY.items():
-        m = parts[name]
-        now = float((inner * area)[m].sum() / area[m].sum())
-        gain[m] = share * mean / now - 1.0
+    for name, factor in k["parts"].items():
+        gain[parts[name]] = factor - 1.0
+    m = parts["underside"]
+    gain[m] = k["underside"] * mean / float((inner * area)[m].sum() / area[m].sum()) - 1
     gain = cv2.GaussianBlur(gain, (0, 0), NOSE_DENSITY_BLEND)
     field[P : P + G.MAP, P : P + G.MAP] = inner * (1.0 + gain)
     field.flags.writeable = False
@@ -975,7 +1041,7 @@ def face_weight(u, v, r):
     """Where the rule's program freckles gather: the measured density, else the centre rule's Gaussian, else 1.
     u and v are whole map pixels (padding included)."""
     if "measured" in r:
-        field = _density_field(json.dumps(r["measured"]["density"], sort_keys=True))
+        field = _density_field(_density_key(r))
         return field[np.asarray(v, int) + G.PAD, np.asarray(u, int) + G.PAD].astype(
             np.float64
         )
@@ -984,10 +1050,32 @@ def face_weight(u, v, r):
     return np.ones(np.shape(u))
 
 
-def map_step(r, colour):
-    """The (da*, db*) per unit of the map's darkening, tinted at the marks' own colour, at colour."""
+@functools.lru_cache(maxsize=4)
+def _nose_sizes(key):
+    """The size factor over the face map for a nose_fit size entry's JSON: each part's, blended into 1 around it."""
+    out = np.ones((G.MAP, G.MAP), np.float32)
+    parts = {**SM.part_masks(), **SM.nose_part_masks()}
+    for name, factor in json.loads(key).items():
+        out[parts[name]] = factor
+    return cv2.GaussianBlur(out, (0, 0), NOSE_DENSITY_BLEND)
+
+
+def sized_by_place(marks, r):
+    """Program freckles with the ones on the nose as much larger as the rule's nose_fit says."""
+    if "nose_fit" not in r or not len(marks):
+        return marks
+    field = _nose_sizes(json.dumps(r["nose_fit"]["size"], sort_keys=True))
+    u, v = np.clip(np.round(marks[:, :2]).astype(int), 0, G.MAP - 1).T
+    out = marks.copy()
+    out[:, 2] *= field[v, u]
+    return out
+
+
+def map_step(r, colour, tone=1.0):
+    """The (da*, db*) per unit of the map's darkening, tinted at the marks' own colour, at colour on a skin tone
+    (tone_colour)."""
     h0 = np.radians(r["marks"]["hue_deg"])
-    tint = freckle_tint(r, colour)
+    tint = freckle_tint(r, colour, tone)
     c = r["marks"]["chroma"]
     return np.array([tint[0] + c * np.cos(h0), tint[1] + c * np.sin(h0)], np.float32)
 
@@ -998,7 +1086,7 @@ def haze_drop(seed, amount, r):
     drop, grain = _haze_fields(
         seed,
         json.dumps(r["haze"], sort_keys=True),
-        json.dumps(r["measured"]["density"], sort_keys=True),
+        _density_key(r),
     )
     a = min(amount, HAZE_FULL_AMOUNT) / HAZE_FULL_AMOUNT
     return HAZE_STRENGTH * a * drop, HAZE_TEXTURE * a * grain
@@ -1097,23 +1185,35 @@ def _centre_marks(f, seed, thin_seed, r, dials):
     c = r["centre"]
     nose_parts = r["nose_scatter"]["part_share"]
     full = sum(n for p, n in r["face_scatter"]["counts"].items() if p not in nose_parts)
-    allp = face_ground()
-    yy, xx = np.mgrid[0 : G.MAP, 0 : G.MAP]
-    w = face_weight(xx, yy, r)
-    pool = _scatter(np.random.default_rng(seed), [("all", int(round(c["pool_f"] * full)))], {"all": allp},
-                    r["face_scatter"]["tries"], r, _vary(seed, dials, r), weight=w)  # fmt: skip
-    order = _reveal_order(pool, w, thin_seed, r)
-    out = pool[order[: int(round(min(f, c["pool_f"]) * full))]]
+    vary = {k: dials[k] for k in ("size", "uneven")} if dials else None
+    key = json.dumps([seed, thin_seed, vary, r], sort_keys=True)
+    first = _centre_pool(key, 1, int(round(c["pool_f"] * full)))
+    out = first[: int(round(min(f, c["pool_f"]) * full))].copy()
     if f <= c["pool_f"]:
         return out
     # Past the pool, a second pool of a fixed size (enough for the amount dial's top) in its own random order:
     # every lower amount's freckles stay, unmoved, and each step up adds the next of the second pool's.
     amount_top = FRECKLE_LIMITS["amount"][1] if "measured" in r else LEGACY_AMOUNT_TOP
     top = 0.5 * (amount_top - r["map_amount"]) / (r["half_amount"] - r["map_amount"])
-    more = _scatter(np.random.default_rng([seed, 2]), [("all", int(round((top - c["pool_f"]) * full)))],
-                    {"all": allp}, r["face_scatter"]["tries"], r, _vary(seed, dials, r), weight=w)  # fmt: skip
-    order2 = _reveal_order(more, w, [thin_seed, 2], r)
-    return np.vstack([out, more[order2[: int(round((f - c["pool_f"]) * full))]]])
+    more = _centre_pool(key, 2, int(round((top - c["pool_f"]) * full)))
+    return np.vstack([out, more[: int(round((f - c["pool_f"]) * full))]])
+
+
+@functools.lru_cache(maxsize=16)
+def _centre_pool(key, which, n):
+    """_centre_marks' first or second pool of n freckles, in the order they appear as the amount rises, for its (seed,
+    thinning seed, size and uneven dials, rule). Scattered once: the amount, strength, colour and edges, and every
+    other picture, take from the same pool."""
+    seed, thin_seed, dials, r = json.loads(key)
+    yy, xx = np.mgrid[0 : G.MAP, 0 : G.MAP]
+    w = face_weight(xx, yy, r)
+    at = seed if which == 1 else [seed, 2]
+    pool = _scatter(np.random.default_rng(at), [("all", n)], {"all": face_ground()}, r["face_scatter"]["tries"], r,
+                    _vary(seed, dials, r), weight=w)  # fmt: skip
+    pool = sized_by_place(pool, r)
+    pool = pool[_reveal_order(pool, w, thin_seed if which == 1 else [thin_seed, 2], r)]
+    pool.flags.writeable = False
+    return pool
 
 
 def face_marks(amount, seed, thin_seed, r, dials=None):
@@ -1409,6 +1509,14 @@ def face_skin_lab(lab, face, p):
     return lab[sk > p["sample_min"]]
 
 
+def face_tone(img, face, p):
+    """The face's skin tone: the median L* (0..100) of its skin on the picture. NaN when no skin shows. p: the rule's
+    picture_skin entry."""
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    skin = face_skin_lab(lab, face, p)
+    return float(np.median(skin[:, 0])) * 100.0 / 255.0 if len(skin) else float("nan")
+
+
 def picture_skin(img, face, ext_landed, mesh_landed, r):
     """Soft picture skin weight for the part of the grown layer outside the mesh (1 inside the mesh): the
     picture's own skin colour, connected to the face, feathered so nothing lands on hair or background."""
@@ -1623,17 +1731,43 @@ def thin_map_by(ext, share, seed, r):
     return (ext * (1 - np.clip(m, 0, 1))[..., None]).astype(np.float32)
 
 
+def by_skin_light(img, mesh_landed, face, share):
+    """(H, W, 1): how much stronger or weaker the map draws on each pixel's skin than on the face's median skin, so that
+    it darkens in proportion to the skin under it (apply_drop's law: L* + 16 scales), by share of the way there."""
+    sigma = 1.5 * float(face.px_per_mm)
+    light = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32) / 2.55
+    light = cv2.GaussianBlur(light, (0, 0), max(sigma, 1.0)) + 16.0
+    skin = light[mesh_landed > 0.5]
+    if not len(skin):
+        return np.ones((*img.shape[:2], 1), np.float32)
+    return (1.0 + share * (light / float(np.median(skin)) - 1.0))[..., None]
+
+
 def pin_freckle_rule(layer):
     """Give a freckle layer saved before the dials, the centre rule or the hairline fade today's numbers for
-    them: a saved layer takes them when it is changed, and keeps them from then on."""
+    them: a saved layer takes them when it is changed, and keeps them from then on. The nose's own entries
+    belong to today's density, so only a layer that takes that density takes them."""
     today = default_rule("freckles")
-    for key in ("dials", "centre", "hairline", "measured", "haze", "bunch"):
+    if "measured" not in layer["draw"]:
+        for key in ("underside", "nose_fit"):
+            layer["draw"].setdefault(key, today[key])
+    for key in (
+        "dials",
+        "centre",
+        "hairline",
+        "measured",
+        "haze",
+        "bunch",
+        "depth_top",
+        "tone",
+    ):
         layer["draw"].setdefault(key, today[key])
 
 
-def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
+def draw_freckles(img, face, layer, maps, strength, s_face, hair=None, tone=1.0):
     """The freckle layer alone on the picture. maps: {'lab': (1024, 1024, 3), 'ext': (1664, 1664, 3)}.
-    hair: for a rule with a ``hairline`` entry, (the parser's hair on img, hairline_row of it); else unused."""
+    hair: for a rule with a ``hairline`` entry, (the parser's hair on img, hairline_row of it); else unused.
+    tone: the share of their colour freckles gain on this face's skin (tone_colour), measured once per picture."""
     r = ranged_rule(layer)
     seeds = layer["seeds"]
     dials = freckle_dials(layer)
@@ -1661,10 +1795,9 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
     ext = np.where(ext[..., :1] > 0, 0.0, ext) * SM.chin_taper()[..., None]
     ext = ext.astype(np.float32)
     e = ext * k
-    if (
-        colour > 0
-    ):  # the map's darkening was tinted at the marks' own colour: move it by the same step
-        e[..., 1:] += map_step(r, colour) * np.minimum(e[..., :1], 0.0)
+    # The map's darkening was tinted at the marks' own colour: move it by the same step.
+    if colour > 0 or tone != 1.0:
+        e[..., 1:] += map_step(r, colour, tone) * np.minimum(e[..., :1], 0.0)
     if "haze" in r and amount > 0:
         hz, grain = haze_drop(seeds["face"], amount, r)
         if share is not None:
@@ -1673,7 +1806,9 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
             ].astype(np.float32)
         e[..., 0] -= strength * hz
         e[..., 0] += strength * grain
-        e[..., 1:] -= map_step(r, r["haze"]["colour"]) * (strength * hz)[..., None]
+        e[..., 1:] -= (
+            map_step(r, r["haze"]["colour"], tone) * (strength * hz)[..., None]
+        )
     kk = G.MAP_H / max(float(np.linalg.norm(face.pts[10, :2] - face.pts[152, :2])), 1.0)
     s_size = r["wrap_blur"] * kk if kk > 1.0 else 0.0
     tex = cv2.GaussianBlur(e, (0, 0), s_size) if s_size > 0 else e
@@ -1689,6 +1824,8 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
         d = cv2.GaussianBlur(d, (0, 0), extra)
     if clear is not None:
         d = d * clear[..., None]
+    if "nose_fit" in r:
+        d = d * by_skin_light(img, mesh_landed, face, r["nose_fit"]["by_skin"])
     out = add_lab(img, d)
     face_mk = face_marks(amount, seeds["face"], seeds["face_thin"], r, dials)
     marks = np.vstack([nose_marks(seeds["nose"], nose, r, dials), face_mk])
@@ -1699,7 +1836,7 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
         program_marks_drawn=0,
     )
     if hl is not None:
-        return _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, clear, v_hair, ps, rec)  # fmt: skip
+        return _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, clear, v_hair, ps, rec, tone)  # fmt: skip
     if len(marks):
         marks = paler_depth(marks, dials["paler"], r).copy()
         marks[:, 5] *= strength
@@ -1711,12 +1848,12 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
             )
         F = colour_fields(img.shape, colour)
         D, n = marks_darkness(marks, face, img.shape, s_face, r, outline, F, colours, edge_look(dials["edges"]))  # fmt: skip
-        out = fields_drop(out, D, r, m["exponent"], F)
+        out = fields_drop(out, D, r, m["exponent"], F, tone)
         rec["program_marks_drawn"] = n
     return out, rec
 
 
-def _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, clear, v_hair, ps, rec):  # fmt: skip
+def _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, clear, v_hair, ps, rec, tone=1.0):  # fmt: skip
     """draw_freckles' program freckles for a rule with a hairline entry: the outer marks added, every one kept by
     the fade's share at its row (a dropped one keeps its place, so the others keep their outlines), and none on
     hair. v_hair None (no hairline found): no fade."""
@@ -1760,7 +1897,7 @@ def _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, cle
         D = cv2.GaussianBlur(D, (0, 0), extra)
     D = D * clear
     rec["program_marks_drawn"] = n
-    return fields_drop(out, D, r, m["exponent"], F), rec
+    return fields_drop(out, D, r, m["exponent"], F, tone), rec
 
 
 # ---- moles and blemishes ---------------------------------------------------------------------------------------
