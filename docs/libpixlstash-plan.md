@@ -3,8 +3,9 @@
 Status: **step 3 started.** Torch is gone from the backend (step 1). The crate
 at `libpixlstash/` decodes pictures and runs CLIP and WD14 from a file to a
 vector or tags (steps 2 and 3). The backend does not call it yet. The next
-step is step A of "The background task system in Rust": today's tasks call
-the crate for whole batches, off the GIL. "Progress" is at the end.
+step is step A0 of "The background task system in Rust": measure where the
+GIL goes, then let today's tasks call the crate for whole batches.
+"Progress" is at the end.
 
 ## Goal
 
@@ -124,33 +125,43 @@ style as it is moved to ONNX Runtime, before any Rust work starts.
    first (their references exist), then WD14 and the PixlStash tagger.
 4. Move the OpenCV-based Studio and quality code.
 5. Decide then how much of the server itself moves to Rust. Decided: the
-   per-picture work leaves the GIL first, inside today's tasks. The
-   planner moves only if measurements show the GIL is still the limit.
-   The routes, services and database schema stay in Python. See the next
-   section.
+   per-picture work leaves the GIL first, inside today's tasks, and the
+   models move to Rust's ONNX Runtime at the end. The planner moves only
+   if measurements show the GIL is still the limit. The routes, services
+   and database schema stay in Python for now. See the next section.
 
 ## The background task system in Rust
 
-The goal is no background work on the GIL. The end state keeps the split
-below: Rust runs the per-picture work and, if the numbers call for it, the
-scheduling. Python keeps the routes, services and schema. We get there in
-measured steps. Each step ships on its own and leaves the server working.
+The goal is no background work on the GIL, and in the long run no Python
+in the backend at all. We get there in measured steps. Each step ships on
+its own and leaves the server working.
 
-A review of the first version of this plan found that a Rust planner and
-Rust writes need far more than three small contracts (see "What a Rust
-planner needs first"). So the order is now the other way round. First the
-per-picture work leaves the GIL inside today's Python tasks. Then we
-measure. Only then do the scheduling and the writes move, if the
-measurements show the GIL is still the limit.
+Two reviews shaped this order. The first found that a Rust planner and
+Rust writes need far more than a few small contracts (see "What a Rust
+planner needs first"). The second found that the first step must decode
+each picture once, cover the default tagger, ship the native module and
+handle errors from day one. So:
+
+- **A0:** measure where the GIL goes today, and write down the rule that
+  decides step C.
+- **A:** today's Python tasks call Rust for whole batches. Each picture is
+  decoded once, and Rust returns everything the task makes from it. The
+  module ships on every install.
+- **B:** more per-picture work moves the same way, including the PixlStash
+  tagger's post-processing.
+- **C:** a Rust planner and Rust writes, only if A0's rule says so.
+- **D:** the models move from Python's ONNX Runtime to Rust's, all at once.
 
 ### What each side owns in the end
 
 - **Rust:** the per-picture processing (decode, prepare, run the model,
-  post-process). If step C goes ahead: the work planner, the finders that
-  are plain SQL, and the CPU and GPU queues and workers.
-- **Python:** the routes, the services, the ORM models, the Alembic
-  migrations, authentication and authorization, the hub, the VRAM arbiter,
-  third-party plugins, and the service tasks (see "Each task type").
+  post-process) and every model session. If step C goes ahead: the work
+  planner, the finders that are plain SQL, and the CPU and GPU queues and
+  workers.
+- **Python, until the services move:** the routes, the services, the ORM
+  models, the Alembic migrations, authentication and authorization, the
+  hub, the VRAM arbiter, third-party plugins, and the service tasks (see
+  "Each task type").
 
 It runs in the backend's own process, as part of the PyO3 module. A
 separate process was considered. It would isolate a Rust abort from the
@@ -163,17 +174,19 @@ object, so that move stays open.
 
 1. **One copy of SQLite per process.** On Linux and macOS, SQLite's file
    locks belong to the process. Two copies of the library in one process
-   do not see each other's locks: both are let in to write at once, and
-   the library can be damaged. Nothing logs it, and Windows does not show
-   it. Python's SQLite is built into the interpreter, so a Rust binding
-   such as `rusqlite` would be a second copy. Until step C settles this,
-   Rust does not open the library or the hub. It returns results as plain
-   data, and Python's writer thread writes them.
-2. **Python's ONNX Runtime runs the models.** The `onnxruntime` Python
+   do not see each other's locks, for writers or for WAL readers: both are
+   let in, and the library can be damaged. Nothing logs it, and Windows
+   does not show it. In the desktop runtime SQLite is built into the
+   interpreter and exports nothing. On a distribution's Python it is the
+   system `libsqlite3`. Either way, a Rust binding such as `rusqlite` would
+   be a second copy. Until step C settles this, Rust does not open the
+   library or the hub at all. It returns plain data, and Python's writer
+   thread writes it.
+2. **One ONNX Runtime runs the models at a time.** The `onnxruntime` Python
    module has ONNX Runtime built in. `libonnxruntime.so` beside it, which
    Rust loads, is a second copy, with its own thread pools and, on the GPU,
-   its own memory. So in steps A and B every model runs in Python's ONNX
-   Runtime. The one exception is the CPU-only option at the end of step A.
+   its own memory. Until step D every model runs in Python's. Step D moves
+   them all to Rust's at once, so the two never both hold a model.
 3. **One planner and one GPU lane.** Dependencies between task types
    (`depends_on`), the planner hold, in-flight limits, claimed ids, back-off,
    the idle unload and the CUDA suspend for training all assume one
@@ -185,77 +198,180 @@ object, so that move stays open.
    (`SCHEMA_FLOOR`, `docs/backend_architecture.md` §12.4). It passes that
    verdict to Rust. Rust never decides it on its own.
 5. **No Python call on Rust's hot path.** A Rust batch takes no GIL from
-   the first file to the last result. Plugins are the exception, and they
-   take the GIL only for their own call.
+   the first file to the last result. Rust functions take file paths, not
+   pixels: pixels from Python are copied in while the GIL is held. Plugins
+   are the exception, and they take the GIL only for their own call.
+6. **No silent fallback.** The native module is required (see "Shipping").
+   Where Rust refuses a picture and Python is asked to try it (step A,
+   "Errors"), that is logged with the file and the reason.
 
-### Step A: batches leave the GIL inside today's tasks
+### Step A0: measure first
 
-The Python tasks stay. Where a task today decodes and prepares pictures in
-Python, it calls one Rust function for the whole batch instead. That
-function releases the GIL until every picture is done.
+Nothing in the repository measures time lost to the GIL. Decoding, ONNX
+Runtime, OpenCV and SQLite already release it. Today's preloads decode and
+prepare off the GIL already, so step A is mostly about speed and memory,
+not GIL time. What holds the GIL is Python: the ORM and its flush hooks,
+the finders, the planner, the plugins and the event thread.
 
-- **New functions:** `clip_prepare_files(paths, workers)` and
-  `wd14_prepare_files(paths, size, workers)`. They return one float32 batch
-  ready for the model, plus a map of the pictures that failed and why. The
-  chain code already does this before it runs the model. The model then
-  runs in Python's ONNX Runtime, on the GPU or the CPU as today (rule 2).
-- **What stays in Python:** everything else the task does. For the image
-  embedding task that is video and animated GIF sampling, the aesthetic
-  score, the dHash, the non-finite deferral, the prompt match reset and the
-  likeness queue. For the tag task it is the sentinels, the face crop, the
-  PixlStash tagger pass, human labels, locked pictures, prediction rows and
-  anomaly scores. A file Rust does not handle (video, GIF, a format it does
-  not decode) goes down the Python path, picture by picture, as today.
-- **Writes do not change.** They stay on the writer thread, through the ORM,
-  so the flush hooks still run. A write may move to one Core `executemany`
-  only where no hook applies: the image embedding task writes only columns
-  the metadata hash skips, so it may. The tag task may not.
-- **Parity:** a test runs each task on a fixture library with the Rust
-  function and with the Python path, and compares the rows it writes. The
-  chain parity tests already prove the tensors.
-- **On a CPU-only install** the whole chain (`ClipImageModel`,
-  `Wd14Model`) may run the model too, because no Python ONNX Runtime
-  session for that model is loaded. The tensors and the tags are proved
-  equal already. This is optional and comes after the prepare functions.
+Measure before any step A code is written, and again after each step. The
+script lives in `libpixlstash/benches/` so each step can run it again.
 
-### Measure before step B
+- **Who holds the GIL:** `py-spy record --gil` during each load. Report the
+  share of sample ticks with any GIL holder, and that share split into
+  buckets: the planner and the finders of the task types step C would move,
+  their writer-thread work, routes, the event thread, plugins, everything
+  else. py-spy works with the desktop runtime's Python on Linux (checked).
+  On macOS it needs root and will not attach to the signed app, so measure
+  a development run of the same runtime. In Docker it needs `SYS_PTRACE`.
+- **Who waits for it:** one thread that sleeps 5 ms in a loop and records
+  how late it wakes. This works on every platform and in the packaged app.
+- **Speed:** pictures per second per task type, and each batch split into
+  prepare, model and write. The `[EMBED_TIMING]`, `[TAG_PRELOAD]` and
+  `[PIPELINE_PASS]` log lines exist already. Add a write-queue wait time.
+- **Routes:** how fast a grid page, search and a picture's detail answer.
+- **Three loads:** an import of a few thousand pictures; a backlog with no
+  import (a library whose derived columns are empty); and the routes during
+  the backlog. Each on a machine with a GPU and on one without. On a GPU
+  the model is quick, so Python is a larger share.
+- **Snapshots:** the time a snapshot capture takes during a backlog. It
+  computes every empty metadata hash, and step C would leave many empty.
 
-Nothing in the repository measures time lost to the GIL today. Decoding,
-ONNX Runtime, OpenCV and SQLite already release it. What holds it is
-Python: the ORM, the hash hook, the finders, the plugins and the event
-thread.
+**The rule for step C, written before the numbers:** step C goes ahead only
+if, during a backlog on either machine, step C's bucket holds the GIL for
+more than 25 % of wall time, or the waiting thread is late by more than
+20 ms at the 95th percentile and step C's bucket is the largest holder.
+The owner may change the thresholds once, before the first measurement,
+not after.
 
-- Before and after step A, run `py-spy record --gil` while the server
-  imports a few thousand pictures and runs the background tasks. Record
-  the share of time each part holds the GIL.
-- Record, per task type: pictures per second, batch time split into
-  prepare, model and write, and how long writes wait on the writer queue.
-- Record how fast routes answer while the tasks run: a grid page, search,
-  and a picture's detail.
-- Keep the script in `libpixlstash/benches/` so each step can run it
-  again.
+### Step A: one decode per picture, off the GIL
+
+The Python tasks stay. Where a task decodes and prepares pictures, it calls
+one Rust function for the whole batch. The function releases the GIL until
+every picture is done. It decodes each picture once and returns everything
+the task makes from it.
+
+**The functions.** Each returns its arrays, per-picture results and a map
+of the pictures that failed, with an exception for each.
+
+- `clip_prepare_files(paths, workers, cancel)`, for the image embedding
+  task: the CLIP input and the dHash, from one decode, not turned upright
+  (the task does not turn it). The dHash is Pillow's `convert("L")` and a
+  LANCZOS resize to 9 by 8 of the full frame. The crate has Pillow's
+  resize already. It needs `convert("L")` and a parity test on the 16 hex
+  digits.
+- `pixlstash_tagger_prepare_files(paths, crops, workers, cancel)`, for the
+  tag task with the PixlStash tagger, the default: the full-pass input (a
+  bilinear resize to 576) and the quality crop, from one upright decode.
+  `crops` gives each picture's crop as plain data: the largest face's box
+  and the face scale, or "centre". Rust ports `expand_bbox_to_square` and
+  its checks (a degenerate box, a box outside the frame, a face too small
+  to judge) and returns the crop's kind with its pixels. The crop is cut
+  from the full frame and resized bilinear to the target, as today.
+- `wd14_prepare_files(paths, size, workers, cancel)`, after that: WD14's
+  padded, area-resized square, from one upright decode.
+- They return `uint8` pixels where the model takes a late cast, not
+  `float32`. A float32 WD14 input is 2.4 MB a picture against 0.6 MB, and
+  the batch is held from the time it is queued.
+
+**Getting the input to the model.** The tag task passes pictures to the
+plugins as `preloaded`, `{path: PIL.Image}`, and each plugin prepares them
+again. A second argument, `prepared`, carries ready arrays for the built-in
+PixlStash tagger and WD14, through `TaggingWorkflow.tag_images` to the
+plugin. Third-party plugins do not see it, and `preloaded` keeps its
+meaning. The model still runs in Python's ONNX Runtime (rule 2), on the GPU
+or the CPU as today.
+
+**What goes to Rust and what stays.** The task first splits the batch with
+`VideoUtils.is_multiframe_file`: Rust reads only the first frame of an
+animation. Videos, animations and formats Rust does not decode (GIF, BMP,
+TIFF, HEIC) go down today's Python path. For the image embedding task the
+aesthetic score, the non-finite deferral, the prompt match reset and the
+likeness queue stay in Python. For the tag task the sentinels, human
+labels, locked pictures, prediction rows and anomaly scores stay, until
+step B.
+
+**Errors.** These hold from the first release of step A:
+
+- Each failure is an exception the task already understands: `OSError`
+  with its errno for a file that cannot be read, `MemoryError` for a
+  picture there is no memory for, `ValueError` for one that does not
+  decode, `RuntimeError` for a model error or a bug in the crate. The
+  unprocessable-image registry decides from these, as it does now.
+- A panic in the crate fails that picture with a `RuntimeError`, not the
+  batch, and never reaches Python as `PanicException`. Done.
+- The JPEG and WebP decoders and the upright turn check their memory first,
+  so a picture too large for the memory left is a `MemoryError` that the
+  task retries later, as Pillow's is. Done, with one limit: the check
+  reserves the decoder's working memory and gives it back, so memory
+  another thread takes in between can still end the process.
+- A picture Rust refuses but Pillow might open (Rust and Pillow disagree on
+  some damaged files) is tried by the Python path before it is marked as
+  unprocessable, and the log says so. A JPEG Pillow refuses but Rust opens
+  is used.
+- Python writes a crash marker file with the batch's picture ids before
+  each call, and removes it after. On the next start the pictures in a
+  left-over marker are set aside, and the log names them.
+- `cancel` is an object Python sets. Rust checks it between pictures and,
+  through `zune-jpeg`'s cancel check, inside a large JPEG. A cancelled
+  batch returns what it finished.
+
+**Writes.** The tag task's writes do not change: they go through the ORM,
+so the flush hooks run. The image embedding task writes only columns the
+metadata hash skips, so it moves to Core `executemany` on the writer
+thread. That needs two statement shapes, since `aesthetic_score` is only
+set when there is one, and a `SELECT` of the ids that still exist, as
+`smart_score_task.py` does, for `updated_ids`. The ORM path also filled an
+empty `metadata_hash` on the way. The Core path does not, which is fine:
+it is filled on demand. This write needs no Rust and can ship first.
+
+**Shipping.** The module is required on every install. A server that
+cannot import it refuses to start and says why (rule 6).
+
+- Wheels for Linux x64 and arm64, macOS x64 and arm64, and Windows x64, one
+  per platform (abi3).
+- The PyPI package, the Docker images and the desktop runtime build
+  (`scripts/build_desktop_runtime.py`, five targets) install it.
+- The `backend` CI job builds and installs the wheel, so the task tests
+  run against it. The `libpixlstash` workflow also runs when the tasks or
+  the workflows that call the crate change.
+- The CI change is reviewed by `chief-security-officer` before it is
+  pushed.
+
+**Tests.** A test runs each task on a fixture library with the Rust
+functions and with the Python path, and compares the rows written: vectors
+within 1e-5, the dHash, tags and prediction rows exactly. The chain parity
+tests already prove the tensors.
 
 ### Step B: more per-picture work, the same way
 
 The same pattern for each task whose per-picture work is CPU-heavy, in the
-order the measurements give. The likely order: quality, text score, colour
-shares, pixel SHA and dHash, orientation, thumbnails, then faces
-(InsightFace on ONNX Runtime). Each one gets a Rust function that takes
-paths or decoded pixels and returns plain data, a parity test against the
-Python it replaces, and a line in the measurements.
+order A0's numbers give. Each gets a Rust function that takes paths and
+returns plain data, a parity test, and a line in the measurements.
 
-When a task's per-picture code is all in Rust, its Python helpers are
-deleted: for example `image_loading_dataset_prepper.py` and the image half
-of the CLIP service.
+- The PixlStash tagger's post-processing: thresholds, the anomaly boxes and
+  the heatmap. Tag prediction backfill uses the same functions.
+- Quality, text score, colour shares, pixel SHA, orientation and
+  thumbnails.
+- Faces, with InsightFace's pre- and post-processing: face extraction,
+  drawn faces, face model refresh and training preview faces.
+- The per-file work of picture import: hashing, the size and format probe.
+- GIF, BMP and TIFF decoding, so fewer files take the Python path.
 
-### Step C: a Rust planner, only if the numbers say so
+A Python helper is deleted only when no caller is left. The Python path
+stays for videos and for formats Rust does not decode. Image search
+prepares uploaded pixels with the CLIP service's image half until step D.
+
+### Step C: a Rust planner, only if A0's rule says so
 
 Step C moves the planner, the queues and the workers to Rust, and lets
-Rust write. It goes ahead only if, after step B, the GIL measurements show
-Python scheduling or writing as the limit. If it does, it happens in one
-step for all scheduling, not task type by task type (rule 3). Python task
-types keep running in a Python lane: the Rust planner hands their batches
-to Python, which takes the GIL for that batch.
+Rust write. It happens in one step for all scheduling, not task type by
+task type (rule 3). Python task types keep running in a Python lane: the
+Rust planner hands their batches to Python, which takes the GIL for that
+batch.
+
+Step C can only take away the planner, the finders that are plain SQL and
+the writes of the task types in Rust. The other types stay in the Python
+lane with their finders.
 
 Every item in the next section is decided and written into this plan
 before any step C code is written.
@@ -267,10 +383,12 @@ that a second writer is refused across the line, on Linux and macOS:
 
 - Rust owns SQLite, and Python uses the same linked library through a DBAPI
   driver built on it.
-- Both link one shared `libsqlite3` that the wheel ships.
-- Rust still does not write, and Python's writer thread writes what Rust
-  returns. This is the cheapest, and it keeps the writer queue's
-  priorities.
+- Both link one shared `libsqlite3` that the wheel ships. This differs per
+  install type, since the desktop runtime has SQLite built in.
+- Rust neither reads nor writes with its own copy. Python's writer thread
+  writes what Rust returns, and Python runs the reads. This keeps the
+  writer queue's priorities, but no finder can move: step C becomes a Rust
+  loop that calls Python for every read and write. Say so if it is picked.
 
 A start-up check refuses to run if two copies are loaded.
 
@@ -295,7 +413,7 @@ rules. Rust writes do not pass through them.
 
 | Rule | As a trigger |
 |---|---|
-| Metadata hash tracker and updater | No. It is SHA-256 over Python-formatted values, and snapshots store the digest. A trigger sets `metadata_hash` to NULL when a hashed column changes. Python fills a NULL hash on demand already. Measure what that costs a restore preview. |
+| Metadata hash tracker and updater | No. It is SHA-256 over Python-formatted values, and snapshots store the digest. Triggers set `metadata_hash` to NULL when a hashed input changes: on `picture`, and on insert, update and delete of its tags, faces, set members and project members. Python fills a NULL hash on demand already. |
 | Layout tracker and marker | Yes, with care: the "has a layout" check, the old person id for a deleted face, and the debounce time in the trigger text. |
 | Face box tracker and smart score reset | Yes. |
 | Text embedding reset | Yes. |
@@ -310,7 +428,8 @@ And:
   column not on its skip list, so a new column means rebuilding that
   trigger in the same migration.
 - Triggers run per row. The hash hook was batched because per-row work held
-  the write lock too long. Measure it.
+  the write lock too long. Measure it, and measure what NULL hashes cost a
+  restore preview and a snapshot capture.
 - Decide whether the Python hooks stay beside the triggers or go.
 - A test runs every migration with the triggers in place. The documented
   downgrade drops them.
@@ -326,7 +445,7 @@ the line:
 | Watchers for one picture's result (`get_worker_future`) | Planner | An event Python matches to its future |
 | Interactive rescore registry, likeness ranking cache | Vault | Stay in Python; fed by events |
 | Planner hold (owner, time limit) | Planner | Control calls `hold` and `release` |
-| Loaded models, idle unload, "keep models in memory" | Python `InferenceEngine` | Decide per model; one owner per model (rule 2) |
+| Loaded models, idle unload, "keep models in memory" | Python `InferenceEngine` | Python's until step D, then Rust's, driven by control calls |
 | What a finished task changes (`_on_task_completed`, about 290 lines) | Vault | Stays in Python; each task type's "done" event carries what it needs |
 | Services and callbacks given to finders (`vault`, `hub`, notifier, share-link revoke, reference roots) | Constructor arguments | The finders that need them stay in the Python lane |
 
@@ -389,29 +508,48 @@ module and the Python package are the same version.
 
 **Crashes and logs.** A panic in a Rust worker is caught and logged, and
 the worker carries on, as the Python worker loop does now. A plugin's
-`SystemExit` is caught too. An abort inside ONNX Runtime or a decoder still
-ends the server. Before each batch Rust writes a crash marker file with
-the picture ids, and the next start sets those pictures aside. Rust log lines
-reach the same log file and levels without taking the GIL for each line.
-The `[PIPELINE_PASS]`, `[PIPELINE_STALL]` and slow-write lines keep their
-meaning.
+`SystemExit` is caught too. The crash marker from step A moves into the
+Rust planner. Rust log lines reach the same log file and levels without
+taking the GIL for each line. The `[PIPELINE_PASS]`, `[PIPELINE_STALL]` and
+slow-write lines keep their meaning.
 
-**Tests.** The chain parity tests cover model output. Each task type moved
-to the Rust planner also gets a test that runs both planners on one fixture
-library and compares the rows written and the events sent: claims, cancel,
-out of memory and dependencies included.
+**Tests.** Each task type moved to the Rust planner gets a test that runs
+both planners on one fixture library and compares the rows written and the
+events sent: claims, cancel, out of memory and dependencies included.
+
+### Step D: the models move to Rust's ONNX Runtime
+
+The end state has Rust running every model, and no `onnxruntime` Python
+package. Rule 2 means this happens at once, not model by model.
+
+- **Before:** GPU execution providers for the Rust sessions (CUDA, and
+  CoreML and DirectML where the Python package uses them today), each
+  model's chain proved against its reference file, and A0's measurements
+  on both machines.
+- **The switch:** one release where every session opens in Rust. Python
+  keeps calling models through the module: the tasks, image search and the
+  likeness routes use Rust's CLIP session, and the captioners and plugins
+  that use built-in models get Rust functions.
+- **Unload:** the plugin's `unload`, the idle unload and "keep models in
+  memory" become control calls on Rust's sessions. The arbiter still
+  decides when.
+- **Third-party plugins** that bring their own ONNX models keep loading
+  `onnxruntime` themselves. That is their copy, outside rule 2, and the
+  plugin documentation says so.
+- **After:** the `onnxruntime` package leaves the backend's dependencies.
 
 ### Each task type
 
-There are 41 task types. Most are service work and stay in Python while the
-services do. "Rust" means the per-picture work moves into Rust functions
-(steps A and B). The task itself stays in Python unless step C happens.
+There are 41 task types. "Rust" means the per-picture work moves into Rust
+functions (steps A and B). The task itself stays in Python unless step C
+happens.
 
 | Where | Task types |
 |---|---|
-| Rust | image embedding, tagger, quality, text score, colour shares, pixel SHA, orientation, thumbnail generation, face extraction, drawn faces, detection |
-| Undecided | description (Florence-2's decode loop; JoyCaption already runs in llama-server), text embedding, OCR, likeness, source face likeness, likeness parameters, smart score, prompt match, stack cohesion, dedup scan |
-| Python | picture import, watch folders, reference folder scan, downloads intake, model folder scan, missing file purge, layout move, ghost cascade, GFS snapshot, snapshot identity scrub, scrapheap retention purge, pending score invalidation, tag health auto rebuild, tag prediction backfill, face model refresh, ComfyUI extraction, workflow card backfill, saved recipe convert, checkpoint hash, training preview faces |
+| Rust | image embedding, tagger, tag prediction backfill, quality, text score, colour shares, pixel SHA, orientation, thumbnail generation, face extraction, drawn faces, face model refresh, training preview faces |
+| Python task, Rust per-file work | picture import |
+| Undecided | description and detection (both Florence-2, whose decode loop is the question; JoyCaption already runs in llama-server), text embedding, OCR, likeness, source face likeness, likeness parameters, smart score, prompt match, stack cohesion, dedup scan |
+| Python | watch folders, reference folder scan, downloads intake, model folder scan, missing file purge, layout move, ghost cascade, GFS snapshot, snapshot identity scrub, scrapheap retention purge, pending score invalidation, tag health auto rebuild, ComfyUI extraction, workflow card backfill, saved recipe convert, checkpoint hash |
 
 Before a task type counts as moved, its section in this plan lists what the
 Rust function does not do yet, compared with the Python task.
@@ -466,6 +604,11 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   upright, preprocesses, runs the tagger and picks and names the tags as
   `WD14Service.tag_images` does. Proved by
   `libpixlstash/tests/test_wd14_chain.py`: the same tags, exactly.
+- Errors: a picture too large for the memory left is a `MemoryError`, not
+  an abort, in the JPEG and WebP decoders and the upright turn. A panic
+  fails one picture with a `RuntimeError`, never the batch. Proved by
+  `test_a_picture_too_large_for_the_memory_left_is_a_memory_error` under a
+  memory limit.
 - Not done:
   - GIF, BMP, TIFF and HEIC decoding.
   - GPU execution providers for the Rust sessions.
