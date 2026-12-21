@@ -559,15 +559,32 @@ def _riff_chunk(kind: bytes, data: bytes) -> bytes:
     return kind + struct.pack("<I", len(data)) + data + b"\0" * (len(data) & 1)
 
 
-def _webp_with_a_larger_vp8_frame() -> bytes:
+def _webp_with_a_larger_vp8_frame(*, animated=False, past_the_end=False) -> bytes:
     """An extended WebP with a 1x1 canvas whose VP8 frame header says
-    16383x16383. libwebp, and so Pillow, refuse it."""
+    16383x16383, as a still picture or as an animation's frame. libwebp,
+    and so Pillow, refuse it. With ``past_the_end`` the chunk that holds the
+    frame says it runs far past the end of the file, which ``image-webp``
+    reads all the same."""
     partition = bytes(64)
     tag = struct.pack("<I", (1 << 4) | (len(partition) << 5))[:3]
     vp8 = tag + b"\x9d\x01\x2a" + struct.pack("<HH", 16383, 16383) + partition * 2
-    vp8x = bytes(4) + (0).to_bytes(3, "little") + (0).to_bytes(3, "little")
-    body = b"WEBP" + _riff_chunk(b"VP8X", vp8x) + _riff_chunk(b"VP8 ", vp8)
-    return b"RIFF" + struct.pack("<I", len(body)) + body
+    one_pixel = (0).to_bytes(3, "little") * 2
+    huge = 0x7FFFFFF0
+    if animated:
+        frame = one_pixel * 2 + (100).to_bytes(3, "little") + bytes(1)
+        last = _riff_chunk(b"ANMF", frame + _riff_chunk(b"VP8 ", vp8))
+        flags = 0x02
+        head = _riff_chunk(b"ANIM", bytes(6))
+    else:
+        last = _riff_chunk(b"VP8 ", vp8)
+        flags = 0
+        head = b""
+    if past_the_end:
+        last = last[:4] + struct.pack("<I", huge) + last[8:]
+    vp8x = bytes([flags, 0, 0, 0]) + one_pixel
+    body = b"WEBP" + _riff_chunk(b"VP8X", vp8x) + head + last
+    size = huge if past_the_end else len(body)
+    return b"RIFF" + struct.pack("<I", size) + body
 
 
 def _multi_scan_jpeg(width: int, height: int) -> bytes:
@@ -605,8 +622,12 @@ def test_a_multi_scan_jpeg_decodes_as_pillow_does():
     np.testing.assert_array_equal(libpixlstash.decode(data)[0], _pillow_rgb(data))
 
 
-def test_a_vp8_frame_larger_than_its_picture_is_refused_as_pillow_refuses_it():
-    data = _webp_with_a_larger_vp8_frame()
+@pytest.mark.parametrize("animated", [False, True], ids=["still", "animation"])
+@pytest.mark.parametrize("past_the_end", [False, True], ids=["fits", "past-the-end"])
+def test_a_vp8_frame_larger_than_its_picture_is_refused_as_pillow_refuses_it(
+    animated, past_the_end
+):
+    data = _webp_with_a_larger_vp8_frame(animated=animated, past_the_end=past_the_end)
     with pytest.raises((ValueError, OSError)):
         _pillow_rgb(data)
     with pytest.raises(ValueError, match="VP8 frame of 16383x16383"):
@@ -634,6 +655,12 @@ def large_pictures(tmp_path_factory):
     see_through = Image.new("RGBA", picture.size, (120, 60, 200, 128))
     see_through.save(folder / "lossy-alpha.webp", quality=10, method=0)
     (folder / "vp8-frame.webp").write_bytes(_webp_with_a_larger_vp8_frame())
+    (folder / "vp8-frame-past-the-end.webp").write_bytes(
+        _webp_with_a_larger_vp8_frame(past_the_end=True)
+    )
+    (folder / "vp8-animation-frame-past-the-end.webp").write_bytes(
+        _webp_with_a_larger_vp8_frame(animated=True, past_the_end=True)
+    )
     (folder / "multi-scan.jpg").write_bytes(_multi_scan_jpeg(12000, 9000))
     return folder
 
@@ -655,6 +682,8 @@ def large_pictures(tmp_path_factory):
         ("lossy-alpha.webp", 1100, False, "MemoryError out of memory: the WebP"),
         ("lossy-alpha.webp", 1600, False, "decoded"),
         ("vp8-frame.webp", 400, False, "ValueError"),
+        ("vp8-frame-past-the-end.webp", 400, False, "ValueError"),
+        ("vp8-animation-frame-past-the-end.webp", 400, False, "ValueError"),
         ("multi-scan.jpg", 1100, False, "MemoryError out of memory: a multi-scan"),
         ("multi-scan.jpg", 1800, False, "decoded"),
     ],
@@ -672,6 +701,8 @@ def large_pictures(tmp_path_factory):
         "lossy-webp-with-alpha",
         "lossy-webp-with-alpha-fits",
         "vp8-frame-larger-than-the-picture",
+        "vp8-frame-past-the-end",
+        "vp8-animation-frame-past-the-end",
         "multi-scan-coefficients",
         "multi-scan-fits",
     ],

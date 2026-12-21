@@ -386,7 +386,16 @@ where
                             });
                             let prepared = copied
                                 .and_then(|(img, _)| {
-                                    let result = work(i, img.view()).map_err(value_error);
+                                    // A bug met on this picture names it, with
+                                    // the panic's own message.
+                                    let result = match std::panic::catch_unwind(
+                                        std::panic::AssertUnwindSafe(|| work(i, img.view())),
+                                    ) {
+                                        Ok(prepared) => prepared.map_err(value_error),
+                                        Err(payload) => {
+                                            Err(panic_error(&panic_message(payload.as_ref())))
+                                        }
+                                    };
                                     spare = img.into_data();
                                     result
                                 })
@@ -424,8 +433,12 @@ where
     match failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
         Some((i, err)) => {
             // Keep the original error, a TypeError for a wrong dtype say, as
-            // the cause.
-            let named = PyValueError::new_err(format!("picture {i}: {err}"));
+            // the cause. A bug stays an InternalError.
+            let named = if err.is_instance_of::<InternalError>(py) {
+                InternalError::new_err(format!("picture {i}: {err}"))
+            } else {
+                PyValueError::new_err(format!("picture {i}: {err}"))
+            };
             named.set_cause(py, Some(err));
             Err(named)
         }
@@ -615,8 +628,8 @@ impl Wd14Model {
     /// The general tags' names as the tag file gives them, in the order of
     /// ``probabilities``' columns.
     #[getter]
-    fn general_tags(&self) -> Vec<String> {
-        self.inner.general_tags().map(str::to_owned).collect()
+    fn general_tags(&self) -> PyResult<Vec<String>> {
+        no_panic(|| Ok(self.inner.general_tags().map(str::to_owned).collect()))
     }
 
     /// The probability of each general tag for the pictures in ``paths``,

@@ -126,7 +126,12 @@ Memory is bounded where a small file could ask for much of it:
   limit works that way too. Pillow behaves the same.
 - A VP8 frame whose own header gives another size than its picture, or its
   animation frame, is refused before it is decoded, as libwebp refuses it.
-  The VP8 decoder would size its planes from that header.
+  The VP8 decoder would size its planes from that header. A chunk that
+  says it runs past the end of the file is checked too, since the decoder
+  reads it.
+- A memory check can still race below 256 MiB: two smaller decodes can
+  pass their checks together. A shared byte budget would close that; it
+  is not built.
 - A panic in the crate is a bug. Every function and method of the module
   turns it into `libpixlstash.InternalError`, a `RuntimeError`, so
   `except Exception` catches it and a caller can tell it from a model's
@@ -136,8 +141,9 @@ One known hole, not yet closed: `image-webp` builds every Huffman group of
 a lossless WebP up to the highest one the picture names, where libwebp
 builds only those it uses. A 3.8 MB lossless WebP of one pixel can name
 65,536 groups and take about 670 MB, which no check here foresees. The fix
-belongs in `image-webp`. Until it is made, the backend must send WebP files
-with a lossless part (a `VP8L` chunk, or alpha) to Pillow, not here.
+belongs in `image-webp`. Until it is made, the backend must send WebP with
+alpha, lossless or animated to Pillow, not here, and the crate makes that
+choice from `image-webp`'s own reading of the file (see the plan's step A).
 
 Known limits, all on damaged files:
 

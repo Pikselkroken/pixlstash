@@ -267,7 +267,12 @@ fn decode_jpeg(data: &[u8]) -> Result<Image, DecodeError> {
         // file that ends before the decoder is done. A complete file reaches
         // its end-of-image marker; a truncated one does not.
         Err(strict_error) if ends_after_scan(data) => {
-            decode_jpeg_with(data, false).map_err(|_| strict_error)
+            decode_jpeg_with(data, false).map_err(|lenient_error| match lenient_error {
+                // Out of memory clears with time; the damage does not. Say
+                // the one the task can act on.
+                DecodeError::OutOfMemory(_) => lenient_error,
+                _ => strict_error,
+            })
         }
         Err(strict_error) => Err(strict_error),
     }
@@ -580,14 +585,17 @@ fn check_vp8_frame(body: &[u8], width: usize, height: usize) -> Result<(), Decod
     }
 }
 
-/// The chunks of a RIFF body, as (kind, data), up to the first that does not
-/// fit.
+/// The chunks of a RIFF body, as (kind, data). A chunk that says it runs
+/// past the end of the file is the last, with the bytes that are there:
+/// `image-webp` reads such a chunk too, so it must be checked.
 fn riff_chunks(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     std::iter::from_fn(move || {
         let kind = data.get(..4)?;
         let len = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?) as usize;
-        let body = data.get(8..8usize.checked_add(len)?)?;
-        data = data.get(8 + len + (len & 1)..).unwrap_or_default();
+        let end = 8usize.saturating_add(len);
+        let body = &data[8..end.min(data.len())];
+        let next = end.saturating_add(len & 1);
+        data = data.get(next..).unwrap_or_default();
         Some((kind, body))
     })
 }
@@ -603,6 +611,19 @@ mod tests {
         assert!(matches!(jpeg_error(short), DecodeError::OutOfMemory(_)));
         let damaged = DecodeErrors::FormatStatic("Bad Huffman table");
         assert!(matches!(jpeg_error(damaged), DecodeError::Corrupt(_)));
+    }
+
+    #[test]
+    fn a_chunk_that_runs_past_the_end_is_still_walked() {
+        let mut data = b"VP8X".to_vec();
+        data.extend(10u32.to_le_bytes());
+        data.extend([0; 10]);
+        data.extend(b"VP8 ");
+        data.extend(0x7FFF_FFF0u32.to_le_bytes());
+        data.extend(b"frame");
+        let chunks: Vec<_> = riff_chunks(&data).collect();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[1], (&b"VP8 "[..], &b"frame"[..]));
     }
 
     #[test]

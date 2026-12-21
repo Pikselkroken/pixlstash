@@ -314,11 +314,15 @@ step B.
 - Python writes a crash marker file with the batch's picture ids before
   each call, and removes it after. On the next start the pictures in a
   left-over marker are set aside, and the log names them.
-- Lossless WebP stays on Pillow until `image-webp` builds only the Huffman
-  groups a picture uses, as libwebp does. Today a 3.8 MB file of one pixel
-  can make it take about 670 MB. The fix is a patch to `image-webp`, sent
-  upstream, with a test under a memory limit. Step A ships with it, or
-  with lossless WebP routed to Pillow.
+- WebP with alpha, lossless or animated stays on Pillow until `image-webp`
+  builds only the Huffman groups a picture uses, as libwebp does. Today a
+  3.8 MB file of one pixel can make it take about 670 MB. The crate makes
+  that choice, not Python: the step A functions decode a WebP only when
+  `image-webp` itself says it is lossy, without alpha and not animated,
+  and refuse the rest with their own `ValueError` subclass, which the task
+  sends to Pillow. A byte scan in Python could disagree with the decoder.
+  The real fix is a patch to `image-webp`, sent upstream, with a test under
+  a memory limit.
 - `cancel` is an object Python sets. Rust checks it between pictures and,
   through `zune-jpeg`'s cancel check, inside a large JPEG. A cancelled
   batch returns what it finished.
