@@ -143,8 +143,8 @@ picture's file to a model's answer the way a backend task does:
   file, decodes it and turns it upright, as the tagger's loader does,
   preprocesses it, runs the WD14 model, and picks the general tags at or
   above the threshold, most probable first, named as the backend names
-  them. The tag list is read from `selected_tags.csv` with Python's CSV
-  rules. `tag_files` gives the tags; `probabilities` gives the numbers.
+  them. The tag list is read from `selected_tags.csv` (at most 16 MiB)
+  with Python's CSV rules. `tag_files` gives the tags; `probabilities` gives the numbers.
   The threshold is compared in `float32`, as numpy compares it.
 
 A model output that is not finite fails that picture with a

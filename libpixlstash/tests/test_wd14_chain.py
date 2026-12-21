@@ -160,6 +160,17 @@ def test_a_tag_file_with_another_header_is_refused(model, python_wd14, tmp_path)
         )
 
 
+def test_a_tag_file_over_16_mib_is_refused(model, python_wd14, tmp_path):
+    """Parsed, a tag file takes many times its size in memory; WD14's own
+    is about 300 KB."""
+    tags = tmp_path / "tags.csv"
+    tags.write_text("tag_id,name,category\n" + "\n" * (16 << 20))
+    with pytest.raises(RuntimeError, match="larger than"):
+        libpixlstash.Wd14Model(
+            os.path.join(python_wd14._model_location, "model.onnx"), tags
+        )
+
+
 def test_the_threshold_must_be_given(model, tmp_path):
     with pytest.raises(TypeError):
         model.tag_files([])

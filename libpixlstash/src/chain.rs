@@ -192,8 +192,8 @@ impl Wd14 {
     /// The model does not load or does not take one square BGR picture; the
     /// tag file cannot be read, or its header is not `tag_id,name,category`.
     pub fn open(model: &Path, tags: &Path, threads: Option<usize>) -> Result<Wd14, ModelError> {
-        let text = std::fs::read_to_string(tags)
-            .map_err(|e| ModelError::new(format!("{}: {e}", tags.display())))?;
+        let text =
+            read_tag_file(tags).map_err(|e| ModelError::new(format!("{}: {e}", tags.display())))?;
         let general =
             general_tags(&text).map_err(|e| ModelError::new(format!("{}: {e}", tags.display())))?;
         let model_path = model;
@@ -311,6 +311,25 @@ fn finite(values: &[f32]) -> Result<(), ChainError> {
         )))),
         None => Ok(()),
     }
+}
+
+/// The largest tag file [`Wd14::open`] reads: 16 MiB. WD14's own is about
+/// 300 KB; parsed, a file takes many times its size in memory.
+const MAX_TAG_FILE_BYTES: u64 = 16 << 20;
+
+fn read_tag_file(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(MAX_TAG_FILE_BYTES + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_TAG_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("the tag file is larger than {MAX_TAG_FILE_BYTES} bytes"),
+        ));
+    }
+    Ok(text)
 }
 
 /// The output index and name of every general tag in a `selected_tags.csv`,
