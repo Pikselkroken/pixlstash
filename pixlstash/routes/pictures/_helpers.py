@@ -3,6 +3,8 @@ import os
 import re
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable
+from typing import Optional
 
 from fastapi import (
     HTTPException,
@@ -25,6 +27,10 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services import face_clusters, import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.services.tag_group_defaults import normalise_tag
+from pixlstash.utils.caption_file_utils import (
+    SIDECAR_TYPE_TAGS,
+    known_sidecar_suffixes,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.query.predicate_filter import (
     is_truthy_flag,
@@ -247,6 +253,51 @@ def _create_picture_imports(
 
 def _normalise_sidecar_stem(filename: str) -> str:
     return os.path.splitext(os.path.basename(filename or ""))[0].strip().lower()
+
+
+def _match_sidecar_tags(
+    media_keys: Iterable[tuple[str, str]],
+    sidecar_text_by_key: dict[tuple[str, str], str],
+    tags_suffixes: Optional[list[str]],
+) -> tuple[dict[tuple[str, str], list[str]], set[tuple[str, str]]]:
+    """The tags each uploaded picture takes from a ``.txt`` uploaded beside it.
+
+    Keys are ``(folder, stem)``; a ``.txt`` is keyed by its own stem, so
+    ``img_tags.txt`` is ``(folder, "img_tags")``. *tags_suffixes* is the
+    library's `CaptionReadPlan` answer: a list names the files read, as on
+    every other path, so with ``_tags.txt`` stored a ComfyUI prompt
+    ``img.txt`` is not read as tags. ``None`` probes the known conventions in
+    order. A file that does not parse as tags gives none, and the next
+    suffix is tried.
+
+    Returns:
+        The tags per picture key, and the sidecar keys that were read.
+    """
+    suffixes = (
+        known_sidecar_suffixes(SIDECAR_TYPE_TAGS)
+        if tags_suffixes is None
+        else tags_suffixes
+    )
+    # Only .txt files are uploaded as sidecars, so only a .txt suffix names one.
+    stem_tails = [
+        suffix[: -len(".txt")].lower()
+        for suffix in suffixes
+        if suffix.lower().endswith(".txt")
+    ]
+    tags_by_key: dict[tuple[str, str], list[str]] = {}
+    read: set[tuple[str, str]] = set()
+    for folder, stem in media_keys:
+        for tail in stem_tails:
+            sidecar_key = (folder, stem + tail)
+            raw_text = sidecar_text_by_key.get(sidecar_key)
+            if raw_text is None:
+                continue
+            read.add(sidecar_key)
+            parsed = _parse_sidecar_tags(raw_text)
+            if parsed:
+                tags_by_key[(folder, stem)] = parsed
+                break
+    return tags_by_key, read
 
 
 def _parse_sidecar_tags(raw_text: str) -> list[str]:
