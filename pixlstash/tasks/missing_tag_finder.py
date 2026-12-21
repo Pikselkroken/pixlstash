@@ -15,6 +15,7 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
 from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.worker_config import IMAGE_TASK_PIXEL_BUDGET, TAGGER_MAX_INFLIGHT
 from .base_task_finder import BaseTaskFinder
@@ -60,9 +61,27 @@ class MissingTagFinder(BaseTaskFinder):
     # `gpu_mem_limit` now, and `Vault._maybe_aggressive_unload` frees it once
     # every worker has been idle - only under `keep_models_in_memory=False`.
 
+    def resume(self, tagger: str | None = None) -> None:
+        """End a pause before its timer: the tagger may load now.
+
+        Args:
+            tagger: The tagger whose pause ends, or None for every tagger.
+        """
+        # Bound whole, never changed in place: a sweep may be reading it.
+        self._paused_until = (
+            {}
+            if tagger is None
+            else {k: v for k, v in self._paused_until.items() if k != tagger}
+        )
+
     def on_task_complete(self, task, error) -> None:
-        # A stop to make room on the GPU says nothing about the tagger.
-        if error is not None and not isinstance(error, TaskCancelledError):
+        # A stop to make room on the GPU, or a GPU that was briefly full, says
+        # nothing about the tagger.
+        if (
+            error is not None
+            and not isinstance(error, TaskCancelledError)
+            and not is_vram_oom(error)
+        ):
             # Bound whole, never changed in place: a sweep may be reading it.
             self._paused_until = {
                 **self._paused_until,

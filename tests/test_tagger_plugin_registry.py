@@ -3,11 +3,14 @@
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from PIL import Image
 
 from pixlstash.db_models.tag_prediction import feeds_anomaly_score
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.routes import taggers as taggers_routes
 from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
@@ -306,6 +309,50 @@ def test_a_missing_tagger_plugin_fails_rather_than_finding_no_tags(monkeypatch):
     workflow = _workflow(monkeypatch, _StubTagger(), active="removed_tagger")
     with pytest.raises(RuntimeError, match="removed_tagger"):
         workflow.tag_images(["/tmp/a.png"])
+
+
+class _ThreadThatRunsAtOnce:
+    def __init__(self, target, **_kwargs):
+        self._target = target
+
+    def start(self):
+        self._target()
+
+
+@pytest.mark.parametrize("download_fails", [False, True])
+def test_a_finished_tagger_download_resumes_its_tagging(monkeypatch, download_fails):
+    """Wrong if a download that brings a paused tagger's files leaves its
+    tagging waiting out the rest of the pause, or if a failed one ends it."""
+
+    class _Plugin:
+        def needs_download(self):
+            return True
+
+        def download(self):
+            if download_fails:
+                raise OSError("the network is down")
+
+    resumed = []
+    server = SimpleNamespace(
+        auth=SimpleNamespace(ensure_secure_when_required=lambda _request: None),
+        vault=SimpleNamespace(resume_tagging=resumed.append),
+    )
+    monkeypatch.setattr(
+        taggers_routes,
+        "get_tagger_plugin_manager",
+        lambda: SimpleNamespace(get_plugin=lambda _name: _Plugin()),
+    )
+    monkeypatch.setattr(
+        taggers_routes, "threading", SimpleNamespace(Thread=_ThreadThatRunsAtOnce)
+    )
+    app = FastAPI()
+    # Under the server's prefix: the test client adds it to every path.
+    app.include_router(taggers_routes.create_router(server), prefix="/api/v1")
+
+    response = TestClient(app).post("/taggers/wd14/download")
+
+    assert response.json() == {"status": "started"}
+    assert resumed == ([] if download_fails else ["wd14"])
 
 
 def test_plugin_predictions_are_stamped_with_the_plugin_and_version(monkeypatch):

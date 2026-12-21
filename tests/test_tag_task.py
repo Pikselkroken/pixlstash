@@ -1,6 +1,7 @@
 import errno
 import os
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,7 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
     QUALITY_CROP_TAG_WHITELIST,
 )
 from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks import missing_tag_finder
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
@@ -526,9 +528,12 @@ def test_a_tagger_that_cannot_load_fails_the_batch(tmp_path):
         task._tag_pictures_batch()
 
 
-def test_a_failed_tag_task_pauses_the_finder_but_a_stopped_one_does_not():
+def test_a_failed_tag_task_pauses_the_finder_but_a_stopped_one_does_not(
+    monkeypatch,
+):
     """Retrying a tagger that cannot load on every planner sweep would load it
-    over and over; a stop to make room on the GPU says nothing about it."""
+    over and over; a stop to make room on the GPU, or a GPU that was full for
+    a moment, says nothing about it."""
     picture = SimpleNamespace(id=1, width=64, height=48, tags=[])
 
     class _Db:
@@ -547,10 +552,51 @@ def test_a_failed_tag_task_pauses_the_finder_but_a_stopped_one_does_not():
     finder = MissingTagFinder(_Db(), engine_getter=lambda: engine)
 
     finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
+    finder.on_task_complete(finder.find_task(), RuntimeError("CUDA out of memory"))
     task = finder.find_task()
     assert task is not None
     finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
     assert finder.find_task() is None
+
+    # Wrong if the pause never ends: tagging would wait for a restart.
+    later = time.monotonic() + missing_tag_finder.RETRY_AFTER_FAILURE_S + 1
+    monkeypatch.setattr(
+        missing_tag_finder, "time", SimpleNamespace(monotonic=lambda: later)
+    )
+    assert finder.find_task() is not None, "tried again once the pause ends"
+
+
+def test_a_paused_tagger_starts_again_when_it_is_resumed():
+    """Wrong if a download that brings the tagger's files, or turning it back
+    on, still leaves tagging waiting for the rest of the ten minutes."""
+    picture = SimpleNamespace(id=1, width=64, height=48, tags=[])
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn, *args):
+            return [picture]
+
+    engine = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: engine)
+    finder.on_task_complete(finder.find_task(), RuntimeError("no model files"))
+    assert finder.find_task() is None
+
+    finder.resume("wd14")
+    assert finder.find_task() is None, "another tagger's download changes nothing"
+    finder.resume("pixlstash_tagger")
+    task = finder.find_task()
+    assert task is not None, "the tagger whose files arrived starts at once"
+
+    finder.on_task_complete(task, RuntimeError("no model files"))
+    finder.resume()
+    assert finder.find_task() is not None, "a settings save resumes every tagger"
 
 
 def test_a_failed_tagger_does_not_hold_up_another(tmp_path):
