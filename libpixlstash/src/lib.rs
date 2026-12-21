@@ -4,6 +4,7 @@
 //! in the repository). It reproduces, byte for byte, the image steps the
 //! models start with:
 //!
+//! - [`decode::decode`]: JPEG, PNG and WebP to the RGB pixels Pillow gives.
 //! - [`pillow::resize`]: Pillow's `Image.resize` for 8-bit images.
 //! - [`opencv::resize_area`]: OpenCV's `cv2.resize` with `INTER_AREA`.
 //! - [`orient::exif_transpose`]: Pillow's `ImageOps.exif_transpose`.
@@ -17,6 +18,8 @@
 //! name (see [`python`]), so the Python backend can use it, and the tests can
 //! compare it with Pillow and OpenCV directly.
 
+pub mod decode;
+mod exif;
 pub mod image;
 pub mod opencv;
 pub mod orient;

@@ -11,6 +11,7 @@ switch can be made knowing the stored vectors, tags and scores stay valid.
 
 | Function | Reproduces |
 |---|---|
+| `decode::decode` | `Image.open(...).convert("RGB")` for JPEG, PNG and WebP, plus the orientation `exif_transposed` turns by |
 | `pillow::resize` | Pillow's `Image.resize` for `L`, `RGB` and `RGBA` images: box, bilinear, hamming, bicubic and Lanczos |
 | `pillow::resize_nearest` | Pillow's nearest neighbour, which it also uses for every `P` and `1` image |
 | `opencv::resize_area` | `cv2.resize` with `INTER_AREA`, on all three of OpenCV's paths |
@@ -21,9 +22,8 @@ switch can be made knowing the stored vectors, tags and scores stay valid.
 From Python, `clip_preprocess_batch` and `wd14_preprocess_batch` prepare a
 list of pictures into one array, several pictures at a time.
 
-Decoding is not here yet. Pillow decodes JPEG with libjpeg-turbo, and a
-different decoder gives slightly different pixels, so decoding needs its own
-proof before it moves.
+From Python, `decode(data)` and `read(path)` give the RGB pixels and the
+orientation; with `upright=True` the pixels come turned upright.
 
 Sizes are limited where Pillow limits them: an image may have at most
 178,956,970 pixels (twice Pillow's `MAX_IMAGE_PIXELS`) and a side of at most
@@ -67,6 +67,47 @@ when an allocation fails.
   would give about 200; decoding in Rust gets there safely, since the
   pixels never pass through numpy.
 
+## Decoding
+
+All three decoders are pure Rust, and give Pillow's bytes:
+
+- **JPEG**: `zune-jpeg`. It reproduces libjpeg-turbo's integer IDCT and fancy
+  upsampling, the decoder Pillow's wheels ship, for every chroma subsampling,
+  progressive files, restart markers, grey and CMYK.
+- **PNG**: the `png` crate, then Pillow's conversions to RGB: palette lookup,
+  alpha dropped, low bit depths scaled, 16-bit colour cut to its high byte,
+  and 16-bit grey clipped at 255 (Pillow's `I;16` to `RGB` does that).
+- **WebP**: `image-webp`, lossy and lossless, with alpha dropped.
+
+The orientation is read where Pillow reads it (JPEG APP1, the PNG `eXIf` and
+text chunks, the WebP `EXIF` and `XMP ` chunks), with Pillow's rules for
+broken blocks: the first entry for a tag wins, the first of several values
+counts, an entry with no data is skipped, a block that does not parse leaves
+the picture as stored, and XMP is read only when the block has no tag.
+`tests/test_decode.py` checks random pictures in every mode and random, often
+broken, metadata against Pillow and the backend's `exif_transposed`.
+
+Damaged files are refused where Pillow refuses them:
+
+- A truncated JPEG is refused. One with damaged scan data opens, as
+  libjpeg-turbo opens it: it is decoded strictly first, and again leniently
+  when the file reaches its end-of-image marker.
+- A PNG cut after its last row opens, as an interrupted download does in
+  Pillow. Damaged pixel data is refused by its chunk's CRC.
+
+Known limits, all on damaged files:
+
+- Where libjpeg-turbo repairs damaged scan data, the pixels near the damage
+  can differ from Pillow's. In a sweep of random bit flips, 62 of about 700
+  damaged JPEGs opened with different pixels, and 14 that Pillow refused
+  opened here.
+- A PNG cut within the last two bytes of its compressed data opens in Pillow
+  and is refused here. A PNG with a bad CRC where Pillow does not check one
+  (the pixel chunks' own) is refused here too.
+- Only the first frame of an animation is decoded. The backend reads
+  animations through its video path.
+- GIF, BMP, TIFF and HEIC are not decoded here yet.
+
 ## Why byte for byte
 
 People's libraries already hold vectors, tags and scores made from Pillow's
@@ -98,4 +139,7 @@ Python code.
 ## Licence
 
 GPL-3.0-only, as PixlStash. The Pillow and OpenCV ports keep their sources'
-notices; see `THIRD_PARTY_NOTICES.md`.
+notices; see `THIRD_PARTY_NOTICES.md`. The decoders are dependencies, not
+ports: `zune-jpeg` (MIT, Apache-2.0 or Zlib), `png`, `image-webp` and
+`miniz_oxide` (each MIT or Apache-2.0). Their notices must ship with any
+built wheel.

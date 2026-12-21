@@ -19,13 +19,16 @@
 //! coordination inside a picture.
 
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
+use crate::decode::DecodeError;
 use crate::image::{Image, ImageError, ImageView, check_size};
 use crate::{opencv, orient, pillow, preprocess};
 
@@ -151,6 +154,61 @@ fn resize_area<'py>(
         .detach(|| opencv::resize_area(img.view(), width, height))
         .map_err(value_error)?;
     to_array(py, out, axis)
+}
+
+fn decode_error(err: DecodeError) -> PyErr {
+    PyValueError::new_err(err.to_string())
+}
+
+/// Decode a JPEG, PNG or WebP file's bytes to the RGB pixels
+/// ``Image.open(...).convert("RGB")`` gives, as a ``uint8`` array of shape
+/// ``(height, width, 3)``, and the EXIF orientation (1 to 8) the backend
+/// would turn it by.
+///
+/// With ``upright=True`` the pixels are turned upright already, as
+/// ``exif_transposed(Image.open(...)).convert("RGB")`` gives them, and the
+/// orientation says what was done.
+///
+/// A ``bytes`` object cannot change or be freed while this holds it, so it
+/// is read where it is, with the GIL released.
+#[pyfunction]
+#[pyo3(signature = (data, upright = false))]
+fn decode<'py>(
+    py: Python<'py>,
+    data: Bound<'py, PyBytes>,
+    upright: bool,
+) -> PyResult<(Bound<'py, PyArrayDyn<u8>>, u16)> {
+    let bytes = data.as_bytes();
+    let (image, orientation) = py
+        .detach(|| decode_one(bytes, upright))
+        .map_err(decode_error)?;
+    Ok((to_array(py, image, true)?, orientation))
+}
+
+/// [`decode`] for a file, read without the GIL.
+#[pyfunction]
+#[pyo3(signature = (path, upright = false))]
+fn read<'py>(
+    py: Python<'py>,
+    path: PathBuf,
+    upright: bool,
+) -> PyResult<(Bound<'py, PyArrayDyn<u8>>, u16)> {
+    let (image, orientation) = py.detach(|| -> PyResult<(Image, u16)> {
+        let bytes = std::fs::read(&path)?;
+        decode_one(&bytes, upright).map_err(decode_error)
+    })?;
+    Ok((to_array(py, image, true)?, orientation))
+}
+
+fn decode_one(bytes: &[u8], upright: bool) -> Result<(Image, u16), DecodeError> {
+    let decoded = crate::decode::decode(bytes)?;
+    let orientation = decoded.orientation;
+    let image = if upright {
+        decoded.upright()
+    } else {
+        decoded.image
+    };
+    Ok((image, orientation))
 }
 
 /// Turn the image upright for an EXIF orientation of 1 to 8, as
@@ -374,6 +432,8 @@ fn wd14_preprocess_batch<'py>(
 #[pymodule]
 fn libpixlstash(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add_function(wrap_pyfunction!(decode, m)?)?;
+    m.add_function(wrap_pyfunction!(read, m)?)?;
     m.add_function(wrap_pyfunction!(resize_pillow, m)?)?;
     m.add_function(wrap_pyfunction!(resize_area, m)?)?;
     m.add_function(wrap_pyfunction!(exif_transpose, m)?)?;

@@ -150,8 +150,12 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   one. Every picture is copied in while the GIL is held: reading numpy's
   memory in place was tried and crashed in review. See the crate's README
   for why, and why decoding in Rust is the way to drop that copy.
+- Decoding JPEG, PNG and WebP to Pillow's RGB bytes, in pure Rust
+  (`zune-jpeg`, `png`, `image-webp`), with the orientation the backend's
+  `exif_transposed` reads, including its rules for broken EXIF. Proved by
+  `libpixlstash/tests/test_decode.py`. Damaged files are refused where
+  Pillow refuses them; the limits are listed in the crate's README.
 - Not done:
-  - Decoding. JPEG must match libjpeg-turbo's output exactly, so it stays in
-    Pillow for now.
+  - GIF, BMP, TIFF and HEIC decoding.
   - Wiring into the backend and shipping the native wheel with the desktop
     app.

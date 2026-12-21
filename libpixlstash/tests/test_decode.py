@@ -1,0 +1,318 @@
+"""libpixlstash decodes pictures to the bytes Pillow gives.
+
+The backend opens a picture with Pillow, calls ``convert("RGB")``, and for
+most tasks turns it upright with ``exif_transposed``. Every stored vector and
+tag came from those bytes, so the comparison is exact.
+
+The pictures are made here, at random but from fixed seeds, in every mode and
+encoder setting Pillow writes: JPEG in RGB, grey and CMYK with each chroma
+subsampling, progressive and with restart markers; PNG in every mode,
+interlaced, with 16-bit samples and palette transparency; WebP lossy and
+lossless, with and without alpha. The orientation cases put random, often
+broken, EXIF blocks and XMP in each of the places Pillow reads them from.
+"""
+
+import io
+import random
+import struct
+import warnings
+import zlib
+
+import libpixlstash
+import numpy as np
+import pytest
+from PIL import Image, PngImagePlugin
+
+from pixlstash.utils.image_processing.orientation import exif_transposed
+
+
+def _photo(rng: np.random.Generator, r: random.Random, width: int, height: int):
+    """Gradients, noise of a random strength and one flat block: what JPEG's
+    chroma subsampling and the PNG filters treat differently."""
+    y, x = np.mgrid[0:height, 0:width].astype(np.float32)
+    base = np.stack(
+        [x * 255 / max(width, 1), y * 255 / max(height, 1), (x * y) % 256], -1
+    )
+    base += rng.normal(0, r.choice([0, 5, 30, 80]), base.shape)
+    if width > 4 and height > 4:
+        x0, y0 = r.randrange(width // 2), r.randrange(height // 2)
+        base[y0 : y0 + height // 3, x0 : x0 + width // 3] = rng.integers(0, 256, 3)
+    return Image.fromarray(np.clip(base, 0, 255).astype(np.uint8))
+
+
+def _encode(rng: np.random.Generator, r: random.Random) -> tuple[str, bytes]:
+    """One random picture, encoded as Pillow would write it."""
+    picture = _photo(rng, r, r.randint(1, 400), r.randint(1, 400))
+    out = io.BytesIO()
+    kind = r.choice(["jpeg", "jpeg", "png", "png", "webp"])
+    if kind == "jpeg":
+        mode = r.choice(["RGB"] * 4 + ["L", "CMYK"])
+        options = {
+            "quality": r.randint(1, 100),
+            "progressive": r.random() < 0.4,
+        }
+        if mode == "RGB":
+            options["subsampling"] = r.choice([0, 1, 2])
+        elif r.random() < 0.3:
+            options["restart_marker_blocks"] = r.randint(1, 20)
+        picture.convert(mode).save(out, "JPEG", **options)
+        name = f"jpeg {mode} {options}"
+    elif kind == "png":
+        mode = r.choice(["RGB", "RGBA", "L", "LA", "P", "1", "P+tRNS", "I;16"])
+        if mode == "P+tRNS":
+            picture.convert("P").save(out, "PNG", transparency=3)
+        elif mode == "I;16":
+            grey = np.asarray(picture.convert("L")).astype(np.uint16)
+            Image.fromarray(grey * r.choice([1, 257])).save(out, "PNG")
+        else:
+            picture.convert(mode).save(out, "PNG", interlace=r.random() < 0.3)
+        name = f"png {mode}"
+    else:
+        mode = r.choice(["RGB", "RGBA"])
+        picture = picture.convert(mode)
+        if mode == "RGBA":
+            pixels = np.asarray(picture).copy()
+            pixels[..., 3] = rng.integers(0, 256, pixels.shape[:2])
+            picture = Image.fromarray(pixels)
+        lossless = r.random() < 0.3
+        picture.save(out, "WEBP", lossless=lossless, quality=r.randint(1, 100))
+        name = f"webp {mode} lossless={lossless}"
+    return name, out.getvalue()
+
+
+def _pillow_rgb(data: bytes) -> np.ndarray:
+    with Image.open(io.BytesIO(data)) as picture:
+        return np.asarray(picture.convert("RGB"))
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_random_pictures_decode_to_pillows_bytes(seed):
+    rng = np.random.default_rng(seed)
+    r = random.Random(seed)
+    for _ in range(40):
+        name, data = _encode(rng, r)
+        pixels, orientation = libpixlstash.decode(data)
+        np.testing.assert_array_equal(pixels, _pillow_rgb(data), err_msg=name)
+        assert orientation == 1, name
+
+
+def _tiff_block(r: random.Random) -> bytes:
+    """An EXIF block with up to four entries of random tags, types and
+    counts, sometimes cut short, with a bad header or a flipped byte."""
+    big = r.random() < 0.5
+    e = ">" if big else "<"
+    formats = {1: "B", 2: "B", 3: "H", 4: "L", 5: "LL", 6: "b", 7: "B", 8: "h"}
+    formats.update({9: "l", 10: "ll", 11: "f", 12: "d"})
+    entries = []
+    for _ in range(r.randint(0, 4)):
+        tag = r.choice([0x0112, 0x0112, 0x010F])
+        kind = r.choice([*formats, 3, 3, 3, 99])
+        count = r.choice([1, 1, 1, 2, 0])
+        value = r.choice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 65535])
+        fmt = formats.get(kind, "H")
+        packed = b""
+        for _ in range(count):
+            if fmt in ("LL", "ll"):
+                packed += struct.pack(e + fmt, value * 2, r.choice([1, 2, 0]))
+            elif fmt in ("f", "d"):
+                packed += struct.pack(e + fmt, value + r.choice([0, 0, 0.5]))
+            elif fmt in ("b", "B"):
+                packed += struct.pack(e + fmt, value % 128)
+            elif fmt == "h":
+                packed += struct.pack(e + fmt, value % 30000)
+            else:
+                packed += struct.pack(e + fmt, value)
+        entries.append((tag, kind, count, packed))
+    header = (b"MM\x00\x2a" if big else b"II\x2a\x00") + struct.pack(e + "L", 8)
+    ifd = struct.pack(e + "H", len(entries))
+    extra = b""
+    extra_at = 8 + 2 + 12 * len(entries) + 4
+    for tag, kind, count, packed in entries:
+        if len(packed) <= 4:
+            ifd += struct.pack(e + "HHL", tag, kind, count) + packed.ljust(4, b"\0")
+        else:
+            ifd += struct.pack(e + "HHLL", tag, kind, count, extra_at + len(extra))
+            extra += packed
+    block = header + ifd + struct.pack(e + "L", 0) + extra
+    damage = r.random()
+    if damage < 0.1:
+        block = block[: r.randint(0, len(block))]
+    elif damage < 0.15:
+        block = b"XX" + block[2:]
+    elif damage < 0.25:
+        flipped = bytearray(block)
+        flipped[r.randrange(len(flipped))] = r.randrange(256)
+        block = bytes(flipped)
+    return (b"Exif\x00\x00" if r.random() < 0.7 else b"") + block
+
+
+def _xmp(r: random.Random) -> bytes:
+    digit = r.choice("0123456789")
+    return r.choice(
+        [
+            f'<x:xmpmeta><rdf:Description tiff:Orientation="{digit}"/></x:xmpmeta>',
+            f"<tiff:Orientation>{digit}</tiff:Orientation>",
+            "<nothing/>",
+            f'tiff:Orientation= "{digit}"',
+        ]
+    ).encode()
+
+
+def _with_metadata(r: random.Random) -> tuple[str, bytes]:
+    """A small picture with no symmetry, so each orientation gives other
+    bytes, carrying random EXIF and XMP where its format keeps them."""
+    y, x = np.mgrid[0:23, 0:37]
+    pixels = np.stack([x * 7, y * 11, (x * 3 + y * 5) % 256], -1).astype(np.uint8)
+    picture = Image.fromarray(pixels)
+    exif = _tiff_block(r) if r.random() < 0.85 else None
+    xmp = _xmp(r) if r.random() < 0.5 else None
+    out = io.BytesIO()
+    kind = r.choice(["jpeg", "png", "webp"])
+    if kind == "jpeg":
+        options = {}
+        if exif is not None:
+            options["exif"] = exif if exif.startswith(b"Exif") else b"Exif\0\0" + exif
+        if xmp is not None:
+            options["xmp"] = xmp
+        picture.save(out, "JPEG", quality=95, **options)
+    elif kind == "webp":
+        options = {"exif": exif} if exif is not None else {}
+        if xmp is not None:
+            options["xmp"] = xmp
+        picture.save(out, "WEBP", lossless=True, **options)
+    else:
+        info = PngImagePlugin.PngInfo()
+        options = {}
+        where = r.choice(["eXIf", "raw profile", "none"])
+        if exif is not None and where == "eXIf":
+            options["exif"] = exif
+        if exif is not None and where == "raw profile":
+            hexed = exif.hex()
+            lines = "\n".join(hexed[i : i + 72] for i in range(0, len(hexed), 72))
+            text = f"\nexif\n{len(exif):8d}\n{lines}\n"
+            info.add_text("Raw profile type exif", text, zip=r.random() < 0.5)
+        if xmp is not None:
+            if r.random() < 0.5:
+                info.add_itxt("XML:com.adobe.xmp", xmp.decode(), zip=r.random() < 0.5)
+            else:
+                info.add_text("XML:com.adobe.xmp", xmp.decode(), zip=r.random() < 0.5)
+        picture.save(out, "PNG", pnginfo=info, **options)
+    return f"{kind} exif={exif!r} xmp={xmp!r}", out.getvalue()
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_orientation_is_the_backends_for_random_and_broken_metadata(seed):
+    r = random.Random(1000 + seed)
+    turned = 0
+    for _ in range(100):
+        name, data = _with_metadata(r)
+        with warnings.catch_warnings():
+            # Pillow warns about the broken blocks this makes on purpose.
+            warnings.simplefilter("ignore")
+            with Image.open(io.BytesIO(data)) as picture:
+                upright = np.asarray(exif_transposed(picture).convert("RGB"))
+        pixels, orientation = libpixlstash.decode(data, upright=True)
+        np.testing.assert_array_equal(pixels, upright, err_msg=name)
+        turned += orientation != 1
+    # The cases must turn pictures, or they test nothing.
+    assert turned > 10
+
+
+def test_read_takes_a_path_and_gives_what_decode_gives(tmp_path):
+    name, data = _encode(np.random.default_rng(1), random.Random(1))
+    path = tmp_path / "picture"
+    path.write_bytes(data)
+    pixels, orientation = libpixlstash.read(path)
+    expected, expected_orientation = libpixlstash.decode(data)
+    np.testing.assert_array_equal(pixels, expected, err_msg=name)
+    assert orientation == expected_orientation
+
+
+def test_a_missing_file_is_an_os_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        libpixlstash.read(tmp_path / "missing.jpg")
+
+
+def _jpeg_and_png() -> tuple[bytes, bytes]:
+    picture = _photo(np.random.default_rng(5), random.Random(5), 160, 120)
+    jpeg, png = io.BytesIO(), io.BytesIO()
+    picture.save(jpeg, "JPEG", quality=90)
+    picture.save(png, "PNG")
+    return jpeg.getvalue(), png.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["jpeg", "png"])
+@pytest.mark.parametrize("keep", [0.25, 0.5, 0.9])
+def test_a_truncated_picture_is_refused_as_pillow_refuses_it(kind, keep):
+    data = dict(zip(["jpeg", "png"], _jpeg_and_png()))[kind]
+    cut = data[: int(len(data) * keep)]
+    with pytest.raises(OSError):
+        _pillow_rgb(cut)
+    with pytest.raises(ValueError):
+        libpixlstash.decode(cut)
+
+
+@pytest.mark.parametrize("missing", [4, 12, 20])
+def test_a_png_cut_after_its_last_row_opens_as_in_pillow(missing):
+    """Pillow stops reading once every row is filled, so an interrupted
+    download that lost only the checksums and the end chunk still opens."""
+    cut = _jpeg_and_png()[1][:-missing]
+    pixels, _ = libpixlstash.decode(cut)
+    np.testing.assert_array_equal(pixels, _pillow_rgb(cut))
+
+
+def test_damaged_pixel_data_in_a_png_is_refused():
+    png = bytearray(_jpeg_and_png()[1])
+    png[png.index(b"IDAT") + 200] ^= 0x10
+    with pytest.raises(ValueError, match="CRC"):
+        libpixlstash.decode(bytes(png))
+
+
+def test_a_jpeg_with_damaged_scan_data_opens_as_in_pillow():
+    """libjpeg-turbo carries on past damaged scan data, and Pillow ignores
+    its warning. zune-jpeg's strict mode refuses such a file, so a complete
+    file is decoded again leniently. The pixels near the damage may differ
+    from libjpeg-turbo's; that is a known limit."""
+    jpeg = bytearray(_jpeg_and_png()[0])
+    scan = jpeg.index(b"\xff\xda")
+    opened = 0
+    for at in range(scan + 400, len(jpeg) - 2, 97):
+        damaged = bytearray(jpeg)
+        damaged[at] ^= 0x04
+        try:
+            _pillow_rgb(bytes(damaged))
+        except OSError:
+            continue
+        pixels, _ = libpixlstash.decode(bytes(damaged))
+        assert pixels.shape == (120, 160, 3)
+        opened += 1
+    assert opened > 5
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"GIF89a\x01\x00\x01\x00",
+        b"\x89PNG\r\n\x1a\n",
+        b"\xff\xd8\xff",
+        b"RIFF\0\0\0\0WEBPVP8 ",
+    ],
+    ids=["empty", "gif", "png-signature-only", "jpeg-soi-only", "webp-header-only"],
+)
+def test_other_or_empty_files_are_value_errors(data):
+    with pytest.raises(ValueError):
+        libpixlstash.decode(data)
+
+
+def test_a_picture_over_pillows_pixel_limit_is_refused_from_its_header():
+    """Pillow refuses more than twice MAX_IMAGE_PIXELS as a decompression
+    bomb. The header alone says so, before any pixel memory is taken."""
+    header = io.BytesIO()
+    Image.new("L", (1, 1)).save(header, "PNG")
+    data = bytearray(header.getvalue())
+    ihdr = data.index(b"IHDR")
+    data[ihdr + 4 : ihdr + 12] = struct.pack(">II", 20_000, 20_000)
+    data[ihdr + 17 : ihdr + 21] = struct.pack(">I", zlib.crc32(data[ihdr : ihdr + 17]))
+    with pytest.raises(ValueError, match="cannot be made"):
+        libpixlstash.decode(bytes(data))
