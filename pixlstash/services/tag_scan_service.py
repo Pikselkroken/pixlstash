@@ -23,7 +23,11 @@ rows. When a ``review_id`` is given the scan writes into that review session
   UNIQUE(picture_id, tag, source) and the audit trail both survive; the
   overwritten decision is snapshotted into ``prior_*`` so undo can restore it);
 * rows already belonging to *this* review are never touched - a refresh cannot
-  resurrect the review's own decided rows nor re-pend its own skips.
+  resurrect the review's own decided rows nor re-pend its own skips;
+* a pair is asked once, whichever of its two pictures is the suspect. The
+  answer sits on one picture's row, so without this a re-scan would insert the
+  other picture as a new suspect and ask the same pair in reverse (see
+  :func:`_load_answered`).
 
 Without a ``review_id`` (the legacy ``POST /tag_suggestions/scan`` path) a
 re-scan refreshes the evidence on existing ``PENDING`` rows **in place** - it is
@@ -46,7 +50,7 @@ neighbour vote. It writes through the same :func:`_write_suspects`, so the
 adopt / skip / re-parent rules above hold for both sources.
 
 Suggestion *kind* ("pair" for true versions of one shot vs "binary") is derived
-at read time (see :func:`pixlstash.services.review_service.derive_kind`) from
+at read time (see :func:`derive_kind`) from
 the pictures' ``stack_id`` and dhash - not stored - so legacy rows and
 re-parented rows get it uniformly.
 """
@@ -56,7 +60,8 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import numpy as np
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, or_
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -93,6 +98,10 @@ SOURCE = "near_neighbor"
 # about (see :func:`scan_boundary`).
 MODEL_SOURCE = "model"
 SOURCES = (SOURCE, MODEL_SOURCE)
+
+# A row in one of these holds no decision; every other status is an answer.
+UNDECIDED_STATUSES = ("PENDING", "SKIPPED")
+
 DEFAULT_BOUNDARY_LIMIT = 50
 MAX_BOUNDARY_LIMIT = 500
 
@@ -221,6 +230,99 @@ _LEGACY_REMOVE_THRESHOLD = 0.45
 # the uncut ranking's top 100 is the list the owner judged best (hand 94/98).
 # Matches the default ``limit`` of ``review_service.list_review_suggestions``.
 REVIEW_PAGE_SIZE = 100
+
+
+def derive_kind(
+    suspect: tuple[int | None, str | None] | None,
+    twin: tuple[int | None, str | None] | None,
+    *,
+    max_twin_hamming: int = DEFAULT_MAX_TWIN_HAMMING,
+) -> str:
+    """``"pair"`` when suspect and twin are versions of one shot, else ``"binary"``.
+
+    Versions of one shot = same :class:`PictureStack` (equal non-null
+    ``stack_id``) or dhash Hamming distance within ``max_twin_hamming`` bits.
+    Derived at read time (not stored) so legacy and re-parented rows are
+    classified uniformly; each argument is ``(stack_id, perceptual_hash)``.
+    """
+    if suspect is None or twin is None:
+        return "binary"
+    s_stack, s_hash = suspect
+    t_stack, t_hash = twin
+    if s_stack is not None and s_stack == t_stack:
+        return "pair"
+    if s_hash and t_hash:
+        try:
+            if hamming_distance(int(s_hash, 16), int(t_hash, 16)) <= max_twin_hamming:
+                return "pair"
+        except (ValueError, TypeError) as exc:
+            # A malformed/non-hex perceptual hash can't be compared; fall back to
+            # "binary" instead of silently swallowing it (no-silent-pass rule).
+            logger.debug(
+                "derive_kind: unparseable perceptual hash (suspect=%r, twin=%r): "
+                "%s; classifying pair as binary",
+                s_hash,
+                t_hash,
+                exc,
+            )
+    return "binary"
+
+
+def _load_answered(
+    session: Session, tag: str, review_id: int | None
+) -> tuple[set[int], set[frozenset[int]], set[int]]:
+    """What the rows for ``tag`` already ask or answer, seen from both sides.
+
+    Counts rows decided in any review, plus every row of this review (its
+    pending and skipped cards too, so the queue never holds one pair twice).
+    Without a review only decided rows count.
+
+    Returns:
+        ``(own, pairs, twins)``: the pictures with such a row of their own; the
+        unordered {picture, twin} pairs those rows cover; and the twins that
+        got an answer themselves. A twin has one when the decision wrote its
+        label (TWIN_FIXED, SWAPPED) or when the card was a "pair", whose four
+        answers all speak for both pictures. On a "binary" card the twin was
+        only evidence, so it may still come up against another picture.
+    """
+    counted = [TagSuggestion.status.not_in(UNDECIDED_STATUSES)]
+    if review_id is not None:
+        counted.append(TagSuggestion.review_id == review_id)
+    suspect, twin = aliased(Picture), aliased(Picture)
+    rows = session.exec(
+        select(
+            TagSuggestion.picture_id,
+            TagSuggestion.twin_picture_id,
+            TagSuggestion.status,
+            suspect.stack_id,
+            suspect.perceptual_hash,
+            twin.stack_id,
+            twin.perceptual_hash,
+        )
+        .join(suspect, suspect.id == TagSuggestion.picture_id)
+        .outerjoin(twin, twin.id == TagSuggestion.twin_picture_id)
+        .where(
+            TagSuggestion.tag == tag,
+            TagSuggestion.source == SOURCE,
+            or_(*counted),
+        )
+    ).all()
+    own: set[int] = set()
+    pairs: set[frozenset[int]] = set()
+    twins: set[int] = set()
+    for pic_id, twin_id, status, s_stack, s_hash, t_stack, t_hash in rows:
+        own.add(pic_id)
+        if twin_id is None:
+            continue
+        pairs.add(frozenset((pic_id, twin_id)))
+        if status in UNDECIDED_STATUSES:
+            continue
+        if (
+            status in ("TWIN_FIXED", "SWAPPED")
+            or derive_kind((s_stack, s_hash), (t_stack, t_hash)) == "pair"
+        ):
+            twins.add(twin_id)
+    return own, pairs, twins
 
 
 def scan_tag(
@@ -354,7 +456,7 @@ def scan_tag(
                         select(TagSuggestion.picture_id).where(
                             TagSuggestion.tag == tag,
                             TagSuggestion.source == SOURCE,
-                            TagSuggestion.status.not_in(["PENDING", "SKIPPED"]),
+                            TagSuggestion.status.not_in(UNDECIDED_STATUSES),
                         )
                     ).all()
                 )
@@ -625,6 +727,25 @@ def scan_tag(
                 }
             )
 
+    # Ask a pair once, from either side (see _load_answered). Before the dedupe,
+    # so a dropped half cannot win over the half that has the decided row. A
+    # picture with a row of its own is left to _write_suspects, which skips and
+    # counts it.
+    if not include_reviewed:
+        own, pairs, twins = vault.db.run_immediate_read_task(
+            _load_answered, tag, review_id
+        )
+        suspects = [
+            s
+            for s in suspects
+            if s["picture_id"] in own
+            or (
+                s["picture_id"] not in twins
+                and frozenset((s["picture_id"], s["twin_picture_id"])) not in pairs
+            )
+        ]
+        judged_ids |= twins
+
     # A mutually-disagreeing pair yields both a remove and an add suspect that are the
     # same review - keep one per pair so the queue doesn't show it twice.
     suspects = dedupe_by_pair(suspects)
@@ -787,7 +908,7 @@ def _write_suspects(
             # Never touch it: a refresh must not resurrect this review's own
             # decisions, nor re-pend a row it deliberately skipped.
             continue
-        if row.status in ("PENDING", "SKIPPED"):
+        if row.status in UNDECIDED_STATUSES:
             # Undecided (PENDING or SKIPPED - no decision was ever made) row
             # from the legacy global queue or a closed/legacy review. SKIPPED
             # adopts exactly like PENDING and is NOT prev_reviewed; only

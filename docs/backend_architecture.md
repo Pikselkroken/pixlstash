@@ -1279,6 +1279,18 @@ The legacy `POST /tag_suggestions/scan` queue and the zero-ground-truth
 confidence fallback are not filled. Comparisons against the vote in research
 should name it the "uncut ranking" and break its ties.
 
+**A pair is asked once, from either side (#4398).** A decision is stored on the
+suspect's row, but it can move the tag to the twin, and the next vote then ranks
+the twin (or a third version) as the suspect. So `scan_tag` calls `_load_answered`
+and drops a suspect that has no row of its own when its unordered {picture, twin}
+pair is already decided in any review or present in this one, or when its picture
+was itself answered as a twin: the decision wrote its label (`SWAPPED`,
+`TWIN_FIXED`), or the card was a "pair" (`derive_kind`), whose answers speak for
+both pictures. Those twins are kept off the page fill too. A twin of a "binary"
+card was only evidence and may still be asked against another picture.
+`include_reviewed` turns the rule off, and undo needs nothing extra because the
+rows are read at scan time.
+
 ### 6.1 Tag groups: a library-wide tag-name → group map (#2469)
 
 ```text
