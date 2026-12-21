@@ -5002,7 +5002,7 @@ function onPanEnd(event) {
 }
 
 function handleMediaDragStart(event) {
-  if (isZoomed.value) {
+  if (isZoomed.value || pressOnControls) {
     event.preventDefault();
     return;
   }
@@ -7262,14 +7262,23 @@ function handleVideoError(event) {
 // clip. Focus alone never moves it: a screen reader can put focus on the seek
 // bar with no key the page sees (WCAG F55). Focus that came by Tab stays on the
 // control until the pointer is on the clip again, so keyboard seeking works.
+//
+// A drag that starts on a control is the control's own drag, such as moving the
+// seek bar, and not a drag of the clip out of the lightbox. Chromium starts both,
+// and its drag of the clip ends the seek. The page cannot see where the press
+// landed, but a press on a control fires a media event before the pointer moves
+// on, and a press on the picture does not.
 let pointerOnClip = false;
+let pressOnControls = false;
 
-function notePointerOnClip() {
+function notePointerOnClip(event) {
   pointerOnClip = true;
+  if (event.buttons === 0) pressOnControls = false;
 }
 
 function notePointerOffClip() {
   pointerOnClip = false;
+  pressOnControls = false;
 }
 
 function noteTabFocus(event) {
@@ -7278,6 +7287,7 @@ function noteTabFocus(event) {
 
 function takeKeysFromVideoControls(event) {
   const video = event.currentTarget;
+  if (pointerOnClip) pressOnControls = true;
   if (!pointerOnClip || document.activeElement !== video) return;
   video.focus({ preventScroll: true });
 }

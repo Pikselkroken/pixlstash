@@ -311,7 +311,13 @@ describe("keys after a click on the clip's controls", () => {
     return { w, video, refocus };
   }
 
-  const pointerOn = (video) => video.dispatchEvent(new Event("pointermove", { bubbles: true }));
+  const pointerOn = (video, buttons = 0) =>
+    video.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons }));
+  const dragStart = (video) => {
+    const drag = new Event("dragstart", { bubbles: true, cancelable: true });
+    video.dispatchEvent(drag);
+    return drag;
+  };
 
   it("takes focus back after a press on a control under the pointer", async () => {
     const { video, refocus } = await focusedClip();
@@ -361,6 +367,26 @@ describe("keys after a click on the clip's controls", () => {
     await settle();
     expect(press.defaultPrevented).toBe(false);
     expect(w.find(".lightbox-shell").classes()).not.toContain("chrome-hidden");
+  });
+
+  it("lets a drag that starts on a control move the control, not the clip", async () => {
+    const { video } = await focusedClip();
+    pointerOn(video);
+    video.dispatchEvent(new Event("seeking"));
+    pointerOn(video, 1);
+    expect(dragStart(video).defaultPrevented).toBe(true);
+  });
+
+  it("still lets a drag on the picture carry the clip out", async () => {
+    const { video } = await focusedClip();
+    pointerOn(video);
+    pointerOn(video, 1);
+    expect(dragStart(video).defaultPrevented).toBe(false);
+
+    video.dispatchEvent(new Event("seeking"));
+    pointerOn(video);
+    pointerOn(video, 1);
+    expect(dragStart(video).defaultPrevented).toBe(false);
   });
 
   it("does not pull focus to a clip that does not have it", async () => {
