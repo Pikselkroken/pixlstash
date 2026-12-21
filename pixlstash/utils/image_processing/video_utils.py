@@ -299,6 +299,7 @@ class VideoUtils:
         (1904-01-01 UTC) to a timezone-aware UTC datetime. Top-level boxes are
         stepped over by their size, so the media data is never read as a
         header, and a file that is not a movie has no ``moov`` box to find.
+        The first ``moov`` is the one read, as ffmpeg does and as the tags are.
 
         Args:
             data: Raw file bytes.
@@ -306,12 +307,22 @@ class VideoUtils:
         Returns:
             UTC datetime if found, or None if no valid timestamp is present.
         """
-        moov = dict(_boxes(memoryview(data))).get(b"moov", b"")
+        moov = next(
+            (box for kind, box in _boxes(memoryview(data)) if kind == b"moov"), b""
+        )
         header = dict(_boxes(moov)).get(b"mvhd")
-        if header is None or header[0] not in (0, 1):
+        if header is None:
             return None
         # [version:1][flags:3][creation_time:4, or 8 in version 1]
-        seconds = struct.unpack_from(">Q" if header[0] == 1 else ">I", header, 4)[0]
+        width = {0: 4, 1: 8}.get(header[0]) if header else None
+        if width is None or len(header) < 4 + width:
+            logger.warning(
+                "Not dating a movie from its damaged header: %d bytes, version %s",
+                len(header),
+                header[0] if header else None,
+            )
+            return None
+        seconds = int.from_bytes(header[4 : 4 + width], "big")
         if seconds == 0:
             return None  # Not recorded.
         return _MP4_EPOCH + timedelta(seconds=seconds)
