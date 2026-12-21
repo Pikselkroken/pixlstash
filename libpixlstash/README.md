@@ -111,13 +111,33 @@ Memory is bounded where a small file could ask for much of it:
   as Pillow's does, and the task reads it again later. The pixels and the
   upright turn's copy are reserved in a way that can fail. `zune-jpeg` and
   `image-webp` allocate their own working memory with no way to fail, so
-  that memory is reserved and given back first: up to six bytes a pixel for
-  a progressive JPEG's coefficients, four for lossy WebP, eight for
-  lossless or animated WebP. That is a check, not a guarantee: memory
-  another thread takes in between can still stop the process.
-- A panic in the crate is a bug. In `read`, `decode` and the processing
-  chains it becomes a `RuntimeError` for that picture, so the rest of a
-  batch still finishes and `except Exception` catches it.
+  that memory is reserved and given back first. Per pixel: two bytes for
+  each component of a progressive JPEG (six for RGB, eight for CMYK), four
+  for each component of a baseline JPEG whose components come in separate
+  scans, four for lossy WebP without alpha, and eight for WebP with alpha,
+  lossless or animated. That is a check, not a guarantee: memory another
+  thread takes in between can still stop the process. A decode that needs
+  more than 256 MiB waits for any other such decode, so two large pictures
+  do not pass the check together and then both allocate.
+- Where to expect `MemoryError`: under a process memory limit such as
+  `RLIMIT_AS`, and on Windows, where memory is committed when it is
+  reserved. On Linux and macOS without a limit, reserving rarely fails, and
+  the system stops a process that runs out instead. A container's memory
+  limit works that way too. Pillow behaves the same.
+- A VP8 frame whose own header gives another size than its picture, or its
+  animation frame, is refused before it is decoded, as libwebp refuses it.
+  The VP8 decoder would size its planes from that header.
+- A panic in the crate is a bug. Every function and method of the module
+  turns it into `libpixlstash.InternalError`, a `RuntimeError`, so
+  `except Exception` catches it and a caller can tell it from a model's
+  failure. In the processing chains it fails only that picture.
+
+One known hole, not yet closed: `image-webp` builds every Huffman group of
+a lossless WebP up to the highest one the picture names, where libwebp
+builds only those it uses. A 3.8 MB lossless WebP of one pixel can name
+65,536 groups and take about 670 MB, which no check here foresees. The fix
+belongs in `image-webp`. Until it is made, the backend must send WebP files
+with a lossless part (a `VP8L` chunk, or alpha) to Pillow, not here.
 
 Known limits, all on damaged files:
 

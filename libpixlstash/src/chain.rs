@@ -442,8 +442,6 @@ fn unit(vector: Vec<f32>) -> Vec<f32> {
         .collect()
 }
 
-/// `work(i)` for every `i` below `n`, on `workers` threads (at least one, at
-/// most `n`), in order of `i`.
 /// Run one picture's work, turning a panic into [`ChainError::Panic`], so a
 /// bug met on one picture fails that picture and not the whole batch.
 ///
@@ -451,7 +449,7 @@ fn unit(vector: Vec<f32>) -> Vec<f32> {
 /// holds outlives it except a model's session, whose lock recovers from
 /// poisoning: ONNX Runtime does not run Rust code, so a panic cannot leave it
 /// half way through a call.
-fn guarded<T>(work: impl FnOnce() -> Result<T, ChainError>) -> Result<T, ChainError> {
+pub(crate) fn guarded<T>(work: impl FnOnce() -> Result<T, ChainError>) -> Result<T, ChainError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
         .unwrap_or_else(|payload| Err(ChainError::Panic(panic_message(payload.as_ref()))))
 }
@@ -465,6 +463,8 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "a panic with no message".to_string())
 }
 
+/// `work(i)` for every `i` below `n`, on `workers` threads (at least one, at
+/// most `n`), in order of `i`.
 fn parallel_map<T, F>(n: usize, workers: usize, work: F) -> Vec<T>
 where
     T: Send,

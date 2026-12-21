@@ -25,11 +25,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
+use pyo3::create_exception;
 use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-use crate::chain::{ChainError, ClipImage, Wd14, panic_message};
+use crate::chain::{ChainError, ClipImage, Wd14, guarded, panic_message};
 use crate::decode::DecodeError;
 use crate::image::{Image, ImageError, ImageView, check_size};
 use crate::runtime::{self, ModelError};
@@ -125,23 +126,25 @@ fn resize_pillow<'py>(
     height: usize,
     filter: &str,
 ) -> PyResult<Bound<'py, PyArrayDyn<u8>>> {
-    let nearest = filter.eq_ignore_ascii_case("nearest");
-    let filter = if nearest {
-        None
-    } else {
-        Some(
-            pillow::Filter::from_name(filter)
-                .ok_or_else(|| PyValueError::new_err(format!("unknown filter {filter:?}")))?,
-        )
-    };
-    let (img, axis) = to_image(&image)?;
-    let out = py
-        .detach(|| match filter {
-            Some(filter) => pillow::resize(img.view(), width, height, filter),
-            None => pillow::resize_nearest(img.view(), width, height),
-        })
-        .map_err(value_error)?;
-    to_array(py, out, axis)
+    no_panic(|| {
+        let nearest = filter.eq_ignore_ascii_case("nearest");
+        let filter = if nearest {
+            None
+        } else {
+            Some(
+                pillow::Filter::from_name(filter)
+                    .ok_or_else(|| PyValueError::new_err(format!("unknown filter {filter:?}")))?,
+            )
+        };
+        let (img, axis) = to_image(&image)?;
+        let out = py
+            .detach(|| match filter {
+                Some(filter) => pillow::resize(img.view(), width, height, filter),
+                None => pillow::resize_nearest(img.view(), width, height),
+            })
+            .map_err(value_error)?;
+        to_array(py, out, axis)
+    })
 }
 
 /// Resize as ``cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)``.
@@ -152,21 +155,33 @@ fn resize_area<'py>(
     width: usize,
     height: usize,
 ) -> PyResult<Bound<'py, PyArrayDyn<u8>>> {
-    let (img, axis) = to_image(&image)?;
-    let out = py
-        .detach(|| opencv::resize_area(img.view(), width, height))
-        .map_err(value_error)?;
-    to_array(py, out, axis)
+    no_panic(|| {
+        let (img, axis) = to_image(&image)?;
+        let out = py
+            .detach(|| opencv::resize_area(img.view(), width, height))
+            .map_err(value_error)?;
+        to_array(py, out, axis)
+    })
 }
 
-/// A `RuntimeError` for a panic in this crate, so a caller's
-/// `except Exception` catches it. PyO3 would raise `PanicException`, which
-/// derives from `BaseException`.
+create_exception!(
+    libpixlstash,
+    InternalError,
+    PyRuntimeError,
+    "A bug in libpixlstash, met on this input. A ``RuntimeError``, so \
+     ``except Exception`` catches it; its own class, so a caller can tell it \
+     from a model's failure."
+);
+
+/// An [`InternalError`] for a panic in this crate. PyO3 would raise
+/// `PanicException`, which derives from `BaseException`, so a caller's
+/// `except Exception` would not catch it.
 fn panic_error(message: &str) -> PyErr {
-    PyRuntimeError::new_err(format!("libpixlstash failed: {message}"))
+    InternalError::new_err(format!("libpixlstash failed: {message}"))
 }
 
-/// Run `work`, turning a panic into [`panic_error`].
+/// Run `work`, turning a panic into [`panic_error`]. Every function and
+/// method of the module runs its body in this.
 fn no_panic<T>(work: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
         .unwrap_or_else(|payload| Err(panic_error(&panic_message(payload.as_ref()))))
@@ -197,12 +212,14 @@ fn decode<'py>(
     data: Bound<'py, PyBytes>,
     upright: bool,
 ) -> PyResult<(Bound<'py, PyArrayDyn<u8>>, u16)> {
-    let bytes = data.as_bytes();
-    let (image, orientation) =
-        py.detach(|| no_panic(|| decode_one(bytes, upright).map_err(decode_error)))?;
-    // rust-numpy panics when numpy cannot be imported, for one, which a
-    // process short of memory meets here.
-    Ok((no_panic(|| to_array(py, image, true))?, orientation))
+    no_panic(|| {
+        let bytes = data.as_bytes();
+        let (image, orientation) =
+            py.detach(|| decode_one(bytes, upright).map_err(decode_error))?;
+        // rust-numpy panics when numpy cannot be imported, for one, which a
+        // process short of memory meets here.
+        Ok((to_array(py, image, true)?, orientation))
+    })
 }
 
 /// [`decode`] for a file, read without the GIL.
@@ -216,15 +233,15 @@ fn read<'py>(
     path: PathBuf,
     upright: bool,
 ) -> PyResult<(Bound<'py, PyArrayDyn<u8>>, u16)> {
-    let (image, orientation) = py.detach(|| {
-        no_panic(|| {
+    no_panic(|| {
+        let (image, orientation) = py.detach(|| -> PyResult<(Image, u16)> {
             let bytes = crate::decode::read_file(&path)?;
             decode_one(&bytes, upright).map_err(decode_error)
-        })
-    })?;
-    // rust-numpy panics when numpy cannot be imported, for one, which a
-    // process short of memory meets here.
-    Ok((no_panic(|| to_array(py, image, true))?, orientation))
+        })?;
+        // rust-numpy panics when numpy cannot be imported, for one, which a
+        // process short of memory meets here.
+        Ok((to_array(py, image, true)?, orientation))
+    })
 }
 
 fn decode_one(bytes: &[u8], upright: bool) -> Result<(Image, u16), DecodeError> {
@@ -246,11 +263,13 @@ fn exif_transpose<'py>(
     image: Bound<'py, PyAny>,
     orientation: u16,
 ) -> PyResult<Bound<'py, PyArrayDyn<u8>>> {
-    let (img, axis) = to_image(&image)?;
-    let out = py
-        .detach(|| orient::exif_transpose(img.view(), orientation))
-        .map_err(value_error)?;
-    to_array(py, out, axis)
+    no_panic(|| {
+        let (img, axis) = to_image(&image)?;
+        let out = py
+            .detach(|| orient::exif_transpose(img.view(), orientation))
+            .map_err(value_error)?;
+        to_array(py, out, axis)
+    })
 }
 
 /// CLIP's preprocessing: a ``float32`` array of shape ``(3, 224, 224)``.
@@ -265,12 +284,14 @@ fn clip_preprocess<'py>(
     image: Bound<'py, PyAny>,
     nearest: bool,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
-    let (img, _) = to_image(&image)?;
-    let out = py
-        .detach(|| preprocess::clip_preprocess(img.view(), nearest))
-        .map_err(value_error)?;
-    let side = preprocess::CLIP_IMAGE_SIZE;
-    to_float_array(py, out, vec![3, side, side])
+    no_panic(|| {
+        let (img, _) = to_image(&image)?;
+        let out = py
+            .detach(|| preprocess::clip_preprocess(img.view(), nearest))
+            .map_err(value_error)?;
+        let side = preprocess::CLIP_IMAGE_SIZE;
+        to_float_array(py, out, vec![3, side, side])
+    })
 }
 
 /// WD14's preprocessing of an RGB image: a ``float32`` BGR array of shape
@@ -282,11 +303,13 @@ fn wd14_preprocess<'py>(
     image: Bound<'py, PyAny>,
     size: usize,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
-    let (img, _) = to_image(&image)?;
-    let out = py
-        .detach(|| preprocess::wd14_preprocess(img.view(), size))
-        .map_err(value_error)?;
-    to_float_array(py, out, vec![size, size, 3])
+    no_panic(|| {
+        let (img, _) = to_image(&image)?;
+        let out = py
+            .detach(|| preprocess::wd14_preprocess(img.view(), size))
+            .map_err(value_error)?;
+        to_float_array(py, out, vec![size, size, 3])
+    })
 }
 
 /// The thread count for a batch of `n` pictures: `threads` if given, else
@@ -423,19 +446,21 @@ fn clip_preprocess_batch<'py>(
     nearest: Option<Vec<bool>>,
     threads: Option<usize>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
-    let nearest = nearest.unwrap_or_else(|| vec![false; images.len()]);
-    if nearest.len() != images.len() {
-        return Err(PyValueError::new_err(format!(
-            "{} pictures but {} nearest flags",
-            images.len(),
-            nearest.len()
-        )));
-    }
-    let side = preprocess::CLIP_IMAGE_SIZE;
-    let out = run_batch(py, &images, 3 * side * side, threads, |i, img| {
-        preprocess::clip_preprocess(img, nearest[i])
-    })?;
-    to_float_array(py, out, vec![images.len(), 3, side, side])
+    no_panic(|| {
+        let nearest = nearest.unwrap_or_else(|| vec![false; images.len()]);
+        if nearest.len() != images.len() {
+            return Err(PyValueError::new_err(format!(
+                "{} pictures but {} nearest flags",
+                images.len(),
+                nearest.len()
+            )));
+        }
+        let side = preprocess::CLIP_IMAGE_SIZE;
+        let out = run_batch(py, &images, 3 * side * side, threads, |i, img| {
+            preprocess::clip_preprocess(img, nearest[i])
+        })?;
+        to_float_array(py, out, vec![images.len(), 3, side, side])
+    })
 }
 
 /// [`wd14_preprocess`] for many RGB pictures: a ``float32`` array of shape
@@ -448,11 +473,13 @@ fn wd14_preprocess_batch<'py>(
     size: usize,
     threads: Option<usize>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
-    check_size(size, size).map_err(value_error)?;
-    let out = run_batch(py, &images, size * size * 3, threads, |_, img| {
-        preprocess::wd14_preprocess(img, size)
-    })?;
-    to_float_array(py, out, vec![images.len(), size, size, 3])
+    no_panic(|| {
+        check_size(size, size).map_err(value_error)?;
+        let out = run_batch(py, &images, size * size * 3, threads, |_, img| {
+            preprocess::wd14_preprocess(img, size)
+        })?;
+        to_float_array(py, out, vec![images.len(), size, size, 3])
+    })
 }
 
 fn model_error(err: ModelError) -> PyErr {
@@ -463,8 +490,8 @@ fn model_error(err: ModelError) -> PyErr {
 /// its errno) for a file that cannot be read, so a caller can tell a missing
 /// drive from a damaged picture; a `ValueError` for a picture that does not
 /// decode or cannot be prepared; a `MemoryError` for a picture there is no
-/// memory for; a `RuntimeError` for a failed model, or for a bug in this
-/// crate met on that picture.
+/// memory for; a `RuntimeError` for a failed model; an [`InternalError`], a
+/// `RuntimeError` too, for a bug in this crate met on that picture.
 fn chain_error(py: Python<'_>, err: ChainError) -> Py<PyAny> {
     let err = match err {
         ChainError::Read(e) => PyErr::from(e),
@@ -483,7 +510,7 @@ fn chain_error(py: Python<'_>, err: ChainError) -> Py<PyAny> {
 /// ``onnxruntime/capi/`` holds it.
 #[pyfunction]
 fn load_onnxruntime(py: Python<'_>, library: PathBuf) -> PyResult<()> {
-    py.detach(|| runtime::load(&library)).map_err(model_error)
+    no_panic(|| py.detach(|| runtime::load(&library)).map_err(model_error))
 }
 
 /// CLIP's visual model, from a picture's file to its unit-length embedding,
@@ -502,13 +529,15 @@ impl ClipImageModel {
     #[new]
     #[pyo3(signature = (path, threads = None))]
     fn new(py: Python<'_>, path: PathBuf, threads: Option<usize>) -> PyResult<Self> {
-        if threads == Some(0) {
-            return Err(PyValueError::new_err("threads must be at least 1"));
-        }
-        let inner = py
-            .detach(|| ClipImage::open(&path, threads))
-            .map_err(model_error)?;
-        Ok(ClipImageModel { inner })
+        no_panic(|| {
+            if threads == Some(0) {
+                return Err(PyValueError::new_err("threads must be at least 1"));
+            }
+            let inner = py
+                .detach(|| ClipImage::open(&path, threads))
+                .map_err(model_error)?;
+            Ok(ClipImageModel { inner })
+        })
     }
 
     /// The embeddings of the pictures in ``paths``, read as stored (or
@@ -526,22 +555,24 @@ impl ClipImageModel {
         workers: Option<usize>,
         upright: bool,
     ) -> PyResult<(Bound<'py, PyArrayDyn<f32>>, Bound<'py, PyDict>)> {
-        let n = paths.len();
-        let workers = batch_threads(workers, n)?;
-        let results = py.detach(|| self.inner.embed_files(&paths, workers, upright));
-        let dims = ClipImage::DIMENSIONS;
-        let mut vectors = Vec::with_capacity(n * dims);
-        let errors = PyDict::new(py);
-        for (i, result) in results.into_iter().enumerate() {
-            match result {
-                Ok(vector) => vectors.extend(vector),
-                Err(err) => {
-                    vectors.extend(std::iter::repeat_n(f32::NAN, dims));
-                    errors.set_item(i, chain_error(py, err))?;
+        no_panic(|| {
+            let n = paths.len();
+            let workers = batch_threads(workers, n)?;
+            let results = py.detach(|| self.inner.embed_files(&paths, workers, upright));
+            let dims = ClipImage::DIMENSIONS;
+            let mut vectors = Vec::with_capacity(n * dims);
+            let errors = PyDict::new(py);
+            for (i, result) in results.into_iter().enumerate() {
+                match result {
+                    Ok(vector) => vectors.extend(vector),
+                    Err(err) => {
+                        vectors.extend(std::iter::repeat_n(f32::NAN, dims));
+                        errors.set_item(i, chain_error(py, err))?;
+                    }
                 }
             }
-        }
-        Ok((to_float_array(py, vectors, vec![n, dims])?, errors))
+            Ok((to_float_array(py, vectors, vec![n, dims])?, errors))
+        })
     }
 }
 
@@ -570,13 +601,15 @@ impl Wd14Model {
         tags: PathBuf,
         threads: Option<usize>,
     ) -> PyResult<Self> {
-        if threads == Some(0) {
-            return Err(PyValueError::new_err("threads must be at least 1"));
-        }
-        let inner = py
-            .detach(|| Wd14::open(&model, &tags, threads))
-            .map_err(model_error)?;
-        Ok(Wd14Model { inner })
+        no_panic(|| {
+            if threads == Some(0) {
+                return Err(PyValueError::new_err("threads must be at least 1"));
+            }
+            let inner = py
+                .detach(|| Wd14::open(&model, &tags, threads))
+                .map_err(model_error)?;
+            Ok(Wd14Model { inner })
+        })
     }
 
     /// The general tags' names as the tag file gives them, in the order of
@@ -600,25 +633,27 @@ impl Wd14Model {
         paths: Vec<PathBuf>,
         workers: Option<usize>,
     ) -> PyResult<(Bound<'py, PyArrayDyn<f32>>, Bound<'py, PyDict>)> {
-        let n = paths.len();
-        let workers = batch_threads(workers, n)?;
-        let results = py.detach(|| self.inner.probabilities_files(&paths, workers));
-        let tags = self.inner.general_tags().len();
-        let mut values = Vec::new();
-        values
-            .try_reserve_exact(n * tags)
-            .map_err(|e| PyMemoryError::new_err(format!("{n} pictures of {tags} tags: {e}")))?;
-        let errors = PyDict::new(py);
-        for (i, result) in results.into_iter().enumerate() {
-            match result {
-                Ok(row) => values.extend(row),
-                Err(err) => {
-                    values.extend(std::iter::repeat_n(f32::NAN, tags));
-                    errors.set_item(i, chain_error(py, err))?;
+        no_panic(|| {
+            let n = paths.len();
+            let workers = batch_threads(workers, n)?;
+            let results = py.detach(|| self.inner.probabilities_files(&paths, workers));
+            let tags = self.inner.general_tags().len();
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(n * tags)
+                .map_err(|e| PyMemoryError::new_err(format!("{n} pictures of {tags} tags: {e}")))?;
+            let errors = PyDict::new(py);
+            for (i, result) in results.into_iter().enumerate() {
+                match result {
+                    Ok(row) => values.extend(row),
+                    Err(err) => {
+                        values.extend(std::iter::repeat_n(f32::NAN, tags));
+                        errors.set_item(i, chain_error(py, err))?;
+                    }
                 }
             }
-        }
-        Ok((to_float_array(py, values, vec![n, tags])?, errors))
+            Ok((to_float_array(py, values, vec![n, tags])?, errors))
+        })
     }
 
     /// The tags of the pictures in ``paths``, as the tagging task stores
@@ -637,27 +672,31 @@ impl Wd14Model {
         exclude: Vec<String>,
         workers: Option<usize>,
     ) -> PyResult<(Vec<PictureTags>, Bound<'py, PyDict>)> {
-        let workers = batch_threads(workers, paths.len())?;
-        let exclude: HashSet<String> = exclude.into_iter().collect();
-        let results = py.detach(|| {
-            self.inner
-                .probabilities_files(&paths, workers)
-                .into_iter()
-                .map(|r| r.map(|p| self.inner.tags(&p, threshold, &exclude)))
-                .collect::<Vec<_>>()
-        });
-        let errors = PyDict::new(py);
-        let mut tags = Vec::with_capacity(results.len());
-        for (i, result) in results.into_iter().enumerate() {
-            match result {
-                Ok(picked) => tags.push(Some(picked)),
-                Err(err) => {
-                    tags.push(None);
-                    errors.set_item(i, chain_error(py, err))?;
+        no_panic(|| {
+            let workers = batch_threads(workers, paths.len())?;
+            let exclude: HashSet<String> = exclude.into_iter().collect();
+            let results = py.detach(|| {
+                self.inner
+                    .probabilities_files(&paths, workers)
+                    .into_iter()
+                    .map(|r| {
+                        r.and_then(|p| guarded(|| Ok(self.inner.tags(&p, threshold, &exclude))))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let errors = PyDict::new(py);
+            let mut tags = Vec::with_capacity(results.len());
+            for (i, result) in results.into_iter().enumerate() {
+                match result {
+                    Ok(picked) => tags.push(Some(picked)),
+                    Err(err) => {
+                        tags.push(None);
+                        errors.set_item(i, chain_error(py, err))?;
+                    }
                 }
             }
-        }
-        Ok((tags, errors))
+            Ok((tags, errors))
+        })
     }
 }
 
@@ -665,6 +704,7 @@ impl Wd14Model {
 #[pymodule]
 fn libpixlstash(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add("InternalError", m.py().get_type::<InternalError>())?;
     m.add_function(wrap_pyfunction!(decode, m)?)?;
     m.add_function(wrap_pyfunction!(load_onnxruntime, m)?)?;
     m.add_class::<ClipImageModel>()?;

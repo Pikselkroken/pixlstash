@@ -23,6 +23,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 use crate::exif;
 use crate::image::{ImageError, check_size};
@@ -146,6 +147,21 @@ fn ensure_free(len: usize, what: &str) -> Result<(), DecodeError> {
         other => other,
     })?;
     Ok(())
+}
+
+/// A decode that needs more than this takes [`LARGE_DECODES`] first.
+const LARGE_DECODE_BYTES: usize = 256 << 20;
+
+/// Held while a large picture is checked and decoded. [`ensure_free`]
+/// checks the memory one decode needs; without this, several threads could
+/// each pass the check and then all allocate. Smaller pictures run side by
+/// side.
+static LARGE_DECODES: Mutex<()> = Mutex::new(());
+
+/// [`LARGE_DECODES`], for a decode that needs `bytes` in all; nothing for a
+/// smaller one.
+fn large_decode(bytes: usize) -> Option<MutexGuard<'static, ()>> {
+    (bytes > LARGE_DECODE_BYTES).then(|| LARGE_DECODES.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Bytes a decoder may need beyond the output: `bytes_per_pixel` for each
@@ -277,19 +293,60 @@ fn decode_jpeg_with(data: &[u8], strict: bool) -> Result<Image, DecodeError> {
     let size = decoder
         .output_buffer_size()
         .ok_or_else(|| corrupt("the picture is too large"))?;
-    let mut pixels = zeroed(size)?;
     // A progressive picture is held as 16-bit coefficients for each
-    // component until its last scan. A baseline one needs a row of blocks.
+    // component until its last scan. A baseline one whose components come
+    // in separate scans is held as 32-bit coefficients. A baseline one with
+    // every component in its first scan needs a row of blocks.
     let info = decoder.info().ok_or_else(|| corrupt("no frame header"))?;
-    if info.sof.is_progressive() {
-        let components = usize::from(info.components);
-        ensure_free(
-            working_memory(width, height, 2 * components),
-            "a progressive JPEG's coefficients",
-        )?;
+    let components = usize::from(info.components);
+    let (bytes_per_component, what) = if info.sof.is_progressive() {
+        (2, "a progressive JPEG's coefficients")
+    } else if first_scan_components(data).is_some_and(|n| n < components) {
+        (4, "a multi-scan JPEG's coefficients")
+    } else {
+        (0, "")
+    };
+    let working = working_memory(width, height, bytes_per_component * components);
+    let _large = large_decode(size.saturating_add(working));
+    let mut pixels = zeroed(size)?;
+    if working > 0 {
+        ensure_free(working, what)?;
     }
-    decoder.decode_into(&mut pixels).map_err(corrupt)?;
+    decoder.decode_into(&mut pixels).map_err(jpeg_error)?;
     Ok(Image::new(width, height, 3, pixels)?)
+}
+
+/// `zune-jpeg`'s error as a [`DecodeError`]. Where it could not allocate
+/// its coefficients it says so in words, and that is
+/// [`DecodeError::OutOfMemory`], which the task retries, not a damaged file.
+fn jpeg_error(error: zune_jpeg::errors::DecodeErrors) -> DecodeError {
+    match error {
+        zune_jpeg::errors::DecodeErrors::FormatStatic(message)
+            if message.starts_with("Could not allocate") =>
+        {
+            DecodeError::OutOfMemory(message.to_string())
+        }
+        other => corrupt(other),
+    }
+}
+
+/// The number of components the first scan holds, if the segments up to it
+/// can be walked.
+fn first_scan_components(data: &[u8]) -> Option<usize> {
+    let mut at = 2; // after SOI
+    while at + 4 <= data.len() {
+        if data[at] != 0xFF {
+            return None;
+        }
+        match data[at + 1] {
+            0xFF => at += 1, // fill byte
+            0xDA => return data.get(at + 4).map(|&n| usize::from(n)),
+            0x01 | 0xD0..=0xD8 => at += 2,
+            0xD9 => return None,
+            _ => at += 2 + usize::from(u16::from_be_bytes([data[at + 2], data[at + 3]])),
+        }
+    }
+    None
 }
 
 /// Whether an end-of-image marker follows the first scan. In scan data a
@@ -452,18 +509,19 @@ fn decode_webp(data: &[u8]) -> Result<Image, DecodeError> {
     let (width, height) = decoder.dimensions();
     let (width, height) = (width as usize, height as usize);
     check_size(width, height)?;
+    check_vp8_frame_sizes(data, width, height)?;
     let size = decoder
         .output_buffer_size()
         .ok_or_else(|| corrupt("the picture is too large"))?;
+    // Lossy decoding without alpha keeps its planes: under four bytes a
+    // pixel. Alpha is decoded as a lossless picture beside them, lossless
+    // decoding keeps its own copy of the pixels and of each transform's
+    // output, and an animation a canvas and a frame: up to eight.
+    let lossy = decoder.is_lossy() && !decoder.has_alpha() && !decoder.is_animated();
+    let working = working_memory(width, height, if lossy { 4 } else { 8 });
+    let _large = large_decode(size.saturating_add(working));
     let mut buffer = zeroed(size)?;
-    // Lossless decoding keeps its own copy of the pixels and of each
-    // transform's output, and an animation a canvas and a frame: up to
-    // eight bytes a pixel. Lossy decoding keeps its planes and the alpha.
-    let lossy = decoder.is_lossy() && !decoder.is_animated();
-    ensure_free(
-        working_memory(width, height, if lossy { 4 } else { 8 }),
-        "the WebP decoder's working memory",
-    )?;
+    ensure_free(working, "the WebP decoder's working memory")?;
     decoder.read_image(&mut buffer).map_err(corrupt)?;
     if decoder.has_alpha() {
         let mut rgb = with_capacity(width * height * 3)?;
@@ -474,9 +532,78 @@ fn decode_webp(data: &[u8]) -> Result<Image, DecodeError> {
     }
 }
 
+/// Refuse a VP8 frame whose own header gives another size than the picture,
+/// or the animation frame, it sits in. The VP8 decoder sizes its planes from
+/// that header and compares the sizes only after decoding, so a file of a
+/// few hundred bytes could make it allocate 400 MB. libwebp refuses these
+/// files, and so does Pillow.
+fn check_vp8_frame_sizes(data: &[u8], width: usize, height: usize) -> Result<(), DecodeError> {
+    for (kind, body) in riff_chunks(data.get(12..).unwrap_or_default()) {
+        match kind {
+            b"VP8 " => check_vp8_frame(body, width, height)?,
+            b"ANMF" if body.len() >= 16 => {
+                let side = |at: usize| {
+                    1 + usize::from(body[at])
+                        + (usize::from(body[at + 1]) << 8)
+                        + (usize::from(body[at + 2]) << 16)
+                };
+                let (frame_width, frame_height) = (side(6), side(9));
+                for (kind, frame) in riff_chunks(&body[16..]) {
+                    if kind == b"VP8 " {
+                        check_vp8_frame(frame, frame_width, frame_height)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// See [`check_vp8_frame_sizes`]. A frame too short to say its size, or not
+/// a key frame, is left to the decoder, which refuses it.
+fn check_vp8_frame(body: &[u8], width: usize, height: usize) -> Result<(), DecodeError> {
+    let (Some(tag), Some(sizes)) = (body.first(), body.get(6..10)) else {
+        return Ok(());
+    };
+    if tag & 1 != 0 || body[3..6] != [0x9D, 0x01, 0x2A] {
+        return Ok(());
+    }
+    let frame_width = usize::from(u16::from_le_bytes([sizes[0], sizes[1]]) & 0x3FFF);
+    let frame_height = usize::from(u16::from_le_bytes([sizes[2], sizes[3]]) & 0x3FFF);
+    if (frame_width, frame_height) == (width, height) {
+        Ok(())
+    } else {
+        Err(corrupt(format!(
+            "a VP8 frame of {frame_width}x{frame_height} in a {width}x{height} picture or frame"
+        )))
+    }
+}
+
+/// The chunks of a RIFF body, as (kind, data), up to the first that does not
+/// fit.
+fn riff_chunks(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let kind = data.get(..4)?;
+        let len = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?) as usize;
+        let body = data.get(8..8usize.checked_add(len)?)?;
+        data = data.get(8 + len + (len & 1)..).unwrap_or_default();
+        Some((kind, body))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jpeg_coefficient_buffer_that_cannot_be_had_is_out_of_memory() {
+        use zune_jpeg::errors::DecodeErrors;
+        let short = DecodeErrors::FormatStatic("Could not allocate baseline coefficient buffer");
+        assert!(matches!(jpeg_error(short), DecodeError::OutOfMemory(_)));
+        let damaged = DecodeErrors::FormatStatic("Bad Huffman table");
+        assert!(matches!(jpeg_error(damaged), DecodeError::Corrupt(_)));
+    }
 
     #[test]
     fn other_formats_are_refused_by_name() {

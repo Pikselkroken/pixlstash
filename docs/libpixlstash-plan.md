@@ -297,13 +297,16 @@ step B.
   picture there is no memory for, `ValueError` for one that does not
   decode, `RuntimeError` for a model error or a bug in the crate. The
   unprocessable-image registry decides from these, as it does now.
-- A panic in the crate fails that picture with a `RuntimeError`, not the
-  batch, and never reaches Python as `PanicException`. Done.
+- A panic in the crate is `libpixlstash.InternalError`, a `RuntimeError`,
+  never `PanicException`. In a batch it fails that picture, not the batch.
+  Done.
 - The JPEG and WebP decoders and the upright turn check their memory first,
   so a picture too large for the memory left is a `MemoryError` that the
-  task retries later, as Pillow's is. Done, with one limit: the check
-  reserves the decoder's working memory and gives it back, so memory
-  another thread takes in between can still end the process.
+  task retries later, as Pillow's is. Large decodes take that check one at
+  a time. Done, with one limit: the check reserves the decoder's working
+  memory and gives it back, so memory another process takes in between can
+  still end the server. `MemoryError` only shows under a memory limit or
+  on Windows; elsewhere the system stops the process, as with Pillow.
 - A picture Rust refuses but Pillow might open (Rust and Pillow disagree on
   some damaged files) is tried by the Python path before it is marked as
   unprocessable, and the log says so. A JPEG Pillow refuses but Rust opens
@@ -311,6 +314,11 @@ step B.
 - Python writes a crash marker file with the batch's picture ids before
   each call, and removes it after. On the next start the pictures in a
   left-over marker are set aside, and the log names them.
+- Lossless WebP stays on Pillow until `image-webp` builds only the Huffman
+  groups a picture uses, as libwebp does. Today a 3.8 MB file of one pixel
+  can make it take about 670 MB. The fix is a patch to `image-webp`, sent
+  upstream, with a test under a memory limit. Step A ships with it, or
+  with lossless WebP routed to Pillow.
 - `cancel` is an object Python sets. Rust checks it between pictures and,
   through `zune-jpeg`'s cancel check, inside a large JPEG. A cancelled
   batch returns what it finished.
@@ -605,10 +613,11 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   `WD14Service.tag_images` does. Proved by
   `libpixlstash/tests/test_wd14_chain.py`: the same tags, exactly.
 - Errors: a picture too large for the memory left is a `MemoryError`, not
-  an abort, in the JPEG and WebP decoders and the upright turn. A panic
-  fails one picture with a `RuntimeError`, never the batch. Proved by
-  `test_a_picture_too_large_for_the_memory_left_is_a_memory_error` under a
-  memory limit.
+  an abort, in the JPEG and WebP decoders and the upright turn, and large
+  decodes are checked one at a time. A VP8 frame larger than its picture
+  is refused before decoding. A panic is `libpixlstash.InternalError` and
+  fails one picture, never the batch. Proved under a memory limit by
+  `test_decode.py`. Not yet: lossless WebP's Huffman groups (see step A).
 - Not done:
   - GIF, BMP, TIFF and HEIC decoding.
   - GPU execution providers for the Rust sessions.

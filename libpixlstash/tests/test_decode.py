@@ -550,9 +550,71 @@ import libpixlstash
 try:
     image, _ = libpixlstash.read(sys.argv[1], upright=sys.argv[3] == "upright")
     print("decoded", image.shape)
-except MemoryError as e:
-    print("MemoryError", e)
+except (MemoryError, ValueError) as e:
+    print(type(e).__name__, e)
 """
+
+
+def _riff_chunk(kind: bytes, data: bytes) -> bytes:
+    return kind + struct.pack("<I", len(data)) + data + b"\0" * (len(data) & 1)
+
+
+def _webp_with_a_larger_vp8_frame() -> bytes:
+    """An extended WebP with a 1x1 canvas whose VP8 frame header says
+    16383x16383. libwebp, and so Pillow, refuse it."""
+    partition = bytes(64)
+    tag = struct.pack("<I", (1 << 4) | (len(partition) << 5))[:3]
+    vp8 = tag + b"\x9d\x01\x2a" + struct.pack("<HH", 16383, 16383) + partition * 2
+    vp8x = bytes(4) + (0).to_bytes(3, "little") + (0).to_bytes(3, "little")
+    body = b"WEBP" + _riff_chunk(b"VP8X", vp8x) + _riff_chunk(b"VP8 ", vp8)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def _multi_scan_jpeg(width: int, height: int) -> bytes:
+    """A baseline JPEG whose three components come in three scans, as
+    ``cjpeg -scans`` can write. Every block is flat grey."""
+
+    def segment(marker: int, payload: bytes) -> bytes:
+        return bytes([0xFF, marker]) + struct.pack(">H", len(payload) + 2) + payload
+
+    components = bytes([3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0])
+    dc_counts = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+    ac_counts = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7D]
+    ac_symbols = bytes.fromhex(
+        "01020300041105122131410613516107227114328191a1082342b1c11552d1f024"
+        "33627282090a161718191a25262728292a3435363738393a434445464748494a53"
+        "5455565758595a636465666768696a737475767778797a838485868788898a9293"
+        "9495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9"
+        "cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9fa"
+    )
+    out = bytearray(b"\xff\xd8")
+    out += segment(0xDB, bytes(1) + bytes([1] * 64))
+    out += segment(0xC0, bytes([8]) + struct.pack(">HH", height, width) + components)
+    out += segment(0xC4, bytes([0x00] + dc_counts) + bytes(range(12)))
+    out += segment(0xC4, bytes([0x10] + ac_counts) + ac_symbols)
+    blocks = ((width + 7) // 8) * ((height + 7) // 8)
+    # Four blocks of "DC unchanged, end of block" in three bytes.
+    scan = b"\x28\xa2\x8a" * (blocks // 4)
+    for component in (1, 2, 3):
+        out += segment(0xDA, bytes([1, component, 0x00, 0, 63, 0])) + scan
+    return bytes(out + b"\xff\xd9")
+
+
+def test_a_multi_scan_jpeg_decodes_as_pillow_does():
+    data = _multi_scan_jpeg(64, 48)
+    np.testing.assert_array_equal(libpixlstash.decode(data)[0], _pillow_rgb(data))
+
+
+def test_a_vp8_frame_larger_than_its_picture_is_refused_as_pillow_refuses_it():
+    data = _webp_with_a_larger_vp8_frame()
+    with pytest.raises((ValueError, OSError)):
+        _pillow_rgb(data)
+    with pytest.raises(ValueError, match="VP8 frame of 16383x16383"):
+        libpixlstash.decode(data)
+
+
+def test_a_bug_in_the_crate_is_a_runtime_error_of_its_own_class():
+    assert issubclass(libpixlstash.InternalError, RuntimeError)
 
 
 @pytest.fixture(scope="module")
@@ -568,6 +630,11 @@ def large_pictures(tmp_path_factory):
     picture.save(folder / "progressive.jpg", quality=50, progressive=True)
     picture.save(folder / "lossy.webp", quality=10, method=0)
     picture.save(folder / "lossless.webp", lossless=True, quality=0, method=0)
+    # Half transparent: a fully opaque alpha is left out of the file.
+    see_through = Image.new("RGBA", picture.size, (120, 60, 200, 128))
+    see_through.save(folder / "lossy-alpha.webp", quality=10, method=0)
+    (folder / "vp8-frame.webp").write_bytes(_webp_with_a_larger_vp8_frame())
+    (folder / "multi-scan.jpg").write_bytes(_multi_scan_jpeg(12000, 9000))
     return folder
 
 
@@ -585,6 +652,11 @@ def large_pictures(tmp_path_factory):
         ("lossy.webp", 1024, False, "decoded"),
         ("lossless.webp", 1024, False, "MemoryError out of memory: the WebP"),
         ("lossless.webp", 1536, False, "decoded"),
+        ("lossy-alpha.webp", 1100, False, "MemoryError out of memory: the WebP"),
+        ("lossy-alpha.webp", 1600, False, "decoded"),
+        ("vp8-frame.webp", 400, False, "ValueError"),
+        ("multi-scan.jpg", 1100, False, "MemoryError out of memory: a multi-scan"),
+        ("multi-scan.jpg", 1800, False, "decoded"),
     ],
     ids=[
         "jpeg-pixels",
@@ -597,6 +669,11 @@ def large_pictures(tmp_path_factory):
         "lossy-webp-fits",
         "lossless-webp",
         "lossless-webp-fits",
+        "lossy-webp-with-alpha",
+        "lossy-webp-with-alpha-fits",
+        "vp8-frame-larger-than-the-picture",
+        "multi-scan-coefficients",
+        "multi-scan-fits",
     ],
 )
 def test_a_picture_too_large_for_the_memory_left_is_a_memory_error(
@@ -623,3 +700,49 @@ def test_a_picture_too_large_for_the_memory_left_is_a_memory_error(
     )
     assert result.returncode == 0, (result.returncode, result.stderr[-2000:])
     assert result.stdout.startswith(outcome), result.stdout
+
+
+_FOUR_THREADS_WITH_A_LIMIT = """
+import resource, sys
+from concurrent.futures import ThreadPoolExecutor
+import numpy  # loaded already in the server
+limit = int(sys.argv[2]) << 20
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+import libpixlstash
+
+def one(_):
+    try:
+        libpixlstash.read(sys.argv[1])
+        return "decoded"
+    except MemoryError:
+        return "MemoryError"
+
+with ThreadPoolExecutor(4) as pool:
+    print(" ".join(pool.map(one, range(4))))
+"""
+
+
+@linux_only
+def test_large_pictures_decoded_at_once_are_checked_one_at_a_time(large_pictures):
+    """Four threads read a progressive picture with room for one at a time.
+    Each check must see the memory the others are about to take, so each
+    picture either decodes or is a MemoryError. Run three times, since
+    without the lock the abort depends on timing."""
+    for _ in range(3):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                _FOUR_THREADS_WITH_A_LIMIT,
+                str(large_pictures / "progressive.jpg"),
+                "1450",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+        )
+        assert result.returncode == 0, (result.returncode, result.stderr[-2000:])
+        outcomes = result.stdout.split()
+        assert len(outcomes) == 4 and set(outcomes) <= {"decoded", "MemoryError"}
+        assert "decoded" in outcomes, outcomes
