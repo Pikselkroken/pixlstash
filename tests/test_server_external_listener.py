@@ -486,6 +486,7 @@ def test_sigterm_still_closes_the_vault_and_the_hub():
         watchdog.cancel()
         backend.kill()
         backend.wait()
+    assert "vault closed" in stdout, stderr
     assert "hub closed" in stdout, stderr
     assert backend.returncode == 0, stderr
 
