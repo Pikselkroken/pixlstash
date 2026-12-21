@@ -1854,6 +1854,26 @@ def test_scan_reads_an_emptied_description_file_as_cleared(server, tmp_path):
     assert _waiting_for_a_caption(server, {pic_id}) == []
 
 
+def test_scan_leaves_the_description_for_an_empty_file_it_did_not_track(
+    server, tmp_path
+):
+    """An empty caption file the picture never read in is no clear, even
+    when the file the description was read from is gone: the scan keeps the
+    description rather than wiping it."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A cat.")
+    )
+    os.remove(paths["description"])
+    stem = os.path.splitext(paths["description"])[0][: -len("_description")]
+    _write(stem + ".caption", "")
+
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture(server, pic_id).description == "A cat."
+
+
 def test_a_description_edit_reads_in_an_emptied_description_file_as_cleared(
     server, tmp_path
 ):

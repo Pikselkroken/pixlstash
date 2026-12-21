@@ -7112,7 +7112,9 @@ and updates `file_path` on the existing row instead.
   recorded description file that is empty, as a clear in PixlStash writes it,
   is read back by the scan, the edit's read-in and the metadata import as a
   cleared description (`""`), never as NULL, which asks the captioner to write
-  one again (an empty file the picture never recorded stays nothing to read); a
+  one again. An empty file the picture never recorded is no clear: the scan
+  leaves the description as it is, even when the recorded file is gone, and
+  the metadata import, which replaces it with the file's text, stores NULL; a
   caption holding U+FFFD, from a build that read every file as UTF-8, gets those
   characters back from its unchanged recorded file on the next scan, the owner's
   other edits kept (`_restore_misread_captions`); and one

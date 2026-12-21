@@ -1294,8 +1294,8 @@ class ReferenceFolderScanTask(BaseTask):
         already had. The root reconciles per kind, not per folder: with
         descriptions on and tags off, a prompt ``.txt`` beside a managed
         picture is not the tag set. A file that will not open is left for the
-        next pass rather than imported as empty, and an empty file the picture
-        was not already tracking is nothing to import, not a cleared caption.
+        next pass rather than imported as empty, and an empty file other than
+        the one the picture tracks is nothing to import, not a cleared caption.
         """
         if self._is_root and not sync:
             return
@@ -1313,16 +1313,19 @@ class ReferenceFolderScanTask(BaseTask):
                 if raw is None:
                     return
                 content = raw.strip()
-                if not content and stored_path is None:
+                # An empty file is a clear only when it is the one the picture
+                # tracks: another one, found because that file is gone, was
+                # never read in.
+                if not content and current_path != stored_path:
                     return
                 update[path_key] = current_path
                 update[mtime_key] = current_mtime
                 if is_tags:
                     update["new_tags"] = parse_caption_tags(raw)
                 else:
-                    # Only a file the picture tracks gets here empty: an
-                    # emptied one is a cleared description, not NULL ("caption
-                    # it again"), and PixlStash writes one for a clear.
+                    # Empty only when the picture tracks this file: an emptied
+                    # one is a cleared description, not NULL ("caption it
+                    # again"), and PixlStash writes one for a clear.
                     update["new_description"] = content
             return
 
