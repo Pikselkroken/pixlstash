@@ -56,6 +56,41 @@ class _Pending:
     """A storage whose bytes come later in a pre-1.6 file: see ``_read_legacy``."""
 
 
+class _Budget:
+    """How many bytes the tensors of one read may still copy out.
+
+    Each storage read adds twice its own size (a state dict may tie two
+    names to one storage, as tied embeddings do); each tensor built takes
+    its size. So a small file cannot repeat one storage into a large dict.
+    """
+
+    __slots__ = ("left",)
+
+    def __init__(self) -> None:
+        self.left = _BUDGET_SLACK_BYTES
+
+
+#: Bytes a read may copy out beyond twice its storages, for scalars and tiny
+#: tensors whose storages round up to nothing.
+_BUDGET_SLACK_BYTES = 1 << 16
+
+
+class _Storage:
+    """A storage's elements, as only ``persistent_load`` makes them.
+
+    The rebuild functions accept nothing else, so a tensor an earlier step of
+    the pickle built (a 2-D array, whose slices count rows) can never be
+    passed as the storage of another, and a storage is never itself a value
+    of the returned dict.
+    """
+
+    __slots__ = ("array", "budget")
+
+    def __init__(self, array: np.ndarray, budget: _Budget) -> None:
+        self.array = array
+        self.budget = budget
+
+
 class _StorageType:
     """What the pickle names in place of ``torch.FloatStorage`` and its kin.
 
@@ -77,6 +112,11 @@ def _rebuild_tensor_v2(
     """``torch._utils._rebuild_tensor_v2``, building a numpy array instead."""
     if isinstance(storage, _Pending):
         return None
+    if not isinstance(storage, _Storage):
+        raise CheckpointError(
+            f"a tensor is built on a {type(storage).__name__}, not on a storage"
+        )
+    budget, storage = storage.budget, storage.array
     size = tuple(int(n) for n in size)
     stride = tuple(int(n) for n in stride)
     storage_offset = int(storage_offset)
@@ -89,6 +129,12 @@ def _rebuild_tensor_v2(
             f"tensor of size {size} has more elements than its storage of "
             f"{storage.size}"
         )
+    nbytes = math.prod(size) * storage.dtype.itemsize
+    if nbytes > budget.left:
+        raise CheckpointError(
+            "the checkpoint builds more tensor bytes than twice its storages hold"
+        )
+    budget.left -= nbytes
     if not size:
         if not 0 <= storage_offset < storage.size:
             raise CheckpointError(
@@ -163,6 +209,16 @@ class _RestrictedUnpickler(pickle._Unpickler):
 
     dispatch[pickle.BUILD[0]] = load_build
 
+    def load_ext(self):
+        # EXT1/2/4 name a global by a number from copyreg's registry, and a
+        # number already looked up is answered from a cache shared by the
+        # whole process, without find_class. No state_dict uses them.
+        raise CheckpointError("the checkpoint names a global by extension code")
+
+    for _code in (pickle.EXT1, pickle.EXT2, pickle.EXT4):
+        dispatch[_code[0]] = load_ext
+    del _code
+
 
 def _load(unpickler: pickle._Unpickler):
     """``unpickler.load()``, with every way a bad file fails as CheckpointError."""
@@ -198,6 +254,7 @@ class _StateDictUnpickler(_RestrictedUnpickler):
         super().__init__(file)
         self._load_storage = load_storage
         self._storages: dict[str, object] = {}
+        self._budget = _Budget()
 
     def find_class(self, module: str, name: str):
         try:
@@ -225,7 +282,12 @@ class _StateDictUnpickler(_RestrictedUnpickler):
             raise CheckpointError(f"unsupported persistent id {pid!r}")
         key = str(key)
         if key not in self._storages:
-            self._storages[key] = self._load_storage(key, storage_type.dtype, numel)
+            loaded = self._load_storage(key, storage_type.dtype, numel)
+            if isinstance(loaded, _Pending):
+                self._storages[key] = loaded
+            else:
+                self._budget.left += 2 * loaded.nbytes
+                self._storages[key] = _Storage(loaded, self._budget)
         return self._storages[key]
 
 
@@ -255,17 +317,17 @@ def _read_zip(archive: zipfile.ZipFile):
     pickles = [n for n in archive.namelist() if n.endswith("/data.pkl")]
     if len(pickles) != 1:
         raise CheckpointError(f"expected one data.pkl, found {pickles}")
+    # torch.save stores every entry uncompressed; a compressed one could
+    # unpack to far more than the file's size. Checked before any entry is
+    # read.
+    for entry in archive.infolist():
+        if entry.compress_type != zipfile.ZIP_STORED:
+            raise CheckpointError(f"{entry.filename} is compressed")
     prefix = pickles[0][: -len("data.pkl")]
     order = "<"
     if f"{prefix}byteorder" in archive.namelist():
         if archive.read(f"{prefix}byteorder").strip() == b"big":
             order = ">"
-
-    # torch.save stores every entry uncompressed; a compressed one could
-    # unpack to far more than the file's size.
-    for entry in archive.infolist():
-        if entry.compress_type != zipfile.ZIP_STORED:
-            raise CheckpointError(f"{entry.filename} is compressed")
 
     def load_storage(key: str, dtype: np.dtype, numel: int):
         try:
@@ -325,6 +387,10 @@ def _read_legacy(data: bytes):
             raise CheckpointError(
                 f"storage {key} holds {stored} elements; its tensors name {numel}"
             )
+        if numel * dtype.itemsize > len(data) - stream.tell():
+            raise CheckpointError(
+                f"storage {key} names {numel} elements, more than the file holds"
+            )
         storages[key] = _from_bytes(
             stream.read(numel * dtype.itemsize), key, dtype, numel, order
         )
@@ -345,11 +411,31 @@ def read_state_dict(data: bytes) -> dict[str, np.ndarray]:
         CheckpointError: The file is not a PyTorch checkpoint, names a global
             outside the allowed set, or is not a dict of tensors.
     """
-    if zipfile.is_zipfile(io.BytesIO(data)):
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            state = _read_zip(archive)
-    else:
-        state = _read_legacy(data)
+    try:
+        if zipfile.is_zipfile(io.BytesIO(data)):
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                state = _read_zip(archive)
+        else:
+            state = _read_legacy(data)
+    except CheckpointError:
+        raise
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        NotImplementedError,
+        OverflowError,
+        RecursionError,
+        EOFError,
+        KeyError,
+        IndexError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        # A damaged archive (a bad CRC, an unknown compression method), or a
+        # pickle nested too deep: every way a bad file fails is CheckpointError.
+        raise CheckpointError(
+            f"not a PyTorch checkpoint ({type(exc).__name__}: {exc})"
+        ) from exc
     if type(state) not in (dict, OrderedDict) or not all(
         type(k) is str and type(v) is np.ndarray for k, v in dict.items(state)
     ):

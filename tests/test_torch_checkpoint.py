@@ -1,5 +1,6 @@
 """The torch-free reader of ``torch.save`` files, against files torch wrote."""
 
+import copyreg
 import pickle
 import struct
 import zipfile
@@ -294,3 +295,132 @@ def test_a_compressed_archive_entry_is_refused(tmp_path):
 
     with pytest.raises(CheckpointError, match="compressed"):
         read_state_dict(path.read_bytes())
+
+
+# Found in an independent review of this reader: each attack below was
+# reproduced against it before it was fixed.
+
+
+def test_a_tensor_cannot_be_the_storage_of_another():
+    """Wrong if a 2-D tensor the pickle built is taken as a storage: its slices
+    count rows, the bounds check counts elements, and the copy read memory
+    past the end of the array."""
+    tensor_as_storage = (
+        b"ctorch._utils\n_rebuild_tensor\n(h\x01J"
+        + struct.pack("<i", 3)
+        + _ints([13])
+        + _ints([1])
+        + b"tR"
+    )
+    state = (
+        _text("t")
+        + _tensor("0", 16, [4, 4], [4, 1])
+        + b"q\x01s"
+        + _text("past_the_end")
+        + tensor_as_storage
+        + b"s"
+    )
+
+    with pytest.raises(CheckpointError, match="not on a storage"):
+        read_state_dict(_crafted(state, ["0"], _floats(16)))
+
+
+def test_one_storage_cannot_be_copied_into_a_large_dict():
+    """Every tensor is copied out, so a file that names one storage many times
+    asked for many copies: 4 MB of file became 4 GB. Two names may share a
+    storage (tied weights read, below); four whole copies may not."""
+    n = 1 << 16
+    whole = _tensor("0", n, [n], [1])
+    tied = _text("a") + whole + b"s" + _text("b") + whole + b"s"
+    state = read_state_dict(_crafted(tied, ["0"], _floats(n)))
+    assert np.array_equal(state["a"], state["b"])
+
+    copies = b"".join(_text(f"t{i}") + whole + b"s" for i in range(4))
+    with pytest.raises(CheckpointError, match="more tensor bytes"):
+        read_state_dict(_crafted(copies, ["0"], _floats(n)))
+
+
+def test_a_compressed_entry_is_refused_before_any_entry_is_read(tmp_path, monkeypatch):
+    """Wrong if the byte-order entry is read first: a deflated one unpacked a
+    1 MB file to 1 GB before the compression check refused it."""
+    path = tmp_path / "file.pth"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("archive/data.pkl", pickle.dumps({}, protocol=2))
+        archive.writestr(
+            "archive/byteorder", b"little", compress_type=zipfile.ZIP_DEFLATED
+        )
+    data = path.read_bytes()
+    monkeypatch.setattr(
+        zipfile.ZipFile, "read", lambda *args: pytest.fail("an entry was read")
+    )
+
+    with pytest.raises(CheckpointError, match="byteorder is compressed"):
+        read_state_dict(data)
+
+
+def _long_storage(key: str, numel: int) -> bytes:
+    """A double storage whose element count needs more than 32 bits."""
+    return (
+        b"("
+        + _text("storage")
+        + b"ctorch\nDoubleStorage\n"
+        + _text(key)
+        + _text("cpu")
+        + b"\x8a\x08"
+        + numel.to_bytes(8, "little")
+        + b"NtQ"
+    )
+
+
+def test_every_damaged_file_is_a_checkpoint_error(tmp_path):
+    """Wrong if any of these escapes as another error: callers catch
+    CheckpointError (a ValueError), and the face parser let a BadZipFile and
+    an OverflowError through, so it never marked the load as failed."""
+    good = _archive(tmp_path, {})
+    at = good.index(pickle.dumps({}, protocol=2))
+    bad_crc = good[:at] + b"\x00" + good[at + 1 :]
+
+    huge = 1 << 62
+    huge_storage = _crafted(
+        _text("w")
+        + b"ctorch._utils\n_rebuild_tensor\n("
+        + _long_storage("0", huge)
+        + b"J\x00\x00\x00\x00"
+        + _ints([1])
+        + _ints([1])
+        + b"tRs",
+        ["0"],
+        struct.pack("<q", huge),
+    )
+
+    depth = 200_000
+    deep_keys = (
+        _legacy() + b"\x80\x02}." + b"\x80\x02]" + b"]" * depth + b"a" * depth + b"."
+    )
+
+    for data in (bad_crc, huge_storage, deep_keys):
+        with pytest.raises(CheckpointError):
+            read_state_dict(data)
+
+
+def test_a_global_named_by_extension_code_is_refused(capsys):
+    """copyreg's extension cache is shared by the whole process, and a code
+    found there is answered without find_class. Wrong if a code some library
+    registered and used can make the reader call what it names."""
+    code = 0xF1
+    copyreg.add_extension("builtins", "print", code)
+    copyreg._extension_cache[code] = print
+    try:
+        state = (
+            _text("w")
+            + b"\x82"
+            + bytes([code])
+            + b"("
+            + _text("a checkpoint ran code")
+            + b"tRs"
+        )
+        with pytest.raises(CheckpointError, match="extension code"):
+            read_state_dict(_crafted(state, []))
+    finally:
+        copyreg.remove_extension("builtins", "print", code)
+    assert "ran code" not in capsys.readouterr().out

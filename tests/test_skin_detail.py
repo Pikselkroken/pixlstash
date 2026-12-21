@@ -12,6 +12,8 @@ import copy
 import hashlib
 import io
 import json
+import os
+import threading
 
 import cv2
 import numpy as np
@@ -1692,6 +1694,46 @@ def test_a_parser_file_that_is_not_the_pinned_one_is_deleted_unread(
     with pytest.raises(HairFinderError, match="not the pinned"):
         FP._net()
     assert not path.exists()
+
+
+def test_the_parser_file_is_read_only_up_to_its_size_cap(tmp_path, monkeypatch):
+    """Wrong if a file larger than the cap is read whole: a huge file under the parser's name filled the memory.
+    The cap's first extra byte fails the pin, so the file is deleted as any other that is not the pinned one."""
+    weights = b"x" * 64
+    _parser_file(tmp_path, monkeypatch, weights)
+    monkeypatch.setattr(FP, "PARSER_MAX_BYTES", 16)
+    with pytest.raises(HairFinderError, match="not the pinned"):
+        FP._net()
+    assert not (tmp_path / FP.PARSER_FILENAME).exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX only")
+def test_a_pipe_under_the_parsers_name_is_refused_without_waiting(
+    tmp_path, monkeypatch
+):
+    """Wrong if a pipe is opened: the read waits for a writer that never comes, and the drawing hangs."""
+    path = tmp_path / FP.PARSER_FILENAME
+    os.mkfifo(path)
+    monkeypatch.setattr(FP, "_NET", [])
+    monkeypatch.setattr(FP, "_FAILED", {})
+    monkeypatch.setattr(FP, "model_path", lambda: str(path))
+    outcome = []
+
+    def load():
+        try:
+            FP._net()
+        except HairFinderError as exc:
+            outcome.append(str(exc))
+
+    worker = threading.Thread(target=load, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    if worker.is_alive():
+        # Let the stuck open return before failing, so the thread ends.
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(timeout=5)
+        pytest.fail("the parser waited on a pipe")
+    assert outcome and "not a regular file" in outcome[0]
 
 
 def test_a_download_that_is_not_the_pinned_parser_is_never_written(

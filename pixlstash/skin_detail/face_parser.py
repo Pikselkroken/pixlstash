@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import tempfile
 import threading
 import time
@@ -244,8 +245,12 @@ def _net() -> BiSeNet:
     try:
         if not os.path.exists(path):
             _download(path)
+        # Only a regular file, and never more than the cap: a pipe or a huge file under the parser's name would
+        # otherwise hang the read or fill the memory. One byte past the cap fails the hash below.
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise ValueError(f"{path} is not a regular file")
         with open(path, "rb") as fh:
-            weights = fh.read()
+            weights = fh.read(PARSER_MAX_BYTES + 1)
         got = hashlib.sha256(weights).hexdigest()
         if got != PARSER_SHA256:
             os.remove(path)
