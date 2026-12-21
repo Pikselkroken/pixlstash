@@ -307,6 +307,11 @@ def test_only_the_movie_header_in_moov_dates_a_file():
     assert date(still.getvalue()) is None
 
 
+def test_a_64_bit_movie_header_dates_a_file():
+    date = ImageUtils.extract_created_at_from_metadata
+    assert date(_FTYP + _moov(_since(1904), version=1)) == _WHEN
+
+
 def test_the_first_moov_box_dates_a_file():
     """A file holds one ``moov``; with two, ffmpeg skips the second, and so do
     the date and the tags."""
