@@ -56,6 +56,7 @@ from ._models import (
     SafetySnapshotFailedError,
     _MAX_MISSING_RATIO_FOR_CLEANUP,
     _MIN_PICTURES_FOR_MISSING_RATIO_CHECK,
+    failure_detail,
 )
 from .schema_upgrade import snapshot_engine
 
@@ -238,7 +239,7 @@ class FullRestoreMixin:
             except Exception as exc:
                 self._emit_lifecycle(
                     EventType.RESTORE_FAILED,
-                    {**started_payload, "error": str(exc)},
+                    {**started_payload, "error": failure_detail(exc)},
                 )
                 raise
 
@@ -272,7 +273,8 @@ class FullRestoreMixin:
             if not allow_without_safety:
                 msg = (
                     f"Safety snapshot failed and allow_without_safety=False; "
-                    f"refusing to proceed without a rollback point: {exc}"
+                    "refusing to proceed without a rollback point: "
+                    f"{failure_detail(exc)}"
                 )
                 logger.error("RestoreService: %s", msg, exc_info=True)
                 raise SafetySnapshotFailedError(msg) from exc
