@@ -1504,12 +1504,14 @@ def register_routes(router, server):
                     and description_caption_content(pic_db.description)
                     != description_caption_content(base_description)
                 ):
+                    # Lengths only: a description is the owner's own text,
+                    # and a log is what gets pasted into a bug report.
                     logger.info(
                         "Picture %s: refused a description edit started from "
-                        "%.80r; the description is now %.80r",
+                        "%d characters; the description now has %d",
                         picture_id,
-                        base_description,
-                        pic_db.description,
+                        len(description_caption_content(base_description)),
+                        len(description_caption_content(pic_db.description)),
                     )
                     raise HTTPException(
                         status_code=409,

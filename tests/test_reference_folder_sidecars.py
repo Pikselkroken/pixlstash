@@ -1452,8 +1452,10 @@ def test_a_description_edit_reads_in_a_description_file_changed_outside(
     assert _picture(server, pic_id).description == "A black cat."
     assert (
         f"Picture {pic_id}: read in description file {paths['description']} "
-        "changed outside PixlStash: 'A black cat.'"
+        "changed outside PixlStash: 12 characters"
     ) in caplog.messages
+    # The owner's text stays out of the INFO log.
+    assert not [m for m in caplog.messages if "black cat" in m]
     assert _read(paths["description"]) == "A black cat."
 
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
@@ -1515,10 +1517,11 @@ def test_a_description_edit_reads_in_a_changed_file_in_a_mapped_folder(
 
 
 def test_a_description_edit_started_from_an_older_description_is_refused(
-    server, tmp_path
+    server, tmp_path, caplog
 ):
     """A captioner wrote a description after the editor opened: the edit is
-    refused with the description now stored, and nothing it carries is saved."""
+    refused with the description now stored, and nothing it carries is saved.
+    The INFO log names the lengths, never the owner's text."""
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -1527,12 +1530,22 @@ def test_a_description_edit_started_from_an_older_description_is_refused(
         server, folder_id, img, tags=["cat"], description="A black cat."
     )
 
-    resp = client.patch(
-        f"/pictures/{pic_id}",
-        json={"description": "A tabby.", "base_description": "", "tags": ["tabby"]},
-    )
+    with caplog.at_level(logging.INFO, logger="pixlstash.routes.pictures._crud"):
+        resp = client.patch(
+            f"/pictures/{pic_id}",
+            json={
+                "description": "A tabby.",
+                "base_description": "A cat.",
+                "tags": ["tabby"],
+            },
+        )
 
     assert resp.status_code == 409, resp.text
+    assert (
+        f"Picture {pic_id}: refused a description edit started from "
+        "6 characters; the description now has 12"
+    ) in caplog.messages
+    assert not [m for m in caplog.messages if "cat." in m]
     assert resp.json()["detail"] == {
         "code": "description_changed",
         "message": "This description changed after you started editing.",
