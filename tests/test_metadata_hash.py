@@ -29,9 +29,10 @@ from pixlstash.db_models import (
     PictureSetMember,
     Project,
 )
-from pixlstash.db_models.tag import Tag
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
+from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.text_embedding_task import TextEmbeddingTask
 from tests.utils import wipe_tables
 
@@ -506,5 +507,28 @@ def test_core_write_does_not_leave_the_old_hash(server, client, prepare):
         assert resp.status_code == 200, resp.text
 
     assert _changed_since_snapshot(server, pic_id, _request), (
+        "the snapshot compare still reports the picture as unchanged"
+    )
+
+
+def test_a_tagger_pass_that_only_drops_the_pending_marker_changes_the_picture(
+    server,
+):
+    """A pass that finds no tags removes only the marker, with a Core delete."""
+    pic_id = _add_picture(server).id
+
+    def _mark_pending(session):
+        session.add(Tag(picture_id=pic_id, tag=TAG_PENDING_SENTINEL))
+        session.commit()
+
+    server.vault.db.run_task(_mark_pending)
+
+    def _tag_nothing():
+        updated = server.vault.db.run_task(
+            TagTask._add_tags_bulk, [{"pic_id": pic_id, "tags": []}]
+        )
+        assert updated == [pic_id]
+
+    assert _changed_since_snapshot(server, pic_id, _tag_nothing), (
         "the snapshot compare still reports the picture as unchanged"
     )
