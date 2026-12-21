@@ -321,6 +321,9 @@ step B.
   `image-webp` itself says it is lossy, without alpha and not animated,
   and refuse the rest with their own `ValueError` subclass, which the task
   sends to Pillow. A byte scan in Python could disagree with the decoder.
+  The gate is an option on `decode::decode` that every entry point passes:
+  `read`, `decode`, the step A functions and the two model classes. It
+  merges before, or with, the first backend call.
   The real fix is a patch to `image-webp`, sent upstream, with a test under
   a memory limit.
 - `cancel` is an object Python sets. Rust checks it between pictures and,
