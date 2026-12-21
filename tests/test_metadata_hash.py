@@ -458,6 +458,18 @@ def _delete_set(session, pic_id):
     return "DELETE", f"/picture_sets/{picture_set.id}", None
 
 
+def _changed_since_snapshot(server, pic_id, change) -> bool:
+    """Snapshot the library, run ``change``, and ask the snapshot compare.
+
+    The compare is what greys out Restore from snapshot, and it computes a
+    ``NULL`` live hash, so a cleared hash passes only if it differs too.
+    """
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+    change()
+    result = server.vault.restore_service.compare_hashes(snapshot.id, [pic_id])
+    return result["changed_ids"] == [pic_id]
+
+
 @pytest.mark.parametrize(
     "prepare",
     [
@@ -474,12 +486,11 @@ def test_core_write_does_not_leave_the_old_hash(server, client, prepare):
     """Each of these requests changes a hashed input the flush hook cannot see."""
     pic_id = _add_picture(server).id
     method, url, body = server.vault.db.run_task(prepare, pic_id)
-    before = _hash_of(server, pic_id)
-    assert before is not None
 
-    resp = client.request(method, f"{API}{url}", json=body)
-    assert resp.status_code == 200, resp.text
+    def _request():
+        resp = client.request(method, f"{API}{url}", json=body)
+        assert resp.status_code == 200, resp.text
 
-    assert _hash_of(server, pic_id) != before, (
-        "the stored hash still describes the picture before the change"
+    assert _changed_since_snapshot(server, pic_id, _request), (
+        "the snapshot compare still reports the picture as unchanged"
     )
