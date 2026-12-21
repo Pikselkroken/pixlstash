@@ -70,8 +70,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "image-webp"
 version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+source = "git+https://github.com/Pikselkroken/image-webp?rev=03fd44c2ed32bb92ee5232ed263f8a2c8729d9af#03fd44c2ed32bb92ee5232ed263f8a2c8729d9af"
 dependencies = [
  "byteorder-lite",
  "quick-error",

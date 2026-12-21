@@ -109,13 +109,15 @@ Memory is bounded where a small file could ask for much of it:
 - The size is checked from the header before the pixels are allocated. A
   picture that fits the size limit but not in memory raises `MemoryError`,
   as Pillow's does, and the task reads it again later. The pixels and the
-  upright turn's copy are reserved in a way that can fail. `zune-jpeg` and
-  `image-webp` allocate their own working memory with no way to fail, so
-  that memory is reserved and given back first. Per pixel: two bytes for
+  upright turn's copy are reserved in a way that can fail. `zune-jpeg`
+  allocates its own working memory with no way to fail, and `image-webp`
+  fails cleanly only at the limit described below, so that memory is
+  reserved and given back first. Per pixel: two bytes for
   each component of a progressive JPEG (six for RGB, eight for CMYK), four
   for each component of a baseline JPEG whose components come in separate
   scans, four for lossy WebP without alpha, and eight for WebP with alpha,
-  lossless or animated. That is a check, not a guarantee: memory another
+  lossless or animated. A WebP also counts one copy of the file, which the
+  lossy decoder makes. That is a check, not a guarantee: memory another
   thread takes in between can still stop the process. A decode that needs
   more than 256 MiB waits for any other such decode, so two large pictures
   do not pass the check together and then both allocate.
@@ -137,13 +139,32 @@ Memory is bounded where a small file could ask for much of it:
   `except Exception` catches it and a caller can tell it from a model's
   failure. In the processing chains it fails only that picture.
 
-One known hole, not yet closed: `image-webp` builds every Huffman group of
-a lossless WebP up to the highest one the picture names, where libwebp
-builds only those it uses. A 3.8 MB lossless WebP of one pixel can name
-65,536 groups and take about 670 MB, which no check here foresees. The fix
-belongs in `image-webp`. Until it is made, the backend must send WebP with
-alpha, lossless or animated to Pillow, not here, and the crate makes that
-choice from `image-webp`'s own reading of the file (see the plan's step A).
+A lossless WebP's Huffman tables are not bounded by its size. A picture
+can name up to 65,536 groups of five tables, and a group's tables take up
+to 50 KiB, so a file of a few MB could make the decoder take gigabytes.
+Two changes bound that:
+
+- The crate uses `image-webp` 0.2.5 with upstream pull request #211
+  (image-rs/image-webp), from the fork `Pikselkroken/image-webp`, pinned
+  by commit. It builds only the groups the picture uses and still checks
+  the others, as libwebp does. A 3.8 MB file of one pixel that names
+  65,536 groups took about 670 MB before; now it takes almost nothing. Go
+  back to crates.io once a release has the fix.
+- A picture can still use all its groups: 65,536 in a 1024x1024 picture
+  with 4x4 blocks. So `image-webp` is held to a memory limit: the working
+  memory checked above, room for the lossy decoder to grow its buffer for
+  the file, and 160 MiB for the tables (`WEBP_TABLE_BYTES`). libwebp's
+  encoder writes at most 2,600 groups, at most 130 MiB of tables. Only the
+  working memory is checked before decoding. The rest is a ceiling that
+  almost no picture comes near, so a small WebP does not need it free. A
+  picture that needs more is valid but refused with a `ValueError`
+  ("libpixlstash does not decode this picture"), and the backend opens it
+  with Pillow. Pillow needs about 370 MB for the
+  1024x1024 example; here it would take about 670 MB.
+
+`test_huffman_tables_stay_within_the_webp_memory_limit` checks both files
+under a 300 MiB limit. Other tests check that each group paints its own
+blocks and that a picture with 2,600 groups still decodes.
 
 Known limits, all on damaged files:
 

@@ -40,6 +40,10 @@ pub enum DecodeError {
     Image(ImageError),
     /// The memory for the pixels could not be allocated.
     OutOfMemory(String),
+    /// A valid picture this crate does not decode: a WebP that needs more
+    /// decoder memory than its limit, the working memory for its size and
+    /// file plus [`WEBP_TABLE_BYTES`]. Pillow may open it.
+    Unsupported(String),
 }
 
 impl fmt::Display for DecodeError {
@@ -49,6 +53,9 @@ impl fmt::Display for DecodeError {
             DecodeError::Corrupt(message) => write!(f, "the picture does not decode: {message}"),
             DecodeError::Image(error) => error.fmt(f),
             DecodeError::OutOfMemory(message) => write!(f, "out of memory: {message}"),
+            DecodeError::Unsupported(message) => {
+                write!(f, "libpixlstash does not decode this picture: {message}")
+            }
         }
     }
 }
@@ -237,7 +244,8 @@ pub fn sniff(data: &[u8]) -> Option<Format> {
 /// for a damaged file, and [`DecodeError::Image`] for a picture over
 /// [`crate::image::MAX_PIXELS`], which Pillow refuses as a decompression
 /// bomb. The size is checked from the header, before the pixels are
-/// allocated.
+/// allocated. [`DecodeError::Unsupported`] for a WebP whose decoding needs
+/// more memory than [`WEBP_TABLE_BYTES`] allows.
 pub fn decode(data: &[u8]) -> Result<Decoded, DecodeError> {
     let format = sniff(data).ok_or(DecodeError::Format)?;
     let (image, meta) = match format {
@@ -509,6 +517,15 @@ fn row_count(width: usize, height: usize, interlaced: bool) -> usize {
         .sum()
 }
 
+/// The memory `image-webp` may take for a WebP beyond the pixels: mostly
+/// lossless Huffman tables. A picture names up to 65,536 groups of five
+/// tables, and a group's tables take up to 50 KiB, so a file of a few MB
+/// can ask for over 3 GB. libwebp's encoder writes at most 2,600 groups
+/// (`MAX_HUFF_IMAGE_SIZE`), 130 MiB at most. A file that needs more is
+/// valid but refused as [`DecodeError::Unsupported`], for the backend to
+/// open with Pillow.
+pub const WEBP_TABLE_BYTES: usize = 160 << 20;
+
 fn decode_webp(data: &[u8]) -> Result<Image, DecodeError> {
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(data)).map_err(corrupt)?;
     let (width, height) = decoder.dimensions();
@@ -523,11 +540,30 @@ fn decode_webp(data: &[u8]) -> Result<Image, DecodeError> {
     // decoding keeps its own copy of the pixels and of each transform's
     // output, and an animation a canvas and a frame: up to eight.
     let lossy = decoder.is_lossy() && !decoder.has_alpha() && !decoder.is_animated();
-    let working = working_memory(width, height, if lossy { 4 } else { 8 });
+    // The lossy decoder also copies the file's partitions, once.
+    let working =
+        working_memory(width, height, if lossy { 4 } else { 8 }).saturating_add(data.len());
     let _large = large_decode(size.saturating_add(working));
     let mut buffer = zeroed(size)?;
     ensure_free(working, "the WebP decoder's working memory")?;
-    decoder.read_image(&mut buffer).map_err(corrupt)?;
+    // `image-webp` counts what it allocates and fails cleanly past a limit.
+    // Beyond the working memory checked above, the limit allows for the
+    // tables, which almost no picture comes near, so they are not reserved,
+    // and for the lossy decoder's buffer for its last partition, which grows
+    // to a power of two before it is copied.
+    let limit = working
+        .saturating_add(data.len().checked_next_power_of_two().unwrap_or(usize::MAX))
+        .saturating_add(WEBP_TABLE_BYTES);
+    decoder.set_memory_limit(limit);
+    decoder
+        .read_image(&mut buffer)
+        .map_err(|error| match error {
+            image_webp::DecodingError::MemoryLimitExceeded => DecodeError::Unsupported(format!(
+                "the WebP needs more than {} MiB of decoder memory",
+                limit >> 20
+            )),
+            other => corrupt(other),
+        })?;
     if decoder.has_alpha() {
         let mut rgb = with_capacity(width * height * 3)?;
         rgb.extend(buffer.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));

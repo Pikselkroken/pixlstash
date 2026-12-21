@@ -314,18 +314,17 @@ step B.
 - Python writes a crash marker file with the batch's picture ids before
   each call, and removes it after. On the next start the pictures in a
   left-over marker are set aside, and the log names them.
-- WebP with alpha, lossless or animated stays on Pillow until `image-webp`
-  builds only the Huffman groups a picture uses, as libwebp does. Today a
-  3.8 MB file of one pixel can make it take about 670 MB. The crate makes
-  that choice, not Python: the step A functions decode a WebP only when
-  `image-webp` itself says it is lossy, without alpha and not animated,
-  and refuse the rest with their own `ValueError` subclass, which the task
-  sends to Pillow. A byte scan in Python could disagree with the decoder.
-  The gate is an option on `decode::decode` that every entry point passes:
-  `read`, `decode`, the step A functions and the two model classes. It
-  merges before, or with, the first backend call.
-  The real fix is a patch to `image-webp`, sent upstream, with a test under
-  a memory limit.
+- WebP is decoded in Rust, lossless, with alpha and animated too, so no
+  WebP gate is needed. `image-webp` 0.2.5 built every Huffman group up to
+  the highest one a picture names, so a 3.8 MB file of one pixel took about
+  670 MB. The crate now uses 0.2.5 with upstream pull request #211 from the
+  fork, pinned by commit. It builds only the groups the picture uses, as
+  libwebp does. A picture can still use 65,536 groups, so `image-webp` is
+  held to a memory limit with 160 MiB for its tables, more than libwebp's
+  encoder ever writes. A picture over it is refused with a `ValueError`,
+  which goes to Pillow like any other picture Rust refuses. Done, with
+  tests under a memory limit. Go back to crates.io once a release has the
+  fix.
 - `cancel` is an object Python sets. Rust checks it between pictures and,
   through `zune-jpeg`'s cancel check, inside a large JPEG. A cancelled
   batch returns what it finished.
@@ -624,7 +623,9 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   decodes are checked one at a time. A VP8 frame larger than its picture
   is refused before decoding. A panic is `libpixlstash.InternalError` and
   fails one picture, never the batch. Proved under a memory limit by
-  `test_decode.py`. Not yet: lossless WebP's Huffman groups (see step A).
+  `test_decode.py`. A lossless WebP builds only the Huffman groups it uses
+  (upstream `image-webp` pull request #211, from the fork), and its tables
+  are held to 160 MiB.
 - Not done:
   - GIF, BMP, TIFF and HEIC decoding.
   - GPU execution providers for the Rust sessions.

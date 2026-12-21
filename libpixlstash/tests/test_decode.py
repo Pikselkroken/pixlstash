@@ -617,6 +617,118 @@ def _multi_scan_jpeg(width: int, height: int) -> bytes:
     return bytes(out + b"\xff\xd9")
 
 
+def _lossless_webp_with_huffman_groups(
+    width: int, height: int, groups: int, group_of_block, *, colours: bool = False
+) -> bytes:
+    """A lossless WebP of 4x4 entropy blocks where block ``b`` (in rows)
+    uses Huffman group ``group_of_block(b)``. All ``groups`` groups are in
+    the file, used or not. With ``colours``, group ``g`` paints the colour
+    :func:`_group_colour` gives and costs nothing to hold. Without, each group
+    holds five codes of eleven symbols, which take 1024-entry tables, and
+    every pixel is black."""
+    bits = []
+
+    def put(value: int, count: int) -> None:  # least significant bit first
+        bits.append("".join("1" if value >> i & 1 else "0" for i in range(count)))
+
+    def code(value: int, length: int) -> None:  # a Huffman code, first bit first
+        put(int(f"{value:0{length}b}"[::-1], 2), length)
+
+    def canonical(lengths: list[int]) -> dict[int, tuple[int, int]]:
+        codes, next_code = {}, 0
+        for length in range(1, 16):
+            for symbol, symbol_length in enumerate(lengths):
+                if symbol_length == length:
+                    codes[symbol] = (next_code, length)
+                    next_code += 1
+            next_code <<= 1
+        return codes
+
+    order = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    code_length_lengths = [0] + [3] * 6 + [4] * 4 + [0] * 8
+    code_length_codes = canonical(code_length_lengths)
+    lengths = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10]
+
+    def simple(symbol: int) -> None:  # a code of one symbol, read in no bits
+        put(1, 1)
+        put(0, 1)
+        if symbol < 2:
+            put(0, 1)
+            put(symbol, 1)
+        else:
+            put(1, 1)
+            put(symbol, 8)
+
+    def normal() -> None:  # the eleven-symbol code
+        put(0, 1)
+        put(14 - 4, 4)
+        for i in range(14):
+            put(code_length_lengths[order[i]], 3)
+        put(1, 1)
+        put(1, 3)
+        put(len(lengths) - 2, 4)
+        for length in lengths:
+            code(*code_length_codes[length])
+
+    def bytes_8(alphabet: int) -> None:  # symbols 0 to 255, eight bits each
+        put(0, 1)
+        put(13 - 4, 4)  # the code-length code holds only length 8
+        for i in range(13):
+            put(3 if order[i] == 8 else 0, 3)
+        if alphabet > 256:
+            put(1, 1)  # the lengths stop after symbol 255
+            put(3, 3)
+            put(256 - 2, 8)
+        else:
+            put(0, 1)
+
+    columns, rows = (width + 3) // 4, (height + 3) // 4
+    put(0x2F, 8)  # the VP8L signature
+    put(width - 1, 14)
+    put(height - 1, 14)
+    put(0, 1)  # no alpha
+    put(0, 3)  # version 0
+    put(0, 1)  # no transforms
+    put(0, 1)  # no colour cache
+    put(1, 1)  # an entropy image
+    put(0, 3)  # of 4x4 blocks
+    put(0, 1)  # with no colour cache
+    bytes_8(256 + 24)  # green: the group's low byte
+    bytes_8(256)  # red: its high byte
+    for _ in range(3):  # blue, alpha and distance
+        simple(0)
+    for block in range(columns * rows):
+        group = group_of_block(block)
+        code(group & 0xFF, 8)
+        code(group >> 8, 8)
+    head = "".join(bits)
+    bits.clear()
+    if colours:
+        for group in range(groups):
+            red, green, blue = _group_colour(group)
+            for symbol in (green, red, blue, 255, 0):
+                simple(symbol)
+        body = "".join(bits)
+    else:
+        for _ in range(5):
+            normal()
+        body = "".join(bits) * groups
+        bits.clear()
+        black = canonical(lengths)[0]
+        for _ in range(4):
+            code(*black)
+        body += "".join(bits) * (width * height)
+    stream = head + body
+    stream += "0" * (-len(stream) % 8)
+    data = int(stream[::-1], 2).to_bytes(len(stream) // 8, "little")
+    chunk = _riff_chunk(b"VP8L", data)
+    return b"RIFF" + struct.pack("<I", 4 + len(chunk)) + b"WEBP" + chunk
+
+
+def _group_colour(group: int) -> tuple[int, int, int]:
+    return group >> 8, group & 0xFF, group * 37 & 0xFF
+
+
 def test_a_multi_scan_jpeg_decodes_as_pillow_does():
     data = _multi_scan_jpeg(64, 48)
     np.testing.assert_array_equal(libpixlstash.decode(data)[0], _pillow_rgb(data))
@@ -636,6 +748,98 @@ def test_a_vp8_frame_larger_than_its_picture_is_refused_as_pillow_refuses_it(
 
 def test_a_bug_in_the_crate_is_a_runtime_error_of_its_own_class():
     assert issubclass(libpixlstash.InternalError, RuntimeError)
+
+
+@pytest.mark.parametrize("group", [1, 299])
+def test_a_lossless_webp_with_unused_huffman_groups_decodes_as_pillow_does(group):
+    data = _lossless_webp_with_huffman_groups(1, 1, group + 1, lambda _: group)
+    np.testing.assert_array_equal(libpixlstash.decode(data)[0], _pillow_rgb(data))
+
+
+def test_each_huffman_group_paints_its_own_blocks():
+    """Blocks name groups far apart, with unused groups between them. A
+    decoder that numbered the used groups wrongly would paint a block in
+    another group's colour."""
+    width, height, groups = 64, 48, 4096
+    data = _lossless_webp_with_huffman_groups(
+        width, height, groups, lambda block: block * 37 % groups, colours=True
+    )
+    expected = np.array(
+        [
+            [
+                _group_colour((y // 4 * (width // 4) + x // 4) * 37 % groups)
+                for x in range(width)
+            ]
+            for y in range(height)
+        ],
+        dtype=np.uint8,
+    )
+    np.testing.assert_array_equal(_pillow_rgb(data), expected)
+    np.testing.assert_array_equal(libpixlstash.decode(data)[0], expected)
+
+
+def test_a_lossless_webp_with_as_many_groups_as_libwebp_writes_decodes():
+    """libwebp's encoder writes at most 2,600 Huffman groups. A picture that
+    uses all of them still decodes."""
+    data = _lossless_webp_with_huffman_groups(
+        1024, 1024, 2600, lambda block: block % 2600
+    )
+    np.testing.assert_array_equal(libpixlstash.decode(data)[0], _pillow_rgb(data))
+
+
+@linux_only
+@pytest.mark.parametrize("lossless", [False, True], ids=["lossy", "lossless"])
+def test_a_small_webp_decodes_with_little_memory_left(tmp_path, lossless):
+    """The memory for a WebP's Huffman tables is a limit the decoder is held
+    to, not memory checked before every picture. A small WebP must not need
+    the whole allowance free."""
+    path = tmp_path / "small.webp"
+    Image.new("RGB", (10, 7), (120, 60, 200)).save(path, lossless=lossless)
+    result = subprocess.run(
+        [sys.executable, "-c", _DECODE_WITH_A_LIMIT, str(path), "120", "as-stored"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+    )
+    assert result.returncode == 0, (result.returncode, result.stderr[-2000:])
+    assert result.stdout.startswith("decoded (7, 10, 3)"), result.stdout
+
+
+@linux_only
+@pytest.mark.parametrize(
+    "width, height, groups, outcome",
+    [
+        (1, 1, 65536, "decoded (1, 1, 3)"),
+        (1024, 1024, 65536, "ValueError libpixlstash does not decode this picture"),
+    ],
+    ids=["one-group-used", "every-group-used"],
+)
+def test_huffman_tables_stay_within_the_webp_memory_limit(
+    tmp_path, width, height, groups, outcome
+):
+    """Each file is a few MB and names the last of 65,536 Huffman groups.
+    Built in full, the tables take about 670 MB. The one-pixel picture uses
+    one group, and libwebp builds only that one. The 1024x1024 picture uses
+    them all. Pillow opens it, with about 370 MB, but no libwebp encoder
+    writes it, so it is refused for the backend to send to Pillow. Under
+    this limit, which leaves room for the module and little else, both end
+    as said, without ending the process."""
+    path = tmp_path / "groups.webp"
+    path.write_bytes(
+        _lossless_webp_with_huffman_groups(
+            width, height, groups, lambda block: (groups - 1 - block) % groups
+        )
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", _DECODE_WITH_A_LIMIT, str(path), "300", "as-stored"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+    )
+    assert result.returncode == 0, (result.returncode, result.stderr[-2000:])
+    assert result.stdout.startswith(outcome), result.stdout
 
 
 @pytest.fixture(scope="module")
