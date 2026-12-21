@@ -3032,6 +3032,15 @@ and on the reads named in the list below:
   path `Vault.library_picture_path` would give, against the library folders
   read once before its database sessions: a picture outside them is skipped,
   and a folder list that cannot be read answers 503.
+- **Overlap guards compare plain Windows spellings.** Windows' `realpath`
+  keeps a `\\?\` or `\\.\` prefix the owner typed, and `commonpath` reads
+  `\\?\C:` as another drive than `C:`. So a watch folder typed as
+  `\\?\C:\<library folder>` was "not within" the library, and the #1223
+  guard let it through with delete-after-import. `path_is_within`, the hub's
+  `_is_within` (`overlapping`, `refuse_overlapping_watch_or_reference_folder`)
+  and `bootstrap._folders_overlap` now compare `path_utils.plain_path` of both
+  sides, which strips the prefix before a drive or a UNC share and keeps a
+  volume GUID or device path, which has no plain spelling. A no-op off Windows.
 - **Sidecar write-backs** funnel through `caption_file_utils.writeback_path`,
   which only honours a recorded `tags_file`/`description_file` value that is
   exactly the image stem plus a safe suffix, so a fabricated column cannot
