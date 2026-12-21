@@ -599,7 +599,9 @@ FRECKLE_RANGES = {
 # a freckle's colour as well as its darkening (the study's saw darkening only, and missed the faint orange ones):
 # sizes, strength and how much the strength varies, then by eye its largest freckles 60 % and then 120 % of the fit,
 # its darkness 90 % then 110 %, its sizes 115 %. With the map's halo it showed 4.4 freckles per cm2 against the
-# photo's 5.9, so it draws at Amount 40 (5.3; past it new freckles mostly merge with the ones there, 5.7 at 80).
+# photo's 5.9, so it draws at Amount 40. More Amount did not close the gap (5.7 at 80): three quarters of its
+# program freckles were under the 6 % darkening a spot needs to show, so more of them added a faint grain. Its
+# darkness range starts at 2.9 % instead of 1.45 %: 6.0 per cm2, the counted freckles as dark as before.
 # Medium is the same look at Amount 12, sizes 110 %; Subtle is halfway
 # from the old Subtle to Medium (sizes and darkness on a log scale). None clumps: the clumping drew a repeating
 # pattern of patches. Subtle is the defaults above. The editor shows them as buttons with Custom; they set the dials,
@@ -622,7 +624,7 @@ FRECKLE_PRESETS = {
     "rich": dict(
         amount=40.0,
         sizes_mm=[0.45, 2.81],
-        darkness=[0.0145, 0.121],
+        darkness=[0.029, 0.121],
         colours=[0.63, 2.5],
         edges=0.3,
     ),

@@ -2003,8 +2003,9 @@ combined, 0 pixels different.
   a freckle's colour as well as its darkening: the study's detector saw darkening only and missed the faint orange
   freckles, so presets fitted to its numbers came out dark and colourless. The fit matched sizes, strength and how
   much strength varies; the sizes and darkness were then set by eye. With the map's halo it showed 4.4 freckles per
-  cm2 against the photo's 5.9, so it now draws at Amount 40 (5.3; past it new freckles mostly merge with the ones
-  there). It was called Full, which read as the slider's top. Medium is the same look at Amount 12; Subtle
+  cm2 against the photo's 5.9, so it now draws at Amount 40. More Amount did not close the gap: three quarters of
+  its program freckles were under the 6 % darkening a spot needs to show. Its darkness range starts at 2.9 %
+  instead of 1.45 %, which gives 6.0 per cm2 with the counted freckles as dark as before. It was called Full, which read as the slider's top. Medium is the same look at Amount 12; Subtle
   is halfway from the earlier Subtle to Medium. None clumps (Uneven 0): the clumping drew a repeating pattern of
   patches. Subtle is the default of a new layer. `GET .../skin-detail` gives them in
   `limits.freckle_presets`; the editor shows them as buttons with
