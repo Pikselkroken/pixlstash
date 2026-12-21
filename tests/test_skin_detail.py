@@ -692,7 +692,7 @@ def test_the_bottom_of_the_nose_takes_freckles():
         x, y = np.round(SM.UV_PX[loop].mean(0)).astype(int)
         assert under[y, x]
     rule = default_rule("freckles")
-    dials = dict(L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6)
+    dials = dict(L.FRECKLE_PRESETS["rich"], size=0.0, colour=0.6)
     marks = np.vstack(
         [face_marks(40.0, 5, 6, rule, dials), L.nose_marks(7, 3.0, rule, dials)]
     )
@@ -1246,7 +1246,7 @@ def _bunching(rule, seeds=(1, 2, 3)):
         100 * float(area[cheek].sum()),
     )
     dials = dict(
-        L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6, uneven=0.5
+        L.FRECKLE_PRESETS["rich"], size=0.0, colour=0.6, uneven=0.5
     )  # the clumping at work
     n_dense = n_sparse = 0
     ce = []
@@ -1279,6 +1279,46 @@ def test_the_freckles_places_are_made_once_for_every_amount_and_colour(monkeypat
     assert len(calls) == 4
 
 
+def test_a_map_freckle_gets_a_wider_fainter_browner_halo():
+    # Real freckles fade out over a wider, fainter, browner rim; ours ended where their core did.
+    mm = float(np.median(SM.mm_per_map_px()[SM.skin_mask() > 0.5]))
+    s0 = (
+        L.HALO_W0_MM / 2.355 / mm
+    )  # a freckle of the halo's reference width, sd in map px
+    yy, xx = np.mgrid[0:121, 0:121] - 60.0
+    core = np.exp(-0.5 * (xx**2 + yy**2) / s0**2)
+    ext = np.stack([-10.0 * core, -2.0 * core, -4.0 * core], -1).astype(np.float32)
+    out = L.map_halo(ext, np.zeros(2, np.float32))
+    np.testing.assert_allclose(out[60, 60], ext[60, 60])  # the core is the darker there
+    # Past the core the halo is drawn: HALO_WIDTH x as wide and, at its middle, HALO_DEPTH x as dark.
+    x = int(3 * s0)
+    want = -10.0 * L.HALO_DEPTH * np.exp(-0.5 * (x / (s0 * L.HALO_WIDTH)) ** 2)
+    np.testing.assert_allclose(out[60, 60 + x, 0], want, rtol=0.05)
+    assert out[60, 60 + x, 0] < 3 * ext[60, 60 + x, 0]
+    out_ab = out[60, 60 + x]
+    np.testing.assert_allclose(
+        out_ab[1:] / out_ab[0], L.HALO_COLOUR * np.array([0.2, 0.4]), rtol=1e-4
+    )
+    # With the dial's colour step, which the caller adds to the whole map, the halo stays HALO_COLOUR x as coloured.
+    step = np.array([0.3, 0.5], np.float32)
+    tinted = L.map_halo(ext, step)[60, 60 + x]
+    whole = tinted[1:] + step * tinted[0]
+    np.testing.assert_allclose(
+        whole / tinted[0], L.HALO_COLOUR * (np.array([0.2, 0.4]) + step), rtol=1e-4
+    )
+
+
+def test_draw_freckles_puts_the_halo_on_the_map(scene, monkeypatch):
+    calls, real = [], L.map_halo
+    monkeypatch.setattr(
+        L, "map_halo", lambda e, st: calls.append(e.shape) or real(e, st)
+    )
+    layer = _freckle_layer(scene)
+    layer["draw"].pop("hairline", None)
+    L.draw_freckles(scene["img"], scene["face"], layer, scene["maps"], 1.0, 1.0)
+    assert calls == [scene["maps"]["ext"].shape]
+
+
 def test_the_map_darkens_in_proportion_to_the_skin_so_it_shows_on_a_bright_nose(scene):
     face, shape = scene["face"], scene["img"].shape
     _, landed = G.wrap_fixed("ones", np.ones((G.MAP, G.MAP), np.float32), face, shape)
@@ -1308,7 +1348,7 @@ def test_freckles_bunch_without_moving_the_measured_density():
     # The clumping field moves freckles only within a few mm: averaged over twice its spread it is about 1
     # everywhere (within 0.23 at the 95th percentile; 3.2 without the averaging).
     dials = dict(
-        L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6, uneven=0.5
+        L.FRECKLE_PRESETS["rich"], size=0.0, colour=0.6, uneven=0.5
     )  # the clumping at work
     cluster = L._vary(7, dials, rule)["cluster"]
     mm = float(np.median(SM.mm_per_map_px()[SM.skin_mask() > 0.5]))

@@ -376,7 +376,7 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
 def test_every_freckle_preset_saves_as_given(env):
     limits = env.client.get(_url(env.Birch)).json()["limits"]
     presets = limits["freckle_presets"]
-    assert list(presets) == ["subtle", "medium", "full"]
+    assert list(presets) == ["subtle", "medium", "rich"]
     lid = _freckle(env, env.Birch)
     for name, values in presets.items():
         r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=values)
@@ -1382,8 +1382,8 @@ def body(env):
     """A set of Alder's with one freckle layer, for the body freckles to take their look from."""
     mine = _make_set(env, env.Alder, "Body")
     layer_id = _freckle(env, env.Alder, mine["id"])
-    full = env.client.get(_url(env.Alder)).json()["limits"]["freckle_presets"]["full"]
-    r = env.client.patch(_url(env.Alder, f"/layers/{layer_id}"), json=full)
+    rich = env.client.get(_url(env.Alder)).json()["limits"]["freckle_presets"]["rich"]
+    r = env.client.patch(_url(env.Alder, f"/layers/{layer_id}"), json=rich)
     assert r.status_code == 200, r.text
     return SimpleNamespace(set_id=mine["id"], layer_id=layer_id)
 

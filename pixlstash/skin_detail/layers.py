@@ -595,10 +595,12 @@ FRECKLE_RANGES = {
 }
 
 
-# Three looks drawn from a photo of intense freckles. Full was fitted to it at Amount 25 with a detector that sees
+# Three looks drawn from a photo of intense freckles. Rich was fitted to it at Amount 25 with a detector that sees
 # a freckle's colour as well as its darkening (the study's saw darkening only, and missed the faint orange ones):
 # sizes, strength and how much the strength varies, then by eye its largest freckles 60 % and then 120 % of the fit,
-# its darkness 90 % then 110 %, its sizes 115 %. Medium is the same look at Amount 12, sizes 110 %; Subtle is halfway
+# its darkness 90 % then 110 %, its sizes 115 %. With the map's halo it showed 4.4 freckles per cm2 against the
+# photo's 5.9, so it draws at Amount 40 (5.3; past it new freckles mostly merge with the ones there, 5.7 at 80).
+# Medium is the same look at Amount 12, sizes 110 %; Subtle is halfway
 # from the old Subtle to Medium (sizes and darkness on a log scale). None clumps: the clumping drew a repeating
 # pattern of patches. Subtle is the defaults above. The editor shows them as buttons with Custom; they set the dials,
 # nothing is stored.
@@ -617,8 +619,8 @@ FRECKLE_PRESETS = {
         colours=[0.63, 2.5],
         edges=0.3,
     ),
-    "full": dict(
-        amount=25.0,
+    "rich": dict(
+        amount=40.0,
         sizes_mm=[0.45, 2.81],
         darkness=[0.0145, 0.121],
         colours=[0.63, 2.5],
@@ -779,6 +781,34 @@ def thin_map(ext, amount, seed, r):
     marks = feathered(np.arange(1, n))
     keep = np.maximum(feathered(np.flatnonzero(kept)), share * (1 - marks))
     return (ext * keep[..., None]).astype(np.float32)
+
+
+# The stored map's halo: real freckles fade out over a wider, fainter, browner rim than ours had. A map freckle of
+# half-depth width W0_MM gets a copy HALO_WIDTH x as wide, HALO_DEPTH x as dark and HALO_COLOUR x as coloured; the
+# darker of the two is drawn. A code value, so saved layers change too. Program freckles take none: on them a halo
+# added nothing measurable, and on their many faint ones it drew an orange haze.
+HALO_WIDTH = 1.8
+HALO_DEPTH = 0.4
+HALO_COLOUR = 2.0
+HALO_W0_MM = 0.8
+
+
+def map_halo(ext, step):
+    """The darkening-only map ext (L*, a*, b* per padded map pixel, L* <= 0) with each freckle's halo. One blur over
+    the whole map: blurring a round freckle of sd s0 by s0 x sqrt(HALO_WIDTH^2 - 1) widens it HALO_WIDTH x and
+    lowers its peak by HALO_WIDTH^2, so the blur x HALO_DEPTH x HALO_WIDTH^2 is the halo. A wider freckle gets the
+    same blur, so its halo is relatively narrower and darker.
+    step: map_step's (da*, db*) per unit of darkening, which the caller adds to the whole map later. The halo's own
+    colour is set so that, with it, the halo is HALO_COLOUR x the colour of a map freckle as dark."""
+    mm = float(np.median(SM.mm_per_map_px()[SM.skin_mask() > 0.5]))
+    sigma = HALO_W0_MM / 2.355 * np.sqrt(HALO_WIDTH**2 - 1) / mm
+    halo = cv2.GaussianBlur(ext, (0, 0), sigma) * (HALO_DEPTH * HALO_WIDTH**2)
+    wins = halo[..., 0] < ext[..., 0]
+    out = np.array(ext, np.float32, copy=True)
+    out[..., 0] = np.where(wins, halo[..., 0], ext[..., 0])
+    colour = halo[..., 1:] * HALO_COLOUR + (HALO_COLOUR - 1) * step * halo[..., :1]
+    out[..., 1:] = np.where(wins[..., None], colour, ext[..., 1:])
+    return out
 
 
 def _scatter(rng, counts, masks, tries, r, vary=None, weight=None):
@@ -1711,11 +1741,12 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None, tone=1.0)
     # as a crust of pale flecks between the freckles. Under the chin it fades from the jaw (SM.chin_taper), as the
     # haze and the outer freckles do.
     ext = np.where(ext[..., :1] > 0, 0.0, ext) * SM.chin_taper()[..., None]
-    ext = ext.astype(np.float32)
-    e = ext * k
-    # The map's darkening was tinted at the marks' own colour: move it by the same step.
-    if colour > 0 or tone != 1.0:
-        e[..., 1:] += map_step(r, colour, tone) * np.minimum(e[..., :1], 0.0)
+    # The map's darkening was tinted at the marks' own colour: it moves by this step.
+    tinted = colour > 0 or tone != 1.0
+    step = map_step(r, colour, tone) if tinted else np.zeros(2, np.float32)
+    e = map_halo(ext.astype(np.float32), step) * k
+    if tinted:
+        e[..., 1:] += step * np.minimum(e[..., :1], 0.0)
     if "haze" in r and amount > 0:
         hz, grain = haze_drop(seeds["face"], amount, r)
         if share is not None:

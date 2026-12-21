@@ -1998,11 +1998,13 @@ combined, 0 pixels different.
   round it (L* under `NOSTRIL_FADE` dark..light of a grey closing wider than a nostril). A broad shadow or a crease,
   only a little darker, keeps the layer, and where no opening shows nothing is spared. Like every part, it takes the
   measured density.
-  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full), are drawn from a photo of intense freckles.
-  Full was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
+  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Rich), are drawn from a photo of intense freckles.
+  Rich was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
   a freckle's colour as well as its darkening: the study's detector saw darkening only and missed the faint orange
   freckles, so presets fitted to its numbers came out dark and colourless. The fit matched sizes, strength and how
-  much strength varies; the sizes and darkness were then set by eye. Medium is the same look at Amount 12; Subtle
+  much strength varies; the sizes and darkness were then set by eye. With the map's halo it showed 4.4 freckles per
+  cm2 against the photo's 5.9, so it now draws at Amount 40 (5.3; past it new freckles mostly merge with the ones
+  there). It was called Full, which read as the slider's top. Medium is the same look at Amount 12; Subtle
   is halfway from the earlier Subtle to Medium. None clumps (Uneven 0): the clumping drew a repeating pattern of
   patches. Subtle is the default of a new layer. `GET .../skin-detail` gives them in
   `limits.freckle_presets`; the editor shows them as buttons with
@@ -2027,6 +2029,13 @@ combined, 0 pixels different.
   divided by its own mean over `spread_mm` so freckles bunch within a few mm without leaving the measured density.
   The field covers the padded map, so clumps carry on past the mesh, and is made once per seed and setting.
   A layer saved without either entry draws as before it; changing it pins both (`pin_freckle_rule`).
+- **The stored map's freckles have a halo** (`layers.map_halo`, code values `HALO_WIDTH` 1.8, `HALO_DEPTH` 0.4,
+  `HALO_COLOUR` 2.0, so saved layers change too). Real freckles fade out over a wider, fainter, browner rim than ours
+  had. Each map freckle gets a copy 1.8 x as wide, 0.4 x as dark and 2 x as coloured, and the darker of the two is
+  drawn. It is one blur over the thinned map (about 0.06 s a face), not a second stamp per freckle: blurring a round
+  freckle of sd s0 by s0 x sqrt(1.8^2 - 1) widens it 1.8 x, so the blur x 0.4 x 1.8^2 is the halo. Fitted on two
+  photos' radial profiles of darkening and b*, it cut the profile error from 0.112 to 0.084 and from 0.164 to 0.101.
+  Program freckles take none: there it added nothing measurable, and on their many faint ones it drew an orange haze.
 - **Face freckles land on all the face's skin** (`layers.face_ground`): every part and the rest of the skin. The
   upper eyelids, between brow and eye, belong to no part; freckles stopped at the parts' edges there, a bare band
   under the brows and a hard line round the eyes. The measured density decides how many land where.
