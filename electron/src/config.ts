@@ -320,7 +320,7 @@ export const ONNX_PACKAGE: Record<Accel, string> = {
  * CUDAExecutionProvider. From 1.28 a missing CUDA library degrades to the CPU
  * provider with a warning instead of failing the import; the CUDA libraries
  * themselves come from torch's nvidia wheels, which torch loads before any
- * session is created.
+ * session is created, plus the ones only ORT needs, from its `[cuda]` extra.
  * cu128 (retired): 1.26.0, the last CUDA-12 release; kept for the record, as a
  * retired accel is never installed.
  *
