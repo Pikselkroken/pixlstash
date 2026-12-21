@@ -22,8 +22,10 @@ from pixlstash.db_models.folder_mapping_commit import (
     FolderMappingCommit,
 )
 from pixlstash.db_models.library_settings import LibrarySettings
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.server import Server
 from pixlstash.services.library_settings_service import (
+    caption_read_plan,
     get_caption_sync,
     seed_caption_suffixes,
 )
@@ -147,8 +149,9 @@ def test_every_route_this_file_names_is_a_real_route(env):
 
 
 def test_the_root_scan_reads_and_exports_sidecars_once_sync_is_on(env):
-    """Sync off: a picture's first indexing still reads the file beside it,
-    but nothing is exported and a later edit on disk is not read. Sync on: an
+    """Sync off: nothing is read, not even on a picture's first indexing (a
+    ComfyUI prompt file is not a caption), nothing is exported, and the
+    picture waits for the tagger. Sync on: an
     edited sidecar is read in, a picture with tags and no sidecar gets one
     under the confirmed suffix, and a stray empty file imports nothing."""
     server = env["server"]
@@ -162,7 +165,7 @@ def test_the_root_scan_reads_and_exports_sidecars_once_sync_is_on(env):
     edited_id, _, _, edited_tags = _picture(server, "sync/edited.png")
     exported_id, _, _, _ = _picture(server, "sync/exported.png")
     blank_id, _, _, _ = _picture(server, "sync/blank.png")
-    assert edited_tags == ["calm", "cat"]
+    assert edited_tags == [TAG_PENDING_SENTINEL], "sync off reads no caption"
 
     _give(server, exported_id, "dog", "beach")
     _give(server, blank_id, "kept")
@@ -173,19 +176,51 @@ def test_the_root_scan_reads_and_exports_sidecars_once_sync_is_on(env):
     )
     _write(os.path.join(root, "sync", "blank.txt"), "")
     _run_root_scan(server)
-    assert _picture(server, "sync/edited.png")[3] == ["calm", "cat"], "sync off"
+    assert _picture(server, "sync/edited.png")[3] == [TAG_PENDING_SENTINEL], "sync off"
     assert not os.path.exists(os.path.join(root, "sync", "exported.txt"))
 
     _set_sync(server, sync_tags=True, tags_suffix=".txt")
     _run_root_scan(server)
     _, _, edited_file, edited_tags = _picture(server, "sync/edited.png")
-    assert edited_tags == ["calm", "cat", "sleeping"], "the on-disk edit is read in"
+    assert edited_tags == ["calm", "cat", "sleeping"], "the on-disk file is read in"
     assert edited_file == os.path.join(root, "sync", "edited.txt")
     with open(os.path.join(root, "sync", "exported.txt"), encoding="utf-8") as fh:
         assert fh.read().strip() == "beach, dog"
     assert not os.path.exists(os.path.join(root, "sync", "exported_tags.txt"))
     assert _picture(server, "sync/blank.png")[3] == ["kept"], (
         "an empty stray file imports nothing"
+    )
+
+
+def test_switching_tags_on_adds_a_files_tags_to_the_pictures_own(env):
+    """A picture indexed while tags were off kept its tagger and manual tags.
+    The ``.txt`` already beside it was never tracked, so when tags are
+    switched on its tags join the picture's own rather than replace them.
+    Once tracked, an edit to the file is read in as before."""
+    server = env["server"]
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "merge", "own.png"), (70, 80, 90))
+    _write(os.path.join(root, "merge", "own.txt"), "cat, calm")
+    _set_sync(server, sync_tags=False, sync_descriptions=False, tags_suffix=None)
+    _run_root_scan(server)
+    own_id, _, own_file, _ = _picture(server, "merge/own.png")
+    assert own_file is None
+    _give(server, own_id, "dog", "beach")
+
+    _set_sync(server, sync_tags=True, tags_suffix=".txt")
+    _run_root_scan(server)
+    _, _, own_file, own_tags = _picture(server, "merge/own.png")
+    assert own_tags == ["beach", "calm", "cat", "dog"], (
+        "the picture's own tags survive and the file's are added"
+    )
+    assert own_file == os.path.join(root, "merge", "own.txt")
+
+    _write(
+        os.path.join(root, "merge", "own.txt"), "cat, sleeping", when=time.time() + 5
+    )
+    _run_root_scan(server)
+    assert _picture(server, "merge/own.png")[3] == ["cat", "sleeping"], (
+        "a tracked file's edit replaces the tags, as before"
     )
 
 
@@ -300,6 +335,47 @@ def test_the_settings_route_reads_patches_and_refuses_bad_suffixes(env, monkeypa
     assert shared.status_code == 400 and "share a suffix" in shared.text
     assert owner.get(_CAPTIONS).json()["sync_descriptions"] is False, (
         "nothing stored on a 400"
+    )
+
+    assert body["tagger_adds_to_captions"] is False, "off by default"
+    tagger = owner.patch(_CAPTIONS, json={"tagger_adds_to_captions": True})
+    assert tagger.status_code == 200 and tagger.json()["tagger_adds_to_captions"]
+    assert owner.get(_CAPTIONS).json()["tagger_adds_to_captions"] is True
+    assert rescans == [1], "the tagger switch reads no file, so no scan"
+    owner.patch(_CAPTIONS, json={"tagger_adds_to_captions": False})
+
+
+def test_an_import_reads_only_the_caption_kinds_switched_on(env):
+    """Every path that brings pictures into the library asks this one plan. A
+    kind that is off reads no file at all; on, it reads its confirmed suffix,
+    or probes the known conventions while none is confirmed. A picture with
+    caption tags keeps the pending-tag sentinel only when the tagger also
+    runs on captioned pictures."""
+    server = env["server"]
+    _set_sync(
+        server,
+        sync_tags=False,
+        sync_descriptions=False,
+        tags_suffix=".txt",
+        description_suffix=None,
+        tagger_adds_to_captions=False,
+    )
+    plan = caption_read_plan(server.vault.db)
+    assert (plan.tags_suffixes, plan.description_suffixes) == ([], [])
+    assert not plan.reads_tags and not plan.reads_descriptions
+    assert plan.tags_to_write(None) == [TAG_PENDING_SENTINEL]
+
+    _set_sync(server, sync_tags=True, sync_descriptions=True)
+    plan = caption_read_plan(server.vault.db)
+    assert (plan.tags_suffixes, plan.description_suffixes) == ([".txt"], None)
+    assert plan.tags_to_write(["cat"]) == ["cat"], "the caption skips the tagger"
+
+    _set_sync(server, tagger_adds_to_captions=True)
+    plan = caption_read_plan(server.vault.db)
+    assert plan.tags_to_write(["cat"]) == ["cat", TAG_PENDING_SENTINEL]
+    assert plan.tags_to_write([]) == [TAG_PENDING_SENTINEL]
+    _set_sync(
+        server, sync_tags=False, sync_descriptions=False, tagger_adds_to_captions=False
     )
 
 
