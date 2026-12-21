@@ -18,6 +18,10 @@
 /// more than this is skipped, as the backend's PNG reader skips it.
 const MAX_TEXT_CHUNK: usize = 1024 * 1024;
 
+/// Pillow's `MAX_TEXT_MEMORY`: a PNG whose text chunks hold more than this
+/// in all is refused.
+const MAX_TEXT_MEMORY: usize = 64 * MAX_TEXT_CHUNK;
+
 const ORIENTATION_TAG: u16 = 0x0112;
 
 /// The metadata blocks a picture carries, as Pillow keeps them in `info`.
@@ -323,10 +327,27 @@ pub(crate) fn jpeg_metadata(data: &[u8]) -> Metadata {
 
 /// The metadata of a PNG, from every chunk up to `IEND`, as Pillow and the
 /// backend's PNG reader keep it.
-pub(crate) fn png_metadata(data: &[u8]) -> Metadata {
+///
+/// # Errors
+///
+/// Pillow refuses the file, and so does this, when the text chunks hold
+/// more than [`MAX_TEXT_MEMORY`] in all, or an ICC profile does not inflate
+/// within [`MAX_TEXT_CHUNK`] or uses an unknown compression method. The
+/// pixel decoder skips the profile, as `convert("RGB")` ignores it.
+pub(crate) fn png_metadata(data: &[u8]) -> Result<Metadata, String> {
     let mut meta = Metadata::default();
+    // Pillow counts the characters of every text value with a key.
+    let mut text_memory = 0usize;
+    // Pillow sets no total for ICC profiles; this one bounds the work of
+    // inflating many, and only a file with dozens of them reaches it.
+    let mut icc_memory = 0usize;
     let mut at = 8; // after the signature
     while at + 8 <= data.len() {
+        if text_memory > MAX_TEXT_MEMORY || icc_memory > MAX_TEXT_MEMORY {
+            return Err(format!(
+                "the text chunks hold more than {MAX_TEXT_MEMORY} characters"
+            ));
+        }
         let len = u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
         let kind = &data[at + 4..at + 8];
         let Some(body) = data.get(at + 8..(at + 8).saturating_add(len)) else {
@@ -340,6 +361,9 @@ pub(crate) fn png_metadata(data: &[u8]) -> Metadata {
             }
             b"tEXt" => {
                 let (key, value) = split_nul(body);
+                if !key.is_empty() {
+                    text_memory += value.len();
+                }
                 if key == b"exif" {
                     meta.exif = Some(value.to_vec());
                 } else {
@@ -353,40 +377,80 @@ pub(crate) fn png_metadata(data: &[u8]) -> Metadata {
                     break;
                 }
                 match inflate(rest.get(1..).unwrap_or(&[])) {
-                    Inflated::Ok(value) => set_text(&mut meta, key, value),
+                    Inflated::Ok(value) => {
+                        if !key.is_empty() {
+                            text_memory += value.len();
+                        }
+                        set_text(&mut meta, key, value);
+                    }
                     // zlib.error: Pillow keeps the key with no text.
                     Inflated::Corrupt => set_text(&mut meta, key, Vec::new()),
                     // Over the limit: the backend skips the chunk.
                     Inflated::TooLarge => {}
                 }
             }
-            b"iTXt" => itxt(&mut meta, body),
+            b"iTXt" => text_memory += itxt(&mut meta, body),
+            b"iCCP" => icc_memory += iccp(body)?,
             b"IEND" => break,
             _ => {}
         }
         at += 12 + len;
     }
-    meta
+    if text_memory > MAX_TEXT_MEMORY {
+        return Err(format!(
+            "the text chunks hold more than {MAX_TEXT_MEMORY} characters"
+        ));
+    }
+    if icc_memory > MAX_TEXT_MEMORY {
+        return Err(format!(
+            "the ICC profiles inflate to more than {MAX_TEXT_MEMORY} bytes"
+        ));
+    }
+    Ok(meta)
 }
 
-fn itxt(meta: &mut Metadata, body: &[u8]) {
+/// Check an `iCCP` chunk as Pillow's `chunk_iCCP` reads it, and return the
+/// bytes it inflates to.
+fn iccp(body: &[u8]) -> Result<usize, String> {
+    // Pillow takes the byte after the first NUL as the method; with no NUL,
+    // `find` gives -1 and it takes the first byte.
+    let start = body.iter().position(|&b| b == 0).map_or(0, |at| at + 1);
+    let Some(&method) = body.get(start) else {
+        return Err("the ICC profile chunk is too short".into());
+    };
+    if method != 0 {
+        return Err(format!("unknown compression method {method} in iCCP"));
+    }
+    match inflate(&body[start + 1..]) {
+        Inflated::Ok(profile) => Ok(profile.len()),
+        // zlib.error: Pillow keeps no profile.
+        Inflated::Corrupt => Ok(0),
+        Inflated::TooLarge => Err(format!(
+            "the ICC profile inflates to more than {MAX_TEXT_CHUNK} bytes"
+        )),
+    }
+}
+
+/// Read an `iTXt` chunk into `meta`, and return the characters Pillow
+/// counts for it.
+fn itxt(meta: &mut Metadata, body: &[u8]) -> usize {
     let (key, rest) = split_nul(body);
     if rest.len() < 2 || rest.len() == body.len() {
-        return;
+        return 0;
     }
     let (compressed, method, rest) = (rest[0], rest[1], &rest[2..]);
     let mut parts = rest.splitn(3, |&b| b == 0);
     let (Some(lang), Some(translated), Some(value)) = (parts.next(), parts.next(), parts.next())
     else {
-        return;
+        return 0;
     };
     let value = if compressed != 0 {
         if method != 0 {
-            return;
+            return 0;
         }
         match inflate(value) {
             Inflated::Ok(value) => value,
-            Inflated::Corrupt | Inflated::TooLarge => return,
+            Inflated::Corrupt | Inflated::TooLarge => return 0,
         }
     } else {
         value.to_vec()
@@ -394,13 +458,15 @@ fn itxt(meta: &mut Metadata, body: &[u8]) {
     if key == b"XML:com.adobe.xmp" {
         meta.xmp = Some(value.clone());
     }
-    if std::str::from_utf8(lang).is_err()
-        || std::str::from_utf8(translated).is_err()
-        || std::str::from_utf8(&value).is_err()
-    {
-        return;
+    if std::str::from_utf8(lang).is_err() || std::str::from_utf8(translated).is_err() {
+        return 0;
     }
+    let Ok(text) = std::str::from_utf8(&value) else {
+        return 0;
+    };
+    let characters = text.chars().count();
     set_text(meta, key, value);
+    characters
 }
 
 fn set_text(meta: &mut Metadata, key: &[u8], value: Vec<u8>) {

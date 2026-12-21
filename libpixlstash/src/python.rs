@@ -157,7 +157,10 @@ fn resize_area<'py>(
 }
 
 fn decode_error(err: DecodeError) -> PyErr {
-    PyValueError::new_err(err.to_string())
+    match err {
+        DecodeError::OutOfMemory(_) => PyMemoryError::new_err(err.to_string()),
+        other => PyValueError::new_err(other.to_string()),
+    }
 }
 
 /// Decode a JPEG, PNG or WebP file's bytes to the RGB pixels
@@ -186,6 +189,9 @@ fn decode<'py>(
 }
 
 /// [`decode`] for a file, read without the GIL.
+///
+/// Only a regular file of at most 1 GiB is read; anything else is an
+/// ``OSError``.
 #[pyfunction]
 #[pyo3(signature = (path, upright = false))]
 fn read<'py>(
@@ -194,7 +200,7 @@ fn read<'py>(
     upright: bool,
 ) -> PyResult<(Bound<'py, PyArrayDyn<u8>>, u16)> {
     let (image, orientation) = py.detach(|| -> PyResult<(Image, u16)> {
-        let bytes = std::fs::read(&path)?;
+        let bytes = crate::decode::read_file(&path)?;
         decode_one(&bytes, upright).map_err(decode_error)
     })?;
     Ok((to_array(py, image, true)?, orientation))

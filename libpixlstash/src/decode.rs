@@ -20,7 +20,9 @@
 //! animations through its video path instead.
 
 use std::fmt;
-use std::io::Cursor;
+use std::fs::File;
+use std::io::{self, Cursor, Read};
+use std::path::Path;
 
 use crate::exif;
 use crate::image::{ImageError, check_size};
@@ -35,6 +37,8 @@ pub enum DecodeError {
     Corrupt(String),
     /// The picture is too large to decode.
     Image(ImageError),
+    /// The memory for the pixels could not be allocated.
+    OutOfMemory(String),
 }
 
 impl fmt::Display for DecodeError {
@@ -43,6 +47,7 @@ impl fmt::Display for DecodeError {
             DecodeError::Format => write!(f, "not a JPEG, PNG or WebP picture"),
             DecodeError::Corrupt(message) => write!(f, "the picture does not decode: {message}"),
             DecodeError::Image(error) => error.fmt(f),
+            DecodeError::OutOfMemory(message) => write!(f, "out of memory: {message}"),
         }
     }
 }
@@ -53,6 +58,70 @@ impl From<ImageError> for DecodeError {
     fn from(error: ImageError) -> Self {
         DecodeError::Image(error)
     }
+}
+
+/// The largest file [`read_file`] reads: 1 GiB. A picture under
+/// [`crate::image::MAX_PIXELS`] compresses far below that, unless it is
+/// stored without compression on purpose.
+pub const MAX_FILE_BYTES: u64 = 1 << 30;
+
+/// Read a picture file whole, refusing anything but a regular file and
+/// files over [`MAX_FILE_BYTES`].
+///
+/// `std::fs::read` would read `/dev/zero` until memory runs out, and a huge
+/// file whole even though the picture in it is small.
+///
+/// # Errors
+///
+/// The I/O error, `InvalidInput` for a directory, device or pipe, and
+/// `FileTooLarge` for a file over the limit.
+pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("{} is larger than {MAX_FILE_BYTES} bytes", path.display()),
+        )
+    };
+    if metadata.len() > MAX_FILE_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(metadata.len() as usize)
+        .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+    // The file can grow after the check; read one byte past the limit to
+    // see that.
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// A zeroed buffer of `len` bytes, or an error instead of the abort a
+/// failed `vec![0; len]` gives.
+fn zeroed(len: usize) -> Result<Vec<u8>, DecodeError> {
+    let mut buffer = with_capacity(len)?;
+    buffer.resize(len, 0);
+    Ok(buffer)
+}
+
+/// An empty buffer with room for `len` bytes, or an error instead of an
+/// abort.
+fn with_capacity(len: usize) -> Result<Vec<u8>, DecodeError> {
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(len)
+        .map_err(|e| DecodeError::OutOfMemory(format!("{len} bytes: {e}")))?;
+    Ok(buffer)
 }
 
 /// A picture's file format.
@@ -116,7 +185,10 @@ pub fn decode(data: &[u8]) -> Result<Decoded, DecodeError> {
     let format = sniff(data).ok_or(DecodeError::Format)?;
     let (image, meta) = match format {
         Format::Jpeg => (decode_jpeg(data)?, exif::jpeg_metadata(data)),
-        Format::Png => (decode_png(data)?, exif::png_metadata(data)),
+        Format::Png => (
+            decode_png(data)?,
+            exif::png_metadata(data).map_err(corrupt)?,
+        ),
         Format::Webp => (decode_webp(data)?, exif::webp_metadata(data)),
     };
     Ok(Decoded {
@@ -189,27 +261,27 @@ fn ends_after_scan(data: &[u8]) -> bool {
 fn decode_png(data: &[u8]) -> Result<Image, DecodeError> {
     use png::{BitDepth, ColorType, Transformations};
 
-    let mut decoder = png::Decoder::new_with_limits(
-        Cursor::new(data),
-        // The pixel count is checked from the header below; this only has
-        // to let a picture under it through.
-        png::Limits { bytes: usize::MAX },
-    );
+    // The default limit of 64 MiB bounds what the decoder allocates for
+    // itself: chunk data and one row. The pixel buffer is ours, sized from
+    // the header after `check_size`.
+    let mut decoder = png::Decoder::new(Cursor::new(data));
     // Palette, low bit depths and tRNS expanded to 8 bits; 16 bits kept,
     // because Pillow treats 16-bit grey unlike the other 16-bit types.
     decoder.set_transformations(Transformations::EXPAND);
     decoder.set_ignore_text_chunk(true);
+    // `convert("RGB")` does not apply the ICC profile, and unpacking it
+    // costs memory a small file can make huge.
+    decoder.set_ignore_iccp_chunk(true);
     let header = decoder.read_header_info().map_err(corrupt)?;
     let (width, height) = (header.width as usize, header.height as usize);
     let stored = header.color_type;
     check_size(width, height)?;
     let mut reader = decoder.read_info().map_err(corrupt)?;
-    let mut buffer = vec![
-        0;
+    let mut buffer = zeroed(
         reader
             .output_buffer_size()
-            .ok_or_else(|| corrupt("the picture is too large"))?
-    ];
+            .ok_or_else(|| corrupt("the picture is too large"))?,
+    )?;
     let (color_type, bit_depth) = reader.output_color_type();
     read_rows(
         &mut reader,
@@ -223,7 +295,7 @@ fn decode_png(data: &[u8]) -> Result<Image, DecodeError> {
     let wide = bit_depth == BitDepth::Sixteen;
     let bytes_per_sample = if wide { 2 } else { 1 };
 
-    let mut rgb = Vec::with_capacity(width * height * 3);
+    let mut rgb = with_capacity(width * height * 3)?;
     for pixel in buffer.chunks_exact(channels * bytes_per_sample) {
         // Sample `i`: its high byte for 16 bits, as Pillow's `;16B` unpackers
         // take it.
@@ -328,13 +400,11 @@ fn decode_webp(data: &[u8]) -> Result<Image, DecodeError> {
     let size = decoder
         .output_buffer_size()
         .ok_or_else(|| corrupt("the picture is too large"))?;
-    let mut buffer = vec![0; size];
+    let mut buffer = zeroed(size)?;
     decoder.read_image(&mut buffer).map_err(corrupt)?;
     if decoder.has_alpha() {
-        let rgb = buffer
-            .chunks_exact(4)
-            .flat_map(|p| [p[0], p[1], p[2]])
-            .collect();
+        let mut rgb = with_capacity(width * height * 3)?;
+        rgb.extend(buffer.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
         Ok(Image::new(width, height, 3, rgb)?)
     } else {
         Ok(Image::new(width, height, 3, buffer)?)

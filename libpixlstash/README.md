@@ -95,6 +95,19 @@ Damaged files are refused where Pillow refuses them:
 - A PNG cut after its last row opens, as an interrupted download does in
   Pillow. Damaged pixel data is refused by its chunk's CRC.
 
+Memory is bounded where a small file could ask for much of it:
+
+- `read` takes only a regular file of at most 1 GiB.
+- A PNG's ICC profile, text chunks and their total are held to Pillow's
+  limits (1 MiB each, 64 MiB in all) and refused past them, as Pillow
+  refuses them. The profile is never unpacked further: `convert("RGB")`
+  ignores it.
+- The size is checked from the header before the pixels are allocated. A
+  PNG or WebP picture that fits the size limit but not in memory raises
+  `MemoryError`. `zune-jpeg` and the upright turn allocate without asking,
+  so a JPEG that does not fit still stops the process, as any out-of-memory
+  Rust allocation does.
+
 Known limits, all on damaged files:
 
 - Where libjpeg-turbo repairs damaged scan data, the pixels near the damage

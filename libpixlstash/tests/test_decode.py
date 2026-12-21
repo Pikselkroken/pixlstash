@@ -13,8 +13,11 @@ broken, EXIF blocks and XMP in each of the places Pillow reads them from.
 """
 
 import io
+import os
 import random
 import struct
+import subprocess
+import sys
 import warnings
 import zlib
 
@@ -316,3 +319,181 @@ def test_a_picture_over_pillows_pixel_limit_is_refused_from_its_header():
     data[ihdr + 17 : ihdr + 21] = struct.pack(">I", zlib.crc32(data[ihdr : ihdr + 17]))
     with pytest.raises(ValueError, match="cannot be made"):
         libpixlstash.decode(bytes(data))
+
+
+def _chunk(kind: bytes, body: bytes) -> bytes:
+    return (
+        struct.pack(">I", len(body))
+        + kind
+        + body
+        + struct.pack(">I", zlib.crc32(kind + body))
+    )
+
+
+def _png(width: int, height: int, depth: int, colour: int, extra: bytes, idat: bytes):
+    """A PNG with ``extra`` chunks between its header and its pixel data."""
+    header = struct.pack(">IIBBBBB", width, height, depth, colour, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", header)
+        + extra
+        + _chunk(b"IDAT", idat)
+        + _chunk(b"IEND", b"")
+    )
+
+
+def _zeros_zlib(size: int) -> bytes:
+    """A zlib stream of ``size`` zero bytes, made without compressing them
+    all: a block flushed with Z_FULL_FLUSH does not refer back, so the same
+    bytes can be repeated."""
+    piece = 1 << 20
+    assert size % piece == 0
+    deflate = zlib.compressobj(9, zlib.DEFLATED, -15)
+    zeros = bytes(piece)
+    block = deflate.compress(zeros) + deflate.flush(zlib.Z_FULL_FLUSH)
+    assert deflate.compress(zeros) + deflate.flush(zlib.Z_FULL_FLUSH) == block
+    adler = 1
+    for _ in range(size // piece):
+        adler = zlib.adler32(zeros, adler)
+    return (
+        b"\x78\xda"
+        + block * (size // piece)
+        + deflate.flush()
+        + struct.pack(">I", adler)
+    )
+
+
+_ONE_PIXEL = zlib.compress(b"\0\x10\x20\x30")
+
+_UNDER_A_MEMORY_LIMIT = """
+import resource, sys
+resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+import libpixlstash
+try:
+    image, _ = libpixlstash.read(sys.argv[1])
+    print("decoded", image.shape)
+except (MemoryError, ValueError) as e:
+    print(type(e).__name__, e)
+"""
+
+
+def _decode_under_a_memory_limit(path) -> str:
+    """Decode ``path`` in a process limited to 1 GiB of address space. A
+    failed allocation in Rust aborts the process, which no test in this one
+    could survive."""
+    result = subprocess.run(
+        [sys.executable, "-c", _UNDER_A_MEMORY_LIMIT, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+    )
+    assert result.returncode == 0, (result.returncode, result.stderr[-2000:])
+    return result.stdout.strip()
+
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="RLIMIT_AS bounds a process's memory only on Linux",
+)
+
+
+@linux_only
+def test_an_icc_profile_bomb_is_refused_without_unpacking_it(tmp_path):
+    """Pillow refuses an ICC profile that inflates past 1 MiB, and stops
+    there. One that inflates to 3 GiB from a 3 MB file must be refused the
+    same way, not unpacked first."""
+    profile = b"bomb\0\0" + _zeros_zlib(3 << 30)
+    path = tmp_path / "iccp.png"
+    path.write_bytes(_png(1, 1, 8, 2, _chunk(b"iCCP", profile), _ONE_PIXEL))
+    with pytest.raises(ValueError):
+        _pillow_rgb(path.read_bytes())
+    assert _decode_under_a_memory_limit(path).startswith("ValueError")
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        b"icc\0\0" + zlib.compress(bytes(1 << 20)),
+        b"icc\0\0not zlib",
+        b"\0\0" + zlib.compress(b"no name"),
+    ],
+    ids=["one-mebibyte", "damaged", "no-name"],
+)
+def test_an_icc_profile_pillow_accepts_opens(profile):
+    data = _png(1, 1, 8, 2, _chunk(b"iCCP", profile), _ONE_PIXEL)
+    np.testing.assert_array_equal(libpixlstash.decode(data)[0], _pillow_rgb(data))
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        b"icc\0\0" + zlib.compress(bytes((1 << 20) + 1)),
+        b"icc\0\1" + zlib.compress(b"x"),
+        b"",
+    ],
+    ids=["over-a-mebibyte", "unknown-method", "empty"],
+)
+def test_an_icc_profile_pillow_refuses_is_refused(profile):
+    data = _png(1, 1, 8, 2, _chunk(b"iCCP", profile), _ONE_PIXEL)
+    # Pillow's SyntaxError reaches the caller as UnidentifiedImageError.
+    with pytest.raises((ValueError, OSError)):
+        _pillow_rgb(data)
+    with pytest.raises(ValueError, match="ICC|iCCP"):
+        libpixlstash.decode(data)
+
+
+@linux_only
+def test_a_picture_too_large_for_memory_is_a_memory_error(tmp_path):
+    """A 16-bit RGBA PNG under Pillow's pixel limit takes 1.4 GB to unpack,
+    from a 1.4 MB file. Out of memory, that is a MemoryError, not an abort."""
+    width = height = 13_312
+    rows = height * (1 + width * 8)
+    rows -= rows % (1 << 20)  # the file ends early; the memory runs out first
+    path = tmp_path / "wide.png"
+    path.write_bytes(_png(width, height, 16, 6, b"", _zeros_zlib(rows)))
+    assert _decode_under_a_memory_limit(path).startswith("MemoryError")
+
+
+def _text_png(chunks: list[bytes]) -> bytes:
+    return _png(1, 1, 8, 0, b"".join(chunks), zlib.compress(b"\0\x80"))
+
+
+def test_text_over_pillows_total_is_refused_as_pillow_refuses_it():
+    """Pillow refuses a PNG whose text chunks hold more than 64 MiB in all,
+    counting each chunk after it is inflated."""
+    inflated = zlib.compress(b"a" * ((1 << 20) - 1))
+    under = _text_png([_chunk(b"zTXt", b"k%d\0\0" % i + inflated) for i in range(60)])
+    over = _text_png([_chunk(b"zTXt", b"k%d\0\0" % i + inflated) for i in range(66)])
+    np.testing.assert_array_equal(libpixlstash.decode(under)[0], _pillow_rgb(under))
+    with pytest.raises(ValueError, match="Too much memory"):
+        _pillow_rgb(over)
+    with pytest.raises(ValueError, match="text chunks"):
+        libpixlstash.decode(over)
+
+
+def test_international_text_counts_characters_as_pillow_does():
+    """Pillow counts an iTXt value's characters, not its UTF-8 bytes: 72 MiB
+    of two-byte characters is 36 Mi characters, under the total."""
+    value = "é".encode() * (12 << 20)
+    data = _text_png([_chunk(b"iTXt", b"k%d\0\0\0\0\0" % i + value) for i in range(3)])
+    np.testing.assert_array_equal(libpixlstash.decode(data)[0], _pillow_rgb(data))
+
+
+def test_read_refuses_what_is_not_a_regular_file(tmp_path):
+    with pytest.raises(OSError, match="not a regular file"):
+        libpixlstash.read(tmp_path)
+    if os.path.exists("/dev/zero"):
+        with pytest.raises(OSError, match="not a regular file"):
+            libpixlstash.read("/dev/zero")
+
+
+def test_read_refuses_a_file_over_a_gibibyte(tmp_path):
+    """A huge file is refused before it is read; this one is sparse, so it
+    takes no disk."""
+    path = tmp_path / "huge.jpg"
+    with open(path, "wb") as f:
+        f.write(b"\xff\xd8\xff")
+        f.truncate((1 << 30) + 1)
+    with pytest.raises(OSError, match="larger than"):
+        libpixlstash.read(path)
