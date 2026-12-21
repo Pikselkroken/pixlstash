@@ -593,6 +593,44 @@ def test_one_picture_clip_cannot_embed_costs_only_that_picture(monkeypatch, tmp_
     assert again.params["picture_ids"] == [d_id], "the failed picture came back"
 
 
+@pytest.mark.parametrize("name, images", [("a.png", 1), ("a.gif", 3)])
+def test_a_picture_clip_cannot_embed_alone_in_its_batch_is_set_aside(
+    monkeypatch, tmp_path, name, images
+):
+    """Wrong if a picture alone in its batch, as an odd-sized one can be, is
+    taken for a broken model: embedding pauses for ten minutes, and the same
+    picture comes back and pauses it again every time the pause ends. The
+    frames of one animation are one picture, not proof against the model."""
+    frames = [PILImage.new("RGB", (32, 24), "red") for _ in range(images)]
+    for index, frame in enumerate(frames):
+        frame.putpixel((5, 5), (0, 0, index * 100))
+    frames[0].save(tmp_path / name, save_all=True, append_images=frames[1:])
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", True)
+    with Vault(image_root=str(tmp_path)) as vault:
+        (a_id,) = _seed_unembedded(vault, [name])
+        workflow = _ClipThatCannotTakeRed()
+        engine = SimpleNamespace(clip_embedding_workflow=workflow)
+        finder = MissingImageEmbeddingFinder(vault.db, engine_getter=lambda: engine)
+
+        task = finder.find_task()
+        assert task.params["picture_ids"] == [a_id]
+        error = _run(task)
+        finder.on_task_complete(task, error)
+        embedding = vault.db.run_task(
+            lambda session: session.get(Picture, a_id).image_embedding
+        )
+        PILImage.new("RGB", (32, 24), "blue").save(tmp_path / "b.png")
+        (b_id,) = _seed_unembedded(vault, ["b.png"])
+        again = finder.find_task()
+
+    assert [call["n"] for call in workflow.calls][:1] == [images]
+    assert error is None, f"the batch failed: {error!r}"
+    assert embedding is None
+    assert task.result["deferred"] == [a_id]
+    assert again is not None, "embedding paused for one picture"
+    assert again.params["picture_ids"] == [b_id], "the failed picture came back"
+
+
 def test_a_batch_error_sets_the_batch_aside_and_a_full_gpu_does_neither(
     monkeypatch, tmp_path
 ):

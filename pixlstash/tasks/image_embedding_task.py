@@ -34,7 +34,7 @@ logger = get_logger(__name__)
 
 class EmbeddingBackendError(RuntimeError):
     """CLIP can embed nothing: it did not load, or it failed on every picture
-    of a batch, each one on its own.
+    of a batch of two or more, each one on its own.
 
     The finder pauses embedding on this error only. Any other failure belongs
     to the batch, and only the batch is set aside.
@@ -701,7 +701,7 @@ class ImageEmbeddingTask(BaseTask):
             )
 
         aesthetic_scores = []
-        if ImageEmbeddingTask._aesthetic_model is not None and embeddings is not None:
+        if ImageEmbeddingTask._aesthetic_model is not None and len(embeddings):
             # Local import (see _ensure_model): reaching here means the
             # aesthetic model is already built, so torch is resident.
             import torch
@@ -869,7 +869,8 @@ class ImageEmbeddingTask(BaseTask):
         A batch is one forward pass, so one picture CLIP cannot take fails
         them all. Alone, the others go through. A picture none of whose images
         goes through joins ``_unembeddable_pids``, which the finder defers for
-        the session.
+        the session. That holds for a picture alone in its batch too: the
+        frames of one video say nothing about the model.
 
         Args:
             images: The batch's images, one per picture or video frame.
@@ -879,11 +880,13 @@ class ImageEmbeddingTask(BaseTask):
             clip_ready: As for :meth:`_encode`.
 
         Returns:
-            The pids, hashes and CLIP vectors of the images that went through.
+            The pids, hashes and CLIP vectors of the images that went through;
+            no rows when none did.
 
         Raises:
-            EmbeddingBackendError: No image went through. Then the model is at
-                fault rather than the pictures, and the finder pauses.
+            EmbeddingBackendError: No image of two or more pictures went
+                through. Then the model is at fault rather than the pictures,
+                and the finder pauses.
         """
         kept: list[int] = []
         rows = []
@@ -895,7 +898,7 @@ class ImageEmbeddingTask(BaseTask):
             if one is not None:
                 kept.append(index)
                 rows.append(one[0])
-        if not kept:
+        if not kept and len(set(pids)) > 1:
             logger.error(
                 "ImageEmbeddingTask: CLIP embedded none of %d images, even one at "
                 "a time (clip_ready=%s fallback_ready=%s).",
@@ -919,7 +922,7 @@ class ImageEmbeddingTask(BaseTask):
         return (
             [pids[index] for index in kept],
             [hashes[index] for index in kept],
-            np.stack(rows),
+            np.stack(rows) if rows else np.empty((0, 0), dtype=np.float32),
         )
 
     @staticmethod
