@@ -396,7 +396,10 @@
                     @loadedmetadata="updateLightboxDims"
                     @loadeddata="releaseHolds"
                     @error="handleVideoError"
-                    @focusin="takeKeysFromVideoControls"
+                    @pointerover="notePointerOnClip"
+                    @pointermove="notePointerOnClip"
+                    @pointerdown="notePointerOnClip"
+                    @pointerleave="notePointerOffClip"
                     @play="takeKeysFromVideoControls"
                     @pause="takeKeysFromVideoControls"
                     @seeking="takeKeysFromVideoControls"
@@ -7249,24 +7252,33 @@ function handleVideoError(event) {
 }
 
 // A mouse click on the clip's own controls (play, the seek bar, volume) leaves
-// focus on that control, inside the browser's part of the <video>. Keys pressed
-// there never reach the page, so Escape did not close the lightbox and the
-// arrows moved the seek bar. Each click moves focus back to the <video> itself:
-// keys reach handleKeydown again, and Space on the clip still plays it. Focus
-// that came by Tab stays on the control, so keyboard seeking still works.
-let videoFocusCameByTab = false;
+// focus on that control, inside the browser's part of the <video>. In Chromium,
+// and so in the desktop app, keys pressed there never reach the page: Escape did
+// not close the lightbox and the arrows moved the seek bar. The browser keeps
+// the press itself from the page too (no pointerdown or click comes out of the
+// controls), but the pointer's movement over them reaches the <video>, and so
+// does the media event the press fires. On that pair focus moves back to the
+// <video> itself, so keys reach handleKeydown again and Space still plays the
+// clip. Focus alone never moves it: a screen reader can put focus on the seek
+// bar with no key the page sees (WCAG F55). Focus that came by Tab stays on the
+// control until the pointer is on the clip again, so keyboard seeking works.
+let pointerOnClip = false;
 
-function noteTabFocus(event) {
-  if (event.key === "Tab") videoFocusCameByTab = true;
+function notePointerOnClip() {
+  pointerOnClip = true;
 }
 
-function notePointerFocus() {
-  videoFocusCameByTab = false;
+function notePointerOffClip() {
+  pointerOnClip = false;
+}
+
+function noteTabFocus(event) {
+  if (event.key === "Tab") pointerOnClip = false;
 }
 
 function takeKeysFromVideoControls(event) {
   const video = event.currentTarget;
-  if (videoFocusCameByTab || document.activeElement !== video) return;
+  if (!pointerOnClip || document.activeElement !== video) return;
   video.focus({ preventScroll: true });
 }
 
@@ -7506,7 +7518,6 @@ onMounted(() => {
   document.addEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.addEventListener("pointerdown", handleLightboxPointerDown, true);
   window.addEventListener("keydown", noteTabFocus, true);
-  window.addEventListener("pointerdown", notePointerFocus, true);
   // Mounted hooks run once App.vue's tree is in the document, so the host is
   // findable here and not during setup.
   lightboxHost.value = document.getElementById(LIGHTBOX_HOST_ID);
@@ -7531,7 +7542,6 @@ onUnmounted(() => {
   document.removeEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.removeEventListener("pointerdown", handleLightboxPointerDown, true);
   window.removeEventListener("keydown", noteTabFocus, true);
-  window.removeEventListener("pointerdown", notePointerFocus, true);
   if (lightboxResizeObserver) {
     lightboxResizeObserver.disconnect();
     lightboxResizeObserver = null;
