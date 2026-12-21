@@ -107,10 +107,17 @@ Memory is bounded where a small file could ask for much of it:
 - The unpacking work for a PNG's compressed chunks is bounded in all
   (128 MiB), including chunks that fail to unpack.
 - The size is checked from the header before the pixels are allocated. A
-  PNG that fits the size limit but not in memory raises `MemoryError`.
-  `zune-jpeg`, `image-webp` and the upright turn allocate without asking,
-  so a JPEG or WebP picture that does not fit still stops the process, as
-  any out-of-memory Rust allocation does.
+  picture that fits the size limit but not in memory raises `MemoryError`,
+  as Pillow's does, and the task reads it again later. The pixels and the
+  upright turn's copy are reserved in a way that can fail. `zune-jpeg` and
+  `image-webp` allocate their own working memory with no way to fail, so
+  that memory is reserved and given back first: up to six bytes a pixel for
+  a progressive JPEG's coefficients, four for lossy WebP, eight for
+  lossless or animated WebP. That is a check, not a guarantee: memory
+  another thread takes in between can still stop the process.
+- A panic in the crate is a bug. In `read`, `decode` and the processing
+  chains it becomes a `RuntimeError` for that picture, so the rest of a
+  batch still finishes and `except Exception` catches it.
 
 Known limits, all on damaged files:
 

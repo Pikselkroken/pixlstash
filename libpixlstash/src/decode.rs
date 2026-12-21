@@ -123,12 +123,38 @@ fn zeroed(len: usize) -> Result<Vec<u8>, DecodeError> {
 
 /// An empty buffer with room for `len` bytes, or an error instead of an
 /// abort.
-fn with_capacity(len: usize) -> Result<Vec<u8>, DecodeError> {
+pub(crate) fn with_capacity(len: usize) -> Result<Vec<u8>, DecodeError> {
     let mut buffer = Vec::new();
     buffer
         .try_reserve_exact(len)
         .map_err(|e| DecodeError::OutOfMemory(format!("{len} bytes: {e}")))?;
     Ok(buffer)
+}
+
+/// Check that `len` more bytes of memory can be had, by reserving them and
+/// giving them back.
+///
+/// The JPEG and WebP decoders allocate their own working memory, and a
+/// failed allocation there ends the process. Asking first turns the usual
+/// case, a picture too large for the memory that is left, into
+/// [`DecodeError::OutOfMemory`]. It is a check, not a guarantee: memory
+/// another thread takes between the check and the decoder's allocation can
+/// still end the process.
+fn ensure_free(len: usize, what: &str) -> Result<(), DecodeError> {
+    with_capacity(len).map_err(|e| match e {
+        DecodeError::OutOfMemory(message) => DecodeError::OutOfMemory(format!("{what}: {message}")),
+        other => other,
+    })?;
+    Ok(())
+}
+
+/// Bytes a decoder may need beyond the output: `bytes_per_pixel` for each
+/// of `width * height` pixels, rounded up to whole 16-pixel blocks.
+fn working_memory(width: usize, height: usize, bytes_per_pixel: usize) -> usize {
+    width
+        .next_multiple_of(16)
+        .saturating_mul(height.next_multiple_of(16))
+        .saturating_mul(bytes_per_pixel)
 }
 
 /// A picture's file format.
@@ -157,12 +183,20 @@ pub struct Decoded {
 impl Decoded {
     /// The picture turned upright, as the backend's `exif_transposed(...)
     /// .convert("RGB")` gives it.
-    pub fn upright(self) -> Image {
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::OutOfMemory`] when there is no memory for the turned
+    /// copy.
+    pub fn upright(self) -> Result<Image, DecodeError> {
         if self.orientation == 1 {
-            return self.image;
+            return Ok(self.image);
         }
-        orient::exif_transpose(&self.image, self.orientation)
-            .expect("the orientation is always 1 to 8")
+        let buffer = with_capacity(self.image.data().len())?;
+        Ok(
+            orient::exif_transpose_into(&self.image, self.orientation, buffer)
+                .expect("the orientation is always 1 to 8"),
+        )
     }
 }
 
@@ -240,7 +274,21 @@ fn decode_jpeg_with(data: &[u8], strict: bool) -> Result<Image, DecodeError> {
         .dimensions()
         .ok_or_else(|| corrupt("no frame header"))?;
     check_size(width, height)?;
-    let pixels = decoder.decode().map_err(corrupt)?;
+    let size = decoder
+        .output_buffer_size()
+        .ok_or_else(|| corrupt("the picture is too large"))?;
+    let mut pixels = zeroed(size)?;
+    // A progressive picture is held as 16-bit coefficients for each
+    // component until its last scan. A baseline one needs a row of blocks.
+    let info = decoder.info().ok_or_else(|| corrupt("no frame header"))?;
+    if info.sof.is_progressive() {
+        let components = usize::from(info.components);
+        ensure_free(
+            working_memory(width, height, 2 * components),
+            "a progressive JPEG's coefficients",
+        )?;
+    }
+    decoder.decode_into(&mut pixels).map_err(corrupt)?;
     Ok(Image::new(width, height, 3, pixels)?)
 }
 
@@ -408,6 +456,14 @@ fn decode_webp(data: &[u8]) -> Result<Image, DecodeError> {
         .output_buffer_size()
         .ok_or_else(|| corrupt("the picture is too large"))?;
     let mut buffer = zeroed(size)?;
+    // Lossless decoding keeps its own copy of the pixels and of each
+    // transform's output, and an animation a canvas and a frame: up to
+    // eight bytes a pixel. Lossy decoding keeps its planes and the alpha.
+    let lossy = decoder.is_lossy() && !decoder.is_animated();
+    ensure_free(
+        working_memory(width, height, if lossy { 4 } else { 8 }),
+        "the WebP decoder's working memory",
+    )?;
     decoder.read_image(&mut buffer).map_err(corrupt)?;
     if decoder.has_alpha() {
         let mut rgb = with_capacity(width * height * 3)?;

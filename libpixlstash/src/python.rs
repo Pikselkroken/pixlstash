@@ -29,7 +29,7 @@ use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-use crate::chain::{ChainError, ClipImage, Wd14};
+use crate::chain::{ChainError, ClipImage, Wd14, panic_message};
 use crate::decode::DecodeError;
 use crate::image::{Image, ImageError, ImageView, check_size};
 use crate::runtime::{self, ModelError};
@@ -159,6 +159,19 @@ fn resize_area<'py>(
     to_array(py, out, axis)
 }
 
+/// A `RuntimeError` for a panic in this crate, so a caller's
+/// `except Exception` catches it. PyO3 would raise `PanicException`, which
+/// derives from `BaseException`.
+fn panic_error(message: &str) -> PyErr {
+    PyRuntimeError::new_err(format!("libpixlstash failed: {message}"))
+}
+
+/// Run `work`, turning a panic into [`panic_error`].
+fn no_panic<T>(work: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|payload| Err(panic_error(&panic_message(payload.as_ref()))))
+}
+
 fn decode_error(err: DecodeError) -> PyErr {
     match err {
         DecodeError::OutOfMemory(_) => PyMemoryError::new_err(err.to_string()),
@@ -185,10 +198,11 @@ fn decode<'py>(
     upright: bool,
 ) -> PyResult<(Bound<'py, PyArrayDyn<u8>>, u16)> {
     let bytes = data.as_bytes();
-    let (image, orientation) = py
-        .detach(|| decode_one(bytes, upright))
-        .map_err(decode_error)?;
-    Ok((to_array(py, image, true)?, orientation))
+    let (image, orientation) =
+        py.detach(|| no_panic(|| decode_one(bytes, upright).map_err(decode_error)))?;
+    // rust-numpy panics when numpy cannot be imported, for one, which a
+    // process short of memory meets here.
+    Ok((no_panic(|| to_array(py, image, true))?, orientation))
 }
 
 /// [`decode`] for a file, read without the GIL.
@@ -202,18 +216,22 @@ fn read<'py>(
     path: PathBuf,
     upright: bool,
 ) -> PyResult<(Bound<'py, PyArrayDyn<u8>>, u16)> {
-    let (image, orientation) = py.detach(|| -> PyResult<(Image, u16)> {
-        let bytes = crate::decode::read_file(&path)?;
-        decode_one(&bytes, upright).map_err(decode_error)
+    let (image, orientation) = py.detach(|| {
+        no_panic(|| {
+            let bytes = crate::decode::read_file(&path)?;
+            decode_one(&bytes, upright).map_err(decode_error)
+        })
     })?;
-    Ok((to_array(py, image, true)?, orientation))
+    // rust-numpy panics when numpy cannot be imported, for one, which a
+    // process short of memory meets here.
+    Ok((no_panic(|| to_array(py, image, true))?, orientation))
 }
 
 fn decode_one(bytes: &[u8], upright: bool) -> Result<(Image, u16), DecodeError> {
     let decoded = crate::decode::decode(bytes)?;
     let orientation = decoded.orientation;
     let image = if upright {
-        decoded.upright()
+        decoded.upright()?
     } else {
         decoded.image
     };
@@ -444,11 +462,14 @@ fn model_error(err: ModelError) -> PyErr {
 /// The Python exception for one picture's [`ChainError`]: an `OSError` (with
 /// its errno) for a file that cannot be read, so a caller can tell a missing
 /// drive from a damaged picture; a `ValueError` for a picture that does not
-/// decode or cannot be prepared; a `RuntimeError` for a failed model.
+/// decode or cannot be prepared; a `MemoryError` for a picture there is no
+/// memory for; a `RuntimeError` for a failed model, or for a bug in this
+/// crate met on that picture.
 fn chain_error(py: Python<'_>, err: ChainError) -> Py<PyAny> {
     let err = match err {
         ChainError::Read(e) => PyErr::from(e),
         ChainError::Model(e) => model_error(e),
+        ChainError::Panic(message) => panic_error(&message),
         ChainError::Decode(e) => decode_error(e),
         other => PyValueError::new_err(other.to_string()),
     };

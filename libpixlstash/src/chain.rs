@@ -38,6 +38,9 @@ pub enum ChainError {
     Image(ImageError),
     /// The model failed.
     Model(ModelError),
+    /// A bug in this crate: the code for this picture panicked. The message
+    /// is the panic's.
+    Panic(String),
 }
 
 impl fmt::Display for ChainError {
@@ -47,6 +50,9 @@ impl fmt::Display for ChainError {
             ChainError::Decode(e) => e.fmt(f),
             ChainError::Image(e) => e.fmt(f),
             ChainError::Model(e) => write!(f, "the model failed: {e}"),
+            ChainError::Panic(message) => {
+                write!(f, "libpixlstash failed on this picture: {message}")
+            }
         }
     }
 }
@@ -147,7 +153,7 @@ impl ClipImage {
         let decoded = decode::decode(&bytes)?;
         drop(bytes);
         let picture = if upright {
-            decoded.upright()
+            decoded.upright()?
         } else {
             decoded.image
         };
@@ -163,7 +169,7 @@ impl ClipImage {
         upright: bool,
     ) -> Vec<Result<Vec<f32>, ChainError>> {
         parallel_map(paths.len(), workers, |i| {
-            self.embed_file(&paths[i], upright)
+            guarded(|| self.embed_file(&paths[i], upright))
         })
     }
 }
@@ -258,7 +264,7 @@ impl Wd14 {
         let bytes = decode::read_file(path)?;
         let decoded = decode::decode(&bytes)?;
         drop(bytes);
-        self.probabilities(&decoded.upright())
+        self.probabilities(&decoded.upright()?)
     }
 
     /// [`Wd14::probabilities_file`] for each of `paths`, `workers` pictures
@@ -268,7 +274,9 @@ impl Wd14 {
         paths: &[PathBuf],
         workers: usize,
     ) -> Vec<Result<Vec<f32>, ChainError>> {
-        parallel_map(paths.len(), workers, |i| self.probabilities_file(&paths[i]))
+        parallel_map(paths.len(), workers, |i| {
+            guarded(|| self.probabilities_file(&paths[i]))
+        })
     }
 
     /// The tags `WD14Service` stores for `probabilities`: each general tag
@@ -436,6 +444,27 @@ fn unit(vector: Vec<f32>) -> Vec<f32> {
 
 /// `work(i)` for every `i` below `n`, on `workers` threads (at least one, at
 /// most `n`), in order of `i`.
+/// Run one picture's work, turning a panic into [`ChainError::Panic`], so a
+/// bug met on one picture fails that picture and not the whole batch.
+///
+/// Rust's panic hook still prints the panic to stderr. Nothing the closure
+/// holds outlives it except a model's session, whose lock recovers from
+/// poisoning: ONNX Runtime does not run Rust code, so a panic cannot leave it
+/// half way through a call.
+fn guarded<T>(work: impl FnOnce() -> Result<T, ChainError>) -> Result<T, ChainError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|payload| Err(ChainError::Panic(panic_message(payload.as_ref()))))
+}
+
+/// The message a panic was raised with.
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".to_string())
+}
+
 fn parallel_map<T, F>(n: usize, workers: usize, work: F) -> Vec<T>
 where
     T: Send,
@@ -470,6 +499,21 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_on_one_picture_fails_that_picture_only() {
+        let results = parallel_map(3, 2, |i| {
+            guarded(|| {
+                assert_ne!(i, 1, "picture {i} met a bug");
+                Ok(i)
+            })
+        });
+        assert!(matches!(results[0], Ok(0)));
+        assert!(
+            matches!(&results[1], Err(ChainError::Panic(m)) if m.contains("picture 1 met a bug"))
+        );
+        assert!(matches!(results[2], Ok(2)));
+    }
 
     #[test]
     fn parallel_map_keeps_the_order_for_any_number_of_workers() {

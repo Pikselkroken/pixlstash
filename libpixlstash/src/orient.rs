@@ -17,6 +17,21 @@ pub fn exif_transpose<'a>(
     src: impl Into<ImageView<'a>>,
     orientation: u16,
 ) -> Result<Image, ImageError> {
+    exif_transpose_into(src, orientation, Vec::new())
+}
+
+/// [`exif_transpose`], writing into `out`, whose memory is reused. A caller
+/// that reserved it with `try_reserve` gets an error, not an abort, when
+/// there is no memory for the turned copy.
+///
+/// # Errors
+///
+/// [`ImageError::Orientation`] for a value outside 1 to 8.
+pub fn exif_transpose_into<'a>(
+    src: impl Into<ImageView<'a>>,
+    orientation: u16,
+    mut out: Vec<u8>,
+) -> Result<Image, ImageError> {
     let src = src.into();
     let (w, h) = (src.width(), src.height());
     // For each orientation: the output size, and where output pixel (x, y)
@@ -36,7 +51,8 @@ pub fn exif_transpose<'a>(
     let (out_w, out_h) = if swaps { (h, w) } else { (w, h) };
     let cn = src.channels();
     let data = src.data();
-    let mut out = Vec::with_capacity(out_w * out_h * cn);
+    out.clear();
+    out.reserve_exact(out_w * out_h * cn);
     for y in 0..out_h {
         for x in 0..out_w {
             let (sx, sy) = pick(x, y, w, h);

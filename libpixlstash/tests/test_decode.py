@@ -539,3 +539,87 @@ def test_read_refuses_a_named_pipe_without_waiting_on_it(tmp_path):
         timeout=60,
     )
     assert "not a regular file" in result.stdout, result.stderr
+
+
+_DECODE_WITH_A_LIMIT = """
+import resource, sys
+import numpy  # loaded already in the server
+limit = int(sys.argv[2]) << 20
+resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+import libpixlstash
+try:
+    image, _ = libpixlstash.read(sys.argv[1], upright=sys.argv[3] == "upright")
+    print("decoded", image.shape)
+except MemoryError as e:
+    print("MemoryError", e)
+"""
+
+
+@pytest.fixture(scope="module")
+def large_pictures(tmp_path_factory):
+    """108-megapixel pictures, under Pillow's bomb limit: 324 MB of RGB
+    each. One colour, so the files are small and quick to write."""
+    folder = tmp_path_factory.mktemp("large")
+    picture = Image.new("RGB", (12000, 9000), (120, 60, 200))
+    turned = Image.Exif()
+    turned[0x0112] = 6
+    picture.save(folder / "baseline.jpg", quality=50)
+    picture.save(folder / "turned.jpg", quality=50, exif=turned.tobytes())
+    picture.save(folder / "progressive.jpg", quality=50, progressive=True)
+    picture.save(folder / "lossy.webp", quality=10, method=0)
+    picture.save(folder / "lossless.webp", lossless=True, quality=0, method=0)
+    return folder
+
+
+@linux_only
+@pytest.mark.parametrize(
+    "name, mebibytes, upright, outcome",
+    [
+        ("baseline.jpg", 400, False, "MemoryError"),
+        ("baseline.jpg", 600, False, "decoded"),
+        ("turned.jpg", 600, True, "MemoryError"),
+        ("turned.jpg", 1024, True, "decoded"),
+        ("progressive.jpg", 768, False, "MemoryError out of memory: a progressive"),
+        ("progressive.jpg", 1536, False, "decoded"),
+        ("lossy.webp", 600, False, "MemoryError out of memory: the WebP"),
+        ("lossy.webp", 1024, False, "decoded"),
+        ("lossless.webp", 1024, False, "MemoryError out of memory: the WebP"),
+        ("lossless.webp", 1536, False, "decoded"),
+    ],
+    ids=[
+        "jpeg-pixels",
+        "jpeg-pixels-fit",
+        "upright-turn",
+        "upright-turn-fits",
+        "progressive-coefficients",
+        "progressive-fits",
+        "lossy-webp",
+        "lossy-webp-fits",
+        "lossless-webp",
+        "lossless-webp-fits",
+    ],
+)
+def test_a_picture_too_large_for_the_memory_left_is_a_memory_error(
+    large_pictures, name, mebibytes, upright, outcome
+):
+    """The task reads a picture again later after a MemoryError. Without the
+    checks, the JPEG and WebP decoders and the upright turn allocate with no
+    way to fail, and the process ends. Each limit leaves room for the pixels
+    but not for the step named; the second of each pair shows the picture
+    decodes when the memory is there."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _DECODE_WITH_A_LIMIT,
+            str(large_pictures / name),
+            str(mebibytes),
+            "upright" if upright else "as-stored",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+    )
+    assert result.returncode == 0, (result.returncode, result.stderr[-2000:])
+    assert result.stdout.startswith(outcome), result.stdout
