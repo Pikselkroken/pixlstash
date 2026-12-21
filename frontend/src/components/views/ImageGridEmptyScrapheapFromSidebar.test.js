@@ -82,6 +82,32 @@ vi.mock("vue-router", () => ({
   }),
 }));
 
+// A switch that makes the grid's own work after a restore throw: clearing the
+// last-selected picture is a step every restore's follow-up takes.
+const followUpThrows = { on: false };
+vi.mock("../../composables/useMultiSelect.js", async (importOriginal) => {
+  const { customRef } = await import("vue");
+  const mod = await importOriginal();
+  return {
+    ...mod,
+    useMultiSelect: () => {
+      const real = mod.useMultiSelect();
+      const lastSelectedImageId = customRef((track, trigger) => ({
+        get() {
+          track();
+          return real.lastSelectedImageId.value;
+        },
+        set(value) {
+          if (followUpThrows.on) throw new Error("follow-up failed");
+          real.lastSelectedImageId.value = value;
+          trigger();
+        },
+      }));
+      return { ...real, lastSelectedImageId };
+    },
+  };
+});
+
 import ImageGrid from "./ImageGrid.vue";
 
 const ALL_PICTURES_ID = "ALL";
@@ -151,6 +177,7 @@ beforeEach(() => {
   apiDelete.mockReset();
   apiGet.mockResolvedValue({ data: { pictures: [], count: 0, total: 0 } });
   apiPost.mockResolvedValue({ data: {} });
+  followUpThrows.on = false;
 });
 
 // A restore the server refuses leaves the pictures in the Scrapheap, so their
@@ -211,6 +238,66 @@ describe("a failed restore from the Scrapheap", () => {
       expect(restoreCalls()).toHaveLength(1);
       expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]);
       expect(wrapper.vm.selectedImageIds).toEqual([2]);
+    }));
+});
+
+// The server restored the pictures, then the grid's own update threw. The
+// person is told the restore worked, never that it failed.
+describe("a restore that works when the grid's update after it fails", () => {
+  function noticesByKey() {
+    return Object.fromEntries(
+      useNoticeStore().notices.map((n) => [n.key, n.level]),
+    );
+  }
+
+  async function withBrokenFollowUp(check) {
+    const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+      wrapper.vm.allGridImages = [
+        { id: 1, idx: 0 },
+        { id: 2, idx: 1 },
+      ];
+      followUpThrows.on = true;
+      await check(wrapper, consoleError);
+    } finally {
+      followUpThrows.on = false;
+      consoleError.mockRestore();
+      wrapper.unmount();
+    }
+  }
+
+  it("says a restored selection was restored", () =>
+    withBrokenFollowUp(async (wrapper, consoleError) => {
+      wrapper.vm.selectedImageIds = [2];
+
+      await wrapper.vm.removeFromGroup();
+      await vi.waitFor(() =>
+        expect(noticesByKey()["scrapheap-restore-selection"]).toBe("warning"),
+      );
+
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining("after restoring pictures 2"),
+        expect.any(Error),
+      );
+    }));
+
+  it("says a restored Scrapheap was restored", () =>
+    withBrokenFollowUp(async (wrapper, consoleError) => {
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+
+      await wrapper.vm.confirmRestoreScrapheap();
+
+      expect(noticesByKey()["scrapheap-restore-all"]).toBe("warning");
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining("after restoring the scrapheap"),
+        expect.any(Error),
+      );
+      expect(wrapper.vm.scrapheapRestoring).toBe(false);
+      window.confirm.mockRestore();
     }));
 });
 
