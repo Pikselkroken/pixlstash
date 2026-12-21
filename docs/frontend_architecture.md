@@ -1126,7 +1126,9 @@ full height until Libraries & imports runs out and then shrinks
 import-folder table caps at two rows, the penalised-tag list shrinks the same
 way in Smart score & filters while the hidden-tag list caps at four, and Tagging
 gives the Auto-tagging section the leftover height and scrolls each plugin table
-inside its column (`BehaviourSection` below). Static explanation that is read
+inside its column (`BehaviourSection` below). Tagging's Undesired Tags list
+caps at two rows, which is what is left with the PixlStash Tagger's settings
+open above it. Static explanation that is read
 once goes behind a closed `<details>` (AI-toolkit's *How this install trains*).
 
 Section headings inside a pane are the SectionLabel too: `SettingsSection`
@@ -1302,6 +1304,12 @@ Tagger Settings" section below Auto-tagging holds its settings inline
 (`TaggerPluginSettingsPanel`), and the tag picker gets
 `inlineSettingsFor="pixlstash_tagger"` so its gear greys out rather than
 opening the same form in a dialog.
+Below them, **Undesired Tags** (#4269) is the `undesired_tags` list on
+`/users/me/config`: tags auto-tagging never adds, whichever tagger runs. It
+reuses the Tag Filter's chip grid and add row. Each save sends the whole list
+in `useUserPrefsStore.inSmartScoreTurn`, the queue the Smart score pane's lists
+use, and shows the list the PATCH returns (the server writes each tag as tags
+are stored, so `Male_Focus` reads back as `male focus`).
 
 #### `ComfyuiHostSection.vue`
 The ComfyUI servers workflows run on, on the ComfyUI tab. Props: `open`, `first`. Emits `update:comfyui-configured` and `open-tab` (`"account"`, from the Link keys note's *Account › API Tokens*; `UserSettingsDialog` switches pane on it).

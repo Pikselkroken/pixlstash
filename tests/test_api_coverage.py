@@ -206,6 +206,23 @@ def test_patch_user_config():
         resp = client.patch("/users/me/config", json={"guide_welcome_seen": ""})
         assert resp.status_code == 200
         assert client.get("/users/me/config").json()["guide_welcome_seen"] is None
+
+        # Undesired tags (#4269): none by default, stored the way tags are
+        # stored, handed to the vault's tagger, and cleared by an empty list.
+        assert cfg["undesired_tags"] == []
+        assert server.vault._undesired_tags == []
+        resp = client.patch(
+            "/users/me/config",
+            json={"undesired_tags": ["Male_Focus", " solo ", "male focus", ""]},
+        )
+        assert resp.status_code == 200
+        cfg = client.get("/users/me/config").json()
+        assert cfg["undesired_tags"] == ["male focus", "solo"]
+        assert server.vault._undesired_tags == ["male focus", "solo"]
+        resp = client.patch("/users/me/config", json={"undesired_tags": []})
+        assert resp.status_code == 200
+        assert client.get("/users/me/config").json()["undesired_tags"] == []
+        assert server.vault._undesired_tags == []
     finally:
         server.close()
         temp_dir.cleanup()

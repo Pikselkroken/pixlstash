@@ -115,7 +115,10 @@ def serialize_user_config(user) -> dict:
         DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
     )
     from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
-    from pixlstash.utils.service.caption_utils import normalize_hidden_tags
+    from pixlstash.utils.service.caption_utils import (
+        normalize_hidden_tags,
+        normalize_undesired_tags,
+    )
 
     default_user = User()
     source = user or default_user
@@ -212,6 +215,10 @@ def serialize_user_config(user) -> dict:
         default_weight=DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
     )
     config["hidden_tags"] = normalize_hidden_tags(getattr(source, "hidden_tags", None))
+    # A stored value that no longer parses reads as none, like a missing one.
+    config["undesired_tags"] = (
+        normalize_undesired_tags(getattr(source, "undesired_tags", None)) or []
+    )
     config["sort_order"] = config["sort"]
     if config.get("max_vram_gb") is None:
         config["max_vram_gb"] = default_max_vram_gb()
@@ -326,7 +333,10 @@ def apply_user_config_patch(user, patch_data) -> bool:
     """
     from pixlstash.db_models import DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT
     from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
-    from pixlstash.utils.service.caption_utils import normalize_hidden_tags
+    from pixlstash.utils.service.caption_utils import (
+        normalize_hidden_tags,
+        normalize_undesired_tags,
+    )
 
     allowed_fields = {
         "description",
@@ -363,6 +373,7 @@ def apply_user_config_patch(user, patch_data) -> bool:
         "smart_score_penalised_tags",
         "hidden_tags",
         "apply_tag_filter",
+        "undesired_tags",
         "keep_models_in_memory",
         "max_vram_gb",
         "check_for_updates",
@@ -496,6 +507,18 @@ def apply_user_config_patch(user, patch_data) -> bool:
             new_value = json.dumps(normalized)
             if user.hidden_tags != new_value:
                 user.hidden_tags = new_value
+                updated = True
+            continue
+        if key == "undesired_tags":
+            if value in ("", None, "null"):
+                normalized = []
+            else:
+                normalized = normalize_undesired_tags(value)
+                if normalized is None:
+                    raise ValueError("undesired_tags must be a JSON list of strings")
+            new_value = json.dumps(normalized)
+            if user.undesired_tags != new_value:
+                user.undesired_tags = new_value
                 updated = True
             continue
         if key == "apply_tag_filter":

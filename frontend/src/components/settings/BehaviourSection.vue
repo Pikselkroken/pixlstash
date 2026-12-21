@@ -10,7 +10,11 @@ import AppDialog from "../widgets/AppDialog.vue";
 import SettingsSection from "./SettingsSection.vue";
 import SettingsTwoCol from "./SettingsTwoCol.vue";
 import SettingsFieldBlock from "./SettingsFieldBlock.vue";
+import SettingsChipGrid from "./SettingsChipGrid.vue";
+import SettingsChip from "./SettingsChip.vue";
+import SettingsAddTagRow from "./SettingsAddTagRow.vue";
 import { errorDetail } from "../../utils/apiError";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -48,6 +52,55 @@ const pixlstashTagger = computed(() =>
     : null,
 );
 
+// ── Undesired tags: tags auto-tagging never adds (#4269) ─────────────────────
+// The same list as the Tag Filter in Smart score & filters. The server stores
+// each tag the way tags are stored (lower case, spaces for underscores), so
+// the list on screen is always the one it sends back.
+const undesiredTags = ref([]);
+const undesiredTagInput = ref("");
+const undesiredTagsError = ref("");
+const undesiredTagsSuccess = ref("");
+
+// Reads and edits run one at a time, in order, in the same turns as the Smart
+// score pane's tag lists. Each save sends the whole list, so an edit builds
+// its list at its turn from the one the last read or save left, not from the
+// list on screen when it was clicked. The turns live in the store, so a save
+// still running when Settings closes finishes before the next open reads.
+const inUndesiredTurn = useUserPrefsStore().inSmartScoreTurn;
+
+async function saveUndesiredTags(nextTags) {
+  undesiredTagsError.value = "";
+  undesiredTagsSuccess.value = "";
+  try {
+    const body = await patchUserConfig({ undesired_tags: nextTags });
+    // The saved list, as the server normalised it ("Male_Focus" reads back
+    // as "male focus").
+    undesiredTags.value = body.config.undesired_tags;
+    undesiredTagsSuccess.value = "Saved.";
+    setTimeout(() => {
+      undesiredTagsSuccess.value = "";
+    }, 2000);
+  } catch (e) {
+    undesiredTagsError.value =
+      errorDetail(e) || "Failed to update undesired tags.";
+  }
+}
+
+async function addUndesiredTag() {
+  const trimmed = undesiredTagInput.value.trim();
+  if (!trimmed) return;
+  undesiredTagInput.value = "";
+  await inUndesiredTurn(() =>
+    saveUndesiredTags([...undesiredTags.value, trimmed]),
+  );
+}
+
+async function removeUndesiredTag(tag) {
+  await inUndesiredTurn(() =>
+    saveUndesiredTags(undesiredTags.value.filter((entry) => entry !== tag)),
+  );
+}
+
 async function fetchBehaviourSettings() {
   keepModelsInMemoryError.value = "";
   try {
@@ -57,6 +110,9 @@ async function fetchBehaviourSettings() {
     } else {
       keepModelsInMemory.value = true;
     }
+    undesiredTags.value = Array.isArray(cfg?.undesired_tags)
+      ? cfg.undesired_tags
+      : [];
   } catch {
     keepModelsInMemoryError.value = "Failed to load behaviour settings.";
   }
@@ -155,7 +211,7 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
-      fetchBehaviourSettings();
+      inUndesiredTurn(fetchBehaviourSettings);
       fetchTaggerPlugins();
       startTaggerPoll();
     } else {
@@ -247,6 +303,35 @@ watch(
       :plugin="pixlstashTagger"
       v-model:settings="taggerSettings"
     />
+
+    <SettingsSection
+      title="Undesired Tags"
+      desc="Auto-tagging never adds these tags. Pictures tagged before keep theirs."
+    >
+      <SettingsChipGrid
+        class="undesired-tags__list"
+        empty="No undesired tags yet."
+      >
+        <SettingsChip
+          v-for="tag in undesiredTags"
+          :key="tag"
+          :label="tag"
+          @remove="removeUndesiredTag(tag)"
+        />
+      </SettingsChipGrid>
+      <SettingsAddTagRow
+        v-model="undesiredTagInput"
+        placeholder="Add undesired tag"
+        btn="Add tag"
+        @add="addUndesiredTag"
+      />
+      <div v-if="undesiredTagsError" class="settings-error">
+        {{ undesiredTagsError }}
+      </div>
+      <div v-else-if="undesiredTagsSuccess" class="settings-status">
+        {{ undesiredTagsSuccess }}
+      </div>
+    </SettingsSection>
 
     <AppDialog
       :open="pluginInstallHelpOpen"
@@ -437,5 +522,17 @@ watch(
   color: rgb(var(--v-theme-surface-error));
   font-size: var(--text-xs);
   margin-top: var(--space-2);
+}
+
+.settings-status {
+  color: rgb(var(--v-theme-on-surface));
+  font-size: var(--text-xs);
+  margin-top: var(--space-2);
+}
+
+/* Two rows, then it scrolls in its own box: with the PixlStash Tagger's
+   settings open above it, two is what the fixed pane height leaves. */
+.undesired-tags__list {
+  max-height: calc(2 * (var(--control-h) + var(--space-1)));
 }
 </style>

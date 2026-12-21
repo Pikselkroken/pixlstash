@@ -47,6 +47,7 @@ from pixlstash.resources.arbiter import arbiter
 from pixlstash.telemetry import mark_install_established
 from pixlstash.server_config_io import persist_server_config
 from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
+from pixlstash.utils.service.caption_utils import normalize_undesired_tags
 from pixlstash.utils.service.smart_score_invalidation import (
     changed_penalised_tags,
     invalidate_all_anomaly_scores,
@@ -346,6 +347,13 @@ def create_router(server) -> APIRouter:
         )
         smart_score_penalised_tags: Optional[dict] = None
         hidden_tags: Optional[list] = None
+        undesired_tags: Optional[list[str]] = Field(
+            default=None,
+            description=(
+                "Tags auto-tagging never adds, whichever tagger runs. Pictures "
+                "tagged before keep their tags. Null or an empty list clears it."
+            ),
+        )
         tagger_settings: Optional[dict] = None
         reduced_motion: Optional[bool] = Field(
             default=None, description="Less motion in the app. False when not set."
@@ -966,6 +974,10 @@ def create_router(server) -> APIRouter:
             )
         if "max_vram_gb" in patch_data:
             server.vault.set_max_vram_usage_gb(getattr(user, "max_vram_gb", None))
+        if "undesired_tags" in patch_data:
+            server.vault.set_undesired_tags(
+                normalize_undesired_tags(getattr(user, "undesired_tags", None)) or []
+            )
         if "tagger_settings" in patch_data:
             import json as _json
 

@@ -166,6 +166,21 @@ def normalize_hidden_tags(value):
     return cleaned
 
 
+def normalize_undesired_tags(value):
+    """Parse and normalise an undesired-tags value to a sorted de-duped list.
+
+    Each tag is written the way the tagger's output is stored
+    (:meth:`CaptionUtils.sanitise_tag`), so ``male_focus`` and ``Male Focus``
+    both become ``male focus`` and match the tag they name.
+
+    Returns an empty list for None/empty, None for unparseable input.
+    """
+    tags = normalize_hidden_tags(value)
+    if tags is None:
+        return None
+    return sorted({sanitise_tag(tag) for tag in tags} - {""})
+
+
 def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
     """The settings a picture's sidecars follow, and the picture's file path.
 
