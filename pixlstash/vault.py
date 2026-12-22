@@ -1229,11 +1229,14 @@ class Vault:
         return [
             *folders,
             user_config_dir("pixlstash"),
-            user_config_dir("pixlstash-desktop"),
+            # Electron keeps its folder in the roaming profile on Windows.
+            user_config_dir("pixlstash-desktop", appauthor=False, roaming=True),
             user_data_dir("pixlstash"),
         ]
 
-    def picture_link_refusal(self, path: str) -> Optional[str]:
+    def picture_link_refusal(
+        self, path: str, reference_folders: Optional[tuple[str, ...]] = None
+    ) -> Optional[str]:
         """Why the picture at *path* may not be read, or ``None``.
 
         A reference picture is refused when it is a link into a folder of
@@ -1241,15 +1244,20 @@ class Vault:
         picture under ``image_root`` is the library's own file and is not
         checked.
 
+        Args:
+            path: The absolute path of the picture.
+            reference_folders: :meth:`reference_folder_roots`, from a caller
+                that has already read them.
+
         Raises:
             LibraryRootsUnavailable: The library or reference folder list could
                 not be read.
         """
         if lexically_within(path, (self.image_root,)):
             return None
-        return reference_link_refusal(
-            path, self.data_folders(), self.reference_folder_roots()
-        )
+        if reference_folders is None:
+            reference_folders = self.reference_folder_roots()
+        return reference_link_refusal(path, self.data_folders(), reference_folders)
 
     def open_picture(self, path: str) -> BinaryIO:
         """Open the picture at *path* to read, refused as
@@ -1302,8 +1310,8 @@ class Vault:
         # would otherwise mean one path to the check and another to the read.
         resolved = os.path.normpath(joined)
         try:
-            roots = self.library_picture_roots()
-            refusal = self.picture_link_refusal(resolved)
+            reference_folders = self.reference_folder_roots()
+            refusal = self.picture_link_refusal(resolved, reference_folders)
         except LibraryRootsUnavailable as exc:
             logger.warning(
                 "Not reading picture %s: the library's folders could not be listed: %s",
@@ -1311,6 +1319,7 @@ class Vault:
                 exc,
             )
             return None
+        roots = (self.image_root, *reference_folders)
         if lexically_within(resolved, roots) and refusal is None:
             return resolved
         logger.error(

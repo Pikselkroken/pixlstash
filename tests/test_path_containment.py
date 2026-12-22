@@ -104,8 +104,11 @@ def clean_db(server):
         session.exec(delete(ReferenceFolder))
         session.commit()
 
+    # Looked up through ``os``, which some tests here replace.
+    reference_folder_validator._system_folder_keys.cache_clear()
     server.vault.db.run_task(_wipe)
     yield
+    reference_folder_validator._system_folder_keys.cache_clear()
     server.vault.db.run_task(_wipe)
 
 

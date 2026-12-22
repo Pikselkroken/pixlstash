@@ -5,6 +5,7 @@ import ntpath
 import os
 import socket
 import sys
+from functools import cache
 from typing import TYPE_CHECKING, BinaryIO, Iterable
 
 from sqlmodel import select
@@ -94,6 +95,15 @@ _WINDOWS_BLOCKLIST: frozenset[str] = frozenset(
 )
 
 
+# Every folder named above, for `folder_holding`, which looks each up once.
+_SYSTEM_FOLDERS: frozenset[str] = (
+    _LINUX_BLOCKLIST
+    | _MACOS_BLOCKLIST
+    | _WINDOWS_BLOCKLIST
+    | _RESOLVED_ALIASES
+    | {_REMOVABLE_MEDIA}
+)
+
 NUL_PATH_ERROR = "Path must not contain a NUL character."
 
 
@@ -146,11 +156,9 @@ def folder_holding(path: str, folders: Iterable[str]) -> tuple[str, str] | None:
     folders = list(folders)
     order: dict[object, int] = {}
     for index, folder in enumerate(folders):
-        spelling = canonical_path(folder)
-        order.setdefault(spelling, index)
-        number = _file_number(spelling)
-        if number is not None:
-            order.setdefault(number, index)
+        keys = _system_folder_keys if folder in _SYSTEM_FOLDERS else _folder_keys
+        for key in keys(folder):
+            order.setdefault(key, index)
     step = os.path.realpath(os.path.normpath(path))
     while True:
         keys = (os.path.normcase(plain_path(step)), _file_number(step))
@@ -161,6 +169,19 @@ def folder_holding(path: str, folders: Iterable[str]) -> tuple[str, str] | None:
         if parent == step:
             return None
         step = parent
+
+
+def _folder_keys(folder: str) -> tuple[object, ...]:
+    """What a folder above a target is matched on: its spelling, then its number."""
+    spelling = canonical_path(folder)
+    number = _file_number(spelling)
+    return (spelling,) if number is None else (spelling, number)
+
+
+# Every picture that is read asks about these folders, several times over, and
+# they stay where they are while the server runs. One that is mounted later is
+# still matched by its spelling.
+_system_folder_keys = cache(_folder_keys)
 
 
 def _file_number(path: str) -> tuple[int, int] | None:
