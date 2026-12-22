@@ -86,7 +86,7 @@ def install_fake_windows_security(monkeypatch, overrides=None, *, user: str = ME
             owner_sid=user, dacl=profile_default_dacl(user)
         )
 
-    def create_file(path: str) -> int:
+    def create_file(path: str, *, strict: bool = False) -> int:
         flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(path, flags, 0o600)
         created.append((str(path), False))

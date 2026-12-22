@@ -5691,6 +5691,11 @@ locked: `create_private_file` (`CreateFileW`, `CREATE_NEW`,
 whose DACL is *protected* (nothing inherited) and grants full control to this
 account, `SYSTEM` and `BUILTIN\Administrators` only, `(OI)(CI)` on folders.
 There is no instant at which the object carries its folder's permissions.
+If that DACL cannot be built, the object is created with its folder's
+permissions and a warning is logged, except with `strict=True`: then nothing
+is created and `PermissionError` is raised. A library backup and the hub a
+restore stages use strict mode, because both carry the hub's credentials. A
+volume that keeps no permissions (FAT32, exFAT) is not refused either way.
 Every path reaching `os.open`/`mkdir` there (and the guard's inode pin) first
 goes through `_safe_resolved_path`: the directory resolved with `realpath`,
 then `fullmatch` against `[^\x00\n]+` - the repository's CodeQL-recognised

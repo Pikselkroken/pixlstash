@@ -911,9 +911,10 @@ def _write_archive(
     try:
         # Only the owner may read a backup: it carries the hub. On Windows
         # mkstemp would give it the folder's permissions, and os.fchmod does not
-        # exist there before Python 3.13.
+        # exist there before Python 3.13. Strict: a backup that cannot be made
+        # private is refused before a byte of it is written.
         temp_fd, temp_path = create_private_temp_file(
-            destination_dir, prefix=".pixlstash-backup-", suffix=".tmp"
+            destination_dir, prefix=".pixlstash-backup-", suffix=".tmp", strict=True
         )
         expected = os.fstat(temp_fd)
         if not compress:

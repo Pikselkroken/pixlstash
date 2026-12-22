@@ -464,6 +464,34 @@ class TestConsistencyAndSafety:
 
         assert "vault.db" in read_archive(result.path)
 
+    def test_a_backup_that_cannot_be_made_private_writes_nothing(
+        self, registry, library, tmp_path, monkeypatch
+    ):
+        """The archive carries the hub, so its temp file must be private or absent.
+
+        ``create_private_temp_file`` refuses in strict mode when Windows cannot
+        build the owner-only DACL (tested over a fake API in
+        ``test_trusted_sqlite_windows_acl``). Here the backup must ask for
+        strict mode and turn the refusal into an error, leaving nothing behind.
+        """
+        from pixlstash.services import library_backup_service
+
+        asked = []
+
+        def refuse(directory, *, prefix, suffix, strict=False):
+            asked.append(strict)
+            raise PermissionError(13, "Could not make the file private", directory)
+
+        monkeypatch.setattr(library_backup_service, "create_private_temp_file", refuse)
+        out = tmp_path / "out"
+        out.mkdir()
+
+        with pytest.raises(BackupError):
+            create_backup(library, str(out / "lib.tar.zst"), registry.hub_path)
+
+        assert asked == [True]
+        assert list(out.iterdir()) == [], "no archive and no temp file"
+
     def test_hub_path_swap_cannot_replace_the_validated_backup_source(
         self, registry, library, tmp_path, monkeypatch
     ):
