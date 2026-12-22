@@ -1091,7 +1091,10 @@ def test_adopted_row_that_already_has_its_captions_is_rehashed(
         srv.vault._planner_work_finders.pop(task_type)
     monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
     set_caption_sync(srv.vault.db, sync_tags=True, tagger_adds_to_captions=False)
-    real = ImageUtils.create_picture_from_bytes
+    builder = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, builder)
     scanned: list[int] = []
 
     def scan_gets_there_first(*args, **kwargs):
@@ -1115,9 +1118,7 @@ def test_adopted_row_that_already_has_its_captions_is_rehashed(
         scanned.append(srv.vault.db.run_task(index))
         return picture
 
-    monkeypatch.setattr(
-        ImageUtils, "create_picture_from_bytes", staticmethod(scan_gets_there_first)
-    )
+    monkeypatch.setattr(ImageUtils, builder, staticmethod(scan_gets_there_first))
     run_import = _staging_import if path == "staging" else _one_shot_import
     status = run_import(
         client,
