@@ -4180,10 +4180,19 @@ class AuthService:
                                     )
 
                 if user_id is None:
-                    self._logger.error(
-                        "Invalid session_id. It has expired and the client needs to log in again. When trying to access %s",
-                        request.url.path,
-                    )
+                    if auth_header.startswith("Bearer ") or request.query_params.get(
+                        "token"
+                    ):
+                        self._logger.error(
+                            "Refused an access token for %s: it is unknown, expired, "
+                            "revoked or not accepted here.",
+                            request.url.path,
+                        )
+                    else:
+                        self._logger.error(
+                            "No valid session for %s. The client needs to log in.",
+                            request.url.path,
+                        )
                     origin = request.headers.get("origin")
                     headers = {
                         "Access-Control-Allow-Credentials": "true",

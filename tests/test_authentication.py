@@ -885,6 +885,25 @@ def test_env_claim_provisions_unclaimed_account(server, monkeypatch):
         assert response.json()["message"] == "Login successful."
 
 
+def test_refused_request_log_names_the_credential(server, caplog):
+    """The log must not blame an expired sign-in when a token was refused, and
+    must never print the token."""
+    path = f"{API_PREFIX}/protected"
+    cases = [
+        ({"headers": {"Authorization": "Bearer test-refused-token"}}, "access token"),
+        ({"params": {"token": "test-refused-token"}}, "access token"),
+        ({}, "No valid session"),
+    ]
+    with TestClient(server.api) as client:
+        for request, expected in cases:
+            caplog.clear()
+            with caplog.at_level(logging.ERROR, logger="pixlstash.server"):
+                assert client.get(path, **request).status_code == 401
+            messages = [r.getMessage() for r in caplog.records]
+            assert any(expected in m and path in m for m in messages), messages
+            assert "test-refused-token" not in caplog.text
+
+
 def test_env_claim_never_touches_claimed_account(server, monkeypatch, caplog):
     """Claimed account + env vars → NOT modified (a restart with stale env
     must not be a takeover vector), with an INFO notice that they are ignored."""
