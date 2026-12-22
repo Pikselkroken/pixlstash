@@ -381,12 +381,14 @@ def _filtered(plugin_name: str, params: dict, source: str) -> str:
 )
 def test_a_filtered_video_keeps_the_sound_of_its_source(plugin_name, params, tmp_path):
     out = _filtered(plugin_name, params, _tone_clip(str(tmp_path / "tone.mp4")))
-    # The whole tone is there: one second, at full level from start to end.
+    # The whole tone is there: one second, at full level from start to end. An
+    # ffmpeg older than 7 also decodes the padding after an AAC track's end
+    # (0.02 s here), so the level is read up to 0.95 s.
     found = ffmpeg_utils.audio_peaks(out)
     assert found is not None, f"{plugin_name} dropped the audio track"
     duration, peaks = found
     assert abs(duration - 1.0) < 0.1
-    assert min(peaks[1:-1]) > 0.5
+    assert min(peaks[1 : int(len(peaks) * 0.95 / duration)]) > 0.5
 
 
 def _tone_onset_and_length(path: str) -> tuple[float, float]:
@@ -452,6 +454,10 @@ def test_a_filtered_video_keeps_its_sound_in_step_with_the_picture(
         "lavfi",
         "-i",
         f"sine=f=440:d={tone},adelay={silence * 1000:.0f}:all=1",
+        # Keep the late start: an ffmpeg older than 7 otherwise repeats the
+        # first frame from 0 s on, and the clip no longer starts late.
+        "-fps_mode",
+        "passthrough",
         "-c:v",
         "mpeg4",
         "-c:a",
@@ -529,7 +535,8 @@ def test_a_low_rate_mp3_track_fits_an_mp4_output(tmp_path):
     frames_only = _tone_clip(str(tmp_path / "frames.mp4"), sound=False)
     out = ffmpeg_utils.add_source_audio(frames_only, source)
     duration, _peaks = ffmpeg_utils.audio_peaks(out)
-    assert abs(duration - 1.0) < 0.15
+    # An ffmpeg older than 7 keeps the MP3 and AAC padding, 0.2 s at this rate.
+    assert 0.9 < duration < 1.25
 
 
 # ----------------------------------------------------------------------
