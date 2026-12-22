@@ -26,6 +26,7 @@ import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './bac
 import { uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
+import { loadBackendPage } from './pageLoad';
 import {
   WINDOWS_COPY_FILES_SCRIPT,
   fileClipboardPayload,
@@ -1083,7 +1084,7 @@ async function startAndLoad(
 async function navigateToRunningServer(): Promise<void> {
   if (!runningServer) return;
   sendPhase({ phase: 'ready', url: runningServer.url });
-  await mainWindow?.loadURL(runningServer.url);
+  if (mainWindow) await loadBackendPage(mainWindow, runningServer.url);
 }
 
 /** Which accelerator overlay (if any) should we launch with right now? */
