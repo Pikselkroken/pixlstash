@@ -1,6 +1,6 @@
 import { app } from 'electron';
+import { randomBytes } from 'node:crypto';
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -34,20 +34,46 @@ export const RETIRED_ACCELS: Partial<Record<Accel, Accel>> = {
   cu128: 'cu132',
 };
 
+/** A staging path beside `target` that nobody can guess ahead of the save. */
+function randomStagingPath(target: string): string {
+  return `${target}.${randomBytes(8).toString('hex')}.tmp`;
+}
+
 /**
  * Replace `target` in one rename, so a crash cannot leave half a file. The new
  * text is on disk before the rename, so a power cut cannot either.
  *
- * The result is readable by its owner only (0600), as the backend writes the
- * server config. `mode` applies only to a file `writeFileSync` creates, so a
- * staging file left by an earlier crash is set to 0600 as well. Windows keeps
- * only the write bit, which 0600 leaves on.
+ * The staging file is new for each save: a random name beside the target,
+ * created exclusively (`wx`, so an existing file or symlink there is never
+ * written through) and owner-only (0600) from its first byte, as the backend
+ * writes the server config. Windows keeps only the write bit, which 0600
+ * leaves on. On failure only the file this save created is removed, and the
+ * old target stays as it was.
+ *
+ * @param staging Where to stage; tests pass a fixed path, callers omit it.
  */
-export function writePrivateFileAtomically(target: string, text: string): void {
-  const staging = `${target}.recovery-${process.pid}.tmp`;
-  writeFileSync(staging, text, { flush: true, mode: 0o600 });
-  chmodSync(staging, 0o600);
-  renameSync(staging, target);
+export function writePrivateFileAtomically(
+  target: string,
+  text: string,
+  staging: string = randomStagingPath(target),
+): void {
+  let created = false;
+  try {
+    writeFileSync(staging, text, { flag: 'wx', flush: true, mode: 0o600 });
+    created = true;
+    renameSync(staging, target);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    // EEXIST: the open refused a path that is somebody else's; leave it be.
+    if (created || code !== 'EEXIST') {
+      try {
+        rmSync(staging, { force: true });
+      } catch (cleanupErr) {
+        console.warn(`[config] could not remove staging file ${staging}: ${String(cleanupErr)}`);
+      }
+    }
+    throw err;
+  }
 }
 
 /** True only when `value` is one of the known {@link Accel} members. */

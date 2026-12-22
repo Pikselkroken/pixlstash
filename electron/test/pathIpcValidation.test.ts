@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { describe, it } from 'node:test';
@@ -354,28 +364,64 @@ describe('the path-taking IPC handlers validate before they use the value', () =
 
 describe('writePrivateFileAtomically', () => {
   // The backend keeps server-config.json readable by its owner only; a save
-  // from the desktop app must not widen it.
+  // from the desktop app must not widen it, even for a moment.
   const posixOnly = { skip: process.platform === 'win32' };
 
-  it('leaves the file readable by its owner only', posixOnly, () => {
+  function configDir(): { dir: string; target: string } {
     const dir = mkdtempSync(join(tmpdir(), 'pixl-atomic-'));
     const target = join(dir, 'server-config.json');
-    writeFileSync(target, '{}', { mode: 0o600 });
+    writeFileSync(target, '{"old": true}', { mode: 0o600 });
+    return { dir, target };
+  }
+
+  it('leaves the file readable by its owner only', posixOnly, () => {
+    const { dir, target } = configDir();
 
     writePrivateFileAtomically(target, '{"a": 1}');
 
     assert.equal(readFileSync(target, 'utf8'), '{"a": 1}');
     assert.equal(statSync(target).mode & 0o777, 0o600);
+    assert.deepEqual(readdirSync(dir), ['server-config.json'], 'no staging file left');
   });
 
-  it('narrows a staging file an earlier crash left behind', posixOnly, () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pixl-atomic-'));
-    const target = join(dir, 'server-config.json');
-    writeFileSync(`${target}.recovery-${process.pid}.tmp`, 'stale', { mode: 0o644 });
+  it('never writes through a file already at the staging path', posixOnly, () => {
+    const { target } = configDir();
+    const staging = `${target}.stale.tmp`;
+    writeFileSync(staging, 'stale', { mode: 0o644 });
 
-    writePrivateFileAtomically(target, '{"b": 2}');
+    assert.throws(() => writePrivateFileAtomically(target, '{"b": 2}', staging), { code: 'EEXIST' });
 
-    assert.equal(readFileSync(target, 'utf8'), '{"b": 2}');
-    assert.equal(statSync(target).mode & 0o777, 0o600);
+    assert.equal(readFileSync(staging, 'utf8'), 'stale', 'the other file is untouched');
+    assert.equal(statSync(staging).mode & 0o777, 0o644);
+    assert.equal(readFileSync(target, 'utf8'), '{"old": true}');
+  });
+
+  it('never writes through a symlink at the staging path', posixOnly, () => {
+    const { dir, target } = configDir();
+    const victim = join(dir, 'victim.txt');
+    writeFileSync(victim, 'victim');
+    const staging = `${target}.link.tmp`;
+    symlinkSync(victim, staging);
+
+    assert.throws(() => writePrivateFileAtomically(target, '{"c": 3}', staging), { code: 'EEXIST' });
+
+    assert.equal(readFileSync(victim, 'utf8'), 'victim');
+    assert.ok(lstatSync(staging).isSymbolicLink(), 'the link is left alone');
+    assert.equal(readFileSync(target, 'utf8'), '{"old": true}');
+  });
+
+  it('keeps the old config and removes its own staging file when the rename fails', () => {
+    const { dir } = configDir();
+    // A non-empty directory cannot be replaced by a file.
+    const target = join(dir, 'occupied');
+    mkdirSync(target);
+    writeFileSync(join(target, 'keep.txt'), 'keep');
+    const staging = join(dir, 'own.tmp');
+
+    assert.throws(() => writePrivateFileAtomically(target, '{"d": 4}', staging));
+
+    assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'keep');
+    assert.equal(existsSync(staging), false, 'the staging file this save made is gone');
+    assert.equal(readFileSync(join(dir, 'server-config.json'), 'utf8'), '{"old": true}');
   });
 });
