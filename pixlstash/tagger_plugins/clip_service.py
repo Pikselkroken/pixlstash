@@ -399,7 +399,8 @@ class ClipService:
                         exc,
                     )
                     previous_device = self._device
-                    self._model = self._model.float().to("cpu")
+                    # As in encode_image_batch: off the device before fp32.
+                    self._model = self._model.to("cpu").float()
                     self._device = "cpu"
                     empty_device_cache(previous_device)
                     try:

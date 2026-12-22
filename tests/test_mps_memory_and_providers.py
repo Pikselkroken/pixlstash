@@ -734,14 +734,21 @@ def test_a_clip_batch_that_oomed_completes_on_the_cpu(device, message, monkeypat
     assert service.device == CPU, "the service must be left on the CPU it spilled to"
 
 
-def test_a_clip_batch_that_oomed_moves_the_model_off_the_device_before_fp32(
-    monkeypatch,
+@pytest.mark.parametrize(
+    "device, message",
+    [
+        (CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB"),
+        (MPS, MPS_ALLOCATOR_OOM),
+    ],
+    ids=["cuda", "mps"],
+)
+@pytest.mark.parametrize("encode", ["encode_image_batch", "encode_image_crops"])
+def test_a_clip_oom_moves_the_model_off_the_device_before_fp32(
+    encode, device, message, monkeypatch
 ):
     """Wrong if the fp16 model is widened to fp32 first: that conversion
     allocates on the device that has just run out of memory."""
-    service = _clip_service_on(
-        CUDA, "CUDA out of memory. Tried to allocate 512.00 MiB", monkeypatch
-    )
+    service = _clip_service_on(device, message, monkeypatch)
     calls = []
 
     class _RecordingClipModel(_FakeClipModel):
@@ -755,7 +762,7 @@ def test_a_clip_batch_that_oomed_moves_the_model_off_the_device_before_fp32(
 
     service._model = _RecordingClipModel()
 
-    service.encode_image_batch([object()])
+    getattr(service, encode)([object()])
 
     assert calls == ["to cpu", "float"]
 
