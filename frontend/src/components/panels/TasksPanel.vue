@@ -560,10 +560,10 @@
           <div class="tm-row tm-row--done" :class="{ 'tm-row--open': run.open }">
             <span
               class="tm-mark tm-mark--done"
-              :data-state="run.failed ? 'failed' : 'done'"
+              :data-state="run.ended.state"
               aria-hidden="true"
             >
-              <v-icon size="14">{{ run.failed ? "mdi-alert-circle-outline" : "mdi-check" }}</v-icon>
+              <v-icon size="14">{{ run.ended.icon }}</v-icon>
             </span>
             <ComfyuiIcon :size="18" class="tm-app" aria-hidden="true" />
             <!-- The name gives way to the pill: folded, the pill is all that
@@ -655,7 +655,7 @@
               ><template v-else>.</template>
             </p>
             <p v-else class="tm-offer-text">
-              {{ run.failed ? "Failed" : "Finished" }} {{ run.ago
+              {{ run.ended.word }} {{ run.ago
               }}<template v-if="run.message">: {{ run.message }}</template
               ><template v-else>.</template>
             </p>
@@ -1325,9 +1325,21 @@ function offerOf(run) {
   };
 }
 
+/** How a finished run's row says it ended. Somebody stopping it is no failure. */
+const ENDINGS = {
+  done: { state: "done", icon: "mdi-check", word: "Finished" },
+  failed: { state: "failed", icon: "mdi-alert-circle-outline", word: "Failed" },
+  stopped: { state: "stopped", icon: "mdi-stop-circle-outline", word: "Stopped" },
+};
+
+function endingOf(run) {
+  if (run.status !== "failed") return ENDINGS.done;
+  return run.stopped ? ENDINGS.stopped : ENDINGS.failed;
+}
+
 const finished = computed(() =>
   tasksStore.finishedRuns.map((run) => {
-    const failed = run.status === "failed";
+    const ended = endingOf(run);
     const ago = relativeDate(run.ended_at);
     const made = Number(run.made) || 0;
     return {
@@ -1337,15 +1349,15 @@ const finished = computed(() =>
       sheetSet: setOfSheetRun(entityLists.pictureSets, {
         pictureIds: run.picture_ids || [],
       }),
-      failed,
+      ended,
       made,
       message: run.message || "",
       pictureIds: run.picture_ids ?? [],
       offer: offerOf(run),
       open: Boolean(tasksStore.finishedOpen[run.id]),
       ago,
-      tip: failed
-        ? `Failed ${ago}`
+      tip: ended !== ENDINGS.done
+        ? `${ended.word} ${ago}`
         : `Finished ${ago}, ${made} ${made === 1 ? "picture" : "pictures"}`,
     };
   }),
@@ -2363,7 +2375,7 @@ const tmSystemItems = computed(() => {
 }
 
 /* Stopped to make room: a dashed grey ring, quiet on purpose. */
-.tm-mark[data-state="stopped"] {
+.tm-mark[data-state="stopped"]:not(.tm-mark--done) {
   background: none;
   border: 1px dashed rgba(var(--v-theme-on-surface), 0.5);
 }

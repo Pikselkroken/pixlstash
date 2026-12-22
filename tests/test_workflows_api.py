@@ -26354,6 +26354,27 @@ def test_a_finished_run_is_listed_and_carries_the_offer_to_save_it(saving):
     assert now[plain["run_id"]]["message"] == "Boom"
     assert _changes(saving, saving.manual)["ran"] is None
 
+    # A run somebody stopped says so. It is still "failed" to an older reader.
+    assert now[plain["run_id"]]["stopped"] is False
+    (halted,) = run()
+    comfyui_service.record_run_outcome(
+        halted["prompt_id"], "failed", message="Interrupted", stopped=True
+    )
+    row = finished()[halted["run_id"]]
+    assert (row["status"], row["stopped"], row["message"]) == (
+        "failed",
+        True,
+        "Interrupted",
+    )
+    # Beside a run that failed, the failure is what the row tells.
+    one, two = run(count=2)
+    comfyui_service.record_run_outcome(
+        one["prompt_id"], "failed", message="Interrupted", stopped=True
+    )
+    comfyui_service.record_run_outcome(two["prompt_id"], "failed", message="Bang")
+    row = finished()[one["run_id"]]
+    assert (row["stopped"], row["message"]) == (False, "Bang")
+
     (offered,) = run(**SKIP_FIVE)
     comfyui_service.record_run_outcome(offered["prompt_id"], "completed")
     assert finished()[offered["run_id"]]["offer"] is True

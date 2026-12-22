@@ -1080,6 +1080,24 @@ describe("the Finished group", () => {
     expect(within(rows(wrapper)[0], "tm-finished-tile").exists()).toBe(false);
   });
 
+  it("says a stopped run was stopped, not that it failed", async () => {
+    const wrapper = await mountWith([
+      run({
+        status: "failed",
+        stopped: true,
+        message: "Interrupted at KSampler",
+        made: 0,
+        picture_ids: [],
+      }),
+    ]);
+    const mark = rows(wrapper)[0].find(".tm-mark");
+    expect(mark.attributes("data-state")).toBe("stopped");
+    expect(mark.html()).toContain("mdi-stop-circle-outline");
+    await within(rows(wrapper)[0], "tm-finished-caret").trigger("click");
+    expect(textOf(rows(wrapper)[0])).toContain("Stopped 2h ago: Interrupted at KSampler");
+    expect(textOf(rows(wrapper)[0])).not.toContain("Failed");
+  });
+
   it("opens a run with changes by itself once as it lands, and never one already listed", async () => {
     const tasks = useTasksStore();
     const wrapper = await mountWith([run({ id: "run-old", offer: true })]);

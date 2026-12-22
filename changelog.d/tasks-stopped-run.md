@@ -1,0 +1,1 @@
+- Fixed: a ComfyUI run you stopped now reads "Stopped" in the Tasks panel, with its own mark, instead of looking like a failed run.

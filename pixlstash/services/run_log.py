@@ -69,8 +69,8 @@ def queued(
 
 def ended(hub, outcome: dict) -> None:
     """Settle a run's row from how it ended: ``record_run_outcome``'s record
-    (``run_id``, ``status``, ``message``, ``picture_ids``). A run nothing
-    queued here (``POST /comfyui/run``'s) has no row, and nothing changes.
+    (``run_id``, ``status``, ``message``, ``stopped``, ``picture_ids``). A run
+    somebody stopped is kept as ``stopped``. A run nothing queued here (``POST /comfyui/run``'s) has no row, and nothing changes.
     A completed run stays completed: a failure recorded after it (a step
     past the import that raised) would read as a run that made nothing."""
     run_id = outcome.get("run_id")
@@ -82,7 +82,9 @@ def ended(hub, outcome: dict) -> None:
             "picture_ids = ?, ended_at = ? WHERE run_id = ? "
             "AND status <> 'completed'",
             (
-                outcome.get("status") or "failed",
+                "stopped"
+                if outcome.get("stopped")
+                else outcome.get("status") or "failed",
                 outcome.get("message"),
                 json.dumps([int(i) for i in outcome.get("picture_ids") or []]),
                 _now(),
@@ -110,12 +112,13 @@ def finished(
 ) -> list[dict]:
     """The batches of *library_uuid* whose every run has ended, newest first.
 
-    Each is ``{id, workflow_id, label, ended_at, status, message, made,
-    picture_ids, offer}``: *made* is how many pictures it imported,
+    Each is ``{id, workflow_id, label, ended_at, status, stopped, message,
+    made, picture_ids, offer}``: *made* is how many pictures it imported,
     *picture_ids* those of them *existing* still finds, *status*
     ``completed`` when any run completed, else ``failed`` with the first
-    failure's *message*, and *offer* whether this is the batch its workflow's
-    run set was made with.
+    failure's *message*, *stopped* whether every run of it was stopped by
+    somebody rather than failed, and *offer* whether this is the batch its
+    workflow's run set was made with.
     """
     offers = offered(hub)
     cutoff = (datetime.now(timezone.utc) - KEPT_FOR).isoformat()
@@ -136,11 +139,13 @@ def finished(
             continue
         made = [i for r in rows for i in _ids(r)]
         completed = any(r["status"] == "completed" for r in rows)
+        stopped = all(r["status"] == "stopped" for r in rows)
+        # A run that failed beside one that was stopped is what went wrong.
         failure = next(
             (
                 r["message"] or (LOST_MESSAGE if r["ended_at"] is None else None)
                 for r in rows
-                if r["status"] != "completed"
+                if r["status"] != "completed" and (stopped or r["status"] != "stopped")
             ),
             None,
         )
@@ -152,6 +157,7 @@ def finished(
                 "label": rows[0]["label"],
                 "ended_at": ended_at,
                 "status": "completed" if completed else "failed",
+                "stopped": stopped,
                 "message": None if completed else failure,
                 "made": len(made),
                 "picture_ids": [i for i in made if i in alive],
