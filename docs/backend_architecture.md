@@ -9612,7 +9612,7 @@ is not a conflict with itself.
 
 What does still differ is the answer to **an existing row at the same path**.
 `create_reference_folder` 409s outright. `register_reference_folder` reuses one
-in exactly two shapes, and refuses every other:
+in exactly three shapes, and refuses every other:
 
 - the row has never completed a scan (`last_scanned is None`) — a commit that
   registered the folder and crashed before the first scan finished; nothing has
@@ -9625,7 +9625,15 @@ in exactly two shapes, and refuses every other:
   transaction — so this is a commit interrupted *after* its scan completed, and
   finishing it is the entire purpose of the record. Refusing it (which is what
   the `last_scanned` test alone did) wedged the record `pending` for ever:
-  every start-up resumed it and failed identically.
+  every start-up resumed it and failed identically;
+- the newest earlier reference-mode record at this root is `deferred` and got
+  past `registering`: the owner pressed "Organise later" after the folder was
+  registered, so none of its mapping ran, and "Finish organising…" is a new
+  commit (a new `task_id`) over that same row. The record names a path, not a
+  row, so removing or moving that reference folder (`delete_reference_folder`,
+  both relocation routes) calls `withdraw_deferred_claims` in the same
+  transaction: the deferred records at the old path become `superseded`, and a
+  folder added there later is refused like any other existing folder.
 
 Anything else — an unrelated pre-existing reference folder, or an earlier
 *settled* commit of this same path from a since-cancelled read run again — is
@@ -9739,7 +9747,11 @@ and "done" is not a difference in whether a second commit may start, only in
 what the client is told. Checked and set separately from — and nested inside
 — the single global "a commit is already running" reservation, so a `POST`
 that loses to an *unrelated* read's in-flight commit is refused before it
-spends the read's one commit on a 409 it never got to act on.
+spends the read's one commit on a 409 it never got to act on. A commit the owner
+deferred ("Organise later") clears the flag again: it applied nothing, and
+"Finish organising…" commits the same read. An aborted commit keeps the flag:
+a reference folder it registered stays, and a retry over it would be refused
+as somebody else's folder at every start-up.
 
 #### Person is `pending_character_id`, not a fabricated Face
 
