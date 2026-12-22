@@ -49,4 +49,55 @@ test.describe('faces', () => {
     expect(crop.left - ring, 'ring cut at the left').toBeGreaterThanOrEqual(clip.left)
     expect(crop.right + ring, 'ring cut at the right').toBeLessThanOrEqual(clip.right)
   })
+
+  test('the stars keep their place when the title and the faces arrive', async ({
+    page,
+    grid,
+    lightbox,
+    apiContext,
+  }) => {
+    await grid.goto()
+    await grid.waitForThumbnailLoaded()
+    // Only a picture with both a description and a face fills the whole head.
+    let card = null
+    for (const candidate of (await page.locator('.thumbnail-card').all()).slice(0, 25)) {
+      const src = await candidate.locator('img.thumbnail-img').getAttribute('src')
+      const id = /\/thumbnails\/(\d+)\./.exec(src || '')?.[1]
+      if (!id) continue
+      const [meta, faces] = await Promise.all(
+        ['metadata', 'faces'].map(async (part) =>
+          (await apiContext.get(`/api/v1/pictures/${id}/${part}`)).json(),
+        ),
+      )
+      if (meta.description && (faces.faces ?? faces).length) {
+        card = candidate
+        break
+      }
+    }
+    expect(card, 'expected a described picture with a face on screen').toBeTruthy()
+
+    // Hold back what fills the head, so the stars are measured before it.
+    let release
+    const held = new Promise((resolve) => {
+      release = resolve
+    })
+    await page.route(/\/pictures\/\d+\/(faces|metadata)/, async (route) => {
+      await held
+      await route.continue()
+    })
+    await lightbox.openFromGrid(card)
+    const title = page.locator('.lightbox .rail-picture__title')
+    await expect(title).toHaveCount(0)
+    await expect(lightbox.faceCrops).toHaveCount(0)
+    const [starsBefore, tagsBefore] = await Promise.all([
+      lightbox.starWidget.boundingBox(),
+      lightbox.tagInput.boundingBox(),
+    ])
+
+    release()
+    await expect(title).toBeVisible()
+    await expect(lightbox.faceCrops.first()).toBeVisible()
+    expect(await lightbox.starWidget.boundingBox()).toEqual(starsBefore)
+    expect(await lightbox.tagInput.boundingBox()).toEqual(tagsBefore)
+  })
 })

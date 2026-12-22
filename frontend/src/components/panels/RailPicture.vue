@@ -785,10 +785,15 @@ defineExpose({
 
 /* The lightbox's head: the title over the stars, and the faces beside both
    as tall as them, so the title gets two lines (three beside a portrait)
-   instead of one with an ellipsis. */
+   instead of one with an ellipsis. The title and the faces land after the
+   picture opens, so the head always has the height of its tallest form (a
+   64px portrait, the gap and its 20px name) and the stars' line that of "No
+   faces". Without that the stars and the tag field slide down from under a
+   click. */
 .rail-id--head {
+  min-height: 88px;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) var(--control-h-sm);
   row-gap: var(--space-2);
   align-items: start;
 }
@@ -810,6 +815,7 @@ defineExpose({
 .rail-id--head .rail-picture__strip {
   grid-column: 1;
   grid-row: 2;
+  align-self: center;
 }
 
 .rail-id--head .rail-faces {
