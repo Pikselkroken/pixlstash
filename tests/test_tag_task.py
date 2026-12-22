@@ -1,6 +1,7 @@
 import errno
 import os
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -1118,3 +1119,40 @@ def test_a_picture_that_will_not_reduce_costs_only_its_own_preload(tmp_path, cap
     assert list(task._preloaded_images) == [pictures[1].file_path]
     assert set(task._preloaded_crops) == {1, 2}
     assert "could not reduce" in caplog.text
+
+
+@pytest.mark.parametrize("moved_to_cpu", [False, True])
+def test_the_gpu_setting_is_advised_only_when_the_cpu_was_configured(
+    tmp_path, monkeypatch, caplog, moved_to_cpu
+):
+    """A batch moved to the CPU because the GPU was full is not told to set
+    `default_device=cuda`: that is already the setting."""
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(
+        "pixlstash.tasks.tag_task.time",
+        SimpleNamespace(perf_counter=lambda: clock.now),
+    )
+
+    class _SlowCpuWorkflow(_PluginWorkflow):
+        _engine = SimpleNamespace(device="cpu")
+        tagger_settings = {}
+
+        def tag_images(self, image_paths, out_raw_scores=None, **kwargs):
+            clock.now += 60
+            return super().tag_images(image_paths, out_raw_scores, **kwargs)
+
+    picture = Picture(id=1, file_path=str(_png(tmp_path, "slow.png")))
+    workflow = _SlowCpuWorkflow()
+    task = _prediction_task(_PredictionDb(str(tmp_path), [1]), workflow, [picture])
+    task._cpu_spillover_enabled = moved_to_cpu
+    monkeypatch.setattr(
+        TagTask,
+        "_acquire_cpu_spillover_engine",
+        lambda *_args: SimpleNamespace(tagging_workflow=workflow),
+    )
+
+    with caplog.at_level("INFO"):
+        task._tag_pictures_batch()
+
+    assert "device=cpu" in caplog.text
+    assert ("Set default_device=cuda" in caplog.text) is not moved_to_cpu

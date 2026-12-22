@@ -1357,7 +1357,13 @@ class TagTask(BaseTask):
                         gpu_throughput,
                         wall_throughput,
                     )
-                    if device == "cpu" and inference_s > 10:
+                    # A batch moved here for lack of GPU memory already has the
+                    # setting the advice names.
+                    if (
+                        device == "cpu"
+                        and inference_s > 10
+                        and cpu_spillover_engine is None
+                    ):
                         logger.warning(
                             "[TAG_TIMING] Inference ran on CPU and took %.1fs for %d image(s). "
                             "Set default_device=cuda in server-config.json to use the GPU.",
