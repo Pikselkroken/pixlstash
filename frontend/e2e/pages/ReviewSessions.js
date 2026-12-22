@@ -104,8 +104,7 @@ export class ReviewSessions {
     this.undoButton = page.locator('.rs-decide-btn', { has: page.locator('kbd', { hasText: 'U' }) })
     this.gamifyToggle = page.locator('.rs-gamify input[type="checkbox"]')
 
-    // Manual-tag overlay button + panel
-    this.tagApplyButton = page.locator('.rs-tag-apply-btn')
+    // Manual-tag panel
     this.tagApplyPanel = page.locator('.rs-tag-apply-panel')
 
     // End dialog (ReviewEndDialog, teleported to the body)

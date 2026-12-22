@@ -455,12 +455,15 @@ coalescing, overlay deferral — see `docs/regular-tests.md`). These need what
 the harness can't do: a real second client, workers ON, a network drop, and a
 storage-denied browser.
 
-### 10.1 External change from a real second client
+### 10.1 Change from a real second client
 
-Two tabs or devices as the same owner (A observes, B mutates):
+Two tabs or devices as the same owner (A observes, B mutates). A change from the
+owner's own second tab goes straight into the grid; only a change from outside
+the app raises a pill (`docs/integration_architecture.md` §8.2):
 
-- [ ] B imports a picture → A shows the **"New pictures"** pill; clicking loads it
-- [ ] B changes a rating/tag affecting A's sort → A shows **"View changed externally"**; clicking reflects it
+- [ ] B imports a picture → it appears in A at its sorted place with a short highlight, and **no** pill
+- [ ] B changes a rating while A sorts by score → the card moves to its new place in A, and **no** pill
+- [ ] A program outside the app adds a picture (a ComfyUI save, or an API import) → A shows the **"1 new picture - Load"** pill; clicking loads it
 
 ### 10.2 Quiet during bulk work (workers ON)
 
@@ -497,7 +500,7 @@ keyboard, completion/archive) are automated (`review-board.spec.js`,
 
 - [ ] **Est. wrong / Est. missing** non-zero on a vault with disagreeing predictions
 - [ ] **"no model signal"** row for a tag outside the tagger vocabulary (kNN review still offered)
-- [ ] **Model-disputes** banner when a human label contradicts a confident current-model prediction
+- [ ] **"Why it ranks here"** reads "model disputes N of your past calls" when a human label contradicts a confident current-model prediction
 - [ ] **Build-progress bar** visibly fills while the cache rebuilds on a large vault
 
 ### 11.2 Pair cards
@@ -509,20 +512,20 @@ keyboard, completion/archive) are automated (`review-board.spec.js`,
 - [ ] Skip removes the item with **no** decision written; rail shows "N skipped"; completion offers "Reopen N skipped"
 - [ ] After a vault change, the staleness hint appears; **Refresh appends** new suspects with a **NEW — from refresh** badge and never resurrects decided cards
 
-### 11.4 Abort / archive
+### 11.4 End review / receipt
 
-- [ ] Abort with decisions made offers **Keep N changes / Undo N changes / Cancel** and each behaves as labelled
-- [ ] Completing the queue reaches an explicit completion state; **Archive** produces the receipt ("N reviewed — N removed, N added, N kept, N skipped")
+- [ ] **End review…** (the review's row menu) with decisions made offers **Keep N changes / Undo N changes / Cancel** and each behaves as labelled
+- [ ] Completing the queue shows "Review complete - N suspects reviewed" ("N pictures judged" for a review of a list) with the removed, added, kept and skipped counts; **End review** then puts the receipt under the **Archived** tab
 
 ### 11.5 Manual tag / evidence region / gamification
 
-- [ ] **Apply tags** button + `T` opens the tag panel from a card
+- [ ] The card's **Tag manually** button and `T` both open the tag panel
 - [ ] `H` toggles the Grad-CAM heatmap/boxes on cards with a region; the preference persists
-- [ ] Gamification opt-in: XP counters climb on decisions, stickers persist in the capped shelf, celebrations fire on decisions and never on undo, rewards are never clawed back
+- [ ] Gamification opt-in: XP counters climb on decisions, stickers persist in the capped shelf, celebrations fire on decisions and never on undo; undo takes the XP of that decision back but never a sticker
 
 ### 11.6 Acceptance criteria (release gate)
 
 - [ ] Board automated specs green + §11.1 spot-checked on a real vault
 - [ ] Binary + pair decision mapping verified against the backend receipt (accept/dismiss/swap/skip; skip writes nothing)
-- [ ] One-open-per-tag (409), abort keep-vs-undo, and archive receipt verified
+- [ ] One-open-per-tag (409), End review keep-vs-undo, and the archived receipt verified
 - [ ] No orphaned `TagSuggestion` rows; per-item accept/dismiss/reopen still work
