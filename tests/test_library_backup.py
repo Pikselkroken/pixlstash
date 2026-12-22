@@ -443,6 +443,27 @@ class TestConsistencyAndSafety:
         assert "vault.db" in read_archive(result.path)
         assert str(tmp_path) in created
 
+    def test_a_system_whose_link_takes_no_follow_symlinks_publishes_the_backup(
+        self, registry, library, tmp_path, monkeypatch
+    ):
+        """Windows ``os.link`` raises if it is given ``follow_symlinks``."""
+        real_link = os.link
+
+        def windows_link(src, dst, **kwargs):
+            if "follow_symlinks" in kwargs:
+                raise NotImplementedError(
+                    "link: follow_symlinks unavailable on this platform"
+                )
+            return real_link(src, dst)
+
+        monkeypatch.setattr(os, "link", windows_link)
+
+        result = create_backup(
+            library, str(tmp_path / "out.tar.zst"), registry.hub_path
+        )
+
+        assert "vault.db" in read_archive(result.path)
+
     def test_hub_path_swap_cannot_replace_the_validated_backup_source(
         self, registry, library, tmp_path, monkeypatch
     ):

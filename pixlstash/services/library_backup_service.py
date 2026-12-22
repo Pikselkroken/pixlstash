@@ -701,6 +701,18 @@ def _destination_exists_error(destination: str) -> BackupError:
     )
 
 
+def _no_follow_link() -> dict:
+    """The ``os.link`` arguments that keep it from following a link.
+
+    Windows cannot take ``follow_symlinks`` at all: passing it raises
+    ``NotImplementedError``. It does not follow a link there anyway. Checked at
+    call time, so a test can stand in for Windows.
+    """
+    if os.link in os.supports_follow_symlinks:
+        return {"follow_symlinks": False}
+    return {}
+
+
 def _publish_private_temp(
     temp_path: str,
     destination: str,
@@ -714,7 +726,7 @@ def _publish_private_temp(
             raise BackupError(
                 "The private backup temporary file changed before publication."
             )
-        os.link(temp_path, destination, follow_symlinks=False)
+        os.link(temp_path, destination, **_no_follow_link())
         linked = True
         published = os.lstat(destination)
         if (published.st_dev, published.st_ino) != (expected.st_dev, expected.st_ino):
