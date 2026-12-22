@@ -59,6 +59,21 @@ def _write_safetensors(path, tensors, metadata=None, *, payload=b"", header_len=
             "lora",
         ),
         (["lora_unet_down.lora_up.weight", "lora_unet_down.lora_down.weight"], "lora"),
+        # XLabs' FLUX LoRAs, as published: a double block, then a single one.
+        (
+            [
+                "double_blocks.0.processor.qkv_lora1.down.weight",
+                "double_blocks.0.processor.proj_lora2.up.weight",
+            ],
+            "lora",
+        ),
+        (["single_blocks.0.processor.qkv_lora.down.weight"], "lora"),
+        (["single_blocks.0.processor.proj_lora.up.weight"], "lora"),
+        # The same publisher's IP-Adapter is not a LoRA.
+        (
+            ["double_blocks.0.processor.ip_adapter_double_stream_k_proj.weight"],
+            KIND_UNKNOWN,
+        ),
         (["lycoris.blocks.0.lokr_w1", "lycoris.blocks.0.lokr_w2"], "lokr"),
         (["lycoris.blocks.0.hada_w1_a", "lycoris.blocks.0.hada_w2_a"], "loha"),
         (["net.blocks.0.oft_blocks"], "oft"),

@@ -1306,6 +1306,41 @@ class TestComponentRoleBackfill:
         ]
         assert hub.execute("PRAGMA user_version").fetchone()[0] == CURRENT_DATA_VERSION
 
+    def test_a_data_v26_hub_refiles_an_xlabs_lora(self, hub, tmp_path):
+        # Data version 27: XLabs' FLUX LoRAs carry names no adapter marker
+        # knew. A row not hashed yet cannot be an `adapter`, a `checkpoint`
+        # is the owner's word, and the same publisher's IP-Adapter is no LoRA.
+        apply_migrations(hub)
+        hub.execute("PRAGMA user_version = 26")
+        folder_id = add_folder(hub, str(tmp_path))
+
+        def shelved(name, tensor, file_kind="unknown", sha256=None):
+            write_safetensors(tmp_path / name, {tensor: {"dtype": "F32", "shape": [1]}})
+            model_id = add_model(hub, file_kind=file_kind, sha256=sha256, kind=None)
+            add_file(hub, model_id, folder_id, name)
+            return model_id
+
+        xlabs = "double_blocks.0.processor.qkv_lora1.down.weight"
+        lora = shelved("realism_lora.safetensors", xlabs, sha256="a")
+        unhashed = shelved("unhashed_lora.safetensors", xlabs)
+        corrected = shelved("owner_says.safetensors", xlabs, "checkpoint", "b")
+        ip_adapter = shelved(
+            "ip_adapter.safetensors",
+            "double_blocks.0.processor.ip_adapter_double_stream_k_proj.weight",
+            sha256="c",
+        )
+        hub.commit()
+
+        apply_migrations(hub)
+
+        rows = hub.execute("SELECT id, file_kind, kind FROM model").fetchall()
+        kinds = {row[0]: tuple(row[1:]) for row in rows}
+        assert kinds[lora] == ("adapter", "lora")
+        assert kinds[unhashed] == ("unknown", None)
+        assert kinds[corrected] == ("checkpoint", None)
+        assert kinds[ip_adapter] == ("unknown", None)
+        assert hub.execute("PRAGMA user_version").fetchone()[0] == CURRENT_DATA_VERSION
+
     def test_a_fresh_hub_records_the_backfill_as_done(self, hub):
         apply_migrations(hub)
 

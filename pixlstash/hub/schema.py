@@ -32,6 +32,7 @@ from typing import Callable
 from pixlstash.pixl_logging import get_logger
 from pixlstash.upgrade_notice import UpgradeNotice
 from pixlstash.utils.adapter_header import (
+    FILE_ADAPTER,
     FILE_CHECKPOINT,
     FILE_CONTROLNET,
     FILE_TEXT_ENCODER,
@@ -39,6 +40,7 @@ from pixlstash.utils.adapter_header import (
     FILE_UPSCALER,
     FILE_VAE,
     VIT_DECODER_VAE_LAYOUT,
+    detect_adapter_kind,
     has_controlnet_markers,
     has_text_encoder_markers,
     has_vae_markers,
@@ -79,7 +81,7 @@ CURRENT_SCHEMA_VERSION = 2
 # reasoning the model-shelf tables were amended into v2 for. ``user_version`` is
 # free (nothing in PixlStash has ever written it), costs no DDL, and an older
 # build ignores it entirely.
-CURRENT_DATA_VERSION = 26
+CURRENT_DATA_VERSION = 27
 
 # `model_file.state` for a copy the last scan actually looked at, spelled out
 # rather than imported from `services.model_folder_scanner`. That module imports
@@ -2672,11 +2674,13 @@ def _refile_by_tensors(
     file_kind: str,
     has_markers: Callable[[dict], bool],
     kinds: tuple[str, ...] = (FILE_CHECKPOINT, FILE_UNKNOWN),
+    kind: str | None = None,
 ) -> int:
     """Re-file as *file_kind* the ``checkpoint`` and ``unknown`` rows whose
     tensors *has_markers* recognises: a ControlNet's
-    (:func:`has_controlnet_markers`), a VAE's (:func:`has_vae_markers`) or a
-    text encoder's (:func:`has_text_encoder_markers`).
+    (:func:`has_controlnet_markers`), a VAE's (:func:`has_vae_markers`), a
+    text encoder's (:func:`has_text_encoder_markers`) or an adapter's
+    (:func:`detect_adapter_kind`).
 
     Unlike :func:`_backfill_component_roles` this reads bytes: one
     ``.safetensors`` header per row, off its first present copy. A row with no
@@ -2690,6 +2694,8 @@ def _refile_by_tensors(
 
     Args:
         conn: An open hub connection, inside the caller's transaction.
+        kind: The adapter algorithm, which the table requires of an
+            ``adapter`` along with a digest: a row not hashed yet is left.
 
     Returns:
         How many rows were re-filed.
@@ -2713,8 +2719,9 @@ def _refile_by_tensors(
         if header is None or not has_markers(header):
             continue
         refiled += conn.execute(
-            "UPDATE model SET file_kind = ? WHERE id = ?",
-            (file_kind, model_id),
+            "UPDATE model SET file_kind = ?, kind = COALESCE(?, kind) "
+            "WHERE id = ? AND (? <> ? OR sha256 IS NOT NULL)",
+            (file_kind, kind, model_id, file_kind, FILE_ADAPTER),
         ).rowcount
     if refiled:
         logger.info(
@@ -3181,6 +3188,17 @@ def _apply_migrations(conn: sqlite3.Connection, notice: UpgradeNotice) -> int:
                     # (`minimax_h3_image_*`) were filename guesses of MiniMax
                     # H3, the video model, so a sheet offered it video LoRAs.
                     _reidentify_filename_guesses(conn)
+                if data_version < 27:
+                    # XLabs' FLUX LoRAs name their matrices in a way of their
+                    # own, which no adapter marker knew, so they were
+                    # `unknown` and no LoRA list offered them.
+                    _refile_by_tensors(
+                        conn,
+                        FILE_ADAPTER,
+                        lambda header: detect_adapter_kind(header) == "lora",
+                        (FILE_UNKNOWN,),
+                        kind="lora",
+                    )
                 if data_version < CURRENT_DATA_VERSION:
                     # No placeholder: PRAGMA takes no parameters, and the value
                     # is this module's own constant, nothing from outside.

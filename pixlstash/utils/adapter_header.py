@@ -66,7 +66,14 @@ _KIND_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("lokr", ("lokr_w1", "lokr_w2", "lokr_w1_a", "lokr_w2_a")),
     ("loha", ("hada_w1_a", "hada_w2_a", "hada_w1_b", "hada_w2_b")),
     ("oft", ("oft_blocks", "oft_diag")),
-    ("lora", ("lora_A", "lora_B", "lora_up", "lora_down")),
+    # XLabs' FLUX trainer names the layer rather than the matrix:
+    # `processor.qkv_lora1.down.weight`, and no digit in a single block.
+    (
+        "lora",
+        ("lora_A", "lora_B", "lora_up", "lora_down")
+        + ("qkv_lora", "qkv_lora1", "qkv_lora2")
+        + ("proj_lora", "proj_lora1", "proj_lora2"),
+    ),
 )
 
 _MARKER_RE = re.compile(

@@ -12976,7 +12976,9 @@ answer:
   re-reads filename guesses once more (`_reidentify_filename_guesses`) when
   MiniMax H3 Image (family `minimax_h3_image`, MiniMax's still-image model,
   not H3 video drawing a frame) joined the base models: its
-  `minimax_h3_image_*` files had been guesses of MiniMax H3. A `.safetensors`
+  `minimax_h3_image_*` files had been guesses of MiniMax H3. Data version 27
+  re-files as LoRAs the `unknown` rows whose tensors carry XLabs' FLUX names
+  (`processor.qkv_lora1.down.weight`), which `_KIND_MARKERS` did not know. A `.safetensors`
   text encoder is told by its top-level token table (`has_text_encoder_markers`):
   CLIP-L/H/G or XXL T5/UMT5, by the rule `family_from_header` names it by, or
   a language model's `model.embed_tokens.weight` (Qwen 2.5-VL, Gemma, Llama,
