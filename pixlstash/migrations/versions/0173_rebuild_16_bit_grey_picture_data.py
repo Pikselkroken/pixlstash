@@ -22,8 +22,8 @@ alone too: deleting them would drop character assignments.
 
 Data-only.
 
-Revision ID: 0172_rebuild_16_bit_grey_picture_data
-Revises: 0171_add_tagger_adds_to_captions
+Revision ID: 0173_rebuild_16_bit_grey_picture_data
+Revises: 0172_update_saved_freckle_rules
 Create Date: 2026-12-19
 """
 
@@ -33,8 +33,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0172_rebuild_16_bit_grey_picture_data"
-down_revision: Union[str, None] = "0171_add_tagger_adds_to_captions"
+revision: str = "0173_rebuild_16_bit_grey_picture_data"
+down_revision: Union[str, None] = "0172_update_saved_freckle_rules"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
