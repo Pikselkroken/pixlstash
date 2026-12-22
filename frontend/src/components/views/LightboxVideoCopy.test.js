@@ -130,6 +130,56 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("the arrow keys on a clip's own controls", () => {
+  // Firefox hands the page every key pressed on a control of the clip, as a key
+  // on the <video>; `originalTarget` is Firefox's own event property.
+  function press(target, key, { firefox = true } = {}) {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+    });
+    if (firefox) Object.defineProperty(event, "originalTarget", { value: target });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  async function onClip() {
+    const w = await openOn(9, { attachTo: document.body });
+    const video = w.find("video").element;
+    video.tabIndex = 0;
+    video.focus();
+    return { w, video };
+  }
+
+  it("step the pictures while the clip itself has focus", async () => {
+    const { video } = await onClip();
+    expect(press(video, "ArrowRight").defaultPrevented).toBe(true);
+  });
+
+  it("are the control's once Tab went into the controls in Firefox", async () => {
+    const { video } = await onClip();
+    press(video, "Tab");
+    for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]) {
+      expect(press(video, key).defaultPrevented).toBe(false);
+    }
+  });
+
+  it("step the pictures again after focus has left the clip", async () => {
+    const { video } = await onClip();
+    press(video, "Tab");
+    video.blur();
+    video.focus();
+    expect(press(video, "ArrowRight").defaultPrevented).toBe(true);
+  });
+
+  it("step the pictures in Chromium, which keeps a control's keys to itself", async () => {
+    const { video } = await onClip();
+    press(video, "Tab", { firefox: false });
+    expect(press(video, "ArrowRight", { firefox: false }).defaultPrevented).toBe(true);
+  });
+});
+
 describe("a playable copy of a clip the browser refuses", () => {
   it("asks for one, unconfirmed, the moment the browser refuses the file", async () => {
     requestVideoCopy.mockResolvedValue(PREPARING);

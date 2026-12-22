@@ -392,6 +392,8 @@
                     preload="metadata"
                     playsinline
                     :draggable="!isZoomed"
+                    @keydown.tab="noteTabOnClip"
+                    @focus="tabbedIntoControls = false"
                     @dragstart="handleMediaDragStart"
                     @loadedmetadata="updateLightboxDims"
                     @loadeddata="releaseHolds"
@@ -4427,6 +4429,14 @@ function handleKeydown(e) {
     sideStep(e) ||
     ["ArrowUp", "Up", "ArrowDown", "Down"].includes(e.key)
   ) {
+    // A seek bar's or volume slider's own arrow. A and D still step.
+    if (
+      tabbedIntoControls &&
+      e.target === videoRef.value &&
+      e.key.length > 1
+    ) {
+      return;
+    }
     // As with the chrome hidden: no native scroll on top of the step. And
     // Ctrl+A and Ctrl+D do not select the page or bookmark it.
     e.preventDefault();
@@ -5502,6 +5512,19 @@ function clearDrawMode() {
 
 const imgRef = ref(null);
 const videoRef = ref(null);
+
+// Firefox hands the page every key pressed on one of the clip's own controls,
+// as a key on the <video>, so an arrow on the volume slider stepped to the next
+// picture. The page cannot see which control has focus, only that Tab was
+// pressed on the clip and focus did not leave it: the arrows are the clip's
+// from then on. Chromium keeps those keys to itself and does not report the
+// Shift+Tab back to the clip either, so there Tab says nothing. `originalTarget`
+// is Firefox's alone.
+let tabbedIntoControls = false;
+
+function noteTabOnClip(event) {
+  tabbedIntoControls = "originalTarget" in event;
+}
 const lightboxCanvasRef = ref(null);
 const mediaInnerRef = ref(null);
 const videoMeta = ref({ duration: null });
