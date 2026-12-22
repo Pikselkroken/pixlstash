@@ -491,8 +491,11 @@ describe("SearchTokenField", () => {
     );
     const clear = wrapper.find("button.stf-clear");
     expect(clear.attributes("aria-label")).toBe("Clear search and filters");
+    const pictureSearchesEnded = search.pictureSearchEndToken;
     await clear.trigger("click");
     await flushPromises();
+    // The grid holds a search by picture or face, and ends it on this (#4271).
+    expect(search.pictureSearchEndToken).toBe(pictureSearchesEnded + 1);
     expect(search.searchQuery).toBe("");
     expect(search.searchInput).toBe("");
     expect(filters.tagFilter).toEqual([]);

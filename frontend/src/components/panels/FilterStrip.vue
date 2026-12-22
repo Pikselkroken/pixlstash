@@ -99,10 +99,10 @@ const props = defineProps({
   // In the normal flow rather than pinned under the selection bar.
   inline: { type: Boolean, default: false },
   // One call that clears everything, for an owner that can do it in one.
-  // Without it Clear all removes the chips one at a time, which is right for
-  // the picture grid (each removal is a cheap store write) and wrong for the
-  // Workflows screen, where two of the filters are the server's and each
-  // removal costs a grid read.
+  // Without it Clear all removes the chips one at a time, which is wrong for
+  // the Workflows screen, where two of the filters are the server's and each
+  // removal costs a grid read. The picture grid's also ends a search that
+  // ignores the filters.
   onClearAll: { type: Function, default: null },
   // Esc reaches Clear all: nothing selected and no search left to clear.
   ownsEscape: { type: Boolean, default: false },

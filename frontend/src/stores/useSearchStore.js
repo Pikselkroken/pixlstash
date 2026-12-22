@@ -12,6 +12,10 @@ export const useSearchStore = defineStore("search", () => {
   // shortcut). The field watches this token rather than App holding a ref down
   // through ImageGrid → Toolbar.
   const searchFocusToken = ref(0);
+  // Bumped to ask the grid to end a search by picture or face, or a suggestion
+  // search (#4271). ImageGrid holds those, and a click on the place already
+  // open changes nothing else it could see.
+  const pictureSearchEndToken = ref(0);
   // The result pill's "In text" switch: narrow a text search's results to the
   // pictures whose text matched. Never persisted, and reset by every change of
   // query (including a clear), so no later search is silently narrowed.
@@ -24,6 +28,10 @@ export const useSearchStore = defineStore("search", () => {
 
   function requestSearchFocus() {
     searchFocusToken.value++;
+  }
+
+  function endPictureSearches() {
+    pictureSearchEndToken.value++;
   }
 
   const filteredSearchHistory = computed(() => {
@@ -70,10 +78,12 @@ export const useSearchStore = defineStore("search", () => {
     searchHistory,
     isSearchHistoryOpen,
     searchFocusToken,
+    pictureSearchEndToken,
     textMatchesOnly,
     isSearchActive,
     filteredSearchHistory,
     requestSearchFocus,
+    endPictureSearches,
     addToSearchHistory,
     clearSearchHistory,
     commitSearch,

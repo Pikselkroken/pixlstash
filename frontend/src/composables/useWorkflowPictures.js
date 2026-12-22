@@ -107,6 +107,7 @@ export function useWorkflowPictures() {
     sortStore.selectedDescending = true;
     sortStore.selectedSimilarityCharacter = null;
     searchStore.searchQuery = "";
+    searchStore.endPictureSearches();
     // Before the workflow filter, never after: `resetFilters` clears
     // `workflowFilter` too, so the order is what decides whether this
     // navigates to one workflow's pictures or to the whole library.

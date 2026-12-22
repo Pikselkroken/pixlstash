@@ -418,7 +418,9 @@ Order, one layer per press, innermost and most reversible first:
 3. No selection, multi-character/set-overlap view → clear the multi-selection.
 4. No selection, search active → clear the search. The pill unmounts.
 5. No selection, no search, filters on → clear the filters, as the filter
-   strip's Clear all does. Clear all carries the Esc hint while nothing is
+   strip's Clear all does. (With an image, face or suggestion search on,
+   Clear all ends that search too, as it ignores the filters; Esc keeps to
+   one layer per press.) Clear all carries the Esc hint while nothing is
    selected, no search runs and the auto-hide sidebar is not floating over
    the grid. The ladder stands aside while a menu, a dialog
    or the floating auto-hide sidebar is open: that Esc only closes it.

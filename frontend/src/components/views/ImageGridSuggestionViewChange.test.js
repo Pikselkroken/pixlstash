@@ -19,6 +19,10 @@ import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useDedupStore } from "../../stores/useDedupStore.js";
+import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useGridStore } from "../../stores/useGridStore.js";
+import { useProjectStore } from "../../stores/useProjectStore.js";
+import { useSearchStore } from "../../stores/useSearchStore.js";
 import { ref } from "vue";
 
 const { dedupStoreMock } = vi.hoisted(() => ({
@@ -423,5 +427,210 @@ describe("character navigation while duplicate scanning continues", () => {
       );
     expect(gridUrls.some((url) => url.includes("character_id=42"))).toBe(true);
     wrapper.unmount();
+  });
+});
+
+// The searches that show a ranked id list, whatever the view underneath: by
+// image, by face, and the two suggestion searches (#4271).
+describe("a search that replaces the view ends with it", () => {
+  const settle = async (wrapper) => {
+    await wrapper.vm.$nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await wrapper.vm.$nextTick();
+  };
+
+  /** A grid whose App answers "clear-search" the way the real one does. */
+  function mountWithApp() {
+    return mountGrid({
+      onClearSearch: () => {
+        useSearchStore().searchQuery = "";
+        useGridStore().refreshGridVersion();
+      },
+    });
+  }
+
+  const SEARCHES = {
+    image: {
+      arm: (vm) => {
+        vm.selectedImageIds = [7];
+        vm.handleReverseImageSearch();
+      },
+      url: "/pictures/likeness-search",
+    },
+    face: {
+      arm: (vm) => vm.handleFindSimilarFaces(3),
+      url: "/pictures/face-search",
+    },
+    person: {
+      arm: (vm) => vm.suggestPicturesForCharacter({ id: 9, name: "Walter" }),
+      url: "/pictures/face-search",
+    },
+    set: {
+      arm: (vm) => vm.suggestPicturesForSet({ id: 5, name: "Beach" }),
+      url: "/pictures/likeness-search",
+    },
+  };
+  const NAMES = Object.keys(SEARCHES);
+  const searchCount = (name) =>
+    apiPost.mock.calls.filter(([url]) =>
+      String(url ?? "").includes(SEARCHES[name].url),
+    ).length;
+
+  /** Mount, arm one search and forget the calls that took. */
+  async function armed(name) {
+    const wrapper = mountWithApp();
+    await settle(wrapper);
+    apiPost.mockClear();
+    SEARCHES[name].arm(wrapper.vm);
+    await settle(wrapper);
+    expect(wrapper.vm.searchResultsActive).toBe(true);
+    expect(searchCount(name), "the search ran once").toBe(1);
+    apiGet.mockClear();
+    apiPost.mockClear();
+    return wrapper;
+  }
+
+  /** The search is gone and the grid loaded its ordinary list, once. */
+  function expectViewLoaded(wrapper, name) {
+    expect(wrapper.vm.searchResultsActive).toBe(false);
+    expect(searchCount(name), "the ended search ran again").toBe(0);
+    expect(gridQueryCount(), "the view loaded no list").toBeGreaterThan(0);
+  }
+
+  const VIEW_CHANGES = {
+    "a folder": () => {
+      useSelectionStore().selectedFolderFilter = {
+        referenceFolderId: 2,
+        pathPrefix: null,
+      };
+    },
+    "a project": () => {
+      useProjectStore().projectViewMode = "project";
+      useProjectStore().selectedProjectId = 4;
+    },
+    "more people beside the first": () => {
+      useSelectionStore().selectedCharacterIds = [1, 2];
+    },
+    "more sets beside the first": () => {
+      useSelectionStore().selectedSetIds = [1, 2];
+    },
+  };
+
+  it.each(
+    NAMES.flatMap((name) => Object.keys(VIEW_CHANGES).map((v) => [name, v])),
+  )("the %s search ends on opening %s", async (name, view) => {
+    const wrapper = await armed(name);
+    VIEW_CHANGES[view]();
+    await settle(wrapper);
+    expectViewLoaded(wrapper, name);
+    wrapper.unmount();
+  });
+
+  it.each(NAMES)("the %s search clears while an import runs", async (name) => {
+    const wrapper = await armed(name);
+    wrapper.vm.handleImportStarted();
+    wrapper.vm.clearSearchQuery();
+    await settle(wrapper);
+    expectViewLoaded(wrapper, name);
+    wrapper.unmount();
+  });
+
+  it.each(NAMES)("the %s search starts while an import runs", async (name) => {
+    const wrapper = mountWithApp();
+    await settle(wrapper);
+    wrapper.vm.handleImportStarted();
+    apiPost.mockClear();
+    SEARCHES[name].arm(wrapper.vm);
+    await settle(wrapper);
+    expect(searchCount(name)).toBe(1);
+    wrapper.unmount();
+  });
+
+  it.each(NAMES)("Clear all ends the %s search too", async (name) => {
+    const wrapper = await armed(name);
+    useFilterStore().favouriteOnlyFilter = true;
+    await settle(wrapper);
+    apiGet.mockClear();
+    apiPost.mockClear();
+    wrapper.findComponent({ name: "FilterStrip" }).vm.onClearAll();
+    await settle(wrapper);
+    expect(useFilterStore().favouriteOnlyFilter).toBe(false);
+    expectViewLoaded(wrapper, name);
+    wrapper.unmount();
+  });
+
+  it.each(NAMES)("the %s search ends when the app asks", async (name) => {
+    const wrapper = await armed(name);
+    useSearchStore().endPictureSearches();
+    await settle(wrapper);
+    expectViewLoaded(wrapper, name);
+    wrapper.unmount();
+  });
+
+  it.each(["before", "after"])(
+    "loads once when the app asks %s it changes the view",
+    async (order) => {
+      const wrapper = await armed("image");
+      if (order === "before") useSearchStore().endPictureSearches();
+      VIEW_CHANGES["a folder"]();
+      if (order === "after") useSearchStore().endPictureSearches();
+      await settle(wrapper);
+      expectViewLoaded(wrapper, "image");
+      const loads = gridQueryCount();
+      apiGet.mockClear();
+      useSelectionStore().selectedFolderFilter = null;
+      await settle(wrapper);
+      expect(loads, "one load each").toBe(gridQueryCount());
+      wrapper.unmount();
+    },
+  );
+
+  it("asked with no such search on, it leaves the grid as it is", async () => {
+    const wrapper = mountWithApp();
+    useSearchStore().searchQuery = "red car";
+    await settle(wrapper);
+    apiGet.mockClear();
+    apiPost.mockClear();
+    useSearchStore().endPictureSearches();
+    await settle(wrapper);
+    expect(apiGet).not.toHaveBeenCalled();
+    expect(apiPost).not.toHaveBeenCalled();
+    expect(useSearchStore().searchQuery).toBe("red car");
+    wrapper.unmount();
+  });
+
+  it("Clear all keeps a text search, which the filters narrow", async () => {
+    const wrapper = mountWithApp();
+    useSearchStore().searchQuery = "red car";
+    useFilterStore().favouriteOnlyFilter = true;
+    await settle(wrapper);
+    wrapper.findComponent({ name: "FilterStrip" }).vm.onClearAll();
+    await settle(wrapper);
+    expect(useFilterStore().favouriteOnlyFilter).toBe(false);
+    expect(useSearchStore().searchQuery).toBe("red car");
+    wrapper.unmount();
+  });
+
+  it("loads once per change, with no second load when the window ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = mountWithApp();
+      await vi.advanceTimersByTimeAsync(5000);
+      apiPost.mockClear();
+      SEARCHES.image.arm(wrapper.vm);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(searchCount("image")).toBe(1);
+      apiGet.mockClear();
+      wrapper.vm.clearSearchQuery();
+      await vi.advanceTimersByTimeAsync(100);
+      const loads = gridQueryCount();
+      expect(loads).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(searchCount("image")).toBe(1);
+      expect(gridQueryCount()).toBe(loads);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

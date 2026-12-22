@@ -75,6 +75,7 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
   }
 
   function clearSearchForCategoryChange() {
+    searchStore.endPictureSearches();
     if (
       (searchStore.searchQuery || "").trim() ||
       (searchStore.searchInput || "").trim()
@@ -246,6 +247,7 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
   }
 
   function handleSelectFolder(payload) {
+    searchStore.endPictureSearches();
     if (!payload) {
       selectionStore.selectedFolderFilter = null;
       pushAppRoute({ name: "all-pictures" });
@@ -553,6 +555,7 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
 
   /** Open the Inbox. */
   function handleSelectInbox() {
+    searchStore.endPictureSearches();
     pushAppRoute({ name: "inbox" });
   }
 

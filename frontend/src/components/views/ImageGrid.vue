@@ -77,6 +77,7 @@
       :count-base-query="filterCountBaseQuery"
       :all-pictures-view="isAllPicturesFilterView"
       :owns-escape="escapeClearsFilters"
+      :on-clear-all="clearFiltersAndTheirSearch"
       :on-save-smart-set="canSaveSmartSet ? handleSaveSmartSet : null"
     />
     <!-- ── Visible range pill ── -->
@@ -1778,6 +1779,9 @@ const lightboxCtxLockReason = computed(() =>
 );
 const reverseImageSearchPictureIds = ref([]);
 const faceLikenessSearchFaceId = ref(null);
+// Counts each start or clear of a search that replaces the view, so the view
+// watcher loads the grid for it at once. See `reloadForSearchChange`.
+const replacingSearchChanges = ref(0);
 // ── "Suggest more pictures of <person>" (#636) ────────────────────────────────
 // The person whose reference faces are the active query. Distinct from
 // `selectionStore.selectedCharacter`: this search deliberately runs across the whole
@@ -5411,13 +5415,19 @@ const showSelectionBar = computed(() => {
 });
 
 // ── The grid action pill's search half ──────────────────────────────────────
-const searchResultsActive = computed(
+// A search by image or face, or a suggestion search: its ranked list stands in
+// for the view, and the filters do not apply to it.
+const searchReplacesView = computed(
   () =>
-    Boolean(searchStore.searchQuery && searchStore.searchQuery.length > 0) ||
     reverseImageSearchPictureIds.value.length > 0 ||
     Boolean(faceLikenessSearchFaceId.value) ||
     Boolean(faceSearchCharacter.value) ||
     Boolean(setSuggestSet.value),
+);
+const searchResultsActive = computed(
+  () =>
+    Boolean(searchStore.searchQuery && searchStore.searchQuery.length > 0) ||
+    searchReplacesView.value,
 );
 
 /**
@@ -5789,9 +5799,18 @@ const activeFilterChips = computed(() =>
   filterChips(filterStore, { allPicturesView: isAllPicturesFilterView.value }),
 );
 const filterStripVisible = computed(() => activeFilterChips.value.length > 0);
-// Esc's last rung: what the strip's Clear all does, chip by chip.
+// Esc's last rung.
 function clearFilters() {
   for (const chip of activeFilterChips.value) chip.remove();
+}
+/**
+ * The filter strip's Clear all. The searches that replace the view ignore the
+ * filters, so clearing only those changes nothing on screen: they end too. A
+ * text search is narrowed by the filters and stays.
+ */
+function clearFiltersAndTheirSearch() {
+  if (searchReplacesView.value) clearSearchQuery();
+  clearFilters();
 }
 const wrapperStyle = computed(() => ({
   position: "relative",
@@ -6372,10 +6391,13 @@ watch(
     refreshForGridVersion();
   },
 );
-onUnmounted(() => {
+/** Forget a held bump: a full reload that starts now reads what it was for. */
+function dropHeldGridVersionRefresh() {
   clearTimeout(gridVersionTrailingTimer);
   gridVersionTrailingTimer = null;
-});
+  explicitRefreshPending = false;
+}
+onUnmounted(dropHeldGridVersionRefresh);
 
 function refreshForGridVersion() {
   if (pauseGridAutoUpdates.value) {
@@ -6930,7 +6952,7 @@ function runDisplay2GridAction(action, id) {
     console.warn("[lightbox-window] unknown grid action", action);
     return;
   }
-  emit("clear-search", "");
+  reloadForSearchChange();
 }
 const lightboxInitialExpandedStackIds = ref([]);
 // Set to true when a tag edit in the lightbox was deferred (applyTagFilter on). Triggers a filtered grid refetch once the lightbox closes.
@@ -8105,6 +8127,9 @@ function _resetGridState({ keepSelection = false } = {}) {
 // its direction, the person a "Similarity to" sort compares against and the
 // Random sort's seed.
 const SORT_ONLY_WATCH_INDICES = [10, 11, 12, 15];
+// Its sources that say which view the grid is on: the person, the sets, the
+// folder, the project and the people of a multi-person view.
+const VIEW_WATCH_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 14];
 
 const sortMotion = useSortMotion(scrollWrapper, gridContainer);
 const { sortPending, sortHeldId, sortSettled } = sortMotion;
@@ -8217,6 +8242,34 @@ async function swapInNewSort(apply) {
   });
 }
 
+/** The folder facet by value, "" when the view is not a folder. */
+function folderFacetKey() {
+  const f = selectionStore.selectedFolderFilter;
+  return f
+    ? [
+        f.referenceFolderId ?? "",
+        f.pathPrefix ?? "",
+        f.inbox ? `inbox:${inboxStore.period}` : "",
+      ].join("|")
+    : "";
+}
+
+/** The view the grid is on, by value: what `VIEW_WATCH_INDICES` watches. */
+function currentViewKey() {
+  return JSON.stringify([
+    selectionStore.selectedCharacter,
+    selectionStore.selectedCharacterIds,
+    selectionStore.characterMultiMode,
+    selectionStore.selectedSet,
+    selectionStore.selectedSetIds,
+    selectionStore.setMultiMode,
+    selectionStore.setDifferenceBaseId,
+    folderFacetKey(),
+    projectStore.projectViewMode,
+    projectStore.selectedProjectId,
+  ]);
+}
+
 /** A new sort with a selection on screen: the old grid stays until it loads. */
 function resortRoundSelection() {
   // As a reset does: a new order starts with its stacks closed.
@@ -8254,16 +8307,7 @@ watch(
     // The folder facet, by value. A sidebar folder click also writes a fresh
     // `selectedSetIds`, which is what used to set this off; a route that only
     // changes the facet (the Inbox, or its period) writes nothing else.
-    () => {
-      const f = selectionStore.selectedFolderFilter;
-      return f
-        ? [
-            f.referenceFolderId ?? "",
-            f.pathPrefix ?? "",
-            f.inbox ? `inbox:${inboxStore.period}` : "",
-          ].join("|")
-        : "";
-    },
+    folderFacetKey,
     () => selectionStore.characterMultiMode,
     () => selectionStore.setMultiMode,
     () => selectionStore.setDifferenceBaseId,
@@ -8279,6 +8323,8 @@ watch(
     () => (selectionStore.selectedCharacterIds || []).join(","),
     // A new Random order (#3822): picking Random again changes only the seed.
     () => sortStore.randomSeed,
+    // An image or face search started, or any search cleared.
+    replacingSearchChanges,
   ],
   (next, prev) => {
     // Dropping the armed searches has to happen HERE, before the refetch below,
@@ -8288,9 +8334,9 @@ watch(
     //
     // Only on an actual view change. This watcher also fires for sort, search
     // text and filter changes, none of which are a reason to throw a search
-    // away; indices 0 and 1 are selectedCharacter and selectedSet.
-    if (next[0] !== prev?.[0] || next[1] !== prev?.[1]) {
-      dropSearchesForViewChange(next[0], next[1]);
+    // away.
+    if (VIEW_WATCH_INDICES.some((i) => next[i] !== prev?.[i])) {
+      dropSearchesForViewChange();
     }
     // A new sort mostly shows the same pictures in a new order, so the
     // selection stays, and the pictures it no longer shows drop out of it once
@@ -8312,6 +8358,7 @@ watch(
       fetchAllPicturesCount();
     }
     debouncedFetchAllGridImages.cancel();
+    dropHeldGridVersionRefresh();
     const fetchKey = buildGridFetchKey();
     const fetched = roundSelection
       ? resortRoundSelection()
@@ -9412,7 +9459,7 @@ function handleLightboxReverseImageSearch() {
   reverseImageSearchPictureIds.value = [id];
   // Reveal the results behind the lightbox and clear any text search.
   closeLightbox(false);
-  emit("clear-search", "");
+  reloadForSearchChange();
 }
 
 function handleLightboxFindSimilarFaces(faceId) {
@@ -9428,7 +9475,7 @@ function handleLightboxFindSimilarFaces(faceId) {
   // grid mutation is deferred (§9.1), so without closing it the action looks
   // like it did nothing at all.
   closeLightbox(false);
-  emit("clear-search", "");
+  reloadForSearchChange();
 }
 
 function openLightboxSegmentDialog() {
@@ -10493,10 +10540,35 @@ function resetFaceAndImageSearches() {
   clearSetSuggestSearch();
 }
 
+/**
+ * Load the grid for the image or face search just started, or the search just
+ * cleared, and end any text search. The "clear-search" bump of gridVersion is
+ * not enough: that refresh waits while an import runs, and up to 1200ms after
+ * the last one, and a click has to change the grid now.
+ */
+function reloadForSearchChange() {
+  emit("clear-search", "");
+  // After the bump: Vue runs the two watchers in the order they were set off,
+  // and the view watcher drops the refresh the bump scheduled.
+  replacingSearchChanges.value += 1;
+}
+
 function clearSearchQuery() {
   resetFaceAndImageSearches();
-  emit("clear-search", "");
+  reloadForSearchChange();
 }
+
+// Opening a place ends these searches, also the place already open: nothing in
+// the view changes then, so the view watcher has nothing to see. With none on,
+// the grid stays as it is, and a text search is not this watcher's to end.
+watch(
+  () => searchStore.pictureSearchEndToken,
+  () => {
+    if (!searchReplacesView.value) return;
+    resetFaceAndImageSearches();
+    replacingSearchChanges.value += 1;
+  },
+);
 
 function handleReverseImageSearch() {
   const ids = selectedImageIds.value?.length
@@ -10513,7 +10585,7 @@ function handleReverseImageSearch() {
   clearSetSuggestSearch();
   reverseImageSearchPictureIds.value = ids;
   // Clear any active text search so the two modes don't overlap.
-  emit("clear-search", "");
+  reloadForSearchChange();
 }
 
 function handleFindSimilarFaces(faceId) {
@@ -10522,7 +10594,7 @@ function handleFindSimilarFaces(faceId) {
   clearCharacterFaceSearch();
   clearSetSuggestSearch();
   faceLikenessSearchFaceId.value = faceId;
-  emit("clear-search", "");
+  reloadForSearchChange();
 }
 
 /**
@@ -10641,10 +10713,7 @@ function suggestSearch({
     // "changed from where the search started", not "a selection watcher
     // fired". Otherwise the view-change clear cancels the search the click
     // just asked for.
-    armedView.value = {
-      character: selectionStore.selectedCharacter,
-      set: selectionStore.selectedSet,
-    };
+    armedView.value = currentViewKey();
     emit("clear-search", "");
     // The clear-search emit bumps gridVersion, but that watcher throttles
     // itself to one refresh per 1200ms - and this search is the direct result
@@ -10673,10 +10742,8 @@ function suggestSearch({
   }
 
   /** Drop the search when the view is no longer the one it was armed from. */
-  function dropOnViewChange(character, set) {
-    const armed = armedView.value;
-    if (!subject.value) return;
-    if (armed && armed.character === character && armed.set === set) return;
+  function dropOnViewChange() {
+    if (!subject.value || armedView.value === currentViewKey()) return;
     clear();
   }
 
@@ -10856,11 +10923,8 @@ watch(
  * that is still armed and repopulates the grid with it, then the clear runs and
  * unmounts the pill. The result is a grid that keeps showing the old search
  * with no bar to explain or dismiss it, and a view that never changes.
- *
- * @param {string|number|null} character - the newly selected character.
- * @param {string|number|null} set - the newly selected set.
  */
-function dropSearchesForViewChange(character, set) {
+function dropSearchesForViewChange() {
   if (reverseImageSearchPictureIds.value?.length) {
     reverseImageSearchPictureIds.value = [];
   }
@@ -10877,8 +10941,8 @@ function dropSearchesForViewChange(character, set) {
   // Compared against the armed-from view rather than fired on any change:
   // opening the sidebar's person menu can itself select that person, and that
   // selection lands around the same click that arms the search.
-  setSuggest.dropOnViewChange(character, set);
-  faceSuggest.dropOnViewChange(character, set);
+  setSuggest.dropOnViewChange();
+  faceSuggest.dropOnViewChange();
 }
 
 function handleEmptyStateReset() {
