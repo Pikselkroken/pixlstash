@@ -424,6 +424,24 @@ class PictureRotateResponse(BaseModel):
     batch_id: Optional[str] = None
 
 
+class _DescriptionChanged(HTTPException):
+    """Refuses a description edit started from text that is no longer stored.
+
+    The database logs the ``detail`` of a refused task. The stored text stays
+    out of it, and the route adds it to the answer.
+    """
+
+    def __init__(self, stored: str | None):
+        super().__init__(
+            status_code=409,
+            detail={
+                "code": "description_changed",
+                "message": "This description changed after you started editing.",
+            },
+        )
+        self.stored = stored
+
+
 def scrapheap_pictures(server, request: Request, pic_ids: list[int]):
     """Move *pic_ids* to the Scrapheap as one undoable operation.
 
@@ -1513,16 +1531,7 @@ def register_routes(router, server):
                         len(description_caption_content(base_description)),
                         len(description_caption_content(pic_db.description)),
                     )
-                    raise HTTPException(
-                        status_code=409,
-                        detail={
-                            "code": "description_changed",
-                            "message": (
-                                "This description changed after you started editing."
-                            ),
-                            "description": pic_db.description,
-                        },
-                    )
+                    raise _DescriptionChanged(pic_db.description)
                 # A rating resets smart scores, in this transaction, only when
                 # it moved the scorer's anchor lists (#2875).
                 with (
@@ -1582,6 +1591,11 @@ def register_routes(router, server):
                 )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Picture not found")
+            except _DescriptionChanged as exc:
+                raise HTTPException(
+                    status_code=exc.status_code,
+                    detail={**exc.detail, "description": exc.stored},
+                ) from exc
             if new_tag_values is not None:
                 edited_tags = set(old_tags) ^ set(new_tag_values)
             server.vault.notify(EventType.CHANGED_PICTURES, announcement)

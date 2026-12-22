@@ -1530,7 +1530,11 @@ def test_a_description_edit_started_from_an_older_description_is_refused(
         server, folder_id, img, tags=["cat"], description="A black cat."
     )
 
-    with caplog.at_level(logging.INFO, logger="pixlstash.routes.pictures._crud"):
+    # The database logger names a refused task too.
+    with (
+        caplog.at_level(logging.INFO, logger="pixlstash.routes.pictures._crud"),
+        caplog.at_level(logging.INFO, logger="pixlstash.database"),
+    ):
         resp = client.patch(
             f"/pictures/{pic_id}",
             json={
