@@ -17,6 +17,7 @@ import tarfile
 import pytest
 import zstandard
 
+from pixlstash import trusted_sqlite
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services import library_backup_service as backup_module
@@ -397,6 +398,80 @@ class TestConsistencyAndSafety:
         )
 
         assert stat.S_IMODE(os.stat(result.path).st_mode) == 0o600
+
+    def test_a_system_without_fchmod_writes_a_private_backup(
+        self, registry, library, tmp_path, monkeypatch
+    ):
+        """Windows has no ``os.fchmod`` before Python 3.13.
+
+        ``mkstemp`` does not make a file private there either, so the archive
+        has to come from the helper that does.
+        """
+        monkeypatch.delattr(os, "fchmod", raising=False)
+        created = []
+        real_create = trusted_sqlite.create_private_file
+
+        def record(path, **kwargs):
+            created.append(os.path.dirname(path))
+            return real_create(path, **kwargs)
+
+        monkeypatch.setattr(trusted_sqlite, "create_private_file", record)
+
+        result = create_backup(
+            library, str(tmp_path / "out.tar.zst"), registry.hub_path
+        )
+
+        assert "vault.db" in read_archive(result.path)
+        assert str(tmp_path) in created
+
+    def test_a_system_whose_link_takes_no_follow_symlinks_publishes_the_backup(
+        self, registry, library, tmp_path, monkeypatch
+    ):
+        """Windows ``os.link`` raises if it is given ``follow_symlinks``."""
+        real_link = os.link
+
+        def windows_link(src, dst, **kwargs):
+            if "follow_symlinks" in kwargs:
+                raise NotImplementedError(
+                    "link: follow_symlinks unavailable on this platform"
+                )
+            return real_link(src, dst)
+
+        monkeypatch.setattr(os, "link", windows_link)
+
+        result = create_backup(
+            library, str(tmp_path / "out.tar.zst"), registry.hub_path
+        )
+
+        assert "vault.db" in read_archive(result.path)
+
+    def test_a_backup_that_cannot_be_made_private_writes_nothing(
+        self, registry, library, tmp_path, monkeypatch
+    ):
+        """The archive carries the hub, so its temp file must be private or absent.
+
+        ``create_private_temp_file`` refuses in strict mode when Windows cannot
+        build the owner-only DACL (tested over a fake API in
+        ``test_trusted_sqlite_windows_acl``). Here the backup must ask for
+        strict mode and turn the refusal into an error, leaving nothing behind.
+        """
+        from pixlstash.services import library_backup_service
+
+        asked = []
+
+        def refuse(directory, *, prefix, suffix, strict=False):
+            asked.append(strict)
+            raise PermissionError(13, "Could not make the file private", directory)
+
+        monkeypatch.setattr(library_backup_service, "create_private_temp_file", refuse)
+        out = tmp_path / "out"
+        out.mkdir()
+
+        with pytest.raises(BackupError):
+            create_backup(library, str(out / "lib.tar.zst"), registry.hub_path)
+
+        assert asked == [True]
+        assert list(out.iterdir()) == [], "no archive and no temp file"
 
     def test_hub_path_swap_cannot_replace_the_validated_backup_source(
         self, registry, library, tmp_path, monkeypatch

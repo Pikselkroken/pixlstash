@@ -428,10 +428,16 @@ def file_signature(path: str) -> Optional[tuple[int, int, int, int]]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
-# Not on Windows, where ``os.link`` cannot take the argument at all.
-_NO_FOLLOW_LINK = (
-    {"follow_symlinks": False} if os.link in os.supports_follow_symlinks else {}
-)
+def _no_follow_link() -> dict:
+    """The ``os.link`` arguments that keep it from following a link.
+
+    Windows cannot take ``follow_symlinks`` at all: passing it raises
+    ``NotImplementedError``. It does not follow a link there anyway. Checked at
+    call time, so a test can stand in for Windows.
+    """
+    if os.link in os.supports_follow_symlinks:
+        return {"follow_symlinks": False}
+    return {}
 
 
 def same_file(
@@ -512,7 +518,7 @@ def unlink_source(
     try:
         # ``os.link`` never replaces a name, so a file written to the source
         # name since the rename keeps it.
-        os.link(aside, source_path, **_NO_FOLLOW_LINK)
+        os.link(aside, source_path, **_no_follow_link())
     except OSError:
         logger.debug(
             "Could not link %s back to %s; renaming it back instead.",
@@ -754,7 +760,7 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
             raise _destination_taken(destination_path) from exc
         return False
     try:
-        os.link(temporary_path, destination_path, **_NO_FOLLOW_LINK)
+        os.link(temporary_path, destination_path, **_no_follow_link())
         return True
     except FileExistsError as exc:
         raise _destination_taken(destination_path) from exc
