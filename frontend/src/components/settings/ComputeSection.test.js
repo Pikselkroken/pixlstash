@@ -225,20 +225,61 @@ describe("ComputeSection unified runtime list", () => {
   });
 });
 
+async function mountBackend(prefs) {
+  const desktop = installDesktop({ runtime: null, accelerators: [] });
+  desktop.getDesktopPrefs = vi.fn().mockResolvedValue(prefs);
+  desktop.setDesktopPrefs = vi.fn().mockResolvedValue(prefs);
+  const wrapper = mount(ComputeSection, { props: { view: "backend" } });
+  await flushPromises();
+  return { wrapper, desktop };
+}
+
+// macOS and some Linux desktops have no tray icon, so the main process reports
+// hideToTrayOnClose as null and there is nothing to switch.
+describe("Desktop › Hide to tray on close", () => {
+  const trayRow = (wrapper) =>
+    rows(wrapper).find((r) => rowLabel(r) === "Hide to tray on close");
+
+  it("is hidden where the app has no tray icon", async () => {
+    const { wrapper } = await mountBackend({
+      hideToTrayOnClose: null,
+      shellCommand: false,
+    });
+    expect(trayRow(wrapper)).toBeUndefined();
+    expect(rows(wrapper).map(rowLabel)).toContain("Shell command");
+  });
+
+  it("shows the saved choice where there is a tray icon", async () => {
+    const { wrapper } = await mountBackend({
+      hideToTrayOnClose: false,
+      shellCommand: null,
+    });
+    expect(
+      trayRow(wrapper).findComponent({ name: "v-switch" }).vm.$attrs[
+        "model-value"
+      ],
+    ).toBe(false);
+  });
+
+  it("leaves no empty section where neither setting applies", async () => {
+    const { wrapper } = await mountBackend({
+      hideToTrayOnClose: null,
+      shellCommand: null,
+    });
+    expect(wrapper.text()).not.toContain("Hide to tray on close");
+    expect(
+      wrapper
+        .findAllComponents({ name: "SettingsSection" })
+        .map((s) => s.props("title")),
+    ).not.toContain("Desktop");
+  });
+});
+
 // The desktop CLI shim toggle. Its whole job is to be absent where there is
 // nothing to install (an unpackaged dev run) - the main process signals that by
 // reporting shellCommand as null rather than a boolean, and a switch that
 // silently does nothing is worse than no switch.
 describe("Desktop › Shell command", () => {
-  async function mountBackend(prefs) {
-    const desktop = installDesktop({ runtime: null, accelerators: [] });
-    desktop.getDesktopPrefs = vi.fn().mockResolvedValue(prefs);
-    desktop.setDesktopPrefs = vi.fn().mockResolvedValue(prefs);
-    const wrapper = mount(ComputeSection, { props: { view: "backend" } });
-    await flushPromises();
-    return { wrapper, desktop };
-  }
-
   const shellRow = (wrapper) =>
     rows(wrapper).find((r) => rowLabel(r) === "Shell command");
 

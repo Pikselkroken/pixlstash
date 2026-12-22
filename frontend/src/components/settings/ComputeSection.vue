@@ -163,7 +163,8 @@ watch(
 );
 
 // Desktop-shell preference: keep running in the tray when the window is closed.
-const hideToTrayOnClose = ref(true);
+// null means there is no tray icon here (macOS), and the row is hidden.
+const hideToTrayOnClose = ref(null);
 // Desktop-shell preference: put a `pixlstash` command on the shell's PATH.
 // null means this install has nothing to install (a dev run), and the row is
 // hidden rather than shown as a switch that would do nothing.
@@ -172,6 +173,13 @@ const shellCommand = ref(null);
 // directory we also add to the user's PATH). Named in the row so the switch
 // says what it is about to write.
 const shellCommandDir = ref("");
+const hasDesktopSettings = computed(
+  () =>
+    !!desktop &&
+    (hideToTrayOnClose.value !== null ||
+      shellCommand.value !== null ||
+      !!error.value),
+);
 
 async function refresh() {
   if (!desktop) return;
@@ -213,7 +221,10 @@ async function refreshDesktopPrefs() {
   if (!desktop?.getDesktopPrefs) return;
   try {
     const prefs = await desktop.getDesktopPrefs();
-    hideToTrayOnClose.value = !!prefs.hideToTrayOnClose;
+    hideToTrayOnClose.value =
+      typeof prefs.hideToTrayOnClose === "boolean"
+        ? prefs.hideToTrayOnClose
+        : null;
     shellCommand.value =
       typeof prefs.shellCommand === "boolean" ? prefs.shellCommand : null;
     shellCommandDir.value = prefs.shellCommandDir || "";
@@ -773,8 +784,9 @@ watch(
     </SettingsSection>
 
     <!-- "Check for updates" is not here: it lives once, under Privacy. -->
-    <SettingsSection v-if="desktop" title="Desktop">
+    <SettingsSection v-if="hasDesktopSettings" title="Desktop">
       <SettingsRow
+        v-if="hideToTrayOnClose !== null"
         label="Hide to tray on close"
         sub="Keeps PixlStash and any remote server running; reopen it from the tray icon."
       >
