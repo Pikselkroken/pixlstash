@@ -206,7 +206,7 @@ class ReferenceFolderScanTask(BaseTask):
         on_root_scanned=None,
         on_root_skipped=None,
         revoke_removed=None,
-        data_folders=None,
+        open_picture=None,
     ):
         super().__init__(
             task_type="ReferenceFolderScanTask",
@@ -239,9 +239,14 @@ class ReferenceFolderScanTask(BaseTask):
         # ``Vault.revoke_share_links``, called the moment pictures are deleted:
         # this same scan then imports new files, which can take their ids.
         self._revoke_removed = revoke_removed
-        # ``Vault.data_folders``: a reference folder's link into one of these is
-        # not indexed. Without it, this library's own folder.
-        self._data_folders = data_folders or (lambda: [database.image_root])
+        # ``Vault.open_picture``, which refuses a reference folder's link into a
+        # protected folder, so it is not indexed. Without a vault, only this
+        # library's own folder and the system folders are protected.
+        self._open_picture = open_picture or (
+            lambda path: open_reference_picture(
+                path, [database.image_root], [resolved_path]
+            )
+        )
 
     def _run_task(self):
         resolved = self._resolved_path
@@ -1786,7 +1791,7 @@ class ReferenceFolderScanTask(BaseTask):
         if self._is_root:
             source = open(file_path, "rb")
         else:
-            source = open_reference_picture(file_path, self._data_folders())
+            source = self._open_picture(file_path)
         with source as fh:
             image_bytes = fh.read()
 

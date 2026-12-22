@@ -2961,26 +2961,46 @@ and on the reads named in the list below:
   and its file is kept and recorded as kept. Library originals are not hashed.
   The check is sampled, so it stops a row from naming a different file; it is
   not a proof against a crafted file that matches the sampled bytes.
-- **Containment judges the stored path, and a reference picture's link by
-  where it points.** The
+- **For the owner, containment judges the stored path, and a reference
+  picture's link also by where it leads; for a share link's recipient, it
+  always judges where the links lead.** The
   original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
   after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
   (`image_root` plus the validated reference roots), with the same 404 as a
   missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
   the stored path is normalised but no symlink in it is followed, and the roots
   are accepted in both their spelled and resolved forms. So a symlink the owner
-  made, inside or outside the library, is served through the link, with one
-  exception: a reference picture (a stored path outside `image_root`) whose link
-  leads into a library's folder (`library_roots.library_folders`, every
-  registered library) or under the reference-folder blocklist
-  (`validate_reference_folder_path`) is refused with the same 404
+  made, inside or outside the library, is served to the owner through the link, with
+  one exception. A reference picture (a stored path outside `image_root`) whose
+  link leads into a protected folder is refused with the same 404
   (`Vault.picture_link_refusal`, through
   `reference_folder_validator.reference_link_refusal`). Anyone who can write to
-  a reference folder could otherwise expose such a file, to a share link scoped
-  to that picture among others. The serve
+  a reference folder could otherwise expose such a file. Protected are the
+  folders PixlStash keeps its own files in (`Vault.data_folders`: every
+  registered library, the folder of `server-config.json` and `hub.db`, and
+  the per-user configuration and data folders) and the reference-folder
+  blocklist (`validate_reference_folder_path`). A registered reference folder
+  that lies inside one of them stays readable, because the folder nearest to
+  the file decides.
+  A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
+  set, character or project: `filter_helpers.is_resource_scoped_request`) is
+  sent an original only through `Vault.open_contained_picture`: with every link
+  in it resolved, the path must lie inside one of those roots (a reference
+  picture inside a reference folder that does not hold `image_root`), each
+  resolved too, and
+  `path_utils.open_within` opens it, so a link swapped in after the
+  check fails the open. The bytes sent come from that handle: on
+  `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
+  in the zip export, which copies each picture from it into the export's
+  private folder and leaves out one it refuses. A link that stays inside those
+  roots is served to the recipient as its target.
+  One helper answers all of these, `reference_folder_validator.folder_holding`.
+  It compares each folder above the resolved file by device and file number as
+  well as by spelling, because `realpath` keeps the letter case it was given and
+  a Mac's drive ignores case. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
-  scan opens each new file through `open_reference_picture`, which refuses the
+  scan opens each new file through `Vault.open_picture`, which refuses the
   same links and reads the target it checked, so such a link is never indexed;
   the serve and the other readers check the link by name before they open the
   file. The root scan indexes links as they are. What keeps the
@@ -2993,7 +3013,16 @@ and on the reads named in the list below:
   the thumbnail, storyboard, waveform and video-copy routes, the zip and
   folder export, the copy into another library, the pictures an image plugin
   runs on and the location views' reads. The original-file route keeps its
-  own 503 for an unreadable list.
+  own 503 for an unreadable list. The routes a share link's recipient can
+  reach that build something from the file (thumbnail, storyboard, waveform,
+  video copy, set card, character face crop, anomaly crop, picture metadata,
+  ComfyUI workflow and recipe, and the LoRA list of `/pictures/workflows`)
+  take the path from `routes/_helpers.picture_path_for`. For the recipient it
+  answers `Vault.contained_picture_path`, which is also `None` when a link in
+  the path leads outside every resolved root (for a reference picture, every
+  reference folder that does not hold `image_root`). Those routes then read the file
+  by path, so the check and the read are two steps; what they send is built
+  from the file, never the file itself.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
