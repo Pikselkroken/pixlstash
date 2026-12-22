@@ -110,12 +110,15 @@ def _tags_for(srv, picture_id) -> set:
 def _read_captions(srv, *, tagger_adds_to_captions=False):
     """Switch the library's caption tags on, the opt-in every import that
     reads a ``.txt`` now needs. Holds the tagger off, so a pending-tag
-    sentinel a test looks for is not consumed under it."""
+    sentinel a test looks for is not consumed under it. The suffix is named,
+    because the root scan stores ``_tags.txt`` over an unset one once the
+    library holds a picture, and a second import would then skip its ``.txt``."""
     srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
     srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
     set_caption_sync(
         srv.vault.db,
         sync_tags=True,
+        tags_suffix=".txt",
         tagger_adds_to_captions=tagger_adds_to_captions,
     )
 
