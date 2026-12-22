@@ -13723,6 +13723,18 @@ card, 5 GB short of a block while 5 GB sat reserved and split. Its parts:
   `max_bucket`, `max_rank` and `max_batch` say what the figures hold for.
 - `sources`: where each value comes from. `version` sits at the top level.
 
+**Which checkpoints a run keeps.** ai-toolkit saves at one fixed interval and
+prunes its oldest saves first, so a long run used to end with its last four
+only. Every recipe but the motion one sets `save.max_step_saves_to_keep` high
+enough for its longest run. When the run has completed,
+`TrainingService._drop_early_saves` deletes every other save from its first
+half (`presets.early_saves_to_drop`), before deferred previews are drawn and
+the run is imported: at 250 steps apart, a 2,000-step run keeps 500, 1,000,
+1,250, 1,500, 1,750 and the final. It waits for the trainer to exit because
+ai-toolkit stats its saves after each one and a missing file would end the run.
+A pinned interval or count, a run trained longer, a run without its final and
+the step chosen as the cover are never thinned.
+
 Every key a table writes is on `TUNABLE_KEYS`. Keys are dotted paths relative to
 `config.process[0]`; `presets.to_patch` nests them into the patch the renderer
 merges, `[*]` writing the single dataset and the prompt list becoming
