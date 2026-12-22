@@ -286,13 +286,15 @@ class ComfyUIProbe:
         return candidates[0].uuid
 
     def usage_mb(self) -> int | None:
-        """What ComfyUI holds, MB; None when it cannot be read."""
+        """What ComfyUI holds, MB; None when it cannot be read or measured."""
         generation = self._generation
         row = self._device_row()
         if row is None:
             return None
         held = self._process_mb()
-        allocated = _mb(row.get("torch_vram_total"))
+        # On the CPU and Apple silicon this is the machine's RAM, not a holding.
+        shared = row.get("type") in _SHARED_MEMORY_DEVICES
+        allocated = None if shared else _mb(row.get("torch_vram_total"))
         usage = held if allocated is None else max(allocated, held or 0)
         with self._lock:
             if usage is not None and generation == self._generation:

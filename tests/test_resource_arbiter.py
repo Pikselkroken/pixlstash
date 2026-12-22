@@ -1293,6 +1293,24 @@ def test_comfyuis_figure_is_its_process_when_its_weights_live_outside_torch(
     assert probe.usage_mb() == 160
 
 
+@pytest.mark.parametrize("kind", ["cpu", "mps"])
+def test_a_comfyui_without_its_own_memory_has_no_figure(monkeypatch, kind):
+    """On the CPU and Apple silicon ComfyUI reports the machine's RAM as
+    ``torch_vram_total``: an idle one was drawn as holding all of it."""
+    from pixlstash.resources import comfyui_tenant
+    from pixlstash.resources.comfyui_tenant import ComfyUIProbe
+
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    stats = _comfy_stats(24000, 17000, torch_mb=24000)
+    stats["devices"][0].update(name=kind, type=kind)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid:8188")
+    probe._get = lambda path: stats
+
+    assert probe.usage_mb() is None
+    assert probe.kept_mb() is None
+
+
 def test_comfyui_keeps_the_least_it_held_and_quits_only_its_own_idle_process(
     monkeypatch,
 ):
