@@ -9555,7 +9555,11 @@ in exactly three shapes, and refuses every other:
 - the newest earlier reference-mode record at this root is `deferred` and got
   past `registering`: the owner pressed "Organise later" after the folder was
   registered, so none of its mapping ran, and "Finish organising…" is a new
-  commit (a new `task_id`) over that same row.
+  commit (a new `task_id`) over that same row. The record names a path, not a
+  row, so removing or moving that reference folder (`delete_reference_folder`,
+  both relocation routes) calls `withdraw_deferred_claims` in the same
+  transaction: the deferred records at the old path become `superseded`, and a
+  folder added there later is refused like any other existing folder.
 
 Anything else — an unrelated pre-existing reference folder, or an earlier
 *settled* commit of this same path from a since-cancelled read run again — is

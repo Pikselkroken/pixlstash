@@ -583,7 +583,9 @@ def _commit_owns_this_root(
     One earlier commit hands its row on: the newest one at this root, when
     the owner deferred it ("Organise later") after it registered. It applied
     none of its mapping, and "Finish organising…" is a new commit over the
-    same folder.
+    same folder. Removing or moving that folder withdraws the claim (see
+    `withdraw_deferred_claims`), so a different folder added at the same path
+    later is not adopted.
     """
     if not task_id:
         return False
@@ -618,6 +620,44 @@ def _commit_owns_this_root(
         and previous.state == STATE_DEFERRED
         and previous.stage != "registering"
     )
+
+
+def withdraw_deferred_claims(session: Session, folder_path: str) -> int:
+    """Stop an "Organise later" record at *folder_path* from claiming a new row.
+
+    `_commit_owns_this_root` lets "Finish organising…" adopt the reference
+    folder a deferred commit registered. The record names a path, not a row,
+    so once that folder is removed or moved away, a different folder later
+    registered at the same path would match it too, and a mapping read for the
+    old folder would be applied to the new one. Called in the same transaction
+    that removes or moves the row: the deferred records at its old path are
+    marked superseded, and a retry there is refused like any existing folder.
+
+    Returns:
+        How many records were withdrawn. The caller commits.
+    """
+    root = canonical_path(folder_path)
+    withdrawn = 0
+    for record in session.exec(
+        select(FolderMappingCommit).where(
+            FolderMappingCommit.mode == "reference",
+            FolderMappingCommit.state == STATE_DEFERRED,
+        )
+    ).all():
+        if canonical_path(record.root_path) != root:
+            continue
+        record.state = STATE_SUPERSEDED
+        record.updated_at = datetime.now(timezone.utc)
+        session.add(record)
+        withdrawn += 1
+    if withdrawn:
+        logger.info(
+            "Withdrew %d deferred folder-mapping record(s) at %s: the reference "
+            "folder they registered was removed or moved.",
+            withdrawn,
+            folder_path,
+        )
+    return withdrawn
 
 
 @holding_folder_overlap_lock

@@ -2356,11 +2356,11 @@ def test_a_reference_commit_organised_later_can_be_finished(owner_env, monkeypat
     assert body["result"]["sets_created"] == 1
 
 
-def test_an_aborted_reference_commit_cannot_be_committed_again(owner_env, monkeypatch):
-    """Abort leaves the folder registered, so a retry is refused at once.
+def _stop_reference_commit(owner, root: str, stop: str, monkeypatch) -> str:
+    """Read *root*, commit it as a reference folder and stop it with *stop*.
 
-    Released, the retry was accepted, then refused as a folder that belongs to
-    somebody else, and its record stayed pending for every start-up to retry.
+    Holds the commit at "indexing" until the stop is in. Returns the read's
+    task id, which "Finish organising…" sends back.
     """
     import threading
 
@@ -2368,9 +2368,6 @@ def test_an_aborted_reference_commit_cannot_be_committed_again(owner_env, monkey
         folder_structure_commit_service as commit_service_module,
     )
 
-    owner = owner_env["owner"]
-    root = os.path.join(owner_env["tmp"], "reference-aborted")
-    _make_tree(root, {"Trips": ["a.jpg", "b.jpg"]})
     read_task_id = owner.post(_READ, json={"path": root}).json()["task_id"]
     assert _drain_read(owner, read_task_id)["status"] == "completed"
 
@@ -2391,12 +2388,46 @@ def test_an_aborted_reference_commit_cannot_be_committed_again(owner_env, monkey
     stopped = owner.request(
         "DELETE",
         _COMMIT,
-        params={"task_id": started.json()["task_id"], "stop": "abort"},
+        params={"task_id": started.json()["task_id"], "stop": stop},
     )
     proceed.set()
     assert stopped.status_code == 200, stopped.text
-    assert _settled_status(owner, started.json()["task_id"])["status"] == "abandoned"
+    wanted = "abandoned" if stop == "abort" else "deferred"
+    assert _settled_status(owner, started.json()["task_id"])["status"] == wanted
     monkeypatch.undo()
+    return read_task_id
+
+
+def _scanned_reference_folder(owner, root: str, timeout_s: float = 60.0) -> int:
+    """The id of the reference folder at *root*, once its first scan is done."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        r = owner.get(f"{API}/reference-folders")
+        assert r.status_code == 200, r.text
+        row = next(
+            (
+                rf
+                for rf in r.json()["folders"]
+                if os.path.realpath(rf["folder"]) == os.path.realpath(root)
+            ),
+            None,
+        )
+        if row is not None and row["last_scanned"] is not None:
+            return row["id"]
+        assert time.monotonic() < deadline, "the folder's scan never finished"
+        time.sleep(0.05)
+
+
+def test_an_aborted_reference_commit_cannot_be_committed_again(owner_env, monkeypatch):
+    """Abort leaves the folder registered, so a retry is refused at once.
+
+    Released, the retry was accepted, then refused as a folder that belongs to
+    somebody else, and its record stayed pending for every start-up to retry.
+    """
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "reference-aborted")
+    _make_tree(root, {"Trips": ["a.jpg", "b.jpg"]})
+    read_task_id = _stop_reference_commit(owner, root, "abort", monkeypatch)
 
     retried = owner.post(
         _COMMIT,
@@ -2406,3 +2437,37 @@ def test_an_aborted_reference_commit_cannot_be_committed_again(owner_env, monkey
         },
     )
     assert retried.status_code == 409, retried.text
+
+
+def test_a_deferred_commit_does_not_claim_a_folder_added_again_later(
+    owner_env, monkeypatch
+):
+    """ "Finish organising…" adopts the row the deferred commit registered only.
+
+    Once that folder is removed and a new one is added at the same path, the
+    retry must be refused like any existing reference folder, or a mapping
+    read for the old folder lands on the new one.
+    """
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "reference-deferred-then-replaced")
+    _make_tree(root, {"Trips": ["a.jpg", "b.jpg"]})
+    read_task_id = _stop_reference_commit(owner, root, "defer", monkeypatch)
+
+    first_id = _scanned_reference_folder(owner, root)
+    removed = owner.delete(f"{API}/reference-folders/{first_id}")
+    assert removed.status_code == 200, removed.text
+    added = owner.post(f"{API}/reference-folders", json={"folder": root})
+    assert added.status_code == 200, added.text
+    _scanned_reference_folder(owner, root)
+
+    retried = owner.post(
+        _COMMIT,
+        json={
+            "task_id": read_task_id,
+            "assignments": [{"relative_path": "Trips", "kind": "set"}],
+        },
+    )
+    assert retried.status_code == 200, retried.text
+    body = _drain_commit(owner, retried.json()["task_id"], timeout_s=60.0)
+    assert body["status"] == "failed", body
+    assert "already a reference folder" in body["error"]
