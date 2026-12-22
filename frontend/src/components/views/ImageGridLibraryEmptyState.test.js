@@ -10,6 +10,9 @@
 //
 // Mounts the real ImageGrid, following ImageGridEmptyScrapheapFromSidebar.js.
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
@@ -286,5 +289,33 @@ describe("the library count", () => {
     await settleEmpty(wrapper);
 
     expect(summaryReads().slice(before)).toContain("/characters/7/summary");
+  });
+});
+
+describe("the drop message over a card that fills an empty grid", () => {
+  // The stylesheets themselves: jsdom does not paint, and an overlay that is
+  // in the DOM but under the card is exactly the bug.
+  const VIEWS = dirname(fileURLToPath(import.meta.url));
+  const SRC = dirname(dirname(VIEWS));
+  const read = (...parts) => readFileSync(join(...parts), "utf8");
+
+  /** The numeric rung a selector sits on, resolved through its token. */
+  const layer = (css, selector) => {
+    const [, body] = css.match(
+      new RegExp(`^${selector.replace(".", "\\.")} \\{([^}]*)\\}`, "m"),
+    );
+    const [, token] = body.match(/z-index:\s*var\((--z-[a-z]+)\)/);
+    const tokens = read(SRC, "styles", "design-tokens.css");
+    return Number(tokens.match(new RegExp(`${token}:\\s*(\\d+)`))[1]);
+  };
+
+  const grid = read(VIEWS, "ImageGrid.css");
+  const library = read(VIEWS, "LibraryEmptyState.vue");
+
+  it.each([
+    ["the empty library", library, ".library-empty"],
+    ["an empty view or a folder being scanned", grid, ".empty-state"],
+  ])("is drawn above %s", (_name, css, selector) => {
+    expect(layer(grid, ".drag-overlay")).toBeGreaterThan(layer(css, selector));
   });
 });
