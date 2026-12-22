@@ -722,7 +722,14 @@ def _publish_private_temp(
             raise BackupError(
                 "The private backup temporary file changed before publication."
             )
-        written = file_signature(temp_path)
+        # From the check above, not read again: a file swapped in since must fail
+        # the comparison below.
+        written = (
+            current.st_dev,
+            current.st_ino,
+            current.st_size,
+            current.st_mtime_ns,
+        )
         publish_no_clobber(temp_path, destination)
         claimed = True
         if not same_file(file_signature(destination), written):

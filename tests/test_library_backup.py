@@ -832,6 +832,35 @@ class TestDestinationHandling:
 
         assert read_archive(result.path)["vault.db"]
 
+    def test_a_temp_swapped_after_its_check_is_not_reported_as_the_backup(
+        self, tmp_path, monkeypatch
+    ):
+        temp = tmp_path / "archive.tmp"
+        temp.write_bytes(b"the archive")
+        expected = os.stat(temp)
+        other = tmp_path / "other"
+        other.write_bytes(b"another file")
+        real_lstat = os.lstat
+
+        class _SwappingOs:
+            def __getattr__(self, attribute):
+                return getattr(os, attribute)
+
+            def lstat(self, path):
+                found = real_lstat(path)
+                if path == str(temp) and other.exists():
+                    os.replace(other, temp)
+                return found
+
+        monkeypatch.setattr(backup_module, "os", _SwappingOs())
+        destination = tmp_path / "backup.tar.zst"
+
+        with pytest.raises(BackupError, match="did not match"):
+            backup_module._publish_private_temp(str(temp), str(destination), expected)
+
+        assert not other.exists()
+        assert not destination.exists()
+
 
 class TestTheCli:
     def test_backup_reports_the_hub_and_the_external_folders(self, tmp_path, capsys):
