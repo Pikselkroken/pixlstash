@@ -297,3 +297,27 @@ describe("NewReviewDialog candidate source", () => {
     });
   });
 });
+
+describe("NewReviewDialog preset tag", () => {
+  it("scrolls the tag it was opened on into view", () => {
+    const store = seedStore();
+    store.healthRows = [
+      { tag: "hat", est_wrong: 9 },
+      { tag: "shirt", est_wrong: 1 },
+    ];
+    const scrolled = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => {});
+    try {
+      mount(NewReviewDialog, {
+        props: { preset: "shirt" },
+        global: globalOpts,
+      });
+      expect(scrolled.mock.contexts.map((el) => el.textContent.trim())).toEqual(
+        ["shirt"],
+      );
+    } finally {
+      scrolled.mockRestore();
+    }
+  });
+});

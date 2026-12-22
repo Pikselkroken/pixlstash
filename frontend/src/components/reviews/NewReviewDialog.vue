@@ -34,7 +34,7 @@
             aria-label="Tag order"
           />
         </div>
-        <div class="rs-dialog-chips">
+        <div ref="chipsRef" class="rs-dialog-chips">
           <button
             v-for="h in visible"
             :key="h.tag"
@@ -301,8 +301,15 @@ const projectId = ref(props.initialScope.projectId ?? null);
 const setId = ref(props.initialScope.setId ?? null);
 const characterId = ref(props.initialScope.characterId ?? null);
 const searchRef = ref(null);
+const chipsRef = ref(null);
 
-onMounted(() => searchRef.value?.focus());
+onMounted(() => {
+  searchRef.value?.focus();
+  // The board opens the dialog on a tag, which may sit far down a long list.
+  chipsRef.value
+    ?.querySelector(".rs-dialog-chip--active")
+    ?.scrollIntoView({ block: "nearest" });
+});
 
 const openTags = computed(() => new Set(store.sessions.map((s) => s.tag)));
 
