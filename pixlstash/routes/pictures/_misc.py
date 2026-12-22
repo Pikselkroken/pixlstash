@@ -1109,7 +1109,7 @@ def register_routes(router, server):
         summary="Open picture location",
         description=(
             "Opens the containing folder of a picture in the OS file manager, "
-            "the file selected on Windows and macOS."
+            "the file selected where the file manager can."
         ),
         response_model=OpenLocationResponse,
     )
