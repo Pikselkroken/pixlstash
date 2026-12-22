@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { describe, it } from 'node:test';
-import { offerPath, pathKey, requireOfferedPath, requireServerSettings } from '../src/config';
+import {
+  offerPath,
+  pathKey,
+  requireOfferedPath,
+  requireServerSettings,
+  writePrivateFileAtomically,
+} from '../src/config';
 
 /**
  * `backend:setLocation` and `setup:commit` take a folder from the renderer and
@@ -342,5 +349,33 @@ describe('the path-taking IPC handlers validate before they use the value', () =
     const body = main.slice(start, main.indexOf('\nfunction ', start));
     assert.match(body, /writeServerConfigAtomically\(JSON\.stringify\(cfg, null, 2\)\)/);
     assert.match(main, /writeConfig: \(imageRoot\) =>\s*writeServerConfigAtomically\(/);
+  });
+});
+
+describe('writePrivateFileAtomically', () => {
+  // The backend keeps server-config.json readable by its owner only; a save
+  // from the desktop app must not widen it.
+  const posixOnly = { skip: process.platform === 'win32' };
+
+  it('leaves the file readable by its owner only', posixOnly, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pixl-atomic-'));
+    const target = join(dir, 'server-config.json');
+    writeFileSync(target, '{}', { mode: 0o600 });
+
+    writePrivateFileAtomically(target, '{"a": 1}');
+
+    assert.equal(readFileSync(target, 'utf8'), '{"a": 1}');
+    assert.equal(statSync(target).mode & 0o777, 0o600);
+  });
+
+  it('narrows a staging file an earlier crash left behind', posixOnly, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pixl-atomic-'));
+    const target = join(dir, 'server-config.json');
+    writeFileSync(`${target}.recovery-${process.pid}.tmp`, 'stale', { mode: 0o644 });
+
+    writePrivateFileAtomically(target, '{"b": 2}');
+
+    assert.equal(readFileSync(target, 'utf8'), '{"b": 2}');
+    assert.equal(statSync(target).mode & 0o777, 0o600);
   });
 });

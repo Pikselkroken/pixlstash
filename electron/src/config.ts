@@ -1,5 +1,13 @@
 import { app } from 'electron';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, posix as pathPosix, resolve, win32 as pathWin32 } from 'node:path';
 import { pathKey } from './urlPolicy';
 
@@ -25,6 +33,22 @@ export const ACCEL_VALUES: readonly Accel[] = ['cpu', 'cu132', 'cu128', 'rocm', 
 export const RETIRED_ACCELS: Partial<Record<Accel, Accel>> = {
   cu128: 'cu132',
 };
+
+/**
+ * Replace `target` in one rename, so a crash cannot leave half a file. The new
+ * text is on disk before the rename, so a power cut cannot either.
+ *
+ * The result is readable by its owner only (0600), as the backend writes the
+ * server config. `mode` applies only to a file `writeFileSync` creates, so a
+ * staging file left by an earlier crash is set to 0600 as well. Windows keeps
+ * only the write bit, which 0600 leaves on.
+ */
+export function writePrivateFileAtomically(target: string, text: string): void {
+  const staging = `${target}.recovery-${process.pid}.tmp`;
+  writeFileSync(staging, text, { flush: true, mode: 0o600 });
+  chmodSync(staging, 0o600);
+  renameSync(staging, target);
+}
 
 /** True only when `value` is one of the known {@link Accel} members. */
 export function isAccel(value: unknown): value is Accel {
