@@ -195,6 +195,7 @@
         :lock-note="lockNote"
         :read-failed="readFailed"
         @retry-read="emit('refresh')"
+        @editing-finished="onEditingFinished"
         @update-description="onDescriptionUpdated"
       />
     </slot>
@@ -618,6 +619,15 @@ async function showInFolder() {
 function onDescriptionUpdated(imageId, description) {
   if (props.image) emit("update:image", { ...props.image, description });
   emit("update-description", imageId, description);
+}
+
+// The panel says so before the button that ended the work (Try again, Save,
+// Cancel) leaves the page, which would drop the keyboard on the document. The
+// lightbox takes it back to the picture; here it stays in the section.
+function onEditingFinished() {
+  const panel = descriptionRef.value?.$el;
+  if (!panel?.contains(document.activeElement)) return;
+  panel.querySelector(".section-head__chevron")?.focus({ preventScroll: true });
 }
 
 function modelNames(raw) {

@@ -719,6 +719,28 @@ describe("a picture whose details cannot be read", () => {
     expect(panel(wrapper).props("image").description).toBe(DETAILS[7].description);
   });
 
+  it("keeps the keyboard in the section once Try again has read them", async () => {
+    getPictureMetadata.mockRejectedValueOnce(new Error("503"));
+    // The panel itself: the button it takes away is the point.
+    const wrapper = mountRail(
+      {},
+      {
+        attachTo: document.body,
+        global: { stubs: { ...STUBS, LightboxDescriptionPanel: false } },
+      },
+    );
+    await select(wrapper, [7]);
+    const retry = wrapper.find(".description-retry");
+    retry.element.focus();
+    expect(document.activeElement).toBe(retry.element);
+    await retry.trigger("click");
+    await flush();
+    expect(wrapper.find(".description-retry").exists()).toBe(false);
+    expect(document.activeElement.getAttribute("aria-label")).toBe(
+      "Collapse Description",
+    );
+  });
+
   it("does not carry the failure to the next picture", async () => {
     getPictureMetadata.mockRejectedValueOnce(new Error("503"));
     const wrapper = mountWithDescription();
