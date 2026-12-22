@@ -488,3 +488,20 @@ describe("ReviewSessionsOverlay - decision keys with a checkbox focused", () => 
     w.unmount();
   });
 });
+
+describe("review completion", () => {
+  it("opens the tips of its buttons below them, clear of the tally above", async () => {
+    // Focus moves to End review when the queue runs dry, and a tip opens on
+    // focus. One above the button covered the review's result.
+    const store = seedEmpty(useReviewSessionsStore());
+    store.queues = { sess1: { items: [], loading: false, error: null } };
+    const w = mountSession();
+    await nextTick();
+
+    const row = w.find(".rs-state--done .rs-state-actions");
+    const tips = row.findAllComponents(TooltipStub);
+    expect(tips.length).toBeGreaterThan(0);
+    for (const tip of tips) expect(tip.props("location")).toBe("bottom");
+    w.unmount();
+  });
+});
