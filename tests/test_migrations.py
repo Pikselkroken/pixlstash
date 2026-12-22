@@ -2,6 +2,7 @@
 and on an upgrade from the pre-snapshots (v1.4.1) schema with real data."""
 
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -2994,7 +2995,7 @@ def test_0173_scores_text_again_only_where_it_scored_zero():
             for path, score in seeded.items():
                 insert_minimal_row(conn, "picture", file_path=path, text_score=score)
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0171_add_tagger_adds_to_captions'"
+                "UPDATE alembic_version SET version_num = '0172_update_saved_freckle_rules'"
             )
             conn.commit()
 
@@ -3037,3 +3038,93 @@ def test_0165_clears_every_stored_metadata_hash():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             stored = conn.execute("SELECT metadata_hash FROM picture").fetchall()
         assert stored == [(None,)]
+
+
+def _freckle_layer_json(draw):
+    """A saved freckle layer around a drawing rule, complete enough for apply.check_layer."""
+    from pixlstash.skin_detail import (
+        apply as A,
+        layers as L,
+    )  # heavy: the face model loads on import
+
+    return json.dumps(
+        dict(
+            kind="freckles",
+            schema=A.LAYER_SCHEMA,
+            draw=draw,
+            seeds={"nose": 1, "face": 2, "face_thin": 3, "map_thin": 4},
+            map={"sha256": "test-sha", "master_blur_map_px": 1.0},
+            **L.FRECKLE_PRESETS["subtle"],
+        )
+    )
+
+
+def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
+    """A freckle layer saved with the nose rules (nose_fit, underside, part_share, the old density) is rewritten
+    to today's shape and draws again, keeping its own by_skin. A layer already in today's shape, a mole layer
+    and a row that is not JSON are left as they were."""
+    from pixlstash.skin_detail import (
+        apply as A,
+        layers as L,
+    )  # heavy: the face model loads on import
+
+    today = L.default_rule("freckles")
+    old = copy.deepcopy(today)
+    del old["by_skin"]
+    old["nose_fit"] = {
+        "density": {"bridge": 1.05, "tip": 1.0},
+        "size": {"bridge": 1.18, "tip": 1.0},
+        "by_skin": 0.8,
+    }
+    old["underside"] = {"density": 0.59, "share": 0.52}
+    parts = old["nose_scatter"].pop("parts")
+    old["nose_scatter"]["part_share"] = {p: 1.0 for p in parts}
+    del old["measured"]["density"]["regular_mm"]
+    old["measured"]["density"]["coef"] = [
+        c + 0.1 for c in old["measured"]["density"]["coef"]
+    ]
+    with pytest.raises(ValueError, match="not shaped like"):
+        A.check_layer(json.loads(_freckle_layer_json(old)))
+
+    kept = {
+        "current": ("freckles", _freckle_layer_json(today)),
+        "moles": ("moles", json.dumps({"kind": "moles", "moles": []})),
+        "broken": ("freckles", "not json"),
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "skin_detail_layer",
+                name="old",
+                kind="freckles",
+                layer_json=_freckle_layer_json(old),
+            )
+            for name, (kind, text) in kept.items():
+                insert_minimal_row(
+                    conn, "skin_detail_layer", name=name, kind=kind, layer_json=text
+                )
+            conn.execute(
+                "UPDATE alembic_version "
+                "SET version_num = '0171_add_tagger_adds_to_captions'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = dict(conn.execute("SELECT name, layer_json FROM skin_detail_layer"))
+
+    layer = json.loads(rows.pop("old"))
+    A.check_layer(layer)
+    assert layer["draw"]["by_skin"] == 0.8
+    assert "nose_fit" not in layer["draw"] and "underside" not in layer["draw"]
+    assert layer["draw"]["nose_scatter"]["parts"] == parts
+    assert layer["draw"]["measured"]["density"] == today["measured"]["density"]
+    assert rows == {name: text for name, (_, text) in kept.items()}
