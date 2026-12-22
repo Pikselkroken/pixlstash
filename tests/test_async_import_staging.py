@@ -1398,6 +1398,12 @@ def test_an_uploaded_caption_gives_every_tag_whatever_its_encoding(
         "mark.txt": caption.encode("utf-8-sig"),
         "ansi.png": _sized_png(33, (9, 1, 2)),
         "ansi.txt": caption.encode("cp1252"),
+        "word.png": _sized_png(35, (9, 1, 3)),
+        "word.txt": b"ohwx",
+        "prose.png": _sized_png(37, (9, 1, 4)),
+        "prose.txt": b"She waits at the door. It rains outside.",
+        "meta.png": _sized_png(39, (9, 1, 5)),
+        "meta.txt": b'{"seed": 123, "steps": 20}',
     }
     if zipped:
         tree = {"captions.zip": _zip_bytes(tree)}
@@ -1413,6 +1419,12 @@ def test_an_uploaded_caption_gives_every_tag_whatever_its_encoding(
     for name, width in (("mark.png", 31), ("ansi.png", 33)):
         tags = _tags_for(srv, _pictures_by_width(srv, name)[width])
         assert tags == set(caption.split(", ")), name
+    # One tag alone is still a tag list. A sentence and metadata are not.
+    word = _tags_for(srv, _pictures_by_width(srv, "word.png")[35])
+    assert word == {"ohwx"}
+    for name, width in (("prose.png", 37), ("meta.png", 39)):
+        tags = _tags_for(srv, _pictures_by_width(srv, name)[width])
+        assert tags == {TAG_PENDING_SENTINEL}, name
 
 
 def test_a_zip_dropped_in_a_folder_takes_captions_from_that_folder(owner_server):

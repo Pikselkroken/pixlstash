@@ -304,16 +304,19 @@ def _match_sidecar_tags(
 
 def _parse_sidecar_tags(raw_text: str) -> list[str]:
     text = (raw_text or "").strip()
-    if not text or "," not in text:
+    # A generator's metadata, markup or a binary file is not a caption; the same
+    # rule as `sniff_caption`.
+    if not text or text[0] in "{[<" or "\x00" in text:
         return []
+    if _looks_like_tags(text):
+        # The same file in a watched or reference folder gives these tags. One
+        # tag alone counts: a LoRA caption is often only its trigger word.
+        return parse_caption_tags(text)
 
     tags_raw = [part.strip() for part in text.replace("\n", ",").split(",")]
     tags_raw = [tag for tag in tags_raw if tag]
     if len(tags_raw) < 2:
         return []
-    if _looks_like_tags(text):
-        # The same file in a watched or reference folder gives these tags.
-        return parse_caption_tags(text)
 
     seen = set()
     parsed = []
