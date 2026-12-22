@@ -1513,8 +1513,8 @@ def test_body_freckles_take_their_look_from_a_layer_in_no_set(env, body):
     mine = _make_set(env, env.Alder, "Body only")
     moles = _make_moles(env, env.Alder, env.picture)
     layer_id = _freckle(env, env.Alder, mine["id"])
-    full = env.client.get(_url(env.Alder)).json()["limits"]["freckle_presets"]["full"]
-    r = env.client.patch(_url(env.Alder, f"/layers/{layer_id}"), json=full)
+    rich = env.client.get(_url(env.Alder)).json()["limits"]["freckle_presets"]["rich"]
+    r = env.client.patch(_url(env.Alder, f"/layers/{layer_id}"), json=rich)
     assert r.status_code == 200, r.text
     r = env.client.patch(
         _url(env.Alder, f"/sets/{mine['id']}"),
