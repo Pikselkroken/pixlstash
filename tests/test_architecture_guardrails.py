@@ -12,9 +12,11 @@ import json
 import os
 import re
 import shlex
+import sys
 import tempfile
 import tomllib
 import warnings
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
@@ -2428,6 +2430,94 @@ def test_fastapi_floor_covers_route_inventory_dependency():
     assert min(floors) >= Version("0.138.0"), (
         "fastapi.routing.iter_route_contexts (required by "
         "pixlstash/route_inventory.py) first appears in 0.138.0"
+    )
+
+
+def _runtime_distributions() -> set[str]:
+    """Every distribution a plain ``pip install .`` brings in on this platform.
+
+    pyproject's runtime dependencies, then what each of them requires, with
+    the extras asked for, walked through the installed metadata. The test and
+    dev extras are not part of it: the desktop runtime, the Docker images and
+    the e2e job install the runtime list alone.
+    """
+    from importlib import metadata
+
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pending = []
+    for entry in data["project"]["dependencies"]:
+        req = Requirement(entry)
+        if req.marker is None or req.marker.evaluate({"extra": ""}):
+            pending.append((req.name, frozenset(req.extras)))
+    seen = set()
+    while pending:
+        name, extras = pending.pop()
+        if (canonicalize_name(name), extras) in seen:
+            continue
+        seen.add((canonicalize_name(name), extras))
+        try:
+            requires = metadata.requires(name) or []
+        except metadata.PackageNotFoundError:
+            continue  # Not installed here; nothing of it to walk.
+        for entry in requires:
+            req = Requirement(entry)
+            wanted = [{"extra": extra} for extra in extras] or [{"extra": ""}]
+            if req.marker is not None and not any(
+                req.marker.evaluate(env) for env in wanted
+            ):
+                continue
+            pending.append((req.name, frozenset(req.extras)))
+    return {name for name, _ in seen}
+
+
+def test_every_module_level_import_is_a_runtime_dependency():
+    """What ``pixlstash/`` imports when a module loads must come with
+    ``pip install .``.
+
+    psutil was imported by nine modules but declared only in the test extra.
+    PyTorch's accelerate required it, so every install had it until PyTorch
+    went: then the server could not start from a plain install, and the e2e
+    job was the first to notice. Imports inside functions are left out (they
+    are optional packages installed on demand), and so is the AI Toolkit's
+    trainer hook, which runs in the toolkit's own environment.
+    """
+    from importlib import metadata
+
+    from packaging.utils import canonicalize_name
+
+    providers = metadata.packages_distributions()
+    runtime = _runtime_distributions()
+    hook = PIXLSTASH_DIR / "training_plugins" / "ai_toolkit" / "trainer_hook"
+    missing = defaultdict(set)
+    for path in PIXLSTASH_DIR.rglob("*.py"):
+        if hook in path.parents:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                modules = [node.module]
+            else:
+                continue
+            for module in modules:
+                top = module.split(".")[0]
+                if top in sys.stdlib_module_names or top == "pixlstash":
+                    continue
+                dists = {canonicalize_name(d) for d in providers.get(top, ())}
+                if not dists & runtime:
+                    missing[top].add(path.relative_to(REPO_ROOT).as_posix())
+
+    assert not missing, (
+        "imported when a module loads but not installed by `pip install .` "
+        "(add the package to [project] dependencies in pyproject.toml):\n  "
+        + "\n  ".join(
+            f"{top}: {', '.join(sorted(files)[:3])}"
+            for top, files in sorted(missing.items())
+        )
     )
 
 

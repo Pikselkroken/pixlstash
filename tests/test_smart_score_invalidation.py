@@ -43,6 +43,7 @@ from pixlstash.services.folder_structure_commit_service import (
     apply_local_mapping,
     apply_mapping,
 )
+from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.smart_score_task import SmartScoreTask
@@ -1918,6 +1919,9 @@ def test_duplicate_upload_with_a_flaw_caption_invalidates():
         server.vault._work_planner.detach_finders([TaskType.SMART_SCORE])
         _set_smart_score(server, pic_id, 0.5)
         server.vault._work_planner.start()
+        # Caption files are read on import only with the library's tags
+        # switch on, and a new library has it off.
+        set_caption_sync(server.vault.db, sync_tags=True)
 
         # A caption file counts as tags only with two or more of them.
         caption = f"{PENALISED_TAG}, {CONTENT_TAG}"

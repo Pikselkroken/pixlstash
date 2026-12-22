@@ -112,6 +112,11 @@ dependencies = [
     "passlib>=1.7.4,<1.8",
     "bcrypt>=3.2.2,<4.0.0",
     "nvidia-ml-py>=13.590.48",
+    # Process and memory reads: the resource ledger, the llama-server and
+    # ComfyUI processes, training. It used to come only through accelerate,
+    # so an install without PyTorch could not start. Floor: the ComfyUI
+    # tenant reads Process.net_connections, added in 6.0.
+    "psutil>=6.0.0",
     "piexif>=1.1.3",
     # 7.0.0 shares one inotify thread per process, and an exception in any
     # watch's callback kills it: every watcher then goes deaf until restart.
@@ -134,7 +139,6 @@ test = [
     # the `backend` job in .github/workflows/ci.yml for why (native ML
     # teardown aborts under multiple workers).
     "pytest-xdist",
-    "psutil",
     # Required by starlette's TestClient, which the suite uses everywhere.
     # Not a runtime need: nothing under pixlstash/ imports httpx.
     "httpx>=0.28.1"
