@@ -160,4 +160,90 @@ describe("Set and Project in the lightbox", () => {
     await openLightbox({ inScrapheap: true }, DRAWN_TIPS);
     expect(pickers()).toEqual([]);
   });
+
+  describe("and the G key", () => {
+    const toggleMenu = vi.fn();
+    const SetControl = {
+      props: ["type"],
+      setup: (_, { expose }) => {
+        expose({ toggleMenu, lastUsedSet: null });
+        return () => null;
+      },
+    };
+    const press = (key) =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+    const barDown = () =>
+      document.querySelector(".lightbox-shell--bar-down") !== null;
+
+    // jsdom has no Fullscreen API: a stand-in that answers as a browser does.
+    let fullscreenElement = null;
+    const enterFullscreen = () => {
+      fullscreenElement = document.documentElement;
+      document.dispatchEvent(new Event("fullscreenchange"));
+    };
+    beforeEach(() => {
+      toggleMenu.mockClear();
+      fullscreenElement = null;
+      Object.defineProperty(document, "fullscreenElement", {
+        configurable: true,
+        get: () => fullscreenElement,
+      });
+      document.exitFullscreen = async () => {};
+    });
+    afterEach(() => {
+      delete document.fullscreenElement;
+      delete document.exitFullscreen;
+    });
+
+    it("opens the Set menu in the library", async () => {
+      await openLightbox({}, { ...DRAWN_TIPS, AddToEntityControl: SetControl });
+      press("g");
+      expect(toggleMenu).toHaveBeenCalledTimes(1);
+      enterFullscreen();
+      press("g");
+      await flush();
+      expect(barDown()).toBe(true);
+    });
+
+    it("does nothing in the Scrapheap, in full screen too", async () => {
+      await openLightbox(
+        { inScrapheap: true },
+        { ...DRAWN_TIPS, AddToEntityControl: SetControl },
+      );
+      press("g");
+      enterFullscreen();
+      press("g");
+      await flush();
+      expect(toggleMenu).not.toHaveBeenCalled();
+      expect(document.querySelector(".lightbox-shell")).not.toBeNull();
+      expect(barDown()).toBe(false);
+    });
+  });
+});
+
+describe("The rating menu of a narrow window", () => {
+  const starButton = () => document.querySelector(".lightbox-star-mobile-btn");
+  const MENU = {
+    "v-menu": {
+      template: '<div><slot name="activator" :props="{}" /><slot /></div>',
+    },
+  };
+  const wide = window.innerWidth;
+  afterEach(() => {
+    window.innerWidth = wide;
+  });
+
+  it("is there for a picture in the library", async () => {
+    window.innerWidth = 700;
+    await openLightbox({}, MENU);
+    expect(starButton()).not.toBeNull();
+  });
+
+  it("is not there for a picture opened from the Scrapheap", async () => {
+    window.innerWidth = 700;
+    await openLightbox({ inScrapheap: true }, MENU);
+    expect(starButton()).toBeNull();
+  });
 });

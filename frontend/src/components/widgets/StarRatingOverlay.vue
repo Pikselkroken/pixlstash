@@ -7,6 +7,7 @@
       'star-overlay--fav-on': favouritable && favourite,
       'star-overlay--readonly': readonly,
     }"
+    v-bind="numberMode ? ratingImage : {}"
   >
     <template v-if="numberMode">
       <!-- A wrapper per star, so the tip takes the parent form and is built on
@@ -21,9 +22,9 @@
               ? 'rgba(var(--v-theme-accent))'
               : 'rgba(var(--v-theme-on-background), 0.4)'
           "
-          :aria-label="stepTip"
+          :aria-label="readonly ? undefined : stepTip"
           :style="{ cursor, verticalAlign: 'middle', display: 'flex' }"
-          @click.stop="cycleRating()"
+          v-on="onStep"
         />
       </span>
       <span
@@ -34,7 +35,7 @@
     </template>
     <!-- The stars and the hairline after them in one box, so a host can
          collapse the strip to its heart (a favourite at rest on a grid tile). -->
-    <span v-else class="star-overlay__stars">
+    <span v-else class="star-overlay__stars" v-bind="stars ? ratingImage : {}">
       <template v-if="stars">
       <span class="star-overlay__full">
         <span v-for="n in max" :key="n" class="star-slot">
@@ -54,7 +55,7 @@
             "
             :aria-label="readonly ? undefined : `Set rating ${n} (${n})`"
             :style="{ cursor }"
-            @click.stop="handleClick(n)"
+            v-on="onStar(n)"
           />
         </span>
       </span>
@@ -65,7 +66,7 @@
       <span
         v-if="shortens"
         class="star-overlay__short star-slot"
-        @click.stop="cycleRating()"
+        v-on="onStep"
       >
         <Tooltip :text="stepTip" activator="parent" :describe="false" />
         <span v-if="dScore > 0" class="star-overlay__short-n">{{
@@ -79,7 +80,7 @@
               ? 'rgba(var(--v-theme-accent))'
               : 'rgba(var(--v-theme-on-background), 0.6)'
           "
-          :aria-label="stepTip"
+          :aria-label="readonly ? undefined : stepTip"
           :style="{ cursor }"
         />
       </span>
@@ -115,7 +116,7 @@
 </template>
 
 <script setup>
-import { computed } from "vue";
+import { computed, withModifiers } from "vue";
 import Tooltip from "./Tooltip.vue";
 import { HEART, HEART_OUTLINE, STAR } from "../../utils/iconPaths";
 
@@ -157,13 +158,24 @@ const stepTip = computed(() => {
     : "Click to rate";
 });
 
-function handleClick(n) {
-  if (props.readonly) return;
-  emit("set-score", n);
+// A read-only strip says its rating as one picture. Its icons are hidden from a
+// screen reader, because Vuetify hides every icon that takes no click.
+const ratingImage = computed(() =>
+  props.readonly ? { role: "img", "aria-label": stepTip.value } : {},
+);
+
+// A read-only strip binds no click at all: any click listener makes Vuetify
+// draw the icon as a focusable button.
+const onStep = computed(() =>
+  props.readonly ? {} : { click: withModifiers(cycleRating, ["stop"]) },
+);
+
+function onStar(n) {
+  if (props.readonly) return {};
+  return { click: withModifiers(() => emit("set-score", n), ["stop"]) };
 }
 
 function cycleRating() {
-  if (props.readonly) return;
   const next = dScore.value >= props.max ? 0 : dScore.value + 1;
   emit("set-score", next);
 }
@@ -197,8 +209,10 @@ function cycleRating() {
 }
 
 /* Hover marks the star a click would set. Every mount sits over a photo or the
-   always-dark lightbox, so the wash is the dark-surface ink in both themes. */
-.star-overlay .v-icon:hover {
+   always-dark lightbox, so the wash is the dark-surface ink in both themes. A
+   read-only strip has no such star, but its heart still takes a click. */
+.star-overlay:not(.star-overlay--readonly) .v-icon:hover,
+.star-overlay__heart:hover {
   background: rgba(var(--v-theme-on-dark-surface), 0.16);
   border-radius: var(--radius-sm);
 }

@@ -298,3 +298,37 @@ describe('sidebar "Empty Scrapheap" opens the delete-forever confirm', () => {
     wrapper.unmount();
   });
 });
+
+describe("a grid tile's rating", () => {
+  async function tileStrip(selectedCharacter) {
+    apiGet.mockImplementation((url) => {
+      const u = String(url ?? "");
+      if (u.includes("/pictures/count")) {
+        return Promise.resolve({ data: { count: 1 } });
+      }
+      if (u.includes("/pictures?")) {
+        return Promise.resolve({ data: [{ id: 41, score: 3 }] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    const wrapper = mountGrid({ selectedCharacter });
+    for (let i = 0; i < 4; i += 1) await nextTick();
+    await wrapper.vm.insertGridImagesById([41]);
+    wrapper.vm.allGridImages[0].thumbnail = "/thumb/41";
+    // jsdom lays nothing out, so the grid's window of drawn tiles stays empty.
+    wrapper.vm.visibleEnd = 1;
+    for (let i = 0; i < 4; i += 1) await nextTick();
+    return wrapper.findComponent({ name: "StarRatingOverlay" });
+  }
+
+  it("is read-only in the Scrapheap and live in the library", async () => {
+    const deleted = await tileStrip(SCRAPHEAP_PICTURES_ID);
+    expect(deleted.props()).toMatchObject({
+      score: 3,
+      readonly: true,
+      favouritable: false,
+    });
+    const live = await tileStrip(ALL_PICTURES_ID);
+    expect(live.props()).toMatchObject({ readonly: false, favouritable: true });
+  });
+});

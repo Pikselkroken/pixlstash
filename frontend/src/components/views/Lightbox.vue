@@ -4736,6 +4736,8 @@ function pressSortingKey(key) {
 
 /** G: add to the set last added to, or open the Set menu when there is none. */
 function addToLastSet() {
+  // No Set control there: the server adds no deleted picture to a set.
+  if (props.inScrapheap) return;
   const control = addToSetControlRef.value;
   if (stackGroupingLockReason.value) {
     // The Set control is greyed for the same reason, with this as its tooltip.

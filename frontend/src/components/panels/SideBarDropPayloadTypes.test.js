@@ -72,6 +72,7 @@ import {
 } from "../../utils/shareDrag.js";
 import { useWindowFileImport } from "../../composables/useWindowFileImport";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useSelectionStore } from "../../stores/useSelectionStore";
 import SideBar from "./SideBar.vue";
 
 /**
@@ -241,6 +242,27 @@ describe("sidebar rows judge the drag payload during dragover", () => {
 
     expect(row.classes()).not.toContain("droppable");
 
+    wrapper.unmount();
+  });
+});
+
+describe("a picture dragged out of the Scrapheap", () => {
+  it("is refused by a set and a person, and taken again in the library", async () => {
+    const wrapper = await mountSidebar();
+    const selection = useSelectionStore();
+    for (const name of [SET.name, ADA.name]) {
+      const row = rowByTitle(wrapper, `${name} (`);
+      for (const [view, taken] of [
+        ["SCRAPHEAP", false],
+        ["ALL", true],
+      ]) {
+        selection.selectedCharacter = view;
+        const over = await fire(row, "dragover", transfer(PICTURES));
+        expect(over.defaultPrevented, `${name} in ${view}`).toBe(taken);
+        expect(row.classes("droppable")).toBe(taken);
+        expect(row.classes("not-droppable")).toBe(!taken);
+      }
+    }
     wrapper.unmount();
   });
 });

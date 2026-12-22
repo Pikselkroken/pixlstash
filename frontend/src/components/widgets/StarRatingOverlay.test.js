@@ -4,6 +4,7 @@
 
 import { describe, it, expect } from "vitest";
 import { mount } from "@vue/test-utils";
+import { h } from "vue";
 
 import StarRatingOverlay from "./StarRatingOverlay.vue";
 
@@ -92,31 +93,74 @@ describe("StarRatingOverlay favourite heart", () => {
 });
 
 // A deleted (Scrapheap) or locked picture shows its rating, but the server
-// takes no new one, so the strip offers none.
-describe("StarRatingOverlay readonly", () => {
-  it("takes no click and offers no 'Set rating' on a read-only strip", async () => {
-    const wrapper = mountStrip({ readonly: true, shortens: true });
-    for (const star of wrapper.findAll(".star-overlay__full v-icon")) {
-      expect(star.attributes("aria-label")).toBeUndefined();
-      await star.trigger("click");
-    }
-    expect(wrapper.find(".star-overlay__full tooltip-stub").exists()).toBe(
-      false,
-    );
-    await wrapper.find(".star-overlay__short").trigger("click");
-    expect(wrapper.emitted("set-score")).toBeUndefined();
+// takes no new one, so the strip offers none. The icon stand-in follows
+// Vuetify's rule: any click listener makes the icon a focusable button, and an
+// icon without one is hidden from a screen reader.
+const VIconStub = {
+  inheritAttrs: false,
+  setup: (_, { attrs }) => () =>
+    h("i", {
+      ...attrs,
+      role: attrs.onClick ? "button" : undefined,
+      "aria-hidden": String(!attrs.onClick),
+      tabindex: attrs.onClick ? 0 : undefined,
+    }),
+};
+
+const mountReadable = (props) =>
+  mount(StarRatingOverlay, {
+    props: { score: 3, ...props },
+    global: { components: { "v-icon": VIconStub }, stubs: { Tooltip: true } },
   });
 
-  it("steps the rating from the number form only when not read-only", async () => {
-    const frozen = mountStrip({ readonly: true, numberMode: true });
-    await frozen.find(".star-slot v-icon").trigger("click");
-    expect(frozen.emitted("set-score")).toBeUndefined();
-    expect(frozen.find(".star-slot v-icon").attributes("aria-label")).toBe(
-      "Rated 3",
+describe("StarRatingOverlay readonly", () => {
+  it("is one labelled picture with no buttons in it", () => {
+    for (const props of [{ shortens: true }, { numberMode: true }]) {
+      const wrapper = mountReadable({ readonly: true, ...props });
+      expect(wrapper.findAll("[role='button']")).toHaveLength(0);
+      expect(wrapper.findAll("[tabindex]")).toHaveLength(0);
+      const image = wrapper.findAll("[role='img']");
+      expect(image).toHaveLength(1);
+      expect(image[0].attributes("aria-label")).toBe("Rated 3");
+    }
+    const unrated = mountReadable({ readonly: true, score: 0 });
+    expect(unrated.find("[role='img']").attributes("aria-label")).toBe(
+      "Not rated",
     );
+  });
 
-    const live = mountStrip({ numberMode: true });
-    await live.find(".star-slot v-icon").trigger("click");
-    expect(live.emitted("set-score")).toEqual([[4]]);
+  it("offers no 'Set rating' and sets none when pressed", async () => {
+    for (const props of [{ shortens: true }, { numberMode: true }]) {
+      const wrapper = mountReadable({ readonly: true, ...props });
+      for (const el of wrapper.findAll("i, .star-overlay__short")) {
+        await el.trigger("click");
+      }
+      expect(wrapper.emitted("set-score")).toBeUndefined();
+      expect(wrapper.html()).not.toContain("Set rating");
+    }
+  });
+
+  it("keeps the heart a button, outside the labelled picture", async () => {
+    const wrapper = mountReadable({ readonly: true, favouritable: true });
+    const buttons = wrapper.findAll("[role='button']");
+    expect(buttons).toHaveLength(1);
+    expect(wrapper.find("[role='img'] [role='button']").exists()).toBe(false);
+    await buttons[0].trigger("click");
+    expect(wrapper.emitted("toggle-favourite")).toHaveLength(1);
+  });
+
+  it("still gives a live strip its buttons, and no picture role", async () => {
+    const wrapper = mountReadable({});
+    const stars = wrapper.findAll("[role='button']");
+    expect(stars.map((s) => s.attributes("aria-label"))).toEqual(
+      [1, 2, 3, 4, 5].map((n) => `Set rating ${n} (${n})`),
+    );
+    expect(wrapper.find("[role='img']").exists()).toBe(false);
+    await stars[4].trigger("click");
+
+    const number = mountReadable({ numberMode: true });
+    await number.find("[role='button']").trigger("click");
+    expect(wrapper.emitted("set-score")).toEqual([[5]]);
+    expect(number.emitted("set-score")).toEqual([[4]]);
   });
 });
