@@ -892,15 +892,21 @@ def draw_people(
             )
             and person["faces"]
         ):
-            out = _painted(out, img_bgr, person, chosen[key])
+            out, reason = _painted(out, img_bgr, person, chosen[key])
+            if reason is not None:
+                messages.append(
+                    f"The body freckles of {person['name']} were left out: {reason}"
+                )
     return out, drawn, messages, sorted(layer_ids)
 
 
 def _painted(out, img_bgr, person, choice):
-    """out with the body freckles of one person (``choice["paint"]``: ``{"layer_id", "selection"}``, a Mark where
+    """(out with the body freckles of one person (``choice["paint"]``: ``{"layer_id", "selection"}``, a Mark where
     selection) filled in, in the look of that freckle layer as the chosen set draws it (its strength and unsaved
-    settings), at its strength in another of the person's sets, or at the default strength when it is in none.
-    ValueError for a layer that is not one of the person's freckle layers, or a selection that does not parse."""
+    settings), at its strength in another of the person's sets, or at the default strength when it is in none; None, or
+    the fixed reason the freckles were left out). A face that cannot be fitted or measured leaves out as it was, as
+    ``A.apply`` leaves such a face. ValueError for a layer that is not one of the person's freckle layers, or a
+    selection that does not parse."""
     paint = choice["paint"]
     if not isinstance(paint, dict):
         raise ValueError("paint must be an object with layer_id and selection.")
@@ -925,11 +931,22 @@ def _painted(out, img_bgr, person, choice):
     strength = float((choice.get("strengths") or {}).get(key, found["strength"]))
     A.check_strength("freckles", strength)
     lm = person["faces"][0]
-    face = G.fit_face(lm.lm68, lm.lm106)
-    s_face = A.face_blur(img_bgr, face, layer["draw"]["face_blur"])
-    tone = A.freckle_tone(img_bgr, face, layer["draw"], DRAW_CACHE)
+    try:
+        face = G.fit_face(lm.lm68, lm.lm106)
+        s_face = A.face_blur(img_bgr, face, layer["draw"]["face_blur"])
+        tone = A.freckle_tone(img_bgr, face, layer["draw"], DRAW_CACHE)
+    except (ValueError, np.linalg.LinAlgError, cv2.error) as exc:
+        logger.warning(
+            "Skin detail: body freckles of %s left out, face %s (bbox %s) cannot "
+            "be fitted or measured: %s",
+            person["name"],
+            lm.ref,
+            lm.bbox,
+            exc,
+        )
+        return out, A.skip_reason(exc)
     out, _n = P.draw_filled(out, img_bgr, face, layer, marked, strength, s_face, tone)
-    return out
+    return out, None
 
 
 def add_layer_row(

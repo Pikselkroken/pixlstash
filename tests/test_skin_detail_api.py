@@ -1268,7 +1268,6 @@ def test_a_scoped_token_sees_the_original_only_when_it_is_in_its_scope(env, rend
         session.add(PictureSetMember(set_id=set_id, picture_id=second))
         session.commit()
 
-    env.server.vault.db.run_task(hold_result)
     url = f"{API_PREFIX}/pictures/{second}/skin-detail/original"
 
     def as_token():
@@ -1277,17 +1276,21 @@ def test_a_scoped_token_sees_the_original_only_when_it_is_in_its_scope(env, rend
         )
         return bearer_client(env.server, token).get(url)
 
-    r = as_token()
-    assert r.status_code == 200, r.text
-    assert r.json() == {"original_id": None, "format": None, "people": None}
-    r = env.client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{env.picture}")
-    assert r.status_code == 200, r.text
-    r = as_token()
-    assert r.status_code == 200, r.text
-    assert r.json()["original_id"] == env.picture
-    # The spec it was drawn with names people, sets and layers: never to a scoped token, always to the owner.
-    assert r.json()["people"] is None
-    assert env.client.get(url).json()["people"] == renders.hidden
+    try:
+        env.server.vault.db.run_task(hold_result)
+        r = as_token()
+        assert r.status_code == 200, r.text
+        assert r.json() == {"original_id": None, "format": None, "people": None}
+        r = env.client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{env.picture}")
+        assert r.status_code == 200, r.text
+        r = as_token()
+        assert r.status_code == 200, r.text
+        assert r.json()["original_id"] == env.picture
+        # The spec it was drawn with names people, sets and layers: never to a scoped token, always to the owner.
+        assert r.json()["people"] is None
+        assert env.client.get(url).json()["people"] == renders.hidden
+    finally:
+        env.client.delete(f"{API_PREFIX}/picture_sets/{set_id}")
 
 
 def test_a_result_and_its_original_applied_together_make_one_result(env, renders):
@@ -1607,6 +1610,26 @@ def test_a_result_is_read_without_what_was_removed_since(env, body):
     assert env.client.get(url).json()["people"] == {}
 
 
+def test_body_freckles_on_a_face_that_cannot_be_fitted_are_left_out(
+    env, body, monkeypatch
+):
+    """A face the body freckles cannot fit leaves them out and says so, as the face's layers do, rather than
+    failing the whole picture."""
+
+    def fail(*_args):
+        raise ValueError(f"{ERROR_PATH} is bad")
+
+    monkeypatch.setattr(G, "fit_face", fail)
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/preview",
+        json={"people": _people(body)},
+    )
+    assert r.status_code == 200, r.text
+    # One message for the face's layers, one for the body freckles.
+    assert r.headers["X-Skin-Detail-Drawn"] == "0"
+    assert r.headers["X-Skin-Detail-Skipped"] == "2"
+
+
 def test_a_result_keeps_the_people_it_was_drawn_with(env, body):
     spec = _people(body)
     [result] = _apply(env, env.picture, spec)["created_picture_ids"]
@@ -1693,17 +1716,20 @@ def test_a_token_scoped_to_a_picture_is_told_of_no_versions(env, renders):
         session.add(PictureSetMember(set_id=set_id, picture_id=second))
         session.commit()
 
-    env.server.vault.db.run_task(hold_result)
-    token = mint_read_token(
-        env.client, "versions link", resource_type="picture_set", resource_id=set_id
-    )
-    scoped = bearer_client(env.server, token)
-    assert _versions(scoped, second) == NO_VERSIONS
-    # A picture outside the set is refused, and the owner is told of them all.
-    r = scoped.get(f"{API_PREFIX}/pictures/{env.picture}/skin-detail/versions")
-    assert r.status_code == 403, r.text
-    ids = [v["picture_id"] for v in _versions(env.client, second)["versions"]]
-    assert {env.picture, renders.first, second} <= set(ids)
+    try:
+        env.server.vault.db.run_task(hold_result)
+        token = mint_read_token(
+            env.client, "versions link", resource_type="picture_set", resource_id=set_id
+        )
+        scoped = bearer_client(env.server, token)
+        assert _versions(scoped, second) == NO_VERSIONS
+        # A picture outside the set is refused, and the owner is told of them all.
+        r = scoped.get(f"{API_PREFIX}/pictures/{env.picture}/skin-detail/versions")
+        assert r.status_code == 403, r.text
+        ids = [v["picture_id"] for v in _versions(env.client, second)["versions"]]
+        assert {env.picture, renders.first, second} <= set(ids)
+    finally:
+        env.client.delete(f"{API_PREFIX}/picture_sets/{set_id}")
 
 
 # A server path an error may name and a client must never get.
@@ -1833,17 +1859,20 @@ def test_body_freckles_are_the_owners_alone(env, body):
     set_id = env.client.post(
         f"{API_PREFIX}/picture_sets", json={"name": "Body link"}
     ).json()["picture_set"]["id"]
-    r = env.client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{env.picture}")
-    assert r.status_code == 200, r.text
-    scoped = bearer_client(
-        env.server,
-        mint_read_token(
-            env.client, "body link", resource_type="picture_set", resource_id=set_id
-        ),
-    )
-    r = scoped.get(_paint_url(env.picture))
-    assert r.status_code == 200, r.text
-    assert r.json() == {"paint": []}
+    try:
+        r = env.client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{env.picture}")
+        assert r.status_code == 200, r.text
+        scoped = bearer_client(
+            env.server,
+            mint_read_token(
+                env.client, "body link", resource_type="picture_set", resource_id=set_id
+            ),
+        )
+        r = scoped.get(_paint_url(env.picture))
+        assert r.status_code == 200, r.text
+        assert r.json() == {"paint": []}
+    finally:
+        env.client.delete(f"{API_PREFIX}/picture_sets/{set_id}")
     owners = env.client.get(_paint_url(env.picture)).json()["paint"]
     assert env.Alder in [p["character_id"] for p in owners]
 
