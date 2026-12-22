@@ -122,7 +122,7 @@ class TagSuggestion(LibraryScoped, table=True):
     # Who had added the Tag row this decision deleted (``Tag.source``), so a
     # reopen puts the row back as the person's or the tagger's, as it was. NULL
     # when the decision deleted nothing, when the row had no source, and for a
-    # decision made before migration 0175; a reopen then puts the row back with
+    # decision made before migration 0173; a reopen then puts the row back with
     # no source, as it always has.
     removed_tag_source: Optional[str] = Field(default=None)
 

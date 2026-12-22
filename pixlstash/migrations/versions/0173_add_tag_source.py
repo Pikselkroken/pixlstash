@@ -15,8 +15,8 @@ was. NULL on every existing suggestion, whose reopen keeps working as before.
 
 Schema-only and additive.
 
-Revision ID: 0175_add_tag_source
-Revises: 0171_add_tagger_adds_to_captions
+Revision ID: 0173_add_tag_source
+Revises: 0172_update_saved_freckle_rules
 Create Date: 2026-12-19
 """
 
@@ -26,8 +26,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0175_add_tag_source"
-down_revision: Union[str, None] = "0171_add_tagger_adds_to_captions"
+revision: str = "0173_add_tag_source"
+down_revision: Union[str, None] = "0172_update_saved_freckle_rules"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

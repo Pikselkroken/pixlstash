@@ -62,7 +62,7 @@ TAG_SENTINEL_ESCAPE_CHAR = "\\"
 # rows and the rows of unknown origin, and keeps the ones a person added. A tag
 # read from a caption file counts as a person's, unless the picture already
 # holds it from the tagger: PixlStash writes those tags to the same files.
-# NULL means unknown: a row written before migration 0175, or a tag that undo
+# NULL means unknown: a row written before migration 0173, or a tag that undo
 # put back from an operation recorded before it.
 TAG_SOURCE_MODEL = "model"
 TAG_SOURCE_HUMAN = "human"
