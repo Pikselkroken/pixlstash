@@ -1981,24 +1981,38 @@ combined, 0 pixels different.
   map through the fitted mesh and sized on the skin. Their density, relative to each face's mean, is stored as 35
   circular-harmonic coefficients around the nose tip (`layers.density_weight`; held at its value past `hold_mm`, 75
   mm, where the photos had no skin), and it replaces the centre rule's Gaussian as the program freckles' weight
-  (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
-  log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
-  shares are the measured ones, the freckle map's dots are placed by the same density (`build.placement`, program v8, which also leaves out the darkest 5 % of its dots), and new layers
+  (`face_weight`). Each cos(m theta) term is scaled by rho^m, rho = r / sqrt(r^2 + `regular_mm`^2), so it fades to
+  nothing at the tip. Without it the terms kept their full size there: one point read 1.4 of the mean sideways and
+  -6.7 straight down, so the nose ball and the underside sat on the 0.1 floor and were drawn bare. Within 25 mm of
+  the tip the coefficients follow the measured field around it, not the nose's own parts, so the nose fills smoothly
+  from its surroundings; past 30 mm the field moved under 1 %. Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
+  log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial spreads
+  its freckles evenly over the nose's parts, the freckle map's dots are placed by the same density (`build.placement`, program v8, which also leaves out the darkest 5 % of its dots), and new layers
   take Subtle's Size 0.31-1.15 mm, Darkness 0.0115-0.127 and Colour 0.47-1.8 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
+  A layer saved with the nose's own rules (`nose_fit`, `underside`, `nose_scatter.part_share`) is rewritten to
+  today's shape by migration `0172`, which keeps its `by_skin` and gives it today's density; its map file stays as
+  it was built.
   The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
   lip, is its own part (`underside`). It once fell in the nostrils' cut-out, so neither the map nor the program
   freckles drew there and the photos' freckles there were thrown away. The mesh's nostrils are not exact, so the
   openings are found on the picture instead: `layers.fade_in_nostrils`, run by `apply.draw_face` on every combined
   stack, blends each layer's change back to the picture where the bottom of the nose is far darker than the skin
   round it (L* under `NOSTRIL_FADE` dark..light of a grey closing wider than a nostril). A broad shadow or a crease,
-  only a little darker, keeps the layer, and where no opening shows nothing is spared. It holds 0.59 of a face's mean density and 0.52 of the outer cheek's, the rule's `underside` entry. A layer
-  saved without that entry keeps the first study's numbers (`NOSE_DENSITY` 0.41, `UNDERSIDE_SHARE` 0.32).
-  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full), are drawn from a photo of intense freckles.
-  Full was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
+  only a little darker, keeps the layer, and where no opening shows nothing is spared. Like every part, it takes the
+  measured density.
+  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Rich), are drawn from a photo of intense freckles.
+  Rich was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
   a freckle's colour as well as its darkening: the study's detector saw darkening only and missed the faint orange
   freckles, so presets fitted to its numbers came out dark and colourless. The fit matched sizes, strength and how
-  much strength varies; the sizes and darkness were then set by eye. Medium is the same look at Amount 12; Subtle
+  much strength varies; the sizes and darkness were then set by eye. With the map's halo it showed 4.4 freckles per
+  cm2 against the photo's 5.9. More Amount did not close the gap: three quarters of its program freckles were
+  under the 6 % darkening a spot needs to show. Its darkness range starts at 2.9 % instead of 1.45 %, which
+  gives 6.0 per cm2 at Amount 40. It was then set against Erin's photo on the light its found freckles take at
+  7 px/mm and the freckles found at 3 to 8 px/mm. Its darkness range now ends at 22 % instead of 12.1 %, so its
+  darkest tenth take more than 34 % of the light (hers 36 %, the median 21 % for both). Darker freckles are found
+  more often, so it draws at Amount 23, 1 to 10 % above her at every resolution. Its colour range is 20 % narrower
+  about the same middle (0.82 to 2.31), as the darker freckles showed a spread from grey to red. It was called Full, which read as the slider's top. Medium is the same look at Amount 12; Subtle
   is halfway from the earlier Subtle to Medium. None clumps (Uneven 0): the clumping drew a repeating pattern of
   patches. Subtle is the default of a new layer. `GET .../skin-detail` gives them in
   `limits.freckle_presets`; the editor shows them as buttons with
@@ -2023,6 +2037,13 @@ combined, 0 pixels different.
   divided by its own mean over `spread_mm` so freckles bunch within a few mm without leaving the measured density.
   The field covers the padded map, so clumps carry on past the mesh, and is made once per seed and setting.
   A layer saved without either entry draws as before it; changing it pins both (`pin_freckle_rule`).
+- **The stored map's freckles have a halo** (`layers.map_halo`, code values `HALO_WIDTH` 1.8, `HALO_DEPTH` 0.4,
+  `HALO_COLOUR` 2.0, so saved layers change too). Real freckles fade out over a wider, fainter, browner rim than ours
+  had. Each map freckle gets a copy 1.8 x as wide, 0.4 x as dark and 2 x as coloured, and the darker of the two is
+  drawn. It is one blur over the thinned map (about 0.06 s a face), not a second stamp per freckle: blurring a round
+  freckle of sd s0 by s0 x sqrt(1.8^2 - 1) widens it 1.8 x, so the blur x 0.4 x 1.8^2 is the halo. Fitted on two
+  photos' radial profiles of darkening and b*, it cut the profile error from 0.112 to 0.084 and from 0.164 to 0.101.
+  Program freckles take none: there it added nothing measurable, and on their many faint ones it drew an orange haze.
 - **Face freckles land on all the face's skin** (`layers.face_ground`): every part and the rest of the skin. The
   upper eyelids, between brow and eye, belong to no part; freckles stopped at the parts' edges there, a bare band
   under the brows and a hard line round the eyes. The measured density decides how many land where.
@@ -2046,9 +2067,7 @@ combined, 0 pixels different.
 - **Below Full, freckles appear in a plain random order** (`layers._reveal_order`). The pool is scattered by the
   measured density; a weighted reveal order counted it again, so below the pool's end sparse parts got about the
   density squared (the nose wings 0.13 of the face's mean at Medium against the measured 0.41, the lower nose bare).
-  A layer saved before the measured entry keeps the weighted order its centre rule was tuned with. The underside
-  of the nose is set to its own measured share of the face's mean (the rule's `underside` entry, else `NOSE_DENSITY`),
-  blended into its neighbours over `NOSE_DENSITY_BLEND` map px.
+  A layer saved before the measured entry keeps the weighted order its centre rule was tuned with.
 - **A program freckle's size and darkness are log-normal** (`layers._size_at`, `_depth_at`), as real freckles' are
   (a photo of intense freckles: log-normal above the detector's cut, KS 0.033 for strength; a normal does not fit):
   many small, faint ones and a few larger, stronger ones. The slider ends are the 5th and 95th percentiles, and
@@ -2068,15 +2087,11 @@ combined, 0 pixels different.
   dL*. Real freckles (34 photos, against the skin next to them) gain chroma at about 0.56 per unit of darkening
   while faint and 0.35 at their darkest; without the knee the darkest of ours were the most saturated, and read
   red. The colour swatches use the same knee.
-- **The nose shows as many freckles as a real one** (the freckle rule's `nose_fit` entry). The study's detector misses
-  many freckles on a nose, which catches the light and turns its sides away, on real photos and on ours alike. So the
-  density there was set by what it finds: drawn on 12 plain faces at the three presets, the bridge, sides and tip show
-  0.8 to 1.15 of the face's mean, against 0.9 to 1.15 on real faces; before, the map's dots showed 0.45 there. `density`
-  multiplies the measured density per part, and `size` makes nose freckles about a fifth larger than the face's others,
-  as measured (`layers.sized_by_place`). `by_skin` lets the map darken in proportion to the skin under it, as the program
-  freckles do (`layers.by_skin_light`): its fixed L* step faded on a bright nose. The map's dots are placed per cm2 of
-  skin, not per map pixel, which holds twice a cheek's skin on the nose tip. A layer saved without the entry draws as
-  before it, and takes it only with today's density.
+- **The nose has no rules of its own.** Freckles on the nose follow the measured density, as on every other part;
+  only what is not skin (nostril openings, brow hair, the mouth) is spared. The nose dial scatters its freckles evenly
+  over its parts. `by_skin` lets the map darken in proportion to the skin under it, as the program freckles do
+  (`layers.by_skin_light`): a fixed L* step faded on a bright nose. The map's dots are placed per cm2 of skin, not per
+  map pixel, which holds twice a cheek's skin on the nose tip.
 - **Freckles gain less colour on darker skin** (the freckle rule's `tone` entry). On the study's faces and six more
   with darker skin, freckles gained the same colour per unit of darkening from about L* 55 up, and less and less
   below it, down to none at 40; their size and darkness did not change with the skin. The entry holds the share of the
@@ -2147,6 +2162,27 @@ combined, 0 pixels different.
   research parser's; at the hair 1-4 % of the lower forehead's density is left; darkened pixels on hair go from
   2,600-204,000 a face to none. A layer saved before either entry draws byte for byte as before (the same 7 faces at
   amounts 0.47 and 1.5).
+- **Every layer is as soft as the face** (`colour.edge_sigma`, `layers.blur_to_face`). The face's blur is the
+  re-blur gradient ratio at its strongest edges (Zhuo & Sim 2011, the rule's `face_blur` numbers), read per edge
+  direction (`EDGE_BINS` 4): an edge shows only the blur across it, so read over all edges at once a motion blur's
+  sharp edges along the motion set the reading, and a face smeared by several px read about 1.4 px. The face's
+  blur is the round blur with the mean variance over the directions (two perpendicular directions add up to the
+  blur's trace). A direction that reads over `BLUR_LEVEL_LIMITS` or has too few edges is read again on a
+  `cv2.pyrDown` copy and keeps the larger reading, converted by `BLUR_LEVEL_FLOOR` (fitted on Gaussian blurs of
+  five sharp faces). On sharp faces blurred by Gaussian, motion and disc kernels the reading's log is within
+  about -0.3 and +0.5 of the true blur's (pooled, motion blurs of 13 px and more read under a third of it); sharp
+  faces read about as before. These are code values, so saved layers change too. A freckle's colour fields
+  (chroma, hue, colour) are blurred with its darkness, weighted by it, so on a blurred face the colour no longer
+  stops in a hard ring at the freckle's unblurred outline.
+- **A picture without colour gets none** (`apply.picture_grey`, `colour.tint_spread`, `colour.keep_colour`). On a
+  black and white photo the freckles drew brown. The crop the layers are drawn on (of the picture before anything
+  was drawn on it) is grey when its pixels' (a*, b*) stray less than `GREY_SPREAD` (3, the 95th percentile of the
+  distance from their median) and that median's chroma is under `GREY_TINT` (6). Colour photos stray 12 to 41;
+  black and white ones 0, also as JPEGs. On a grey picture `draw_face` gives every changed pixel back its own a*
+  and b*, so every layer (freckles, moles, blemishes) changes lightness only, and a grey pixel stays exactly grey;
+  body freckles (`paint.draw_filled(grey=)`) do the same. The crop, not the whole picture, so a coloured logo on a
+  black and white photo does not count. A sepia of chroma 12 is a colour and gets coloured freckles. Measured
+  once per picture and face, and cached like the tone.
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles 0-1.5, blemishes 0-1, and
   mole darkness 0.40-0.85. `apply.check_strength` rejects values outside those ranges.
 - **Combining** (`apply.compose`): every layer is drawn alone on the untouched picture and the log ratios
@@ -5765,6 +5801,11 @@ locked: `create_private_file` (`CreateFileW`, `CREATE_NEW`,
 whose DACL is *protected* (nothing inherited) and grants full control to this
 account, `SYSTEM` and `BUILTIN\Administrators` only, `(OI)(CI)` on folders.
 There is no instant at which the object carries its folder's permissions.
+If that DACL cannot be built, the object is created with its folder's
+permissions and a warning is logged, except with `strict=True`: then nothing
+is created and `PermissionError` is raised. A library backup and the hub a
+restore stages use strict mode, because both carry the hub's credentials. A
+volume that keeps no permissions (FAT32, exFAT) is not refused either way.
 Every path reaching `os.open`/`mkdir` there (and the guard's inode pin) first
 goes through `_safe_resolved_path`: the directory resolved with `realpath`,
 then `fullmatch` against `[^\x00\n]+` - the repository's CodeQL-recognised
@@ -5886,7 +5927,7 @@ go through it.
   the switch's schema-revision check (`library_switch_service.assert_vault_not_newer`,
   followed by a guarded open), backup's snapshot-scrub count and the snapshot
   `VACUUM INTO` (both on a vault this process already opened through the
-  guard), and restore's `BEGIN IMMEDIATE` lock probe on the hub (reads no rows).
+  guard), and restore's exclusive-lock probe on the hub (reads no rows).
 - **Over-reporting.** The conservative readings above can name an account
   that cannot in fact write; a logon-session SID (`S-1-5-5-x-y`) is reported as
   another account.
@@ -5988,7 +6029,8 @@ switch and, through `_close_active_vault`, on shutdown (Python's executor exit
 hook would otherwise still run queued jobs). A failed job is reported once as `failed`, then
 forgotten. Where the files go: the Scrapheap keeps a copy; the permanent purge
 (`scrapheap_service.remove_picture_files`) deletes the file where it deletes the
-thumbnail. Every other path that deletes a picture row (start-up missing-file
+thumbnail, or, when another picture still names the original,
+`purge_scrapheap_pictures` deletes it alone. Every other path that deletes a picture row (start-up missing-file
 cleanup, removing a reference folder, its scan, a full restore) drops the row
 by cascade and leaves the file, and the start-up
 `_sweep_video_copies` (`maintenance.py`) removes every `<id>.mp4` no row owns
@@ -7115,7 +7157,7 @@ All snapshot routes require `auth.require_unscoped_owner` — scoped tokens are 
 `deleted_file_log` (`db_models/deleted_file_log.py`) is not a block-list that hides files forever — it is the record *restore* consults so it never resurrects content the user permanently deleted. A row keys on `path_sha` (SHA-256 of the picture's vault/absolute path — never cleartext) plus an optional `pixel_sha`, and carries a `file_removed` flag:
 
 - **`file_removed=True`** means a genuine hard delete: the on-disk file is gone. `restore/full_restore.py::_load_deleted_file_index` returns only these rows, so restore drops/never resurrects them. Pre-migration rows default to `True`.
-- **`file_removed=False`** — the picture was removed from the library but its file was deliberately **kept** on disk (a protected reference-folder picture, `allow_delete_file=False`). Its content is *not* gone, so restore must **not** treat it as a permanent deletion. The row exists only so the routine scanner does not auto re-import that path.
+- **`file_removed=False`** — the picture was removed from the library but its file was deliberately **kept** on disk (a protected reference-folder picture, `allow_delete_file=False`, or a file that a picture row the purge leaves in place still names). Its content is *not* gone, so restore must **not** treat it as a permanent deletion. The row exists only so the routine scanner does not auto re-import that path.
 
 Two writers create rows — the scrapheap purge (`routes/pictures/_crud.py::delete_rows`) and the missing-file purge (`tasks/missing_file_purge_task.py`). Both **dedup by `path_sha`**, and on a genuine hard delete they **upgrade** an existing `file_removed=False` row to `True` (they never downgrade `True`→`False`), so a kept path that is later truly purged is recorded truthfully rather than relying solely on restore's ledger-independent missing-file pass.
 
@@ -9612,7 +9654,7 @@ is not a conflict with itself.
 
 What does still differ is the answer to **an existing row at the same path**.
 `create_reference_folder` 409s outright. `register_reference_folder` reuses one
-in exactly two shapes, and refuses every other:
+in exactly three shapes, and refuses every other:
 
 - the row has never completed a scan (`last_scanned is None`) — a commit that
   registered the folder and crashed before the first scan finished; nothing has
@@ -9625,7 +9667,15 @@ in exactly two shapes, and refuses every other:
   transaction — so this is a commit interrupted *after* its scan completed, and
   finishing it is the entire purpose of the record. Refusing it (which is what
   the `last_scanned` test alone did) wedged the record `pending` for ever:
-  every start-up resumed it and failed identically.
+  every start-up resumed it and failed identically;
+- the newest earlier reference-mode record at this root is `deferred` and got
+  past `registering`: the owner pressed "Organise later" after the folder was
+  registered, so none of its mapping ran, and "Finish organising…" is a new
+  commit (a new `task_id`) over that same row. The record names a path, not a
+  row, so removing or moving that reference folder (`delete_reference_folder`,
+  both relocation routes) calls `withdraw_deferred_claims` in the same
+  transaction: the deferred records at the old path become `superseded`, and a
+  folder added there later is refused like any other existing folder.
 
 Anything else — an unrelated pre-existing reference folder, or an earlier
 *settled* commit of this same path from a since-cancelled read run again — is
@@ -9739,7 +9789,11 @@ and "done" is not a difference in whether a second commit may start, only in
 what the client is told. Checked and set separately from — and nested inside
 — the single global "a commit is already running" reservation, so a `POST`
 that loses to an *unrelated* read's in-flight commit is refused before it
-spends the read's one commit on a 409 it never got to act on.
+spends the read's one commit on a 409 it never got to act on. A commit the owner
+deferred ("Organise later") clears the flag again: it applied nothing, and
+"Finish organising…" commits the same read. An aborted commit keeps the flag:
+a reference folder it registered stays, and a retry over it would be refused
+as somebody else's folder at every start-up.
 
 #### Person is `pending_character_id`, not a fabricated Face
 
@@ -10092,6 +10146,12 @@ none of them, and the purge sweep would delete those pictures. The same match
 decides whether the destination is taken, so a rename that only changes case is
 made rather than refused, and a sibling spelled differently blocks it even where
 `os.path.exists` cannot see it.
+
+**The rows are matched the same way.** A move writes the entity's spelling into
+`file_path` even when it lands in a folder already there as `summer`, so a row
+can say `Summer`. `_pictures_under` lists the rows before the rename and asks
+the filesystem whether the two spellings are one folder. On a case-sensitive
+filesystem they are two, and the other folder's rows stay as they are.
 
 The renames and the `file_path` rewrites that describe them commit **together**,
 inside `rename_entity_folders` itself, and the directories are renamed back if
