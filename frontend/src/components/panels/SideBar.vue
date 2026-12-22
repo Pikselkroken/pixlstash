@@ -4409,10 +4409,15 @@ const dropRejected = ref(false);
  */
 function acceptDrop(event, kinds) {
   const dt = event?.dataTransfer;
-  const fromScrapheap =
-    selectionStore.selectedCharacter === SCRAPHEAP_PICTURES_ID;
+  // Before the kinds: on the desktop such a drag carries files as well.
+  if (
+    isPictureDrag(dt) &&
+    selectionStore.selectedCharacter === SCRAPHEAP_PICTURES_ID
+  ) {
+    return "reject";
+  }
   const accepted =
-    (kinds.includes("pictures") && isPictureDrag(dt) && !fromScrapheap) ||
+    (kinds.includes("pictures") && isPictureDrag(dt)) ||
     (kinds.includes("faces") && isFaceDrag(dt)) ||
     (kinds.includes("files") && isFileDrag(dt));
   if (accepted) {

@@ -247,22 +247,65 @@ describe("sidebar rows judge the drag payload during dragover", () => {
 });
 
 describe("a picture dragged out of the Scrapheap", () => {
-  it("is refused by a set and a person, and taken again in the library", async () => {
-    const wrapper = await mountSidebar();
-    const selection = useSelectionStore();
-    for (const name of [SET.name, ADA.name]) {
-      const row = rowByTitle(wrapper, `${name} (`);
-      for (const [view, taken] of [
-        ["SCRAPHEAP", false],
-        ["ALL", true],
-      ]) {
-        selection.selectedCharacter = view;
-        const over = await fire(row, "dragover", transfer(PICTURES));
-        expect(over.defaultPrevented, `${name} in ${view}`).toBe(taken);
-        expect(row.classes("droppable")).toBe(taken);
-        expect(row.classes("not-droppable")).toBe(!taken);
+  afterEach(() => {
+    resetShareDragForTests();
+    delete window.pixlstashDesktop;
+  });
+
+  function desktopImageDrag() {
+    const dt = transfer(PICTURES);
+    // The desktop shell adds the dragged image as a file.
+    dt.types = [...dt.types, "Files"];
+    return dt;
+  }
+
+  function desktopDragOut() {
+    // A drag-out in flight: an OS file drag, its files hidden until the drop.
+    window.pixlstashDesktop = {
+      startShareDrag: () => new Promise(() => {}),
+      getDroppedFilePath: () => "",
+    };
+    void runShareDrag(PICTURES.imageIds, ["/tmp/share/scan.jpg"]);
+    return { types: ["Files"], files: [], getData: () => "" };
+  }
+
+  it.each([
+    ["in the browser", () => transfer(PICTURES)],
+    ["on the desktop, with a file", desktopImageDrag],
+    ["on the desktop, as a drag-out", desktopDragOut],
+  ])(
+    "is refused by a set and a person, and taken again in the library: %s",
+    async (_, makeDrag) => {
+      const wrapper = await mountSidebar();
+      const selection = useSelectionStore();
+      const drag = makeDrag();
+      for (const name of [SET.name, ADA.name]) {
+        const row = rowByTitle(wrapper, `${name} (`);
+        for (const [view, taken] of [
+          ["SCRAPHEAP", false],
+          ["ALL", true],
+        ]) {
+          selection.selectedCharacter = view;
+          const over = await fire(row, "dragover", drag);
+          expect(over.defaultPrevented, `${name} in ${view}`).toBe(taken);
+          expect(row.classes("droppable")).toBe(taken);
+          expect(row.classes("not-droppable")).toBe(!taken);
+        }
       }
-    }
+      wrapper.unmount();
+    },
+  );
+
+  it("does not stop a file from outside being imported", async () => {
+    const wrapper = await mountSidebar();
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    const row = rowByTitle(wrapper, `${SET.name} (`);
+    const over = await fire(row, "dragover", {
+      types: ["Files"],
+      files: [],
+      getData: () => "",
+    });
+    expect(over.defaultPrevented).toBe(true);
     wrapper.unmount();
   });
 });
