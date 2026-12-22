@@ -71,6 +71,7 @@ import {
 import {
   Accel,
   ACCEL_LABELS,
+  overlayDownloadGb,
   RuntimeInfo,
   backendsRoot,
   bundledInterpreter,
@@ -1655,6 +1656,7 @@ async function acceleratorState() {
     items.push({
       accel,
       label: ACCEL_LABELS[accel],
+      downloadGb: overlayDownloadGb(accel, process.platform),
       installed: installed.includes(accel),
       active: active === accel,
       recommended: upgrades[0] === accel,
@@ -1878,7 +1880,13 @@ function registerIpc(): void {
         installLocation: offerPath(backendsRoot(), 'backends'),
       },
       gpu: gpu
-        ? { available: true, accel: gpu, label: ACCEL_LABELS[gpu], name: hardware?.gpuName ?? null }
+        ? {
+            available: true,
+            accel: gpu,
+            label: ACCEL_LABELS[gpu],
+            name: hardware?.gpuName ?? null,
+            downloadGb: overlayDownloadGb(gpu, process.platform),
+          }
         : { available: false },
     };
   });

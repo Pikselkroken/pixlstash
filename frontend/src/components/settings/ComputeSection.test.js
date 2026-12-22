@@ -122,6 +122,13 @@ describe("ComputeSection unified runtime list", () => {
     expect(firsts).toEqual(["Which GPU PixlStash uses"]);
   });
 
+  it("names the download size of the pack it offers", async () => {
+    const state = bundledActiveState();
+    state.items = [{ ...state.items[0], installed: false, downloadGb: 6 }];
+    const { wrapper } = await mountCompute(state);
+    expect(wrapper.text()).toContain("Downloads about 6 GB");
+  });
+
   it("lists an active GPU overlay exactly once, with the bundled runtime as first row", async () => {
     const { wrapper } = await mountCompute(gpuActiveState());
     const all = runtimeRows(wrapper);

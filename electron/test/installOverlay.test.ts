@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BackendManager, buildOverlayPipArgs } from '../src/backend/BackendManager';
-import { ACCEL_LABELS, ORT_GPU_PIN, RuntimeInfo, TORCH_INDEX } from '../src/config';
+import { ACCEL_LABELS, ORT_GPU_PIN, RuntimeInfo, TORCH_INDEX, overlayDownloadGb } from '../src/config';
 
 /** A bundled runtime whose torch matches what the rocm7.1 index publishes. */
 const ROCM_RUNTIME: RuntimeInfo = {
@@ -150,5 +150,13 @@ describe('filterConstraintsFreeze', () => {
       filterConstraintsFreeze(frozen),
       'pipdeptree==2.23.0\nwheel-filename==1.4.0\nsetuptools-scm==8.1.0\n',
     );
+  });
+});
+
+describe('overlayDownloadGb', () => {
+  it('gives each card and system its own size', () => {
+    assert.equal(overlayDownloadGb('cu132', 'win32'), 2.5);
+    assert.equal(overlayDownloadGb('cu132', 'linux'), 3.5);
+    assert.equal(overlayDownloadGb('rocm', 'linux'), 6);
   });
 });

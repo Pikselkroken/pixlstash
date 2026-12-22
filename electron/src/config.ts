@@ -274,6 +274,16 @@ export const ACCEL_LABELS: Record<Accel, string> = {
 };
 
 /**
+ * About how many GB an overlay downloads, for the screens that ask before it
+ * starts. Measured with torch 2.16 (cu132) and 2.13 (rocm); measure again when
+ * the bundled torch or {@link ORT_GPU_PIN} moves.
+ */
+export function overlayDownloadGb(accel: Accel, platform: NodeJS.Platform): number {
+  if (accel === 'rocm') return 6;
+  return platform === 'win32' ? 2.5 : 3.5;
+}
+
+/**
  * torch install index per accelerator; `null` means default PyPI (macOS wheels
  * already include Metal/MPS). Mirrors TORCH_INDEX in build_desktop_runtime.py.
  */

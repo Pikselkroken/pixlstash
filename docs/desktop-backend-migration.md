@@ -225,7 +225,7 @@ The steps that exist today:
    platformdirs) and still exists. That library's identity consent panel appears
    under the field when the chosen folder is it.
 2. **`compute`** — CPU vs GPU, and only on a machine that has something to
-   choose between: "GPU" routes through the on-demand overlay install (~2.5 GB).
+   choose between: "GPU" routes through the on-demand overlay install (size: `overlayDownloadGb`).
    Mac = Metal, no GPU = no step, and the rail does not show a step that never
    comes.
 3. **`privacy`** — the telemetry question, asked here rather than in the app.
