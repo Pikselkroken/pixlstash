@@ -9669,9 +9669,11 @@ and "done" is not a difference in whether a second commit may start, only in
 what the client is told. Checked and set separately from — and nested inside
 — the single global "a commit is already running" reservation, so a `POST`
 that loses to an *unrelated* read's in-flight commit is refused before it
-spends the read's one commit on a 409 it never got to act on. A commit stopped
-by the owner clears the flag again: it applied nothing, and "Finish organising…"
-commits the same read.
+spends the read's one commit on a 409 it never got to act on. A commit the owner
+deferred ("Organise later") clears the flag again: it applied nothing, and
+"Finish organising…" commits the same read. An aborted commit keeps the flag:
+a reference folder it registered stays, and a retry over it would be refused
+as somebody else's folder at every start-up.
 
 #### Person is `pending_character_id`, not a fabricated Face
 

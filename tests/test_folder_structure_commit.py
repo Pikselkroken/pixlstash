@@ -2354,3 +2354,55 @@ def test_a_reference_commit_organised_later_can_be_finished(owner_env, monkeypat
     body = _drain_commit(owner, resumed.json()["task_id"], timeout_s=60.0)
     assert body["status"] == "completed", body
     assert body["result"]["sets_created"] == 1
+
+
+def test_an_aborted_reference_commit_cannot_be_committed_again(owner_env, monkeypatch):
+    """Abort leaves the folder registered, so a retry is refused at once.
+
+    Released, the retry was accepted, then refused as a folder that belongs to
+    somebody else, and its record stayed pending for every start-up to retry.
+    """
+    import threading
+
+    from pixlstash.services import (
+        folder_structure_commit_service as commit_service_module,
+    )
+
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "reference-aborted")
+    _make_tree(root, {"Trips": ["a.jpg", "b.jpg"]})
+    read_task_id = owner.post(_READ, json={"path": root}).json()["task_id"]
+    assert _drain_read(owner, read_task_id)["status"] == "completed"
+
+    reached, proceed = threading.Event(), threading.Event()
+    real_stage = commit_service_module.record_commit_stage
+
+    def held_stage(srv, task_id, stage, *args, **kwargs):
+        result = real_stage(srv, task_id, stage, *args, **kwargs)
+        if stage == "indexing":
+            reached.set()
+            assert proceed.wait(30), "the test never released the commit"
+        return result
+
+    monkeypatch.setattr(commit_service_module, "record_commit_stage", held_stage)
+    started = owner.post(_COMMIT, json={"task_id": read_task_id, "assignments": []})
+    assert started.status_code == 200, started.text
+    assert reached.wait(30), "the commit never reached indexing"
+    stopped = owner.request(
+        "DELETE",
+        _COMMIT,
+        params={"task_id": started.json()["task_id"], "stop": "abort"},
+    )
+    proceed.set()
+    assert stopped.status_code == 200, stopped.text
+    assert _settled_status(owner, started.json()["task_id"])["status"] == "abandoned"
+    monkeypatch.undo()
+
+    retried = owner.post(
+        _COMMIT,
+        json={
+            "task_id": read_task_id,
+            "assignments": [{"relative_path": "Trips", "kind": "set"}],
+        },
+    )
+    assert retried.status_code == 409, retried.text

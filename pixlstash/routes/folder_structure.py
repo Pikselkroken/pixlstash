@@ -676,10 +676,13 @@ def create_router(server) -> APIRouter:
                 state.update(outcome)
 
     def _release_read(task_id: str) -> None:
-        """Let the read behind a stopped commit be committed again.
+        """Let the read behind a deferred commit be committed again.
 
-        A read commits once so its mapping is never applied twice. A stopped
+        A read commits once so its mapping is never applied twice. A deferred
         commit applied none of it, and "Finish organising…" sends the same read.
+        Only a deferred commit is released: an aborted reference commit leaves
+        its folder registered, and a retry over it is refused as a folder that
+        belongs to somebody else, at every start-up.
         """
         with server.folder_structure_commit_lock:
             state = server.folder_structure_commit
@@ -767,7 +770,8 @@ def create_router(server) -> APIRouter:
             # a transaction, because there is no transaction left to settle it
             # in: the assigning step is exactly what did not run.
             commit_service.settle_pending_commit(server, task_id, exc.state)
-            _release_read(task_id)
+            if exc.state == STATE_DEFERRED:
+                _release_read(task_id)
             logger.info(
                 "Folder-structure commit %s stopped by the owner (%s)",
                 task_id,
