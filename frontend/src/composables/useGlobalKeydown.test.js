@@ -302,6 +302,18 @@ describe("the app's shortcuts behind a dialog or menu", () => {
     expect(presses.some((event) => event.defaultPrevented)).toBe(false);
   });
 
+  it("leaves Home and PageDown to a slider, and still searches on F", () => {
+    const slider = document.createElement("input");
+    slider.type = "range";
+    document.body.appendChild(slider);
+    pressOn(slider, "Home");
+    pressOn(slider, "PageDown");
+    expect(grid.onGlobalKeyPress).not.toHaveBeenCalled();
+    pressOn(slider, "f");
+    expect(searchFocus).toHaveBeenCalled();
+    slider.remove();
+  });
+
   it("still handles a key on the grid with no dialog open", () => {
     pressOn(document.body, "PageDown");
     pressOn(document.body, "f");

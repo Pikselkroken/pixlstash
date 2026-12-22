@@ -8,11 +8,11 @@ import { nextTick, unref, watch } from "vue";
  *
  * `SELECT` counts because its type-ahead consumes letters the same way a text
  * field does, and `role="textbox"` catches the ARIA widgets that are not native
- * inputs. A checkbox (and a Vuetify switch, which is one) is an `INPUT` that
- * takes no text and stays focused once clicked, so it does not count: it would
- * leave the page's shortcuts dead until focus moved. Its own Space is
- * `focusedControlOwnsKey`'s. Other inputs count, a slider and a radio because
- * they own their arrows.
+ * inputs. A checkbox (and a Vuetify switch, which is one) and a slider are
+ * `INPUT`s that take no text and stay focused once clicked, so they do not
+ * count: they would leave the page's shortcuts dead until focus moved. The keys
+ * they do act on (Space, a slider's arrows) are `focusedControlOwnsKey`'s.
+ * Other inputs count, a radio because it owns its arrows.
  *
  * @param {EventTarget|null} el
  * @returns {boolean}
@@ -22,7 +22,7 @@ export function isEditableElement(el) {
     el instanceof HTMLElement &&
     (el.isContentEditable ||
       ["TEXTAREA", "SELECT"].includes(el.tagName) ||
-      (el.tagName === "INPUT" && el.type !== "checkbox") ||
+      (el.tagName === "INPUT" && !["checkbox", "range"].includes(el.type)) ||
       el.getAttribute("role") === "textbox")
   );
 }
@@ -52,6 +52,18 @@ const ACTIVATION_KEYS = new Set(["Enter", " ", "Spacebar"]);
 
 /** The keys a text field edits with, and that no button acts on. */
 const ERASE_KEYS = new Set(["Delete", "Backspace"]);
+
+/** The keys that move a focused slider. */
+const SLIDER_KEYS = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
 
 /**
  * Elements that take Enter or Space themselves: a native control, or an ARIA
@@ -92,7 +104,8 @@ const CONTROL_SELECTOR = [
  * that takes them stops the control working from the keyboard. Delete and
  * Backspace do nothing on a button, so they stay the page's there; they
  * belong only to a text field, or to a widget that already acted on them
- * (`defaultPrevented`, as a folder row's own Delete does). A key delivered to
+ * (`defaultPrevented`, as a folder row's own Delete does). The arrows, Home,
+ * End and the page keys belong to a slider only. A key delivered to
  * `window` or `body` returns false, so the shortcut still works with focus on
  * the page.
  *
@@ -106,6 +119,9 @@ export function focusedControlOwnsKey(event) {
   }
   if (ERASE_KEYS.has(event.key)) {
     return event.defaultPrevented || isEditableElement(target);
+  }
+  if (SLIDER_KEYS.has(event.key)) {
+    return target instanceof HTMLInputElement && target.type === "range";
   }
   return false;
 }

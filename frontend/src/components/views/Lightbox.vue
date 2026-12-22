@@ -4332,10 +4332,6 @@ function handleKeydown(e) {
       } else if (target.tagName === "SELECT") {
         // Close the select dropdown on ESC, since it doesn't do that by default.
         target.blur();
-      } else if (target.type === "range") {
-        // Nothing is typed into a slider: a Refine slider just let go of
-        // must not stop Escape clearing the selection.
-        target.blur();
       } else if (target.closest(".edit-pane") && !isImeKey(e)) {
         // A text field in the Edit tab (the instruction box) lets go on Escape
         // and nothing more: the next Escape carries on down the order below.
@@ -4355,9 +4351,10 @@ function handleKeydown(e) {
   // the chrome toggle below took it, so none of them could be pressed with it.
   // No `:focus-visible` test: Chromium makes a just-clicked button match it
   // from the first keydown on, so it never told mouse focus apart. Space with
-  // focus on the picture or the page still hides the chrome.
+  // focus on the picture or the page still hides the chrome. The arrows are a
+  // slider's in the same way (Refine, the brush's size, a comparison).
   if (
-    (e.key === " " || e.key === "Spacebar") &&
+    !["Enter", "Delete", "Backspace"].includes(e.key) &&
     focusedControlOwnsKey(e) &&
     e.target.closest(".lightbox")
   ) {

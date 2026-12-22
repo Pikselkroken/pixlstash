@@ -1005,6 +1005,41 @@ describe("the lightbox Edit tab", () => {
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
 
+  it("keeps the tool keys and undo working from a slider, which keeps its arrows", async () => {
+    const wrapper = await openOn(7, undefined, configured);
+    await wrapper.findAll(".inspector-tab")[2].trigger("click");
+    wrapper.vm.paint.setTool("wand");
+    wrapper.vm.paint.begin({ x: 0.5, y: 0.5 });
+    wrapper.vm.paint.end();
+    const slider = document.createElement("input");
+    slider.type = "range";
+    const pane = document.createElement("div");
+    pane.className = "lightbox";
+    pane.appendChild(slider);
+    document.body.appendChild(pane);
+    slider.focus();
+    const press = (init) => {
+      const event = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      slider.dispatchEvent(event);
+      return event;
+    };
+    try {
+      press({ key: "b" });
+      expect(wrapper.vm.paint.tool.value).toBe("brush");
+      for (const key of ["ArrowRight", "ArrowUp", "Home"]) {
+        expect(press({ key }).defaultPrevented, key).toBe(false);
+      }
+      press({ key: "z", ctrlKey: true });
+      expect(wrapper.vm.paint.hasSelection.value).toBe(false);
+    } finally {
+      pane.remove();
+    }
+  });
+
   it("leaves the lightbox on the Escape after the one that put the tool down", async () => {
     const wrapper = await openOn(7, undefined, configured);
     await wrapper.findAll(".inspector-tab")[2].trigger("click");
