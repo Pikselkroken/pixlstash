@@ -2192,10 +2192,10 @@ combined, 0 pixels different.
   drawn on hair: the whole layer is multiplied by `hair_clear` (0 on hair, feathered outside it). The hairline is
   `hairline_row`: per central map column the lowest row of hair above the brows, median over the columns. The hair
   comes from `skin_detail/face_parser.py`: facexlib's BiSeNet face parser (CelebAMask-HQ, classes 17 hair and 18
-  hat; architecture vendored, Apache-2.0), run on the CPU on a square of 2.4 x the face's height scaled to 512 px.
+  hat; Apache-2.0, built as an ONNX graph), run on the CPU on a square of 2.4 x the face's height scaled to 512 px.
   Its 53 MB weights are a declared built-in engine (`face-parser-bisenet`), downloaded from facexlib's release on
-  first use, checked against their SHA-256 before they are renamed into place, and read by
-  `utils/torch_checkpoint.read_state_dict` into an ONNX graph (§3 *Networks built as ONNX graphs*). The file is in
+  first use, checked against their SHA-256 before they are renamed into place and again on every load (a file
+  that does not match is deleted unread), and read by `utils/torch_checkpoint.read_state_dict` into an ONNX graph (§3 *Networks built as ONNX graphs*). The file is in
   the pre-1.6 PyTorch format, which `torch.load(weights_only=True)` refused from torch 2.6, so the hair finder
   failed on every face until the parser moved to ONNX Runtime. The reader's unpickler resolves only the names a state
   dict of tensors uses (`collections.OrderedDict`, torch's tensor and parameter rebuild functions, the
