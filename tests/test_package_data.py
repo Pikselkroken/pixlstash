@@ -63,6 +63,15 @@ def _data_files() -> set[str]:
     return {rel for rel in listed if _is_runtime_data(rel)}
 
 
+def test_the_windows_uninstaller_removes_the_packages_pip_installed():
+    """Pip fills ``{app}\\venv`` after Setup copied its files, so the uninstaller
+    does not know them and left them all behind."""
+    script = (REPO_ROOT / "installer/windows/PixlStash.iss").read_text("utf-8")
+    assert "[UninstallDelete]" in script
+    entries = script.split("[UninstallDelete]", 1)[1].split("\n[", 1)[0].splitlines()
+    assert r'Type: filesandordirs; Name: "{app}\venv"' in entries
+
+
 def test_package_data_covers_every_data_file():
     config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text("utf-8"))
     patterns = config["tool"]["setuptools"]["package-data"]["pixlstash"]

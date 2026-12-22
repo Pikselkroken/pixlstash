@@ -39,7 +39,14 @@ Source: "..\..\dist\pixlstash-*.whl"; DestDir: "{app}\dist"; Flags: ignoreversio
 Source: "install-pixlstash.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Start-PixlStash-Server.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\frontend\public\favicon.ico"; DestDir: "{app}"; DestName: "PixlStash.ico"; Flags: ignoreversion
-Source: "stop-pixlstash.ps1"; Flags: dontcopy
+; Setup runs its own copy from {tmp}; the installed one is for the uninstaller.
+Source: "stop-pixlstash.ps1"; DestDir: "{app}"; Flags: ignoreversion
+
+[UninstallDelete]
+; install-pixlstash.bat creates the venv, so the uninstaller does not know its
+; files. Name the venv only, never {app}: the user picks that folder and may keep
+; other files there. The library is in the user's data directory.
+Type: filesandordirs; Name: "{app}\venv"
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}\Start Server"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\PixlStash.ico"
@@ -62,16 +69,22 @@ var
   process is (still, when Kill=True) running; 0 means none. -1 = launch failed. }
 function RunStopScript(Kill: Boolean): Integer;
 var
+  Script: String;
   Params: String;
   ResultCode: Integer;
 begin
-  if not StopScriptExtracted then
+  if IsUninstaller then
+    Script := ExpandConstant('{app}\stop-pixlstash.ps1')
+  else
   begin
-    ExtractTemporaryFile('stop-pixlstash.ps1');
-    StopScriptExtracted := True;
+    if not StopScriptExtracted then
+    begin
+      ExtractTemporaryFile('stop-pixlstash.ps1');
+      StopScriptExtracted := True;
+    end;
+    Script := ExpandConstant('{tmp}\stop-pixlstash.ps1');
   end;
-  Params := '-NoProfile -ExecutionPolicy Bypass -File "' +
-    ExpandConstant('{tmp}\stop-pixlstash.ps1') + '" -AppDir "' +
+  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '" -AppDir "' +
     ExpandConstant('{app}') + '"';
   if Kill then
     Params := Params + ' -Kill';
@@ -102,6 +115,31 @@ begin
     end
     else
       Result := 'Installation was cancelled because PixlStash is still running.';
+  end;
+end;
+
+{ A running server keeps its venv files open, so removing them would leave a
+  half-deleted venv behind. A silent uninstall stops the server without asking. }
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  if RunStopScript(False) <> 1 then
+    Exit;
+  if not UninstallSilent then
+    Result := MsgBox(
+      'PixlStash is currently running and must be closed before it can be removed.' + #13#10#13#10 +
+      'Click Yes to stop the running PixlStash server/desktop now and continue, ' +
+      'or No to keep PixlStash installed.' + #13#10#13#10 +
+      'Note: any uploads or processing in progress will be interrupted.',
+      mbConfirmation, MB_YESNO) = IDYES;
+  if not Result then
+    Exit;
+  if RunStopScript(True) = 1 then
+  begin
+    Result := False;
+    if not UninstallSilent then
+      MsgBox('PixlStash could not be closed automatically. Please close it ' +
+        'manually and uninstall it again.', mbCriticalError, MB_OK);
   end;
 end;
 
