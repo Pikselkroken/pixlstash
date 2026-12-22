@@ -121,6 +121,19 @@ def test_a_description_matches_on_its_exact_words():
     assert description_text_match(None, "lion") == 0.0
 
 
+@pytest.mark.parametrize("query", ["the", "in", "on the", "of a", "!"])
+def test_a_query_of_common_words_matches_no_description(query):
+    caption = "A male lion lying on top of the dry grass in a savanna."
+    assert description_text_match(caption, query) == 0.0
+
+
+def test_a_description_word_matches_in_either_unicode_form():
+    composed, decomposed = "caf\u00e9", "cafe\u0301"
+    assert description_text_match(f"A small {decomposed}.", composed) == 1.0
+    assert description_text_match(f"A small {composed}.", decomposed) == 1.0
+    assert description_text_match("A sign that says STRASSE.", "stra\u00dfe") == 1.0
+
+
 @pytest.mark.parametrize("query", MUST_NOT_MATCH)
 def test_known_text_heavy_pictures_do_not_answer_unrelated_queries(query):
     for page in (RECEIPT, MENU, SCREENSHOT):
