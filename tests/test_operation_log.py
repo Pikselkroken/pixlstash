@@ -1054,10 +1054,8 @@ def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server
     redone = client.post(f"{API}/operations/redo")
     assert redone.status_code == 200, redone.text
     assert _picture_memberships(server, picture_id) == (second, [second], [])
-    # The redo names P1 too, and still puts the picture back in P2.
-    assert redone.json()["skipped"] == [
-        {"kind": "project", "count": 1, "target_ids": [first]}
-    ]
+    # The redo repeats only the add to P2, so P1 is no part of it.
+    assert redone.json()["skipped"] == []
     assert redone.json()["nothing_applied"] is False
 
 

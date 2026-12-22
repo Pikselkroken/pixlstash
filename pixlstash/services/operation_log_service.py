@@ -2757,8 +2757,13 @@ def _settle_main_projects(
         picture = session.get(Picture, int(picture_id))
         if picture is None:
             continue
-        if kept[picture_id].get(FACET_PROJECT_ID, picture.project_id) not in members:
-            kept[picture_id][FACET_PROJECT_ID] = min(members, default=None)
+        main = kept[picture_id].get(FACET_PROJECT_ID, picture.project_id)
+        if main in members:
+            continue
+        # A deleted one stays: writing it reports the skip and falls back.
+        if main is not None and not _alive_ids(session, Project, {int(main)}):
+            continue
+        kept[picture_id][FACET_PROJECT_ID] = min(members, default=None)
 
 
 def _restore(
