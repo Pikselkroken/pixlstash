@@ -641,8 +641,28 @@ def _load_onnx_cuda_libraries() -> None:
     """
     ort = loaded_module("onnxruntime")
     # Whoever asked for providers has imported it, except a test's made-up host.
-    if ort is not None:
-        ort.preload_dlls()
+    if ort is None:
+        return
+    preload = getattr(ort, "preload_dlls", None)
+    if preload is None:
+        # Added in ONNX Runtime 1.21. An older GPU pack still runs as before.
+        logger.warning(
+            "ONNX Runtime %s has no preload_dlls; not preloading the CUDA "
+            "libraries. Reinstall the GPU pack if CUDA sessions fall back "
+            "to the CPU.",
+            getattr(ort, "__version__", "unknown"),
+        )
+        return
+    try:
+        preload()
+    except Exception as exc:  # noqa: BLE001 - a failed preload must not stop the session
+        logger.warning(
+            "Could not preload the CUDA libraries for ONNX Runtime %s; the "
+            "session may fall back to the CPU: %s: %s",
+            getattr(ort, "__version__", "unknown"),
+            type(exc).__name__,
+            exc,
+        )
 
 
 def onnx_execution_providers(

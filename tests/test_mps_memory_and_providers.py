@@ -430,6 +430,30 @@ def test_a_cuda_session_gets_its_cuda_libraries_loaded_first(
     assert len(calls) == loads
 
 
+def test_an_onnx_runtime_without_preload_still_gets_cuda(monkeypatch, caplog):
+    """``preload_dlls`` exists only from ONNX Runtime 1.21."""
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace())
+    providers = onnx_execution_providers(
+        CUDA, ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    )
+    assert providers[0][0] == "CUDAExecutionProvider"
+    assert "no preload_dlls" in caplog.text
+
+
+def test_a_failed_preload_still_gets_cuda(monkeypatch, caplog):
+    def fail():
+        raise OSError("libcurand.so.10: cannot open shared object file")
+
+    monkeypatch.setitem(
+        sys.modules, "onnxruntime", types.SimpleNamespace(preload_dlls=fail)
+    )
+    providers = onnx_execution_providers(
+        CUDA, ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    )
+    assert providers[0][0] == "CUDAExecutionProvider"
+    assert "libcurand" in caplog.text
+
+
 def test_rocm_keeps_its_branch():
     providers = onnx_execution_providers(CUDA, ["ROCMExecutionProvider"])
     assert providers[0][0] == "ROCMExecutionProvider"
