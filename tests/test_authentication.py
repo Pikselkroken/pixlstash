@@ -73,6 +73,34 @@ def test_authentication_with_password_setup(server):
     assert response.json()["message"] == "Username and password set successfully."
 
 
+def test_login_says_which_field_to_fill_in(server):
+    """An empty username or a short password is answered with a sentence.
+
+    The login form shows ``detail`` only when it is text. The username comes
+    first when both are wrong, as it does on the form.
+    """
+    username, password = (
+        "Enter a username.",
+        "Password must be at least 8 characters long.",
+    )
+    with TestClient(server.api) as client:
+
+        def refusal(name, secret):
+            response = client.post(
+                f"{API_PREFIX}/login", json={"username": name, "password": secret}
+            )
+            assert response.status_code == 422, response.text
+            return response.json()["detail"]
+
+        for _ in ("registering", "logging in"):
+            assert refusal("", "testpassword") == username
+            assert refusal("   ", "testpassword") == username
+            assert refusal("", "") == username
+            assert refusal("testuser", "") == password
+            assert refusal("testuser", "short") == password
+            _claim_owner(client)
+
+
 def test_authentication_with_valid_password(server):
     """Test logging in with the correct password after setup."""
     with TestClient(server.api) as client1:

@@ -1863,15 +1863,16 @@ class Server(
                 headers["Access-Control-Allow-Origin"] = origin
 
             detail = exc.errors()
+            sentences = {
+                "username": "Enter a username.",
+                "password": "Password must be at least 8 characters long.",
+            }
             for err in detail:
-                if err.get("type") == "string_too_short" and "password" in (
-                    err.get("loc") or []
-                ):
+                field = (err.get("loc") or [None])[-1]
+                if err.get("type") == "string_too_short" and field in sentences:
                     return JSONResponse(
                         status_code=422,
-                        content={
-                            "detail": "Password must be at least 8 characters long."
-                        },
+                        content={"detail": sentences[field]},
                         headers=headers,
                     )
 
