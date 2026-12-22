@@ -300,6 +300,51 @@ def test_each_freckles_colour_is_blurred_with_its_darkness(scene):
         assert max(down.max(), across.max()) <= 0.3 * spread, name
 
 
+def _toned(img, tint):
+    """img as black and white, toned by a CIELAB (a*, b*) tint."""
+    grey = cv2.cvtColor(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    if tint == (0.0, 0.0):
+        return grey
+    lab = bgr_to_lab(grey).astype(np.float64)
+    lab[..., 1:] += tint
+    return np.clip(np.round(lab_to_bgr255(lab)), 0, 255).astype(np.uint8)
+
+
+def _darkened(img, out):
+    return bgr_to_lab(img)[..., 0] - bgr_to_lab(out)[..., 0] > 3
+
+
+def test_a_black_and_white_picture_gets_no_colour_from_the_layers(scene):
+    """On a black and white picture the layers change lightness only: the freckles drew brown on a grey face.
+    Every pixel stays grey (its three channels equal) while the freckles, moles and blemishes still darken it."""
+    grey = _toned(scene["img"], (0.0, 0.0))
+    out, report = apply(grey, [scene["lm"]], scene["stack"])
+    assert report.skipped == []
+    assert _darkened(grey, out).sum() > 1000
+    assert (out.max(axis=-1) == out.min(axis=-1)).all()
+
+
+def test_a_slightly_toned_picture_keeps_its_own_tint(scene):
+    """A black and white picture toned a little counts as grey: the layers keep each pixel's own a* and b*, within
+    the rounding of 8-bit colour."""
+    toned = _toned(scene["img"], (1.5, 4.0))
+    out, _ = apply(toned, [scene["lm"]], scene["stack"])
+    dark = _darkened(toned, out)
+    assert dark.sum() > 1000
+    shift = np.abs(bgr_to_lab(out)[..., 1:] - bgr_to_lab(toned)[..., 1:])[dark]
+    assert shift.max() < 1.5
+
+
+def test_a_colour_picture_still_gets_coloured_freckles(scene):
+    """The plain skin of the drawn test face is one colour, but a colour: its freckles still gain chroma."""
+    img, out = scene["img"], scene["alone"]["freckles"]
+    dark = _darkened(img, out)
+    a, b = bgr_to_lab(img), bgr_to_lab(out)
+    gain = np.hypot(b[..., 1], b[..., 2]) - np.hypot(a[..., 1], a[..., 2])
+    assert dark.sum() > 1000
+    assert float(np.abs(gain[dark]).mean()) > 2.0
+
+
 def test_a_drop_converts_only_its_box_and_gives_the_whole_pictures_bytes():
     """apply_drop works on the box where the drop is not zero; the bytes are those of converting every pixel."""
     rng = np.random.default_rng(3)
@@ -2217,6 +2262,17 @@ def test_body_freckles_land_only_on_the_marked_skin(scene, body):
     assert changed[H - 200 :, 20:400].any()
     cloth = changed[H - 120 + 10 : H - 40 - 10, 40 + 10 : 200 - 10]
     assert not cloth.any()  # the cloth is not skin of the face's colour
+
+
+def test_body_freckles_on_a_black_and_white_picture_stay_grey(scene, body):
+    """On a picture with no colour (apply.picture_grey) the body freckles change lightness only."""
+    grey = _toned(body["img"], (0.0, 0.0))
+    assert A.picture_grey(grey, body["face"])
+    layer = _freckle_layer(scene, amount=25.0)
+    out, n = P.draw_filled(grey, grey, body["face"], layer, body["marked"], 1.0, 1.0, grey=True)  # fmt: skip
+    assert n > 20
+    assert _darkened(grey, out).any()
+    assert (out.max(axis=-1) == out.min(axis=-1)).all()
 
 
 def test_more_area_or_a_higher_amount_keeps_every_body_freckle(scene, body):

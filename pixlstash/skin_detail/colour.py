@@ -121,6 +121,50 @@ def luminance(bgr):
     return 0.114 * b[..., 0] + 0.587 * b[..., 1] + 0.299 * b[..., 2]
 
 
+# ---- a picture without colour of its own -----------------------------------------------------------------------
+
+# A picture with no colour of its own gets none from a layer: on a black and white photo the freckles drew brown
+# (the darkened pixels went from chroma 0.01 to 5.4 on average, 21 at most). tint_spread reads how far the pixels'
+# (a*, b*) stray from their median (the GREY_SHARE quantile of that distance, CIELAB units, on at most GREY_SAMPLES
+# pixels) and how colourful that median is. A picture is grey when both are small: under GREY_SPREAD and GREY_TINT.
+# Measured on the crops the layers are drawn on: ten generated photos stray 12 to 41 for colour and 0 for black and
+# white (also as a JPEG at quality 75). A colour photo with its chroma cut to a tenth strays 2.3, to a fifth 4.5. A
+# black and white photo toned a little (a tint of chroma under GREY_TINT) counts as grey and keeps its tint; a sepia
+# of chroma 12 strays 0.6 but is a colour, and so is the plain skin of a drawn test face (1.99, its tint 20).
+GREY_SHARE = 0.95
+GREY_SPREAD = 3.0
+GREY_TINT = 6.0
+GREY_SAMPLES = 250_000
+
+
+def tint_spread(img_bgr):
+    """(how far the picture's colours stray from its median tint, that tint's chroma), CIELAB units: (0, 0) for
+    black and white."""
+    step = max(
+        1, int(np.ceil(np.sqrt(img_bgr.shape[0] * img_bgr.shape[1] / GREY_SAMPLES)))
+    )
+    ab = bgr_to_lab(img_bgr[::step, ::step]).reshape(-1, 3)[:, 1:].astype(np.float64)
+    tint = np.median(ab, axis=0)
+    d = np.hypot(*(ab - tint).T)
+    return float(np.quantile(d, GREY_SHARE)), float(np.hypot(*tint))
+
+
+def keep_colour(img_bgr, out):
+    """out with every pixel it changed from img_bgr given back img_bgr's a* and b*: only the lightness changes. A
+    grey pixel (equal channels) stays grey: its three channels round to one value."""
+    res = np.array(out, np.uint8, copy=True)
+    sel = np.any(out != img_bgr, axis=-1)
+    if sel.any():
+        was = img_bgr[sel]
+        lab = bgr_to_lab(out[sel])
+        lab[:, 1:] = bgr_to_lab(was)[:, 1:]
+        px = lab_to_bgr255(lab)
+        grey = (was[:, 0] == was[:, 1]) & (was[:, 1] == was[:, 2])
+        px[grey] = px[grey].mean(axis=1, keepdims=True)
+        res[sel] = np.clip(np.round(px), 0, 255).astype(np.uint8)
+    return res
+
+
 # ---- how blurred a face is -------------------------------------------------------------------------------------
 
 # The re-blur gradient ratio at the face's strongest edges (Zhuo & Sim 2011): an edge blurred by sigma s has
