@@ -783,8 +783,9 @@ def test_metadata_import_drops_a_tag_task_that_read_the_old_tags(server, tmp_pat
 
 @pytest.mark.parametrize("how", ["scan", "metadata import"])
 def test_reset_tags_keeps_the_tags_a_caption_file_gave(server, tmp_path, how):
-    """#3910: a caption file's tag is a person's. PixlStash writes the tagger's
-    tags to the same file, so one read back from it stays the tagger's."""
+    """#3910: a caption file's tag is a person's. PixlStash writes the picture's
+    tags to the same file, so one read back from it keeps the source it had: the
+    tagger's, or unknown for a tag from before sources were recorded."""
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -793,10 +794,11 @@ def test_reset_tags_keeps_the_tags_a_caption_file_gave(server, tmp_path, how):
 
     def _tagger_writes(session: Session):
         session.add(Tag(picture_id=pic_id, tag="tagger tag", source="model"))
+        session.add(Tag(picture_id=pic_id, tag="older tag", source=None))
         session.commit()
 
     server.vault.db.run_task(_tagger_writes)
-    _write(os.path.splitext(img)[0] + "_tags.txt", "tagger tag, file tag")
+    _write(os.path.splitext(img)[0] + "_tags.txt", "tagger tag, older tag, file tag")
 
     if how == "scan":
         _run_scan(server, folder_id, folder_dir)
@@ -806,7 +808,11 @@ def test_reset_tags_keeps_the_tags_a_caption_file_gave(server, tmp_path, how):
             json={"scope_path": folder_dir, "types": ["tags"]},
         )
         assert resp.status_code == 200, resp.text
-    assert _tag_sources(server, pic_id) == {"tagger tag": "model", "file tag": "human"}
+    assert _tag_sources(server, pic_id) == {
+        "tagger tag": "model",
+        "older tag": None,
+        "file tag": "human",
+    }
 
     resp = client.post("/pictures/reset_tags", json={"picture_ids": [pic_id]})
     assert resp.status_code == 200, resp.text

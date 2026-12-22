@@ -12,7 +12,6 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     TAG_SOURCE_HUMAN,
-    TAG_SOURCE_MODEL,
     Tag,
     description_caption_content,
     is_tag_sentinel,
@@ -149,9 +148,10 @@ def replace_tags_from_caption_file(
     """Make *tags*, read from a caption file, the picture's only tags.
 
     A caption file's tags count as added by a person, so Reset tags keeps them.
-    PixlStash writes the tagger's tags to the same files, so a tag the picture
-    holds from the tagger stays the tagger's. An empty list leaves the picture
-    waiting to be tagged.
+    PixlStash writes the picture's own tags to the same files, so a tag the
+    picture already holds keeps its source: the tagger's, or none for a tag from
+    before sources were recorded. An empty list leaves the picture waiting to be
+    tagged.
 
     Args:
         session: The writer's session; not committed here.
@@ -170,8 +170,7 @@ def replace_tags_from_caption_file(
     if keep_own:
         sources = {t: s for t, s in held.items() if t and not is_tag_sentinel(t)}
     for tag in tags:
-        from_tagger = held.get(tag) == TAG_SOURCE_MODEL
-        sources[tag] = TAG_SOURCE_MODEL if from_tagger else TAG_SOURCE_HUMAN
+        sources[tag] = held.get(tag, TAG_SOURCE_HUMAN)
     session.exec(delete(Tag).where(Tag.picture_id == pic_id))
     session.add_all(
         Tag(picture_id=pic_id, tag=tag, source=source)
