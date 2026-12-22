@@ -79,8 +79,9 @@ remap at fetch time instead, since disagreement is a per-picture membership
 question, not a simple sum.
 
 Rebuilds run on the shared task runner (``vault.submit_task``); progress is
-"tags processed / total" and readable via :func:`get_status`. One rebuild per
-vault at a time; a second request while building is a no-op returning state.
+"database reads finished / total" and readable via :func:`get_status`. One
+rebuild per vault at a time; a second request while building is a no-op
+returning state.
 """
 
 import threading
@@ -114,6 +115,8 @@ BOUNDARY_HIGH = 0.65
 # "High threshold" for stored PictureLikeness pairs to count as near-duplicates
 # for the mismatch signal (likeness is cosine-like, 1.0 = identical).
 MISMATCH_LIKENESS_THRESHOLD = 0.95
+# How many times ``compute_tag_health_rows`` calls ``_read_done``.
+_READ_STEPS = 10
 
 # Per-vault rebuild state; keyed by id(vault) so multiple Server instances in
 # one process (tests) don't share a progress bar.
@@ -282,13 +285,22 @@ def compute_tag_health_rows(
 
     Every non-sentinel tag that appears in either ``tag`` or ``tag_prediction``
     gets a row; tags with no predictions get zeros and ``has_model=False``.
-    ``progress_cb(processed, total)`` is called as tags are assembled.
+    ``progress_cb(done, total)`` is called after each of the ``_READ_STEPS``
+    database reads, which take nearly all of the time.
 
     When ``picture_ids`` is provided every signal is restricted to those
     pictures (the scoped board), and only tags that appear on in-scope
     pictures get rows. An empty set yields no rows. ``None`` = whole vault
     (the cached path).
     """
+    reads_done = 0
+
+    def _read_done() -> None:
+        nonlocal reads_done
+        reads_done += 1
+        if progress_cb is not None:
+            progress_cb(reads_done, _READ_STEPS)
+
     current_version = _current_model_version(session)
     tag_precisions = get_latest_tag_precisions(session)
 
@@ -341,6 +353,7 @@ def compute_tag_health_rows(
             ).group_by(TagPrediction.tag)
         ).all()
     )
+    _read_done()
 
     # est_missing: confidently-positive prediction with no Tag row, current model
     # version only (5a, same fix as est_wrong above).
@@ -373,6 +386,7 @@ def compute_tag_health_rows(
             ).group_by(TagPrediction.tag)
         ).all()
     )
+    _read_done()
 
     # One grouped pass over tag_prediction: totals, verified, boundary (these
     # stay scoped). ``has_model`` is NOT derived here - it is vault-wide
@@ -410,6 +424,7 @@ def compute_tag_health_rows(
         bucket[0] += int(total)
         bucket[1] += int(verified or 0)
         bucket[2] += int(boundary or 0)
+    _read_done()
 
     # model_disputes: human-frozen label strongly contradicted by the live prediction.
     disputes = _fold_counts(
@@ -437,6 +452,7 @@ def compute_tag_health_rows(
             ).group_by(TagPrediction.tag)
         ).all()
     )
+    _read_done()
 
     # "Last review": the newest reviewed_at over the tag's suggestions, folded by
     # taking the later timestamp when both a child and its parent have history.
@@ -459,6 +475,7 @@ def compute_tag_health_rows(
         bucket_tag = DEFAULT_TAG_MERGES.get(tag_value, tag_value)
         if bucket_tag not in last_reviewed or reviewed_at > last_reviewed[bucket_tag]:
             last_reviewed[bucket_tag] = reviewed_at
+    _read_done()
 
     # Overturn rate over reviewed suggestions.
     accepted: dict[str, int] = defaultdict(int)
@@ -484,8 +501,10 @@ def compute_tag_health_rows(
             accepted[bucket_tag] += n
         else:
             dismissed[bucket_tag] += n
+    _read_done()
 
     mismatch = _mismatch_counts(session, picture_ids)
+    _read_done()
 
     # Exclude soft-deleted pictures from the tag universe so a tag that exists
     # ONLY on deleted pictures does not produce a spurious all-zero board row
@@ -523,6 +542,7 @@ def compute_tag_health_rows(
         if is_tag_sentinel(tag_value):
             continue
         ground_truth_counts[tag_value] = int(n)
+    _read_done()
     ground_truth_tags = set(ground_truth_counts)
     predicted_tags = {
         DEFAULT_TAG_MERGES.get(t, t)
@@ -536,6 +556,7 @@ def compute_tag_health_rows(
         )
         if not is_tag_sentinel(t)
     }
+    _read_done()
     all_tags = sorted(ground_truth_tags | predicted_tags)
 
     # has_model vocabulary: the folded tags that carry ≥1 prediction on the
@@ -563,11 +584,11 @@ def compute_tag_health_rows(
             )
             if not is_tag_sentinel(t)
         }
+    _read_done()
 
     now = datetime.now(timezone.utc)
     rows: list[dict] = []
-    total_tags = len(all_tags)
-    for i, tag_value in enumerate(all_tags):
+    for tag_value in all_tags:
         total, verified, boundary = pred_agg.get(tag_value, (0, 0, 0))
         acc, dis = accepted.get(tag_value, 0), dismissed.get(tag_value, 0)
         wrong = int(est_wrong.get(tag_value, 0))
@@ -595,22 +616,20 @@ def compute_tag_health_rows(
                 "computed_at": now,
             }
         )
-        if progress_cb is not None:
-            progress_cb(i + 1, total_tags)
     return rows
 
 
 def rebuild_tag_health(vault: "Vault") -> dict:
     """Recompute and replace the tag_health cache rows (synchronous).
 
-    Progress is published to this vault's state as tags are processed. Returns
+    Progress is published to this vault's state after each read. Returns
     ``{"tags": <row count>}``.
     """
     state = _state(vault)
 
     def _progress(done: int, total: int) -> None:
         with _LOCK:
-            state["progress"] = (done / total) if total else 1.0
+            state["progress"] = done / total
 
     rows = vault.db.run_immediate_read_task(compute_tag_health_rows, _progress)
 

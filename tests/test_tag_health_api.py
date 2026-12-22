@@ -31,6 +31,7 @@ from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.db_models.tagger_run import TaggerRun
 from pixlstash.server import Server
+from pixlstash.services.tag_health_service import compute_tag_health_rows
 from pixlstash.utils.quality.anomaly_penalty import DEFAULT_TAG_PRECISION
 from tests.utils import seed_likeness_stable, upload_pictures_and_wait
 
@@ -731,6 +732,16 @@ def test_tag_health_empty_vault_and_rebuild_idempotence():
         assert [r["tag"] for r in body["rows"]] == ["t"]
         body = _rebuild_and_wait(client)
         assert [r["tag"] for r in body["rows"]] == ["t"]
+
+        # The bar moves during the database reads, which are the slow part,
+        # and is full only after the last one.
+        seen = []
+        server.vault.db.run_immediate_read_task(
+            compute_tag_health_rows, lambda done, total: seen.append((done, total))
+        )
+        total = seen[-1][1]
+        assert total > 2
+        assert seen == [(n, total) for n in range(1, total + 1)]
     finally:
         _teardown(temp_dir, server)
 
