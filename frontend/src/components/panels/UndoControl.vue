@@ -21,14 +21,16 @@
  *   • Steps that have been undone stay visible, struck through, until a new
  *     action supersedes them.
  *
- * Keyboard: the list is a real listbox-style menu of buttons in tab order, and
- * the preview follows focus as well as hover, so a keyboard user sees the same
+ * Keyboard: the list is buttons in tab order, and ArrowDown/ArrowUp, Home and
+ * End also move between them, so a long history is not one Tab per row. The
+ * preview follows focus as well as hover, so a keyboard user sees the same
  * range a mouse user does.
  */
 import { computed, nextTick, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import { isReadOnly } from "../../utils/apiClient";
+import { onMenuKeydown } from "../../utils/menuKeyboard";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import {
   formatOperationTime,
@@ -355,7 +357,11 @@ defineExpose({
               }}</span
             >
           </div>
-          <div ref="listEl" class="uc-list">
+          <div
+            ref="listEl"
+            class="uc-list"
+            @keydown="onMenuKeydown($event, '.uc-row')"
+          >
             <p v-if="isReadOnly" class="uc-empty">
               History is only available in your own library. There, every change
               is listed here newest first, and you can step back to any of them.
@@ -535,9 +541,9 @@ defineExpose({
    Both host bars name their container `toolbar`, so these steps degrade
    identically everywhere the control mounts. Undo itself NEVER hides: the
    recovery control stays a single visible target at every width, which is
-   also what keeps the "Changed elsewhere" warning surfaced. The hidden
-   History popover stays reachable through the hosts' ⋯ "History…" row, which
-   calls the exposed openHistory(). ─────────────────────────────────────── */
+   also what keeps the "Changed elsewhere" warning surfaced. No host offers a
+   History row, so at this width the popover opens only from an action
+   receipt's Open; undo, redo and their shortcuts remain. ────── */
 @container toolbar (max-width: 480px) {
   .uc-btn--chevron {
     display: none;
