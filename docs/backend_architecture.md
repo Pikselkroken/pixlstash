@@ -5961,7 +5961,8 @@ switch and, through `_close_active_vault`, on shutdown (Python's executor exit
 hook would otherwise still run queued jobs). A failed job is reported once as `failed`, then
 forgotten. Where the files go: the Scrapheap keeps a copy; the permanent purge
 (`scrapheap_service.remove_picture_files`) deletes the file where it deletes the
-thumbnail. Every other path that deletes a picture row (start-up missing-file
+thumbnail, or, when another picture still names the original,
+`purge_scrapheap_pictures` deletes it alone. Every other path that deletes a picture row (start-up missing-file
 cleanup, removing a reference folder, its scan, a full restore) drops the row
 by cascade and leaves the file, and the start-up
 `_sweep_video_copies` (`maintenance.py`) removes every `<id>.mp4` no row owns
@@ -7088,7 +7089,7 @@ All snapshot routes require `auth.require_unscoped_owner` — scoped tokens are 
 `deleted_file_log` (`db_models/deleted_file_log.py`) is not a block-list that hides files forever — it is the record *restore* consults so it never resurrects content the user permanently deleted. A row keys on `path_sha` (SHA-256 of the picture's vault/absolute path — never cleartext) plus an optional `pixel_sha`, and carries a `file_removed` flag:
 
 - **`file_removed=True`** means a genuine hard delete: the on-disk file is gone. `restore/full_restore.py::_load_deleted_file_index` returns only these rows, so restore drops/never resurrects them. Pre-migration rows default to `True`.
-- **`file_removed=False`** — the picture was removed from the library but its file was deliberately **kept** on disk (a protected reference-folder picture, `allow_delete_file=False`). Its content is *not* gone, so restore must **not** treat it as a permanent deletion. The row exists only so the routine scanner does not auto re-import that path.
+- **`file_removed=False`** — the picture was removed from the library but its file was deliberately **kept** on disk (a protected reference-folder picture, `allow_delete_file=False`, or a file that a picture row the purge leaves in place still names). Its content is *not* gone, so restore must **not** treat it as a permanent deletion. The row exists only so the routine scanner does not auto re-import that path.
 
 Two writers create rows — the scrapheap purge (`routes/pictures/_crud.py::delete_rows`) and the missing-file purge (`tasks/missing_file_purge_task.py`). Both **dedup by `path_sha`**, and on a genuine hard delete they **upgrade** an existing `file_removed=False` row to `True` (they never downgrade `True`→`False`), so a kept path that is later truly purged is recorded truthfully rather than relying solely on restore's ledger-independent missing-file pass.
 
