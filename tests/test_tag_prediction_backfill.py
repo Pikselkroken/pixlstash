@@ -712,17 +712,27 @@ def test_a_picture_that_is_not_handed_out_again_leaves_the_failure_count(tmp_pat
 
 
 def test_saving_the_tagger_settings_ends_a_tagging_pause(tmp_path):
-    """Wrong if turning a tagger back on in the settings leaves tagging and
-    the backfill waiting out the rest of a pause a failed load put on them."""
+    """Wrong if turning a tagger or captioner back on in the settings leaves
+    its work waiting out the rest of a pause a failed load put on it. A
+    captioner that failed three times would wait until a restart."""
     with Vault(image_root=str(tmp_path)) as vault:
         tagging = vault._planner_work_finders[TaskType.TAGGER]
         backfill = vault._planner_work_finders[TaskType.TAG_PREDICTION_BACKFILL]
         tagging._paused_until = {"pixlstash_tagger": float("inf")}
         backfill._paused_until = float("inf")
+        captioning = vault._planner_work_finders[TaskType.DESCRIPTION]
+        captioning._failed_tries = {"florence2": 3, "joycaption": 3}
+        captioning._waits_until = dict.fromkeys(captioning._failed_tries, float("inf"))
+
+        # A finished download ends the wait of the plugin it was for.
+        vault.resume_tagging("florence2")
+        assert captioning._failed_tries == {"joycaption": 3}
+        assert captioning._waits_until == {"joycaption": float("inf")}
 
         vault.set_tagger_settings({"active_tag_plugin": "pixlstash_tagger"})
 
         assert (tagging._paused_until, backfill._paused_until) == ({}, 0.0)
+        assert (captioning._failed_tries, captioning._waits_until) == ({}, {})
 
 
 def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():

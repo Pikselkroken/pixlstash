@@ -160,6 +160,8 @@ class TagTask(BaseTask):
         if reset_generation is None and self._tag_resets is not None:
             reset_generation = self._tag_resets.current()
         self._reset_generation = reset_generation
+        # The pictures the tagger failed on, for the finder to leave out.
+        self._failed_picture_ids: list[int] = []
         # What the preload keeps (#2745): the image the full pass reads, already
         # reduced to it, and each picture's quality crop, already cut from the
         # original. The original itself is dropped once both are made.
@@ -624,6 +626,7 @@ class TagTask(BaseTask):
         return {
             "changed_count": len(changed),
             "changed": changed,
+            "deferred": self._failed_picture_ids,
         }
 
     def estimated_vram_mb(self) -> int:
@@ -1078,12 +1081,17 @@ class TagTask(BaseTask):
                 # model. The crop pass is always the built-in tagger, so the
                 # full pass's identity is the whole question.
                 crop_is_full_pass_model = full_pass == "pixlstash_tagger"
+                failed_paths: set[str] = set()
                 inference_start = time.perf_counter()
                 tag_results = active_workflow.tag_images(
                     image_paths,
                     preloaded_images=preloaded_images,
                     out_raw_scores=full_scores_by_path,
                     engine_override=self._engine_override,
+                    out_failed_paths=failed_paths,
+                )
+                self._failed_picture_ids = sorted(
+                    pic.id for path, pic in pic_by_path.items() if path in failed_paths
                 )
                 inference_s = time.perf_counter() - inference_start
                 logger.debug("Got tag results for %s images.", len(tag_results))

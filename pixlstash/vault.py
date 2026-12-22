@@ -2055,19 +2055,24 @@ class Vault:
             self._pixlstash_tagger_threshold_offset = float(threshold_offset)
         if self._engine:
             self._engine.set_tagger_settings(settings)
-        # A tagger turned back on, or set up anew, may load now.
+        # A tagger or captioner turned back on, or set up anew, may load now.
         self.resume_tagging()
 
     def resume_tagging(self, tagger: Optional[str] = None) -> None:
-        """End the pause a failed load put on tagging, and wake the planner.
+        """End the pause a failure put on tagging or captioning, and wake the planner.
 
-        Called when the tagger settings are saved and when a tagger's download
-        finishes, so the work starts then rather than when the pause runs out.
+        Called when the tagger settings, which hold the captioner's too, are
+        saved and when a plugin's download finishes, so the work starts then
+        rather than when the pause runs out.
 
         Args:
-            tagger: The tagger that may load now, or None for every tagger.
+            tagger: The plugin that may load now, or None for every one.
         """
-        for task_type in (TaskType.TAGGER, TaskType.TAG_PREDICTION_BACKFILL):
+        for task_type in (
+            TaskType.TAGGER,
+            TaskType.TAG_PREDICTION_BACKFILL,
+            TaskType.DESCRIPTION,
+        ):
             finder = self._planner_work_finders.get(task_type)
             if finder is not None:
                 finder.resume(tagger)

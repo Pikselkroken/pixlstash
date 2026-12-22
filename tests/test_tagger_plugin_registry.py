@@ -303,6 +303,63 @@ def test_a_plugin_that_cannot_load_fails_rather_than_finding_no_tags(monkeypatch
         workflow.tag_images(["/tmp/a.png"])
 
 
+@pytest.mark.parametrize("answers_none", [False, True])
+def test_one_picture_a_plugin_cannot_take_costs_the_others_nothing(
+    monkeypatch, answers_none
+):
+    """Wrong if one bad picture fails the batch: tagging with the plugin then
+    pauses for ten minutes, and the same batch fails again after that."""
+
+    class _Picky(_StubTagger):
+        def tag_images(self, image_paths, parameters, **_kwargs):
+            if "/tmp/bad.png" in image_paths and not answers_none:
+                raise ValueError("cannot take bad.png")
+            return {
+                path: None if "bad" in path else [TagResult(tag="cat")]
+                for path in image_paths
+            }
+
+    workflow = _workflow(monkeypatch, _Picky())
+    failed: set = set()
+    tags = workflow.tag_images(
+        ["/tmp/a.png", "/tmp/bad.png", "/tmp/c.png"], out_failed_paths=failed
+    )
+    assert tags == {"/tmp/a.png": ["cat"], "/tmp/c.png": ["cat"]}
+    assert failed == {"/tmp/bad.png"}
+
+    failed = set()
+    assert workflow.tag_images(["/tmp/bad.png"], out_failed_paths=failed) == {}
+    assert failed == {"/tmp/bad.png"}, "alone, it says nothing about the plugin"
+
+    # Every one of two or more: the plugin is at fault, not the pictures.
+    monkeypatch.setattr(
+        _Picky,
+        "tag_images",
+        lambda self, image_paths, **_kwargs: (
+            dict.fromkeys(image_paths) if answers_none else 1 / 0
+        ),
+    )
+    with pytest.raises(RuntimeError if answers_none else ZeroDivisionError):
+        workflow.tag_images(["/tmp/a.png", "/tmp/c.png"])
+
+
+def test_a_plugin_that_finds_the_gpu_full_is_not_asked_picture_by_picture(
+    monkeypatch,
+):
+    """Wrong if the error is swallowed: the task runner waits and tries again
+    on a full GPU, and the pictures are not at fault."""
+    calls = []
+
+    class _NoRoom(_StubTagger):
+        def tag_images(self, image_paths, parameters, **_kwargs):
+            calls.append(image_paths)
+            raise RuntimeError("CUDA out of memory")
+
+    with pytest.raises(RuntimeError, match="out of memory"):
+        _workflow(monkeypatch, _NoRoom()).tag_images(["/tmp/a.png", "/tmp/b.png"])
+    assert calls == [["/tmp/a.png", "/tmp/b.png"]]
+
+
 def test_a_missing_tagger_plugin_fails_rather_than_finding_no_tags(monkeypatch):
     """Wrong if a plugin that is gone reads as "no tags": the finder never
     pauses on it, and hands the same pictures out on every planner sweep."""
