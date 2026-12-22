@@ -2996,14 +2996,14 @@ def test_0165_clears_every_stored_metadata_hash():
         assert stored == [(None,)]
 
 
-# 0177 hands back the fixture's pictures, none of which was ever scanned.
+# 0172 hands back the fixture's pictures, none of which was ever scanned.
 _VALUES_RESET_AFTER_0156 |= {
     ("picture", "comfyui_models"),
     ("picture", "workflow_hash_version"),
 }
 
 
-def test_0177_hands_back_a_filed_picture_whose_generation_columns_are_empty():
+def test_0172_hands_back_a_filed_picture_whose_generation_columns_are_empty():
     """An A1111 picture was filed on its recipe with no prompt, model or LoRA
     stored. It is re-offered. One with any of the three stored, and one filed
     on no recipe, keep both markers."""
@@ -3064,10 +3064,10 @@ def test_0177_hands_back_a_filed_picture_whose_generation_columns_are_empty():
         }
 
 
-def test_0177_hands_back_a_never_scanned_picture_whose_columns_are_empty():
+def test_0172_hands_back_a_never_scanned_picture_whose_columns_are_empty():
     """A picture checked once without a hub has empty generation columns and
     no scan marker. With a hub, the scan skips columns that are not NULL, so
-    its models and prompt were never read; 0177 clears them. A picture scanned
+    its models and prompt were never read; 0172 clears them. A picture scanned
     on no recipe, such as a photo, keeps both markers."""
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
