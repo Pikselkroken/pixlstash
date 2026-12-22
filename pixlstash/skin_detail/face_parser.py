@@ -7,7 +7,9 @@ faces; the app's own skin-colour test calls brown and red hair skin, so it canno
 The network below is facexlib's ``parsing/bisenet.py`` and ``parsing/resnet.py`` (Apache-2.0, after
 zllrunning/face-parsing.PyTorch, MIT), trimmed to what inference reads: the auxiliary heads are kept so the
 weights load strictly, but only the main head runs. The weights are downloaded once into PixlStash's own model
-folder from facexlib's release, checked against their SHA-256 and loaded with ``weights_only``.
+folder from facexlib's release and checked against their SHA-256. They are in torch's format from before 1.6,
+which ``torch.load(weights_only=True)`` no longer reads (torch 2.16), so ``read_state_dict`` reads them: it runs
+no code from the file, the same promise ``weights_only`` makes.
 
 Imported only when a freckle layer fades to the hairline (``apply.parse_hair``): torch stays out of start-up.
 """
@@ -15,8 +17,8 @@ Imported only when a freckle layer fades to the hairline (``apply.parse_hair``):
 from __future__ import annotations
 
 import hashlib
-import io
 import os
+import stat
 import tempfile
 import threading
 import time
@@ -30,6 +32,10 @@ import torch.nn.functional as F
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.builtin_models import builtin_model_dir
+from pixlstash.utils.atomic_write import replace_file
+from pixlstash.utils.torch_checkpoint import read_state_dict
+
+from .colour import HairFinderError
 
 logger = get_logger(__name__)
 
@@ -220,7 +226,7 @@ def _download(path: str) -> None:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(body)
-        os.replace(partial, path)
+        replace_file(partial, path)
     except OSError:
         if os.path.exists(partial):
             os.remove(partial)
@@ -228,17 +234,28 @@ def _download(path: str) -> None:
 
 
 def _net() -> BiSeNet:
-    """The loaded parser, downloading it the first time. ValueError when it cannot be had."""
+    """The loaded parser, downloading it the first time. HairFinderError when it cannot be had."""
     if _NET:
         return _NET[0]
     if time.monotonic() < _FAILED.get("until", 0.0):
-        raise ValueError(f"the hair finder could not be loaded: {_FAILED['reason']}")
+        raise HairFinderError(
+            f"the hair finder could not be loaded: {_FAILED['reason']}"
+        )
     path = model_path()
     try:
         if not os.path.exists(path):
             _download(path)
-        with open(path, "rb") as fh:
-            weights = fh.read()
+        # Only a regular file, and never more than the cap: a pipe or a huge file under the parser's name would
+        # otherwise hang the read or fill the memory. One byte past the cap fails the hash below. Opened without
+        # waiting and checked on the open file, so a pipe swapped in after a check by path cannot hang the open.
+        fd = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0),
+        )
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise ValueError(f"{path} is not a regular file")
+            weights = fh.read(PARSER_MAX_BYTES + 1)
         got = hashlib.sha256(weights).hexdigest()
         if got != PARSER_SHA256:
             os.remove(path)
@@ -246,11 +263,13 @@ def _net() -> BiSeNet:
                 f"{path} has SHA-256 {got}, not the pinned {PARSER_SHA256}; it is deleted and downloaded again"
             )
         net = BiSeNet(19)
-        # Loaded from the bytes that were checked, not from the path again.
-        net.load_state_dict(
-            torch.load(io.BytesIO(weights), map_location="cpu", weights_only=True),
-            strict=True,
-        )
+        # Read from the bytes that were checked, not from the path again. A file the reader refuses raises
+        # CheckpointError, a ValueError.
+        state = {
+            key: torch.from_numpy(array)
+            for key, array in read_state_dict(weights).items()
+        }
+        net.load_state_dict(state, strict=True)
     except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
         _FAILED.update(until=time.monotonic() + RETRY_AFTER_FAILURE_S, reason=str(exc))
         logger.error(
@@ -260,7 +279,7 @@ def _net() -> BiSeNet:
             exc,
             RETRY_AFTER_FAILURE_S,
         )
-        raise ValueError(f"the hair finder could not be loaded: {exc}") from exc
+        raise HairFinderError(f"the hair finder could not be loaded: {exc}") from exc
     _NET.append(net.eval())
     return _NET[0]
 
@@ -273,7 +292,7 @@ def parse_hair(img, face, classes):
     forehead-to-chin height around it (False outside the square and off the picture; the square is black there).
 
     Only the part of the square inside the picture is scaled, both ways, so the memory used is the picture's,
-    however large the face. ValueError when the parser cannot be loaded or fails."""
+    however large the face. HairFinderError when the parser cannot be loaded or fails."""
     p = face.pts
     h = float(np.linalg.norm(p[10, :2] - p[152, :2]))
     c = (p[10, :2] + p[152, :2]) / 2 + (p[152, :2] - p[10, :2]) * 0.15
@@ -300,7 +319,7 @@ def parse_hair(img, face, classes):
                 prob = torch.softmax(net(torch.from_numpy(x)), 1)[0].numpy()
         except RuntimeError as exc:
             logger.error("Face parser failed on a %dx%d picture: %s", W, H, exc)
-            raise ValueError(f"the hair finder failed: {exc}") from exc
+            raise HairFinderError(f"the hair finder failed: {exc}") from exc
     keep = np.zeros(len(prob), bool)
     keep[list(classes)] = True
     # One channel is scaled back rather than all 19: the hair's margin over the likeliest other class, read at

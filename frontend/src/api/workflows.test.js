@@ -77,7 +77,14 @@ describe("workflowCoverUrl", () => {
 });
 
 describe("listWorkflowCards", () => {
-  const answer = { data: { cards: [], one_offs: 3, hidden: 2 } };
+  const answer = {
+    data: {
+      cards: [],
+      one_offs: 3,
+      hidden: 2,
+      successors: { "auto:retired": "auto:heir" },
+    },
+  };
 
   it("asks for the plain grid with no query at all", async () => {
     get.mockResolvedValue(answer);
@@ -111,12 +118,13 @@ describe("listWorkflowCards", () => {
     expect(get).toHaveBeenCalledWith("/workflows");
   });
 
-  it("hands back the counts, which are not the length of `cards`", async () => {
+  it("hands back the counts, which are not the length of `cards`, and the successors", async () => {
     get.mockResolvedValue(answer);
     expect(await listWorkflowCards()).toEqual({
       cards: [],
       one_offs: 3,
       hidden: 2,
+      successors: { "auto:retired": "auto:heir" },
     });
   });
 

@@ -2,6 +2,7 @@
 and on an upgrade from the pre-snapshots (v1.4.1) schema with real data."""
 
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -2231,6 +2232,28 @@ def downgrade() -> None:
 '''
 
 
+_FAILING_MIGRATION = '''"""Add a column, then fail (test fixture only)."""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "9999_fail_after_a_column"
+down_revision = "{head}"
+branch_labels = None
+depends_on = None
+__all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
+
+
+def upgrade() -> None:
+    op.add_column("project", sa.Column("half_applied", sa.Integer()))
+    raise RuntimeError("the step after the column failed")
+
+
+def downgrade() -> None:
+    op.drop_column("project", "half_applied")
+'''
+
+
 def _database_at_head_with_a_character_in_a_project(db_path):
     """Upgrade *db_path* to head and give it one valid character -> project row."""
     result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", MIGRATIONS_DIR)
@@ -2247,10 +2270,13 @@ def _database_at_head_with_a_character_in_a_project(db_path):
 
 
 @contextlib.contextmanager
-def _migration_tree_that_breaks_a_foreign_key(db_path):
-    """A copy of the real migration tree with one FK-breaking migration on top."""
-    with contextlib.closing(sqlite3.connect(db_path)) as conn:
-        head = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+def _migration_tree_with(source):
+    """A copy of the real migration tree with the migration *source* on top."""
+    from alembic.script import ScriptDirectory
+
+    head = ScriptDirectory(
+        os.path.join(MIGRATIONS_DIR, "migrations")
+    ).get_current_head()
 
     with tempfile.TemporaryDirectory() as tree:
         shutil.copytree(
@@ -2262,11 +2288,11 @@ def _migration_tree_that_breaks_a_foreign_key(db_path):
             os.path.join(tree, "alembic.ini"),
         )
         with open(
-            os.path.join(tree, "migrations", "versions", "9999_break_a_foreign_key.py"),
+            os.path.join(tree, "migrations", "versions", "9999_on_top.py"),
             "w",
             encoding="utf-8",
         ) as handle:
-            handle.write(_BREAKING_MIGRATION.format(head=head))
+            handle.write(source.format(head=head))
         yield tree
 
 
@@ -2287,7 +2313,7 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
         db_path = os.path.join(tmp, "vault.db")
         _database_at_head_with_a_character_in_a_project(db_path)
 
-        with _migration_tree_that_breaks_a_foreign_key(db_path) as tree:
+        with _migration_tree_with(_BREAKING_MIGRATION) as tree:
             config = Config(os.path.join(tree, "alembic.ini"))
             config.set_main_option("script_location", os.path.join(tree, "migrations"))
             config.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
@@ -2325,6 +2351,48 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
             )
 
 
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "new"])
+def test_a_migration_that_fails_part_way_leaves_no_schema_change_behind(existing):
+    """A schema change made before a run fails must be rolled back with it.
+
+    Otherwise the next start runs the same migration on a half-changed schema
+    and fails at the statement that already went through, on every start.
+    Only a data change makes the SQLite driver open a transaction, so the run
+    under test changes only the schema before it fails. A new library runs
+    every migration, so its failure comes after many that succeeded.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    from pixlstash.database import create_configured_engine
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        if existing:
+            _database_at_head_with_a_character_in_a_project(db_path)
+
+        with _migration_tree_with(_FAILING_MIGRATION) as tree:
+            config = Config(os.path.join(tree, "alembic.ini"))
+            config.set_main_option("script_location", os.path.join(tree, "migrations"))
+
+            engine = create_configured_engine(db_path)
+            try:
+                with engine.connect() as conn:
+                    if existing:
+                        # As database._run_migrations hands an existing library
+                        # over: inspected, with its transaction left open.
+                        conn.exec_driver_sql("SELECT 1")
+                    config.attributes["connection"] = conn
+                    with pytest.raises(RuntimeError, match="the step after the column"):
+                        command.upgrade(config, "head")
+            finally:
+                engine.dispose()
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(project)")}
+        assert "half_applied" not in columns, "the failed run's column was committed"
+
+
 def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
     """The guard must not be gated on enforcement having been on.
 
@@ -2339,7 +2407,7 @@ def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
         db_path = os.path.join(tmp, "vault.db")
         _database_at_head_with_a_character_in_a_project(db_path)
 
-        with _migration_tree_that_breaks_a_foreign_key(db_path) as tree:
+        with _migration_tree_with(_BREAKING_MIGRATION) as tree:
             result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", tree)
 
         assert result.returncode != 0, (
@@ -2562,6 +2630,7 @@ def _schema_and_rows(conn, known=None):
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
+_COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -2916,3 +2985,93 @@ def test_0165_clears_every_stored_metadata_hash():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             stored = conn.execute("SELECT metadata_hash FROM picture").fetchall()
         assert stored == [(None,)]
+
+
+def _freckle_layer_json(draw):
+    """A saved freckle layer around a drawing rule, complete enough for apply.check_layer."""
+    from pixlstash.skin_detail import (
+        apply as A,
+        layers as L,
+    )  # heavy: the face model loads on import
+
+    return json.dumps(
+        dict(
+            kind="freckles",
+            schema=A.LAYER_SCHEMA,
+            draw=draw,
+            seeds={"nose": 1, "face": 2, "face_thin": 3, "map_thin": 4},
+            map={"sha256": "test-sha", "master_blur_map_px": 1.0},
+            **L.FRECKLE_PRESETS["subtle"],
+        )
+    )
+
+
+def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
+    """A freckle layer saved with the nose rules (nose_fit, underside, part_share, the old density) is rewritten
+    to today's shape and draws again, keeping its own by_skin. A layer already in today's shape, a mole layer
+    and a row that is not JSON are left as they were."""
+    from pixlstash.skin_detail import (
+        apply as A,
+        layers as L,
+    )  # heavy: the face model loads on import
+
+    today = L.default_rule("freckles")
+    old = copy.deepcopy(today)
+    del old["by_skin"]
+    old["nose_fit"] = {
+        "density": {"bridge": 1.05, "tip": 1.0},
+        "size": {"bridge": 1.18, "tip": 1.0},
+        "by_skin": 0.8,
+    }
+    old["underside"] = {"density": 0.59, "share": 0.52}
+    parts = old["nose_scatter"].pop("parts")
+    old["nose_scatter"]["part_share"] = {p: 1.0 for p in parts}
+    del old["measured"]["density"]["regular_mm"]
+    old["measured"]["density"]["coef"] = [
+        c + 0.1 for c in old["measured"]["density"]["coef"]
+    ]
+    with pytest.raises(ValueError, match="not shaped like"):
+        A.check_layer(json.loads(_freckle_layer_json(old)))
+
+    kept = {
+        "current": ("freckles", _freckle_layer_json(today)),
+        "moles": ("moles", json.dumps({"kind": "moles", "moles": []})),
+        "broken": ("freckles", "not json"),
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "skin_detail_layer",
+                name="old",
+                kind="freckles",
+                layer_json=_freckle_layer_json(old),
+            )
+            for name, (kind, text) in kept.items():
+                insert_minimal_row(
+                    conn, "skin_detail_layer", name=name, kind=kind, layer_json=text
+                )
+            conn.execute(
+                "UPDATE alembic_version "
+                "SET version_num = '0171_add_tagger_adds_to_captions'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = dict(conn.execute("SELECT name, layer_json FROM skin_detail_layer"))
+
+    layer = json.loads(rows.pop("old"))
+    A.check_layer(layer)
+    assert layer["draw"]["by_skin"] == 0.8
+    assert "nose_fit" not in layer["draw"] and "underside" not in layer["draw"]
+    assert layer["draw"]["nose_scatter"]["parts"] == parts
+    assert layer["draw"]["measured"]["density"] == today["measured"]["density"]
+    assert rows == {name: text for name, (_, text) in kept.items()}

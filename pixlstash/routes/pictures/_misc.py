@@ -68,7 +68,6 @@ from pixlstash.utils.query.predicate_filter import (
     numeric_id,
 )
 
-from ._crud import scrapheap_pictures
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
@@ -349,6 +348,21 @@ def register_routes(router, server):
         # the historical behaviour; when false, outputs skip the stack but still
         # inherit the source's set/project/face associations.
         stack = bool(payload.get("stack", True))
+        if name == skin_detail_service.PLUGIN_NAME:
+            people = parameters.get("people")
+            if not isinstance(people, str):
+                # The object form is measured as the text it is kept as.
+                try:
+                    people = json.dumps(people) if people is not None else ""
+                except (TypeError, ValueError, RecursionError) as exc:
+                    raise HTTPException(
+                        status_code=422, detail="The people setting is not valid JSON."
+                    ) from exc
+            if len(people) > skin_detail_service.MAX_PEOPLE_TEXT:
+                raise HTTPException(
+                    status_code=422,
+                    detail="The people setting is too long to draw.",
+                )
 
         raw_captions = payload.get("captions")
         captions: list[str] | None = None
@@ -375,24 +389,13 @@ def register_routes(router, server):
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=f"Plugin failed: {exc}")
         if name == skin_detail_service.PLUGIN_NAME:
-            # One result per original: the new one replaces the earlier ones,
-            # which go to the Scrapheap (one undoable move).
-            replaced = skin_detail_service.take_over_renders(
+            skin_detail_service.record_renders(
                 server,
                 picture_ids,
                 result.get("output_picture_ids") or [],
                 result.get("created_picture_ids") or [],
-                allowed=scope_allowed,
+                people=skin_detail_service.people_text(parameters.get("people")),
             )
-            moved, kept = (
-                scrapheap_pictures(server, request, replaced) if replaced else ([], [])
-            )
-            if kept:
-                logger.info(
-                    "Skin detail: earlier results %s are in a locked set and stay",
-                    kept,
-                )
-            result["replaced_picture_ids"] = moved
         return result
 
     @router.get(

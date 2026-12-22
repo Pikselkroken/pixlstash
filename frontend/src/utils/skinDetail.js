@@ -3,10 +3,6 @@
 
 import { SET_COLORS } from "./setAppearance";
 
-/** Whether the app offers Skin detail at all. Off for v2.1.0: it is not ready. The Edit tab section, the Filters
- * entry, the Studio Finish step and the Guide entry all follow this; the server side is left as it is. */
-export const SKIN_DETAIL = false;
-
 /** The layer kinds, in the order the Add layer menu lists them. */
 export const SKIN_KINDS = ["moles", "freckles", "blemishes"];
 
@@ -154,4 +150,17 @@ export function changedLayerIds(saved, current) {
   return Object.keys(current ?? {})
     .filter((id) => Number(current[id]) !== Number(saved?.[id]))
     .map(Number);
+}
+
+/**
+ * A short name for each version in a comparison: "Original", then "Try 1", "Try 2" in the order they were made.
+ * @param {Array<{picture_id: number}>} versions - in the order they were made.
+ * @param {number|null} originalId
+ * @returns {Map<number, string>} picture id to name.
+ */
+export function versionNames(versions, originalId) {
+  let tries = 0;
+  return new Map(
+    versions.map(({ picture_id: id }) => [id, id === originalId ? "Original" : `Try ${(tries += 1)}`]),
+  );
 }

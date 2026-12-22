@@ -66,6 +66,12 @@
         "to": "ffmpeg"
       }
     ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "resetAdHocDarwinSignature": true
+    },
     "win": {
       "target": [
         "nsis"

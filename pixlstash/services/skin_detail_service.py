@@ -10,6 +10,7 @@ checks which person, set and layer a request names.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import functools
 import hashlib
@@ -36,10 +37,13 @@ from pixlstash.db_models.skin_detail import (
 from pixlstash.db_models.skin_detail_render import SkinDetailRender
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import studio_db
+from pixlstash.services.edit_selection import Selection, render_mask
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import paint as P
 from pixlstash.skin_detail import skin_map as SM
+from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.skin_detail.layers import (
     BLEMISH_LIMITS,
@@ -380,7 +384,8 @@ def fit(lm: A.FaceLandmarks) -> G.Face:
     try:
         return G.fit_face(lm.lm68, lm.lm106, None)
     except FIT_ERRORS as exc:
-        raise ValueError(f"This face cannot be fitted: {exc}") from exc
+        logger.warning("Skin detail: face %s cannot be fitted: %s", lm.ref, exc)
+        raise ValueError("This face cannot be fitted.") from exc
 
 
 def person_face(session: Session, picture_id: int, character_id: int, face_id=None):
@@ -519,7 +524,7 @@ def _character_hairline(path, sources):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(temp, "x", encoding="utf-8") as saved:
                 saved.write(str(row))
-            os.replace(temp, path)
+            replace_file(temp, path)
         except OSError as exc:
             logger.warning("Skin detail: cannot save hairline %s: %s", path, exc)
             with suppress(OSError):
@@ -776,6 +781,12 @@ def _stack(person: dict, choice: Optional[dict]) -> list[tuple[int, A.StackEntry
                 raise ValueError(
                     f"The freckle map of layer {key} is missing from the vault."
                 ) from exc
+            except ValueError as exc:
+                # The error names the map's path on the server, so only the log gets it.
+                logger.error("Skin detail: layer %s's map is refused: %s", key, exc)
+                raise ValueError(
+                    f"The freckle map of layer {key} is damaged or was changed on disk."
+                ) from exc
         layer = lay["layer"]
         if key in drafts:
             layer = _drafted(layer, drafts[key], choice.get("avoid") or [])
@@ -830,19 +841,79 @@ def draw_people(
         stack = _stack(person, chosen[key])
         for reason in person["unfitted"]:
             messages.append(f"A face of {person['name']} was left as it was: {reason}")
-        if not stack or not person["faces"]:
+        if not person["faces"]:
             continue
-        out, report = A.apply(
-            out, person["faces"], [entry for _, entry in stack], cache=DRAW_CACHE
-        )
-        drawn += len(report.drawn)
-        if report.drawn:
-            layer_ids.update(lid for lid, _ in stack)
-        for skipped in report.skipped:
-            messages.append(
-                f"A face of {person['name']} was left as it was: {skipped['reason']}"
+        if stack:
+            out, report = A.apply(
+                out,
+                person["faces"],
+                [entry for _, entry in stack],
+                cache=DRAW_CACHE,
+                original=img_bgr,
             )
+            drawn += len(report.drawn)
+            if report.drawn:
+                layer_ids.update(lid for lid, _ in stack)
+            for skipped in report.skipped:
+                messages.append(
+                    f"A face of {person['name']} was left as it was: {skipped['reason']}"
+                )
+        paint = (chosen[key] or {}).get("paint")
+        if (
+            paint
+            and not (isinstance(paint, dict) and paint.get("hidden"))
+            and person["faces"]
+        ):
+            out, reason = _painted(out, img_bgr, person, chosen[key])
+            if reason is not None:
+                messages.append(
+                    f"The body freckles of {person['name']} were left out: {reason}"
+                )
     return out, drawn, messages, sorted(layer_ids)
+
+
+def _painted(out, img_bgr, person, choice):
+    """(out with the body freckles of one person (``choice["paint"]``: ``{"layer_id", "selection"}``, a Mark where
+    selection) filled in, in the look of that freckle layer as the chosen set draws it (its strength and unsaved
+    settings), or at its strength in another of the person's sets; None, or the fixed reason the freckles were left
+    out). A face that cannot be fitted or measured leaves out as it was, as ``A.apply`` leaves such a face. ValueError
+    for a layer that is not one of the person's freckle layers in a set, or a selection that does not parse."""
+    paint = choice["paint"]
+    if not isinstance(paint, dict):
+        raise ValueError("paint must be an object with layer_id and selection.")
+    key = str(paint.get("layer_id"))
+    found = None
+    for s in sorted(person["sets"], key=lambda s: s["set_id"] != choice.get("set_id")):
+        found = next((lay for lay in s["layers"] if str(lay["layer_id"]) == key), None)
+        if found is not None:
+            break
+    if found is None or found["kind"] != "freckles":
+        raise ValueError(f"Layer {key} is not one of this person's freckle layers.")
+    selection = Selection.model_validate(paint.get("selection") or {})
+    marked = render_mask(selection, img_bgr[..., ::-1]).astype(np.float32) / 255.0
+    layer = found["layer"]
+    drafts = choice.get("layers") or {}
+    if key in drafts:
+        layer = _drafted(layer, drafts[key], [])
+    strength = float((choice.get("strengths") or {}).get(key, found["strength"]))
+    A.check_strength("freckles", strength)
+    lm = person["faces"][0]
+    try:
+        face = G.fit_face(lm.lm68, lm.lm106)
+        s_face = A.face_blur(img_bgr, face, layer["draw"]["face_blur"])
+        tone = A.freckle_tone(img_bgr, face, layer["draw"], DRAW_CACHE)
+    except (ValueError, np.linalg.LinAlgError, cv2.error) as exc:
+        logger.warning(
+            "Skin detail: body freckles of %s left out, face %s (bbox %s) cannot "
+            "be fitted or measured: %s",
+            person["name"],
+            lm.ref,
+            lm.bbox,
+            exc,
+        )
+        return out, A.skip_reason(exc)
+    out, _n = P.draw_filled(out, img_bgr, face, layer, marked, strength, s_face, tone)
+    return out, None
 
 
 def add_layer_row(
@@ -897,8 +968,10 @@ def new_freckle_map(image_root: str, character_id: int, seed: int):
 
 # ---- results and their originals ---------------------------------------------------------------------------------
 
-# The built-in plugin's name: a run of it draws on the original and replaces the earlier result.
+# The built-in plugin's name: a run of it draws on the original.
 PLUGIN_NAME = "skin_detail"
+# The longest people spec kept with a result (Mark where selections hold up to 20,000 points).
+MAX_PEOPLE_TEXT = 1_000_000
 
 
 def _live_originals(session: Session, picture_ids: list[int]) -> dict[int, int]:
@@ -928,44 +1001,82 @@ def originals_of(server, picture_ids: list[int]) -> list[int]:
 
 
 def original_view(server, picture_id: int) -> dict[str, Any]:
-    """``{original_id, format}`` of the picture a skin-detail result was drawn on; both None for any other picture."""
+    """``{original_id, format, people}`` of the picture a skin-detail result was drawn on, and the people spec it was
+    drawn with; all None for any other picture."""
 
     def fetch(session: Session):
         oid = _live_originals(session, [picture_id]).get(picture_id)
         if oid is None:
-            return {"original_id": None, "format": None}
-        return {"original_id": oid, "format": session.get(Picture, oid).format}
+            return {"original_id": None, "format": None, "people": None}
+        row = session.get(SkinDetailRender, picture_id)
+        people = _kept_people(picture_id, row.people_json if row else None)
+        return {
+            "original_id": oid,
+            "format": session.get(Picture, oid).format,
+            "people": people,
+        }
 
     return studio_db.run_read(server.vault, fetch)
 
 
-def take_over_renders(
+def _kept_people(picture_id: int, people_json: Optional[str]) -> Optional[dict]:
+    """The people spec kept with a result, or None when there is none or it cannot be read."""
+    if not people_json:
+        return None
+    try:
+        return json.loads(people_json)
+    except (ValueError, RecursionError) as exc:
+        logger.warning(
+            "Skin detail: result %s has an unreadable people spec, shown as none: %s",
+            picture_id,
+            exc,
+        )
+        return None
+
+
+def people_text(value: Any) -> Optional[str]:
+    """The plugin's ``people`` parameter as JSON text to keep with a result: an object keyed by person id, sent as
+    text or as an object. None for an empty value (each person's first set) and for anything else, which is
+    logged and not kept, so a result's ``original`` never serves what it cannot read back."""
+    if value is None or value == "" or value == {}:
+        return None
+    try:
+        people = json.loads(value) if isinstance(value, str) else value
+        # Compact, as the client sends it: a spec the routes accepted at the limit must not outgrow it here.
+        text = json.dumps(people, separators=(",", ":"))
+    except (ValueError, TypeError, RecursionError) as exc:
+        logger.warning(
+            "Skin detail: a run's people parameter is not JSON and is not kept: %s", exc
+        )
+        return None
+    if not isinstance(people, dict) or len(text) > MAX_PEOPLE_TEXT:
+        logger.warning(
+            "Skin detail: a run's people parameter is not an object of at most %d characters and is not kept",
+            MAX_PEOPLE_TEXT,
+        )
+        return None
+    return text
+
+
+def record_renders(
     server,
     originals: list[int],
     outputs: list[int],
     created: list[int],
-    allowed: Optional[set[int]] = None,
-) -> list[int]:
-    """Record each new result against its original, and return the earlier results it replaces.
+    people: Optional[str] = None,
+) -> None:
+    """Record each new result against its original. Earlier results of the same original are kept: only the person
+    decides which versions go (the Lightbox's comparison lists them, see ``versions_view``).
 
     Args:
         originals: the pictures the run drew on, in order.
         outputs: the run's output picture per original (the original itself when nothing was drawn).
         created: the outputs that are new pictures.
-        allowed: the picture ids the caller may change, or None for all. An earlier result outside them is kept.
-
-    Returns:
-        The earlier results of those originals that are not in the Scrapheap, for the caller to move there. Nothing
-        is replaced for an original the run left unchanged, or whose output is an existing picture that is not one
-        of its results.
+        people: the run's people spec (JSON text), kept with each new result so the Edit tab shows it again.
     """
     created_ids = set(created)
-    # A picture named twice in one run (a result and its original) gives the same output twice: it is recorded
-    # once, and no output of this run replaces another.
-    this_run = set(outputs)
 
-    def write(session: Session) -> list[int]:
-        replaced: list[int] = []
+    def write(session: Session) -> None:
         for original, output in zip(originals, outputs):
             if output == original:
                 continue
@@ -973,32 +1084,124 @@ def take_over_renders(
             if row is None:
                 if output not in created_ids:
                     continue
-                session.add(SkinDetailRender(picture_id=output, original_id=original))
-                session.flush()
+                row = SkinDetailRender(picture_id=output, original_id=original)
             elif row.original_id != original:
                 continue
-            earlier = session.exec(
-                select(SkinDetailRender.picture_id)
-                .join(Picture, Picture.id == SkinDetailRender.picture_id)
-                .where(SkinDetailRender.original_id == original)
-                .where(SkinDetailRender.picture_id.notin_(this_run))
-                .where(SkinDetailRender.picture_id.notin_(replaced))
-                .where(Picture.deleted == False)  # noqa: E712
-            ).all()
-            kept = [
-                pid for pid in earlier if allowed is not None and pid not in allowed
-            ]
-            if kept:
-                logger.info(
-                    "Skin detail: earlier results %s of picture %s are outside the token's scope and kept",
-                    kept,
-                    original,
-                )
-            replaced.extend(pid for pid in earlier if pid not in kept)
+            row.people_json = people
+            session.add(row)
+            # A picture named twice in one run gives the same output twice: the second finds the first's row.
+            session.flush()
         session.commit()
-        return replaced
 
-    replaced = studio_db.run_write(server.vault, write)
-    if replaced:
-        logger.info("Skin detail: new results replace earlier results %s", replaced)
-    return replaced
+    studio_db.run_write(server.vault, write)
+
+
+def versions_view(server, picture_id: int) -> dict[str, Any]:
+    """``{original_id, stack_id, versions}``: the pictures in *picture_id*'s stack made from the same original, the original
+    first and then the results in the order they were made, each ``{picture_id}``. No versions for a picture outside a
+    stack; a picture in the Scrapheap is not listed."""
+
+    def fetch(session: Session):
+        pic = session.get(Picture, picture_id)
+        row = session.get(SkinDetailRender, picture_id)
+        original_id = row.original_id if row else picture_id
+        if pic is None or pic.stack_id is None:
+            return {"original_id": None, "stack_id": None, "versions": []}
+        rows = session.exec(
+            select(Picture.id)
+            .outerjoin(SkinDetailRender, SkinDetailRender.picture_id == Picture.id)
+            .where(Picture.stack_id == pic.stack_id)
+            .where(Picture.deleted == False)  # noqa: E712
+            .where(
+                (Picture.id == original_id)
+                | (SkinDetailRender.original_id == original_id)
+            )
+            .order_by(Picture.id != original_id, Picture.id)
+        ).all()
+        return {
+            "original_id": original_id,
+            "stack_id": pic.stack_id,
+            "versions": [{"picture_id": pid} for pid in rows],
+        }
+
+    return studio_db.run_read(server.vault, fetch)
+
+
+def then_on_outputs(
+    server, pinned_server, source_id: int, output_ids: list[int], spec: dict
+) -> list[int]:
+    """Detail face's "Then apply the skin detail again": draw *spec* on each new output of a run on *source_id*,
+    as a skin-detail result over it, so the output stays the picture underneath and its result stays live.
+
+    The outputs' own faces are not found yet when a run's pictures are imported, so each output of the source's
+    size gets the source's face rows first (Detail face keeps the face where it was). An output of another size
+    is left as it is, and logged. Returns the results made. Nothing here fails the run: a refusal is logged.
+    """
+    from pixlstash.image_plugins.service import (
+        _copy_source_faces,
+    )  # the plugin module imports this one
+    from pixlstash.services import plugin_service
+
+    try:
+        size = picture_bgr(pinned_server, source_id)[1].shape[:2]
+        same = [
+            pid
+            for pid in output_ids
+            if picture_bgr(pinned_server, pid)[1].shape[:2] == size
+        ]
+    except (LookupError, ValueError) as exc:
+        logger.warning(
+            "Skin detail: could not read picture %s or its outputs %s to draw the skin detail again: %s",
+            source_id,
+            output_ids,
+            exc,
+        )
+        return []
+    other = sorted(set(output_ids) - set(same))
+    if other:
+        logger.warning(
+            "Skin detail: outputs %s of picture %s are another size, so the skin detail is not drawn on them",
+            other,
+            source_id,
+        )
+    if not same:
+        return []
+    people = people_text(spec)
+    if people is None:
+        # The plugin reads no spec as each person's first set, which is not what the source was drawn with.
+        logger.warning(
+            "Skin detail: the people spec of picture %s is empty or cannot be kept, so outputs %s stay without it",
+            source_id,
+            same,
+        )
+        return []
+    try:
+        _copy_source_faces(pinned_server, [source_id] * len(same), same, same)
+        result = asyncio.run(
+            plugin_service.run_plugin_on_pictures(
+                server, PLUGIN_NAME, same, {"people": people}
+            )
+        )
+        record_renders(
+            pinned_server,
+            same,
+            result.get("output_picture_ids") or [],
+            result.get("created_picture_ids") or [],
+            people=people,
+        )
+    except Exception as exc:  # the run's pictures are in; this step must not take the import down with it
+        logger.error(
+            "Skin detail: drawing the skin detail again on outputs %s of picture %s failed; they stay without it: %s",
+            same,
+            source_id,
+            exc,
+            exc_info=True,
+        )
+        return []
+    made = list(result.get("created_picture_ids") or [])
+    logger.info(
+        "Skin detail: drew the skin detail again on outputs %s as results %s",
+        same,
+        made,
+    )
+    return made

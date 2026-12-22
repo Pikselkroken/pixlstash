@@ -52,6 +52,7 @@ import {
 } from "../stores/useViewStore";
 
 const LIKENESS_GROUPS_SORT_KEY = "LIKENESS_GROUPS";
+const RANDOM_SORT_KEY = "RANDOM";
 const GRID_LOAD_NOTICE_KEY = "grid-load-failed";
 
 /**
@@ -113,6 +114,7 @@ export function useGridFetch(
     collapseStackImages,
     mapGridImages,
     syncExpandAllStacksFromFetchedImages,
+    reloadStackMembers,
     refreshExpandedStacksAfterFetch,
     resetThumbnailState,
     triggerNewImageHighlight,
@@ -229,6 +231,7 @@ export function useGridFetch(
       searchQuery: searchStore.searchQuery ?? "",
       selectedSort: sortStore.selectedSort ?? "",
       selectedDescending: sortStore.selectedDescending ?? null,
+      randomSeed: sortStore.randomSeed ?? null,
       stackThreshold: sortStore.stackThreshold ?? null,
       mediaTypeFilter: filterStore.mediaTypeFilter ?? "all",
       impossibleSources: filterStore.impossibleSources ?? [],
@@ -450,6 +453,9 @@ export function useGridFetch(
     } else {
       if (sortStore.selectedSort && sortStore.selectedSort.trim()) {
         params.append("sort", sortStore.selectedSort.trim());
+      }
+      if (getActiveSortKey() === RANDOM_SORT_KEY) {
+        params.append("sort_seed", String(sortStore.randomSeed));
       }
       if (typeof sortStore.selectedDescending === "boolean") {
         params.append(
@@ -679,7 +685,12 @@ export function useGridFetch(
     let sortedFetchStartedAt = 0;
     const selectionParams = new URLSearchParams();
     _appendSelectionParams(selectionParams);
-    const foldsStacks = !selectionParams.has("only_deleted");
+    // The Scrapheap and the Random sort list every stack member, so the grid
+    // must not fold them (#3822). A search ignores the sort and still folds.
+    const hasSearchQuery = !!searchStore.searchQuery?.trim();
+    const foldsStacks =
+      !selectionParams.has("only_deleted") &&
+      !(activeSortKey === RANDOM_SORT_KEY && !hasSearchQuery);
     const fetchPhaseTimings = {
       countMs: null,
       placeholderMs: null,
@@ -698,7 +709,13 @@ export function useGridFetch(
     // that it is not affected by the gridVersion watcher clearing it later.
     // A debounced call brings the intent it was asked with (`preserveScroll`).
     const fetchStartedWithPreserveScroll =
-      options?.preserveScroll === true || preserveScrollOnNextFetch.value;
+      !options?.swapImages &&
+      (options?.preserveScroll === true || preserveScrollOnNextFetch.value);
+    // A new sort keeps the old pictures until the new order has arrived, and
+    // swaps it in itself: `swapImages(apply)` runs `apply` and owns the scroll
+    // position, so nothing here moves the view for it.
+    const swapImages = options?.swapImages ?? null;
+    const keepsGrid = fetchStartedWithPreserveScroll || swapImages !== null;
     let scrollAnchor = null;
     const fetchKey = buildGridFetchKey();
     if (
@@ -1055,8 +1072,13 @@ export function useGridFetch(
           sortStore.selectedSimilarityCharacter
             ? `&reference_character_id=${encodeURIComponent(sortStore.selectedSimilarityCharacter)}`
             : "";
+        // The Random sort keeps one order across pages only with its seed.
+        const _seedSuffix =
+          _sort?.toUpperCase() === RANDOM_SORT_KEY
+            ? `&sort_seed=${encodeURIComponent(sortStore.randomSeed)}`
+            : "";
         const _sortSuffix = _sort
-          ? `&sort=${encodeURIComponent(_sort)}&descending=${_desc}${_refCharSuffix}`
+          ? `&sort=${encodeURIComponent(_sort)}&descending=${_desc}${_refCharSuffix}${_seedSuffix}`
           : "";
         // Build character/set + project filter params for count and stream URLs.
         const _charP = new URLSearchParams();
@@ -1272,7 +1294,7 @@ export function useGridFetch(
         // is looking at and refills it from the top, and on a large library
         // a few stacks in a row kept it blank for minutes.
         if (
-          fetchStartedWithPreserveScroll &&
+          keepsGrid &&
           allGridImages.value.some((img) => img?.id != null)
         ) {
           fetchMode = "stream-in-place";
@@ -1661,6 +1683,7 @@ export function useGridFetch(
         return { success: true, fetchMode, error: null };
       }
 
+      await reloadStackMembers(images);
       if (fetchAllGridImages.lastRequestId !== requestId) {
         if (isSortedFetch && options?.showProgress === true)
           completeSmartScoreProgress(loadId, 0, false);
@@ -1717,6 +1740,10 @@ export function useGridFetch(
         // result and apply it once the lightbox closes.
         pendingGridImages.value = newImages;
         pendingLightboxGridRefresh.value = true;
+      } else if (swapImages) {
+        swapImages(() => {
+          allGridImages.value = newImages;
+        });
       } else {
         allGridImages.value = newImages;
       }
@@ -1758,7 +1785,7 @@ export function useGridFetch(
         cols,
         _viewportItemCount1 || divisibleViewWindow.value || cols,
       );
-      if (!fetchStartedWithPreserveScroll) {
+      if (!keepsGrid) {
         // Normal (non-preserve) fetch: jump to top so thumbnails load from index 0.
         visibleStart.value = 0;
         visibleEnd.value = Math.min(newImages.length, windowCount);
@@ -1812,10 +1839,14 @@ export function useGridFetch(
             handler: () => fetchAllGridImages({ force: true }),
           },
         });
-      } else if (!lightboxOpen.value && fetchMode !== "stream-in-place") {
+      } else if (
+        !lightboxOpen.value &&
+        (fetchMode !== "stream-in-place" || swapImages)
+      ) {
         // Don't wipe the grid on a transient error while the lightbox is open -
         // the user would see the grid flash empty behind the lightbox. An
-        // in-place reread keeps the cards it never replaced.
+        // in-place reread keeps the cards it never replaced, except after a new
+        // sort: they are in the old order, which the toolbar no longer says.
         allGridImages.value = [];
       }
       lastFetchError.value = { key: fetchKey, at: Date.now() };
