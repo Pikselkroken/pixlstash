@@ -654,6 +654,11 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   orientations in boxes, EXIF and XMP, damaged files), and by a one-off run
   over the 312 test files in the libheif and libavif sources, which all
   agreed with Pillow. Checked on x86-64 Linux only.
+- Step A's `clip_prepare_files` and `clip_prepare_frames`, with
+  `libpixlstash.Cancel`: CLIP's input and the dHash from one decode, equal
+  to the task's Python on every format (`libpixlstash/tests/test_prepare.py`).
+  A file that cannot be read raises an `OSError` with its `errno` (and
+  `winerror` on Windows), which the unprocessable-image registry reads.
 - Not done:
   - GPU execution providers for the Rust sessions.
   - The other models, and video frames for the tagger.

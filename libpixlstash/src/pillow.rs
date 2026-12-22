@@ -1,8 +1,8 @@
 //! Pillow's resampling, as `Image.resize` does it for 8-bit images.
 //!
 //! A port of `src/libImaging/Resample.c` from Pillow 13.0.0, with the
-//! nearest-neighbour scaling of `Geometry.c` and the alpha premultiplication of
-//! `Convert.c`. Pillow carries this notice:
+//! nearest-neighbour scaling of `Geometry.c`, and the alpha premultiplication
+//! and RGB to grey conversion of `Convert.c`. Pillow carries this notice:
 //!
 //! > The Python Imaging Library (PIL) is Copyright © 1997-2011 by Secret Labs
 //! > AB, Copyright © 1995-2011 by Fredrik Lundh and contributors. Pillow is
@@ -400,6 +400,16 @@ pub fn resize_nearest<'a>(
 fn muldiv255(a: u32, b: u32) -> u8 {
     let tmp = a * b + 128;
     (((tmp >> 8) + tmp) >> 8) as u8
+}
+
+/// One row of RGB pixels appended to `out` as grey, as Pillow's
+/// `convert("L")` makes it (`rgb2l`): ITU-R 601-2 luma in 16-bit fixed
+/// point, rounded.
+pub(crate) fn rgb_row_to_grey(row: &[u8], out: &mut Vec<u8>) {
+    out.extend(row.chunks_exact(3).map(|p| {
+        let l = u32::from(p[0]) * 19595 + u32::from(p[1]) * 38470 + u32::from(p[2]) * 7471;
+        ((l + 0x8000) >> 16) as u8
+    }));
 }
 
 /// RGBA to Pillow's premultiplied RGBa (`rgbA2rgba`), in place.

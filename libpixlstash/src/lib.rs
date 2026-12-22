@@ -23,6 +23,7 @@
 
 #[cfg(feature = "native")]
 mod avif;
+mod batch;
 pub mod bmp;
 #[cfg(feature = "onnx")]
 pub mod chain;
@@ -35,6 +36,7 @@ pub mod image;
 pub mod opencv;
 pub mod orient;
 pub mod pillow;
+pub mod prepare;
 pub mod preprocess;
 #[cfg(feature = "python")]
 pub mod python;

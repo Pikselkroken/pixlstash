@@ -22,17 +22,19 @@ use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::create_exception;
-use pyo3::exceptions::{PyMemoryError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyMemoryError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-use crate::chain::{ChainError, ClipImage, Wd14, guarded, panic_message};
+use crate::batch::panic_message;
+use crate::chain::{ChainError, ClipImage, Wd14, guarded};
 use crate::decode::DecodeError;
 use crate::image::{Image, ImageError, ImageView, check_size};
+use crate::prepare::{self, ClipPrepared, PrepareError};
 use crate::runtime::{self, ModelError};
 use crate::{opencv, orient, pillow, preprocess};
 
@@ -187,6 +189,23 @@ fn no_panic<T>(work: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
         .unwrap_or_else(|payload| Err(panic_error(&panic_message(payload.as_ref()))))
 }
 
+/// The ``OSError`` for a file that could not be read, with the system's
+/// error number: ``errno`` everywhere, and ``winerror`` on Windows. The
+/// backend decides from these whether a read is tried again later. PyO3's
+/// own conversion picks the right subclass but sets neither.
+fn os_error(err: std::io::Error) -> PyErr {
+    let message = err.to_string();
+    match err.raw_os_error() {
+        // OSError(errno, strerror, filename, winerror) takes errno from the
+        // Windows code, and picks the subclass from errno.
+        #[cfg(windows)]
+        Some(code) => PyOSError::new_err((0, message, Option::<String>::None, code)),
+        #[cfg(not(windows))]
+        Some(code) => PyOSError::new_err((code, message)),
+        None => PyErr::from(err),
+    }
+}
+
 fn decode_error(err: DecodeError) -> PyErr {
     match err {
         DecodeError::OutOfMemory(_) => PyMemoryError::new_err(err.to_string()),
@@ -235,7 +254,7 @@ fn read<'py>(
 ) -> PyResult<(Bound<'py, PyArrayDyn<u8>>, u16)> {
     no_panic(|| {
         let (image, orientation) = py.detach(|| -> PyResult<(Image, u16)> {
-            let bytes = crate::decode::read_file(&path)?;
+            let bytes = crate::decode::read_file(&path).map_err(os_error)?;
             decode_one(&bytes, upright).map_err(decode_error)
         })?;
         // rust-numpy panics when numpy cannot be imported, for one, which a
@@ -255,7 +274,7 @@ fn read<'py>(
 fn gif_is_animated(py: Python<'_>, path: PathBuf) -> PyResult<bool> {
     no_panic(|| {
         py.detach(|| -> PyResult<bool> {
-            let bytes = crate::decode::read_file(&path)?;
+            let bytes = crate::decode::read_file(&path).map_err(os_error)?;
             crate::gif::is_animated(&bytes).map_err(decode_error)
         })
     })
@@ -512,6 +531,175 @@ fn wd14_preprocess_batch<'py>(
     })
 }
 
+create_exception!(
+    libpixlstash,
+    Cancelled,
+    pyo3::exceptions::PyException,
+    "A picture a cancelled batch did not start."
+);
+
+/// A flag a batch checks between pictures. Set it from any thread to stop
+/// the batch: pictures under way finish, and the rest fail with
+/// ``Cancelled``.
+#[pyclass(frozen)]
+struct Cancel {
+    set: AtomicBool,
+}
+
+#[pymethods]
+impl Cancel {
+    #[new]
+    fn new() -> Self {
+        Cancel {
+            set: AtomicBool::new(false),
+        }
+    }
+
+    /// Stop the batches that hold this flag.
+    fn set(&self) {
+        self.set.store(true, Ordering::Relaxed);
+    }
+
+    /// Clear the flag, for a batch that is started again.
+    fn clear(&self) {
+        self.set.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether the flag is set.
+    fn is_set(&self) -> bool {
+        self.set.load(Ordering::Relaxed)
+    }
+}
+
+/// The Python exception for one picture's [`PrepareError`], as
+/// [`chain_error`] gives them, and ``Cancelled`` for a picture a cancelled
+/// batch did not start.
+fn prepare_error(py: Python<'_>, err: PrepareError) -> Py<PyAny> {
+    let err = match err {
+        PrepareError::Read(e) => os_error(e),
+        PrepareError::Decode(e) => decode_error(e),
+        PrepareError::Image(e) => value_error(e),
+        PrepareError::Cancelled => Cancelled::new_err("the batch was cancelled"),
+        PrepareError::Panic(message) => panic_error(&message),
+    };
+    err.into_value(py).into_any()
+}
+
+/// The prepared pictures as ``(inputs, hashes, errors)``: CLIP's inputs as a
+/// ``float32`` array of shape ``(n, 3, 224, 224)``, the dHashes as a list of
+/// 16 hex digits, and a dict from the place of each picture that failed to
+/// its exception. A failed picture's input is NaN and its hash ``None``.
+type Prepared<'py> = (
+    Bound<'py, PyArrayDyn<f32>>,
+    Vec<Option<String>>,
+    Bound<'py, PyDict>,
+);
+
+fn prepared<'py>(
+    py: Python<'py>,
+    results: Vec<Result<ClipPrepared, PrepareError>>,
+) -> PyResult<Prepared<'py>> {
+    let n = results.len();
+    let side = preprocess::CLIP_IMAGE_SIZE;
+    let per = 3 * side * side;
+    let mut inputs = Vec::new();
+    inputs
+        .try_reserve_exact(n * per)
+        .map_err(|e| PyMemoryError::new_err(format!("{n} CLIP inputs: {e}")))?;
+    let mut hashes = Vec::with_capacity(n);
+    let errors = PyDict::new(py);
+    for (i, result) in results.into_iter().enumerate() {
+        match result {
+            Ok(ClipPrepared { input, dhash }) => {
+                inputs.extend(input);
+                hashes.push(Some(dhash));
+            }
+            Err(err) => {
+                inputs.extend(std::iter::repeat_n(f32::NAN, per));
+                hashes.push(None);
+                errors.set_item(i, prepare_error(py, err))?;
+            }
+        }
+    }
+    Ok((
+        to_float_array(py, inputs, vec![n, 3, side, side])?,
+        hashes,
+        errors,
+    ))
+}
+
+/// What the image embedding task makes from each picture file, from one
+/// decode, as stored (not turned upright): CLIP's input and the dHash.
+///
+/// Returns ``(inputs, hashes, errors)``: a ``float32`` array of shape
+/// ``(len(paths), 3, 224, 224)``, a list of 16-digit hex hashes, and a dict
+/// from the place of each picture that failed to its exception: an
+/// ``OSError`` for a file that cannot be read, a ``MemoryError`` for a
+/// picture there is no memory for, a ``ValueError`` for one that does not
+/// decode, ``Cancelled`` for one a cancelled batch did not start, and an
+/// ``InternalError`` for a bug met on it. A failed picture's input is NaN
+/// and its hash ``None``; the others are still made.
+///
+/// ``workers`` pictures are prepared at a time, without the GIL; by default
+/// one per core. Setting ``cancel`` stops the batch between pictures.
+#[pyfunction]
+#[pyo3(signature = (paths, workers = None, cancel = None))]
+fn clip_prepare_files<'py>(
+    py: Python<'py>,
+    paths: Vec<PathBuf>,
+    workers: Option<usize>,
+    cancel: Option<Py<Cancel>>,
+) -> PyResult<Prepared<'py>> {
+    no_panic(|| {
+        let workers = batch_threads(workers, paths.len())?;
+        let never = AtomicBool::new(false);
+        let results = py.detach(|| {
+            let flag = cancel.as_ref().map_or(&never, |c| &c.get().set);
+            prepare::clip_prepare_files(&paths, workers, flag)
+        });
+        prepared(py, results)
+    })
+}
+
+/// [`clip_prepare_files`] for frames already decoded, such as a video's,
+/// given as RGB ``uint8`` arrays of shape ``(height, width, 3)``.
+///
+/// Returns ``(inputs, hashes, errors)`` as ``clip_prepare_files`` does. The
+/// frames are copied in while the GIL is held, then prepared without it,
+/// ``threads`` at a time.
+#[pyfunction]
+#[pyo3(signature = (frames, threads = None))]
+fn clip_prepare_frames<'py>(
+    py: Python<'py>,
+    frames: Vec<Bound<'py, PyAny>>,
+    threads: Option<usize>,
+) -> PyResult<Prepared<'py>> {
+    no_panic(|| {
+        let threads = batch_threads(threads, frames.len())?;
+        let images = frames
+            .iter()
+            .map(|frame| to_image(frame).map(|(image, _)| image))
+            .collect::<PyResult<Vec<Image>>>()?;
+        let results = py.detach(|| {
+            crate::batch::parallel_map(images.len(), threads, |i| {
+                prepare::guarded(|| prepare::clip_prepare(&images[i]))
+            })
+        });
+        prepared(py, results)
+    })
+}
+
+/// The dHash of an RGB ``uint8`` array of shape ``(height, width, 3)``, as
+/// the image embedding task makes it: 16 hex digits.
+#[pyfunction]
+fn dhash(py: Python<'_>, image: Bound<'_, PyAny>) -> PyResult<String> {
+    no_panic(|| {
+        let (img, _) = to_image(&image)?;
+        py.detach(|| prepare::dhash(&img))
+            .map_err(|err| PyErr::from_value(prepare_error(py, err).into_bound(py)))
+    })
+}
+
 fn model_error(err: ModelError) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
 }
@@ -524,7 +712,7 @@ fn model_error(err: ModelError) -> PyErr {
 /// `RuntimeError` too, for a bug in this crate met on that picture.
 fn chain_error(py: Python<'_>, err: ChainError) -> Py<PyAny> {
     let err = match err {
-        ChainError::Read(e) => PyErr::from(e),
+        ChainError::Read(e) => os_error(e),
         ChainError::Model(e) => model_error(e),
         ChainError::Panic(message) => panic_error(&message),
         ChainError::Decode(e) => decode_error(e),
@@ -735,6 +923,11 @@ impl Wd14Model {
 fn libpixlstash(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("InternalError", m.py().get_type::<InternalError>())?;
+    m.add("Cancelled", m.py().get_type::<Cancelled>())?;
+    m.add_class::<Cancel>()?;
+    m.add_function(wrap_pyfunction!(clip_prepare_files, m)?)?;
+    m.add_function(wrap_pyfunction!(clip_prepare_frames, m)?)?;
+    m.add_function(wrap_pyfunction!(dhash, m)?)?;
     m.add_function(wrap_pyfunction!(decode, m)?)?;
     m.add_function(wrap_pyfunction!(gif_is_animated, m)?)?;
     m.add_function(wrap_pyfunction!(load_onnxruntime, m)?)?;

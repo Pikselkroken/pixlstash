@@ -10,7 +10,7 @@ The module also links five C and C++ libraries, built from source by
 
 | File | Ported from | Licence |
 |---|---|---|
-| `src/pillow.rs` | Pillow 13.0.0, `src/libImaging/Resample.c`, `Geometry.c` (nearest scaling) and `Convert.c` (alpha premultiplication) | MIT-CMU (HPND) |
+| `src/pillow.rs` | Pillow 13.0.0, `src/libImaging/Resample.c`, `Geometry.c` (nearest scaling) and `Convert.c` (alpha premultiplication, RGB to grey) | MIT-CMU (HPND) |
 | `src/opencv.rs` | OpenCV 5.1.0, `modules/imgproc/src/resize.cpp` | that file's own BSD-style licence, and OpenCV's Apache-2.0 |
 | `native/avif_shim.c` | Pillow 13.0.0, `src/_avif.c` (the decoder calls, and `irot_imir_to_exif_orientation` unchanged) | MIT-CMU (HPND) |
 

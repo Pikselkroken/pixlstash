@@ -219,6 +219,27 @@ Known limits, all on damaged files:
   The C libraries pick their own SIMD code for each processor, and are
   written to give the same pixels on each.
 
+## Preparing pictures for a task
+
+`prepare` makes, from one decode, what a backend task makes from each
+picture before its model runs. The task keeps its model; only the picture
+work moves here, off the GIL.
+
+- `clip_prepare_files(paths, workers, cancel)`, for the image embedding
+  task: CLIP's input and the dHash, from the picture as stored (the task
+  does not turn it upright). The dHash is the task's: Pillow's
+  `convert("L")`, a LANCZOS resize to 9 by 8, and 16 hex digits. It gives
+  the inputs, the hashes, and for each picture that failed its exception:
+  `OSError` with its `errno` for a file that cannot be read, `MemoryError`,
+  `ValueError` for one that does not decode, `Cancelled` for one a
+  cancelled batch did not start. The others are still made.
+- `clip_prepare_frames(frames)`, the same for frames already decoded, such
+  as a video's, and `dhash(image)` for one picture.
+- `Cancel()` is the flag a batch checks between pictures.
+
+`tests/test_prepare.py` compares them with the task's own Python on every
+format the crate reads.
+
 ## Processing chains
 
 The goal is a backend without Python, and the processing chain comes first:
