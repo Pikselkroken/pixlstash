@@ -631,6 +631,20 @@ def coreml_cache_dir() -> str:
     return os.path.join(user_cache_dir("pixlstash"), "coreml-cache")
 
 
+def _load_onnx_cuda_libraries() -> None:
+    """Load the CUDA libraries ONNX Runtime links to, before its first session.
+
+    ONNX Runtime does not search the ``nvidia-*`` wheels by itself. Torch loads
+    most of these libraries, but not ``libcurand`` on Linux, and one missing
+    library puts the whole session on the CPU. A library that is already loaded
+    costs nothing to ask for again.
+    """
+    ort = loaded_module("onnxruntime")
+    # Whoever asked for providers has imported it, except a test's made-up host.
+    if ort is not None:
+        ort.preload_dlls()
+
+
 def onnx_execution_providers(
     device,
     available_providers,
@@ -693,6 +707,7 @@ def onnx_execution_providers(
             "CPUExecutionProvider",
         ]
     if "CUDAExecutionProvider" in available:
+        _load_onnx_cuda_libraries()
         return [
             ("CUDAExecutionProvider", dict(cuda_options or {})),
             "CPUExecutionProvider",

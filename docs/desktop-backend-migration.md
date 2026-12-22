@@ -54,7 +54,8 @@ On Windows the launch also prepends the overlay's CUDA DLL folders to `PATH`
 DLLs to the `nvidia-*` wheels and finds them through cuda-pathfinder, which
 searches the interpreter's own site-packages and `PATH` but not `PYTHONPATH`.
 The `[cuda]` extra brings the libraries only ONNX Runtime needs
-(`nvidia-curand` on Linux).
+(`nvidia-curand` on Linux). ONNX Runtime does not look for them itself, so
+`onnx_execution_providers` loads them before a CUDA session.
 
 `--target` is chosen over `python -m venv --system-site-packages` because it has
 **no hard-coded path to the base interpreter**, so it survives app updates/moves

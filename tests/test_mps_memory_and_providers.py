@@ -411,6 +411,25 @@ def test_cuda_still_gets_its_options_and_now_a_stated_fallback():
     assert providers[-1] == "CPUExecutionProvider"
 
 
+@pytest.mark.parametrize(
+    ("device", "available", "loads"),
+    [
+        (CUDA, ["CUDAExecutionProvider", "CPUExecutionProvider"], 1),
+        ("cpu", ["CUDAExecutionProvider", "CPUExecutionProvider"], 0),
+        (CUDA, ["ROCMExecutionProvider", "CPUExecutionProvider"], 0),
+    ],
+)
+def test_a_cuda_session_gets_its_cuda_libraries_loaded_first(
+    monkeypatch, device, available, loads
+):
+    """Torch does not load ``libcurand`` on Linux, and ORT cannot start without it."""
+    calls = []
+    fake = types.SimpleNamespace(preload_dlls=lambda: calls.append("loaded"))
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+    onnx_execution_providers(device, available)
+    assert len(calls) == loads
+
+
 def test_rocm_keeps_its_branch():
     providers = onnx_execution_providers(CUDA, ["ROCMExecutionProvider"])
     assert providers[0][0] == "ROCMExecutionProvider"
