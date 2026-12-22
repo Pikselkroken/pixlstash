@@ -244,6 +244,23 @@ fn read<'py>(
     })
 }
 
+/// Whether the file is a GIF with more than one frame, as Pillow's
+/// ``Image.open(path).is_animated`` says, read without the GIL and without
+/// decoding pixels.
+///
+/// Only a regular file of at most 1 GiB is read; anything else is an
+/// ``OSError``. A file that is not a GIF, or that Pillow could not open or
+/// check, is a ``ValueError``.
+#[pyfunction]
+fn gif_is_animated(py: Python<'_>, path: PathBuf) -> PyResult<bool> {
+    no_panic(|| {
+        py.detach(|| -> PyResult<bool> {
+            let bytes = crate::decode::read_file(&path)?;
+            crate::gif::is_animated(&bytes).map_err(decode_error)
+        })
+    })
+}
+
 fn decode_one(bytes: &[u8], upright: bool) -> Result<(Image, u16), DecodeError> {
     let decoded = crate::decode::decode(bytes)?;
     let orientation = decoded.orientation;
@@ -719,6 +736,7 @@ fn libpixlstash(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("InternalError", m.py().get_type::<InternalError>())?;
     m.add_function(wrap_pyfunction!(decode, m)?)?;
+    m.add_function(wrap_pyfunction!(gif_is_animated, m)?)?;
     m.add_function(wrap_pyfunction!(load_onnxruntime, m)?)?;
     m.add_class::<ClipImageModel>()?;
     m.add_class::<Wd14Model>()?;

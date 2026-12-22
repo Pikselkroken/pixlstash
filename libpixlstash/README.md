@@ -70,7 +70,7 @@ when an allocation fails.
 
 ## Decoding
 
-All three decoders are pure Rust, and give Pillow's bytes:
+All the decoders are pure Rust, and give Pillow's bytes:
 
 - **JPEG**: `zune-jpeg`. It reproduces libjpeg-turbo's integer IDCT and fancy
   upsampling, the decoder Pillow's wheels ship, for every chroma subsampling,
@@ -79,6 +79,18 @@ All three decoders are pure Rust, and give Pillow's bytes:
   alpha dropped, low bit depths scaled, 16-bit colour cut to its high byte,
   and 16-bit grey clipped at 255 (Pillow's `I;16` to `RGB` does that).
 - **WebP**: `image-webp`, lossy and lossless, with alpha dropped.
+- **GIF**: our own, the first frame with Pillow's palette rules, including
+  how its decoder reads on past an early end code.
+- **BMP**: our own, the layouts Pillow reads from a file that starts with
+  `BM`: 1, 4, 8, 16, 24 and 32 bits, bit fields, RLE4 and RLE8, and the
+  OS/2 header.
+- **TIFF**: our own, the first image, turned upright as Pillow 13 turns it.
+  Uncompressed strips follow Pillow's raw reader, including the memory-mapped
+  path and its rows for orientations 5 to 8. Compressed strips follow
+  libtiff: PackBits, LZW (both forms, ported from libtiff), Deflate through
+  `miniz_oxide` with zlib's rule for the checksum, and JPEG through
+  `zune-jpeg`. Fax, planar storage, uncompressed YCbCr and a few rarer
+  layouts are refused by name; the list is at the top of `src/tiff.rs`.
 
 The orientation is read where Pillow reads it (JPEG APP1, the PNG `eXIf` and
 text chunks, the WebP `EXIF` and `XMP ` chunks), with Pillow's rules for
@@ -177,7 +189,21 @@ Known limits, all on damaged files:
   (the pixel chunks' own) is refused here too.
 - Only the first frame of an animation is decoded. The backend reads
   animations through its video path.
-- GIF, BMP, TIFF and HEIC are not decoded here yet.
+- libtiff refuses some broken TIFF directories, such as an entry that
+  points past the end of the file, that open here when the strips the
+  picture needs are whole. A random sweep finds about one in a thousand.
+- A TIFF whose strips or tiles declare more than four times the picture's
+  data, and more than 256 MiB, is refused. Pillow reads such a file, for
+  minutes, decoding data it then throws away: a 1 MB file can keep it busy
+  for an hour. Tiles that pad a small picture stay well inside the limit.
+  For the same reason a TIFF whose offset lists would outgrow its picture,
+  or a tag other than the offsets with more than a million values, is
+  refused before the values are read. Pillow opens two rare kinds of such
+  files: more than 524,288 tiles smaller than the 16 by 16 pixels TIFF
+  allows, and more than 524,288 one-row strips under 43 pixels wide.
+- TIFF LZW is 1.4 to 2 times slower than libtiff's, depending on the
+  picture. Deflate and PackBits are as fast or faster.
+- HEIC, HEIF and AVIF are not decoded here yet.
 
 ## Processing chains
 

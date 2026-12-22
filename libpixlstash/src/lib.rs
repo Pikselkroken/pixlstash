@@ -20,10 +20,12 @@
 //! name (see [`python`]), so the Python backend can use it, and the tests can
 //! compare it with Pillow and OpenCV directly.
 
+pub mod bmp;
 #[cfg(feature = "onnx")]
 pub mod chain;
 pub mod decode;
 mod exif;
+pub mod gif;
 pub mod image;
 pub mod opencv;
 pub mod orient;
@@ -34,5 +36,6 @@ pub mod python;
 #[cfg(feature = "onnx")]
 pub mod runtime;
 mod simd;
+pub mod tiff;
 
 pub use image::{Image, ImageError};

@@ -19,6 +19,7 @@
 //! Only the first frame of an animation is decoded. The backend reads
 //! animations through its video path instead.
 
+use std::cell::Cell;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Cursor, Read};
@@ -32,7 +33,7 @@ use crate::{Image, orient};
 /// Why a picture could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
-    /// Not a JPEG, PNG or WebP.
+    /// Not a JPEG, PNG, WebP, GIF, BMP or TIFF.
     Format,
     /// The file is damaged or truncated; the decoder's message.
     Corrupt(String),
@@ -49,7 +50,7 @@ pub enum DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DecodeError::Format => write!(f, "not a JPEG, PNG or WebP picture"),
+            DecodeError::Format => write!(f, "not a JPEG, PNG, WebP, GIF, BMP or TIFF picture"),
             DecodeError::Corrupt(message) => write!(f, "the picture does not decode: {message}"),
             DecodeError::Image(error) => error.fmt(f),
             DecodeError::OutOfMemory(message) => write!(f, "out of memory: {message}"),
@@ -165,10 +166,34 @@ const LARGE_DECODE_BYTES: usize = 256 << 20;
 /// side.
 static LARGE_DECODES: Mutex<()> = Mutex::new(());
 
+thread_local! {
+    /// Whether this thread holds [`LARGE_DECODES`]. A decoder that calls
+    /// another, as a TIFF calls the JPEG decoder for each strip, would
+    /// otherwise wait on its own lock for ever.
+    static HOLDS_LARGE_DECODES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// [`LARGE_DECODES`] while it is held by this guard; nothing for a small
+/// decode or one inside a large decode on the same thread.
+pub(crate) struct LargeDecode(Option<MutexGuard<'static, ()>>);
+
+impl Drop for LargeDecode {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            HOLDS_LARGE_DECODES.set(false);
+        }
+    }
+}
+
 /// [`LARGE_DECODES`], for a decode that needs `bytes` in all; nothing for a
-/// smaller one.
-fn large_decode(bytes: usize) -> Option<MutexGuard<'static, ()>> {
-    (bytes > LARGE_DECODE_BYTES).then(|| LARGE_DECODES.lock().unwrap_or_else(|e| e.into_inner()))
+/// smaller one, or when this thread holds it already.
+pub(crate) fn large_decode(bytes: usize) -> LargeDecode {
+    if bytes <= LARGE_DECODE_BYTES || HOLDS_LARGE_DECODES.get() {
+        return LargeDecode(None);
+    }
+    let guard = LARGE_DECODES.lock().unwrap_or_else(|e| e.into_inner());
+    HOLDS_LARGE_DECODES.set(true);
+    LargeDecode(Some(guard))
 }
 
 /// Bytes a decoder may need beyond the output: `bytes_per_pixel` for each
@@ -189,6 +214,12 @@ pub enum Format {
     Png,
     /// WebP; for an animation, the first frame.
     Webp,
+    /// GIF; for an animation, the first frame.
+    Gif,
+    /// BMP.
+    Bmp,
+    /// TIFF; the first image, turned upright as Pillow 13 turns it.
+    Tiff,
 }
 
 /// A decoded picture: its RGB pixels as stored, and the EXIF orientation
@@ -231,12 +262,19 @@ pub fn sniff(data: &[u8]) -> Option<Format> {
         Some(Format::Png)
     } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
         Some(Format::Webp)
+    } else if crate::gif::sniff(data) {
+        Some(Format::Gif)
+    } else if crate::bmp::sniff(data) {
+        Some(Format::Bmp)
+    } else if crate::tiff::sniff(data) {
+        Some(Format::Tiff)
     } else {
         None
     }
 }
 
-/// Decode a JPEG, PNG or WebP file's bytes to RGB, as Pillow does.
+/// Decode a JPEG, PNG, WebP, GIF, BMP or TIFF file's bytes to RGB, as
+/// Pillow does.
 ///
 /// # Errors
 ///
@@ -255,6 +293,12 @@ pub fn decode(data: &[u8]) -> Result<Decoded, DecodeError> {
             exif::png_metadata(data).map_err(corrupt)?,
         ),
         Format::Webp => (decode_webp(data)?, exif::webp_metadata(data)),
+        // Pillow reads no EXIF from either.
+        Format::Gif => (crate::gif::decode(data)?, exif::Metadata::default()),
+        Format::Bmp => (crate::bmp::decode(data)?, exif::Metadata::default()),
+        // Pillow turns a TIFF upright as it loads it, so nothing is left to
+        // turn.
+        Format::Tiff => (crate::tiff::decode(data)?, exif::Metadata::default()),
     };
     Ok(Decoded {
         image,
@@ -267,15 +311,25 @@ fn corrupt(error: impl fmt::Display) -> DecodeError {
     DecodeError::Corrupt(error.to_string())
 }
 
-fn decode_jpeg(data: &[u8]) -> Result<Image, DecodeError> {
-    match decode_jpeg_with(data, true) {
+pub(crate) fn decode_jpeg(data: &[u8]) -> Result<Image, DecodeError> {
+    decode_jpeg_as(data, true)
+}
+
+/// A three-component JPEG's samples as stored, with no colour conversion:
+/// how libtiff has libjpeg decode a JPEG-compressed RGB TIFF.
+pub(crate) fn decode_jpeg_unconverted(data: &[u8]) -> Result<Image, DecodeError> {
+    decode_jpeg_as(data, false)
+}
+
+fn decode_jpeg_as(data: &[u8], convert: bool) -> Result<Image, DecodeError> {
+    match decode_jpeg_with(data, true, convert) {
         Ok(image) => Ok(image),
         // libjpeg-turbo carries on past damaged scan data with a warning,
         // which Pillow ignores, so such a picture opens there. It refuses a
         // file that ends before the decoder is done. A complete file reaches
         // its end-of-image marker; a truncated one does not.
         Err(strict_error) if ends_after_scan(data) => {
-            decode_jpeg_with(data, false).map_err(|lenient_error| match lenient_error {
+            decode_jpeg_with(data, false, convert).map_err(|lenient_error| match lenient_error {
                 // Out of memory clears with time; the damage does not. Say
                 // the one the task can act on.
                 DecodeError::OutOfMemory(_) => lenient_error,
@@ -286,7 +340,22 @@ fn decode_jpeg(data: &[u8]) -> Result<Image, DecodeError> {
     }
 }
 
-fn decode_jpeg_with(data: &[u8], strict: bool) -> Result<Image, DecodeError> {
+/// A JPEG's size from its frame header, without decoding it.
+pub(crate) fn jpeg_size(data: &[u8]) -> Result<(usize, usize), DecodeError> {
+    use zune_jpeg::JpegDecoder;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+
+    let options = DecoderOptions::default()
+        .set_max_width(usize::from(u16::MAX))
+        .set_max_height(usize::from(u16::MAX));
+    let mut decoder = JpegDecoder::new_with_options(Cursor::new(data), options);
+    decoder.decode_headers().map_err(corrupt)?;
+    decoder
+        .dimensions()
+        .ok_or_else(|| corrupt("no frame header"))
+}
+
+fn decode_jpeg_with(data: &[u8], strict: bool, convert: bool) -> Result<Image, DecodeError> {
     use zune_jpeg::JpegDecoder;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
@@ -299,6 +368,15 @@ fn decode_jpeg_with(data: &[u8], strict: bool) -> Result<Image, DecodeError> {
         .set_strict_mode(strict);
     let mut decoder = JpegDecoder::new_with_options(Cursor::new(data), options);
     decoder.decode_headers().map_err(corrupt)?;
+    if !convert {
+        let stored = decoder
+            .input_colorspace()
+            .ok_or_else(|| corrupt("no frame header"))?;
+        if stored.num_components() != 3 {
+            return Err(corrupt("an unconverted JPEG needs three components"));
+        }
+        decoder.set_options(options.jpeg_set_out_colorspace(stored));
+    }
     let (width, height) = decoder
         .dimensions()
         .ok_or_else(|| corrupt("no frame header"))?;
@@ -641,6 +719,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_large_decode_inside_another_on_one_thread_does_not_wait_for_itself() {
+        // A TIFF holds the lock while each JPEG strip takes it again.
+        let (send, receive) = std::sync::mpsc::channel();
+        let (finish, done) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let outer = large_decode(LARGE_DECODE_BYTES + 1);
+            let inner = large_decode(LARGE_DECODE_BYTES + 1);
+            send.send(()).unwrap();
+            drop(inner);
+            drop(outer);
+            // Released: the next large decode on this thread holds the lock
+            // again, until it is done.
+            let again = large_decode(LARGE_DECODE_BYTES + 1);
+            send.send(()).unwrap();
+            done.recv().unwrap();
+            drop(again);
+        });
+        let wait = std::time::Duration::from_secs(10);
+        assert!(
+            receive.recv_timeout(wait).is_ok(),
+            "the inner decode waited"
+        );
+        assert!(
+            receive.recv_timeout(wait).is_ok(),
+            "the third decode waited"
+        );
+        assert!(
+            LARGE_DECODES.try_lock().is_err(),
+            "the third decode ran unlocked"
+        );
+        finish.send(()).unwrap();
+        // And another thread can take it once that one is done.
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _held = large_decode(LARGE_DECODE_BYTES + 1);
+            send.send(()).unwrap();
+        });
+        assert!(
+            receive.recv_timeout(wait).is_ok(),
+            "the lock was never released"
+        );
+    }
+
+    #[test]
     fn a_jpeg_coefficient_buffer_that_cannot_be_had_is_out_of_memory() {
         use zune_jpeg::errors::DecodeErrors;
         let short = DecodeErrors::FormatStatic("Could not allocate baseline coefficient buffer");
@@ -664,7 +786,7 @@ mod tests {
 
     #[test]
     fn other_formats_are_refused_by_name() {
-        assert_eq!(decode(b"GIF89a....").unwrap_err(), DecodeError::Format);
+        assert_eq!(decode(b"\0\0\0\x0cjP  ").unwrap_err(), DecodeError::Format);
         assert_eq!(decode(b"").unwrap_err(), DecodeError::Format);
     }
 

@@ -292,8 +292,10 @@ or the CPU as today.
 
 **What goes to Rust and what stays.** The task first splits the batch with
 `VideoUtils.is_multiframe_file`: Rust reads only the first frame of an
-animation. Videos, animations and formats Rust does not decode (GIF, BMP,
-TIFF, HEIC) go down today's Python path. For the image embedding task the
+animation. Videos, animations and formats Rust does not decode (HEIC,
+until libheif is in the crate) go down today's Python path. GIF, BMP and
+TIFF are decoded in Rust; `libpixlstash.gif_is_animated` replaces Pillow's
+`is_animated` for GIF. For the image embedding task the
 aesthetic score, the non-finite deferral, the prompt match reset and the
 likeness queue stay in Python. For the tag task the sentinels, human
 labels, locked pictures, prediction rows and anomaly scores stay, until
@@ -378,7 +380,6 @@ returns plain data, a parity test, and a line in the measurements.
 - Faces, with InsightFace's pre- and post-processing: face extraction,
   drawn faces, face model refresh and training preview faces.
 - The per-file work of picture import: hashing, the size and format probe.
-- GIF, BMP and TIFF decoding, so fewer files take the Python path.
 
 A Python helper is deleted only when no caller is left. The Python path
 stays for videos and for formats Rust does not decode. Image search
@@ -635,8 +636,15 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   `test_decode.py`. A lossless WebP builds only the Huffman groups it uses
   (upstream `image-webp` pull request #211, from the fork), and its tables
   are held to 160 MiB.
+- Decoding GIF, BMP and TIFF to Pillow's RGB bytes, with our own decoders
+  (TIFF's LZW is ported from libtiff; Deflate uses `miniz_oxide`, JPEG
+  strips `zune-jpeg`). Proved by `libpixlstash/tests/test_decode_formats.py`
+  on random pictures from Pillow and made by hand, damaged and whole. Rare
+  TIFF layouts are refused by name (fax, planar, uncompressed YCbCr, a few
+  others). One accepted difference: some broken TIFF directories that
+  libtiff refuses open here, when the strips are whole.
 - Not done:
-  - GIF, BMP, TIFF and HEIC decoding.
+  - HEIC, HEIF and AVIF decoding, through libheif linked into the crate.
   - GPU execution providers for the Rust sessions.
   - The other models, and video frames for the tagger.
   - Wiring into the backend and shipping the native wheel with the desktop

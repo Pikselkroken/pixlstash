@@ -28,7 +28,7 @@ const MAX_TEXT_MEMORY: usize = 64 * MAX_TEXT_CHUNK;
 /// that total leaves room for any file Pillow opens with text in it.
 const MAX_INFLATE_WORK: usize = 2 * MAX_TEXT_MEMORY;
 
-const ORIENTATION_TAG: u16 = 0x0112;
+pub(crate) const ORIENTATION_TAG: u16 = 0x0112;
 
 /// The metadata blocks a picture carries, as Pillow keeps them in `info`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -57,8 +57,13 @@ impl Metadata {
             },
             (None, None) => None,
         };
+        self.orientation_with(block.as_deref())
+    }
+
+    /// [`Metadata::orientation`] for this EXIF block.
+    fn orientation_with(&self, block: Option<&[u8]>) -> u16 {
         let tag = match block {
-            Some(block) => match ifd0_orientation(&block) {
+            Some(block) => match ifd0_orientation(block) {
                 Ok(tag) => tag,
                 // The backend leaves a picture whose EXIF does not parse as
                 // stored, XMP or not.
@@ -168,15 +173,68 @@ fn ifd0_orientation(block: &[u8]) -> Result<Option<Number>, ()> {
     if data.is_empty() {
         return Ok(None);
     }
-    let big = match data.get(..4) {
-        Some(b"II\x2a\x00") | Some(b"II\x00\x2a") => false,
+    let (big, entries) = tiff_ifd0(data)?;
+    Ok(entries
+        .iter()
+        .find(|e| e.tag == ORIENTATION_TAG)
+        // The tag is declared to hold one value, so Pillow keeps the first
+        // of several. Bytes or text are no number, so no orientation; but
+        // the tag is there, so the XMP is not read.
+        .map(|e| number(e.kind, &e.value[..e.unit], big).unwrap_or(Number::Int(0))))
+}
+
+/// One entry of a TIFF directory, as Pillow's `ImageFileDirectory_v2`
+/// keeps it.
+pub(crate) struct Entry<'a> {
+    pub tag: u16,
+    /// The TIFF field type.
+    pub kind: u16,
+    /// Bytes per value.
+    pub unit: usize,
+    /// Every value's bytes, in the file's byte order; never empty.
+    pub value: &'a [u8],
+}
+
+impl Entry<'_> {
+    /// How many values the entry holds.
+    pub fn count(&self) -> usize {
+        self.value.len() / self.unit
+    }
+
+    /// Value `index` as a whole number, for the types Pillow reads as
+    /// `int`; `None` for bytes, text, rationals and floats, or past the end.
+    /// Read one at a time: a tag can hold millions of values.
+    pub fn int(&self, index: usize, big: bool) -> Option<i64> {
+        if !matches!(self.kind, 3 | 4 | 6 | 8 | 9 | 13 | 16 | 17) {
+            return None;
+        }
+        let at = index.checked_mul(self.unit)?;
+        match number(self.kind, self.value.get(at..at + self.unit)?, big)? {
+            Number::Int(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a TIFF block is big-endian, from its header as Pillow reads it:
+/// `Err` where Pillow raises, and for BigTIFF, which it reads but EXIF
+/// never is.
+pub(crate) fn tiff_byte_order(data: &[u8]) -> Result<bool, ()> {
+    match data.get(..4) {
+        Some(b"II\x2a\x00") | Some(b"II\x00\x2a") => Ok(false),
         // Pillow takes `MM\0\x2b` for an ordinary TIFF: it looks for the
         // BigTIFF mark in the third byte only.
-        Some(b"MM\x00\x2a") | Some(b"MM\x2a\x00") | Some(b"MM\x00\x2b") => true,
+        Some(b"MM\x00\x2a") | Some(b"MM\x2a\x00") | Some(b"MM\x00\x2b") => Ok(true),
         // `II\x2b\0` is BigTIFF, whose 8-byte first offset is past the 8
         // bytes Pillow reads, so it raises; and anything else is no TIFF.
-        _ => return Err(()),
-    };
+        _ => Err(()),
+    }
+}
+
+/// IFD0's entries, as Pillow's `ImageFileDirectory_v2.load` reads them, and
+/// whether the block is big-endian. `Err` where Pillow raises.
+pub(crate) fn tiff_ifd0(data: &[u8]) -> Result<(bool, Vec<Entry<'_>>), ()> {
+    let big = tiff_byte_order(data)?;
     let u16_at = |at: usize| -> Option<u16> {
         let b = data.get(at..at + 2)?;
         Some(if big {
@@ -196,16 +254,15 @@ fn ifd0_orientation(block: &[u8]) -> Result<Option<Number>, ()> {
     };
     // The first offset is in the 8-byte header; a shorter block raises.
     let ifd = u32_at(4).ok_or(())? as usize;
+    let mut entries: Vec<Entry<'_>> = Vec::new();
     // From here Pillow stops at the first read past the end and keeps the
     // tags it has (`ImageFileDirectory_v2.load` catches the OSError).
     let Some(count) = u16_at(ifd) else {
-        return Ok(None);
+        return Ok((big, entries));
     };
-    let mut stored: Vec<u16> = Vec::new();
     // Out-of-line data read so far; Pillow skips a tag that takes it over
     // the block's length.
     let mut total: u64 = 0;
-    let mut found = None;
     for i in 0..usize::from(count) {
         let at = ifd + 2 + 12 * i;
         if data.len() < at + 12 {
@@ -215,7 +272,7 @@ fn ifd0_orientation(block: &[u8]) -> Result<Option<Number>, ()> {
             break;
         };
         // The first entry stored for a tag wins.
-        if stored.contains(&tag) {
+        if entries.iter().any(|e| e.tag == tag) {
             continue;
         }
         let unit: u64 = match kind {
@@ -245,15 +302,24 @@ fn ifd0_orientation(block: &[u8]) -> Result<Option<Number>, ()> {
         if value.is_empty() {
             continue;
         }
-        stored.push(tag);
-        if tag == ORIENTATION_TAG {
-            // The tag is declared to hold one value, so Pillow keeps the
-            // first of several. Bytes or text are no number, so no
-            // orientation; but the tag is there, so the XMP is not read.
-            found = Some(number(kind, &value[..unit as usize], big));
-        }
+        entries.push(Entry {
+            tag,
+            kind,
+            unit: unit as usize,
+            value,
+        });
     }
-    Ok(found.map(|v| v.unwrap_or(Number::Int(0))))
+    Ok((big, entries))
+}
+
+/// The orientation a TIFF's own tags give, as Pillow's `TiffImageFile` turns
+/// it by when it loads: IFD0's tag, or else the XMP in tag 700.
+pub(crate) fn tiff_orientation(data: &[u8], xmp: Option<&[u8]>) -> u16 {
+    Metadata {
+        xmp: xmp.map(<[u8]>::to_vec),
+        ..Metadata::default()
+    }
+    .orientation_with(Some(data))
 }
 
 /// The single value of a TIFF entry, or `None` for a type Pillow does not
