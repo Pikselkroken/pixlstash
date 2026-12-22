@@ -5,13 +5,37 @@ from the projects below. Each port keeps its source's notice, and the licence
 of each source is reproduced here as that licence requires. All three licences
 allow the code to be used in a GPL-3.0 work.
 
+The module also links five C and C++ libraries, built from source by
+`native/build.py` (see "Native libraries" below).
+
 | File | Ported from | Licence |
 |---|---|---|
 | `src/pillow.rs` | Pillow 13.0.0, `src/libImaging/Resample.c`, `Geometry.c` (nearest scaling) and `Convert.c` (alpha premultiplication) | MIT-CMU (HPND) |
 | `src/opencv.rs` | OpenCV 5.1.0, `modules/imgproc/src/resize.cpp` | that file's own BSD-style licence, and OpenCV's Apache-2.0 |
+| `native/avif_shim.c` | Pillow 13.0.0, `src/_avif.c` (the decoder calls, and `irot_imir_to_exif_orientation` unchanged) | MIT-CMU (HPND) |
 
 The ports were changed from the originals: they are rewritten in Rust, cover
 8-bit images only, and run on one thread. Their arithmetic is kept exactly.
+
+## Native libraries
+
+These are linked into the module as they are, not ported. Each is built from
+the exact source named in `native/build.py`: a release tarball checked by its
+SHA-256, or a commit checked by its full id. `build.py` copies each one's
+licence file into `licenses/` next to the built libraries, and a built wheel
+must carry those files.
+
+| Library | Version | Licence | Used for |
+|---|---|---|---|
+| libheif | 1.23.7 | LGPL-3.0-or-later | HEIC and HEIF |
+| libde265 | 1.1.3 | LGPL-3.0-or-later | HEVC, inside HEIC |
+| libavif | 1.4.2 | BSD-2-Clause, with the notices of the code it bundles in its `LICENSE` | AVIF |
+| dav1d | 1.5.3 | BSD-2-Clause | AV1, inside AVIF |
+| libyuv | the commit libavif 1.4.2 pins | BSD-3-Clause | AVIF colour conversion |
+
+LGPL-3.0 lets these libraries be linked into a GPL-3.0 work. The whole module
+is GPL-3.0 and its source is public, with `build.py` to rebuild it, so a user
+can relink it against a changed libheif or libde265, as the LGPL asks.
 
 ## Pillow
 

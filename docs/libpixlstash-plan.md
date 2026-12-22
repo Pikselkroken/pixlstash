@@ -58,7 +58,8 @@ These are large, hard to match, and already the best tool. Bind, do not rewrite.
 | ONNX Runtime | C++, MIT | Every model, and the GPU providers (CUDA, ROCm/MIGraphX, CoreML, OpenVINO) | `ort` |
 | FFmpeg | C, LGPL/GPL by build | Video decoding, frames, video copies | the binary, as now, or `ffmpeg-next` |
 | SQLite | C, public domain | The library database | `rusqlite` |
-| libheif and codecs | C/C++, LGPL (x265 is GPL) | HEIC images (pillow-heif today) | `libheif-rs` |
+| libheif, libde265 | C/C++, LGPL-3.0 (x265, the encoder, is GPL and not built) | HEIC and HEIF | our own FFI in `src/heif.rs`, linked static |
+| libavif, dav1d, libyuv | C/C++, BSD-2 and BSD-3 | AVIF | a small C shim, `native/avif_shim.c`, linked static |
 | llama.cpp | C++, MIT | JoyCaption, **only if** it moves to GGUF | `llama-cpp-2` or similar |
 
 Pure-Rust inference engines exist. `tract` is CPU only. `candle` has CUDA and
@@ -292,9 +293,9 @@ or the CPU as today.
 
 **What goes to Rust and what stays.** The task first splits the batch with
 `VideoUtils.is_multiframe_file`: Rust reads only the first frame of an
-animation. Videos, animations and formats Rust does not decode (HEIC,
-until libheif is in the crate) go down today's Python path. GIF, BMP and
-TIFF are decoded in Rust; `libpixlstash.gif_is_animated` replaces Pillow's
+animation. Videos and animations go down today's Python path, and so does
+any picture the crate refuses, with the reason logged. GIF, BMP, TIFF,
+HEIC, HEIF and AVIF are decoded in the crate; `libpixlstash.gif_is_animated` replaces Pillow's
 `is_animated` for GIF. For the image embedding task the
 aesthetic score, the non-finite deferral, the prompt match reset and the
 likeness queue stay in Python. For the tag task the sentinels, human
@@ -643,8 +644,17 @@ Step 2, in `libpixlstash/` (Rust, PyO3 bindings, built with maturin):
   TIFF layouts are refused by name (fax, planar, uncompressed YCbCr, a few
   others). One accepted difference: some broken TIFF directories that
   libtiff refuses open here, when the strips are whole.
+- Decoding HEIC and HEIF through libheif and libde265, and AVIF through
+  libavif, dav1d and libyuv: the libraries and versions Pillow's plugins
+  ship, built static by `libpixlstash/native/build.py` with their symbols
+  hidden. AVIF does not go through libheif, as first planned: libheif's
+  colour conversion put its pixels up to 90 levels from Pillow's. Proved by
+  `libpixlstash/tests/test_decode_heif.py` on generated files (every chroma
+  layout, alpha, premultiplied alpha, grey, 10 and 12 bits, grids,
+  orientations in boxes, EXIF and XMP, damaged files), and by a one-off run
+  over the 312 test files in the libheif and libavif sources, which all
+  agreed with Pillow. Checked on x86-64 Linux only.
 - Not done:
-  - HEIC, HEIF and AVIF decoding, through libheif linked into the crate.
   - GPU execution providers for the Rust sessions.
   - The other models, and video frames for the tagger.
   - Wiring into the backend and shipping the native wheel with the desktop

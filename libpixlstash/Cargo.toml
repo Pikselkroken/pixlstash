@@ -15,10 +15,14 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 # The Python module. Off by default, so `cargo test` needs no Python.
-python = ["dep:pyo3", "dep:numpy", "onnx"]
+python = ["dep:pyo3", "dep:numpy", "onnx", "native"]
 # Running models with ONNX Runtime, loaded from its shared library at run
 # time (`load-dynamic`), so nothing is downloaded or linked at build time.
 onnx = ["dep:ort"]
+# HEIC, HEIF and AVIF, through the C and C++ libraries the backend's Python
+# path uses. They are built by `native/build.py` and linked statically by
+# `build.rs`.
+native = []
 
 [dependencies]
 # abi3: one wheel serves every CPython from 3.11, the backend's floor.

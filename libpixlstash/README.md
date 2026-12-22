@@ -70,7 +70,8 @@ when an allocation fails.
 
 ## Decoding
 
-All the decoders are pure Rust, and give Pillow's bytes:
+Every decoder gives Pillow's bytes. Most are pure Rust; HEIC, HEIF and AVIF
+use the C libraries Pillow's plugins use, at the same versions:
 
 - **JPEG**: `zune-jpeg`. It reproduces libjpeg-turbo's integer IDCT and fancy
   upsampling, the decoder Pillow's wheels ship, for every chroma subsampling,
@@ -91,6 +92,17 @@ All the decoders are pure Rust, and give Pillow's bytes:
   `miniz_oxide` with zlib's rule for the checksum, and JPEG through
   `zune-jpeg`. Fax, planar storage, uncompressed YCbCr and a few rarer
   layouts are refused by name; the list is at the top of `src/tiff.rs`.
+- **HEIC and HEIF**: libheif 1.23.7 with libde265 1.1.3, the build
+  pillow-heif 1.9.0 ships, called as its plugin calls them (`src/heif.rs`).
+  libheif turns and crops the picture; pillow-heif's edits to the EXIF and
+  XMP orientation are copied, so the backend does not turn it twice. A HEIF
+  holding AV1 is refused, as pillow-heif has no AV1 decoder.
+- **AVIF**: libavif 1.4.2 with dav1d 1.5.3 and libyuv, built as Pillow's
+  wheels build them, called as Pillow's `_avif.c` calls them
+  (`native/avif_shim.c`, `src/avif.rs`). libheif also reads AVIF, but its
+  colour conversion is not libyuv's: its pixels were up to 90 levels away
+  from Pillow's. The orientation is the one Pillow writes into the EXIF from
+  the file's rotation and mirror boxes.
 
 The orientation is read where Pillow reads it (JPEG APP1, the PNG `eXIf` and
 text chunks, the WebP `EXIF` and `XMP ` chunks), with Pillow's rules for
@@ -203,7 +215,9 @@ Known limits, all on damaged files:
   allows, and more than 524,288 one-row strips under 43 pixels wide.
 - TIFF LZW is 1.4 to 2 times slower than libtiff's, depending on the
   picture. Deflate and PackBits are as fast or faster.
-- HEIC, HEIF and AVIF are not decoded here yet.
+- HEIC, HEIF and AVIF are checked against Pillow on x86-64 Linux only.
+  The C libraries pick their own SIMD code for each processor, and are
+  written to give the same pixels on each.
 
 ## Processing chains
 
@@ -296,6 +310,19 @@ python libpixlstash/benches/bench_preprocess.py
 (`pip install -e .` in the repository root), because the tests compare with its
 Python code.
 
+The Python module (`--features python`, the default for `maturin`) links the
+C libraries for HEIC, HEIF and AVIF, and the plain `cargo test` above does
+not. Build them once first:
+
+```
+python native/build.py      # needs cmake, ninja, meson, nasm, git and a C++ compiler
+cargo test --features native
+```
+
+`build.py` fetches each library at a pinned version, checks it, and builds
+it static, with its symbols hidden, into `target/native`. `build.rs` reads
+`target/native/link.txt`, or the folder in `LIBPIXLSTASH_NATIVE`.
+
 ## Licence
 
 GPL-3.0-only, as PixlStash. The Pillow and OpenCV ports keep their sources'
@@ -303,4 +330,7 @@ notices; see `THIRD_PARTY_NOTICES.md`. The decoders are dependencies, not
 ports: `zune-jpeg` (MIT, Apache-2.0 or Zlib), `png`, `image-webp` and
 `miniz_oxide` (each MIT or Apache-2.0), and for models `ort` and `ort-sys`
 (MIT or Apache-2.0) and `libloading` (ISC). Their notices must ship with any
-built wheel, as must ONNX Runtime's (MIT) when a build ships its library.
+built wheel, as must ONNX Runtime's (MIT) when a build ships its library. The
+linked C libraries are libheif and libde265 (LGPL-3.0-or-later), libavif and
+dav1d (BSD-2-Clause) and libyuv (BSD-3-Clause); their licence files are in
+`target/native/licenses` after a build, and a wheel must carry them too.

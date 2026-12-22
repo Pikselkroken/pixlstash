@@ -4,6 +4,12 @@ name: libpixlstash
 # formatting, clippy, the Rust unit tests, and the Python parity tests that
 # compare it byte for byte with Pillow, OpenCV and PixlStash's own Python.
 #
+# The Python module links C libraries for HEIC, HEIF and AVIF, which
+# native/build.py fetches at pinned versions (checked by SHA-256 or commit
+# id) and builds on every run. The cargo cache leaves them out, so a cache
+# entry never supplies them. (The cache lists target/* and not target: a
+# whole folder is stored with everything in it, whatever is excluded.)
+#
 # The backend does not use libpixlstash yet, so this runs only when the crate
 # or the Python it must match changes. It is not part of ci.yml's gate.
 on:
@@ -62,6 +68,17 @@ jobs:
           rustc --version
           cargo --version
 
+      # cmake, git and a C++ compiler are on the runner image. meson, ninja
+      # and nasm come from Ubuntu's signed archive.
+      - name: Install the native build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build nasm
+          cmake --version
+          meson --version
+          nasm -v
+
       # Restore always; save only from a branch push. A pull request's cache
       # entries only fill the repository's cache budget and evict the
       # branches' (see `warm_models` in ci.yml).
@@ -72,9 +89,18 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            libpixlstash/target
+            libpixlstash/target/*
+            !libpixlstash/target/native
+            !libpixlstash/target/native-build
           key: cargo-${{ runner.os }}-${{ hashFiles('libpixlstash/Cargo.lock', 'libpixlstash/rust-toolchain.toml') }}
           restore-keys: cargo-${{ runner.os }}-
+
+      # libheif, libde265, libavif, dav1d and libyuv, static, into
+      # libpixlstash/target/native, where build.rs finds them. After the
+      # cache restore, so nothing restored can stand in for them.
+      - name: Build the native libraries
+        working-directory: libpixlstash
+        run: python native/build.py
 
       - name: Format
         working-directory: libpixlstash
@@ -89,7 +115,7 @@ jobs:
 
       - name: Rust unit tests
         working-directory: libpixlstash
-        run: cargo test --locked
+        run: cargo test --locked --features native
 
       # The parity tests import PixlStash's Python preprocessing, so they need
       # the backend's own dependencies (Pillow, OpenCV, NumPy) at its pins.
@@ -130,5 +156,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            libpixlstash/target
+            libpixlstash/target/*
+            !libpixlstash/target/native
+            !libpixlstash/target/native-build
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}

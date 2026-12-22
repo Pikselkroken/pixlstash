@@ -33,7 +33,7 @@ use crate::{Image, orient};
 /// Why a picture could not be decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
-    /// Not a JPEG, PNG, WebP, GIF, BMP or TIFF.
+    /// Not a JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF or AVIF.
     Format,
     /// The file is damaged or truncated; the decoder's message.
     Corrupt(String),
@@ -50,7 +50,10 @@ pub enum DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DecodeError::Format => write!(f, "not a JPEG, PNG, WebP, GIF, BMP or TIFF picture"),
+            DecodeError::Format => write!(
+                f,
+                "not a JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF or AVIF picture"
+            ),
             DecodeError::Corrupt(message) => write!(f, "the picture does not decode: {message}"),
             DecodeError::Image(error) => error.fmt(f),
             DecodeError::OutOfMemory(message) => write!(f, "out of memory: {message}"),
@@ -220,6 +223,29 @@ pub enum Format {
     Bmp,
     /// TIFF; the first image, turned upright as Pillow 13 turns it.
     Tiff,
+    /// HEIC or HEIF, which the backend opens with pillow-heif: an ISO base
+    /// media file whose major brand pillow-heif's plugin accepts. Its
+    /// primary image, as libheif turns and crops it.
+    Heif,
+    /// AVIF, which the backend opens with Pillow's own plugin: the major
+    /// brand `avif` or `avis`. The first frame.
+    Avif,
+}
+
+/// The major brands pillow-heif's plugin accepts. It is registered before
+/// Pillow's AVIF plugin, so it is asked first about `mif1` and `msf1`.
+const HEIF_BRANDS: [&[u8; 4]; 10] = [
+    b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs", b"mif1", b"msf1",
+];
+
+/// The major brands only Pillow's AVIF plugin accepts.
+const AVIF_BRANDS: [&[u8; 4]; 2] = [b"avif", b"avis"];
+
+/// The major brand of an ISO base media file: the four bytes after `ftyp`.
+fn major_brand(data: &[u8]) -> Option<&[u8]> {
+    (data.get(4..8)? == b"ftyp")
+        .then(|| data.get(8..12))
+        .flatten()
 }
 
 /// A decoded picture: its RGB pixels as stored, and the EXIF orientation
@@ -268,6 +294,10 @@ pub fn sniff(data: &[u8]) -> Option<Format> {
         Some(Format::Bmp)
     } else if crate::tiff::sniff(data) {
         Some(Format::Tiff)
+    } else if major_brand(data).is_some_and(|b| HEIF_BRANDS.iter().any(|h| h[..] == *b)) {
+        Some(Format::Heif)
+    } else if major_brand(data).is_some_and(|b| AVIF_BRANDS.iter().any(|a| a[..] == *b)) {
+        Some(Format::Avif)
     } else {
         None
     }
@@ -299,12 +329,47 @@ pub fn decode(data: &[u8]) -> Result<Decoded, DecodeError> {
         // Pillow turns a TIFF upright as it loads it, so nothing is left to
         // turn.
         Format::Tiff => (crate::tiff::decode(data)?, exif::Metadata::default()),
+        Format::Heif | Format::Avif => return decode_isobmff(data, format),
     };
     Ok(Decoded {
         image,
         orientation: meta.orientation(),
         format,
     })
+}
+
+/// HEIC, HEIF and AVIF, through the libraries the backend's plugins use.
+#[cfg(feature = "native")]
+fn decode_isobmff(data: &[u8], format: Format) -> Result<Decoded, DecodeError> {
+    use crate::heif::Outcome;
+    if format == Format::Heif {
+        match crate::heif::decode(data)? {
+            Outcome::Decoded(image, orientation) => {
+                return Ok(Decoded {
+                    image,
+                    orientation,
+                    format,
+                });
+            }
+            // Pillow asks its AVIF plugin next, which accepts only these.
+            Outcome::NotOpened(_) if matches!(major_brand(data), Some(b"mif1" | b"msf1")) => {}
+            Outcome::NotOpened(error) => return Err(error),
+        }
+    }
+    let (image, orientation) = crate::avif::decode(data)?;
+    Ok(Decoded {
+        image,
+        orientation,
+        format: Format::Avif,
+    })
+}
+
+/// Without the `native` feature there is no HEIC, HEIF or AVIF decoder.
+#[cfg(not(feature = "native"))]
+fn decode_isobmff(_data: &[u8], format: Format) -> Result<Decoded, DecodeError> {
+    Err(DecodeError::Unsupported(format!(
+        "{format:?}: libpixlstash was built without the native feature"
+    )))
 }
 
 fn corrupt(error: impl fmt::Display) -> DecodeError {

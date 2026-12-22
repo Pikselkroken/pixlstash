@@ -183,6 +183,35 @@ fn ifd0_orientation(block: &[u8]) -> Result<Option<Number>, ()> {
         .map(|e| number(e.kind, &e.value[..e.unit], big).unwrap_or(Number::Int(0))))
 }
 
+/// Whether `Image.Exif().load(block).get(0x0112, 1) == value`, as Pillow's
+/// AVIF plugin compares the EXIF orientation with the one from the file's
+/// boxes. `Err` where `load` raises: after every leading `Exif\0\0`, a
+/// block that is not a TIFF header of 8 bytes.
+#[cfg(feature = "native")]
+pub(crate) fn exif_orientation_equals(block: &[u8], value: u16) -> Result<bool, ()> {
+    let mut data = block;
+    while let Some(rest) = data.strip_prefix(b"Exif\0\0") {
+        data = rest;
+    }
+    if data.is_empty() {
+        return Ok(value == 1);
+    }
+    let (big, entries) = tiff_ifd0(data)?;
+    let value = i64::from(value);
+    Ok(match entries.iter().find(|e| e.tag == ORIENTATION_TAG) {
+        None => value == 1,
+        Some(e) => match number(e.kind, &e.value[..e.unit], big) {
+            Some(Number::Int(v)) => v == value,
+            // An IFDRational is a Fraction; one with a zero denominator is
+            // NaN, equal to nothing.
+            Some(Number::Rational(a, b)) => b != 0 && a == value * b,
+            Some(Number::Float(f)) => f == value as f64,
+            // Bytes or text.
+            None => false,
+        },
+    })
+}
+
 /// One entry of a TIFF directory, as Pillow's `ImageFileDirectory_v2`
 /// keeps it.
 pub(crate) struct Entry<'a> {
