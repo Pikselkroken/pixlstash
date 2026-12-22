@@ -727,28 +727,28 @@ def scan_tag(
                 }
             )
 
-    # Ask a pair once, from either side (see _load_answered). Before the dedupe,
-    # so a dropped half cannot win over the half that has the decided row. A
-    # picture with a row of its own is left to _write_suspects, which skips and
-    # counts it.
+    # Ask a pair once, from either side (see _load_answered). A picture with a
+    # row of its own is left to _write_suspects, which skips and counts it.
+    has_row: list[dict] = []
     if not include_reviewed:
         own, pairs, twins = vault.db.run_immediate_read_task(
             _load_answered, tag, review_id
         )
+        has_row = [s for s in suspects if s["picture_id"] in own]
         suspects = [
             s
             for s in suspects
-            if s["picture_id"] in own
-            or (
-                s["picture_id"] not in twins
-                and frozenset((s["picture_id"], s["twin_picture_id"])) not in pairs
-            )
+            if s["picture_id"] not in own
+            and s["picture_id"] not in twins
+            and frozenset((s["picture_id"], s["twin_picture_id"])) not in pairs
         ]
         judged_ids |= twins
 
     # A mutually-disagreeing pair yields both a remove and an add suspect that are the
-    # same review - keep one per pair so the queue doesn't show it twice.
-    suspects = dedupe_by_pair(suspects)
+    # same review - keep one per pair so the queue doesn't show it twice. The
+    # pictures that will be skipped are deduped apart, or one could win over a new
+    # suspect and leave it unasked.
+    suspects = dedupe_by_pair(has_row) + dedupe_by_pair(suspects)
 
     # Review scans only: the legacy queue's growth under a fill was never measured.
     if review_id is not None and n_ground_truth >= MIN_GROUND_TRUTH_FOR_VOTE:

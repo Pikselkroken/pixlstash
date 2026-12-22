@@ -493,6 +493,26 @@ def test_refresh_asks_about_a_new_version_but_not_the_decided_ones(client, serve
     assert {pic for pic, _ in _pending_pairs(client, rid)} == {third}
 
 
+def test_a_decided_picture_does_not_hide_its_new_neighbour(client, server):
+    # The decided picture still disagrees with the newcomer and outscores it, so
+    # keeping only the best half of that pair would leave the newcomer unasked.
+    decided, twin = _make_pair(client, server)
+    vec = _axis_vec(0, 0.95)
+    vec[100] = (1 - 0.95**2) ** 0.5
+    _set_embedding(server, twin, vec)
+    rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
+    card = client.get(f"{API}/reviews/{rid}/suggestions").json()[0]
+    assert (card["picture_id"], card["twin_picture_id"]) == (decided, twin)
+    assert client.post(f"/tag_suggestions/{card['id']}/dismiss").status_code == 200
+
+    newcomer = _upload_named(client)
+    _set_embedding(server, newcomer, _axis_vec(0))
+    _set_phash(server, newcomer, 0x5555_5555_5555_5555)
+
+    client.post(f"{API}/reviews/{rid}/refresh")
+    assert (newcomer, decided) in _pending_pairs(client, rid)
+
+
 def test_refresh_recomputes_prev_reviewed_receipt(client, server):
     # Regression: a refresh must recompute prev_reviewed, not freeze the
     # create-time count. Suspects decided in an earlier (foreign) review only
