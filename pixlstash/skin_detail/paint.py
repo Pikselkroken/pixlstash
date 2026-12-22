@@ -20,6 +20,7 @@ from .layers import (
     _depth_at,
     _size_at,
     _stamp_many,
+    blur_to_face,
     colour_fields,
     edge_look,
     face_ground,
@@ -168,5 +169,5 @@ def draw_filled(out, img, face, layer, marked, strength, s_face, tone=1.0):
     )
     extra = float(np.sqrt(max(s_face**2 - m["psf_px"] ** 2, 0.0)))
     if extra > r["extra_blur_min"]:
-        D = cv2.GaussianBlur(D, (0, 0), extra)
+        D = blur_to_face(D, F, extra)
     return fields_drop(out, D, r, m["exponent"], F, tone), n

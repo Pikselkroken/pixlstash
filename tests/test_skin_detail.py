@@ -21,6 +21,7 @@ import pytest
 import torch
 
 from pixlstash.skin_detail import apply as A
+from pixlstash.skin_detail import colour as C
 from pixlstash.skin_detail import face_parser as FP
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import layers as L
@@ -232,6 +233,71 @@ def test_a_face_is_drawn_on_a_crop_to_the_bytes_of_the_whole_picture(scene):
     outside[y0:y1, x0:x1] = False
     assert np.array_equal(out[outside], img[outside])
     assert not np.array_equal(out, img)
+
+
+def _smeared(img, length, angle_deg):
+    """img smeared along a straight line of length px at angle_deg: a motion blur."""
+    k = np.zeros((length, length), np.float32)
+    c = (length - 1) / 2
+    dx, dy = c * np.cos(np.radians(angle_deg)), c * np.sin(np.radians(angle_deg))
+    cv2.line(k, (round(c - dx), round(c - dy)), (round(c + dx), round(c + dy)), 1.0, 1)
+    return cv2.filter2D(img, -1, k / k.sum(), borderType=cv2.BORDER_REFLECT)
+
+
+@pytest.mark.parametrize("angle", [0, 90])
+def test_a_motion_blurred_face_reads_as_blurred_as_it_looks(scene, angle):
+    """A motion blur smears the edges across it and leaves the edges along it sharp. Read over all edges at once,
+    the sharp ones set the reading and a smeared face read as nearly sharp, so freckles drawn to it looked painted
+    on. Read per edge direction, the face reads at least most of the round blur with the smear's mean variance
+    (length^2 / 24 per axis) added to its own."""
+    img, face = scene["img"], scene["face"]
+    region = G.face_region(face, img.shape)
+    length = 25
+    want = float(np.hypot(edge_sigma(img, region)[0], length / np.sqrt(24)))
+    got = edge_sigma(_smeared(img, length, angle), region)[0]
+    assert 0.8 * want <= got <= 1.5 * want, (angle, got, want)
+
+
+@pytest.mark.parametrize("sigma", [2.0, 3.0, 6.0])
+def test_a_round_blur_reads_its_size(scene, sigma):
+    """A Gaussian blur reads its own size, added to the face's, within a fifth. At 6 px this face's edges are too
+    faint for the edge finder at full size (it found none before), so they are read on a smaller copy."""
+    img, face = scene["img"], scene["face"]
+    region = G.face_region(face, img.shape)
+    want = float(np.hypot(edge_sigma(img, region)[0], sigma))
+    got = edge_sigma(cv2.GaussianBlur(img, (0, 0), sigma), region)[0]
+    assert abs(got / want - 1) < 0.2, (sigma, got, want)
+
+
+def test_a_sharp_face_reads_as_it_did_over_all_its_edges(scene):
+    """Reading the edge directions apart changes little on a sharp face: within 0.05 px of the reading over all its
+    edges at once (what a face with too few edges in every direction is still read by)."""
+    img, face = scene["img"], scene["face"]
+    region = G.face_region(face, img.shape)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(C, "BLUR_MIN_EDGES", 10**9)
+        pooled = edge_sigma(img, region)[0]
+    assert abs(edge_sigma(img, region)[0] - pooled) < 0.05
+
+
+def test_each_freckles_colour_is_blurred_with_its_darkness(scene):
+    """On a blurred face each freckle's colour spreads with its darkness. Its colour fields held its own colour to
+    its unblurred outline and the neutral colour past it, so on a blurred face the colour stopped in a hard ring
+    round each soft freckle. Blurred by 4 px, no field steps by more than 0.3 of its range between neighbouring
+    pixels where the freckles darken (it stepped by about 0.6 to 0.8 of it)."""
+    img, face = scene["img"], scene["face"]
+    r = default_rule("freckles")
+    marks = face_marks(1.5, 96, 98, r)
+    F = L.colour_fields(img.shape, 1.0)
+    D, n = L.marks_darkness(marks, face, img.shape, 4.0, r, None, F, (0.5, 2.0))
+    assert n > 100
+    live = D > 0.05 * D.max()
+    for name, f in zip(("chroma", "hue", "colour"), F):
+        down = np.abs(np.diff(f, axis=0))[live[1:] & live[:-1]]
+        across = np.abs(np.diff(f, axis=1))[live[:, 1:] & live[:, :-1]]
+        spread = float(f[live].max() - f[live].min())
+        assert spread > 0, name
+        assert max(down.max(), across.max()) <= 0.3 * spread, name
 
 
 def test_a_drop_converts_only_its_box_and_gives_the_whole_pictures_bytes():

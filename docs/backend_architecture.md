@@ -2162,6 +2162,18 @@ combined, 0 pixels different.
   research parser's; at the hair 1-4 % of the lower forehead's density is left; darkened pixels on hair go from
   2,600-204,000 a face to none. A layer saved before either entry draws byte for byte as before (the same 7 faces at
   amounts 0.47 and 1.5).
+- **Every layer is as soft as the face** (`colour.edge_sigma`, `layers.blur_to_face`). The face's blur is the
+  re-blur gradient ratio at its strongest edges (Zhuo & Sim 2011, the rule's `face_blur` numbers), read per edge
+  direction (`EDGE_BINS` 4): an edge shows only the blur across it, so read over all edges at once a motion blur's
+  sharp edges along the motion set the reading, and a face smeared by several px read about 1.4 px. The face's
+  blur is the round blur with the mean variance over the directions (two perpendicular directions add up to the
+  blur's trace). A direction that reads over `BLUR_LEVEL_LIMITS` or has too few edges is read again on a
+  `cv2.pyrDown` copy and keeps the larger reading, converted by `BLUR_LEVEL_FLOOR` (fitted on Gaussian blurs of
+  five sharp faces). On sharp faces blurred by Gaussian, motion and disc kernels the reading's log is within
+  about -0.3 and +0.5 of the true blur's (pooled, motion blurs of 13 px and more read under a third of it); sharp
+  faces read about as before. These are code values, so saved layers change too. A freckle's colour fields
+  (chroma, hue, colour) are blurred with its darkness, weighted by it, so on a blurred face the colour no longer
+  stops in a hard ring at the freckle's unblurred outline.
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles 0-1.5, blemishes 0-1, and
   mole darkness 0.40-0.85. `apply.check_strength` rejects values outside those ranges.
 - **Combining** (`apply.compose`): every layer is drawn alone on the untouched picture and the log ratios
