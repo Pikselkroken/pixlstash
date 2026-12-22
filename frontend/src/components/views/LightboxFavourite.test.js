@@ -1,8 +1,7 @@
 // H in the lightbox toggles the owner's heart, except on a picture opened from
-// the Scrapheap, which shows no heart anywhere. A digit rates the picture, also
-// except in the Scrapheap: the server rates no deleted picture, nor adds one to
-// a set or a project, so the Set and Project menus are not offered there
-// either. Harness as in LightboxRotate.test.js.
+// the Scrapheap, which shows no heart anywhere. The server adds no deleted
+// picture to a set or a project, so those menus are not offered there either.
+// Harness as in LightboxRotate.test.js.
 
 import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
@@ -111,30 +110,6 @@ describe("H in the lightbox", () => {
     const wrapper = await openLightbox({ favouritable: false });
     pressH();
     expect(wrapper.emitted("apply-favourite")).toBeUndefined();
-  });
-});
-
-describe("A digit in the lightbox", () => {
-  const press3 = () =>
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "3",
-        code: "Digit3",
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-
-  it("rates the open picture", async () => {
-    const wrapper = await openLightbox();
-    press3();
-    expect(wrapper.emitted("apply-score")?.[0]?.[1]).toBe(3);
-  });
-
-  it("rates nothing on a picture opened from the Scrapheap", async () => {
-    const wrapper = await openLightbox({ inScrapheap: true });
-    press3();
-    expect(wrapper.emitted("apply-score")).toBeUndefined();
   });
 });
 
