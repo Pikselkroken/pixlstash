@@ -132,6 +132,42 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     w.unmount();
   });
 
+  it("focus that moves on to another control stays there", async () => {
+    // Tab in a locked set, or Shift+Tab or a click out of an open edit: the
+    // signal would have the lightbox pull the keyboard back to the picture.
+    const next = document.createElement("button");
+    document.body.appendChild(next);
+    for (const locked of [true, false]) {
+      const w = mountPanel({ locked });
+      const area = w.find("textarea");
+      area.element.focus();
+      await w.vm.$nextTick();
+      expect(w.vm.isEditingDescription).toBe(!locked);
+      if (!locked) await area.setValue("a louder harbour");
+
+      next.focus();
+      await w.vm.$nextTick();
+      expect(document.activeElement).toBe(next);
+      expect(w.emitted("editing-finished")).toBeFalsy();
+      expect(w.vm.isEditingDescription).toBe(false);
+      expect(area.element.value).toBe("a quiet harbour");
+      w.unmount();
+    }
+    next.remove();
+  });
+
+  it("focus that leaves for nothing still goes back to the overlay", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    area.element.blur();
+    await w.vm.$nextTick();
+    expect(w.vm.isEditingDescription).toBe(false);
+    expect(w.emitted("editing-finished")).toBeTruthy();
+    w.unmount();
+  });
+
   it("focus returning from Save to the field keeps the typed text", async () => {
     // Tab to Save, then Shift+Tab back: the edit is still open, so the field
     // must not reload the stored description over the draft.

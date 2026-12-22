@@ -159,6 +159,7 @@ const oneCard = computed(
 const {
   image: oneImage,
   faces: oneFaces,
+  readFailed: oneReadFailed,
   refresh: refreshOne,
 } = useRailPicture(() => oneId.value);
 const isScrapheapView = computed(
@@ -1461,6 +1462,7 @@ function handleResolutionBarClick(label) {
       ref="railPictureRef"
       v-model:image="oneImage"
       v-model:faces="oneFaces"
+      :read-failed="oneReadFailed"
       :picture-id="oneId"
       :card="oneCard"
       :score="oneCard ? scoreOf(oneCard) : 0"

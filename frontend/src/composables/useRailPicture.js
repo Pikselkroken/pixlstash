@@ -72,16 +72,20 @@ export function fitWords(text, width, measure) {
  *
  * @param {() => (number|string|null)} pictureId - read reactively.
  * @returns {{ image: import("vue").Ref<Object|null>,
- *   faces: import("vue").Ref<Array<Object>>, refresh: () => Promise<void> }}
+ *   faces: import("vue").Ref<Array<Object>>,
+ *   readFailed: import("vue").Ref<boolean>, refresh: () => Promise<void> }}
+ *   `readFailed`: the last read of the details failed; false while one runs.
  */
 export function useRailPicture(pictureId) {
   const image = ref(null);
   const faces = ref([]);
+  const readFailed = ref(false);
   let request = null;
 
   async function load(id, { keep = false } = {}) {
     request?.abort();
     const mine = (request = new AbortController());
+    readFailed.value = false;
     // A refresh keeps what is on screen until the new answer replaces it; a
     // new picture must never show the last one's details meanwhile.
     if (!keep) {
@@ -104,7 +108,9 @@ export function useRailPicture(pictureId) {
       }),
     ]);
     if (mine !== request) return;
-    image.value = meta;
+    readFailed.value = !meta;
+    // A refresh that failed has no new answer: the details stay.
+    if (meta || !keep) image.value = meta;
     const rows = Array.isArray(faceRows) ? faceRows : (faceRows?.faces ?? []);
     faces.value = dedupeDetections(rows).filter(
       (f) =>
@@ -115,5 +121,5 @@ export function useRailPicture(pictureId) {
   watch(pictureId, (id) => load(id), { immediate: true });
   onScopeDispose(() => request?.abort());
 
-  return { image, faces, refresh: () => load(pictureId(), { keep: true }) };
+  return { image, faces, readFailed, refresh: () => load(pictureId(), { keep: true }) };
 }

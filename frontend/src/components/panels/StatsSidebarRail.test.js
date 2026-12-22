@@ -679,6 +679,66 @@ describe("the head's title and the description", () => {
   });
 });
 
+describe("a picture whose details cannot be read", () => {
+  const DescriptionStub = {
+    props: ["image", "readFailed"],
+    emits: ["retry-read"],
+    template: '<div class="desc-stub" />',
+  };
+  const mountWithDescription = () =>
+    mountRail({}, { global: { stubs: { ...STUBS, LightboxDescriptionPanel: DescriptionStub } } });
+  const panel = (wrapper) => wrapper.findComponent(DescriptionStub);
+  let warn;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => warn.mockRestore());
+
+  it("tells the description panel, and Try again reads them again", async () => {
+    getPictureMetadata.mockRejectedValueOnce(new Error("503"));
+    const wrapper = mountWithDescription();
+    await select(wrapper, [7]);
+    expect(panel(wrapper).props("readFailed")).toBe(true);
+
+    // The panel ends its retry when the state it is told changes, so a second
+    // failure has to pass through "not failed" first.
+    let fail;
+    getPictureMetadata.mockImplementationOnce(
+      () => new Promise((_, reject) => (fail = reject)),
+    );
+    panel(wrapper).vm.$emit("retry-read");
+    await flush();
+    expect(panel(wrapper).props("readFailed")).toBe(false);
+    fail(new Error("503"));
+    await flush();
+    expect(panel(wrapper).props("readFailed")).toBe(true);
+
+    panel(wrapper).vm.$emit("retry-read");
+    await flush();
+    expect(panel(wrapper).props("readFailed")).toBe(false);
+    expect(panel(wrapper).props("image").description).toBe(DETAILS[7].description);
+  });
+
+  it("does not carry the failure to the next picture", async () => {
+    getPictureMetadata.mockRejectedValueOnce(new Error("503"));
+    const wrapper = mountWithDescription();
+    await select(wrapper, [7]);
+    getPictureMetadata.mockImplementationOnce(() => new Promise(() => {}));
+    await select(wrapper, [8]);
+    expect(panel(wrapper).props("readFailed")).toBe(false);
+  });
+
+  it("keeps the details on screen when a refresh of them fails", async () => {
+    const wrapper = mountWithDescription();
+    await select(wrapper, [7]);
+    getPictureMetadata.mockRejectedValueOnce(new Error("503"));
+    useWsStore().wsResync = { key: 1 };
+    await flush();
+    expect(getPictureMetadata).toHaveBeenCalledTimes(2);
+    expect(panel(wrapper).props("image").description).toBe(DETAILS[7].description);
+  });
+});
+
 describe("the rail's rating strip", () => {
   it("rates and favourites through the grid, and shows what the tile shows", async () => {
     const wrapper = mountRail();

@@ -193,6 +193,8 @@
         :image="image"
         :locked="locked"
         :lock-note="lockNote"
+        :read-failed="readFailed"
+        @retry-read="emit('refresh')"
         @update-description="onDescriptionUpdated"
       />
     </slot>
@@ -313,6 +315,8 @@ const props = defineProps({
   card: { type: Object, default: null },
   /** The details read for the rail (`useRailPicture`); null while reading. */
   image: { type: Object, default: null },
+  /** The details could not be read: the description panel offers Try again. */
+  readFailed: { type: Boolean, default: false },
   faces: { type: Array, default: () => [] },
   /** The rating the tile shows (a guest's own, in a read-only session). */
   score: { type: Number, default: 0 },
