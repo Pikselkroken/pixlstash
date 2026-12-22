@@ -21,6 +21,7 @@ import pytest
 import torch
 
 from pixlstash.skin_detail import apply as A
+from pixlstash.skin_detail import colour as C
 from pixlstash.skin_detail import face_parser as FP
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import layers as L
@@ -232,6 +233,136 @@ def test_a_face_is_drawn_on_a_crop_to_the_bytes_of_the_whole_picture(scene):
     outside[y0:y1, x0:x1] = False
     assert np.array_equal(out[outside], img[outside])
     assert not np.array_equal(out, img)
+
+
+def _smeared(img, length, angle_deg):
+    """img smeared along a straight line of length px at angle_deg: a motion blur."""
+    k = np.zeros((length, length), np.float32)
+    c = (length - 1) / 2
+    dx, dy = c * np.cos(np.radians(angle_deg)), c * np.sin(np.radians(angle_deg))
+    cv2.line(k, (round(c - dx), round(c - dy)), (round(c + dx), round(c + dy)), 1.0, 1)
+    return cv2.filter2D(img, -1, k / k.sum(), borderType=cv2.BORDER_REFLECT)
+
+
+@pytest.mark.parametrize("angle", [0, 90])
+def test_a_motion_blurred_face_reads_as_blurred_as_it_looks(scene, angle):
+    """A motion blur smears the edges across it and leaves the edges along it sharp. Read over all edges at once,
+    the sharp ones set the reading and a smeared face read as nearly sharp, so freckles drawn to it looked painted
+    on. Read per edge direction, the face reads at least most of the round blur with the smear's mean variance
+    (length^2 / 24 per axis) added to its own."""
+    img, face = scene["img"], scene["face"]
+    region = G.face_region(face, img.shape)
+    length = 25
+    want = float(np.hypot(edge_sigma(img, region)[0], length / np.sqrt(24)))
+    got = edge_sigma(_smeared(img, length, angle), region)[0]
+    assert 0.8 * want <= got <= 1.5 * want, (angle, got, want)
+
+
+@pytest.mark.parametrize("sigma", [2.0, 3.0, 6.0])
+def test_a_round_blur_reads_its_size(scene, sigma):
+    """A Gaussian blur reads its own size, added to the face's, within a fifth. At 6 px this face's edges are too
+    faint for the edge finder at full size (it found none before), so they are read on a smaller copy."""
+    img, face = scene["img"], scene["face"]
+    region = G.face_region(face, img.shape)
+    want = float(np.hypot(edge_sigma(img, region)[0], sigma))
+    got = edge_sigma(cv2.GaussianBlur(img, (0, 0), sigma), region)[0]
+    assert abs(got / want - 1) < 0.2, (sigma, got, want)
+
+
+def test_a_sharp_face_reads_as_it_did_over_all_its_edges(scene):
+    """Reading the edge directions apart changes little on a sharp face: within 0.05 px of the reading over all its
+    edges at once (what a face with too few edges in every direction is still read by)."""
+    img, face = scene["img"], scene["face"]
+    region = G.face_region(face, img.shape)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(C, "BLUR_MIN_EDGES", 10**9)
+        pooled = edge_sigma(img, region)[0]
+    assert abs(edge_sigma(img, region)[0] - pooled) < 0.05
+
+
+@pytest.mark.parametrize(
+    "coarse, want_used",
+    [((1.0, 10), 4 * 40), ((2.0, 10), 4 * 10)],
+    ids=["full-size reading kept", "smaller-copy reading kept"],
+)
+def test_each_edge_direction_is_counted_once(coarse, want_used):
+    """A direction that reads above BLUR_LEVEL_LIMITS is read again on a smaller copy and keeps the larger of its two
+    readings. The edges it reports are those of the reading it keeps, not the sum of both levels."""
+    levels = iter([[(2.0, 40)] * C.EDGE_BINS, [coarse] * C.EDGE_BINS])
+
+    def fake_reads(g, region, rule):
+        return next(levels), (1.0, 1), 1
+
+    img = np.full((64, 64, 3), 128, np.uint8)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(C, "_edge_reads", fake_reads)
+        _, used = edge_sigma(img, np.ones((64, 64), bool))
+    assert used == want_used
+
+
+def test_each_freckles_colour_is_blurred_with_its_darkness(scene):
+    """On a blurred face each freckle's colour spreads with its darkness. Its colour fields held its own colour to
+    its unblurred outline and the neutral colour past it, so on a blurred face the colour stopped in a hard ring
+    round each soft freckle. Blurred by 4 px, no field steps by more than 0.3 of its range between neighbouring
+    pixels where the freckles darken (it stepped by about 0.6 to 0.8 of it)."""
+    img, face = scene["img"], scene["face"]
+    r = default_rule("freckles")
+    marks = face_marks(1.5, 96, 98, r)
+    F = L.colour_fields(img.shape, 1.0)
+    D, n = L.marks_darkness(marks, face, img.shape, 4.0, r, None, F, (0.5, 2.0))
+    assert n > 100
+    live = D > 0.05 * D.max()
+    for name, f in zip(("chroma", "hue", "colour"), F):
+        down = np.abs(np.diff(f, axis=0))[live[1:] & live[:-1]]
+        across = np.abs(np.diff(f, axis=1))[live[:, 1:] & live[:, :-1]]
+        spread = float(f[live].max() - f[live].min())
+        assert spread > 0, name
+        assert max(down.max(), across.max()) <= 0.3 * spread, name
+
+
+def _toned(img, tint):
+    """img as black and white, toned by a CIELAB (a*, b*) tint."""
+    grey = cv2.cvtColor(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    if tint == (0.0, 0.0):
+        return grey
+    lab = bgr_to_lab(grey).astype(np.float64)
+    lab[..., 1:] += tint
+    return np.clip(np.round(lab_to_bgr255(lab)), 0, 255).astype(np.uint8)
+
+
+def _darkened(img, out):
+    return bgr_to_lab(img)[..., 0] - bgr_to_lab(out)[..., 0] > 3
+
+
+def test_a_black_and_white_picture_gets_no_colour_from_the_layers(scene):
+    """On a black and white picture the layers change lightness only: the freckles drew brown on a grey face.
+    Every pixel stays grey (its three channels equal) while the freckles, moles and blemishes still darken it."""
+    grey = _toned(scene["img"], (0.0, 0.0))
+    out, report = apply(grey, [scene["lm"]], scene["stack"])
+    assert report.skipped == []
+    assert _darkened(grey, out).sum() > 1000
+    assert (out.max(axis=-1) == out.min(axis=-1)).all()
+
+
+def test_a_slightly_toned_picture_keeps_its_own_tint(scene):
+    """A black and white picture toned a little counts as grey: the layers keep each pixel's own a* and b*, within
+    the rounding of 8-bit colour."""
+    toned = _toned(scene["img"], (1.5, 4.0))
+    out, _ = apply(toned, [scene["lm"]], scene["stack"])
+    dark = _darkened(toned, out)
+    assert dark.sum() > 1000
+    shift = np.abs(bgr_to_lab(out)[..., 1:] - bgr_to_lab(toned)[..., 1:])[dark]
+    assert shift.max() < 1.5
+
+
+def test_a_colour_picture_still_gets_coloured_freckles(scene):
+    """The plain skin of the drawn test face is one colour, but a colour: its freckles still gain chroma."""
+    img, out = scene["img"], scene["alone"]["freckles"]
+    dark = _darkened(img, out)
+    a, b = bgr_to_lab(img), bgr_to_lab(out)
+    gain = np.hypot(b[..., 1], b[..., 2]) - np.hypot(a[..., 1], a[..., 2])
+    assert dark.sum() > 1000
+    assert float(np.abs(gain[dark]).mean()) > 2.0
 
 
 def test_a_drop_converts_only_its_box_and_gives_the_whole_pictures_bytes():
@@ -692,7 +823,7 @@ def test_the_bottom_of_the_nose_takes_freckles():
         x, y = np.round(SM.UV_PX[loop].mean(0)).astype(int)
         assert under[y, x]
     rule = default_rule("freckles")
-    dials = dict(L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6)
+    dials = dict(L.FRECKLE_PRESETS["rich"], size=0.0, colour=0.6)
     marks = np.vstack(
         [face_marks(40.0, 5, 6, rule, dials), L.nose_marks(7, 3.0, rule, dials)]
     )
@@ -1066,18 +1197,13 @@ def _per_cm2(rule, parts, seeds=((96, 98), (11, 12), (5, 6))):
 
 
 def test_the_measured_density_places_freckles_as_real_faces_have_them():
-    """Real faces (44,288 freckles, 87 people): the nose wing holds well under half the inner cheek's density, the
-    tip about two thirds of it, and the side of the face about four fifths of the outer cheek's. The centre rule had
-    the wing above the cheek and the side cheek at a third of it."""
+    """Real faces (44,288 freckles, 87 people): the side of the face holds about four fifths of the outer cheek's
+    density. The centre rule had the side cheek at a third of it."""
     d = _per_cm2(
         default_rule("freckles"),
-        ["inner cheek", "outer cheek", "side cheek", "wing", "tip"],
-        # The tip is small: over 25 draws its share of the inner cheek's density varies by about 0.04, so 200
-        # keep the bounds several spreads from the mean (0.53 of the inner cheek with freckles on the lips).
-        [(s, s + 1) for s in range(1, 201)],
+        ["outer cheek", "side cheek"],
+        [(s, s + 1) for s in range(1, 26)],
     )
-    assert d["wing"] < 0.5 * d["inner cheek"], d
-    assert 0.45 * d["inner cheek"] < d["tip"] < 0.85 * d["inner cheek"], d
     assert d["side cheek"] > 0.6 * d["outer cheek"], d
 
 
@@ -1107,7 +1233,6 @@ def test_the_measured_sizes_are_log_normal_from_one_draw_each():
 def test_equal_size_ends_draw_instead_of_dividing_by_zero():
     """Both ends of the Size slider on one value, with the size dial grown: every freckle takes that size."""
     r = default_rule("freckles")
-    del r["nose_fit"]  # it draws the nose's larger
     r["scatter"]["d250"] = [1.0, 1.0]
     dials = dict(
         amount=1.96, nose=0.3, size=0.4, uneven=0.0, colour=0.6, paler=0.0, edges=0.5
@@ -1147,8 +1272,6 @@ def test_a_layer_saved_before_the_measured_entry_keeps_drawing_and_takes_it_when
         "measured",
         "haze",
         "bunch",
-        "underside",
-        "nose_fit",
         "depth_top",
         "tone",
     )
@@ -1161,18 +1284,15 @@ def test_a_layer_saved_before_the_measured_entry_keeps_drawing_and_takes_it_when
 
 
 def test_a_layer_saved_before_the_tone_entry_draws_as_it_did_and_keeps_its_density():
-    """It draws the same tint on every skin until it is changed. Then it takes the tone, but keeps its own density
-    and draws the nose as it did with it."""
-    layer = _without(_layers("0" * 64)[0], "underside", "nose_fit", "tone")
+    """It draws the same tint on every skin until it is changed. Then it takes the tone, but keeps its own
+    density."""
+    layer = _without(_layers("0" * 64)[0], "tone")
     layer["draw"]["measured"]["density"]["coef"][0] = -1.1294  # the first study's
     check_layer(layer)
     assert L.tone_colour(layer["draw"], 30.0) == 1.0
-    key = json.loads(L._density_key(layer["draw"]))
-    assert (key["underside"], key["parts"]) == (L.NOSE_DENSITY["underside"], {})
     L.pin_freckle_rule(layer)
     check_layer(layer)
     assert layer["draw"]["tone"] == default_rule("freckles")["tone"]
-    assert not {"underside", "nose_fit"} & set(layer["draw"])
     assert layer["draw"]["measured"]["density"]["coef"][0] == -1.1294
 
 
@@ -1257,7 +1377,7 @@ def _bunching(rule, seeds=(1, 2, 3)):
         100 * float(area[cheek].sum()),
     )
     dials = dict(
-        L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6, uneven=0.5
+        L.FRECKLE_PRESETS["rich"], size=0.0, colour=0.6, uneven=0.5
     )  # the clumping at work
     n_dense = n_sparse = 0
     ce = []
@@ -1290,19 +1410,44 @@ def test_the_freckles_places_are_made_once_for_every_amount_and_colour(monkeypat
     assert len(calls) == 4
 
 
-def test_nose_freckles_are_larger_than_the_rest_of_the_faces():
-    """Real ones are, by about a fifth. Nothing else about them changes, and a layer without the entry keeps its own."""
-    rule = default_rule("freckles")
-    flat = copy.deepcopy(rule)
-    flat["nose_fit"]["size"] = dict.fromkeys(flat["nose_fit"]["size"], 1.0)
-    a, b = (face_marks(40.0, 96, 98, x) for x in (rule, flat))
-    np.testing.assert_array_equal(np.delete(a, 2, 1), np.delete(b, 2, 1))
-    at = np.clip(np.round(a[:, :2]).astype(int), 0, G.MAP - 1)
-    bridge, cheek = (
-        SM.part_masks()[k][at[:, 1], at[:, 0]] for k in ("bridge", "outer cheek")
+def test_a_map_freckle_gets_a_wider_fainter_browner_halo():
+    # Real freckles fade out over a wider, fainter, browner rim; ours ended where their core did.
+    mm = float(np.median(SM.mm_per_map_px()[SM.skin_mask() > 0.5]))
+    s0 = (
+        L.HALO_W0_MM / 2.355 / mm
+    )  # a freckle of the halo's reference width, sd in map px
+    yy, xx = np.mgrid[0:121, 0:121] - 60.0
+    core = np.exp(-0.5 * (xx**2 + yy**2) / s0**2)
+    ext = np.stack([-10.0 * core, -2.0 * core, -4.0 * core], -1).astype(np.float32)
+    out = L.map_halo(ext, np.zeros(2, np.float32))
+    np.testing.assert_allclose(out[60, 60], ext[60, 60])  # the core is the darker there
+    # Past the core the halo is drawn: HALO_WIDTH x as wide and, at its middle, HALO_DEPTH x as dark.
+    x = int(3 * s0)
+    want = -10.0 * L.HALO_DEPTH * np.exp(-0.5 * (x / (s0 * L.HALO_WIDTH)) ** 2)
+    np.testing.assert_allclose(out[60, 60 + x, 0], want, rtol=0.05)
+    assert out[60, 60 + x, 0] < 3 * ext[60, 60 + x, 0]
+    out_ab = out[60, 60 + x]
+    np.testing.assert_allclose(
+        out_ab[1:] / out_ab[0], L.HALO_COLOUR * np.array([0.2, 0.4]), rtol=1e-4
     )
-    grown = a[:, 2] / b[:, 2]
-    assert 1.1 < np.median(grown[bridge]) < 1.25 and np.median(grown[cheek]) == 1.0
+    # With the dial's colour step, which the caller adds to the whole map, the halo stays HALO_COLOUR x as coloured.
+    step = np.array([0.3, 0.5], np.float32)
+    tinted = L.map_halo(ext, step)[60, 60 + x]
+    whole = tinted[1:] + step * tinted[0]
+    np.testing.assert_allclose(
+        whole / tinted[0], L.HALO_COLOUR * (np.array([0.2, 0.4]) + step), rtol=1e-4
+    )
+
+
+def test_draw_freckles_puts_the_halo_on_the_map(scene, monkeypatch):
+    calls, real = [], L.map_halo
+    monkeypatch.setattr(
+        L, "map_halo", lambda e, st: calls.append(e.shape) or real(e, st)
+    )
+    layer = _freckle_layer(scene)
+    layer["draw"].pop("hairline", None)
+    L.draw_freckles(scene["img"], scene["face"], layer, scene["maps"], 1.0, 1.0)
+    assert calls == [scene["maps"]["ext"].shape]
 
 
 def test_the_map_darkens_in_proportion_to_the_skin_so_it_shows_on_a_bright_nose(scene):
@@ -1334,7 +1479,7 @@ def test_freckles_bunch_without_moving_the_measured_density():
     # The clumping field moves freckles only within a few mm: averaged over twice its spread it is about 1
     # everywhere (within 0.23 at the 95th percentile; 3.2 without the averaging).
     dials = dict(
-        L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6, uneven=0.5
+        L.FRECKLE_PRESETS["rich"], size=0.0, colour=0.6, uneven=0.5
     )  # the clumping at work
     cluster = L._vary(7, dials, rule)["cluster"]
     mm = float(np.median(SM.mm_per_map_px()[SM.skin_mask() > 0.5]))
@@ -1964,11 +2109,50 @@ def test_below_full_on_sparse_parts_get_what_the_measured_density_asks():
         drawn = n / area[parts[k]].sum() / mean_drawn
         asked = (field * area)[parts[k]].sum() / area[parts[k]].sum() / mean_map
         assert 0.65 * asked < drawn < 1.5 * asked, (k, drawn, asked)
-    # The underside takes its own measured share of the face's mean, not the density's smooth fit there.
-    u = parts["underside"]
-    assert (
-        abs((field * area)[u].sum() / area[u].sum() / mean_map - 0.59) < 0.04
-    )  # blended into its neighbours
+
+
+def test_the_measured_density_has_one_value_at_the_nose_tip_and_leaves_no_nose_part_bare():
+    # The fit's cos(m theta) terms did not fade at the tip: one point read 1.4 sideways and -6.7 straight down, so
+    # the tip, the wings' lower edge and the underside sat on the 0.1 floor and the nose ball was drawn bare.
+    r = default_rule("freckles")
+    d = r["measured"]["density"]
+    cx, cy = G.UV_PX[d["vertex"]]
+    mm = float(np.median(SM.mm_per_map_px()[SM.skin_mask() > 0.5]))
+    th = np.linspace(0, 2 * np.pi, 36, endpoint=False)
+    near = L.density_weight(cx + 0.05 / mm * np.sin(th), cy - 0.05 / mm * np.cos(th), d)
+    assert near.max() - near.min() < 0.02 * near.mean(), (near.min(), near.max())
+    P, area, ground = G.PAD, SM.area(), L.face_ground()
+    field = L._density_field(L._density_key(r))[P : P + G.MAP, P : P + G.MAP]
+    mean = (field * area)[ground].sum() / area[ground].sum()
+    for k, m in SM.nose_part_masks().items():
+        m = m & ground
+        assert field[m].min() > 0.1, k
+        share = (field * area)[m].sum() / area[m].sum() / mean
+        assert share > 0.8, (k, share)
+
+
+def test_the_nose_dial_spreads_its_freckles_evenly_over_the_nose():
+    # The nose once had its own shares per part: the tip and the wings took fewer and the lower nose looked bare.
+    r = default_rule("freckles")
+    masks, area = SM.nose_part_masks(), SM.area()
+    marks = np.vstack([L.nose_marks(s, 3.0, r) for s in range(6)])
+    names = L._labels(marks)
+    per_cm2 = {
+        k: (names == k).sum() / float(area[masks[k]].sum())
+        for k in (
+            "bridge",
+            "upper side",
+            "lower side",
+            "tip",
+            "wing",
+            "under eye",
+            "inner cheek",
+            "underside",
+        )
+    }
+    mid = np.median(list(per_cm2.values()))
+    for k, v in per_cm2.items():
+        assert 0.8 * mid < v < 1.25 * mid, (k, v, mid)
 
 
 def test_under_the_chin_the_reach_ends_just_below_the_jaw():
@@ -2098,6 +2282,17 @@ def test_body_freckles_land_only_on_the_marked_skin(scene, body):
     assert changed[H - 200 :, 20:400].any()
     cloth = changed[H - 120 + 10 : H - 40 - 10, 40 + 10 : 200 - 10]
     assert not cloth.any()  # the cloth is not skin of the face's colour
+
+
+def test_body_freckles_on_a_black_and_white_picture_stay_grey(scene, body):
+    """On a picture with no colour (apply.picture_grey) the body freckles change lightness only."""
+    grey = _toned(body["img"], (0.0, 0.0))
+    assert A.picture_grey(grey, body["face"])
+    layer = _freckle_layer(scene, amount=25.0)
+    out, n = P.draw_filled(grey, grey, body["face"], layer, body["marked"], 1.0, 1.0, grey=True)  # fmt: skip
+    assert n > 20
+    assert _darkened(grey, out).any()
+    assert (out.max(axis=-1) == out.min(axis=-1)).all()
 
 
 def test_more_area_or_a_higher_amount_keeps_every_body_freckle(scene, body):
