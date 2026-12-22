@@ -31,6 +31,7 @@ vi.mock("../../utils/apiClient", () => ({
 }));
 
 import ReviewEndDialog from "./ReviewEndDialog.vue";
+import { apiClient } from "../../utils/apiClient";
 import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 
 const globalOpts = {
@@ -40,9 +41,10 @@ const globalOpts = {
   },
 };
 
-// Seed one open review with `done` decided rows (progress.done is what the
-// store reads for the decided-change count when the receipt is not loaded).
-function seed(done) {
+// Seed one open review with `done` decided cards, each a tag removed. The
+// dialog reads that from the server's receipt: the review was not opened here.
+function seed(done, receipt = { removed: done, added: 0, kept: 0, skipped: 0 }) {
+  apiClient.get.mockResolvedValue({ data: { id: 5, receipt } });
   const store = useReviewSessionsStore();
   store.sessions = [
     { id: 5, tag: "hair", scope: {}, stats: { found: 40 }, progress: { done } },
@@ -105,6 +107,32 @@ describe("ReviewEndDialog", () => {
     expect(dialog().textContent).toContain("The other 39 stay as they are.");
     expect(action("Keep").textContent).toContain("Keep 2 changes");
     expect(action("Undo").textContent).toContain("Undo 2 changes");
+    w.unmount();
+  });
+
+  it("counts a card whose tag was left as it was as a decision, not a change", async () => {
+    seed(3, { removed: 1, added: 0, kept: 2, skipped: 0 });
+    const w = mountDialog();
+    await w.vm.open(5);
+    await flushPromises();
+
+    expect(dialog().textContent).toContain("You decided 3 of 40 cards.");
+    expect(action("Keep").textContent).toContain("Keep 1 change");
+    expect(action("Undo").textContent).toContain("Undo 1 change");
+    w.unmount();
+  });
+
+  it.each([
+    ["no decision changed a tag", { removed: 0, added: 0, kept: 2, skipped: 0 }],
+    ["the receipt did not load", null],
+  ])("names the decisions when %s", async (_why, receipt) => {
+    seed(2, receipt);
+    const w = mountDialog();
+    await w.vm.open(5);
+    await flushPromises();
+
+    expect(action("Keep").textContent).toContain("Keep 2 decisions");
+    expect(action("Undo").textContent).toContain("Undo 2 decisions");
     w.unmount();
   });
 

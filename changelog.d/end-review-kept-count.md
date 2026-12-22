@@ -1,0 +1,1 @@
+- Fixed: the Keep and Undo buttons shown when you end a review count only the tags that changed, not the cards you left as they were.
