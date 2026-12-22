@@ -258,7 +258,7 @@ def _edge_reads(g, region, r):
 def edge_sigma(img_bgr, region, rule=None):
     """The face's blur sigma (px) inside region (bool mask): the round blur with the mean variance of its blur over
     the edge directions (EDGE_BINS), each read down the pyramid until a level resolves it; and the number of edge
-    readings used.
+    readings used, each direction's counted once, at the level whose reading it keeps.
 
     Raises:
         NoEdgesError: when the region holds no usable edge.
@@ -266,8 +266,8 @@ def edge_sigma(img_bgr, region, rule=None):
     r = FACE_BLUR if rule is None else rule
     g = luminance(img_bgr).astype(np.float32)
     var = [None] * EDGE_BINS
+    count = [0] * EDGE_BINS
     done = [False] * EDGE_BINS
-    used = 0
     pooled = found = None
     part = region
     for level in range(len(BLUR_LEVEL_LIMITS) + 1):
@@ -279,8 +279,9 @@ def edge_sigma(img_bgr, region, rule=None):
                 continue
             f2 = 4.0**level
             v = s * s if level == 0 else f2 * max(s * s - BLUR_LEVEL_FLOOR**2, 0.0)
-            var[b] = v if var[b] is None else max(var[b], v)
-            used += n
+            if var[b] is None or v > var[b]:
+                # A direction read again on a smaller copy keeps its larger reading and that reading's edges.
+                var[b], count[b] = v, n
             done[b] = level < len(BLUR_LEVEL_LIMITS) and s <= BLUR_LEVEL_LIMITS[level]
         if all(done) or level == len(BLUR_LEVEL_LIMITS):
             break
@@ -293,6 +294,7 @@ def edge_sigma(img_bgr, region, rule=None):
             )
             > 0
         )
+    used = sum(count)
     half = EDGE_BINS // 2
     pairs = [
         var[b] + var[b + half]

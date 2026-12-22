@@ -280,6 +280,26 @@ def test_a_sharp_face_reads_as_it_did_over_all_its_edges(scene):
     assert abs(edge_sigma(img, region)[0] - pooled) < 0.05
 
 
+@pytest.mark.parametrize(
+    "coarse, want_used",
+    [((1.0, 10), 4 * 40), ((2.0, 10), 4 * 10)],
+    ids=["full-size reading kept", "smaller-copy reading kept"],
+)
+def test_each_edge_direction_is_counted_once(coarse, want_used):
+    """A direction that reads above BLUR_LEVEL_LIMITS is read again on a smaller copy and keeps the larger of its two
+    readings. The edges it reports are those of the reading it keeps, not the sum of both levels."""
+    levels = iter([[(2.0, 40)] * C.EDGE_BINS, [coarse] * C.EDGE_BINS])
+
+    def fake_reads(g, region, rule):
+        return next(levels), (1.0, 1), 1
+
+    img = np.full((64, 64, 3), 128, np.uint8)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(C, "_edge_reads", fake_reads)
+        _, used = edge_sigma(img, np.ones((64, 64), bool))
+    assert used == want_used
+
+
 def test_each_freckles_colour_is_blurred_with_its_darkness(scene):
     """On a blurred face each freckle's colour spreads with its darkness. Its colour fields held its own colour to
     its unblurred outline and the neutral colour past it, so on a blurred face the colour stopped in a hard ring
