@@ -176,12 +176,12 @@ def test_an_older_build_opening_a_newer_vault_leaves_a_trace(vault):
 
 
 def test_a_build_without_the_face_frame_sampler_refuses_the_library(vault):
-    """0174 reads a video face's frame by time, so an older build's refresh,
+    """0173 reads a video face's frame by time, so an older build's refresh,
     reading by frame number, would put a person's name on another face."""
-    known = set(_alembic_known_revisions()) - {"0174_add_face_frame_sampler"}
+    known = set(_alembic_known_revisions()) - {"0173_add_face_frame_sampler"}
     with contextlib.closing(sqlite3.connect(vault)) as conn:
         assert schema_compat.blocking_revisions(conn, known) == [
-            "0174_add_face_frame_sampler"
+            "0173_add_face_frame_sampler"
         ]
 
 
