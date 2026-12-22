@@ -10066,6 +10066,12 @@ decides whether the destination is taken, so a rename that only changes case is
 made rather than refused, and a sibling spelled differently blocks it even where
 `os.path.exists` cannot see it.
 
+**The rows are matched the same way.** A move writes the entity's spelling into
+`file_path` even when it lands in a folder already there as `summer`, so a row
+can say `Summer`. `_pictures_under` lists the rows before the rename and asks
+the filesystem whether the two spellings are one folder. On a case-sensitive
+filesystem they are two, and the other folder's rows stay as they are.
+
 The renames and the `file_path` rewrites that describe them commit **together**,
 inside `rename_entity_folders` itself, and the directories are renamed back if
 that commit fails. A half-applied rename would leave every picture under the
