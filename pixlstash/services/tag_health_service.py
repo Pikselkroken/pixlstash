@@ -39,14 +39,16 @@ Signal definitions (thresholds are module constants, deliberately fixed for now
 * ``mismatch``     – same-stack picture pairs disagreeing on the tag, plus
   stored high-likeness pairs (≥ ``MISMATCH_LIKENESS_THRESHOLD``) disagreeing
   (same-stack pairs are not double counted).
-* ``has_model``    – the tag is in the *current tagger's vocabulary*: at least
-  one prediction row exists on the current model version (the most recently
-  written non-``manual`` prediction's version) somewhere in the vault. This is
-  a property of the MODEL, not of the board's scope, so it is computed
-  vault-wide even on a scoped board - a scope whose in-scope pictures were last
-  tagged by an *earlier* run still reports the tag as in-vocabulary. Tags with
-  no current-version prediction anywhere still get a row with ``has_model=False``
-  so the board can show a "no model signal" state.
+* ``has_model``    – the tag is in the *current tagger's vocabulary*: the
+  built-in tagger lists it as a label, or the tag has a real score (above 0) on
+  the current model version (the most recently written non-``manual``
+  prediction's version) somewhere in the vault. A 0.0 is a placeholder and does
+  not count. This is a property of the MODEL, not of the board's scope, so it is
+  computed vault-wide even on a scoped board - a scope whose in-scope pictures
+  were last tagged by an *earlier* run still reports the tag as in-vocabulary.
+  Every other tag still gets a row with ``has_model=False`` so the board can
+  show a "no model signal" state, and its placeholders count in neither
+  ``est_wrong`` nor ``model_disputes``.
 * ``ground_truth`` – how many **pictures** (not ``tag`` rows) carry this tag:
   the count of DISTINCT non-deleted ``picture_id``s with a ``Tag`` row for any
   literal tag in the folded tag's ``DEFAULT_TAG_MERGES`` equivalence class.
@@ -93,12 +95,13 @@ from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import Picture, PictureLikeness, Tag, TagHealth
 from pixlstash.db_models.tag import DEFAULT_TAG_MERGES, is_tag_sentinel
-from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.db_models.tag_prediction import TagPrediction, is_plugin_model_version
 from pixlstash.db_models.tag_suggestion import TagSuggestion
 from pixlstash.db_models.tagger_run import TaggerRun
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tagger_run_service import get_latest_tag_precisions
 from pixlstash.utils.quality.anomaly_penalty import DEFAULT_TAG_PRECISION
+from pixlstash.utils.service.anomaly_thresholds import load_tagger_labels
 from pixlstash.utils.service.filter_helpers import fetch_tag_review_scope_picture_ids
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
@@ -277,6 +280,7 @@ def compute_tag_health_rows(
     session: Session,
     progress_cb: Callable[[int, int], None] | None = None,
     picture_ids: set[int] | None = None,
+    tagger_labels: frozenset[str] = frozenset(),
 ) -> list[dict]:
     """Compute the board's per-tag signal rows (pure read; no writes).
 
@@ -288,6 +292,9 @@ def compute_tag_health_rows(
     pictures (the scoped board), and only tags that appear on in-scope
     pictures get rows. An empty set yields no rows. ``None`` = whole vault
     (the cached path).
+
+    ``tagger_labels`` are the built-in tagger's labels, used only while its
+    predictions are the current ones.
     """
     current_version = _current_model_version(session)
     tag_precisions = get_latest_tag_precisions(session)
@@ -311,6 +318,30 @@ def compute_tag_health_rows(
             return query
         return query.where(column.in_(scope_subq))
 
+    # Which tags each model knows, computed VAULT-WIDE (deliberately NOT run
+    # through ``_scoped``): it is a property of the model, not of the board's
+    # scope. A scoped board whose pictures were last tagged by an earlier run
+    # would otherwise report every tag as unknown.
+    #
+    # A stored score alone does not make a tag known. The tagger also stores a
+    # 0.0 placeholder for every tag on a picture it gave no score, including
+    # trigger words and names it was never trained on. The built-in tagger lists
+    # its labels; a real score covers plugin taggers, which do not.
+    known_by_model: dict[str | None, set[str]] = defaultdict(set)
+    for version, tag_value in session.exec(
+        select(TagPrediction.model_version, TagPrediction.tag)
+        .join(Picture, Picture.id == TagPrediction.picture_id)
+        .where(Picture.deleted.is_(False), TagPrediction.confidence > 0)
+        .distinct()
+    ):
+        known_by_model[version].add(tag_value)
+
+    def _knows(version: str | None, tag_value: str) -> bool:
+        """Whether a score of 0.0 from this model is an opinion on the tag."""
+        return tag_value in known_by_model[version] or (
+            tag_value in tagger_labels and not is_plugin_model_version(version)
+        )
+
     # est_wrong: tagged + confidently-negative prediction, current model version only
     # (5a - an unpinned join here previously blended every model generation ever run).
     # label_state == "UNKNOWN" restricts this to pictures no human has ruled on: a tag
@@ -320,7 +351,8 @@ def compute_tag_health_rows(
     # excluded by the inner join above; only human POS needs filtering out.) The literal
     # matches the `verified` metric's `label_state != "UNKNOWN"` below.
     est_wrong = _fold_counts(
-        session.exec(
+        (tag_value, n)
+        for tag_value, n in session.exec(
             _scoped(
                 select(TagPrediction.tag, func.count())
                 .join(
@@ -340,6 +372,7 @@ def compute_tag_health_rows(
                 TagPrediction.picture_id,
             ).group_by(TagPrediction.tag)
         ).all()
+        if _knows(current_version, tag_value)
     )
 
     # est_missing: confidently-positive prediction with no Tag row, current model
@@ -376,7 +409,7 @@ def compute_tag_health_rows(
 
     # One grouped pass over tag_prediction: totals, verified, boundary (these
     # stay scoped). ``has_model`` is NOT derived here - it is vault-wide
-    # vocabulary membership, computed once below (see ``vocab``). Folded into
+    # vocabulary membership, computed once below (see ``known_tags``). Folded into
     # DEFAULT_TAG_MERGES buckets by summing per-literal-tag results - a child and
     # its parent's prediction rows both count toward the parent's row.
     pred_agg: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
@@ -412,10 +445,18 @@ def compute_tag_health_rows(
         bucket[2] += int(boundary or 0)
 
     # model_disputes: human-frozen label strongly contradicted by the live prediction.
+    # Not pinned to the current model, so each score is read against the model that
+    # wrote it: a 0.0 on a tag that model does not know is only a placeholder.
     disputes = _fold_counts(
-        session.exec(
+        (tag_value, n if _knows(version, tag_value) else n - zeros)
+        for tag_value, version, n, zeros in session.exec(
             _scoped(
-                select(TagPrediction.tag, func.count())
+                select(
+                    TagPrediction.tag,
+                    TagPrediction.model_version,
+                    func.count(),
+                    func.sum(case((TagPrediction.confidence <= 0, 1), else_=0)),
+                )
                 # Soft-deleted pictures must not inflate model_disputes; join+filter
                 # deleted to match est_wrong/est_missing.
                 .join(Picture, Picture.id == TagPrediction.picture_id)
@@ -434,7 +475,7 @@ def compute_tag_health_rows(
                     ),
                 ),
                 TagPrediction.picture_id,
-            ).group_by(TagPrediction.tag)
+            ).group_by(TagPrediction.tag, TagPrediction.model_version)
         ).all()
     )
 
@@ -538,30 +579,12 @@ def compute_tag_health_rows(
     }
     all_tags = sorted(ground_truth_tags | predicted_tags)
 
-    # has_model vocabulary: the folded tags that carry ≥1 prediction on the
-    # current model version, computed VAULT-WIDE (deliberately NOT run through
-    # ``_scoped``). ``has_model`` asks "is this tag in the current tagger's
-    # vocabulary?" - a property of the model, not of the board's scope. On a
-    # scoped board whose in-scope pictures were last tagged by an earlier run,
-    # a scope-restricted current-version count would be zero and wrongly report
-    # every tag as out-of-vocabulary (the R-bug this fixes); the unscoped query
-    # asks the model-vocabulary question directly. ``current_version is None``
-    # (no non-manual predictions anywhere) → empty vocab → ``has_model=False``
-    # everywhere, matching the pre-existing "no model signal" behaviour.
-    vocab: set[str] = set()
+    known_tags: set[str] = set()
     if current_version is not None:
-        vocab = {
+        known_tags = {
             DEFAULT_TAG_MERGES.get(t, t)
-            for t in session.exec(
-                select(TagPrediction.tag)
-                .join(Picture, Picture.id == TagPrediction.picture_id)
-                .where(
-                    Picture.deleted.is_(False),
-                    TagPrediction.model_version == current_version,
-                )
-                .distinct()
-            )
-            if not is_tag_sentinel(t)
+            for t in known_by_model[current_version] | tagger_labels
+            if _knows(current_version, t)
         }
 
     now = datetime.now(timezone.utc)
@@ -589,7 +612,7 @@ def compute_tag_health_rows(
                 "boundary_pct": (boundary / total) if total else 0.0,
                 "overturn_rate": (acc / (acc + dis)) if (acc + dis) else None,
                 "model_disputes": int(disputes.get(tag_value, 0)),
-                "has_model": tag_value in vocab,
+                "has_model": tag_value in known_tags,
                 "ground_truth": int(ground_truth_counts.get(tag_value, 0)),
                 "last_reviewed_at": last_reviewed.get(tag_value),
                 "computed_at": now,
@@ -612,7 +635,11 @@ def rebuild_tag_health(vault: "Vault") -> dict:
         with _LOCK:
             state["progress"] = (done / total) if total else 1.0
 
-    rows = vault.db.run_immediate_read_task(compute_tag_health_rows, _progress)
+    rows = vault.db.run_immediate_read_task(
+        compute_tag_health_rows,
+        _progress,
+        tagger_labels=load_tagger_labels(vault.get_pixlstash_tagger_meta_path()),
+    )
 
     def _write(session: Session) -> None:
         # Cache semantics: wholesale replace (this is derived data, not user data).
@@ -781,6 +808,8 @@ def list_tag_health_scoped(
     ``scoped=True``; the cache is never read or written.
     """
 
+    tagger_labels = load_tagger_labels(vault.get_pixlstash_tagger_meta_path())
+
     def _compute(session: Session) -> list[dict]:
         ids = fetch_tag_review_scope_picture_ids(
             session,
@@ -791,7 +820,9 @@ def list_tag_health_scoped(
         # None = every dimension was "Any"; treat as unscoped-equivalent by
         # computing over the whole vault (callers normally hit the cached
         # path instead, but this keeps the endpoint honest either way).
-        return compute_tag_health_rows(session, picture_ids=ids)
+        return compute_tag_health_rows(
+            session, picture_ids=ids, tagger_labels=tagger_labels
+        )
 
     rows = vault.db.run_immediate_read_task(_compute)
     now = datetime.now(timezone.utc)
