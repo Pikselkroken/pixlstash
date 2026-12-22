@@ -40,6 +40,8 @@ from sqlmodel import delete, select
 from pixlstash.db_models import Character, Face, Picture, PictureSet, PictureSetMember
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
+from pixlstash.hub import bootstrap as hub_bootstrap
+from pixlstash.hub import registry as hub_registry
 from pixlstash.server import Server
 from pixlstash.services import share_service
 from pixlstash.services.operation_log_service import apply_orientation
@@ -66,8 +68,13 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.path_utils import lexically_within, path_is_within, real_path
 from pixlstash.utils import reference_folder_validator
+from pixlstash.utils.path_utils import (
+    lexically_within,
+    path_is_within,
+    real_path,
+    strip_windows_namespace,
+)
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
     validate_reference_folder_accessible,
@@ -197,6 +204,92 @@ def test_real_path_drops_only_a_prefix_realpath_added(
         )
         resolved = real_path(given)
     assert resolved == expected
+
+
+@pytest.mark.parametrize(
+    "given, plain",
+    [
+        (_EXTENDED + "C:\\Lib\\x", "C:\\Lib\\x"),
+        ("//?/c:/Lib/x", "c:\\Lib\\x"),
+        ("\\\\.\\C:\\Lib", "C:\\Lib"),
+        (_EXTENDED + "UNC\\host\\share\\a", "\\\\host\\share\\a"),
+        ("//./unc/host/share", "\\\\host\\share"),
+        # The prefix on a bare drive names its root, not its working folder.
+        (_EXTENDED + "C:", "C:\\"),
+        # No plain spelling: kept as given.
+        (_EXTENDED + "Volume{00000000-0000-0000-0000-000000000000}\\x",) * 2,
+        (_EXTENDED + "GLOBALROOT\\Device\\x",) * 2,
+        ("\\\\.\\PhysicalDrive0",) * 2,
+        # Already plain.
+        ("C:\\Lib", "C:\\Lib"),
+        ("\\\\host\\share", "\\\\host\\share"),
+    ],
+)
+def test_strip_windows_namespace_gives_the_plain_spelling(given, plain):
+    assert strip_windows_namespace(given) == plain
+
+
+def _as_windows(patched):
+    """Make ``os`` answer as on Windows for the code under test."""
+    patched.setattr(os, "name", "nt")
+    patched.setattr(os, "path", ntpath)
+    # Windows' realpath keeps a prefix the caller wrote; this stands in for it.
+    patched.setattr(ntpath, "realpath", ntpath.normpath)
+
+
+@pytest.mark.parametrize(
+    "path, base, within",
+    [
+        (_EXTENDED + "C:\\Lib", "C:\\Lib", True),
+        (_EXTENDED + "C:\\Lib\\watch", "c:\\lib", True),
+        ("C:\\Lib", _EXTENDED + "C:\\Lib", True),
+        ("C:\\Lib\\watch", "//?/C:/Lib", True),
+        (_EXTENDED + "UNC\\nas\\share\\lib\\in", "\\\\nas\\share\\lib", True),
+        # Controls: the prefix must not make a different folder match.
+        (_EXTENDED + "C:\\Other", "C:\\Lib", False),
+        (_EXTENDED + "D:\\Lib", "C:\\Lib", False),
+        (_EXTENDED + "C:\\Library", "C:\\Lib", False),
+        (
+            _EXTENDED + "Volume{00000000-0000-0000-0000-000000000000}\\Lib",
+            "C:\\Lib",
+            False,
+        ),
+    ],
+)
+def test_path_is_within_sees_through_a_windows_namespace_prefix(
+    path, base, within, monkeypatch
+):
+    """Wrong if ``\\\\?\\C:\\Lib`` is not within ``C:\\Lib``: ``commonpath``
+    read the prefix as another drive, so the overlap guard let a watch folder
+    with "delete after import" sit over the library folder (#1223)."""
+    with monkeypatch.context() as patched:
+        _as_windows(patched)
+        answer = path_is_within(path, base)
+    assert answer is within
+
+
+def test_the_hub_sees_a_prefixed_folder_overlap_a_library(monkeypatch):
+    """Wrong if a library or a watch folder spelled with ``\\\\?\\`` passes the
+    hub's overlap checks against the same folder spelled plainly."""
+    with monkeypatch.context() as patched:
+        _as_windows(patched)
+        within = hub_registry._is_within(_EXTENDED + "C:\\Lib\\in", "C:\\Lib")
+        contains = hub_registry._is_within("C:\\Lib\\in", _EXTENDED + "C:\\Lib")
+        apart = hub_registry._is_within(_EXTENDED + "C:\\Other", "C:\\Lib")
+        overlap = hub_bootstrap._folders_overlap(_EXTENDED + "C:\\Lib", "c:\\lib")
+        no_overlap = hub_bootstrap._folders_overlap(_EXTENDED + "C:\\Other", "C:\\Lib")
+    assert (within, contains, apart) == (True, True, False)
+    assert (overlap, no_overlap) == (True, False)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the real Windows path resolution")
+def test_path_is_within_a_real_prefixed_folder_on_windows(tmp_path):
+    library = tmp_path / "library"
+    (library / "watch").mkdir(parents=True)
+    prefixed = _EXTENDED + str(library / "watch")
+    assert path_is_within(prefixed, str(library))
+    assert path_is_within(str(library / "watch"), _EXTENDED + str(library))
+    assert not path_is_within(_EXTENDED + str(tmp_path), str(library))
 
 
 def test_blocklist_refuses_a_symlink_pointing_into_a_restricted_directory(tmp_path):
@@ -371,6 +464,14 @@ class _WindowsOs:
         return getattr(os, name)
 
 
+def _use_windows_paths(monkeypatch):
+    """Let `reference_folder_validator` read paths as it does on Windows."""
+    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+    monkeypatch.setattr(
+        reference_folder_validator, "plain_path", strip_windows_namespace
+    )
+
+
 def test_has_hidden_component_answers_for_the_root_and_for_outside_it():
     """#1194 review. The helper decides which picture rows a reference-folder
     scan *keeps* instead of hard-deleting, so both of `relpath`'s non-name
@@ -432,9 +533,8 @@ def test_canonical_path_drops_an_extended_prefix_the_caller_wrote(monkeypatch):
     different drives to `commonpath`, so a link from a reference folder into
     the library is not refused.
     """
-    from pixlstash.utils import reference_folder_validator
 
-    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+    _use_windows_paths(monkeypatch)
 
     assert canonical_path("\\\\?\\C:\\Library\\x.png") == canonical_path(
         "C:\\Library\\x.png"
@@ -453,25 +553,27 @@ def test_a_picture_on_a_volume_guid_path_is_not_refused(monkeypatch):
     """
     from pixlstash.utils import reference_folder_validator
 
-    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+    _use_windows_paths(monkeypatch)
 
     path = "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Photos\\a.jpg"
     assert reference_folder_validator.reference_link_refusal(path, []) is None
 
 
-def test_a_bare_drive_contains_a_reference_folder_on_it(server, monkeypatch):
-    """``\\\\?\\E:`` and ``\\\\?\\E:\\Photos`` are compared in one spelling, so
+@pytest.mark.parametrize("drive", ["\\\\?\\E:", "E:\\"])
+def test_a_bare_drive_contains_a_reference_folder_on_it(server, monkeypatch, drive):
+    """A whole drive and ``\\\\?\\E:\\Photos`` are compared in one spelling, so
     the registered folder is found inside the drive. Wrong if `canonical_path`
-    drops the prefix of one and keeps it on the other.
+    drops the prefix of one and keeps it on the other, or if the drive's own
+    ``\\`` gets a second separator behind it.
     """
     from pixlstash.utils import reference_folder_validator
 
-    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+    _use_windows_paths(monkeypatch)
     _add_reference_folder(server, "\\\\?\\E:\\Photos")
 
     def _conflict(session):
         return reference_folder_validator.validate_reference_folder_conflicts(
-            session, "\\\\?\\E:", ""
+            session, drive, ""
         )
 
     assert server.vault.db.run_task(_conflict) == (

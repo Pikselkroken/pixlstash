@@ -12,9 +12,9 @@ from sqlmodel import select
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import (
-    _without_extended_prefix,
     is_within,
     open_within,
+    plain_path,
     real_path,
 )
 
@@ -290,9 +290,7 @@ def canonical_path(path: str) -> str:
     case so the scan walks the directory the owner named, and every refusal
     message quotes the caller's own spelling.
     """
-    return os.path.normcase(
-        _without_extended_prefix(os.path.realpath(os.path.normpath(path)))
-    )
+    return os.path.normcase(plain_path(os.path.realpath(os.path.normpath(path))))
 
 
 def reference_link_refusal(path: str, data_folders: Iterable[str]) -> str | None:
@@ -371,6 +369,15 @@ def data_folder_conflict_detail(
     return None
 
 
+def _is_below(path: str, folder: str) -> bool:
+    """Whether *path* lies somewhere below *folder*, both canonical.
+
+    ``join`` adds the separator only where *folder* has none: a whole drive
+    (``E:\\``) already ends in one, and a second one matched nothing.
+    """
+    return path.startswith(os.path.join(folder, ""))
+
+
 def validate_reference_folder_conflicts(
     session: "Session",
     folder: str,
@@ -416,8 +423,8 @@ def validate_reference_folder_conflicts(
         root = canonical_path(image_root)
         error = data_folder_conflict_detail(
             image_root,
-            inside=folder == root or folder.startswith(root + os.sep),
-            contains=folder == root or root.startswith(folder + os.sep),
+            inside=folder == root or _is_below(folder, root),
+            contains=folder == root or _is_below(root, folder),
         )
         if error:
             return error
@@ -427,9 +434,9 @@ def validate_reference_folder_conflicts(
         other_norm = canonical_path(other.folder)
         if folder == other_norm:
             return "A reference folder with this path already exists."
-        if folder.startswith(other_norm + os.sep):
+        if _is_below(folder, other_norm):
             return f"Path is inside an existing reference folder: {other.folder}"
-        if other_norm.startswith(folder + os.sep):
+        if _is_below(other_norm, folder):
             return f"An existing reference folder is inside this path: {other.folder}"
     return None
 

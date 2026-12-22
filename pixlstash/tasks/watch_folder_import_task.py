@@ -16,7 +16,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import Tag
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -26,11 +26,11 @@ from pixlstash.utils.caption_file_utils import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import (
-    _without_extended_prefix,
     final_path_of_handle,
     is_within,
     open_folder_nofollow,
     open_within,
+    plain_path,
     real_path,
 )
 from pixlstash.utils.sql_chunking import chunked
@@ -42,6 +42,10 @@ from pixlstash.stacking import (
 )
 from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
+from pixlstash.services.library_settings_service import (
+    CaptionReadPlan,
+    caption_read_plan,
+)
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.utils.win32_api import win32
 
@@ -123,7 +127,7 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
         raise
     try:
         resolved = final_path_of_handle(handle)
-        if not is_within(resolved, _without_extended_prefix(folder)):
+        if not is_within(resolved, plain_path(folder)):
             raise ValueError(f"it now leads to {resolved}, outside {folder}")
         found = os.fstat(fd)
         if (found.st_dev, found.st_ino) != imported:
@@ -286,6 +290,15 @@ class WatchFolderImportTask(BaseTask):
         # Library-file full hashes the lookup below had to read, stored after
         # the loop so the next scan of a kept file need not read them again.
         learned: import_dedup_service.LearnedShas = {}
+        # The library's caption switches decide whether a sidecar beside a
+        # watched file is read at all (`CaptionReadPlan`). Read once a pass,
+        # at the first picture that gets that far.
+        plans: list[CaptionReadPlan] = []
+
+        def caption_plan() -> CaptionReadPlan:
+            if not plans:
+                plans.append(caption_read_plan(self._db))
+            return plans[0]
 
         for index, candidate in enumerate(self._candidate_files):
             if self._stop_event.is_set():
@@ -454,11 +467,21 @@ class WatchFolderImportTask(BaseTask):
                     if isinstance(import_source_folder, str) and import_source_folder:
                         pic.import_source_folder = import_source_folder
 
-                    # Detect tags + description sidecars next to the source image.
-                    # Import folders have no per-folder suffix config, so probe the
-                    # known conventions; any tags are stashed on the row for the
-                    # inserter below.
-                    attach_sidecars(pic, file_path, folder, resolved=True)
+                    # Detect tags + description sidecars next to the source image,
+                    # the kinds the library reads; any tags are stashed on the row
+                    # for the inserter below. A watch folder has no suffix config
+                    # of its own, so it reads by the library's: with a suffix
+                    # stored (``_tags.txt``) a ComfyUI prompt ``img.txt`` is not
+                    # read as tags; with none, the known conventions are probed.
+                    plan = caption_plan()
+                    attach_sidecars(
+                        pic,
+                        file_path,
+                        folder,
+                        plan.tags_suffixes,
+                        plan.description_suffixes,
+                        resolved=True,
+                    )
 
                     self._unsaved.append(pic)
                     unlisted = None
@@ -503,17 +526,17 @@ class WatchFolderImportTask(BaseTask):
         changed = []
         imported_ids = []
         if self._unsaved:
+            # Read before the write: the inserter runs on the writer thread.
+            plan = caption_plan()
 
             def insert_pictures(session: Session, pictures: list[Picture]):
                 session.add_all(pictures)
                 session.flush()
                 for pic in pictures:
-                    sidecar_tags = getattr(pic, "_sidecar_tags", None)
-                    if sidecar_tags and pic.id is not None:
-                        for tag_str in sidecar_tags:
-                            session.add(Tag(picture_id=pic.id, tag=tag_str))
-                    else:
-                        session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
+                    for tag_str in plan.tags_to_write(
+                        getattr(pic, "_sidecar_tags", None)
+                    ):
+                        session.add(Tag(picture_id=pic.id, tag=tag_str))
                 session.commit()
                 # Saved: a failure from here on must not remove their files.
                 self._unsaved = []
