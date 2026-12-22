@@ -313,7 +313,7 @@ describe("useGridKeyboardNav - activation keys on a focused control", () => {
 
   // A toolbar button keeps focus after a mouse click; Delete then still
   // deletes the selection, as it did before.
-  it("still deletes with focus on a button or a button row", () => {
+  it("still deletes with focus on a button, a button row or a checkbox", () => {
     const { handleKeyDown, deleteSelected } = makeNav({ cursorIdx: 2 });
     const page = mountPage();
     const button = page.querySelector(".toolbar-btn");
@@ -321,6 +321,10 @@ describe("useGridKeyboardNav - activation keys on a focused control", () => {
     try {
       handleKeyDown(keyEvent({ key: "Delete", target: button }));
       handleKeyDown(keyEvent({ key: "Backspace", target: row }));
+      // A checkbox stays focused once ticked too, and takes no text.
+      handleKeyDown(
+        keyEvent({ key: "Delete", target: page.querySelector(".check") }),
+      );
       // A widget that took the key itself (a folder row's own Delete) keeps it.
       handleKeyDown(
         keyEvent({ key: "Delete", target: row, defaultPrevented: true }),
@@ -329,7 +333,7 @@ describe("useGridKeyboardNav - activation keys on a focused control", () => {
       page.remove();
     }
 
-    expect(deleteSelected).toHaveBeenCalledTimes(2);
+    expect(deleteSelected).toHaveBeenCalledTimes(3);
   });
 
   it("still acts with focus on a tile or on the page", () => {

@@ -4332,9 +4332,9 @@ function handleKeydown(e) {
       } else if (target.tagName === "SELECT") {
         // Close the select dropdown on ESC, since it doesn't do that by default.
         target.blur();
-      } else if (target.type === "range" || target.type === "checkbox") {
-        // Nothing is typed into a slider or a checkbox: a Refine slider
-        // just let go of must not stop Escape clearing the selection.
+      } else if (target.type === "range") {
+        // Nothing is typed into a slider: a Refine slider just let go of
+        // must not stop Escape clearing the selection.
         target.blur();
       } else if (target.closest(".edit-pane") && !isImeKey(e)) {
         // A text field in the Edit tab (the instruction box) lets go on Escape

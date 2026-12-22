@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 
-import { cssDurationMs, cssLengthPx } from "./dom.js";
+import { cssDurationMs, cssLengthPx, isTypingTarget } from "./dom.js";
 
 const styleOf = (value) => ({ getPropertyValue: () => value });
 
@@ -38,5 +38,34 @@ describe("cssLengthPx", () => {
 
   it("falls back when nothing is laid out", () => {
     expect(cssLengthPx("--control-h-bar", 32)).toBe(32);
+  });
+});
+
+describe("isTypingTarget", () => {
+  const element = (html) => {
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    return host.firstElementChild;
+  };
+
+  it("counts a text field and the controls that own their letters or arrows", () => {
+    for (const html of [
+      "<input>",
+      '<input type="search">',
+      '<input type="range">',
+      '<input type="radio">',
+      "<textarea></textarea>",
+      "<select></select>",
+      '<div role="textbox"></div>',
+    ]) {
+      expect(isTypingTarget(element(html)), html).toBe(true);
+    }
+  });
+
+  it("does not count a checkbox, which takes no text", () => {
+    expect(isTypingTarget(element('<input type="checkbox">'))).toBe(false);
+    expect(
+      isTypingTarget(element('<input type="checkbox" role="switch">')),
+    ).toBe(false);
   });
 });

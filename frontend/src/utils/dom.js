@@ -8,7 +8,11 @@ import { nextTick, unref, watch } from "vue";
  *
  * `SELECT` counts because its type-ahead consumes letters the same way a text
  * field does, and `role="textbox"` catches the ARIA widgets that are not native
- * inputs.
+ * inputs. A checkbox (and a Vuetify switch, which is one) is an `INPUT` that
+ * takes no text and stays focused once clicked, so it does not count: it would
+ * leave the page's shortcuts dead until focus moved. Its own Space is
+ * `focusedControlOwnsKey`'s. Other inputs count, a slider and a radio because
+ * they own their arrows.
  *
  * @param {EventTarget|null} el
  * @returns {boolean}
@@ -17,7 +21,8 @@ export function isEditableElement(el) {
   return (
     el instanceof HTMLElement &&
     (el.isContentEditable ||
-      ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) ||
+      ["TEXTAREA", "SELECT"].includes(el.tagName) ||
+      (el.tagName === "INPUT" && el.type !== "checkbox") ||
       el.getAttribute("role") === "textbox")
   );
 }
@@ -31,7 +36,7 @@ export function isEditableElement(el) {
  *
  * Two call sites deliberately do NOT use this and keep their own predicate:
  * `useDedupQueueKeyboard` also treats a Vuetify slider/spinner thumb as owning
- * its arrows, and `ReviewSessionsOverlay` deliberately excludes `SELECT` so a
+ * its arrows, and `ReviewSessionsOverlay` leaves `SELECT` out of it so a
  * focused select cannot swallow decision keys into its type-ahead.
  *
  * @param {EventTarget|null} target - usually `event.target`.

@@ -235,7 +235,11 @@ const SessionStub = {
     const handleKey = vi.fn(() => true);
     expose({ handleKey });
     SessionStub.lastHandleKey = handleKey;
-    return () => h("div", { class: "session-stub" });
+    return () =>
+      h("div", { class: "session-stub" }, [
+        h("input", { type: "checkbox" }),
+        h("input", { type: "text" }),
+      ]);
   },
 };
 
@@ -267,14 +271,14 @@ async function mountOverlayWithSession() {
   return { store, w };
 }
 
-function press(key, init = {}) {
+function press(key, init = {}, target = window) {
   const event = new KeyboardEvent("keydown", {
     key,
     bubbles: true,
     cancelable: true,
     ...init,
   });
-  window.dispatchEvent(event);
+  target.dispatchEvent(event);
   return event;
 }
 
@@ -456,5 +460,31 @@ describe("ReviewSessionsOverlay - the tag panel", () => {
       trigger.remove();
       w.unmount();
     }
+  });
+});
+
+// "Pretend this is fun" is a checkbox beside the decision buttons, and it
+// keeps focus once ticked.
+describe("ReviewSessionsOverlay - decision keys with a checkbox focused", () => {
+  it("still sends the decision keys to the card", async () => {
+    const { w } = await mountOverlayWithSession();
+    const box = w.find('input[type="checkbox"]').element;
+    box.focus();
+
+    const event = press("y", {}, box);
+    expect(SessionStub.lastHandleKey).toHaveBeenCalledWith("y");
+    expect(event.defaultPrevented).toBe(true);
+    w.unmount();
+  });
+
+  it("leaves the keys to a text field", async () => {
+    const { w } = await mountOverlayWithSession();
+    const field = w.find('input[type="text"]').element;
+    field.focus();
+
+    const event = press("y", {}, field);
+    expect(SessionStub.lastHandleKey).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+    w.unmount();
   });
 });

@@ -13,7 +13,11 @@ import { useSidebarStore } from "../stores/useSidebarStore";
 import { FAVOURITE_KEY } from "../stores/useFavouritesStore";
 import { useTagClipboardStore } from "../stores/useTagClipboardStore";
 import { bareDigit } from "../utils/shortcutKeys";
-import { focusedControlOwnsKey, hasNativeCopyContext } from "../utils/dom.js";
+import {
+  focusedControlOwnsKey,
+  hasNativeCopyContext,
+  isTypingTarget,
+} from "../utils/dom.js";
 import { canCopyFiles, copyPicturesAsFiles } from "../utils/copyAsFiles.js";
 
 /** The keys a menu moves between its rows and into and out of a submenu. */
@@ -317,31 +321,8 @@ export function useGridKeyboardNav(
 
   // Clear selection on ESC key
   function handleKeyDown(event) {
-    const isEditableElement = (element) => {
-      if (!(element instanceof HTMLElement)) return false;
-      if (element.isContentEditable) return true;
-      const tagName = element.tagName;
-      if (
-        tagName === "INPUT" ||
-        tagName === "TEXTAREA" ||
-        tagName === "SELECT"
-      ) {
-        return true;
-      }
-      if (element.getAttribute("role") === "textbox") return true;
-      return false;
-    };
-
     const target = event.target;
-    if (isEditableElement(target)) {
-      return;
-    }
-    if (
-      typeof document !== "undefined" &&
-      isEditableElement(document.activeElement)
-    ) {
-      return;
-    }
+    if (isTypingTarget(target)) return;
     if (lightboxOpen.value) return; // Ignore if the lightbox is open
     // The Review Sessions overlay is a modal review surface with its own
     // keyboard handler; it stays mounted over the grid and only consumes the
