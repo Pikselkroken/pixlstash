@@ -1090,8 +1090,15 @@ class TagTask(BaseTask):
                     engine_override=self._engine_override,
                     out_failed_paths=failed_paths,
                 )
+                # A picture on an unplugged drive says nothing about the tagger,
+                # and comes back by itself when the drive does.
                 self._failed_picture_ids = sorted(
-                    pic.id for path, pic in pic_by_path.items() if path in failed_paths
+                    pic.id
+                    for path, pic in pic_by_path.items()
+                    if path in failed_paths
+                    and not self._db.unprocessable_images.hold_if_unreachable(
+                        pic.id, path, reason="tag source location is not mounted"
+                    )
                 )
                 inference_s = time.perf_counter() - inference_start
                 logger.debug("Got tag results for %s images.", len(tag_results))

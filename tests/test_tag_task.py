@@ -711,6 +711,9 @@ def test_a_picture_a_tagger_fails_on_is_left_out_of_that_taggers_work(tmp_path):
     size[0] = 8
     finder.resume("stub")
     assert handed_out() == [1, 3, 5], "a resumed tagger tries them again"
+    size[0] = 1
+    assert fail_on_all_but(set()) == [1]
+    assert handed_out() == [3], "one failure since the resume is not two in a row"
 
 
 def test_a_tag_task_reports_the_pictures_its_tagger_failed_on(tmp_path):
@@ -718,9 +721,10 @@ def test_a_tag_task_reports_the_pictures_its_tagger_failed_on(tmp_path):
     every planner sweep."""
     db = _PredictionDb(str(tmp_path), [1])
     good, bad = (_png(tmp_path, name) for name in ("good.png", "bad.png"))
+    unplugged = tmp_path / "drive" / "away.png"
 
     def tag_images(paths, *, out_failed_paths, **_kwargs):
-        out_failed_paths.add(str(bad))
+        out_failed_paths.update({str(bad), str(unplugged)})
         return {}
 
     workflow = _PluginWorkflow()
@@ -728,10 +732,16 @@ def test_a_tag_task_reports_the_pictures_its_tagger_failed_on(tmp_path):
     task = _prediction_task(
         db,
         workflow,
-        [Picture(id=1, file_path=str(good)), Picture(id=2, file_path=str(bad))],
+        [
+            Picture(id=1, file_path=str(good)),
+            Picture(id=2, file_path=str(bad)),
+            Picture(id=3, file_path=str(unplugged)),
+        ],
     )
 
-    assert task._run_task()["deferred"] == [2]
+    assert task._run_task()["deferred"] == [2], (
+        "a picture on an unplugged drive waits for the drive, not for a restart"
+    )
 
 
 def test_a_tag_task_names_the_tagger_it_runs_when_the_settings_change():
