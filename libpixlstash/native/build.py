@@ -173,6 +173,28 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _extract(tar: tarfile.TarFile, target: Path) -> None:
+    """Extract a tarball, refusing links and paths outside ``target``.
+
+    Python 3.11.4 and 3.12 do this with the "data" filter. Earlier 3.11
+    releases have no filter, so each member is checked here first, with
+    the same rules.
+    """
+    if hasattr(tarfile, "data_filter"):
+        tar.extractall(target, filter="data")
+        return
+    root = target.resolve()
+    members = tar.getmembers()
+    for member in members:
+        if not (member.isfile() or member.isdir()):
+            raise SystemExit(f"{tar.name}: refusing {member.name!r}, not a file")
+        path = (root / member.name).resolve()
+        if os.path.isabs(member.name) or not path.is_relative_to(root):
+            raise SystemExit(f"{tar.name}: refusing {member.name!r}, outside")
+        member.mode &= 0o755
+    tar.extractall(target, members=members)
+
+
 def _tarball(name: str, downloads: Path, sources: Path) -> Path:
     url, sha256 = TARBALLS[name]
     archive = downloads / url.rsplit("/", 1)[1]
@@ -193,8 +215,7 @@ def _tarball(name: str, downloads: Path, sources: Path) -> Path:
         shutil.rmtree(target)
     target.mkdir(parents=True)
     with tarfile.open(archive) as tar:
-        # The "data" filter refuses links and paths outside the target.
-        tar.extractall(target, filter="data")
+        _extract(tar, target)
     (inner,) = target.iterdir()
     return inner
 
