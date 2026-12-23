@@ -1,0 +1,10 @@
+{
+  "id": "2-replace-the-clip-vit-b-32-picture-model",
+  "number": 2,
+  "title": "Replace the CLIP ViT-B/32 picture model with a newer model of similar size",
+  "body": "PixlStash uses CLIP ViT-B/32 from 2022 to turn each picture into a vector of numbers, which drives picture search, prompt match and the smart score. Newer models of similar size, such as SigLIP 2 base or MobileCLIP 2, report much better results on standard search benchmarks. They might find the right picture for a text query more often in the app too. To tell, embed the same set of pictures with both models and run the same text queries. Measure how often the right picture is in the top 1 and top 5, and also the time per picture and the memory used. It counts as obsolete if the new model finds the right picture clearly more often (for example 5 points more in the top 5) while costing no more time or memory. A switch also needs new aesthetic heads and quality anchors, so the test should note that cost.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:40:38.487Z",
+  "reopenings": []
+}

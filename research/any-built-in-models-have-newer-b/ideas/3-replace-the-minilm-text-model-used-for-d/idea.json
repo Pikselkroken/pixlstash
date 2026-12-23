@@ -1,0 +1,10 @@
+{
+  "id": "3-replace-the-minilm-text-model-used-for-d",
+  "number": 3,
+  "title": "Replace the MiniLM text model used for description search",
+  "body": "Text search over picture descriptions uses SBERT all-MiniLM-L6-v2, a small sentence model from 2021 that turns a description into a vector. Newer small text embedders, such as bge-small, gte-small or EmbeddingGemma, score far higher on the public text-retrieval benchmark (MTEB) at a similar size. They may rank the right description first more often. To tell, run the queries in tests/regression/semantic_search_cpu.json, which list a query and the description that should come first, plus a larger set of queries written against real descriptions. Measure how often the expected description ranks first and in the top 5, and the time per query. It counts if a model of no more than about twice the size ranks the right description first clearly more often.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:40:38.487Z",
+  "reopenings": []
+}

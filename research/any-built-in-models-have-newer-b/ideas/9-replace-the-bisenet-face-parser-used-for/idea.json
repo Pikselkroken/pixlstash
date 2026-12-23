@@ -1,0 +1,10 @@
+{
+  "id": "9-replace-the-bisenet-face-parser-used-for",
+  "number": 9,
+  "title": "Replace the BiSeNet face parser used for skin detail",
+  "body": "Skin detail uses a BiSeNet face parser from facexlib (53 MB, around 2020) to find the hairline, lips and skin. Newer face parsers, such as SegFormer models trained on face parsing, may draw cleaner edges, which matters because freckles are placed by these masks. To tell, run both on a set of faces, including blurred and generated ones, and compare the masks with hand-drawn masks or by blind side-by-side rating. Measure the overlap with the hand-drawn masks (IoU, the share of pixels both agree on) for hair, skin and lips, and time per face. It counts if the newer parser is clearly more accurate at the edges at a similar size.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:40:38.488Z",
+  "reopenings": []
+}

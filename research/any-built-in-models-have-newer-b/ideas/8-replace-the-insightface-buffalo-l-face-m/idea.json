@@ -1,0 +1,10 @@
+{
+  "id": "8-replace-the-insightface-buffalo-l-face-m",
+  "number": 8,
+  "title": "Replace the InsightFace buffalo_l face models with a newer, freely licensed set",
+  "body": "Faces are found and recognised with InsightFace buffalo_l, a detector and a recognition model from around 2021, licensed for non-commercial use only. AuraFace is already an option. Newer face detectors and recognisers may match the same person more reliably, especially on generated pictures, and some have open licences. To tell, use the Reference and Changed pictures in pictures/ and a set of pairs of the same and different people. Measure how often the same person is matched and different people are kept apart, how many faces are missed, and time per picture. It counts if a model with a licence that allows commercial use matches people at least as well, or if any model matches clearly better.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:40:38.488Z",
+  "reopenings": []
+}

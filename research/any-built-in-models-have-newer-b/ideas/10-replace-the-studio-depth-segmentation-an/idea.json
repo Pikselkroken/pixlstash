@@ -1,0 +1,10 @@
+{
+  "id": "10-replace-the-studio-depth-segmentation-an",
+  "number": 10,
+  "title": "Replace the Studio depth, segmentation and pose models with newer ones",
+  "body": "The Studio 3D-figure feature uses Depth-Anything-V2-Small and DepthPro for depth, two SegFormer models for clothes and floor, and RTMW for body pose. Newer depth models, such as Depth Anything 3 or MoGe-2, and newer segmenters may give a better room and better figures. This is a smaller part of the app, so it comes after the others. To tell, run the Studio pipeline on a fixed set of rooms and people with old and new models, and rate the placed figures side by side, plus time and memory. It counts if the newer models give clearly better placements at a similar cost.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:40:38.488Z",
+  "reopenings": []
+}

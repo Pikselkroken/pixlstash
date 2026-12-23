@@ -1,0 +1,10 @@
+{
+  "id": "1-survey-newer-replacements-for-every-buil",
+  "number": 1,
+  "title": "Survey newer replacements for every built-in model",
+  "body": "Make one table that lists, for each built-in model (the CLIP picture model, the MiniLM text model, the WD tagger, Florence-2, JoyCaption, the aesthetic heads, the face models, the face parser, the segmenters, the depth models and the pose model), the newer models that do the same job, with their release date, size, licence and published scores. A script on the owner's machine does the web lookups, with only a few requests and a pause of several seconds between them, so that search engines and Hugging Face do not block it. This helps because several of these models are three to five years old, and the field has moved fast, but nobody has checked which ones actually have a successor. It worked if the table names at least one candidate per model, or says plainly that none exists, and marks each model as 'likely obsolete', 'maybe' or 'still current', with a source for every claim. It does not decide anything by itself: it feeds the head-to-head tests below.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:40:38.486Z",
+  "reopenings": []
+}

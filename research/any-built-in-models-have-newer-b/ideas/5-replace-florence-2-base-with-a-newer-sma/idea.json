@@ -1,0 +1,10 @@
+{
+  "id": "5-replace-florence-2-base-with-a-newer-sma",
+  "number": 5,
+  "title": "Replace Florence-2 base with a newer small vision-language model for descriptions",
+  "body": "Florence-2 base (230 million parameters, 2024) writes the picture descriptions and finds object boxes. Since then, small vision-language models such as SmolVLM2, Moondream and the 2-billion-parameter Qwen-VL models have appeared. They may write more accurate and more useful descriptions, though most are larger and slower. To tell, caption the same 50 or so pictures with each model, and have a person, or a blind side-by-side judge, rate which description is more accurate and more useful. Also measure time per picture and memory on the owner's GPU and on the CPU. It counts only if a model is preferred clearly more often while staying within about the size of Florence-2 large. If every better model is much larger, Florence-2 base is not obsolete, just small.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:40:38.487Z",
+  "reopenings": []
+}

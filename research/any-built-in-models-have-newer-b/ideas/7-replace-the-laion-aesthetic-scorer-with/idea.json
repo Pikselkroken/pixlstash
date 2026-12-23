@@ -1,0 +1,10 @@
+{
+  "id": "7-replace-the-laion-aesthetic-scorer-with",
+  "number": 7,
+  "title": "Replace the LAION aesthetic scorer with a newer aesthetic predictor",
+  "body": "The aesthetic score is a tiny linear layer from LAION that reads the CLIP vector of a picture. Newer predictors, such as Aesthetic Predictor V2.5 built on SigLIP, report better agreement with human ratings. They may rank good pictures above bad ones more reliably. To tell, score the pictures in pictures/good and pictures/bad, and the human scores in pictures/scores.txt, with both. Measure how well each score separates good from bad and how well its order agrees with the human order (rank correlation). It counts if the new score agrees clearly better. This depends on which picture model is chosen, so it should follow the CLIP test.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:40:38.488Z",
+  "reopenings": []
+}

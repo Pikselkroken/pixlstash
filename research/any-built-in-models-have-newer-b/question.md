@@ -1,0 +1,1 @@
+Which of PixlStash's built-in models is truly obsolete: is there a newer, freely licensed model that does the same job in the app clearly better, on the app's own test material, while being no larger and no slower on the owner's hardware?

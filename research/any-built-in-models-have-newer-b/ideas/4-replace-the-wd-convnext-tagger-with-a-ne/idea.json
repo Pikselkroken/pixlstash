@@ -1,0 +1,10 @@
+{
+  "id": "4-replace-the-wd-convnext-tagger-with-a-ne",
+  "number": 4,
+  "title": "Replace the WD ConvNeXt tagger with a newer anime and booru tagger",
+  "body": "The booru-style tags (tags like 'long_hair' or 'outdoors') come from SmilingWolf's wd-convnext-tagger-v3. Newer taggers exist, such as the larger WD EVA02 v3, and community taggers trained on more recent and larger tag sets. They may tag more accurately or know more tags. To tell, run both taggers on pictures that have human-checked tags (the TaggerTest pictures, and the app's tag evaluation slices, read through the pixlstash MCP server, never the database file). Measure precision and recall per tag at the app's threshold, and time per picture. It counts if the new tagger has clearly better F1 (the balance of precision and recall) on the tags people actually use, at no more than about twice the time.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:40:38.487Z",
+  "reopenings": []
+}

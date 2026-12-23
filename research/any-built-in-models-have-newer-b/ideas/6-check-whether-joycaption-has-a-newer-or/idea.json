@@ -1,0 +1,10 @@
+{
+  "id": "6-check-whether-joycaption-has-a-newer-or",
+  "number": 6,
+  "title": "Check whether JoyCaption has a newer or smaller successor",
+  "body": "JoyCaption beta one is the optional heavy captioner: an 8-billion-parameter model that needs about 8 GB of GPU memory even when compressed. Newer open models, including later JoyCaption releases or recent Qwen-VL models of 4 to 8 billion parameters, may write captions as good with less memory. To tell, caption the same pictures with each, rate the captions blind as in the Florence-2 test, and measure memory and time. It counts if a candidate is rated at least as good while needing clearly less memory, or clearly better at the same memory.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:40:38.487Z",
+  "reopenings": []
+}
