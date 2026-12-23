@@ -3761,11 +3761,12 @@ where they were; else the largest. The largest alone named the wrong face on a
 picture of two people where the other one was larger. **Two or more** are matched to the faces by likeness
 (`scoring.match_faces_to_characters`), liberally, since the run loaded
 them: each person is scored against every face nobody names by their
-reference faces (`select_reference_faces_for_character`), the strongest pair
+reference faces (`select_reference_faces_for_character`) of that face's model
+pack, since embeddings of two packs are not comparable; the strongest pair
 is taken first, then the strongest of what is left, one face per person, with
-no floor. Whoever is left without a face (no reference faces to score, or no
-scored face left) takes the largest face nobody took, in turn, until the
-people or the faces run out. A face already naming somebody, and that
+no floor. Whoever is left without a face (no reference faces of a face's pack
+to score, or no scored face left) takes the largest face nobody took, in turn,
+until the people or the faces run out. A face already naming somebody, and that
 somebody, are left out. A picture already extracted is matched at once;
 one not yet extracted gets a `picture_pending_person` row per person (`PicturePendingPerson`, a vault
 table cascading from both `picture` and `character`), which
@@ -7606,6 +7607,8 @@ Instead of teaching each mutating endpoint how to invert itself, the log snapsho
 - The applier is uniform, so a new mutating endpoint becomes undoable by wrapping its DB task — there is no inverse to write and none to get wrong.
 - The stored payload is exactly the `{before, after}` shape the roadmap specifies for the audit log, so the feed needs no second representation.
 - Restoring is idempotent: applying a state twice is a no-op, so a retried undo cannot corrupt anything.
+
+**Tags, sets and projects are restored as a difference.** The log stores these as whole lists, but the tagger, *Retag*, a caption-file sync and a picture joining a stack change them without an operation. `_restore` therefore passes both recorded sides through `_keep_later_memberships`, which takes away only what the operation added and puts back only what it removed; anything written since stays. With nothing written in between, the result is the recorded list. The pending-tagging sentinel is not put back on a picture that has tags written since, because the tagger has already seen it. If the recorded main project is not one the picture ends up in, the lowest project it is in is used, or none when it is in none (`_settle_main_projects`).
 
 **Reversible facets** (the DAM 1.2 metadata scope, `FACETS` in [services/operation_log_service.py](../pixlstash/services/operation_log_service.py)): tags, the tag-prediction rows and their human-label ledger (see §21.2), description/caption, score (rating), picture-set membership, project membership (`PictureProjectMember` + the `Picture.project_id` FK), per-face character assignment + `pending_character_id`, stacking (`stack_id` / `stack_position`, with the stack's name so a dissolved stack can be recreated on undo; symmetrically, a `PictureStack` row a restore empties of its last member is deleted after all states are applied — `_delete_emptied_stacks` — never leaving an orphaned empty row, while a stack that still has members, e.g. a picture outside the restored operations, is kept), the scrapheap soft-delete state (`deleted` + `deleted_at`, see §21.1), and the EXIF **orientation** (see §21.5).
 
@@ -13782,6 +13785,18 @@ card, 5 GB short of a block while 5 GB sat reserved and split. Its parts:
   `measured`, `reported`, `derived` or `none`. A `none` tier is never offered.
   `max_bucket`, `max_rank` and `max_batch` say what the figures hold for.
 - `sources`: where each value comes from. `version` sits at the top level.
+
+**Which checkpoints a run keeps.** ai-toolkit saves at one fixed interval and
+prunes its oldest saves first, so a long run used to end with its last four
+only. Every recipe but the motion one sets `save.max_step_saves_to_keep` high
+enough for its longest run. When the run has completed,
+`TrainingService._drop_early_saves` deletes every other save from its first
+half (`presets.early_saves_to_drop`), before deferred previews are drawn and
+the run is imported: at 250 steps apart, a 2,000-step run keeps 500, 1,000,
+1,250, 1,500, 1,750 and the final. It waits for the trainer to exit because
+ai-toolkit stats its saves after each one and a missing file would end the run.
+A pinned interval or count, a run trained longer, a run without its final and
+the step chosen as the cover are never thinned.
 
 Every key a table writes is on `TUNABLE_KEYS`. Keys are dotted paths relative to
 `config.process[0]`; `presets.to_patch` nests them into the patch the renderer
