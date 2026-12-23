@@ -961,7 +961,12 @@ def _one_line(data: dict) -> str:
     if "error" in data or "skipped" in data:
         return data.get("error") or data["skipped"]
     keys = ("load_cold_s", "load_cached_s", "mb_peak", "items_per_s", "wall_s")
-    return json.dumps({k: data[k] for k in keys if k in data})
+    line = {k: data[k] for k in keys if k in data}
+    if "batches" in data:
+        line["ms_per_item"] = {
+            batch: entry.get("per_item_ms") for batch, entry in data["batches"].items()
+        }
+    return json.dumps(line)
 
 
 def _report(run: dict) -> str:
