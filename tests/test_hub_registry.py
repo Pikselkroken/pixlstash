@@ -704,6 +704,24 @@ class TestFingerprintGuardsRevival:
 
         assert registry.attach(folder).uuid == library.uuid
 
+    @pytest.mark.parametrize("stamped_by_this_hub", [True, False])
+    def test_a_stamp_the_hub_never_recorded_revives_only_its_own_library(
+        self, registry, hub, tmp_path, stamped_by_this_hub
+    ):
+        """An open that failed after stamping the vault leaves the row without one."""
+        registry.attach(make_vault_folder(tmp_path, "first"))
+        folder = make_vault_folder(tmp_path, "second")
+        library = registry.attach(folder)
+        _add_token(hub, library.uuid)
+        registry.detach(library.id)
+        foreign = "22222222-2222-4222-8222-222222222222"
+        set_vault_uuid(folder, library.uuid if stamped_by_this_hub else foreign)
+
+        attached = registry.attach(folder)
+
+        assert (attached.uuid == library.uuid) is stamped_by_this_hub
+        assert _token_rows(hub, library.uuid) == 1, "kept either way"
+
     def test_the_fingerprint_is_never_used_as_the_token_binding(
         self, registry, tmp_path
     ):

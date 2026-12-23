@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from fastapi.testclient import TestClient
+from passlib.hash import bcrypt
 from sqlalchemy.exc import NoSuchTableError, OperationalError
 
 from pixlstash import app as app_module
@@ -40,6 +42,9 @@ from pixlstash.server import Server
 from pixlstash.hub.registry import LibraryError, LibraryRegistry, read_vault_uuid
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.vault import Vault
+from pixlstash.database import VaultDatabase
+from pixlstash.db_models import User, UserToken
+from pixlstash.services.portable_identity import PortableIdentityScrubError
 from pixlstash import trusted_sqlite as trusted_sqlite_module
 from tests.windows_acl_vectors import (
     AUTHENTICATED_USERS,
@@ -2625,6 +2630,58 @@ class TestALibraryThisStartRegisteredThatWillNotOpen:
 
         assert self._rows(tmp_path) == {folder: (True, True)}
         assert any(n.startswith("vault.db.unusable-") for n in os.listdir(folder))
+
+    def test_the_same_folder_again_finishes_an_approved_identity_import(
+        self, tmp_path, monkeypatch
+    ):
+        """The first start copied the tokens and stamped the vault, then failed.
+
+        A new registration for the folder would leave them bound to the old one.
+        """
+        folder = str(tmp_path / "library")
+        os.makedirs(folder, mode=0o700)
+        vault = VaultDatabase(os.path.join(folder, "vault.db"))
+        vault.run_task(
+            lambda session: (
+                session.add(User(id=1, username="owner", password_hash="a-hash")),
+                session.flush(),
+                session.add(
+                    UserToken(
+                        user_id=1,
+                        token_hash=bcrypt.hash("test-old-token"),
+                        token_prefix="test-old",
+                        scope="ALL",
+                    )
+                ),
+                session.commit(),
+            )
+        )
+        vault.close()
+        config_path = self._config(tmp_path, folder)
+
+        def fail(connection, path, **kwargs):
+            """As a full disk does: the rows are gone, the VACUUM fails."""
+            connection.exec_driver_sql("DELETE FROM usertoken")
+            connection.exec_driver_sql("DELETE FROM user")
+            connection.commit()
+            raise PortableIdentityScrubError("simulated: disk is full")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(bootstrap_module, "sanitize_vault_connection", fail)
+            with pytest.raises(PortableIdentityScrubError):
+                Server(config_path, legacy_identity_prompt=lambda library: True)
+        assert self._rows(tmp_path) == {folder: (False, False)}
+        stamped = read_vault_uuid(folder)
+        assert stamped
+
+        with Server(config_path, legacy_identity_prompt=lambda library: True) as server:
+            library = server.library_registry.active_library()
+            assert (library.path, library.uuid) == (folder, stamped)
+            assert library.identity_migration_state == "complete"
+            client = TestClient(server.api)
+            login = client.post("/login", json={"token": "test-old-token"})
+            assert login.status_code == 200
+            assert client.get("/api/v1/pictures").status_code == 200
 
     def test_a_library_registered_before_this_start_is_kept(self, tmp_path):
         folder = str(tmp_path / "library")

@@ -489,17 +489,20 @@ def read_vault_folder_roots(folder: str) -> list[str]:
         return []
 
 
-def _fingerprints_match(recorded: Optional[str], observed: Optional[str]) -> bool:
+def _fingerprints_match(library: Library, observed: Optional[str]) -> bool:
     """True when a re-attached folder is provably the library we saw before.
 
-    Both absent means neither the row nor the folder carries a fingerprint (a
-    library from before this existed), and path is the only evidence available,
-    so the previous behaviour stands. One absent and one present means the
-    folder changed in a way we cannot vouch for, and a mismatch is decisive.
+    Without a recorded fingerprint, two folders still qualify. One carries none
+    either (a library from before this existed), so path is the only evidence
+    available and the previous behaviour stands. The other carries the library's
+    own uuid: only this hub issues that value, and opening a vault stamps it
+    before the hub records it, so an open that failed in between leaves exactly
+    this. Any other absence or mismatch means the folder changed in a way we
+    cannot vouch for, and is decisive.
     """
-    if recorded is None and observed is None:
-        return True
-    return recorded is not None and recorded == observed
+    if library.vault_uuid is None:
+        return observed is None or observed == library.uuid
+    return observed == library.vault_uuid
 
 
 class LibraryRegistry:
@@ -1171,7 +1174,7 @@ class LibraryRegistry:
                 )
 
             fingerprint = read_vault_uuid(resolved)
-            matches = _fingerprints_match(library.vault_uuid, fingerprint)
+            matches = _fingerprints_match(library, fingerprint)
             if require_same_library and not matches:
                 logger.warning(
                     "Refused to relocate %s to %s: the library there carries "
@@ -1273,7 +1276,7 @@ class LibraryRegistry:
             )
 
         if existing is not None:
-            if _fingerprints_match(existing.vault_uuid, fingerprint):
+            if _fingerprints_match(existing, fingerprint):
                 return self._revive(
                     existing,
                     cleaned,

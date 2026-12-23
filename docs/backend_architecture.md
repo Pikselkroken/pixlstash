@@ -3372,8 +3372,11 @@ instead. When `Server._open_registered_vault` raises for a library that **this**
 start registered (`HubBootstrap.registered_now`), `roll_back_registration`
 detaches the row and puts back the library that was active before, if there was
 one. A row from an earlier start is kept, and so is one whose vault opened
-before a later step failed. An unfinished first import is left for
-`_sweep_unfinished_imports`. A process killed between the two steps cannot take
+before a later step failed. Trying the same folder again revives the row, with
+its uuid and its tokens. That holds after `finalize_library_connection` stamped
+the vault and failed before the hub recorded the stamp: `_fingerprints_match`
+accepts a vault that carries the row's own uuid. An unfinished first import is
+left for `_sweep_unfinished_imports`. A process killed between the two steps cannot take
 anything back: starting over in that folder, or `libraries create` and
 `libraries activate`, is the way out then.
 
