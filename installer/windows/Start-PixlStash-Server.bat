@@ -1,6 +1,5 @@
 @echo off
 set PIXLSTASH_APP_DIR=%~dp0
-set PIXLSTASH_PORT=9537
 
 echo PixlStash is starting...
 
