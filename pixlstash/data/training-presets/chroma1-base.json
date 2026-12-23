@@ -1,6 +1,6 @@
 {
   "id": "chroma1-base",
-  "version": 1,
+  "version": 2,
   "label": "Chroma1 Base",
   "requires_arch": "chroma",
   "template": "zimage-turbo-lora",
@@ -19,6 +19,7 @@
     "train.optimizer": "adamw8bit",
     "train.batch_size": 1,
     "save.save_every": 250,
+    "save.max_step_saves_to_keep": 16,
     "sample.sample_every": 250
   },
   "inference_target": "base",
@@ -134,6 +135,7 @@
     "defaults": "ai-toolkit UI defaults for chroma: the UI sets no timestep type, so its general default, sigmoid, applies",
     "preview.base": "lodestones/Chroma1-Base model card: 40 steps at guidance 3.0; previews use 30 steps to keep a preview round short",
     "subject": "heuristic, as for Z-Image Turbo: ai-toolkit's own caption dropout default is 0.0; content_or_style per jobs/process/BaseSDTrainProcess.py",
+    "defaults.save.max_step_saves_to_keep": "16 saves cover a 4000-step run at one per 250 steps, so ai-toolkit prunes none of them; when the run ends PixlStash drops every other save from its first half (presets.early_saves_to_drop). OmniChar's comparison (training-guides/character-lora-training-comparison.md, one run per setting) had likeness peak at step 1000 on several runs of 1500 to 2000 steps, a step the newest four saves of a long run no longer hold",
     "effort": "heuristic: no source gives Chroma1 LoRA steps or learning rate, so the step ranges are Z-Image Turbo's and the learning rates Krea 2's (1.5e-4 at most, for a model of this size)",
     "fit": "chroma_model.py has no layer offloading and no low_vram path, so there is no profile that saves memory below q8, and every profile writes both off so that pinning either one on is refused rather than ignored; caching captions does not lower the peak either, which is set while loading",
     "hardware_profiles": "derived from chroma_model.py's load order and the weights, never run here: an 8.9B transformer (17.8 GB bf16, 8.9 GB qfloat8), the 4.7B T5-XXL encoder (9.5 GB bf16, 4.75 GB qfloat8), a 0.16 GB VAE, about 0.4 GB of LoRA, gradients and 8-bit Adam at rank 32 and about 2.6 GB of activations at 1024; each vram_mb calibrated like every untested seed here: the derived peak plus 0.6 GB of CUDA context, x1.08 (what Krea 2's derivation missed against its measurement) and x1.1 (the margin a measured peak is admitted with)",

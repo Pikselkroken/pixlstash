@@ -1087,13 +1087,39 @@ def _preview_images(values: dict, deferred: bool) -> int:
     return prompts * rounds
 
 
+def early_saves_to_drop(values: dict, saved: list[int]) -> list[int]:
+    """The saves of a finished run not worth keeping, of the steps in *saved*.
+
+    The trainer saves at one fixed interval. A run is most likely at its best
+    in its second half, so every save is kept there, and only every other one
+    (each second multiple of the interval) before it.
+
+    Only a recipe that says how many saves to keep is thinned. An interval or
+    a number to keep the owner pinned is theirs, and nothing is dropped.
+
+    Args:
+        values: A resolution's ``{key: {"value", "source"}}``.
+        saved: The steps of the run's checkpoints, without its final.
+    """
+    every = values.get("save.save_every") or {}
+    keep = values.get("save.max_step_saves_to_keep") or {}
+    steps = (values.get("train.steps") or {}).get("value")
+    if not (steps and every.get("value") and keep.get("value")):
+        return []
+    if "pinned" in (every.get("source"), keep.get("source")):
+        return []
+    return [
+        step for step in saved if step * 2 < steps and step % (every["value"] * 2) != 0
+    ]
+
+
 def _after_training_passes(values: dict) -> int:
     """How many checkpoints a run with deferred previews samples afterwards."""
     steps = int(values["train.steps"]["value"])
     every = int((values.get("save.save_every") or {}).get("value") or 0)
     keep = int((values.get("save.max_step_saves_to_keep") or {}).get("value") or 4)
-    saved = steps // every if every > 0 else 0
-    return min(saved, keep) + 1
+    saved = list(range(every, steps + 1, every))[-keep:] if every > 0 else []
+    return len(saved) - len(early_saves_to_drop(values, saved)) + 1
 
 
 def resolved_values(resolution: dict) -> dict:
