@@ -24,8 +24,11 @@ from pixlstash.db_models import (
     PictureSetMember,
     Tag,
 )
-from pixlstash.services.face_clusters import reference_cluster_faces
-from pixlstash.services.face_clusters import comparable_faces, model_pack_of
+from pixlstash.services.face_clusters import (
+    comparable_faces,
+    model_pack_of,
+    reference_cluster_faces,
+)
 from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
 from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.filter_helpers import combine_likeness_scores
@@ -299,15 +302,16 @@ def match_faces_to_characters(
 
     Liberal on purpose: the run loaded these people, so they are in it. Each
     person is scored against every face that names nobody yet, by likeness to
-    their reference faces, and the strongest pair is taken first, then the
+    their reference faces of that face's model pack (embeddings of two packs
+    are not comparable), and the strongest pair is taken first, then the
     strongest of what is left, and so on: the obvious face settles its person
     and the less obvious ones take what remains. A person gets at most one
     face, a face at most one person, and a person some face already names is
     left out.
 
-    Whoever is still without a face (no reference faces to score, or no face
-    with features left) takes the largest face nobody took, in turn, until
-    the people or the faces run out.
+    Whoever is still without a face (no reference faces of a face's pack to
+    score, or no face with features left) takes the largest face nobody took,
+    in turn, until the people or the faces run out.
 
     Args:
         session: Database session to read reference faces with.
@@ -323,13 +327,19 @@ def match_faces_to_characters(
     candidates = [face for face in free if face.features]
     scored = []
     for character_id in people:
-        likeness = compute_character_likeness_for_faces(
-            select_reference_faces_for_character(session, character_id),
-            candidates,
-        )
-        scored.extend(
-            (score, character_id, face_id) for face_id, score in likeness.items()
-        )
+        for pack in {face.model_pack for face in candidates}:
+            likeness = compute_character_likeness_for_faces(
+                comparable_faces(
+                    select_reference_faces_for_character(
+                        session, character_id, model_pack=pack
+                    ),
+                    pack,
+                ),
+                [face for face in candidates if face.model_pack == pack],
+            )
+            scored.extend(
+                (score, character_id, face_id) for face_id, score in likeness.items()
+            )
 
     pairs: dict[int, int] = {}
     for _score, character_id, face_id in sorted(scored, reverse=True):
