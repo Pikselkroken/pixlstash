@@ -57,8 +57,15 @@ import requests
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfyui_templates
+from pixlstash.services.builtin_models import (
+    BUILTIN_KIND,
+    BUILTIN_OWNER,
+    is_builtin_model_dir,
+)
 from pixlstash.services.managed_model_store import (
+    MANAGED_KIND,
     find_download_folder,
+    find_managed_folder,
     refused_by_path_rules,
 )
 from pixlstash.services.model_folder_scanner import (
@@ -394,8 +401,16 @@ def start_download(
         ):
             raise DownloadRefused(f"{relpath} is already being downloaded.", 409)
         entry["_target"] = target
-        # As asked, so a folder moved meanwhile can place it again (`_follow`).
+        # As asked, and which of PixlStash's own folders it goes into, so a
+        # folder moved meanwhile can be followed (`_follow`).
         entry["_asked"] = file
+        entry["_role"] = (
+            MANAGED_KIND
+            if folder["kind"] == MANAGED_KIND
+            else BUILTIN_KIND
+            if is_builtin_model_dir(folder["path"])
+            else None
+        )
         entry["_cancel"] = threading.Event()
         _downloads[entry["id"]] = entry
     thread = threading.Thread(
@@ -783,51 +798,63 @@ def _follow(
 ) -> tuple[int, str, str]:
     """Where the download lands now, its bytes brought there: folder, relpath, partial.
 
-    Called under ``SHELF_IO_LOCK``, which a move of the download folder held
-    while this download waited for it. A relocation registers the folder at
-    its new path and drops the old row (``routes/model_moves.py``), so the file
-    is placed again in the download folder as it is now, where the move sent
-    the rest, rather than published into a folder no row names and removed
-    (#4490). The bytes are the partial file where it was written, else the one
-    the move carried along with the folder's other files
-    (``_move_leftovers``). A copy across drives, or a carried file the fetch
-    may still have been writing as it went, must have the digest the fetch
-    took, or the download fails rather than registering other bytes.
+    Called under ``SHELF_IO_LOCK``, which a move of the folder held while this
+    download waited for it (#4490). A folder renamed in place keeps its row
+    with a new path, and that row is followed. A relocation of the managed
+    store or of PixlStash's own download folder registers the new path and
+    drops the old row (``routes/model_moves.py``), so the row that took over
+    that role is followed (:func:`_moved_to`). A folder forgotten meanwhile is
+    not followed anywhere: the download fails, as it did before.
+
+    The bytes are the partial file where it was written, else the one the move
+    carried along with the folder's other files (``_move_leftovers``). A copy
+    across drives, or a carried file the fetch may still have been writing as
+    it went, must have the digest the fetch took, or the download fails rather
+    than registering other bytes. The new name is claimed in the registry
+    before anything is moved, as :func:`start_download` claims one, so the
+    failure paths in :func:`_run` remove the partial file at either place.
     """
-    row = hub.fetchone("SELECT path FROM model_folder WHERE id = ?", (folder_id,))
+    row = hub.fetchone(
+        "SELECT id, path, kind, owner FROM model_folder WHERE id = ?", (folder_id,)
+    )
     if row is not None and row["path"] == entry["folder_path"]:
         return folder_id, relpath, partial
     moved_from = entry["folder_path"]
-    folder = find_download_folder(hub)
+    folder = dict(row) if row is not None else _moved_to(hub, entry["_role"])
     if folder is None:
         raise ValueError(
-            f"{moved_from} was moved or removed while {entry['file']} downloaded, "
-            "and there is no folder to download into now. Add a model folder "
-            "and download it again."
+            f"{moved_from} was removed from the model folders while "
+            f"{entry['file']} downloaded, so it was not kept. Download it again."
         )
-    refusal = refused_by_path_rules(folder)
-    if refusal is not None:
-        raise ValueError(f"{folder['path']} is not allowed now ({refusal}).")
     if not os.path.isdir(folder["path"]):
         raise ValueError(f"{folder['path']} is not a readable directory right now.")
     relpath = _relpath(folder["path"], entry["_asked"], entry["directory"])
     target = resolve_path_within(folder["path"], relpath)
+    with _lock:
+        if any(
+            other is not entry
+            and other["_target"].casefold() == target.casefold()
+            and other["status"] == STATUS_RUNNING
+            for other in _downloads.values()
+        ):
+            raise ValueError(
+                f"{relpath} is already being downloaded into {folder['path']}."
+            )
+        entry["_target"] = target
+        entry["folder_path"] = folder["path"]
+    landing = target + PARTIAL_SUFFIX
+    refusal = refused_by_path_rules(folder)
+    if refusal is not None:
+        raise ValueError(f"{folder['path']} is not allowed now ({refusal}).")
     if os.path.lexists(target):
         raise ValueError(f"{relpath} is already in {folder['path']}.")
-    landing = target + PARTIAL_SUFFIX
     if os.path.lexists(partial):
         os.makedirs(os.path.dirname(landing), exist_ok=True)
         if same_device(partial, os.path.dirname(landing)):
             os.replace(partial, landing)
         else:
             require_space(os.path.dirname(landing), os.path.getsize(partial))
-            try:
-                copied = copy_and_digest(partial, landing)
-            except OSError:
-                discard_partial(landing)
-                raise
-            if copied != digest:
-                discard_partial(landing)
+            if copy_and_digest(partial, landing) != digest:
                 raise ValueError(
                     f"{entry['file']} did not copy intact to {folder['path']}, "
                     "so it was not kept. Download it again."
@@ -839,21 +866,37 @@ def _follow(
             "had moved. Download it again."
         )
     elif file_digest(landing) != digest:
-        discard_partial(landing)
         raise ValueError(
             f"{entry['file']} was moved with {moved_from} before it had "
             "finished downloading, so it was not kept. Download it again."
         )
-    with _lock:
-        entry["_target"] = target
-        entry["folder_path"] = folder["path"]
     logger.info(
-        "%s was moved to %s while %s downloaded; the file goes there.",
+        "%s moved to %s while %s downloaded; the file goes there.",
         moved_from,
         folder["path"],
         entry["file"],
     )
     return int(folder["id"]), relpath, landing
+
+
+def _moved_to(hub: HubDatabase, role: Optional[str]) -> Optional[dict]:
+    """The folder that took over *role* when its old row was dropped, or None.
+
+    Only the managed store and PixlStash's own download folder relocate with a
+    download in them, and each is one folder: the managed row, and the
+    declared root at the path the relocation recorded.
+    """
+    if role == MANAGED_KIND:
+        return find_managed_folder(hub)
+    if role == BUILTIN_KIND:
+        for row in hub.fetchall(
+            "SELECT id, path, kind, owner FROM model_folder "
+            "WHERE kind = ? AND owner = ?",
+            (BUILTIN_KIND, BUILTIN_OWNER),
+        ):
+            if is_builtin_model_dir(row["path"]):
+                return dict(row)
+    return None
 
 
 def _discard_partials(entry: dict, partial: str) -> None:
