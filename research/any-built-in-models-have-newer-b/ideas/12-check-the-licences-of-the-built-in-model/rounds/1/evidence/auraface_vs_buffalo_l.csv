@@ -1,0 +1,6 @@
+auraface_file,size_bytes,crc32,identical_buffalo_l_file,role
+scrfd_10g_bnkps.onnx,16923827,df529b9e,det_10g.onnx,face detector
+genderage.onnx,1322532,5f7cd633,genderage.onnx,gender and age
+2d106det.onnx,5030888,8664693e,2d106det.onnx,2D landmarks (106)
+1k3d68.onnx,143607619,3d2d8cff,1k3d68.onnx,3D landmarks (68)
+glintr100.onnx,260694151,5639724b,none,identity (AuraFace's own)

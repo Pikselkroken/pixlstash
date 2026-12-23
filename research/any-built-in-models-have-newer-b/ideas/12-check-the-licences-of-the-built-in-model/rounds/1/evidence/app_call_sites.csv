@@ -1,0 +1,7 @@
+file,line,pack,follows_user_choice
+pixlstash/studio_figures/figures.py,614,DEFAULT_MODEL_PACK,"no, always buffalo_l"
+pixlstash/studio_figures/swap.py,58,DEFAULT_MODEL_PACK,"no, always buffalo_l"
+pixlstash/tasks/face_extraction_task.py,408,model_pack,yes
+pixlstash/tasks/face_extraction_task.py,480,model_pack,yes
+pixlstash/utils/insightface_landmarks.py,36,model_pack,yes
+pixlstash/services/skin_detail_service.py,102,DEFAULT_MODEL_PACK (default arg),"no, always buffalo_l"
