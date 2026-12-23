@@ -1659,6 +1659,31 @@ def _reference_original_is_the_row_file(
         return False
 
 
+def _same_directory_entry(left: str, right: str) -> bool:
+    """Whether two paths are one name in one folder, so removing one removes both.
+
+    Hard links are one file under several names, and each name goes on its own.
+    """
+    left_dir, left_name = os.path.split(left)
+    right_dir, right_name = os.path.split(right)
+    if not (is_same_path(left, right) and is_same_path(left_dir, right_dir)):
+        return False
+    if left_name == right_name:
+        return True
+    try:
+        return not {left_name, right_name} <= set(os.listdir(left_dir))
+    except OSError as exc:
+        logger.warning(
+            "Delete-forever: cannot list %s to tell whether %s and %s are one "
+            "name (%s); the file is kept.",
+            left_dir,
+            left_name,
+            right_name,
+            exc,
+        )
+        return True
+
+
 def remove_picture_files(
     image_root: str,
     targets: list[tuple[Optional[int], str, bool, Optional[str]]],
@@ -1691,7 +1716,7 @@ def remove_picture_files(
         keep: Passed to :meth:`ImageUtils.remove_thumbnail`: a cached render
             it answers ``True`` for is a picture and stays.
         other_spellings: :attr:`ScrapheapPurgePlan.other_spellings`. A file one
-            of these reaches belongs to a remaining picture and stays.
+            of these names belongs to a remaining picture and stays.
 
     Returns:
         ``path_sha`` of every target whose file is NOT confirmed gone - the
@@ -1752,7 +1777,7 @@ def remove_picture_files(
                 other
                 for other in (other_spellings or {}).get(rel_path, ())
                 if file_path
-                and is_same_path(
+                and _same_directory_entry(
                     file_path, ImageUtils.resolve_picture_path(image_root, other)
                 )
             ),

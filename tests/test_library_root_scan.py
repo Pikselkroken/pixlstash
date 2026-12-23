@@ -578,6 +578,30 @@ def test_delete_forever_keeps_a_file_another_row_names_in_other_capitals(
     assert not os.path.exists(path)
 
 
+@pytest.mark.parametrize(
+    "names", [("X.png", "x.png"), ("A/x.png", "a/x.png")], ids=["file", "folder"]
+)
+def test_delete_forever_removes_each_of_two_hard_links(server, names):
+    """Where capitals count, two hard links are one file under two names. Each
+    name goes with its own picture, so nothing is left behind."""
+    root = server.vault.image_root
+    paths = [f"linked-{names[0][0]}/{name}" for name in names]
+    links = [os.path.join(root, path) for path in paths]
+    _make_image(links[0], (206, len(names[0]), 1))
+    if os.path.exists(links[1]):
+        pytest.skip("this disk ignores capitals")
+    os.makedirs(os.path.dirname(links[1]), exist_ok=True)
+    os.link(*links)
+    _run_root_scan(server)
+    ids = {p.file_path: p.id for p in _managed(server, "linked-")}
+    assert set(paths) <= ids.keys()
+
+    for path, left in zip(paths, ([links[1]], [])):
+        _bin(server, ids[path])
+        purge_scrapheap_pictures(server.vault, [ids[path]], False)
+        assert [link for link in links if os.path.exists(link)] == left
+
+
 def test_the_startup_cleanup_keeps_a_picture_renamed_to_its_render_name(server):
     """The owner deletes one picture and renames another to its render name
     while the server is stopped; the start-up cleanup drops both rows and
