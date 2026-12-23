@@ -21,8 +21,10 @@ from sqlmodel import select
 from pixlstash.server import Server
 from pixlstash.task_runner import TaskRunner
 from pixlstash.work_planner import WorkPlanner
+from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import (
@@ -478,8 +480,8 @@ def test_watch_folder_waits_for_a_file_to_finish_being_written():
 
     The file is short by only its last few bytes, which keeps it decodable.
     That is precisely the case the duplicate check cannot catch, because a
-    truncated file that fails to decode is already handled as a transient
-    failure and retried.
+    truncated file that fails to decode is not imported, and is offered again
+    once the rest of it arrives and changes its stat signature.
 
     The finder's own quiet-window rule is pinned separately, without a server,
     by ``test_claim_if_settled_requires_a_wall_clock_quiet_window``.
@@ -733,6 +735,7 @@ def _import_watch_folder(tmp_path, monkeypatch, watch):
     """Scan *watch* twice, import what it offers and return the pictures."""
     rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
     with Server(str(tmp_path / "server-config.json")) as server:
+        _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
             server.vault.db
         )
@@ -999,6 +1002,35 @@ def test_a_file_whose_import_fails_after_its_copy_is_written_leaves_no_copy(
         assert not os.path.exists(copy), "a copy with no row was left"
         thumbnail = ImageUtils.get_thumbnail_path(db.image_root, written[0])
         assert not os.path.exists(thumbnail), "its thumbnail was left"
+
+
+def test_a_watched_file_that_is_not_a_picture_waits_until_it_changes(
+    tmp_path, monkeypatch
+):
+    """Reading a file that is not a picture again gives the same answer, and
+    each try reads, hashes and copies the whole file. Wrong if a later scan
+    offers it again while it is unchanged, or does not once it changes."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    broken = watch / "broken.png"
+    broken.write_bytes(b"not a picture")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+
+        finder._find_task_from_db(rows)
+        assert finder._find_task_from_db(rows) is None, "the file was offered again"
+
+        Image.new("RGB", (8, 8), color=(200, 0, 0)).save(broken)
+        finder._find_task_from_db(rows)
+        changed = finder._find_task_from_db(rows)
+        assert changed is not None, "the file was not offered once it changed"
 
 
 def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
@@ -1768,6 +1800,7 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
         return real_open(file, *args, **kwargs)
 
     with Server(str(tmp_path / "server-config.json")) as server:
+        _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
             server.vault.db
         )
@@ -2037,6 +2070,93 @@ def _swap_unless_held_open(swap, refused):
         refused.append(exc)
 
 
+def _read_captions(server):
+    """Switch both caption kinds on, unconfirmed: the opt-in a watch folder
+    import needs before it reads any file beside a picture."""
+    set_caption_sync(server.vault.db, sync_tags=True, sync_descriptions=True)
+
+
+def test_a_watch_folder_reads_no_prompt_file_while_the_caption_switch_is_off(
+    tmp_path, monkeypatch
+):
+    """A ComfyUI save node writes the prompt to a ``.txt`` beside the picture.
+    Wrong if, with the library's caption switches off, the prompt becomes the
+    picture's tags or description, or the picture does not wait for the
+    tagger. Switched on, the same file is read."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 90, 0)).save(watch / "comfy.png")
+    (watch / "comfy.txt").write_text("masterpiece, (score_9:1.2), <lora:test:0.8>")
+
+    def tags_of(read_captions):
+        rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+        config = tmp_path / f"server-{read_captions}" / "server-config.json"
+        config.parent.mkdir()
+        with Server(str(config)) as server:
+            if read_captions:
+                _read_captions(server)
+            finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+                server.vault.db
+            )
+            monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+            finder._find_task_from_db(rows)
+            finder._find_task_from_db(rows).run()
+
+            def read(session):
+                [pic] = Picture.find(session)
+                tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic.id))
+                return pic.description, set(tags.all())
+
+            return server.vault.db.run_task(read)
+
+    assert tags_of(False) == (None, {TAG_PENDING_SENTINEL})
+    description, tags = tags_of(True)
+    assert "masterpiece" in tags and TAG_PENDING_SENTINEL not in tags, tags
+
+
+@pytest.mark.parametrize(
+    ("tags_file", "expected"),
+    [(None, {TAG_PENDING_SENTINEL}), ("dog, beach", {"dog", "beach"})],
+    ids=["prompt-only", "prompt-and-tags"],
+)
+def test_a_watch_folder_reads_tags_by_the_librarys_stored_suffix(
+    tmp_path, monkeypatch, tags_file, expected
+):
+    """With ``_tags.txt`` stored as the library's tag suffix, tags come from
+    ``comfy_tags.txt`` only. Wrong if the ComfyUI prompt in ``comfy.txt``
+    becomes the tags: a watch folder probed every convention, whatever was
+    stored."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 90)).save(watch / "comfy.png")
+    (watch / "comfy.txt").write_text("masterpiece, (score_9:1.2), <lora:test:0.8>")
+    if tags_file is not None:
+        (watch / "comfy_tags.txt").write_text(tags_file)
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        server.vault._planner_work_finders.pop(TaskType.TAGGER, None)
+        server.vault._work_planner.detach_finders((TaskType.TAGGER,))
+        set_caption_sync(
+            server.vault.db,
+            sync_tags=True,
+            tags_suffix="_tags.txt",
+            sync_descriptions=False,
+        )
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+
+        def read(session):
+            [pic] = Picture.find(session)
+            tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic.id))
+            return set(tags.all())
+
+        assert server.vault.db.run_task(read) == expected
+
+
 def _run_watch_import(tmp_path, monkeypatch, watch, hook, delete_after_import=False):
     """Scan *watch*, call *hook* once the task is built, import, and return the
     pictures."""
@@ -2049,6 +2169,7 @@ def _run_watch_import(tmp_path, monkeypatch, watch, hook, delete_after_import=Fa
         )
     ]
     with Server(str(tmp_path / "server-config.json")) as server:
+        _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
             server.vault.db
         )

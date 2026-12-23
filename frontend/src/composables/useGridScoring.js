@@ -56,6 +56,7 @@ export function useGridScoring({
   debouncedFetchAllGridImages,
   fetchImageInfo,
   rebuildGridImagesFromLastFetch,
+  rereadHeldStacks,
   triggerNewImageHighlight,
   updateVisibleThumbnails,
   removeImagesById,
@@ -526,6 +527,7 @@ export function useGridScoring({
         viewQuery,
       });
       fetched = Array.isArray(rows) ? rows : [];
+      await rereadHeldStacks(fetched);
     } catch (e) {
       console.error("insertGridImagesById: grid metadata fetch failed", {
         ids: toFetch,

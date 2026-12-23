@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlmodel import Session
 
 from pixlstash.db_models import Picture, ReferenceFolder, VideoCopy
@@ -465,6 +467,88 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     assert picture.created_at.isoformat() == "2021-02-03T04:05:06+00:00"
     thumb = ImageUtils.get_thumbnail_path(str(root), picture.file_path)
     assert Path(thumb).read_bytes() == expected_thumb
+
+
+def _box(kind: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+
+_WHEN = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+_FTYP = _box(b"ftyp", b"isom" + bytes(4))
+
+
+def _since(epoch_year: int, when: datetime = _WHEN) -> int:
+    return int((when - datetime(epoch_year, 1, 1, tzinfo=timezone.utc)).total_seconds())
+
+
+def _moov(seconds: int, version: int = 0) -> bytes:
+    """A ``moov`` box whose movie header records *seconds* as its creation time.
+
+    Version 0: version and flags, then 32-bit creation and modification times,
+    then 88 more bytes. Version 1 widens both times to 64 bits.
+    """
+    times = struct.pack(">QQ" if version else ">II", seconds, seconds)
+    header = bytes([version, 0, 0, 0]) + times + bytes(88)
+    return _box(b"moov", _box(b"mvhd", header))
+
+
+def test_only_the_movie_header_in_moov_dates_a_file():
+    """The letters ``mvhd`` met outside the ``moov`` box, in a video's media
+    data or in a picture without an EXIF date, are not a movie header."""
+    date = ImageUtils.extract_created_at_from_metadata
+    stray = b"mvhd" + bytes(4) + struct.pack(">I", 1_000_000_000)
+
+    mdat = _box(b"mdat", stray)
+    assert date(_FTYP + mdat + _moov(_since(1904))) == _WHEN
+    assert date(_FTYP + _moov(0) + mdat) is None
+
+    info = PngInfo()
+    info.add_text("note", stray)
+    still = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(still, format="PNG", pnginfo=info)
+    assert date(still.getvalue()) is None
+
+
+def test_a_64_bit_movie_header_dates_a_file():
+    date = ImageUtils.extract_created_at_from_metadata
+    assert date(_FTYP + _moov(_since(1904), version=1)) == _WHEN
+
+
+def test_the_first_moov_box_dates_a_file():
+    """A file holds one ``moov``; with two, ffmpeg skips the second, and so do
+    the date and the tags."""
+    date = ImageUtils.extract_created_at_from_metadata
+    other = _since(1904, datetime(2020, 2, 4, 4, 5, 6, tzinfo=timezone.utc))
+    assert date(_FTYP + _moov(_since(1904)) + _moov(other)) == _WHEN
+
+
+def test_a_damaged_movie_header_dates_nothing_and_says_so(caplog):
+    date = ImageUtils.extract_created_at_from_metadata
+    cut = _box(b"moov", _box(b"mvhd", bytes(4) + b"\x00\x01"))
+    empty = _box(b"moov", _box(b"mvhd", b""))
+    unknown = _box(b"moov", _box(b"mvhd", bytes([2]) + bytes(99)))
+    for movie in (cut, empty, unknown):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert date(_FTYP + movie) is None
+        assert "Not dating a movie from its damaged header" in caplog.text
+
+
+def test_a_movie_date_counted_from_1970_or_in_the_future(caplog):
+    """An encoder that counts from 1970 is read as ffmpeg and ExifTool read
+    it; a date more than a day ahead is refused and logged."""
+    date = ImageUtils.extract_created_at_from_metadata
+    assert date(_FTYP + _moov(_since(1970))) == _WHEN
+    assert date(_FTYP + _moov(_since(1970), version=1)) == _WHEN
+
+    soon = datetime.now(timezone.utc) + timedelta(hours=12)
+    assert date(_FTYP + _moov(_since(1904, soon))) is not None
+    later = datetime.now(timezone.utc) + timedelta(days=2)
+    for movie in (_moov(_since(1904, later)), _moov(2**64 - 1, version=1)):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert date(_FTYP + movie) is None
+        assert "in the future" in caplog.text
 
 
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):

@@ -55,6 +55,7 @@ from pixlstash.utils.image_processing.orientation import (
     rotate_orientation,
     supports_in_place_rotation,
 )
+from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
 from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.service.caption_utils import (
     read_in_outside_description,
@@ -70,6 +71,8 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_picture_project_ids,
 )
 from pixlstash.utils.watermark import request_requires_metadata_strip
+from pixlstash.routes._helpers import picture_path_for
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anchor_change,
@@ -562,6 +565,8 @@ def register_routes(router, server):
         else:
             try:
                 project_id_value = int(project_id_raw)
+                if abs(project_id_value) > _SQLITE_MAX_INT:
+                    raise OverflowError
             except Exception as exc:
                 raise HTTPException(
                     status_code=400,
@@ -750,7 +755,7 @@ def register_routes(router, server):
                     status_code=400,
                     detail="scores keys must be valid positive integer picture ids",
                 ) from exc
-            if picture_id <= 0:
+            if not 0 < picture_id <= _SQLITE_MAX_INT:
                 raise HTTPException(
                     status_code=400,
                     detail="scores keys must be valid positive integer picture ids",
@@ -844,7 +849,8 @@ def register_routes(router, server):
                                 score_updates,
                                 value=Picture.id,
                                 else_=Picture.score,
-                            )
+                            ),
+                            metadata_hash=None,
                         )
                     )
                 reset_triggered = anchors["reset"]
@@ -916,7 +922,7 @@ def register_routes(router, server):
         if not isinstance(favourite, bool):
             raise HTTPException(status_code=400, detail="favourite must be a boolean")
         # Strict: int() would read `true` and `1.9` as picture 1.
-        if not all(type(pid) is int for pid in raw_ids):
+        if not all(type(pid) is int and abs(pid) <= _SQLITE_MAX_INT for pid in raw_ids):
             raise HTTPException(
                 status_code=400, detail="picture_ids must be integer picture ids"
             )
@@ -937,7 +943,7 @@ def register_routes(router, server):
                 session.exec(
                     update(Picture)
                     .where(Picture.id.in_(scope_id_subquery(session, changed)))
-                    .values(favourite=on)
+                    .values(favourite=on, metadata_hash=None)
                 )
                 session.flush()
             # The heart is the cover gesture (#3318): a newly hearted stack
@@ -1196,7 +1202,7 @@ def register_routes(router, server):
         # EXIF and generation text here either.
         strip = request_requires_metadata_strip(request)
         try:
-            file_path = server.vault.library_picture_path(pic.file_path)
+            file_path = picture_path_for(server.vault, request, pic.file_path)
             if file_path is None:
                 # Refused like a missing file: the same warning, and no metadata.
                 raise FileNotFoundError(f"{pic.file_path} is not a library picture")
@@ -1945,6 +1951,31 @@ def register_routes(router, server):
             )
 
         image_root = server.vault.image_root
+        # Read once, here: the reference-folder list is itself a database read,
+        # and the two sessions below run on the database writer.
+        try:
+            library_roots = server.vault.library_picture_roots()
+        except LibraryRootsUnavailable as exc:
+            logger.warning(
+                "Refusing to rotate: the library's folders could not be listed: %s",
+                exc,
+            )
+            raise HTTPException(
+                status_code=503, detail="The library's folders could not be checked."
+            ) from exc
+
+        def library_file(stored_path):
+            """``Vault.library_picture_path``, against the roots read above."""
+            joined = ImageUtils.resolve_picture_path(image_root, stored_path)
+            path = os.path.normpath(joined) if joined else None
+            if path and not lexically_within(path, library_roots):
+                logger.error(
+                    "rotate_pictures: refusing %s: it resolves outside the "
+                    "library and its reference folders",
+                    stored_path,
+                )
+                return None
+            return path
 
         def prime_orientation(session, ids):
             """Fill the orientation mirror of any target that has none yet.
@@ -1969,7 +2000,7 @@ def register_routes(router, server):
                 pic = session.get(Picture, pid)
                 if pic is None or pic.orientation is not None or not pic.file_path:
                     continue
-                path = ImageUtils.resolve_picture_path(image_root, pic.file_path)
+                path = library_file(pic.file_path)
                 # A file that is not there reads as 1, and a picture on an
                 # unplugged drive would keep that once the drive is back.
                 if not path or not os.path.exists(path):
@@ -1999,7 +2030,7 @@ def register_routes(router, server):
                 if pic.reference_folder_id is not None:
                     unsupported.append(pid)
                     continue
-                path = ImageUtils.resolve_picture_path(image_root, pic.file_path)
+                path = library_file(pic.file_path)
                 if not path:
                     # A file problem, not a format one - so `skipped`, beside the
                     # other "there is nothing on disk to turn" cases above. The
