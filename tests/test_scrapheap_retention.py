@@ -1765,7 +1765,7 @@ def test_purge_rows_skips_ids_that_left_the_scrapheap(server, tmp_path):
             "file_removed": True,
         },
     ]
-    deleted_count, owned, skipped = server.vault.db.run_task(
+    deleted_count, owned, skipped, _kept = server.vault.db.run_task(
         scrapheap_service.purge_rows_in_session, [live_id, gone_id], records
     )
 
@@ -1903,6 +1903,124 @@ def test_a_removal_target_with_no_picture_id_is_refused_not_unlinked(
     assert _delete_forever(client, False)["deleted_count"] == 1
     assert _get_picture(server, other_id) is None
     assert not os.path.isfile(other_path)
+
+
+# ── A file another picture still names stays on disk ──────────────────────────
+
+
+def _add_second_row_for_the_same_file(server, picture_id):
+    """Index the file of ``picture_id`` a second time, as an import race can."""
+
+    def _insert(session: Session):
+        first = session.get(Picture, picture_id)
+        second = Picture(
+            file_path=first.file_path,
+            reference_folder_id=first.reference_folder_id,
+            pixel_sha=first.pixel_sha,
+            format=first.format,
+            width=first.width,
+            height=first.height,
+            original_file_name=first.original_file_name,
+        )
+        session.add(second)
+        session.commit()
+        session.refresh(second)
+        return second.id
+
+    return server.vault.db.run_task(_insert)
+
+
+def test_delete_forever_keeps_a_file_a_live_picture_still_names(server, tmp_path):
+    """Destroying one of two rows for a file leaves the file to the other.
+
+    The ledger records it as kept, so a snapshot restore does not drop the
+    surviving picture. The destroyed picture's playable copy, and a file only
+    the purge names, are still removed.
+    """
+    client = _client(server)
+    binned_id, shared_path = _make_reference_picture(
+        server, str(tmp_path / "shared"), "shared.png", allow_delete=True
+    )
+    live_id = _add_second_row_for_the_same_file(server, binned_id)
+    other_id, other_path = _make_reference_picture(
+        server, str(tmp_path / "other"), "other.png", allow_delete=True
+    )
+    for pid in (binned_id, other_id):
+        delete_resp = client.delete(f"/pictures/{pid}")
+        assert delete_resp.status_code == 200, delete_resp.text
+    image_root = server.vault.image_root
+    for pid in (binned_id, live_id):
+        copy_path = ImageUtils.video_copy_path(image_root, pid)
+        os.makedirs(os.path.dirname(copy_path), exist_ok=True)
+        open(copy_path, "wb").close()
+
+    assert _delete_forever(client, False)["deleted_count"] == 2
+    assert _get_picture(server, binned_id) is None
+    assert _get_picture(server, live_id) is not None
+    assert os.path.isfile(shared_path), "the live picture lost its file"
+    assert _ledger_flags_for(server, shared_path) == [False]
+    assert not os.path.exists(ImageUtils.video_copy_path(image_root, binned_id))
+    assert os.path.isfile(ImageUtils.video_copy_path(image_root, live_id))
+    assert _get_picture(server, other_id) is None
+    assert not os.path.isfile(other_path)
+
+
+def test_auto_purge_keeps_a_file_a_binned_picture_still_names(server, tmp_path):
+    """The twin is in the scrapheap but not due, so it keeps the file."""
+    client = _client(server)
+    due_id, shared_path = _make_reference_picture(
+        server, str(tmp_path / "shared"), "shared.png", allow_delete=True
+    )
+    recent_id = _add_second_row_for_the_same_file(server, due_id)
+    for pid in (due_id, recent_id):
+        delete_resp = client.delete(f"/pictures/{pid}")
+        assert delete_resp.status_code == 200, delete_resp.text
+    _set_deleted_at(server, due_id, datetime.now(timezone.utc) - timedelta(days=400))
+
+    result = _run_purge_sweep(server)
+    assert result == {"purged": 1, "skipped": 0, "skipped_locked": 0, "retained": 0}
+    assert _get_picture(server, due_id) is None
+    assert _get_picture(server, recent_id) is not None
+    assert os.path.isfile(shared_path), "the binned picture lost its file"
+    assert _ledger_flags_for(server, shared_path) == [False]
+
+
+def test_delete_forever_keeps_a_shared_file_whose_twin_is_restored_mid_purge(
+    server, tmp_path, monkeypatch
+):
+    """Both rows were selected, but only the DELETE decides which one goes."""
+    client = _client(server)
+    doomed_id, shared_path = _make_reference_picture(
+        server, str(tmp_path / "shared"), "shared.png", allow_delete=True
+    )
+    rescued_id = _add_second_row_for_the_same_file(server, doomed_id)
+    for pid in (doomed_id, rescued_id):
+        delete_resp = client.delete(f"/pictures/{pid}")
+        assert delete_resp.status_code == 200, delete_resp.text
+    _restore_between_planning_and_purge(monkeypatch, rescued_id)
+
+    assert _delete_forever(client, False)["deleted_count"] == 1
+    assert _get_picture(server, doomed_id) is None
+    assert _get_picture(server, rescued_id) is not None
+    assert os.path.isfile(shared_path), "the restored picture lost its file"
+    assert _ledger_flags_for(server, shared_path) == [False]
+
+
+def test_delete_forever_removes_a_file_only_purged_pictures_name(server, tmp_path):
+    """Both rows for the file are destroyed, so the file goes too."""
+    client = _client(server)
+    first_id, shared_path = _make_reference_picture(
+        server, str(tmp_path / "shared"), "shared.png", allow_delete=True
+    )
+    second_id = _add_second_row_for_the_same_file(server, first_id)
+    for pid in (first_id, second_id):
+        delete_resp = client.delete(f"/pictures/{pid}")
+        assert delete_resp.status_code == 200, delete_resp.text
+
+    assert _delete_forever(client, False)["deleted_count"] == 2
+    assert _get_picture(server, first_id) is None
+    assert _get_picture(server, second_id) is None
+    assert not os.path.isfile(shared_path)
 
 
 # ── Delete preview counts ─────────────────────────────────────────────────────
