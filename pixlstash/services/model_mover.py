@@ -116,6 +116,7 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import STATE_PRESENT, TAKEN_FROM_KINDS
+from pixlstash.services.portable_identity import _fsync_directory
 from pixlstash.utils.path_utils import is_junction, real_path, resolve_path_within
 
 logger = get_logger(__name__)
@@ -387,6 +388,10 @@ def copy_and_digest(
     the opened handle is the file ``os.lstat`` found at that name: a link put
     there after the caller's check would otherwise be read through, bringing a
     file from anywhere onto the shelf.
+
+    The bytes are on disk before this returns. A caller that then removes a
+    source on another drive also fsyncs the destination folder once the copy
+    has its final name: no journal orders writes across two drives.
     """
     checked = os.lstat(source_path)
     digest = hashlib.sha256()
@@ -402,6 +407,8 @@ def copy_and_digest(
                 destination.write(chunk)
                 if on_bytes is not None:
                     on_bytes(len(chunk))
+            destination.flush()
+            os.fsync(destination.fileno())
     # From the handle that was read: by now the name may hold another file.
     os.utime(destination_path, ns=(opened.st_atime_ns, opened.st_mtime_ns))
     os.chmod(destination_path, stat.S_IMODE(opened.st_mode))
@@ -565,6 +572,32 @@ def discard_partial(partial: str) -> None:
             "Could not remove the partial copy %s: %s. It is inert - no row "
             "names it and the scanner ignores it - but it is occupying disk.",
             partial,
+            exc,
+        )
+
+
+def discard_publication(destination_path: str, published: os.stat_result) -> None:
+    """Remove the copy this attempt published at *destination_path*, so a retry
+    finds the name free. Never raises, for the reason :func:`discard_partial`
+    gives.
+
+    *published* is the ``os.lstat`` of the partial copy taken before
+    :func:`publish_no_clobber` gave it the final name. A file at that name with
+    another device or inode is left alone. The compare and the unlink are two
+    steps, and a freed inode number can be reused, so a writer outside the shelf
+    lock that replaces the name meanwhile is not detected.
+    """
+    try:
+        found = os.lstat(destination_path)
+        if (found.st_dev, found.st_ino) == (published.st_dev, published.st_ino):
+            os.unlink(destination_path)
+    except FileNotFoundError:
+        logger.debug("No published copy at %s to discard.", destination_path)
+    except OSError as exc:
+        logger.warning(
+            "Could not remove the copy published at %s: %s. No row names it, and "
+            "the next attempt at that name is refused until it is removed.",
+            destination_path,
             exc,
         )
 
@@ -1640,7 +1673,13 @@ class ModelMover:
                     f"registered as {move.sha256}; try again once its folder's "
                     "next scan has re-read it."
                 )
+            published = os.lstat(partial)
             publish_no_clobber(partial, move.destination_path)
+            try:
+                _fsync_directory(os.path.dirname(move.destination_path))
+            except OSError:
+                discard_publication(move.destination_path, published)
+                raise
         except OSError:
             discard_partial(partial)
             raise
