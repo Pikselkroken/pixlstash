@@ -380,6 +380,28 @@ def test_creating_a_token_accepts_an_expiry_the_dialogs_offer(server, expires_at
         assert response.status_code == 200, response.text
 
 
+def test_creating_a_token_takes_the_latest_expiry_and_refuses_one_second_more(
+    server,
+):
+    """The upper limit is exact: its last second is taken, the next refused."""
+    latest = auth_module.latest_token_expiry(datetime.now(timezone.utc))
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        created = _create_token(
+            owner, description="edge", scope="ALL", expires_at=latest.isoformat()
+        )
+        assert datetime.fromisoformat(created["expires_at"]) == latest
+        response = owner.post(
+            f"{API_PREFIX}/users/me/token",
+            json={
+                "description": "past the edge",
+                "scope": "ALL",
+                "expires_at": (latest + timedelta(seconds=1)).isoformat(),
+            },
+        )
+        assert response.status_code == 400, response.text
+
+
 @pytest.mark.parametrize(
     ("now", "latest"),
     [
