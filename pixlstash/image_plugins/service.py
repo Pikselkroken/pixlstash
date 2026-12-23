@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import os
+import struct
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from pixlstash.services import import_dedup_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.utils.image_processing.animation import (
     ANIMATED_FORMATS,
+    AnimationTooLargeError,
     animation_frames,
     save_animation,
 )
@@ -116,6 +118,20 @@ class _Animation:
     poster: bool
 
 
+class _AnimationSkipped(ValueError):
+    """An animated picture a run cannot keep whole, so it is left as it was.
+
+    The message is the reason, worded to follow "Skipped 2 animated pictures: ".
+
+    Attributes:
+        details: More about the failure for the run's error, or ``None``.
+    """
+
+    def __init__(self, reason: str, details: dict[str, Any] | None = None):
+        super().__init__(reason)
+        self.details = details
+
+
 def _is_animation(source_path: str) -> bool:
     """Whether *source_path* is an animated GIF, WebP or PNG; reads no frames."""
     try:
@@ -123,15 +139,22 @@ def _is_animation(source_path: str) -> bool:
             return bool(getattr(img, "is_animated", False)) and (
                 img.format in ANIMATED_FORMATS
             )
-    except OSError as exc:
+    except (OSError, IndexError, struct.error) as exc:
         # The loader read this file some other way, so Pillow writes no
-        # animation of it either: it is a still to the plugin.
-        logger.debug("Pillow cannot open %s, so it is a still: %s", source_path, exc)
+        # animation of it either: it is a still to the plugin. The last two are
+        # a GIF that ends inside the header of its second frame.
+        logger.debug(
+            "Pillow finds no second frame in %s, so it is a still: %r", source_path, exc
+        )
         return False
 
 
 def _read_animation(source_path: str, picture_id: int | None) -> _Animation:
-    """Every frame of the animated picture at *source_path* and how they play."""
+    """Every frame of the animated picture at *source_path* and how they play.
+
+    Raises:
+        _AnimationSkipped: The frames are too large to hold, or cannot be read.
+    """
     try:
         with Image.open(source_path) as img:
             img.seek(0)
@@ -140,16 +163,24 @@ def _read_animation(source_path: str, picture_id: int | None) -> _Animation:
             poster = img.format == "PNG" and bool(img.info.get("default_image"))
             frames, durations = animation_frames(img, upright=True)
             return _Animation(img.format, frames, durations, loop, poster)
-    except (OSError, ValueError) as exc:
+    except (AnimationTooLargeError, Image.DecompressionBombError) as exc:
         logger.warning(
-            "Could not read the frames of picture %s at %s: %s",
+            "Animated picture %s at %s is too large to filter: %s",
             picture_id,
             source_path,
             exc,
         )
-        raise ValueError(
-            f"Could not read the frames of animated picture {picture_id}"
-        ) from exc
+        raise _AnimationSkipped("the frames are too many or too large") from exc
+    except Exception as exc:
+        # Pillow raises whatever its parser hit on a damaged file: OSError,
+        # ValueError, SyntaxError, IndexError and struct.error have been seen.
+        logger.warning(
+            "Could not read the frames of picture %s at %s: %r",
+            picture_id,
+            source_path,
+            exc,
+        )
+        raise _AnimationSkipped("the frames could not be read") from exc
 
 
 def _run_on_animation(
@@ -159,7 +190,7 @@ def _run_on_animation(
     picture_id: int | None,
     source_path: str,
     caption: str,
-    run_kwargs: dict[str, Any],
+    parameters: dict[str, Any],
 ) -> tuple[Image.Image, tuple[bytes, str] | None, set[int]]:
     """Run *plugin* on every frame of *animation* and encode the result.
 
@@ -167,6 +198,11 @@ def _run_on_animation(
         The first output frame; the encoded ``(bytes, extension)``, or
         ``None`` when the plugin changed no frame; and the skin-detail layer
         ids the plugin drew on any frame.
+
+    Raises:
+        _AnimationSkipped: The plugin reported an error for a frame, which it
+            then hands back unfiltered, or gave frames of different sizes.
+        ValueError: The plugin did not return one image for each frame.
     """
     frames = animation.frames
     if plugin.transparency != "rgba":
@@ -176,8 +212,15 @@ def _run_on_animation(
         extra["picture_context"] = _picture_contexts(
             server, [picture_id] * len(frames), frames
         )
+    frame_errors: list[dict[str, Any]] = []
     outputs = plugin.run(
-        frames, captions=[caption] * len(frames), **run_kwargs, **extra
+        frames,
+        parameters=parameters,
+        # The caller counts pictures, and this is one however many frames it has.
+        progress_callback=lambda _payload: None,
+        error_callback=frame_errors.append,
+        captions=[caption] * len(frames),
+        **extra,
     )
     drawn_layers = {
         layer_id
@@ -191,6 +234,22 @@ def _run_on_animation(
             f"Plugin '{plugin.name}' did not return one image for each of the "
             f"{len(frames)} frames of picture {picture_id}"
         )
+    label = plugin.display_name or plugin.name
+    if frame_errors:
+        logger.warning(
+            "Plugin '%s' failed on %d of the %d frames of picture %s, first: %s",
+            plugin.name,
+            len(frame_errors),
+            len(frames),
+            picture_id,
+            frame_errors[0],
+        )
+        raise _AnimationSkipped(
+            f"{label} failed on a frame",
+            frame_errors[0].get("details") or {"error": frame_errors[0].get("message")},
+        )
+    if len({output.size for output in outputs}) > 1:
+        raise _AnimationSkipped("the filtered frames have different sizes")
     if plugin.transparency == "restore":
         outputs = [
             _restore_alpha(output, source, plugin.name)
@@ -1162,39 +1221,62 @@ def apply_plugin_to_pictures(
     image_indices: list[int] = []
     image_inputs: list[Image.Image] = []
 
-    # An animated picture is run frame by frame. A plugin that cannot keep the
-    # frames is refused before anything runs, rather than giving a still.
+    # An animated picture is run frame by frame, on its own.
     animated = [
         idx
         for idx, (_pic, _image, source_format, source_path) in enumerate(loaded)
         if source_format not in _VIDEO_FORMATS and _is_animation(source_path)
     ]
-    if animated and not plugin.supports_animation:
-        raise ValueError(
-            f"{plugin.display_name or plugin.name} cannot keep the frames of an "
-            f"animated picture, so it did not run (picture {loaded[animated[0]][0].id})"
-        )
-    # loaded index -> the encoded animation, or None when no frame changed.
+    # loaded index -> the encoded animation, or None when no frame changed or
+    # the picture was skipped.
     animated_entries: dict[int, tuple[bytes, str] | None] = {}
-    run_kwargs = {
-        "parameters": params,
-        "progress_callback": progress_cb,
-        "error_callback": error_cb,
-    }
+    # loaded index -> why this animated picture was left as it was.
+    skipped: dict[int, str] = {}
+    pictures_done = 0
+
+    def report_pictures(done: int) -> None:
+        """Progress in pictures, for a run with an animation in it: the plugin's
+        own steps would count that one's frames."""
+        plugin.report_progress(
+            progress_cb,
+            current=done,
+            total=len(loaded),
+            message=f"Processed picture {done}/{len(loaded)}",
+        )
+
     # One animation's frames at a time, so a selection of long GIFs is never
     # all in memory at once.
     for idx in animated:
-        outputs[idx], animated_entries[idx], layers = _run_on_animation(
-            server,
-            plugin,
-            _read_animation(loaded[idx][3], loaded[idx][0].id),
-            loaded[idx][0].id,
-            loaded[idx][3],
-            resolved_captions[idx],
-            run_kwargs,
-        )
-        if layers:
-            drawn_layers[idx] = layers
+        pic, image, _source_format, source_path = loaded[idx]
+        try:
+            if not plugin.supports_animation:
+                raise _AnimationSkipped(
+                    f"{plugin.display_name or plugin.name} cannot keep the frames "
+                    "of an animated picture"
+                )
+            outputs[idx], animated_entries[idx], layers = _run_on_animation(
+                server,
+                plugin,
+                _read_animation(source_path, pic.id),
+                pic.id,
+                source_path,
+                resolved_captions[idx],
+                params,
+            )
+            if layers:
+                drawn_layers[idx] = layers
+        except _AnimationSkipped as exc:
+            message = f"Skipped animated picture {pic.id}: {exc}"
+            logger.warning("Plugin '%s': %s", plugin.name, message)
+            outputs[idx], animated_entries[idx] = image, None
+            skipped[idx] = str(exc)
+            plugin.report_error(
+                error_cb, index=idx, message=message, details=exc.details
+            )
+        pictures_done += 1
+        report_pictures(pictures_done)
+    if skipped and len(skipped) == len(loaded):
+        raise ValueError(errors[0]["message"])
 
     # Only an "rgba" plugin is handed the alpha; the others get RGB, as before.
     keeps_alpha = plugin.transparency == "rgba"
@@ -1208,15 +1290,33 @@ def apply_plugin_to_pictures(
                 outputs[idx] = plugin.run_video(
                     source_path,
                     parameters=params,
-                    progress_callback=progress_cb,
-                    error_callback=error_cb,
+                    progress_callback=(lambda _step: None) if animated else progress_cb,
+                    error_callback=lambda error, idx=idx: error_cb(
+                        {**error, "index": idx}
+                    ),
                 )
+                if animated:
+                    pictures_done += 1
+                    report_pictures(pictures_done)
             else:
                 image_indices.append(idx)
                 image_inputs.append(pil_image)
         else:
             image_indices.append(idx)
             image_inputs.append(pil_image)
+
+    def still_progress_cb(payload):
+        if animated:
+            report_pictures(pictures_done + payload.get("current", 0))
+        else:
+            progress_cb(payload)
+
+    def still_error_cb(payload):
+        # The plugin counts the images it was handed, the caller the selection.
+        place = payload.get("index")
+        if isinstance(place, int) and 0 <= place < len(image_indices):
+            payload = {**payload, "index": image_indices[place]}
+        error_cb(payload)
 
     if image_inputs:
         input_captions = [resolved_captions[i] for i in image_indices]
@@ -1229,8 +1329,8 @@ def apply_plugin_to_pictures(
         image_outputs = plugin.run(
             image_inputs,
             parameters=params,
-            progress_callback=progress_cb,
-            error_callback=error_cb,
+            progress_callback=still_progress_cb,
+            error_callback=still_error_cb,
             captions=input_captions,
             **extra,
         )
@@ -1308,7 +1408,9 @@ def apply_plugin_to_pictures(
         imported[i] if i in imported else loaded[i][0].id for i in range(len(loaded))
     ]
     duplicate_ids = duplicate_ids + [
-        loaded[i][0].id for i in range(len(loaded)) if i not in imported
+        loaded[i][0].id
+        for i in range(len(loaded))
+        if i not in imported and i not in skipped
     ]
 
     return {
@@ -1317,6 +1419,10 @@ def apply_plugin_to_pictures(
         "created_picture_ids": new_ids,
         "duplicate_picture_ids": duplicate_ids,
         "output_picture_ids": ordered_output_ids,
+        "skipped": [
+            {"picture_id": loaded[i][0].id, "reason": reason}
+            for i, reason in skipped.items()
+        ],
         "progress": progress_events,
         "errors": errors,
     }

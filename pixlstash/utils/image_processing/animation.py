@@ -5,12 +5,14 @@ picture frame by frame. They share these two steps, so the frame timings, the
 loop count and the transparency come out the same way from both.
 """
 
+import math
 from io import BytesIO
 from typing import Any
 
 from PIL import Image, ImageSequence, PngImagePlugin
 
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 # The formats Pillow writes every frame of. Any other multi-frame file (a
 # phone's MPO JPEG, a multi-page TIFF) is a still to its callers.
@@ -18,6 +20,10 @@ ANIMATED_FORMATS = frozenset({"GIF", "WEBP", "PNG"})
 
 # The palette index an animated GIF keeps for a transparent pixel.
 GIF_CLEAR_INDEX = 255
+
+
+class AnimationTooLargeError(ValueError):
+    """An animation whose frames together are too many pixels to hold at once."""
 
 
 def animation_frames(
@@ -40,19 +46,34 @@ def animation_frames(
     Returns:
         ``(frames, durations)``: the frames in order, and each one's display
         time in milliseconds (0 where the file gives none).
+
+    Raises:
+        AnimationTooLargeError: The scaled frames together hold more pixels
+            than one picture may (:meth:`VideoUtils.frame_pixel_limit`).
     """
+
+    def scaled(size: tuple[int, int]) -> tuple[int, int]:
+        if scale >= 1.0:
+            return size
+        return max(1, int(size[0] * scale)), max(1, int(size[1] * scale))
+
+    # Every frame is in memory at once, so the limit is on all of them. The
+    # file's own frame count and size refuse most before a frame is decoded.
+    _check_pixels(img.n_frames * math.prod(scaled(img.size)))
     frames = []
     durations = []
+    pixels = 0
     for frame in ImageSequence.Iterator(img):
-        rgba = (exif_transposed(frame) if upright else frame).convert("RGBA")
+        # Counted again as they come: a GIF frame that reaches outside the
+        # picture makes it larger from there on.
+        pixels += math.prod(scaled(frame.size))
+        _check_pixels(pixels)
+        whole = (exif_transposed(frame) if upright else frame).convert("RGBA")
         # After the decode: the WebP reader sets a frame's duration then.
         durations.append(frame.info.get("duration", 0))
         if scale < 1.0:
-            rgba = rgba.resize(
-                (max(1, int(rgba.width * scale)), max(1, int(rgba.height * scale))),
-                resample=Image.LANCZOS,
-            )
-        frames.append(rgba)
+            whole = whole.resize(scaled(whole.size), resample=Image.LANCZOS)
+        frames.append(whole if _has_clear_pixel(whole) else whole.convert("RGB"))
     return _one_mode(frames), durations
 
 
@@ -113,12 +134,30 @@ def save_animation(
     frames[0].save(buffer, format=fmt, **kwargs)
 
 
+def _check_pixels(pixels: int) -> None:
+    """Refuse *pixels* over the limit for one picture."""
+    limit = VideoUtils.frame_pixel_limit()
+    if pixels > limit:
+        raise AnimationTooLargeError(
+            f"its frames hold {pixels} pixels or more, over the limit of {limit}"
+        )
+
+
+def _has_clear_pixel(frame: Image.Image) -> bool:
+    """Whether any pixel of *frame* is not fully opaque."""
+    return (
+        frame.has_transparency_data
+        and frame.convert("RGBA").getchannel("A").getextrema()[0] < 255
+    )
+
+
 def _one_mode(frames: list[Image.Image]) -> list[Image.Image]:
-    """*frames* all RGBA if any has a transparent pixel, else all RGB."""
-    rgba = [frame.convert("RGBA") for frame in frames]
-    if any(frame.getchannel("A").getextrema()[0] < 255 for frame in rgba):
-        return rgba
-    return [frame.convert("RGB") for frame in frames]
+    """*frames* all RGBA if any has a transparent pixel, else all RGB.
+
+    A frame already in that mode is not copied.
+    """
+    mode = "RGBA" if any(_has_clear_pixel(frame) for frame in frames) else "RGB"
+    return [frame if frame.mode == mode else frame.convert(mode) for frame in frames]
 
 
 def _gif_frame(frame: Image.Image) -> Image.Image:

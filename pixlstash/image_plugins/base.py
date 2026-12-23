@@ -80,8 +80,9 @@ class ImagePlugin(ABC):
         supports_animation: Whether ``run`` can be handed every frame of an
             animated GIF, WebP or PNG, as one batch of whole frames. The
             service then writes the outputs back as an animation with the
-            source's frame timings and loop count. False (the default) refuses
-            an animated picture, so the plugin never turns one into a still.
+            source's frame timings and loop count. False (the default) leaves
+            an animated picture out of the run, so the plugin never turns one
+            into a still.
         needs_picture_context: Whether ``run`` takes a ``picture_context``
             keyword. A plugin that sets this True is called with one context
             dict per image, in the same order as ``images``, built by the
@@ -126,7 +127,7 @@ class ImagePlugin(ABC):
         Returns:
             A dict with keys ``name``, ``display_name``, ``description``,
             ``author``, ``license``, ``models``, ``supports_images``,
-            ``supports_videos``, and ``parameters``.
+            ``supports_videos``, ``supports_animation``, and ``parameters``.
 
         Raises:
             TypeError: If ``models`` is not a list of dicts, or
@@ -158,6 +159,7 @@ class ImagePlugin(ABC):
             "models": [dict(model) for model in models],
             "supports_images": bool(self.supports_images),
             "supports_videos": bool(self.supports_videos),
+            "supports_animation": bool(self.supports_animation),
             "parameters": self.parameter_schema(),
         }
 

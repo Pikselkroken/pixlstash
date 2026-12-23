@@ -2148,6 +2148,19 @@ async function runPluginWithParameters(
     const createdIds = Array.isArray(res?.created_picture_ids)
       ? res.created_picture_ids
       : [];
+    // An animated picture the plugin cannot keep whole is left as it was, and
+    // the rest of the selection still runs. One notice per reason, each with its
+    // own count, so the key carries the reason as well as the plugin.
+    const skippedByReason = new Map();
+    for (const { reason } of res?.skipped ?? []) {
+      skippedByReason.set(reason, (skippedByReason.get(reason) ?? 0) + 1);
+    }
+    for (const [reason, count] of skippedByReason) {
+      noticeStore.warning(
+        `Skipped ${count} animated picture${count === 1 ? "" : "s"}: ${reason}`,
+        { key: `plugin-run-skipped:${pluginName}:${reason}` },
+      );
+    }
     // A deterministic filter re-run produces a byte-identical output, which the
     // importer correctly refuses as a duplicate. Nothing is created and nothing
     // moves on screen, so without this the run is indistinguishable from one

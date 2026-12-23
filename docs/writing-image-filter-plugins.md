@@ -238,9 +238,23 @@ loop count and the transparency (`transparency` applies to each frame as it does
 still). A GIF keeps one bit of transparency: a pixel under half opacity is clear.
 
 Leave it `False` (the default) when the frames would not belong together, for example a
-filter that picks a random pattern per call. An animated picture is then **refused** with
-a message naming the plugin, before anything runs, so the plugin never stores a still of
-the first frame in its place. A one-frame GIF is a still and needs nothing.
+filter that picks a random pattern per call. A one-frame GIF is a still and needs nothing.
+
+An animated picture the plugin cannot keep whole is **left out of the run**. It stays as it
+was, so the plugin never stores a still of the first frame in its place, and the rest of
+the selection is filtered. This happens when:
+
+- the plugin does not set `supports_animation`;
+- the frames together hold more pixels than Pillow opens in one picture (about 179
+  million: 86 frames at 1920x1080, or 716 at 500x500);
+- the file's frames cannot be read;
+- the plugin calls `report_error` for one of the frames;
+- the plugin returns frames of different sizes.
+
+The run's answer lists each one in `skipped` with its `picture_id` and a `reason`, and in
+`errors` with its place in the selection. When no other picture is selected, the run fails
+with that reason. With an animated picture in the selection, progress counts pictures, not
+frames.
 
 ## 6. What happens to your output
 

@@ -67,7 +67,8 @@ class MyPlugin(ImagePlugin):
 
     # Set to True if run() can take every frame of an animated GIF, WebP or PNG
     # as one batch; the service writes the outputs back as an animation.  When
-    # False, an animated picture is refused rather than turned into a still.
+    # False, an animated picture is left out of the run rather than turned into
+    # a still.
     supports_animation = False
 
     # A transparent picture comes in as RGB and comes out opaque by default.
