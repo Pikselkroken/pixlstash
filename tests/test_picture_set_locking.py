@@ -1102,7 +1102,7 @@ def test_character_reassignment_preserves_locked_pic_description():
         _add_member(client, set_id, pic)
         _set_locked(client, set_id, True)
 
-        # Rename the character -> triggers alter_char's embedding/description clear.
+        # Rename the character -> triggers alter_char's embedding clear.
         resp = client.patch(f"/characters/{char_id}", json={"name": "Alice2"})
         assert resp.status_code == 200, resp.text
         # The rename succeeded ...
