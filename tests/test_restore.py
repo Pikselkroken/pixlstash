@@ -11,7 +11,9 @@ import threading
 from datetime import datetime, timedelta, timezone
 import shutil
 import tempfile
+import time
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, text, update as sa_update
@@ -44,7 +46,7 @@ from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.db_models.user_token import UserToken
-from pixlstash.services import scrapheap_service
+from pixlstash.services import scrapheap_service, snapshot_service
 from pixlstash.services.restore import full_restore as full_restore_module
 from pixlstash.services.snapshot_service import GFS_KEEP_OPPORTUNISTIC
 from pixlstash.task_runner import TaskRunner
@@ -2404,6 +2406,46 @@ def test_full_restore_preserves_newer_snapshots_in_index(server):
     assert _get_picture(server, pic.id).description == "state_c", (
         "Restoring the surviving newer snapshot must roll the state forward"
     )
+
+
+def test_a_restore_that_stops_after_the_swap_loses_no_snapshot(server, monkeypatch):
+    """The older database is live and lists none of the snapshots on disk: not
+    the newer one, nor the safety snapshot the restore took. The next start
+    must list them all again, however old they are by then."""
+    service = server.vault.snapshot_service
+    _create_file(server, "stopped.jpg")
+    pic = _add_picture(server, filename="stopped.jpg", description="older")
+    older = service.create_snapshot("MANUAL")
+
+    def _mutate(session):
+        session.get(Picture, pic.id).description = "newer"
+        session.commit()
+
+    server.vault.db.run_task(_mutate)
+    newer = service.create_snapshot("MANUAL")
+
+    def _stopped(*_args, **_kwargs):
+        raise RuntimeError("server stopped after the swap")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(full_restore_module, "restore_skin_detail_maps", _stopped)
+        with pytest.raises(RuntimeError, match="server stopped"):
+            server.vault.restore_service.restore_full(older.id)
+    assert service.list_snapshots() == [], "the restored database lists none of them"
+    later = time.time() + 365 * 24 * 60 * 60
+    monkeypatch.setattr(snapshot_service, "time", SimpleNamespace(time=lambda: later))
+
+    service.settle_unlisted_files()
+
+    rows = service.list_snapshots()
+    assert [row.kind for row in rows] == ["OPPORTUNISTIC", "MANUAL", "MANUAL"]
+    assert [row.relative_path for row in rows[1:]] == [
+        newer.relative_path,
+        older.relative_path,
+    ]
+    for row in rows:
+        for rel_path in (row.relative_path, row.manifest_relative_path):
+            assert os.path.exists(os.path.join(server.vault.image_root, rel_path))
 
 
 def test_full_restore_of_the_oldest_safety_snapshot_keeps_it(server):

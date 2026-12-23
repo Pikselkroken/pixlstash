@@ -434,6 +434,7 @@ class Vault:
         self.set_description(description or "")
 
         self.snapshot_service = SnapshotService(self)
+        self.snapshot_service.settle_unlisted_files()
         self.restore_service = RestoreService(self)
         # The server's AuthService, attached by ``Server.__init__`` once it has
         # been constructed (it takes ``self.db``, so it cannot exist yet here).
