@@ -2457,7 +2457,7 @@ the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
 | DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
 | POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?, edges?, paler?, sizes_mm?, darkness?, colours?}` (freckles), `{moles: [{u, v, d_mm}]}` (moles) or `{count?, light_angle?}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
 | GET | `/pictures/{picture_id}/skin-detail/original` | `{original_id, format, people}`: the picture a skin-detail result was drawn on and the `people` it was drawn with (null for a result made before they were kept); all null for any other picture, `original_id` null to a token that cannot see the original, and `people` null to any resource-scoped token |
-| POST | `/pictures/{picture_id}/skin-detail/redraw` | `{picture_id, drawn, skipped}`. Body as the preview's. Draws a result again from its original and writes over the result's own file: the same picture, announced as `updated` with `fields: ["pixels"]`. `people: {}` gives back the original's pixels. 404 for a picture that is not a result, 423 in a locked set, 422 for a reference-folder result. Owner only |
+| GET | `/pictures/{picture_id}/skin-detail/versions` | `{original_id, stack_id, versions: [{picture_id}]}`: the pictures in its stack made from the same original, the original first, then the results in the order they were made. Empty for a picture outside a stack and for a resource-scoped token |
 | GET | `/pictures/{picture_id}/skin-detail/paint` | `{paint: [{character_id, layer_id, selection, hidden}]}`: each person's body freckles on the picture. `selection` is the Mark where document (`{version, steps, refine}`); `layer_id` is null once that layer is deleted. A resource-scoped token gets `[]` |
 | PUT | `/pictures/{picture_id}/skin-detail/paint/{character_id}` | The entry. Body `{layer_id, selection, hidden?}`; the layer must be that person's freckle layer (404 another person's, 422 another kind). Owner only |
 | DELETE | `/pictures/{picture_id}/skin-detail/paint/{character_id}` | 204, or 404 when the person has none there. Owner only |
@@ -2477,15 +2477,8 @@ preview's `X-Skin-Detail-Applied` header lists the named people's layer ids
 already on the picture (comma-separated, empty for none).
 
 **A run draws on the original.** `POST /pictures/plugins/skin_detail` swaps a
-skin-detail result for the picture it was drawn on before it runs, and the new
-result replaces the original's earlier results: they go to the Scrapheap (one
-undoable move), named in the answer's `replaced_picture_ids`. An open
-lightbox drops those from its stack after it has moved to the new result, or
-declined to (`ImageGrid.runPluginWithParameters` → `Lightbox.removePictures`,
-which records the drop like a delete made there, so an undo puts it back). A
-scrapheaped result keeps its `stack_id`, but no stack read lists or counts it:
-`GET /stacks/{id}` and `GET /pictures/{id}/stack` name live members only, as
-`GET /stacks/{id}/pictures` does. The preview and
+skin-detail result for the picture it was drawn on before it runs. The earlier
+results stay: nothing goes to the Scrapheap by itself. The preview and
 the face map draw the picture in their path, so the client asks
 `…/skin-detail/original` first and sends them the original.
 
@@ -2494,22 +2487,51 @@ parameter, so a preview and a saved "Apply" draw the same pixels. A person with
 no face on the picture is ignored.
 
 **Body freckles** are a person's entry's `paint: {layer_id, selection, hidden?}`
-in the preview, the plugin's `people` and a redraw: the selection is filled on
+in the preview and the plugin's `people`: the selection is filled on
 the picture's skin of the face's colour, in that freckle layer's look, unless
 `hidden` (kept in the spec, so a result keeps its area while it is hidden). The
-client saves the area with the original (`…/skin-detail/paint`). A preview or
-redraw names at most 32 people; the plugin's `people` text is at most 1,000,000
+client saves the area with the original (`…/skin-detail/paint`). A preview
+names at most 32 people; the plugin's `people` text is at most 1,000,000
 characters.
 
-**Results are live.** The plugin run keeps its `people` with each result. On a
-result the Edit tab reads them from `…/original` and sends each change to
-`…/redraw`, which updates that picture in place. `"replace": false` in the
-plugin run body (Apply as a new picture) keeps the earlier results.
+**A result's file never changes.** The plugin run keeps its `people` with each
+result. On a result the Edit tab reads them from `…/original` and draws each
+change as a preview of the original; Apply makes a new picture.
+
+**Comparing versions.** When the two pictures of a Lightbox comparison are both
+in `…/skin-detail/versions`, it lists them all in two trays (frontend §8, *Skin
+detail*). The trays' button sends the ones going in one `DELETE /pictures`, so one
+Undo brings them all back.
 
 **Detail face, then the skin detail.** A workflow run's `skin_detail` (the
 people spec as JSON text) makes the server draw it on each output of the
 source's size, as a skin-detail result over it. The client runs Detail face on
 a result's original, so the face is detailed without its freckles.
+
+### 2.14 What an undo or redo skipped
+
+`POST /operations/undo`, `POST /operations/{id}/undo`,
+`POST /operations/batches/{batch_id}/undo` and `POST /operations/redo` return
+`skipped` and `nothing_applied` next to the operations and picture ids. An
+operation whose set, project or person was deleted since is still offered. The
+restore applies what still has a target and lists the rest:
+
+```jsonc
+{ "skipped": [ { "kind": "set", "count": 1, "target_ids": [12] } ],
+  "nothing_applied": true }
+```
+
+- `kind` is `picture` (deleted for good), `face` (no longer exists), or `set`,
+  `project`, `person` or `pending` (a picture waiting for a person), whose
+  target was deleted. `count` is the pictures or faces skipped, and
+  `target_ids` the deleted targets they named (empty for the first two).
+- The server sends counts, not sentences. `skippedNote` in the operation store
+  adds the counts of every response of one gesture per kind and joins the
+  target ids, then words the note. So an `undoTo` over two steps that each
+  skipped one picture says two.
+- `nothing_applied` is true only when something was skipped and the restore
+  changed no picture. The server works it out from what it wrote, without
+  reading the pictures again.
 
 ---
 
@@ -2690,7 +2712,7 @@ Per-type payload specifics (all carry the envelope fields above):
 
 ### 8.1 Client id & origin attribution
 
-Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). It is:
+Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). A tab made with the browser's "Duplicate tab" also starts with that copy, so at load each page posts its id on the `pixlstash:clientId` `BroadcastChannel`; when an open page answers that it holds the id, the new page generates another one. A reload finds no other holder and keeps its id. It is:
 
 - stored in `useWsStore` and mirrored into `apiClient.js` module scope (to dodge Pinia-init timing);
 - sent on **every mutating HTTP request** as the `X-Client-Id` header (≤200 chars — an oversized value is **dropped, not truncated**, so a crafted long value can never collide with a legitimate short one);
@@ -4188,10 +4210,14 @@ does next — the in-place indexing this route starts is not something a
 "Cancel and organise later" on a *later* screen can safely stop mid-write, and
 it is also the whole reason the mapping screen stays reachable from the
 sidebar afterwards: the scan and the mapping are two different steps, and
-abandoning the second does not undo the first. `mode: "local_import"` has no
-separate scan to keep running, but the same rule applies for the same
-underlying reason: there is no cancel route on this API in either mode, so a
-commit once started always runs to `completed` or `failed`.
+abandoning the second does not undo the first.
+
+`DELETE /api/v1/folder-structure/commit?task_id=…&stop=abort|defer` stops one at
+its next check, and the status then ends at `abandoned` or `deferred` with no
+`result`. On a library's first import, `defer` ("Organise later") keeps the
+pictures indexed so far and finishes the library before `deferred` is reported,
+and `abort` gives the folder back. A deferred commit applied no mapping, so its
+read can be committed again; an aborted one cannot (409).
 
 `stage` progresses `registering` (creating the reference folder row) →
 `indexing` → `assigning` (creating the accepted entities and linking pictures
@@ -4226,7 +4252,7 @@ The result, once `status` is `completed`:
   follow: the read is marked committed the instant a commit for it starts
   (backend §24.2), and a second `POST` against the same `task_id` — whether the first
   commit is still running or long since `completed` — is refused with a
-  **409**, never re-run. Changing what a folder means afterwards is ordinary
+  **409**, never re-run. A commit that was deferred gives its read back; an aborted one does not. Changing what a folder means afterwards is ordinary
   entity editing (rename a project, move a picture between sets), not a
   second commit.
 - **No placement of *future* pictures.** This writes the accepted mapping onto
@@ -4293,7 +4319,7 @@ even when there is no layout to parse beside it.
 |---|---|---|---|
 | `GET` | `/api/v1/server-config/layout` | `local_owner_only` | `{layout, layout_unfiled, default_layout}` for the library's own picture root |
 | `PATCH` | `/api/v1/server-config/layout` | `local_owner_only` | the same, after recording. `400` with the reason if the layout cannot be read |
-| `GET` | `/api/v1/server-config/captions` | `local_owner_only` | `{sync_tags, sync_descriptions, tags_suffix, description_suffix, default_tags_suffix, default_description_suffix}`: caption-file sync for the library's own picture root, the same four fields a reference folder carries |
+| `GET` | `/api/v1/server-config/captions` | `local_owner_only` | `{sync_tags, sync_descriptions, tagger_adds_to_captions, tags_suffix, description_suffix, default_tags_suffix, default_description_suffix}`: caption-file sync for the library's own picture root, the same four fields a reference folder carries. A kind that is off is not read on import (upload, zip, watch folders, local import, root scan). `tagger_adds_to_captions` runs the tagger on a picture that got tags from a file |
 | `PATCH` | `/api/v1/server-config/captions` | `local_owner_only` | the same, after recording. A toggle sent as `null` is no change; an empty suffix clears it. `400` for a suffix that is not a bare filename fragment, or one suffix for both kinds. Turning a kind on asks for a root rescan, which reads existing caption files in and writes one beside every picture that has content but no file |
 | `PATCH` | `/api/v1/reference-folders/{folder_id}` | `local_owner_only` | the folder, now carrying `layout` / `layout_unfiled`. The same two fields on the folder the owner indexed in place, and they are read back by `GET /reference-folders` too |
 | `GET` | `/api/v1/pictures/{id}/layout` | `picture_scoped` | `{layout, current_folder, suggested_folder}` |

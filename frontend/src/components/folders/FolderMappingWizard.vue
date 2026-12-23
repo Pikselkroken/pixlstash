@@ -391,6 +391,7 @@ function onCommitted(result) {
       @update:captions="captions = $event"
       @commit-started="onCommitStarted"
       @cancel="close"
+      @deferred="emit('close')"
       @committed="onCommitted"
       @update:committing="committing = $event"
     />

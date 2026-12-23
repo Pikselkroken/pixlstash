@@ -13,11 +13,13 @@ lives here.
 
 import os
 import re
+from contextlib import ExitStack, nullcontext
 from email.utils import formatdate
 from io import BytesIO
+from typing import BinaryIO, Callable, Iterator
 
 from fastapi import HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
@@ -36,6 +38,7 @@ from pixlstash.utils.image_processing.orientation import (
     png_text_after_turn,
 )
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
+from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.utils.watermark import (
     VIDEO_WATERMARK_REFUSAL,
     apply_watermark,
@@ -102,7 +105,7 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
 
 
 def derived_render(
-    file_path: str,
+    source: str | BinaryIO,
     fmt_lower: str,
     *,
     turn: bool,
@@ -110,9 +113,10 @@ def derived_render(
     cache_path: str | None,
     transcode: bool = True,
 ) -> tuple[bytes, str]:
-    """The picture at *file_path* encoded again, turned upright if *turn* and
-    with *watermark* drawn on it if given: the render both the picture route
-    and a share link send in place of the stored file.
+    """The picture at *source*, a path or a file open to read, encoded again,
+    turned upright if *turn* and with *watermark* drawn on it if given: the
+    render both the picture route and a share link send in place of the
+    stored file.
 
     With *transcode*, a format in :data:`BROWSER_TRANSCODED_FORMATS` comes out
     in the format it maps to, which browsers can show; every other format, and
@@ -126,7 +130,7 @@ def derived_render(
     returned.
     """
     transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower) if transcode else None
-    with Image.open(file_path) as pil_img:
+    with Image.open(source) as pil_img:
         # ComfyUI provenance rides in the PNG's text chunks
         # (`workflow` / `prompt`), and a PIL re-save drops every one
         # of them. This response is what "Save image as" hands the
@@ -194,6 +198,89 @@ def derived_render(
     if cache_path is not None:
         ImageUtils._write_atomic(cache_path, encoded)
     return encoded, out_mime
+
+
+def _read_chunks(handle: BinaryIO, size: int) -> Iterator[bytes]:
+    """At most *size* bytes of *handle*, a chunk at a time, closing it after."""
+    with handle:
+        while size > 0:
+            chunk = handle.read(min(size, 1 << 20))
+            if not chunk:
+                return
+            size -= len(chunk)
+            yield chunk
+
+
+# Twenty digits count past any file's size; ``int`` raises on a number of
+# thousands of them.
+_ONE_RANGE = re.compile(r"bytes=(\d{0,20})-(\d{0,20})")
+
+
+def _requested_span(request: Request, size: int) -> tuple[int, int] | None:
+    """The one byte span *request* asks for, end exclusive, or ``None`` for the
+    whole file, which a server may always send instead: for several spans, a
+    header it cannot read, or an ``If-Range`` (the ETag here is weak, so it
+    never matches one). A span that starts at or past the end is returned as
+    it is; the caller answers it 416.
+    """
+    match = _ONE_RANGE.fullmatch(request.headers.get("range", "").strip())
+    if match is None or "if-range" in request.headers:
+        return None
+    first, last = match.groups()
+    if not first:
+        return (max(size - int(last), 0), size) if last else None
+    if last and int(last) < int(first):
+        return None
+    return int(first), min(int(last) + 1, size) if last else size
+
+
+def shared_file_response(
+    handle: BinaryIO,
+    media_type: str,
+    request: Request,
+    strip: Callable[[bytes], bytes] | None,
+) -> Response:
+    """The picture open as *handle*, sent to a share link's recipient.
+
+    *handle* is from ``Vault.open_contained_picture``, and the response is read
+    from it, not from the path opened again, so the file sent is the file that
+    was checked. With *strip* the bytes are read whole and passed through it
+    first; without, they are streamed, one byte range at most, which is what a
+    video player seeks with. Takes the handle over and closes it.
+    """
+    with ExitStack() as cleanup:
+        cleanup.enter_context(handle)
+        status = os.fstat(handle.fileno())
+        size, mtime = status.st_size, status.st_mtime
+        etag = f'W/"{size}-{int(mtime)}'
+        etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
+        headers = {
+            "ETag": etag,
+            "Last-Modified": formatdate(mtime, usegmt=True),
+            "Cache-Control": "no-cache, must-revalidate",
+        }
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+        if strip is not None:
+            data = strip(handle.read())
+            return Response(content=data, media_type=media_type, headers=headers)
+        headers["Accept-Ranges"] = "bytes"
+        span = _requested_span(request, size)
+        if span is not None and span[0] >= size:
+            headers["Content-Range"] = f"bytes */{size}"
+            return Response(status_code=416, headers=headers)
+        start, end = span or (0, size)
+        handle.seek(start)
+        cleanup.pop_all()
+    if span is not None:
+        headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
+    headers["Content-Length"] = str(end - start)
+    return StreamingResponse(
+        _read_chunks(handle, end - start),
+        status_code=200 if span is None else 206,
+        media_type=media_type,
+        headers=headers,
+    )
 
 
 def register_routes(router, server):
@@ -405,6 +492,29 @@ def register_routes(router, server):
         if apply_wm and not wm_bytes:
             raise HTTPException(status_code=503, detail="No watermark is available")
 
+        # A share link's recipient is sent a picture only when every link in
+        # its path leads inside the library's folders (§13), checked here for
+        # the render cache and again by each read below, whose bytes come from
+        # the handle that check opened.
+        shared = is_resource_scoped_request(request)
+
+        def _open_shared() -> BinaryIO:
+            try:
+                return server.vault.open_contained_picture(pic.file_path)
+            except OSError as exc:
+                logger.warning(
+                    "Refused picture id=%s to share token %s: %s",
+                    pic.id,
+                    getattr(request.state, "token_public_id", None),
+                    exc,
+                )
+                raise HTTPException(
+                    status_code=404, detail=f"File not found for picture id={pic.id}"
+                ) from exc
+
+        if shared:
+            _open_shared().close()
+
         # None for a reference-folder picture, which renders per request.
         wm_cache_path = ImageUtils.render_cache_path(
             server.vault.image_root,
@@ -447,15 +557,17 @@ def register_routes(router, server):
             wm_cache_path = None
 
         if transcoded or apply_wm or needs_transpose:
+            opened = _open_shared() if shared else nullcontext(file_path)
             try:
-                encoded_bytes, out_mime = derived_render(
-                    file_path,
-                    fmt_lower,
-                    turn=needs_transpose,
-                    watermark=wm_bytes,
-                    cache_path=wm_cache_path,
-                    transcode=transcoded,
-                )
+                with opened as source:
+                    encoded_bytes, out_mime = derived_render(
+                        source,
+                        fmt_lower,
+                        turn=needs_transpose,
+                        watermark=wm_bytes,
+                        cache_path=wm_cache_path,
+                        transcode=transcoded,
+                    )
             except Exception as exc:
                 logger.error(
                     "Failed to process picture id=%s: %s",
@@ -480,7 +592,13 @@ def register_routes(router, server):
             return response
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
-        if strip:
+        if shared:
+            response = shared_file_response(
+                _open_shared(), media_type, request, _stripped if strip else None
+            )
+            if response.status_code == 304:
+                return response
+        elif strip:
             response = _stripped_file_response(file_path, media_type)
             if response.status_code == 304:
                 return response

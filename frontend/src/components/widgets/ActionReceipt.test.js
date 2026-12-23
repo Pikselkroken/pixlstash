@@ -199,6 +199,30 @@ describe("ActionReceipt - states", () => {
     expect(wrapper.find(".r-note").exists()).toBe(false);
   });
 
+  // An undo whose set was deleted since still runs. What it could not put back
+  // is exactly what the undone pill must say, so this sentence stays.
+  it("keeps what an undo skipped on the undone pill", async () => {
+    const store = useOperationStore();
+    const wrapper = mount(ActionReceipt, globalOpts);
+    store.showReceipt(
+      store.buildReceipt(
+        op({ summary: "Removed from 'Gone'", target_count: 1 }),
+        "undone",
+        1,
+        null,
+        "Nothing changed: 1 picture was not put back in a deleted set",
+      ),
+    );
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find(".r-text").text()).toBe(
+      "Undone: Removed from 'Gone'",
+    );
+    expect(wrapper.find(".r-note").text()).toBe(
+      "Nothing changed: 1 picture was not put back in a deleted set",
+    );
+  });
+
   it("states the limit instead of a dead button when the action is one-way", async () => {
     const { wrapper } = mountWith(op({ undoable: false }), "blocked");
     await wrapper.vm.$nextTick();

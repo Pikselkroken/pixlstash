@@ -369,7 +369,7 @@ def write_orientation(file_path: str, orientation: int) -> None:
     if original.startswith(_PNG_SIGNATURE):
         updated = _png_with_orientation(original, orientation)
     else:
-        updated = _jpeg_with_orientation(original, orientation)
+        updated = _jpeg_with_orientation(original, orientation, file_path)
 
     # A predictable sibling name opened with plain open(..., "wb") follows a
     # symlink: anyone able to write to the pictures directory could pre-plant
@@ -494,25 +494,27 @@ def _exif_payload(orientation: int) -> bytes:
     return exif.tobytes()
 
 
-def _jpeg_with_orientation(data: bytes, orientation: int) -> bytes:
+def _jpeg_with_orientation(data: bytes, orientation: int, file_path: str) -> bytes:
     """Return *data* with its APP1 EXIF segment carrying *orientation*.
 
     Every other EXIF field the photo already carries is preserved - camera,
     lens, timestamps, GPS - because the existing block is loaded and edited
     rather than replaced. That matters beyond politeness:
     ``ImageUtils.extract_created_at_from_metadata`` reads ``DateTimeOriginal``
-    out of it to date the picture.
+    out of it to date the picture. A block piexif cannot parse goes to
+    :func:`_jpeg_with_pillow_exif`.
     """
     try:
         exif_dict = piexif.load(data)
     except Exception as exc:
-        # A JPEG with no or corrupt EXIF still gets an orientation; starting
-        # from an empty block is correct here rather than a silent failure.
-        logger.debug(
-            "Could not parse existing EXIF while rotating (%s); writing a fresh block",
+        logger.warning(
+            "EXIF in %s does not parse in piexif (%s: %s); rotated keeping the "
+            "tags Pillow reads",
+            file_path,
+            type(exc).__name__,
             exc,
         )
-        exif_dict = {"0th": {}, "Exif": {}, "GPS": {}, "1st": {}, "thumbnail": None}
+        return _jpeg_with_pillow_exif(data, orientation, file_path)
 
     exif_dict.setdefault("0th", {})[piexif.ImageIFD.Orientation] = orientation
     # A thumbnail embedded in the EXIF is a second, stale copy of the image that
@@ -520,11 +522,46 @@ def _jpeg_with_orientation(data: bytes, orientation: int) -> bytes:
     # dropping it is what keeps the file self-consistent after a rotate.
     exif_dict["thumbnail"] = None
     exif_dict.pop("1st", None)
+    return _jpeg_with_exif(data, piexif.dump(exif_dict))
 
+
+def _jpeg_with_pillow_exif(data: bytes, orientation: int, file_path: str) -> bytes:
+    """Return *data* with the EXIF block Pillow reads from it, carrying
+    *orientation*.
+
+    Pillow leaves out the tags it cannot read and writes no thumbnail. When it
+    cannot carry the block through, the block holds the orientation alone.
+    """
+    try:
+        with Image.open(BytesIO(data)) as img:
+            raw = img.info["exif"]
+        # Parsed afresh: getexif() can answer from a failed parse made on open
+        # (see exif_transposed).
+        exif = Image.Exif()
+        exif.load(raw)
+        exif[ORIENTATION_TAG] = orientation
+        return _jpeg_with_exif(data, exif.tobytes())
+    except Exception as exc:
+        # Broad: a malformed block fails here in several ways, such as
+        # SyntaxError for a header that is not TIFF, OverflowError for an
+        # out-of-range IFD pointer, and struct.error when the block Pillow
+        # writes outgrows an APP1 segment.
+        logger.warning(
+            "EXIF in %s does not carry through a rotate in Pillow either "
+            "(%s: %s); rotated with the orientation alone",
+            file_path,
+            type(exc).__name__,
+            exc,
+        )
+        return _jpeg_with_exif(data, _exif_payload(orientation))
+
+
+def _jpeg_with_exif(data: bytes, block: bytes) -> bytes:
+    """Return *data* with *block* as its APP1 EXIF segment."""
     # piexif.insert writes to its third argument and returns nothing; handed
     # bytes with no sink it raises instead of returning the new data.
     sink = BytesIO()
-    piexif.insert(piexif.dump(exif_dict), data, sink)
+    piexif.insert(block, data, sink)
     return sink.getvalue()
 
 
