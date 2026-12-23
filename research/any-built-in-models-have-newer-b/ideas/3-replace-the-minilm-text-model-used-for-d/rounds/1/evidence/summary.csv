@@ -1,0 +1,16 @@
+model,mode,regression (6) top1,regression (6) top5,regression (6) MRR,fixture short (30) top1,fixture short (30) top5,fixture short (30) MRR,fixture paraphrase (28) top1,fixture paraphrase (28) top5,fixture paraphrase (28) MRR,fixture all (58) top1,fixture all (58) top5,fixture all (58) MRR,top1 wins vs MiniLM,top1 losses vs MiniLM,McNemar p,params_m,weights_mb,dim,query_ms_cpu,doc_ms_cpu,doc_ms_mps,licence,year
+all-MiniLM-L6-v2 (current),prompted,6,6,1.0,27,28,0.92,22,28,0.878,49,56,0.9,0,0,1.0,22.7,90.9,384,12.22,7.57,2.47,Apache-2.0,2021
+all-MiniLM-L12-v2,prompted,6,6,1.0,26,29,0.921,21,28,0.858,47,57,0.891,2,4,0.688,33.4,133.5,384,24.72,12.91,4.77,Apache-2.0,2021
+snowflake-arctic-embed-xs,prompted,6,6,1.0,26,29,0.919,21,25,0.834,47,54,0.878,3,5,0.727,22.6,90.3,384,14.1,6.61,2.47,Apache-2.0,2024
+snowflake-arctic-embed-xs,no prompt,5,6,0.867,27,29,0.929,15,20,0.624,42,49,0.782,3,10,0.092,22.6,90.3,384,14.1,6.61,2.47,Apache-2.0,2024
+snowflake-arctic-embed-s,prompted,6,6,1.0,27,30,0.934,23,25,0.866,50,55,0.902,4,3,1.0,33.2,132.9,384,25.0,16.92,4.73,Apache-2.0,2024
+snowflake-arctic-embed-s,no prompt,5,6,0.917,25,29,0.891,17,22,0.692,42,51,0.795,2,9,0.065,33.2,132.9,384,25.0,16.92,4.73,Apache-2.0,2024
+mxbai-embed-xsmall-v1,prompted,6,6,1.0,27,28,0.916,22,28,0.873,49,56,0.895,1,1,1.0,24.1,48.2,384,8.76,36.06,2.74,Apache-2.0,2024
+granite-embedding-30m-english,prompted,6,6,1.0,24,28,0.873,22,27,0.871,46,55,0.872,2,5,0.453,30.3,60.6,384,13.59,63.39,4.59,Apache-2.0,2024
+bge-small-en-v1.5,prompted,6,6,1.0,27,29,0.936,24,27,0.906,51,56,0.922,5,3,0.727,33.4,133.5,384,28.19,22.63,4.82,MIT,2023
+bge-small-en-v1.5,no prompt,6,6,1.0,27,29,0.933,21,27,0.853,48,56,0.894,4,5,1.0,33.4,133.5,384,28.19,22.63,4.82,MIT,2023
+gte-small,prompted,6,6,1.0,27,29,0.929,23,28,0.911,50,57,0.92,3,2,1.0,33.4,66.7,384,42.2,119.11,4.23,MIT,2023
+e5-small-v2,prompted,6,6,1.0,26,30,0.917,25,25,0.899,51,55,0.908,4,2,0.688,33.4,133.5,384,51.3,21.44,4.85,MIT,2023
+e5-small-v2,no prompt,6,6,1.0,26,30,0.928,25,25,0.903,51,55,0.916,4,2,0.688,33.4,133.5,384,51.3,21.44,4.85,MIT,2023
+"bge-base-en-v1.5 (ref, 110M)",prompted,6,6,1.0,27,30,0.942,24,28,0.92,51,58,0.931,5,3,0.727,109.5,438.0,768,205.21,620.18,33.78,MIT,2023
+"bge-base-en-v1.5 (ref, 110M)",no prompt,6,6,1.0,27,30,0.942,24,27,0.898,51,57,0.92,5,3,0.727,109.5,438.0,768,205.21,620.18,33.78,MIT,2023

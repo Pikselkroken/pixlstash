@@ -1,0 +1,44 @@
+{
+  "idea": "3-replace-the-minilm-text-model-used-for-d",
+  "round": 1,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "On 58 hand-written searches over the demo library's 111 picture descriptions, the current MiniLM model puts the right description first 49 times and the best newer small models (bge-small, e5-small) 51 times, a gain within noise, while those models are about 1.5 times larger and take 2 to 4 times longer per search on the M1; all models get all 6 regression queries right.",
+  "wouldSettle": null,
+  "evidence": [
+    "evidence/top1_top5.png",
+    "evidence/quality_vs_speed.png",
+    "evidence/summary.csv",
+    "evidence/models.csv",
+    "evidence/per_query.csv"
+  ],
+  "followUps": [
+    {
+      "title": "Retest description search on a larger, more varied set of descriptions",
+      "body": "This round's descriptions were 111 short captions of mostly portraits, and every model, even one five times larger, found the right one first about 50 times out of 58, so the test could hardly tell models apart. Repeating it on a few thousand descriptions of varied pictures (landscapes, objects, groups, documents), with queries written by more than one person, would show whether newer text models pull ahead when the search is harder. It worked if the gap between models grows beyond what chance explains (a paired test on the same queries).",
+      "importance": "maybe"
+    },
+    {
+      "title": "Check whether description search adds anything beyond picture search",
+      "body": "PixlStash ranks text searches by mixing three signals: the description match tested here, a match against the picture itself (CLIP, a model that links words and images), and tags. If the picture match already finds the same pictures, a better description model changes little. Running the same queries through search with and without the description signal would show how much it contributes, and so whether improving it is worth any effort.",
+      "importance": "maybe"
+    },
+    {
+      "title": "Try a pruned or quantised MiniLM to make search faster",
+      "body": "Since no newer small model beats MiniLM here, the remaining gain is speed and memory. MiniLM can be stored with 8-bit numbers (quantisation) or run through ONNX, a faster runtime, which often halves its time with little loss. It worked if the same 58 queries keep 49 first-place hits while encoding takes clearly less time and memory on the M1.",
+      "importance": "skip"
+    }
+  ],
+  "plain": {
+    "idea": "When you search your pictures by typing words, the app compares your words with each picture's written description using a small text model from 2021. The idea was that a newer small text model would find the right picture more often.",
+    "settles": [
+      "Run the same searches with the current model and eight newer free models of similar size.",
+      "Count how often each puts the right picture's description first.",
+      "Time how long each takes to read one search on the owner's laptop.",
+      "A newer model wins only if it is clearly more accurate without being much bigger or slower."
+    ],
+    "showed": "The newer models found the right picture first about as often as the current one, at best two more times out of 58 searches, which is within chance. The ones that did slightly better were bigger and two to four times slower, so the current model stays."
+  },
+  "status": "provisional",
+  "concludedAt": null
+}
