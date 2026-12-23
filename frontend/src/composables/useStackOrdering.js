@@ -874,9 +874,27 @@ export function useStackOrdering(
     await refreshExpandedStacksAfterFetch();
   }
 
+  /**
+   * Run *close*, then deselect the pictures it took off the grid, so an action
+   * on the selection never reaches a picture the user cannot see.
+   */
+  function closeAndDeselectHidden(close) {
+    const gridIds = () =>
+      new Set(allGridImages.value.map((img) => String(img?.id)));
+    const before = gridIds();
+    close();
+    const after = gridIds();
+    const kept = selectedImageIds.value.filter(
+      (id) => after.has(String(id)) || !before.has(String(id)),
+    );
+    if (kept.length !== selectedImageIds.value.length) {
+      selectedImageIds.value = kept;
+    }
+  }
+
   async function collapseAllStacks() {
     expandedStackIds.value = new Set();
-    rebuildGridImagesFromLastFetch();
+    closeAndDeselectHidden(rebuildGridImagesFromLastFetch);
     await refreshExpandedStacksAfterFetch();
   }
 
@@ -887,7 +905,7 @@ export function useStackOrdering(
       const nextIds = new Set(expandedStackIds.value);
       nextIds.delete(stackId);
       expandedStackIds.value = nextIds;
-      removeExpandedStackMembers(stackId);
+      closeAndDeselectHidden(() => removeExpandedStackMembers(stackId));
       return;
     }
     const nextIds = new Set(expandedStackIds.value);

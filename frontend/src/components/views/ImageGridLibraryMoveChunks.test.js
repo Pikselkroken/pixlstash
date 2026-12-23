@@ -299,17 +299,14 @@ describe("the Scrapheap button's count", () => {
   it("counts Export by the stack in the library and by the picture in the Scrapheap", async () => {
     await prepareGrid();
     const grid = wrapper.vm.$.setupState;
-    const opened = [
-      { id: 1, stack_id: 7, stack_position: 0, tags: [] },
-      { id: 2, stack_id: 7, stack_position: 1, tags: [] },
-    ];
-    wrapper.vm.allGridImages = opened;
-    grid.lastFetchedGridImages = opened;
-    wrapper.vm.selectedImageIds = [1, 2];
-    expect(grid.selectedExportCount).toEqual({ covers: 1, all: 2 });
+    const cover = [{ id: 1, stack_id: 7, stack_position: 0, stack_count: 3 }];
+    wrapper.vm.allGridImages = cover;
+    grid.lastFetchedGridImages = cover;
+    wrapper.vm.selectedImageIds = [1];
+    expect(grid.selectedExportCount).toEqual({ covers: 1, all: 3 });
 
     useSelectionStore().selectedCharacter = "SCRAPHEAP";
-    expect(grid.selectedExportCount).toEqual({ covers: 2, all: 2 });
+    expect(grid.selectedExportCount).toEqual({ covers: 1, all: 1 });
   });
 });
 
