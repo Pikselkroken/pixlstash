@@ -1,0 +1,140 @@
+{
+  "at": "2026-12-23T11:41:20.446Z",
+  "cause": "the question was approved and the first ten ideas filed",
+  "order": [
+    "1-survey-newer-replacements-for-every-buil",
+    "2-replace-the-clip-vit-b-32-picture-model",
+    "3-replace-the-minilm-text-model-used-for-d",
+    "4-replace-the-wd-convnext-tagger-with-a-ne",
+    "8-replace-the-insightface-buffalo-l-face-m",
+    "5-replace-florence-2-base-with-a-newer-sma",
+    "7-replace-the-laion-aesthetic-scorer-with",
+    "9-replace-the-bisenet-face-parser-used-for",
+    "6-check-whether-joycaption-has-a-newer-or",
+    "10-replace-the-studio-depth-segmentation-an"
+  ],
+  "notes": {
+    "1-survey-newer-replacements-for-every-buil": {
+      "impact": 2,
+      "odds": 3,
+      "time": 2,
+      "line": "Cheap, and it names the candidates every other test needs, with one rate-limited round of web lookups instead of ten.",
+      "why": {
+        "impact": "It decides nothing alone but points every later test at the right candidates.",
+        "odds": "A table of candidates is almost sure to come out, even if some rows say none exists.",
+        "time": "A paced lookup script over about fifteen models takes a few hours.",
+        "path": "Every per-model test picks its candidates from it."
+      }
+    },
+    "2-replace-the-clip-vit-b-32-picture-model": {
+      "impact": 3,
+      "odds": 3,
+      "time": 2,
+      "line": "The oldest model at the centre of search and scoring, with well-known stronger successors of the same size.",
+      "why": {
+        "impact": "Picture search, prompt match, the smart score and the aesthetic score all depend on it.",
+        "odds": "SigLIP 2 and MobileCLIP 2 beat B/32 by wide margins on public search benchmarks.",
+        "time": "Embedding a test set with two or three models and scoring queries is a same-day run.",
+        "path": "The aesthetic scorer test (7) waits for it."
+      }
+    },
+    "3-replace-the-minilm-text-model-used-for-d": {
+      "impact": 2,
+      "odds": 3,
+      "time": 1,
+      "line": "A 2021 text model with many stronger small successors, and a ready query set makes the test quick.",
+      "why": {
+        "impact": "It drives description search only, a narrower part of the app than CLIP.",
+        "odds": "Newer small embedders lead MiniLM clearly on public retrieval benchmarks.",
+        "time": "The models are small and the regression queries are already written.",
+        "path": "Nothing waits for it."
+      }
+    },
+    "4-replace-the-wd-convnext-tagger-with-a-ne": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "Tags are a core feature, but the WD v3 taggers are still widely used, so a clear win is less certain.",
+      "why": {
+        "impact": "Every picture's tags come from it.",
+        "odds": "Larger WD v3 variants exist, but a clearly better tagger at similar speed is not certain.",
+        "time": "Tagging a labelled set with two or three taggers is a same-day run.",
+        "path": "Nothing waits for it."
+      }
+    },
+    "8-replace-the-insightface-buffalo-l-face-m": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "The licence alone makes a free alternative worth finding, even at equal accuracy.",
+      "why": {
+        "impact": "Face matching drives people in the library, and buffalo_l is non-commercial only.",
+        "odds": "AuraFace is already in the app. A clearly better open recogniser is plausible but not proven.",
+        "time": "Matching pairs over a small face set is a same-day run.",
+        "path": "Nothing waits for it."
+      }
+    },
+    "5-replace-florence-2-base-with-a-newer-sma": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "Newer small vision-language models write better text, but most are much larger, so beating Florence-2 at its size is uncertain.",
+      "why": {
+        "impact": "Descriptions feed text search and are shown to users.",
+        "odds": "Better models exist but usually at several times the size, which the question rules out.",
+        "time": "Captioning about 50 pictures with a few models plus a blind rating fits in a day.",
+        "path": "Nothing waits for it."
+      }
+    },
+    "7-replace-the-laion-aesthetic-scorer-with": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "Must follow the CLIP test, because the scorer reads the CLIP vector.",
+      "why": {
+        "impact": "The aesthetic score feeds sorting and the smart score.",
+        "odds": "Newer predictors report better agreement with people, but the app's human-rated set is small.",
+        "time": "Scoring the good, bad and rated pictures is quick once the models are downloaded.",
+        "path": "Waits for the CLIP test (2)."
+      }
+    },
+    "9-replace-the-bisenet-face-parser-used-for": {
+      "impact": 1,
+      "odds": 2,
+      "time": 3,
+      "line": "Only skin detail uses it, and a fair test needs hand-drawn masks first.",
+      "why": {
+        "impact": "It affects freckle placement only.",
+        "odds": "Newer face parsers exist, but BiSeNet is still a common baseline.",
+        "time": "Drawing reference masks takes more than a day of work.",
+        "path": "Nothing waits for it."
+      }
+    },
+    "6-check-whether-joycaption-has-a-newer-or": {
+      "impact": 1,
+      "odds": 2,
+      "time": 2,
+      "line": "An optional plugin few people run, so it matters less even if a successor exists.",
+      "why": {
+        "impact": "It is optional and heavy, so few libraries use it.",
+        "odds": "Recent 4 to 8 billion parameter vision-language models may match it with less memory.",
+        "time": "Downloads of several gigabytes and a blind rating take most of a day.",
+        "path": "Nothing waits for it."
+      }
+    },
+    "10-replace-the-studio-depth-segmentation-an": {
+      "impact": 1,
+      "odds": 2,
+      "time": 3,
+      "line": "Studio is a small part of the app, and the test needs a whole pipeline run and rating.",
+      "why": {
+        "impact": "Only the Studio 3D-figure feature uses these models.",
+        "odds": "Depth models have moved on, but Depth-Anything-V2 and DepthPro are still recent.",
+        "time": "Several models across a full pipeline, rated by hand, takes more than a day.",
+        "path": "Nothing waits for it."
+      }
+    }
+  },
+  "pinned": {},
+  "moved": {}
+}
