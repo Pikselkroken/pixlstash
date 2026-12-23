@@ -957,11 +957,11 @@ def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
 ):
     """The scan cannot read the watched file's name, sidecars, source folder or
     workflow id from the library copy. Wrong if the picture that keeps the
-    scan's row does not get them from the import (its captions, description
-    and sidecars only when no locked set freezes them), if a description
-    written on that row before the save is replaced, if it loses the
-    thumbnail and crop the scan measured, or if a picture saved fresh beside
-    it does not keep its own values."""
+    scan's row does not get them from the import (its name, date, captions,
+    description and sidecars only when no locked set freezes them), if a
+    description written on that row before the save is replaced, if it loses
+    the thumbnail and crop the scan measured, or if a picture saved fresh
+    beside it does not keep its own values."""
     watch = tmp_path / "watch"
     watch.mkdir()
     workflow_hex = "0123456789abcdef" * 2
@@ -989,6 +989,8 @@ def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
         task = finder._find_task_from_db(rows)
         real_run_task = db.run_task
         indexed = []
+        import_dates = []
+        scan_date = datetime(2020, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
         fresh_measured = {}
 
         def the_scan_indexes_the_first_copy(fn, *args, **kwargs):
@@ -1009,6 +1011,7 @@ def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
                         height=copy.height,
                         size_bytes=copy.size_bytes,
                         original_file_name=os.path.basename(copy.file_path),
+                        created_at=scan_date,
                         imported_at=datetime.now(timezone.utc),
                         **scan_measured,
                     )
@@ -1029,6 +1032,7 @@ def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
 
                 real_run_task(index_as_the_scan_does)
                 indexed.append(copy.file_path)
+                import_dates.append(copy.created_at)
             return real_run_task(fn, *args, **kwargs)
 
         with monkeypatch.context() as patched:
@@ -1040,6 +1044,7 @@ def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
                 pic.file_path: {
                     **{c: getattr(pic, c) for c in scan_measured},
                     "original_file_name": pic.original_file_name,
+                    "created_at": pic.created_at,
                     "description": pic.description,
                     "tags_file": pic.tags_file and os.path.basename(pic.tags_file),
                     "description_file": pic.description_file
@@ -1058,7 +1063,12 @@ def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
     assert indexed, "the import never reached its save"
     adopted = stored.pop(indexed[0])
     [fresh] = stored.values()
+    from_the_file = {"original_file_name": name, "created_at": import_dates[0]}
     if scan_row == "locked":
+        from_the_file = {
+            "original_file_name": os.path.basename(indexed[0]),
+            "created_at": scan_date,
+        }
         labels = {
             "tags": {TAG_PENDING_SENTINEL},
             "description": None,
@@ -1081,7 +1091,7 @@ def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
         }
     assert adopted == {
         **labels,
-        "original_file_name": name,
+        **from_the_file,
         "import_source_folder": str(watch),
         "run_workflow_id": f"manual:{workflow_hex}",
         **scan_measured,

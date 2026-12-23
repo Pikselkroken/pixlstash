@@ -356,9 +356,14 @@ _IMPORT_READ_COLUMNS = (
 _DESCRIPTION_COLUMNS = frozenset(
     {"description", "description_file", "description_file_mtime"}
 )
-# Of those, the description and caption sidecars, which a picture in a locked
-# set keeps.
-_LOCK_FROZEN_COLUMNS = _DESCRIPTION_COLUMNS | {"tags_file", "tags_file_mtime"}
+# Of those, the name, date, description and caption sidecars, which a picture
+# in a locked set keeps.
+_LOCK_FROZEN_COLUMNS = _DESCRIPTION_COLUMNS | {
+    "original_file_name",
+    "created_at",
+    "tags_file",
+    "tags_file_mtime",
+}
 
 
 def insert_or_adopt_in_session(
@@ -370,12 +375,17 @@ def insert_or_adopt_in_session(
     library root scan indexes any file that has sat there past its settle window
     without one (``reference_folder_scan_task._ROOT_SETTLE_S``). Inserting the
     import's own row after the scan got there would give one file two pictures.
-    So a picture whose ``file_path`` is already taken is not inserted: it takes
-    that row's id, so the caller's project, set and character still apply to
-    it, and its full hash is stored on that row, as is every value the import
-    read and the scan could not (``_IMPORT_READ_COLUMNS``), where it has one.
-    A description already on the picture is kept, and a picture in a locked
-    set keeps its description and caption sidecars.
+    So a picture the scan already indexed is not inserted: it takes that row's
+    id, so the caller's project, set and character still apply to it, and its
+    full hash is stored on that row, as is every value the import read and the
+    scan could not (``_IMPORT_READ_COLUMNS``), where it has one. A description
+    already on the picture is kept, and a picture in a locked set also keeps
+    its name, date and caption sidecars.
+
+    The scan's row is one outside the Scrapheap with the file's path, hash and
+    size. A row that shares only the path belongs to an earlier file: an edit
+    in a reference folder takes the first ``<stem>_edit<n>`` free on disk,
+    which can be the name of one the owner deleted by hand.
 
     Args:
         session: The writer session; flushed here, committed by the caller.
@@ -385,20 +395,25 @@ def insert_or_adopt_in_session(
         The pictures actually inserted. Adopted ones carry the existing id.
     """
     paths = [p.file_path for p in pictures if p.file_path]
-    taken: dict[str, int] = {}
+    indexed: dict[tuple[str, str, int], int] = {}
     for chunk in chunked(paths):
-        taken.update(
-            session.exec(
-                select(Picture.file_path, Picture.id).where(
-                    Picture.file_path.in_(chunk)
-                )
-            ).all()
+        rows = session.exec(
+            select(
+                Picture.file_path, Picture.pixel_sha, Picture.size_bytes, Picture.id
+            ).where(Picture.file_path.in_(chunk), Picture.deleted.is_(False))
+        ).all()
+        indexed.update({(path, sha, size): pid for path, sha, size, pid in rows})
+    fresh, adopted = [], []
+    for picture in pictures:
+        picture_id = indexed.get(
+            (picture.file_path, picture.pixel_sha, picture.size_bytes)
         )
-    fresh = [p for p in pictures if p.file_path not in taken]
-    adopted = [p for p in pictures if p.file_path in taken]
+        if picture_id is None:
+            fresh.append(picture)
+        else:
+            picture.id = picture_id
+            adopted.append(picture)
     if adopted:
-        for picture in adopted:
-            picture.id = taken[picture.file_path]
         logger.info(
             "Import: %d new file(s) were indexed by the library scan before the "
             "import saved them; using those picture(s) %s instead of a second row.",
