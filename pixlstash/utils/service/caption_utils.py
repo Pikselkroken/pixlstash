@@ -260,10 +260,10 @@ def read_in_outside_description(server, pic_id: int) -> bool:
             pic_db.description = content
             _logger.info(
                 "Picture %s: read in description file %s changed outside "
-                "PixlStash: %.80r",
+                "PixlStash (%d characters)",
                 _pic_id,
                 recorded,
-                content,
+                len(content or ""),
             )
         pic_db.description_file_mtime = mtime
         session.add(pic_db)

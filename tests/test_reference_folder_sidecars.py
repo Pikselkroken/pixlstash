@@ -1453,8 +1453,9 @@ def test_a_description_edit_reads_in_a_description_file_changed_outside(
     assert _picture(server, pic_id).description == "A black cat."
     assert (
         f"Picture {pic_id}: read in description file {paths['description']} "
-        "changed outside PixlStash: 'A black cat.'"
+        "changed outside PixlStash (12 characters)"
     ) in caplog.messages
+    assert "black cat" not in caplog.text
     assert _read(paths["description"]) == "A black cat."
 
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
