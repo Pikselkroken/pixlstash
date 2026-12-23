@@ -388,6 +388,70 @@ def test_search_does_not_return_text_heavy_pictures_for_unrelated_queries(
     assert not any(row["text_match"] for row in rows.values())
 
 
+@pytest.mark.parametrize(
+    ("tag", "query"),
+    [("x-ray", "x-ray"), ("it's", "it's"), ("🐱", "🐱"), ("x-ray", "(x-ray),")],
+)
+def test_search_finds_a_tag_typed_as_it_is_written(
+    server, client, pictures, tag, query
+):
+    """Tags are compared whole, so the query words must keep their punctuation.
+
+    Split on punctuation, "x-ray" became "x" and "ray", "it's" became "it"
+    and "s", and an emoji became no word at all, so none matched its own tag.
+    Punctuation around a word, as in "(x-ray),", is not part of it.
+    """
+
+    def add_tag(session: Session):
+        session.add(Tag(picture_id=pictures["photo"], tag=tag))
+        session.commit()
+
+    server.vault.db.run_task(add_tag)
+
+    response = client.get("/pictures/search", params={"query": query})
+
+    assert response.status_code == 200, response.text
+    assert pictures["photo"] in {row["id"] for row in response.json()}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "woman,beach",
+        "woman;beach",
+        "woman/beach",
+        "woman, beach",
+        "woman\uff0cbeach",  # full-width comma
+        "woman\u3001beach",  # ideographic comma
+        "woman\uff1bbeach",  # full-width semicolon
+        "woman\u060cbeach",  # Arabic comma
+    ],
+)
+def test_search_splits_words_joined_by_a_comma_semicolon_or_slash(
+    server, client, pictures, query
+):
+    """A comma, semicolon or slash between two words separates them.
+
+    Kept as one word, "woman,beach" is too far from both "woman" and "beach"
+    for the tag match to find a picture tagged with the two. The same holds
+    for the commas and semicolons of other scripts.
+    """
+
+    def add_tags(session: Session):
+        session.add_all(
+            Tag(picture_id=pictures["photo"], tag=tag)
+            for tag in ("woman", "beach", "sunset", "sand", "sea", "summer")
+        )
+        session.commit()
+
+    server.vault.db.run_task(add_tags)
+
+    response = client.get("/pictures/search", params={"query": query})
+
+    assert response.status_code == 200, response.text
+    assert pictures["photo"] in {row["id"] for row in response.json()}
+
+
 @pytest.fixture(scope="module")
 def engine():
     """The real CLIP and SBERT models, on the CPU."""

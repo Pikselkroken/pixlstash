@@ -2414,3 +2414,66 @@ def test_delete_after_import_leaves_a_file_put_in_place_of_the_imported_one(
     assert ImageUtils.calculate_hash_from_file_path(replaced) == (
         ImageUtils.calculate_hash_from_file_path(str(root / "replacement.png"))
     )
+
+
+@pytest.mark.parametrize("flush_fails", [False, True])
+def test_delete_after_import_removes_a_file_only_once_its_copy_is_on_disk(
+    tmp_path, monkeypatch, flush_fails
+):
+    """Delete after import removes a watched file the library has just copied.
+    A copy still only in memory is lost to a power cut, and the file with it.
+    Wrong if the file is removed before its copy is flushed to disk, or if it is
+    removed when that flush fails."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "moved.png")
+    source = str(watch / "moved.png")
+    copies = []
+    events = []
+
+    def hook():
+        create = ImageUtils.create_picture_from_bytes
+        fsync = os.fsync
+        remove = watch_folder_import_task._remove_within
+
+        def create_and_note(**kwargs):
+            picture = create(**kwargs)
+            copy = ImageUtils.resolve_picture_path(
+                kwargs["image_root_path"], picture.file_path
+            )
+            with open(copy, "rb") as handle:
+                info = os.fstat(handle.fileno())
+            copies.append((info.st_dev, info.st_ino))
+            return picture
+
+        def note_fsync(fd):
+            info = os.fstat(fd)
+            events.append(("flushed", (info.st_dev, info.st_ino)))
+            if flush_fails and (info.st_dev, info.st_ino) in copies:
+                raise OSError("the disk refused the flush")
+            fsync(fd)
+
+        def note_remove(file_path, folder, imported):
+            events.append(("removed", file_path))
+            remove(file_path, folder, imported)
+
+        monkeypatch.setattr(ImageUtils, "create_picture_from_bytes", create_and_note)
+        monkeypatch.setattr(os, "fsync", note_fsync)
+        monkeypatch.setattr(watch_folder_import_task, "_remove_within", note_remove)
+
+    pictures = _run_watch_import(
+        tmp_path, monkeypatch, watch, hook, delete_after_import=True
+    )
+
+    assert [pic.original_file_name for pic in pictures] == ["moved.png"]
+    assert len(copies) == 1
+    flushed = ("flushed", copies[0])
+    if flush_fails:
+        assert flushed in events
+        assert ("removed", source) not in events
+        assert os.path.exists(source)
+    else:
+        assert ("removed", source) in events
+        assert flushed in events[: events.index(("removed", source))]
+        assert not os.path.exists(source)
