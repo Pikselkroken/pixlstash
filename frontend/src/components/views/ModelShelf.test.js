@@ -4793,6 +4793,94 @@ describe("the open folder (#2203)", () => {
       wrapper.unmount();
     });
 
+    /** A stack in the open folder, one file for each `[relpath, extra]`. */
+    async function openStack(...files) {
+      const { wrapper, store } = await openFolder();
+      store.rows = files.map(([relpath, extra], index) =>
+        adapter({
+          id: index + 1,
+          sha256: String(index).repeat(64),
+          stack_id: 7,
+          stack_position: index,
+          file_size: 100,
+          locations: at(relpath),
+          ...extra,
+        }),
+      );
+      await flushPromises();
+      return { wrapper, store };
+    }
+    const OTHER_BASE = { base_model: "sdxl" };
+    const file = (relpath) => ({ folder_id: 1, relpath });
+
+    it("drags the members of a stack that a filter hides", async () => {
+      const { wrapper, store } = await openStack(
+        ["a.st", OTHER_BASE],
+        ["a-2.st"],
+        ["a-3.st"],
+      );
+      store.setPlace("all");
+      store.filters.baseModels = ["flux.1-dev"];
+      await flushPromises();
+      expect(store.visibleRows.map((row) => row.memberIds)).toEqual([[2, 3]]);
+
+      pointer(wrapper.find(".shelf-row").element, "pointerdown");
+      pointer(window, "pointermove", 10, 0);
+      expect(store.dragCopies.items).toEqual(["a.st", "a-2.st", "a-3.st"].map(file));
+      expect(store.dragCopies.totalBytes).toBe(300);
+      expect(store.dropTip.text).toBe("3 files");
+      pointer(window, "pointerup", 10, 0);
+
+      // The Move dialog states the same files and size.
+      wrapper.findComponent({ name: "ShelfSelectionBar" }).vm.$emit("move");
+      await flushPromises();
+      expect(dialog(wrapper).props("items")).toHaveLength(3);
+      expect(dialog(wrapper).props("totalBytes")).toBe(300);
+      // Every other verb still acts on the shown members only.
+      expect(store.selectedModelIds).toEqual([2, 3]);
+      wrapper.unmount();
+    });
+
+    it("cuts and pastes the members of a stack that a filter hides", async () => {
+      const { wrapper, store } = await openStack(["a.st", OTHER_BASE], ["a-2.st"]);
+      store.filters.baseModels = ["flux.1-dev"];
+      store.toggleSelected(2);
+      store.cutSelection();
+      expect([1, 2].map(store.isCut)).toEqual([true, true]);
+      store.pasteCut({ folderId: 1, path: "Lora" });
+      expect(store.moveRequest.copies.items).toEqual(["a.st", "a-2.st"].map(file));
+      wrapper.unmount();
+    });
+
+    it("moves only the open folder's files of a stack", async () => {
+      // The last member moved to Lora, and its old record stays as missing.
+      const { wrapper, store } = await openStack(
+        ["a.st"],
+        ["a-2.st", OTHER_BASE],
+        ["Lora/a-3.st"],
+        ["", { locations: [...at("Lora/a-4.st"), { ...at("a-4.st")[0], state: "missing" }] }],
+      );
+      store.filters.baseModels = ["flux.1-dev"];
+      store.toggleSelected(1);
+      const { items, stays } = store.movableSelection();
+      expect(items).toEqual(["a.st", "a-2.st"].map(file));
+      expect(stays).toBe(0);
+      wrapper.unmount();
+    });
+
+    it("drags a closed stack whose cover cannot move", async () => {
+      const { wrapper, store } = await openStack(
+        ["a.st", { locations: [{ ...at("a.st")[0], state: "missing" }] }],
+        ["a-2.st"],
+      );
+      pointer(wrapper.find(".shelf-row").element, "pointerdown");
+      pointer(window, "pointermove", 10, 0);
+      expect(store.dragCopies.items).toEqual([file("a-2.st")]);
+      expect(store.dropTip.text).toBe("a-2.st · 1 model can't move");
+      pointer(window, "pointerup", 10, 0);
+      wrapper.unmount();
+    });
+
     it("hands the drop to the folder under the pointer, and eats the release's click", async () => {
       const { wrapper, store } = await openFolder();
       const folder = document.createElement("div");
