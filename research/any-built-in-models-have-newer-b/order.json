@@ -1,6 +1,6 @@
 {
-  "at": "2026-12-23T11:43:23.074Z",
-  "cause": "after 11 was filed",
+  "at": "2026-12-23T11:44:58.760Z",
+  "cause": "the laptop has only 8 GiB of unified memory",
   "order": [
     "1-survey-newer-replacements-for-every-buil",
     "2-replace-the-clip-vit-b-32-picture-model",
@@ -11,15 +11,15 @@
     "5-replace-florence-2-base-with-a-newer-sma",
     "7-replace-the-laion-aesthetic-scorer-with",
     "9-replace-the-bisenet-face-parser-used-for",
-    "6-check-whether-joycaption-has-a-newer-or",
-    "10-replace-the-studio-depth-segmentation-an"
+    "10-replace-the-studio-depth-segmentation-an",
+    "6-check-whether-joycaption-has-a-newer-or"
   ],
   "notes": {
     "1-survey-newer-replacements-for-every-buil": {
       "impact": 2,
       "odds": 3,
       "time": 2,
-      "line": "Cheap, and it names the candidates every other test needs, with one rate-limited round of web lookups instead of eleven.",
+      "line": "Cheap, needs no GPU, and names the candidates every other test needs, with one rate-limited round of web lookups.",
       "why": {
         "impact": "It decides nothing alone but points every later test at the right candidates, including shared models for 11.",
         "odds": "A table of candidates is almost sure to come out, even if some rows say none exists.",
@@ -31,10 +31,10 @@
       "impact": 3,
       "odds": 3,
       "time": 2,
-      "line": "The oldest model at the centre of search and scoring, with well-known stronger successors of the same size.",
+      "line": "The oldest model at the centre of search and scoring, with stronger successors that fit easily in 8 GiB.",
       "why": {
         "impact": "Picture search, prompt match, the smart score and the aesthetic score all depend on it.",
-        "odds": "SigLIP 2 and MobileCLIP 2 beat B/32 by wide margins on public search benchmarks.",
+        "odds": "SigLIP 2 and MobileCLIP 2 beat B/32 by wide margins on public search benchmarks, at under 1 GiB.",
         "time": "Embedding a test set with two or three models and scoring queries is a same-day run.",
         "path": "The aesthetic scorer test (7) waits for it, and its baseline numbers serve the shared-model test (11)."
       }
@@ -67,9 +67,9 @@
       "impact": 3,
       "odds": 2,
       "time": 3,
-      "line": "Largest possible gain, but it needs every job to hold up at once, and is best run after the CLIP and tagger baselines exist.",
+      "line": "Largest possible gain, and saving memory matters more on an 8 GiB machine, but every job must hold up at once.",
       "why": {
-        "impact": "Collapsing search, tagging and scoring onto one model would cut downloads, passes over each picture and upkeep.",
+        "impact": "Collapsing search, tagging and scoring onto one model would cut downloads, passes over each picture and memory.",
         "odds": "Shared encoders like SigLIP 2 and DINOv3 are strong, but matching a dedicated tagger usually needs a trained head.",
         "time": "Fitting tag and score heads on a shared encoder and measuring every job takes more than a day.",
         "path": "Reuses the baselines from 2 and 4, so it comes after them."
@@ -79,7 +79,7 @@
       "impact": 3,
       "odds": 2,
       "time": 2,
-      "line": "The licence alone makes a free alternative worth finding, even at equal accuracy.",
+      "line": "The licence alone makes a free alternative worth finding, and face models are small enough for this laptop.",
       "why": {
         "impact": "Face matching drives people in the library, and buffalo_l is non-commercial only.",
         "odds": "AuraFace is already in the app. A clearly better open recogniser is plausible but not proven.",
@@ -91,11 +91,11 @@
       "impact": 2,
       "odds": 2,
       "time": 2,
-      "line": "Newer small vision-language models write better text, but most are much larger, so beating Florence-2 at its size is uncertain.",
+      "line": "Only candidates of about 2 billion parameters or less, in 4-bit, fit in 8 GiB beside the system, which narrows the field.",
       "why": {
         "impact": "Descriptions feed text search and are shown to users.",
-        "odds": "Better models exist but usually at several times the size, which the question rules out.",
-        "time": "Captioning about 50 pictures with a few models plus a blind rating fits in a day.",
+        "odds": "Better models exist but usually at several times the size, and 8 GiB rules most of them out.",
+        "time": "Captioning about 50 pictures with a few small models plus a blind rating fits in a day.",
         "path": "Nothing waits for it."
       }
     },
@@ -123,39 +123,34 @@
         "path": "Nothing waits for it."
       }
     },
-    "6-check-whether-joycaption-has-a-newer-or": {
-      "impact": 1,
-      "odds": 2,
-      "time": 2,
-      "line": "An optional plugin few people run, so it matters less even if a successor exists.",
-      "why": {
-        "impact": "It is optional and heavy, so few libraries use it.",
-        "odds": "Recent 4 to 8 billion parameter vision-language models may match it with less memory.",
-        "time": "Downloads of several gigabytes and a blind rating take most of a day.",
-        "path": "Nothing waits for it."
-      }
-    },
     "10-replace-the-studio-depth-segmentation-an": {
       "impact": 1,
       "odds": 2,
       "time": 3,
-      "line": "Studio is a small part of the app, and the test needs a whole pipeline run and rating.",
+      "line": "Studio is a small part of the app, and DepthPro-sized models are tight in 8 GiB.",
       "why": {
         "impact": "Only the Studio 3D-figure feature uses these models.",
         "odds": "Depth models have moved on, but Depth-Anything-V2 and DepthPro are still recent.",
         "time": "Several models across a full pipeline, rated by hand, takes more than a day.",
         "path": "Nothing waits for it."
       }
+    },
+    "6-check-whether-joycaption-has-a-newer-or": {
+      "impact": 1,
+      "odds": 1,
+      "time": 3,
+      "line": "JoyCaption itself needs about 8 GB, so neither it nor a peer can be compared on this laptop; it needs other hardware.",
+      "why": {
+        "impact": "It is optional and heavy, so few libraries use it.",
+        "odds": "A fair side-by-side cannot run in 8 GiB of unified memory, so a clear result is unlikely here.",
+        "time": "It needs a bigger machine or rented GPU time, which is more than a day to set up.",
+        "path": "Nothing waits for it."
+      }
     }
   },
   "pinned": {},
   "moved": {
-    "11-replace-several-built-in-models-with-one": 6,
-    "8-replace-the-insightface-buffalo-l-face-m": -1,
-    "5-replace-florence-2-base-with-a-newer-sma": -1,
-    "7-replace-the-laion-aesthetic-scorer-with": -1,
-    "9-replace-the-bisenet-face-parser-used-for": -1,
-    "6-check-whether-joycaption-has-a-newer-or": -1,
-    "10-replace-the-studio-depth-segmentation-an": -1
+    "10-replace-the-studio-depth-segmentation-an": 1,
+    "6-check-whether-joycaption-has-a-newer-or": -1
   }
 }
