@@ -27,6 +27,7 @@ class CropPlugin(ImagePlugin):
     models = []
     supports_images = True
     supports_videos = False
+    transparency = "rgba"
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         def fraction(name: str, label: str, default: float, what: str) -> dict:

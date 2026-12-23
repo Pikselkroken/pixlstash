@@ -1301,3 +1301,25 @@ def test_a_picture_that_will_not_reduce_costs_only_its_own_preload(tmp_path, cap
     assert list(task._preloaded_images) == [pictures[1].file_path]
     assert set(task._preloaded_crops) == {1, 2}
     assert "could not reduce" in caplog.text
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_is_left_out_of_the_batch_and_marked(tmp_path):
+    """Opening a named pipe to read waits for a writer, and the GPU worker
+    waits for the preload: no loader or plugin may open one."""
+    pipe_path = str(tmp_path / "pipe.png")
+    ok_path = str(_png(tmp_path, "ok.png"))
+    pictures = [Picture(id=1, file_path=pipe_path), Picture(id=2, file_path=ok_path)]
+    db = _PredictionDb(str(tmp_path), [2])
+    db.unprocessable_images = registry = _RecordingRegistry()
+    workflow = _PluginWorkflow()
+    workflow.ensure_active_plugin_ready = lambda engine_override=None: None
+    task = TagTask(database=db, tagging_workflow=workflow, pictures=pictures)
+
+    with named_pipe(pipe_path) as freed:
+        task.on_queued()
+        task._run_task()
+
+    assert freed == [], "the tag task opened the named pipe"
+    assert [u["pic_id"] for u in db.tag_payloads] == [2]
+    assert registry.marked == [(1, pipe_path, "tag source is not a regular file")]

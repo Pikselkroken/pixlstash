@@ -30,6 +30,7 @@ import gc
 import io
 import json
 import os
+import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -40,7 +41,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import event
-from sqlmodel import delete, select, update
+from sqlmodel import Session, SQLModel, create_engine, delete, select, update
 
 from pixlstash import auth
 from pixlstash.db_models import (
@@ -3788,3 +3789,72 @@ def test_tag_summary_counts_past_the_bulk_fetch_cap(client, server):
     assert body["total"] == 252
     counts = {t["tag"]: t["count"] for t in body["tags"]}
     assert counts == {"output": 2, "night": 1}
+
+
+def test_undo_reaches_past_the_bound_variable_limit():
+    """A step over more pictures than SQLite binds per query is undone whole."""
+    limit, count = 50, 60
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    moved = list(range(1, count + 1))
+    covers = [pid + count for pid in moved]
+    with Session(engine) as session:
+        for pid, cover in zip(moved, covers):
+            session.add(PictureStack(id=pid))
+            session.flush()
+            session.add(
+                Picture(id=pid, stack_id=pid, stack_position=1, deleted=True),
+            )
+            session.add(Picture(id=cover, stack_id=pid, stack_position=0))
+            session.flush()
+
+        def _state(deleted):
+            return json.dumps(
+                {
+                    str(pid): {
+                        "deleted": {"deleted": deleted, "deleted_at": None},
+                        "stack": {
+                            "id": pid,
+                            "name": None,
+                            "position": 1,
+                            "resequence": [pid],
+                        },
+                    }
+                    for pid in moved
+                }
+            )
+
+        move = Operation(
+            op_type="scrapheap",
+            target_type="picture",
+            target_ids=json.dumps(moved),
+            before_state=_state(False),
+            after_state=_state(True),
+        )
+        later = Operation(
+            op_type="score", target_type="picture", target_ids=json.dumps([1])
+        )
+        session.add(move)
+        session.flush()
+        session.add(later)
+        session.commit()
+        # Only now: one new picture row alone binds more values than this.
+        session.connection().connection.driver_connection.setlimit(
+            sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit
+        )
+
+        refusal = operation_log_service._not_latest_error(session, [move], later)
+        assert refusal.detail["scrapheap_picture_ids"] == moved
+
+        touched, _facets, lifecycle = operation_log_service._restore(
+            session, [move], to_before=True
+        )
+        session.commit()
+        assert lifecycle["restored"] == moved
+        assert lifecycle["stack_siblings"] == covers
+        assert set(moved) <= set(touched)
+        assert (
+            session.exec(select(Picture.id).where(Picture.deleted.is_(True))).all()
+            == []
+        )
+    engine.dispose()

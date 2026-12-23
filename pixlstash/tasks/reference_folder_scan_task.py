@@ -68,7 +68,7 @@ from pixlstash.services.layout_move_service import (
 )
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
-from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS
+from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.reference_folder_validator import folder_unreadable
 from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
@@ -100,6 +100,22 @@ _ROOT_INTERNAL_DIRS = ROOT_INTERNAL_DIRS
 # owner drops in is picked up once it has settled, on the next scan. A rename
 # keeps the mtime, so a moved file is followed at once.
 _ROOT_SETTLE_S = 60.0
+
+
+# Stands in for the watcher's 0.0 in ``last_scanned`` while the scan it woke runs:
+# still long overdue, so a scan that never finishes is retried, but told apart
+# from a wake that comes while the scan is running.
+_WAKE_TAKEN = 1.0
+
+
+def _last_write(path: str) -> float:
+    """When *path* was last written, for the settle checks.
+
+    A file dated in the future (a camera's wrong clock, a drive that stores
+    local time) would never settle by its own date, so its change time is used.
+    """
+    stat = os.stat(path)
+    return stat.st_ctime if stat.st_mtime > time.time() else stat.st_mtime
 
 
 def _is_supported_file(file_path: str) -> bool:
@@ -180,6 +196,7 @@ class ReferenceFolderScanTask(BaseTask):
         on_root_scanned=None,
         on_root_skipped=None,
         revoke_removed=None,
+        changed_paths: frozenset[str] = frozenset(),
     ):
         super().__init__(
             task_type="ReferenceFolderScanTask",
@@ -212,6 +229,11 @@ class ReferenceFolderScanTask(BaseTask):
         # ``Vault.revoke_share_links``, called the moment pictures are deleted:
         # this same scan then imports new files, which can take their ids.
         self._revoke_removed = revoke_removed
+        # Files the watcher saw change since the folder's last scan; see
+        # _rehash_changed_files(). Left holding only the files it could not
+        # read: the finder keeps what a scan hands back for the folder's next
+        # scan.
+        self.changed_paths = changed_paths
 
     def _run_task(self):
         resolved = self._resolved_path
@@ -255,7 +277,7 @@ class ReferenceFolderScanTask(BaseTask):
             if self._is_root:
                 settings = session.exec(select(LibrarySettings)).first()
                 if settings is None:
-                    return (None, None, False, False, False, None, None, False)
+                    return (None, None, False, False, False, None, None, False, False)
                 return (
                     settings.tags_suffix,
                     settings.description_suffix,
@@ -265,10 +287,14 @@ class ReferenceFolderScanTask(BaseTask):
                     settings.layout,
                     settings.layout_unfiled,
                     bool(settings.tagger_adds_to_captions),
+                    False,
                 )
             rf = session.get(ReferenceFolder, folder_id)
             if rf is None:
                 return None
+            if rf.last_scanned == 0.0:
+                rf.last_scanned = _WAKE_TAKEN
+                session.commit()
             return (
                 rf.tags_suffix,
                 rf.description_suffix,
@@ -278,6 +304,7 @@ class ReferenceFolderScanTask(BaseTask):
                 rf.layout,
                 rf.layout_unfiled,
                 False,
+                rf.last_scanned is None,
             )
 
         config = self._db.run_task(fetch_folder_config, priority=DBPriority.LOW)
@@ -290,7 +317,8 @@ class ReferenceFolderScanTask(BaseTask):
             layout_text,
             layout_unfiled,
             tagger_adds_to_captions,
-        ) = config or (None, None, False, False, False, None, None, False)
+            scan_requested,
+        ) = config or (None, None, False, False, False, None, None, False, False)
         # v1.11 Phase 5: only a laid-out root has a vocabulary a folder name
         # can contradict, so only a laid-out root's moves are worth queuing for
         # reconciliation at all (see move_reconciliation_service.record_pending_reviews).
@@ -364,10 +392,13 @@ class ReferenceFolderScanTask(BaseTask):
         _thumb_suffix = f"_thumb{THUMBNAIL_EXTENSION}"
         other_roots = self._other_resolved_paths
         disk_paths: set[str] = set()
-        # Root mode: files too young to be anyone's but the writer's. On disk,
-        # so never "removed"; not indexed, so never "new" - see _ROOT_SETTLE_S.
+        # Files too young to be anyone's but the writer's. On disk, so never
+        # "removed"; not indexed, so never "new". For the root see
+        # _ROOT_SETTLE_S. A new file in a reference folder may still be being
+        # copied in, and its last write wakes the watcher, which scans again
+        # once the folder has been quiet for _DEBOUNCE_S.
         settling: set[str] = set()
-        settle_before = time.time() - _ROOT_SETTLE_S
+        settle_before = time.time() - (_ROOT_SETTLE_S if self._is_root else _DEBOUNCE_S)
         # Every subtree this walk did not look inside. "Absent from disk_paths"
         # is what this task hard-deletes a Picture row for -- tags, scores,
         # memberships and all -- so a subtree nobody looked in must never be
@@ -456,7 +487,7 @@ class ReferenceFolderScanTask(BaseTask):
                     disk_paths.add(full_path)
                     if self._is_root:
                         try:
-                            if os.stat(full_path).st_mtime > settle_before:
+                            if _last_write(full_path) > settle_before:
                                 settling.add(full_path)
                         except OSError as exc:
                             # Gone between listing and stat - the next scan
@@ -512,6 +543,9 @@ class ReferenceFolderScanTask(BaseTask):
                 if not path_is_within(key, resolved):
                     continue
             existing_by_path[key] = p
+        self.changed_paths = self._rehash_changed_files(
+            existing_by_path, disk_paths, unscanned_roots
+        )
 
         # Fetch the permanent-deletion ledger.  When a user empties the
         # scrapheap and the reference folder forbids file deletion
@@ -526,6 +560,22 @@ class ReferenceFolderScanTask(BaseTask):
         deleted_path_shas: set[str] = self._db.run_task(
             fetch_deleted_path_shas, priority=DBPriority.LOW
         )
+
+        # A folder's first scan takes every file: a folder mapping is applied to
+        # what that scan indexed, so a file left for later would miss it.
+        first_scan = scan_requested and not existing_by_path
+        if not self._is_root and not first_scan:
+            for path in disk_paths - existing_by_path.keys():
+                try:
+                    if _last_write(path) > settle_before:
+                        settling.add(path)
+                except OSError as exc:
+                    logger.debug(
+                        "Reference folder %s: could not stat %s: %s",
+                        self._folder_path,
+                        path,
+                        exc,
+                    )
 
         # Determine what is new and what has been removed.  A disk path is new
         # only if it is not already indexed.
@@ -547,8 +597,11 @@ class ReferenceFolderScanTask(BaseTask):
         is_explicit_import = pending_reimport
         if is_explicit_import:
             new_paths = set(candidate_new)
+            # A settling file is indexed by a later, routine scan, which still
+            # honours the ledger, so its entry is cleared now as well.
             override_path_shas = {
-                DeletedFileLog.hash_path(self._stored(p)) for p in candidate_new
+                DeletedFileLog.hash_path(self._stored(p))
+                for p in candidate_new | settling
             } & deleted_path_shas
         else:
             new_paths = {
@@ -863,13 +916,14 @@ class ReferenceFolderScanTask(BaseTask):
                 # After move matching and after the journal, so a rename is
                 # still followed and our own move is still repaired: what is
                 # deferred is only the delete. A file copied across
-                # filesystems inside the root is a removal plus a young file,
+                # filesystems inside the folder is a removal plus a young file,
                 # and deleting the row now would lose the pairing the next scan
                 # makes once the copy has settled.
                 logger.info(
-                    "Library root: %d indexed path(s) vanished while %d file(s) "
-                    "are still settling; keeping their records until the next "
-                    "scan.",
+                    "Reference folder %s: %d indexed path(s) vanished while %d "
+                    "file(s) are still settling; keeping their records until "
+                    "the next scan.",
+                    self._folder_path,
                     len(still_missing),
                     len(settling),
                 )
@@ -1475,6 +1529,88 @@ class ReferenceFolderScanTask(BaseTask):
             self._db.image_root, old_path, new_path, is_picture
         )
 
+    def _rehash_changed_files(
+        self,
+        existing_by_path: dict[str, Picture],
+        disk_paths: set[str],
+        unscanned_roots: list[str],
+    ) -> frozenset[str]:
+        """Store the current ``pixel_sha`` and ``size_bytes`` of the indexed
+        files the watcher reported as changed, and return the ones it could not
+        read or that lie under a subtree this scan did not enter, for the
+        folder's next scan.
+
+        A rename is paired with its row by those two columns
+        (:meth:`_match_moved_paths`), so a file saved over after it was indexed
+        would match nothing at its next rename, and its row would be deleted.
+        Each reported file is hashed again, size changed or not: the hash
+        reads at most 128 KiB of a file. An edit made while nothing was
+        watching is not reported, and is not seen here.
+
+        A picture in the scrapheap keeps the hash it was binned with: Delete
+        forever removes a reference-folder file only while its content still
+        matches that hash, so a file saved over a binned one is kept.
+        """
+        found: list[tuple[Picture, str, int]] = []
+        unread: set[str] = set()
+        for path in sorted(self.changed_paths):
+            picture = existing_by_path.get(path)
+            if picture is None:
+                continue
+            if path not in disk_paths:
+                # Not looked for, so its row is kept and its edit waits too.
+                if any(path_is_within(path, root) for root in unscanned_roots):
+                    unread.add(path)
+                continue
+            try:
+                size_bytes = os.path.getsize(path)
+                pixel_sha = ImageUtils.calculate_hash_from_file_path(path)
+            except OSError as exc:
+                logger.warning(
+                    "Reference folder %s: could not hash changed file %s: %s",
+                    self._folder_path,
+                    path,
+                    exc,
+                )
+                unread.add(path)
+                continue
+            if (pixel_sha, size_bytes) != (picture.pixel_sha, picture.size_bytes):
+                found.append((picture, pixel_sha, size_bytes))
+        if not found:
+            return frozenset(unread)
+
+        def store(session: Session, rows: list[tuple[int, str, str, int]]) -> set[int]:
+            stored: set[int] = set()
+            for pic_id, read_path, pixel_sha, size_bytes in rows:
+                pic = session.get(Picture, pic_id)
+                # Checked at the write, so a picture binned or repointed by
+                # another writer since the scan read it is left alone.
+                if pic is None or pic.deleted or pic.file_path != read_path:
+                    continue
+                pic.pixel_sha = pixel_sha
+                pic.size_bytes = size_bytes
+                session.add(pic)
+                stored.add(pic_id)
+            session.commit()
+            return stored
+
+        stored = self._db.run_task(
+            store,
+            [(p.id, p.file_path, sha, size) for p, sha, size in found],
+            priority=DBPriority.LOW,
+        )
+        for picture, pixel_sha, size_bytes in found:
+            if picture.id in stored:
+                picture.pixel_sha = pixel_sha
+                picture.size_bytes = size_bytes
+        if stored:
+            logger.info(
+                "Reference folder %s: stored a new hash for %d changed file(s).",
+                self._folder_path,
+                len(stored),
+            )
+        return frozenset(unread)
+
     def _match_moved_paths(
         self,
         existing_by_path: dict[str, Picture],
@@ -1940,7 +2076,9 @@ class ReferenceFolderScanTask(BaseTask):
             if rf is None:
                 return
             rf.status = status
-            if update_last_scanned:
+            # A wake that came while this scan ran may be for a file it left to
+            # settle, so the folder stays due.
+            if update_last_scanned and rf.last_scanned != 0.0:
                 rf.last_scanned = time.time()
             if clear_pending_reimport:
                 rf.pending_reimport = False
