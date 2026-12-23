@@ -1811,8 +1811,9 @@ class TrainingService:
     ) -> bool:
         """What a finished run leaves before it is imported.
 
-        Its measurement is recorded for the next run of the same setup, and
-        a run whose previews were deferred has each kept checkpoint sampled.
+        Its measurement is recorded for the next run of the same setup, the
+        early saves its recipe does not keep are dropped, and a run whose
+        previews were deferred has each kept checkpoint sampled.
 
         Returns:
             False when a shutdown stopped the previews: the run is left
@@ -1826,6 +1827,7 @@ class TrainingService:
         self._record_run(info["uuid"], handle, progress, lease, watch, resolution)
         if self._stop.is_set():
             return True
+        self._drop_early_saves(info, progress, resolution)
         if resolution.get("previews_deferred") and progress.final_checkpoint:
             try:
                 return self._sample_after_training(
@@ -1834,6 +1836,49 @@ class TrainingService:
             finally:
                 self._skip_previews.discard(info["uuid"])
         return True
+
+    def _drop_early_saves(
+        self, info: dict, progress: TrainingProgress, resolution: dict
+    ) -> None:
+        """Delete the early checkpoints the recipe does not keep.
+
+        Done once the trainer has exited: ai-toolkit lists and stats its saves
+        after each one, so a file removed under it could end the run. Nothing
+        is on the shelf yet, as the import copies from this folder afterwards.
+        A run without its final, or trained longer, keeps every save, and so
+        does the step chosen as the cover. *progress* is updated to match.
+        """
+        if not progress.final_checkpoint or info.get("continued_from_step") is not None:
+            return
+        by_step = {}
+        for path in progress.checkpoints:
+            match = _CHECKPOINT_STEP_RE.search(os.path.basename(path))
+            if match:
+                by_step[int(match.group(1))] = path
+        drop = presets.early_saves_to_drop(
+            resolution.get("values") or {}, sorted(by_step)
+        )
+        if not drop:
+            return
+        run = training_runs.get_run_by_uuid(self._hub, info["uuid"]) or {}
+        dropped = []
+        for step in drop:
+            if step == run.get("cover_step"):
+                continue
+            try:
+                os.remove(by_step[step])
+            except OSError as exc:
+                logger.warning(
+                    "Job %s: could not delete the early save %s, so it is "
+                    "imported with the rest: %s",
+                    info["uuid"],
+                    by_step[step],
+                    exc,
+                )
+                continue
+            progress.checkpoints.remove(by_step[step])
+            dropped.append(step)
+        logger.info("Job %s: dropped its early saves at %s.", info["uuid"], dropped)
 
     def _record_run(
         self,

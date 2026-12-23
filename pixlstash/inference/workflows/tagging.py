@@ -268,6 +268,12 @@ class TaggingWorkflow:
 
         Returns:
             ``{path: [tag, ...]}`` mapping.
+
+        Raises:
+            RuntimeError: The PixlStash tagger could not be loaded, or the
+                active plugin is not installed or does not tag.
+            Exception: Whatever a third-party plugin raised while loading or
+                tagging.
         """
         active = self.active_plugin_name(engine_override)
 
@@ -298,10 +304,9 @@ class TaggingWorkflow:
                 True,
             )
             if not success:
-                logger.warning(
-                    "[TaggingWorkflow] PixlStash tagger failed to load; returning empty results."
-                )
-                return {}
+                # Not an empty answer: a caller would read that as "no tags"
+                # and treat the pictures as done.
+                raise RuntimeError("The PixlStash tagger could not be loaded")
             return self._tag_images_custom(
                 image_paths,
                 stop_event=stop_event,
@@ -450,7 +455,8 @@ class TaggingWorkflow:
                 of the configured ``active_tag_plugin``.
 
         Raises:
-            RuntimeError: The PixlStash tagger could not be loaded.
+            RuntimeError: The PixlStash tagger could not be loaded, or the
+                active plugin is not installed or does not tag.
         """
         active = self.active_plugin_name(engine_override)
         if not active:
@@ -555,19 +561,25 @@ class TaggingWorkflow:
                 the caller cannot tell "no confidence" from "scored zero".
 
         Returns:
-            ``{path: [tag, ...]}`` or an empty dict on failure.
+            ``{path: [tag, ...]}``.
+
+        Raises:
+            RuntimeError: No plugin of that name is loaded, or it does not tag.
+            Exception: Whatever the plugin raised while loading or tagging.
         """
         from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 
         mgr = get_tagger_plugin_manager()
         plugin = mgr.get_plugin(plugin_name)
         if plugin is None or not plugin.supports_tags:
-            logger.warning(
-                "[TaggingWorkflow] active_tag_plugin %r not found or does not support tags; "
-                "returning empty results.",
-                plugin_name,
+            # Not an empty answer: the pictures would keep their pending mark,
+            # and the finder, which pauses only on a failure, would hand them
+            # out on every sweep. The registry loads once, so this lasts until
+            # a restart or another tagger is picked.
+            raise RuntimeError(
+                f"Tagger plugin {plugin_name!r} is not installed or does not "
+                "support tags"
             )
-            return {}
 
         plugins_cfg = self._tagger_settings.get("plugins", {})
         cfg = plugins_cfg.get(plugin_name, {})
@@ -598,14 +610,13 @@ class TaggingWorkflow:
                 len(image_paths),
             )
             return {str(p): [] for p in image_paths}
-        # SystemExit too: a sys.exit() in plugin code would otherwise end the
-        # tagging run, as the plugin loaders already guard against.
+        # SystemExit too, so a plugin that quits is logged with its name like
+        # one that raises. The task runner fails the task for either.
         except (Exception, SystemExit):
             logger.exception(
-                "[TaggingWorkflow] Plugin %r failed during tag_images; returning empty results.",
-                plugin_name,
+                "[TaggingWorkflow] Plugin %r failed during tag_images.", plugin_name
             )
-            return {}
+            raise
 
         combined: dict[str, list[str]] = {}
         for path, tag_results in raw.items():

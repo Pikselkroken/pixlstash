@@ -661,7 +661,7 @@ def existing_picture_ids_in_session(
 
 def purge_rows_in_session(
     session: Session, picture_ids: list[int], log_records: list[dict]
-) -> tuple[int, set[str], set[int]]:
+) -> tuple[int, set[str], set[int], set[str]]:
     """Write the permanent-deletion ledger and delete the picture rows.
 
     Logged and deleted in the same transaction so the two can never diverge.
@@ -697,18 +697,21 @@ def purge_rows_in_session(
       committing a partial result it cannot describe.
 
     Returns:
-        ``(deleted_count, owned_path_shas, skipped_ids)``. ``deleted_count`` is
-        the number of rows the DELETE actually removed. ``owned_path_shas``
-        is every ``path_sha`` THIS call created or raised to
-        ``file_removed=True``. It is the write-ownership token for
+        ``(deleted_count, owned_path_shas, skipped_ids, kept_paths)``.
+        ``deleted_count`` is the number of rows the DELETE actually removed.
+        ``owned_path_shas`` is every ``path_sha`` THIS call created or raised
+        to ``file_removed=True``. It is the write-ownership token for
         :func:`mark_files_kept_in_session`: only a row this purge is responsible
         for may later be corrected back to ``False``. Rows that were already
         ``True`` before this call are excluded - see that function for the
         collision this prevents. ``skipped_ids`` are every requested id that was
         NOT destroyed; the caller MUST drop their file removals.
+        ``kept_paths`` are the stored paths of destroyed rows that a row outside
+        this DELETE still names. They are ledgered ``file_removed=False`` and
+        the caller MUST drop their file removals too.
     """
     if not picture_ids:
-        return 0, set(), set()
+        return 0, set(), set(), set()
     requested = {int(pid) for pid in picture_ids if pid is not None}
     purgeable = still_scrapheaped_ids_in_session(session, list(requested))
     skipped_ids = requested - purgeable
@@ -722,8 +725,34 @@ def purge_rows_in_session(
             sorted(skipped_ids),
         )
     if not purgeable:
-        return 0, set(), skipped_ids
+        return 0, set(), skipped_ids, set()
     now = datetime.now(timezone.utc)
+    purgeable_ids = sorted(purgeable)
+    purge_scope = scope_id_subquery(
+        session, purgeable_ids, name="_pixlstash_purge_picture_ids"
+    )
+    # A file that a row outside this DELETE still names stays on disk. Paths
+    # compare as stored strings, the key thumbnails and imports use.
+    kept_paths = set(
+        session.exec(
+            select(Picture.file_path)
+            .where(
+                Picture.file_path.in_(
+                    select(Picture.file_path).where(Picture.id.in_(purge_scope))
+                ),
+                Picture.id.notin_(purge_scope),
+            )
+            .distinct()
+        ).all()
+    )
+    if kept_paths:
+        logger.warning(
+            "Delete-forever: keeping %d file(s) that a picture outside this "
+            "purge still names; they are ledgered as kept: %s",
+            len(kept_paths),
+            sorted(kept_paths),
+        )
+    kept_path_shas = {DeletedFileLog.hash_path(path) for path in kept_paths}
     owned_path_shas: set[str] = set()
     for record in log_records:
         record_id = record.get("picture_id")
@@ -737,7 +766,9 @@ def purge_rows_in_session(
         already_logged = session.exec(
             select(DeletedFileLog).where(DeletedFileLog.path_sha == path_sha)
         ).first()
-        new_file_removed = record.get("file_removed", True)
+        new_file_removed = (
+            record.get("file_removed", True) and path_sha not in kept_path_shas
+        )
         if already_logged is None:
             session.add(
                 DeletedFileLog(
@@ -762,10 +793,6 @@ def purge_rows_in_session(
         # records some earlier purge's permanently destroyed content, not ours.
         # Deliberately NOT owned, so a failed removal here can never reach back
         # and downgrade it.
-    purgeable_ids = sorted(purgeable)
-    purge_scope = scope_id_subquery(
-        session, purgeable_ids, name="_pixlstash_purge_picture_ids"
-    )
     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
     # above: belt-and-braces against anything that could commit between the
     # two statements in this same session.
@@ -813,9 +840,9 @@ def purge_rows_in_session(
             len(purgeable_ids),
             sorted(spared_by_the_delete),
         )
-        return 0, set(), requested
+        return 0, set(), requested, set()
     session.commit()
-    return len(removed_ids), owned_path_shas, skipped_ids
+    return len(removed_ids), owned_path_shas, skipped_ids, kept_paths
 
 
 def locked_scrapheap_picture_ids_in_session(session: Session, picture_ids) -> set[int]:
@@ -1125,8 +1152,9 @@ def build_purge_plan(
             # This picture is being purged, so its file is genuinely removed and
             # file_removed is True: restore MUST drop the row and never
             # resurrect it. (A file_removed=False row means "removed from
-            # library, file kept" and is only ever produced by routine paths,
-            # never here - a skipped protected picture writes NO ledger row.)
+            # library, file kept"; here only purge_rows_in_session writes one,
+            # for a file another row still names. A skipped protected picture
+            # writes NO ledger row.)
             plan.log_records.append(
                 {
                     # Carried so purge_rows_in_session can drop the record when
@@ -1199,9 +1227,12 @@ def plan_and_purge_in_session(
     # Before the DELETE: the prompt, the hashes and the paths live on the rows
     # that are about to stop existing.
     candidates = collect_ghost_candidates_in_session(session, plan.picture_ids)
-    deleted_count, owned_path_shas, skipped_restored = purge_rows_in_session(
-        session, plan.picture_ids, plan.log_records
+    deleted_count, owned_path_shas, skipped_restored, kept_paths = (
+        purge_rows_in_session(session, plan.picture_ids, plan.log_records)
     )
+    plan.removal_targets = [
+        target for target in plan.removal_targets if target[1] not in kept_paths
+    ]
     # After it, and only after it: a picture being destroyed must not be read as
     # its own cover.
     surviving = surviving_instance_hashes_in_session(
@@ -2031,6 +2062,12 @@ def purge_scrapheap_pictures(
                 if candidate.picture_id in purged
             ],
         )
+    # A purged picture whose file another row still names has no removal
+    # target, but its playable copy is its own, so it goes here.
+    target_ids = {int(target[0]) for target in removal_targets}
+    for picture_id in purged_ids:
+        if picture_id not in target_ids:
+            ImageUtils.remove_video_copy(vault.image_root, picture_id)
     # Always the removal+reconcile pair, never the bare removal: the ledger rows
     # were committed above and assert file_removed=True, which stays a PREDICTION
     # until the files are actually gone. ``owned_path_shas`` scopes any later

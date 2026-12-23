@@ -9,7 +9,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { h } from "vue";
 import { setActivePinia, createPinia } from "pinia";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref } = await import("vue");
@@ -31,6 +31,11 @@ vi.mock("../../api/operations", () => ({
   undoOperation: vi.fn().mockResolvedValue({ operations: [] }),
   undoBatch: vi.fn().mockResolvedValue({ operations: [] }),
 }));
+
+const { routerPush } = vi.hoisted(() => ({
+  routerPush: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("vue-router", () => ({ useRouter: () => ({ push: routerPush }) }));
 
 import UndoControl from "./UndoControl.vue";
 import { isReadOnly as readOnlyRef } from "../../utils/apiClient";
@@ -110,6 +115,7 @@ function seed(store, rows, state = {}) {
     next_redo: rows.find((r) => r.status === "undone") ?? null,
   };
   store.operations = rows;
+  store.appliedOperations = rows;
   store.canUndo = undoState.can_undo;
   store.canRedo = undoState.can_redo;
   store.nextUndo = undoState.next_undo;
@@ -360,6 +366,7 @@ describe("UndoControl - the hover preview", () => {
     // Another tab records a step while the popover is open. A positional index
     // would now describe a different range than the user is looking at.
     store.operations = [op({ id: 14 }), ...store.operations];
+    store.appliedOperations = store.operations;
     await wrapper.vm.$nextTick();
     expect(wrapper.find(".tbm-footer").text()).toContain("Undo 3 steps");
     expect(wrapper.findAll(".uc-row--willundo")).toHaveLength(3);
@@ -467,10 +474,52 @@ describe("UndoControl - keyboard reachability", () => {
     expect(undoTo).toHaveBeenCalledWith(13);
   });
 
+  it("moves between undoable rows with the arrow keys, Home and End", async () => {
+    const store = useOperationStore();
+    seed(store, [
+      op({ id: 14, status: "undone" }),
+      op({ id: 13 }),
+      op({ id: 12 }),
+      op({ id: 11 }),
+    ]);
+    const wrapper = mount(UndoControl, {
+      ...globalOpts,
+      attachTo: document.body,
+    });
+    await wrapper.find(".uc-btn--chevron").trigger("click");
+    await wrapper.vm.$nextTick();
+    await wrapper.vm.$nextTick();
+    const past = wrapper.findAll(".uc-row--past").map((w) => w.element);
+    const press = async (key) => {
+      const ev = new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement.dispatchEvent(ev);
+      await wrapper.vm.$nextTick();
+      return ev;
+    };
+    // Opening focuses the newest undoable row.
+    expect(document.activeElement).toBe(past[0]);
+    const down = await press("ArrowDown");
+    expect(document.activeElement).toBe(past[1]);
+    // The page must not scroll under the popover.
+    expect(down.defaultPrevented).toBe(true);
+    await press("End");
+    expect(document.activeElement).toBe(past[2]);
+    await press("Home");
+    expect(document.activeElement).toBe(past[0]);
+    // The undone row is inert, so ArrowUp wraps past it to the oldest step.
+    await press("ArrowUp");
+    expect(document.activeElement).toBe(past[2]);
+    wrapper.unmount();
+  });
+
   it("labels the popover as a dialog, not as a menu it does not implement", async () => {
     const { wrapper } = await mountOpen([op({ id: 13 })]);
-    // No roving arrow-key navigation is implemented, so claiming role=menu
-    // would promise a keyboard contract that is not owed and not honoured.
+    // The rows are ordinary tab-order buttons that the arrow keys also move
+    // between, not menuitems, so role=menu would mislabel them.
     const panel = wrapper.find(".uc-panel");
     expect(panel.attributes("role")).toBe("dialog");
     expect(panel.attributes("aria-label")).toBe("History");
@@ -500,5 +549,71 @@ describe("UndoControl - keyboard reachability", () => {
     expect(document.activeElement).toBe(
       wrapper.find(".uc-btn--chevron").element,
     );
+  });
+});
+
+describe("UndoControl - recovering a step that is not the newest", () => {
+  const rows = () => [
+    op({ id: 12, summary: "Rated 3 pictures" }),
+    op({ id: 11, summary: "Added tag 'later'" }),
+    op({ id: 10, batch_id: "b-1", summary: "Moved 2 pictures" }),
+    op({ id: 9, batch_id: "b-1", summary: "Moved 2 pictures" }),
+    op({ id: 8, summary: "Older still" }),
+  ];
+
+  it("opens History previewing the range back to the step", async () => {
+    const store = useOperationStore();
+    seed(store, rows());
+    const wrapper = mount(UndoControl, {
+      ...globalOpts,
+      attachTo: document.body,
+    });
+
+    store.recoveryRequest = { kind: "history", operationIds: [10, 9], seq: 1 };
+    await flushPromises();
+
+    const past = wrapper.findAll(".uc-row--past");
+    expect(past).toHaveLength(5);
+    // The deepest row of the step, so the whole bulk action is in range, and
+    // nothing older than it.
+    expect(past.map((r) => r.classes("uc-row--willundo"))).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
+    expect(document.activeElement).toBe(past[3].element);
+    expect(wrapper.find(".tbm-footer").text()).toContain("Undo 4 steps");
+    wrapper.unmount();
+  });
+
+  it("falls back to the newest row when the step is not listed", async () => {
+    const store = useOperationStore();
+    seed(store, rows());
+    const wrapper = mount(UndoControl, {
+      ...globalOpts,
+      attachTo: document.body,
+    });
+
+    store.recoveryRequest = { kind: "history", operationIds: [999], seq: 1 };
+    await flushPromises();
+
+    const past = wrapper.findAll(".uc-row--past");
+    expect(document.activeElement).toBe(past[0].element);
+    wrapper.unmount();
+  });
+
+  it("opens the Scrapheap view without opening History", async () => {
+    routerPush.mockClear();
+    const store = useOperationStore();
+    seed(store, rows());
+    const wrapper = mount(UndoControl, globalOpts);
+
+    store.recoveryRequest = { kind: "scrapheap", seq: 1 };
+    await flushPromises();
+
+    expect(routerPush).toHaveBeenCalledWith({ name: "scrapheap" });
+    expect(wrapper.findAll(".uc-row--past")).toHaveLength(0);
   });
 });

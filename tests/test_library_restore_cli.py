@@ -422,6 +422,34 @@ def test_restore_survives_scratch_and_config_on_different_filesystems(
     assert active.path == os.path.realpath(destination)
 
 
+def test_a_config_write_cut_short_leaves_no_half_written_config(
+    temp_root, capsys, monkeypatch
+):
+    """The next start cannot parse a half-written server-config.json and stops.
+
+    The disk filling up part-way through the write stands in for a kill or a
+    power cut, which a test cannot stage.
+    """
+    source = _install(temp_root, "config-cut-short")
+    archive = os.path.join(temp_root, "config-cut-short.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    def fill_the_disk_half_way(obj, handle, *args, **kwargs):
+        text = json.dumps(obj, *args, **kwargs)
+        handle.write(text[: len(text) // 2])
+        handle.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(json, "dump", fill_the_disk_half_way)
+    destination = os.path.join(temp_root, "config-cut-short-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not write" in capsys.readouterr().err
+
+    restored_config = os.path.join(source["config_dir"], SERVER_CONFIG_FILENAME)
+    assert not os.path.exists(restored_config)
+
+
 def test_backup_announces_itself_before_the_bar(temp_root, capsys):
     """The bar appears with no context otherwise: say what and where first."""
     source = _install(temp_root, "announce", pictures=4)
@@ -895,3 +923,57 @@ def test_restore_refuses_while_the_hub_is_locked(temp_root, capsys):
     finally:
         holder.rollback()
         holder.close()
+
+
+def test_restore_refuses_while_an_idle_server_has_the_hub_open(temp_root, capsys):
+    """A running server keeps the hub open between writes, without a write lock."""
+    source = _install(temp_root, "idle-server")
+    archive = os.path.join(temp_root, "idle-server.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, "idle-server-restored")
+    # Opened as the server opens it at start-up, then left idle.
+    holder = HubDatabase(source["hub_path"])
+    try:
+        assert not holder.connection.in_transaction
+        assert _restore(source, archive, destination) == 1
+        assert "PixlStash is running" in capsys.readouterr().err
+        assert not os.path.exists(destination)
+    finally:
+        holder.close()
+
+    # Once the server has stopped, the same restore goes ahead.
+    assert _restore(source, archive, destination) == 0
+    assert _active_library(source["hub_path"]).path == os.path.realpath(destination)
+
+
+def test_restore_refuses_a_server_started_while_the_prompt_waited(
+    temp_root, capsys, monkeypatch
+):
+    """The check before the prompt says nothing about the minutes after it."""
+    source = _install(temp_root, "late-server")
+    archive = os.path.join(temp_root, "late-server.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    holders = []
+
+    def start_the_server_then_answer(_question):
+        holders.append(HubDatabase(source["hub_path"]))
+        return "y"
+
+    monkeypatch.setattr("builtins.input", start_the_server_then_answer)
+    destination = os.path.join(temp_root, "late-server-restored")
+    try:
+        assert _restore(source, archive, destination, yes=False) == 1
+        assert "PixlStash is running" in capsys.readouterr().err
+        assert not os.path.exists(destination)
+        assert not [
+            entry
+            for entry in os.listdir(source["config_dir"])
+            if entry.startswith("pre-restore-")
+        ]
+    finally:
+        for holder in holders:
+            holder.close()
