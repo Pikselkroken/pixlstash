@@ -11,7 +11,11 @@ from typing import Any
 
 from pixlstash.resources.arbiter import safety_margin_mb
 from pixlstash.resources.ledger import ledger
-from pixlstash.startup_permissions import active_library_root, mkdir_private
+from pixlstash.startup_permissions import (
+    HUB_READ_ERRORS,
+    active_library_root,
+    mkdir_private,
+)
 from pixlstash.utils.accelerator import (
     CUDA,
     MPS,
@@ -213,7 +217,7 @@ class StartupChecks:
         given, so it answers only while the hub has no active library yet.
 
         ``None`` when the active library's folder is missing or empty, which is
-        how an unplugged drive looks, or when it cannot be read.
+        how an unplugged drive looks, or when it or the hub cannot be read.
         Nothing is created there: the hub start-up runs next and offers the ways
         out.
         """
@@ -223,7 +227,14 @@ class StartupChecks:
             return None
 
         config_dir = os.path.realpath(os.path.dirname(self._server_config_path))
-        active = active_library_root(os.path.join(config_dir, "hub.db"))
+        hub_path = os.path.join(config_dir, "hub.db")
+        try:
+            active = active_library_root(hub_path)
+        except HUB_READ_ERRORS as exc:
+            outcome.warnings.append(
+                f"The active library cannot be read from '{hub_path}': {exc}"
+            )
+            return None
         if active is None:
             return image_root
         vault_path = os.path.join(active, "vault.db")
@@ -270,10 +281,6 @@ class StartupChecks:
             if os.path.exists(db_path):
                 with open(db_path, "ab"):
                     pass
-            else:
-                with open(db_path, "ab"):
-                    pass
-                os.remove(db_path)
         except Exception as exc:
             outcome.hard_failures.append(
                 f"Database file '{db_path}' is not writable: {exc}"

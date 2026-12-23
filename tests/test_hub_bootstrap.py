@@ -5,7 +5,9 @@ login still works, share links survive, the library they already had becomes
 library 1, and a lost hub costs preferences rather than pictures.
 """
 
+from contextlib import closing
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -1495,6 +1497,56 @@ class TestStartupChecksTheLibraryThatOpens:
         with Server(str(config_path)) as server:
             assert server.library_registry.active_library().name == "Second"
         assert not (drive / "first").exists()
+
+    @pytest.mark.parametrize("unreadable", ["locked", "refused"])
+    def test_a_hub_that_cannot_be_read_is_not_a_first_start(
+        self, two_libraries, monkeypatch, unreadable
+    ):
+        """The mount folder of an unplugged drive is still there, so the first
+        library's folder would be made on the system disk."""
+        config_path, drive = two_libraries
+        self._activate(config_path, "Second")
+        shutil.rmtree(drive / "first")
+        hub_path = config_path.parent / "hub.db"
+        connect = sqlite3.connect
+        monkeypatch.setattr(
+            sqlite3, "connect", lambda *a, **kw: connect(*a, **{**kw, "timeout": 0})
+        )
+        with closing(connect(hub_path)) as other:
+            if unreadable == "locked":
+                other.execute("PRAGMA locking_mode=EXCLUSIVE")
+                other.execute("BEGIN EXCLUSIVE")
+            else:
+                hub_path.rename(hub_path.with_name("moved.db"))
+                hub_path.symlink_to("moved.db")
+            report = startup_checks_module.StartupChecks(
+                json.loads(config_path.read_text()),
+                str(config_path),
+                logging.getLogger("test"),
+            ).run()
+
+        assert not (drive / "first").exists()
+        assert any("hub.db" in warning for warning in report["warnings"])
+
+    def test_the_database_check_leaves_no_trace_in_a_folder_without_one(
+        self, two_libraries, monkeypatch
+    ):
+        config_path, drive = two_libraries
+        (drive / "first" / "vault.db").unlink()
+        (drive / "first" / "kept.txt").write_text("a picture")
+        removed = []
+        remove = os.remove
+        monkeypatch.setattr(
+            os, "remove", lambda path: (removed.append(str(path)), remove(path))
+        )
+
+        startup_checks_module.StartupChecks(
+            json.loads(config_path.read_text()),
+            str(config_path),
+            logging.getLogger("test"),
+        ).run()
+
+        assert not [path for path in removed if path.endswith("vault.db")]
 
     @pytest.mark.skipif(os.name == "nt", reason="chmod does not lock a folder there")
     def test_an_unplugged_active_library_reaches_the_recovery_report(
