@@ -1,156 +1,176 @@
 {
-  "at": "2026-12-23T11:44:58.760Z",
-  "cause": "the laptop has only 8 GiB of unified memory",
+  "at": "2026-12-23T12:15:12.519Z",
+  "cause": "after 1 was concluded and 12 and 13 filed",
   "order": [
-    "1-survey-newer-replacements-for-every-buil",
-    "2-replace-the-clip-vit-b-32-picture-model",
     "3-replace-the-minilm-text-model-used-for-d",
-    "4-replace-the-wd-convnext-tagger-with-a-ne",
+    "12-check-the-licences-of-the-built-in-model",
+    "2-replace-the-clip-vit-b-32-picture-model",
     "11-replace-several-built-in-models-with-one",
-    "8-replace-the-insightface-buffalo-l-face-m",
-    "5-replace-florence-2-base-with-a-newer-sma",
+    "13-try-depth-anything-3-metric-in-place-of",
+    "4-replace-the-wd-convnext-tagger-with-a-ne",
     "7-replace-the-laion-aesthetic-scorer-with",
-    "9-replace-the-bisenet-face-parser-used-for",
+    "5-replace-florence-2-base-with-a-newer-sma",
+    "8-replace-the-insightface-buffalo-l-face-m",
     "10-replace-the-studio-depth-segmentation-an",
+    "9-replace-the-bisenet-face-parser-used-for",
     "6-check-whether-joycaption-has-a-newer-or"
   ],
   "notes": {
-    "1-survey-newer-replacements-for-every-buil": {
-      "impact": 2,
-      "odds": 3,
-      "time": 2,
-      "line": "Cheap, needs no GPU, and names the candidates every other test needs, with one rate-limited round of web lookups.",
-      "why": {
-        "impact": "It decides nothing alone but points every later test at the right candidates, including shared models for 11.",
-        "odds": "A table of candidates is almost sure to come out, even if some rows say none exists.",
-        "time": "A paced lookup script over about fifteen models takes a few hours.",
-        "path": "Every per-model test picks its candidates from it."
-      }
-    },
-    "2-replace-the-clip-vit-b-32-picture-model": {
-      "impact": 3,
-      "odds": 3,
-      "time": 2,
-      "line": "The oldest model at the centre of search and scoring, with stronger successors that fit easily in 8 GiB.",
-      "why": {
-        "impact": "Picture search, prompt match, the smart score and the aesthetic score all depend on it.",
-        "odds": "SigLIP 2 and MobileCLIP 2 beat B/32 by wide margins on public search benchmarks, at under 1 GiB.",
-        "time": "Embedding a test set with two or three models and scoring queries is a same-day run.",
-        "path": "The aesthetic scorer test (7) waits for it, and its baseline numbers serve the shared-model test (11)."
-      }
-    },
     "3-replace-the-minilm-text-model-used-for-d": {
       "impact": 2,
       "odds": 3,
       "time": 1,
-      "line": "A 2021 text model with many stronger small successors, and a ready query set makes the test quick.",
+      "line": "The survey found a same-size, free successor with a clear published lead, so this is the likeliest yes.",
       "why": {
         "impact": "It drives description search only, a narrower part of the app than CLIP.",
-        "odds": "Newer small embedders lead MiniLM clearly on public retrieval benchmarks.",
+        "odds": "Arctic-embed-xs is the same 22M size and scores 50.2 against 42.0 on MTEB retrieval.",
         "time": "The models are small and the regression queries are already written.",
         "path": "Nothing waits for it."
       }
     },
-    "4-replace-the-wd-convnext-tagger-with-a-ne": {
+    "12-check-the-licences-of-the-built-in-model": {
+      "impact": 3,
+      "odds": 3,
+      "time": 1,
+      "line": "The survey says licences, not age, are the bigger risk, and a reading needs no GPU.",
+      "why": {
+        "impact": "Five built-ins may not be usable commercially, which can force a replacement whatever their quality.",
+        "odds": "The licence texts are public, so a clear answer per model is very likely.",
+        "time": "A short reading of six licences takes well under a day.",
+        "path": "Its answers decide how much the face, segmenter and depth tests (8, 10, 13) matter."
+      }
+    },
+    "2-replace-the-clip-vit-b-32-picture-model": {
       "impact": 3,
       "odds": 2,
       "time": 2,
-      "line": "Tags are a core feature, but the WD v3 taggers are still widely used, so a clear win is less certain.",
+      "line": "The biggest model to replace, but the free successor costs about 4 times the compute, which strains the no-slower rule.",
       "why": {
-        "impact": "Every picture's tags come from it.",
-        "odds": "Larger WD v3 variants exist, but a clearly better tagger at similar speed is not certain.",
-        "time": "Tagging a labelled set with two or three taggers is a same-day run.",
-        "path": "Its tag baseline serves the shared-model test (11)."
+        "impact": "Picture search, prompt match, the smart score and the aesthetic score all depend on it.",
+        "odds": "PE-Core-B16 scores 78.4 against 66.6, but it has about 4 times the picture compute. The smaller MobileCLIP2 has a restricted licence.",
+        "time": "Embedding a test set with two or three models and scoring queries is a same-day run.",
+        "path": "The aesthetic scorer test (7) waits for it, and its baseline numbers serve the shared-model test (11)."
       }
     },
     "11-replace-several-built-in-models-with-one": {
       "impact": 3,
       "odds": 2,
       "time": 3,
-      "line": "Largest possible gain, and saving memory matters more on an 8 GiB machine, but every job must hold up at once.",
+      "line": "If PE-Core's extra cost is to be worth it, sharing it across search, tags and scoring is the way, so it follows 2.",
       "why": {
         "impact": "Collapsing search, tagging and scoring onto one model would cut downloads, passes over each picture and memory.",
-        "odds": "Shared encoders like SigLIP 2 and DINOv3 are strong, but matching a dedicated tagger usually needs a trained head.",
+        "odds": "Shared encoders are strong, but matching a dedicated tagger usually needs a trained head.",
         "time": "Fitting tag and score heads on a shared encoder and measuring every job takes more than a day.",
-        "path": "Reuses the baselines from 2 and 4, so it comes after them."
+        "path": "Reuses the baselines from 2 and 4."
       }
     },
-    "8-replace-the-insightface-buffalo-l-face-m": {
-      "impact": 3,
-      "odds": 2,
-      "time": 2,
-      "line": "The licence alone makes a free alternative worth finding, and face models are small enough for this laptop.",
-      "why": {
-        "impact": "Face matching drives people in the library, and buffalo_l is non-commercial only.",
-        "odds": "AuraFace is already in the app. A clearly better open recogniser is plausible but not proven.",
-        "time": "Matching pairs over a small face set is a same-day run.",
-        "path": "Nothing waits for it."
-      }
-    },
-    "5-replace-florence-2-base-with-a-newer-sma": {
+    "13-try-depth-anything-3-metric-in-place-of": {
       "impact": 2,
       "odds": 2,
       "time": 2,
-      "line": "Only candidates of about 2 billion parameters or less, in 4-bit, fit in 8 GiB beside the system, which narrows the field.",
+      "line": "Fixes a research-only licence with a model a third the size, if its focal length is good enough for Studio.",
       "why": {
-        "impact": "Descriptions feed text search and are shown to users.",
-        "odds": "Better models exist but usually at several times the size, and 8 GiB rules most of them out.",
-        "time": "Captioning about 50 pictures with a few small models plus a blind rating fits in a day.",
-        "path": "Nothing waits for it."
+        "impact": "Studio only, but it removes one of the licence problems.",
+        "odds": "It is newer and smaller, but no shared score compares it with Depth Pro.",
+        "time": "Both models fit in 8 GiB, and a fixed set of scenes runs in hours.",
+        "path": "Covers the depth half of idea 10."
+      }
+    },
+    "4-replace-the-wd-convnext-tagger-with-a-ne": {
+      "impact": 3,
+      "odds": 1,
+      "time": 2,
+      "line": "The survey rated it maybe: the same-size sibling gains only about 1 point, and bigger gains cost 3 to 5 times the size.",
+      "why": {
+        "impact": "Every picture's tags come from it.",
+        "odds": "SwinV2 v3 adds only 1.2 macro-F1 at the same size.",
+        "time": "Tagging a labelled set with two or three taggers is a same-day run.",
+        "path": "Its tag baseline serves the shared-model test (11)."
       }
     },
     "7-replace-the-laion-aesthetic-scorer-with": {
       "impact": 2,
-      "odds": 2,
+      "odds": 1,
       "time": 2,
-      "line": "Must follow the CLIP test, because the scorer reads the CLIP vector.",
+      "line": "No small free predictor with a published gain was found; only a new head on the CLIP winner is left to try.",
       "why": {
         "impact": "The aesthetic score feeds sorting and the smart score.",
-        "odds": "Newer predictors report better agreement with people, but the app's human-rated set is small.",
+        "odds": "The one clearly better scorer is about 8B parameters, far too large.",
         "time": "Scoring the good, bad and rated pictures is quick once the models are downloaded.",
         "path": "Waits for the CLIP test (2)."
       }
     },
-    "9-replace-the-bisenet-face-parser-used-for": {
-      "impact": 1,
-      "odds": 2,
-      "time": 3,
-      "line": "Only skin detail uses it, and a fair test needs hand-drawn masks first.",
+    "5-replace-florence-2-base-with-a-newer-sma": {
+      "impact": 2,
+      "odds": 1,
+      "time": 2,
+      "line": "No same-size free model both captions and finds objects, so a full replacement is unlikely.",
       "why": {
-        "impact": "It affects freckle placement only.",
-        "odds": "Newer face parsers exist, but BiSeNet is still a common baseline.",
-        "time": "Drawing reference masks takes more than a day of work.",
+        "impact": "Descriptions feed text search and are shown to users.",
+        "odds": "SmolVLM-256M cannot detect objects, and the one small model that can is not freely licensed.",
+        "time": "Captioning about 50 pictures with a few small models plus a blind rating fits in a day.",
         "path": "Nothing waits for it."
+      }
+    },
+    "8-replace-the-insightface-buffalo-l-face-m": {
+      "impact": 2,
+      "odds": 1,
+      "time": 2,
+      "line": "The survey found no free face model better than buffalo_l or AuraFace; the licence question moves to 12.",
+      "why": {
+        "impact": "Face matching drives people in the library.",
+        "odds": "Rated still current, and newer AdaFace weights are also non-commercial.",
+        "time": "Matching pairs over a small face set is a same-day run.",
+        "path": "Its weight depends on the licence answer in 12."
       }
     },
     "10-replace-the-studio-depth-segmentation-an": {
       "impact": 1,
-      "odds": 2,
+      "odds": 1,
       "time": 3,
-      "line": "Studio is a small part of the app, and DepthPro-sized models are tight in 8 GiB.",
+      "line": "Its depth part is now 13, and the survey rated the clothes segmenter and pose model still current.",
       "why": {
         "impact": "Only the Studio 3D-figure feature uses these models.",
-        "odds": "Depth models have moved on, but Depth-Anything-V2 and DepthPro are still recent.",
+        "odds": "Only EoMT-L for floors is a candidate, at nearly 4 times the size.",
         "time": "Several models across a full pipeline, rated by hand, takes more than a day.",
-        "path": "Nothing waits for it."
+        "path": "Overlaps 13 for depth."
+      }
+    },
+    "9-replace-the-bisenet-face-parser-used-for": {
+      "impact": 1,
+      "odds": 1,
+      "time": 3,
+      "line": "Rated still current, with no free alternative, and the test needs hand-drawn masks.",
+      "why": {
+        "impact": "It affects freckle placement only.",
+        "odds": "The alternatives found are older or non-commercial.",
+        "time": "Drawing reference masks takes more than a day of work.",
+        "path": "Its weight depends on the licence answer in 12."
       }
     },
     "6-check-whether-joycaption-has-a-newer-or": {
       "impact": 1,
       "odds": 1,
       "time": 3,
-      "line": "JoyCaption itself needs about 8 GB, so neither it nor a peer can be compared on this laptop; it needs other hardware.",
+      "line": "Cannot be compared in 8 GiB, and its author has released no successor.",
       "why": {
         "impact": "It is optional and heavy, so few libraries use it.",
-        "odds": "A fair side-by-side cannot run in 8 GiB of unified memory, so a clear result is unlikely here.",
-        "time": "It needs a bigger machine or rented GPU time, which is more than a day to set up.",
+        "odds": "No newer JoyCaption exists, and a fair side-by-side cannot run on this laptop.",
+        "time": "It needs a bigger machine or rented GPU time.",
         "path": "Nothing waits for it."
       }
     }
   },
   "pinned": {},
   "moved": {
-    "10-replace-the-studio-depth-segmentation-an": 1,
-    "6-check-whether-joycaption-has-a-newer-or": -1
+    "12-check-the-licences-of-the-built-in-model": 9,
+    "2-replace-the-clip-vit-b-32-picture-model": -1,
+    "13-try-depth-anything-3-metric-in-place-of": 7,
+    "4-replace-the-wd-convnext-tagger-with-a-ne": -3,
+    "5-replace-florence-2-base-with-a-newer-sma": -2,
+    "8-replace-the-insightface-buffalo-l-face-m": -4,
+    "10-replace-the-studio-depth-segmentation-an": -1,
+    "9-replace-the-bisenet-face-parser-used-for": -3,
+    "6-check-whether-joycaption-has-a-newer-or": -2
   }
 }
