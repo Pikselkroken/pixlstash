@@ -182,6 +182,7 @@ def test_services_no_direct_db_calls():
         "pixlstash/services/restore/full_restore.py",  # vault-injection pattern; owns DB-swap lifecycle
         "pixlstash/services/restore/resource_restore.py",  # vault-injection pattern; per-resource upsert
         "pixlstash/services/restore/preview.py",  # vault-injection pattern; restore previews + hash compare
+        "pixlstash/services/restore/schema_upgrade.py",  # vault-injection pattern; two reads of where the live files and folders are, for the scratch copy every restore and preview reads
         "pixlstash/services/comfyui_service.py",  # vault-injection pattern; owns ComfyUI output-import orchestration
         "pixlstash/services/scrapheap_service.py",  # vault-injection pattern; thin wrappers around the *_in_session purge/retention functions
         # The op-log's whole point is that capture -> mutation -> capture ->

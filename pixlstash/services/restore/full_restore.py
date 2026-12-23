@@ -299,6 +299,10 @@ class FullRestoreMixin:
             shutil.rmtree, os.path.dirname(upgraded_snapshot), ignore_errors=True
         )
 
+        # 2a. The copy becomes the library, so no directory may have two folders,
+        # and no folder may lose a mount point.
+        self._merge_readded_folders(upgraded_snapshot)
+
         # 3. Find missing-file Picture IDs from the snapshot.
         # Raises if vault_root is unreachable (transient mount failure).
         missing_ids, total_pictures = self._find_missing_file_ids(

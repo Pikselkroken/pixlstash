@@ -51,7 +51,7 @@ from ._models import (
     _SUPPORTED_RESOURCE_TYPES,
     failure_detail,
 )
-from .schema_upgrade import snapshot_engine
+from .schema_upgrade import PICTURE_IDENTITY_FIELDS, snapshot_engine
 
 logger = get_logger(__name__)
 
@@ -68,7 +68,7 @@ _PROJECT_IDS_KEY = "__project_ids"
 # ``_live_sets_and_people_to_unshare`` instead of being refused.
 _IDENTITY_FIELDS = {
     Project: ("created_at",),
-    Picture: ("imported_at", "pixel_sha"),
+    Picture: PICTURE_IDENTITY_FIELDS,
 }
 
 

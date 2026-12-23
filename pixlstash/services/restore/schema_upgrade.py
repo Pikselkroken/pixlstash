@@ -5,25 +5,39 @@ Materialises a snapshot archive into a scratch SQLite file and runs
 decide whether a snapshot needs upgrading before it can be read.
 """
 
+import json
 import os
 import shutil
 import sqlite3
 import tempfile
 import threading
 from functools import lru_cache
+from itertools import product
 from pathlib import Path
 from typing import Optional
 
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from sqlalchemy import (
+    delete as sa_delete,
+    insert as sa_insert,
+    select as sa_select,
+    update as sa_update,
+)
 from sqlalchemy.engine import URL
 
 from pixlstash import schema_compat
-from pixlstash.database import create_configured_engine
+from pixlstash.database import _HASH_SKIP_COLS, create_configured_engine
+from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.reference_folder import ReferenceFolder, parse_mount_points
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.portable_identity import sanitize_vault_file
+from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import lexically_within, real_path
+from pixlstash.utils.reference_folder_validator import canonical_path
 from pixlstash.utils.sqlite_uri import sqlite_url
 from pixlstash.utils.snapshot_compression import (
     RESTORE_SCRATCH_PREFIX,
@@ -37,6 +51,72 @@ logger = get_logger(__name__)
 # Alembic's EnvironmentContext is not thread-safe (uses module globals).
 # Serialise all snapshot schema upgrades with this lock.
 _ALEMBIC_UPGRADE_LOCK = threading.Lock()
+
+# What tells a snapshot picture from a different live one that took its id:
+# the first field both rows carry decides.
+PICTURE_IDENTITY_FIELDS = ("imported_at", "pixel_sha")
+
+# What moving a picture's file writes on its row.
+_LOCATION_COLUMNS = (
+    "file_path",
+    "reference_folder_id",
+    "original_file_name",
+    "tags_file",
+    "description_file",
+)
+
+
+def _read_locations(connection) -> tuple[dict[int, dict], dict[int, dict]]:
+    """Every picture's identity and location, and every reference folder, by id."""
+    picture = Picture.__table__
+    columns = ("id", *PICTURE_IDENTITY_FIELDS, *_LOCATION_COLUMNS)
+    pictures, folders = (
+        {row["id"]: dict(row) for row in connection.execute(query).mappings()}
+        for query in (
+            sa_select(*(picture.c[name] for name in columns)),
+            sa_select(ReferenceFolder.__table__),
+        )
+    )
+    return pictures, folders
+
+
+def _is_same_picture(snap: dict, live: dict) -> bool:
+    """Whether the two rows are known to be one picture; the id is no proof."""
+    for field in PICTURE_IDENTITY_FIELDS:
+        if snap[field] is not None and live[field] is not None:
+            return snap[field] == live[field]
+    return False
+
+
+def _bring_folder(
+    connection, live: dict, folders: dict[int, dict], kept_ids: set[int]
+) -> bool:
+    """Make the copy hold the live reference folder a moved file is in now.
+
+    Args:
+        connection: Open transaction on the scratch copy.
+        live: The live folder's row.
+        folders: The copy's folder rows by id, kept up to date here.
+        kept_ids: Folders that still hold a picture they held in the snapshot.
+            A folder id can be reused, so one with another path is the same,
+            relocated folder only if it is among these.
+
+    Returns:
+        False when the copy has a different folder under this id.
+    """
+    table, snap = ReferenceFolder.__table__, folders.get(live["id"])
+    if snap is None:
+        connection.execute(sa_insert(table).values(live))
+    elif snap["folder"] != live["folder"]:
+        if live["id"] not in kept_ids:
+            return False
+        connection.execute(
+            sa_update(table)
+            .where(table.c.id == live["id"])
+            .values(folder=live["folder"], host_path=live["host_path"])
+        )
+    folders[live["id"]] = live
+    return True
 
 
 def snapshot_engine(db_path: str):
@@ -64,13 +144,13 @@ def snapshot_engine(db_path: str):
     has the database open. ``synchronous`` therefore also stays at SQLite's ``FULL``
     default, since ``NORMAL`` is only crash-safe under WAL.
 
-    Foreign-key enforcement is left **on** (the shared default): all but one
-    of these engines are read-only, where FK enforcement has no effect at all,
-    and the one writer (``_fill_snapshot_hashes_at``) only ever updates
-    ``picture.metadata_hash``, which is neither a child key nor a parent key,
-    so SQLite runs no FK check for it. Pre-existing violations inside a
-    snapshot are never scanned for, so a snapshot restored "as a unit" from an
-    intermediate state still opens fine.
+    Foreign-key enforcement is left **on** (the shared default). Most of these
+    engines only read, where it has no effect at all. Of the two writers,
+    ``_fill_snapshot_hashes_at`` only ever updates ``picture.metadata_hash``,
+    which is neither a child key nor a parent key, and ``_follow_live_files``
+    adds a reference folder before it points a picture at it. Pre-existing
+    violations inside a snapshot are never scanned for, so a snapshot restored
+    "as a unit" from an intermediate state still opens fine.
 
     Args:
         db_path: Absolute path to a snapshot ``.sqlite`` file (the archive
@@ -279,7 +359,154 @@ class SchemaUpgradeMixin:
             raise ValueError(f"Snapshot id={snapshot_id} not found.")
         return cp
 
-    def _upgrade_snapshot_schema(self, abs_snapshot: str) -> Optional[str]:
+    def _follow_live_files(self, snapshot_path: str) -> None:
+        """Give the scratch copy's pictures the place their files are in now.
+
+        A file moved since the snapshot (a renamed project, another folder
+        layout, a move in the file manager) has its new path on the live row
+        only. By the old path it would count as deleted, and the restore would
+        drop the picture. Only a row known to be the same picture is followed,
+        and only to a file that was not deleted.
+        """
+        live_pictures, live_folders = self._vault.db.run_immediate_read_task(
+            _read_locations
+        )
+        image_root = self._vault.image_root
+        roots = self._vault.library_picture_roots()
+        mounts = self._vault.reference_folder_mount_points()
+        picture = Picture.__table__
+        followed = 0
+        engine = snapshot_engine(snapshot_path)
+        try:
+            with engine.begin() as connection:
+                pictures, folders = _read_locations(connection)
+                same = {
+                    pid: live
+                    for pid, live in live_pictures.items()
+                    if pid in pictures and _is_same_picture(pictures[pid], live)
+                }
+                kept_folder_ids = {
+                    live["reference_folder_id"]
+                    for pid, live in same.items()
+                    if live["reference_folder_id"]
+                    == pictures[pid]["reference_folder_id"]
+                }
+                for pid, live in same.items():
+                    snap = pictures[pid]
+                    if live["file_path"] in (None, snap["file_path"]):
+                        continue
+                    path = os.path.normpath(
+                        ImageUtils.resolve_picture_path(image_root, live["file_path"])
+                    )
+                    if not lexically_within(path, roots) or picture_file_is_gone(
+                        path, roots, mounts
+                    ):
+                        continue
+                    folder = live_folders.get(live["reference_folder_id"])
+                    if folder is not None and not _bring_folder(
+                        connection, folder, folders, kept_folder_ids
+                    ):
+                        continue
+                    changed = {
+                        name: live[name]
+                        for name in _LOCATION_COLUMNS
+                        if live[name] != snap[name]
+                    }
+                    if changed.keys() - _HASH_SKIP_COLS:
+                        changed["metadata_hash"] = None
+                    connection.execute(
+                        sa_update(picture).where(picture.c.id == pid).values(changed)
+                    )
+                    followed += 1
+        finally:
+            engine.dispose()
+        if followed:
+            logger.info(
+                "RestoreService: %d picture file(s) moved since the snapshot; "
+                "their rows keep the current place.",
+                followed,
+            )
+
+    def _merge_readded_folders(self, snapshot_path: str) -> None:
+        """Leave one reference folder per directory in a copy that is installed.
+
+        A folder removed and added again since the snapshot has a new id, and
+        :meth:`_follow_live_files` brings that row along with a picture moved
+        into it. A scan knows only the pictures of its own folder row, so beside
+        the snapshot's row for the directory, or for one inside or around it, a
+        scan would import the other row's pictures again. The outer row keeps
+        the pictures of both; for one directory that is the snapshot's row.
+        Only a full restore installs folder rows: any other restore writes into
+        the live library, where the new id is the right one.
+
+        Each folder left also gets the mount points at or below it that any row
+        of either library recorded. A scan that does not know one takes the
+        pictures on an unplugged drive for deleted.
+        """
+        folder, picture = ReferenceFolder.__table__, Picture.__table__
+        query = sa_select(folder.c.id, folder.c.folder)
+        mounts = set(self._vault.reference_folder_mount_points())
+        live = self._vault.db.run_immediate_read_task(
+            lambda session: set(session.execute(query).tuples().all())
+        )
+        engine = snapshot_engine(snapshot_path)
+        try:
+            with engine.begin() as connection:
+                rows = set(connection.execute(query).tuples().all())
+                recorded = {
+                    folder_id: parse_mount_points(value)
+                    for folder_id, value in connection.execute(
+                        sa_select(folder.c.id, folder.c.mount_points)
+                    )
+                }
+                mounts.update(
+                    os.path.join(path, mount)
+                    for folder_id, path in rows
+                    for mount in recorded[folder_id]
+                )
+                gone: set[int] = set()
+                for (live_id, path), (snap_id, other) in product(
+                    rows & live, rows - live
+                ):
+                    if live_id in gone or snap_id in gone:
+                        continue
+                    path, other = canonical_path(path), canonical_path(other)
+                    if lexically_within(path, [other]):
+                        kept_id, dropped_id = snap_id, live_id
+                    elif lexically_within(other, [path]):
+                        kept_id, dropped_id = live_id, snap_id
+                    else:
+                        continue
+                    connection.execute(
+                        sa_update(picture)
+                        .where(picture.c.reference_folder_id == dropped_id)
+                        .values(reference_folder_id=kept_id, metadata_hash=None)
+                    )
+                    connection.execute(
+                        sa_delete(folder).where(folder.c.id == dropped_id)
+                    )
+                    gone.add(dropped_id)
+                mounts = {real_path(mount) for mount in mounts}
+                for folder_id, path in rows:
+                    if folder_id in gone:
+                        continue
+                    known = recorded[folder_id] | {
+                        os.path.relpath(mount, real_path(path))
+                        for mount in mounts
+                        if lexically_within(mount, [path])
+                    }
+                    if known != recorded[folder_id]:
+                        connection.execute(
+                            sa_update(folder)
+                            .where(folder.c.id == folder_id)
+                            .values(mount_points=json.dumps(sorted(known)))
+                        )
+        finally:
+            engine.dispose()
+
+    def _upgrade_snapshot_schema(
+        self, abs_snapshot: str, *, follow_live_files: bool = True
+    ) -> Optional[str]:
         """Materialize the snapshot to a temp file and alembic-upgrade it.
 
         Decompresses the zstd archive (or copies a legacy plain ``.sqlite``)
@@ -291,6 +518,9 @@ class SchemaUpgradeMixin:
         Args:
             abs_snapshot: Absolute path to the read-only snapshot archive
                 (``.sqlite.zst`` for new snapshots, ``.sqlite`` for legacy).
+            follow_live_files: Give the pictures the place their files are in
+                now (:meth:`_follow_live_files`). False only for a copy that
+                is written back over the snapshot, which must stay as it was.
 
         Returns:
             Path to the upgraded temp file, or None if the upgrade failed.
@@ -323,6 +553,8 @@ class SchemaUpgradeMixin:
                 config = _alembic_config(sqlite_url(tmp_snapshot))
                 with _ALEMBIC_UPGRADE_LOCK:
                     command.upgrade(config, "head")
+            if follow_live_files:
+                self._follow_live_files(tmp_snapshot)
             # The upgraded scratch is the only file eligible for a live swap.
             # Scrub portable identity, checkpoint/delete its journals, VACUUM,
             # and verify it before any restore/preview path can consume it.

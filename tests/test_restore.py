@@ -19,7 +19,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, create_engine, delete, select
 
-from pixlstash.database import DBPriority
+from pixlstash.database import DBPriority, _compute_picture_metadata_hash
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -967,6 +967,409 @@ def test_delete_forever_of_a_file_deleted_by_hand_is_not_restored(server):
         None,
         None,
     )
+
+
+def _move_picture(server, pic_id: int, old: str, new: str) -> None:
+    """Move a picture's file inside the vault, as a renamed project does."""
+    root = server.vault.image_root
+    os.makedirs(os.path.dirname(os.path.join(root, new)), exist_ok=True)
+    os.rename(os.path.join(root, old), os.path.join(root, new))
+
+    def _do(session):
+        pic = session.get(Picture, pic_id)
+        pic.file_path = new
+        pic.description = "after"
+        session.commit()
+
+    server.vault.db.run_task(_do)
+
+
+@pytest.mark.parametrize("mode", ["full", "picture", "batch"])
+def test_restore_follows_files_that_moved_since_the_snapshot(server, mode):
+    """A moved file is not a missing one, also when the picture was edited too
+    or another file now has the old name; a deleted file still is missing.
+    One moved back by hand is where the snapshot says, not the live row."""
+    ids = {}
+    # The vault and its files are shared by the module.
+    old, new = f"old-{mode}", f"new-{mode}"
+    for name in ("moved", "edited", "taken", "back", "gone", "still"):
+        os.makedirs(os.path.join(server.vault.image_root, old), exist_ok=True)
+        _create_file(server, f"{old}/{name}.jpg")
+        ids[name] = _add_picture(
+            server, f"{old}/{name}.jpg", description="before", pixel_sha=f"sha-{name}"
+        ).id
+
+    def _imported(session):
+        # "moved" has no import time, so its hash alone has to tell it.
+        for name in ("edited", "taken", "back", "gone", "still"):
+            session.get(Picture, ids[name]).imported_at = datetime.now(timezone.utc)
+        session.commit()
+
+    server.vault.db.run_task(_imported)
+    service = server.vault.restore_service
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    for name in ("moved", "edited", "taken", "back"):
+        _move_picture(server, ids[name], f"{old}/{name}.jpg", f"{new}/{name}.jpg")
+    root = server.vault.image_root
+    os.rename(os.path.join(root, new, "back.jpg"), os.path.join(root, old, "back.jpg"))
+    _create_file(server, f"{old}/taken.jpg")
+    _remove_file(server, f"{old}/gone.jpg")
+
+    def _edit(session):
+        session.get(Picture, ids["edited"]).pixel_sha = "sha-turned"
+        session.commit()
+
+    server.vault.db.run_task(_edit)
+
+    if mode == "full":
+        assert service.preview_full(cp.id).summary["missing_files"] == 1
+        missing = service.restore_full(cp.id).missing_files_count
+    elif mode == "picture":
+        missing = 0
+        for pid in ids.values():
+            preview = service.preview_resource(cp.id, "picture", pid)
+            assert [w for w in preview.warnings if "missing on disk" in w] == (
+                [f"Picture id={pid} file missing on disk."]
+                if pid == ids["gone"]
+                else []
+            )
+            missing += service.restore_resource(
+                cp.id, "picture", pid
+            ).missing_files_count
+    else:
+        missing = service.restore_batch(
+            cp.id, [{"type": "picture", "id": pid} for pid in ids.values()]
+        ).missing_files_count
+
+    assert missing == 1
+    restored = {name: _get_picture(server, pid) for name, pid in ids.items()}
+    assert {
+        name: (pic.file_path, pic.description)
+        for name, pic in restored.items()
+        if name != "gone"
+    } == {
+        "moved": (f"{new}/moved.jpg", "before"),
+        "edited": (f"{new}/edited.jpg", "before"),
+        "taken": (f"{new}/taken.jpg", "before"),
+        "back": (f"{old}/back.jpg", "before"),
+        "still": (f"{old}/still.jpg", "before"),
+    }
+
+
+def test_full_restore_is_not_refused_when_the_whole_library_moved(server):
+    """Every file under a new folder layout is no sign of a lost drive."""
+    os.makedirs(os.path.join(server.vault.image_root, "layout"), exist_ok=True)
+    ids = {}
+    for i in range(10):
+        _create_file(server, f"layout/{i}.jpg")
+        ids[i] = _add_picture(server, f"layout/{i}.jpg", pixel_sha=f"sha-{i}").id
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    for i, pid in ids.items():
+        _move_picture(server, pid, f"layout/{i}.jpg", f"new-layout/{i}.jpg")
+
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert report.missing_files_count == 0
+    assert {i: _get_picture(server, pid).file_path for i, pid in ids.items()} == {
+        i: f"new-layout/{i}.jpg" for i in ids
+    }
+
+
+@pytest.mark.parametrize("newer_sha", ["sha-newer", None])
+def test_restore_does_not_follow_a_newer_picture_with_the_same_id(server, newer_sha):
+    """The id alone does not make it the same picture: a restored row must not
+    be given another picture's file."""
+    _create_file(server, "older.jpg")
+    pid = _add_picture(server, "older.jpg", pixel_sha="sha-older").id
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _remove_file(server, "older.jpg")
+    _create_file(server, "newer.jpg")
+
+    def _replace(session):
+        session.delete(session.get(Picture, pid))
+        session.commit()
+        session.add(Picture(id=pid, file_path="newer.jpg", pixel_sha=newer_sha))
+        session.commit()
+
+    server.vault.db.run_task(_replace)
+
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert report.missing_files_count == 1
+    assert _get_picture(server, pid) is None
+
+
+@pytest.mark.parametrize("mode", ["full", "picture"])
+@pytest.mark.parametrize("change", ["added", "relocated", "same"])
+def test_restore_follows_a_file_into_its_reference_folder(
+    server, tmp_path, change, mode
+):
+    """The restored picture is in the folder its file is in now: one added after
+    the snapshot, or one the owner has pointed at a new place. The folder keeps
+    the drive a scan has found in it since."""
+    before = tmp_path / "before"
+    after = before if change == "same" else tmp_path / "after"
+    before.mkdir()
+    after.mkdir(exist_ok=True)
+    _create_file(server, "a.jpg")
+    if change != "added":
+        os.rename(os.path.join(server.vault.image_root, "a.jpg"), before / "a.jpg")
+
+    def _add_folder(session, path):
+        folder = ReferenceFolder(folder=str(path), label="refs", status="active")
+        session.add(folder)
+        session.commit()
+        session.refresh(folder)
+        return folder.id
+
+    folder_id = None
+    if change != "added":
+        folder_id = server.vault.db.run_task(_add_folder, before)
+
+    def _add(session):
+        pic = Picture(
+            file_path=str(before / "a.jpg") if folder_id else "a.jpg",
+            reference_folder_id=folder_id,
+            description="before",
+            pixel_sha="sha-a",
+        )
+        session.add(pic)
+        session.commit()
+        session.refresh(pic)
+        return pic.id
+
+    pid = server.vault.db.run_task(_add)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    if change == "added":
+        folder_id = server.vault.db.run_task(_add_folder, after)
+        os.rename(os.path.join(server.vault.image_root, "a.jpg"), after / "a.jpg")
+    else:
+        os.rename(before / "a.jpg", after / "a.jpg")
+    if change == "relocated":
+        before.rmdir()
+
+    def _move(session):
+        folder = session.get(ReferenceFolder, folder_id)
+        folder.folder = str(after)
+        folder.mount_points = json.dumps(["drive"])
+        pic = session.get(Picture, pid)
+        pic.file_path = str(after / "a.jpg")
+        pic.reference_folder_id = folder_id
+        pic.description = "after"
+        session.commit()
+
+    server.vault.db.run_task(_move)
+
+    if mode == "full":
+        server.vault.restore_service.restore_full(cp.id)
+    else:
+        server.vault.restore_service.restore_resource(cp.id, "picture", pid)
+
+    pic = _get_picture(server, pid)
+    folder, digest = server.vault.db.run_immediate_read_task(
+        lambda s: (
+            s.get(ReferenceFolder, folder_id),
+            _compute_picture_metadata_hash(s, pid),
+        )
+    )
+    assert pic is not None and folder is not None
+    # The folder is part of the digest: the one from the snapshot is out of date.
+    assert pic.metadata_hash in (None, digest)
+    assert (pic.description, pic.file_path, pic.reference_folder_id, folder.folder) == (
+        "before",
+        str(after / "a.jpg"),
+        folder_id,
+        str(after),
+    )
+    assert folder.mount_points == json.dumps(["drive"])
+
+
+@pytest.mark.parametrize(
+    ("mode", "removed", "added"),
+    [
+        ("full", "", ""),
+        ("full", "", "inner"),
+        ("full", "inner", ""),
+        ("picture", "", ""),
+    ],
+)
+def test_restore_keeps_one_row_for_a_folder_added_again(
+    server, tmp_path, mode, removed, added
+):
+    """A folder removed and added again, or one inside or around it, has a new
+    id: beside the snapshot's row, a scan would import the other row's pictures
+    again. The outer folder keeps the pictures of both, and the drives found in
+    both: without that record a scan takes an unplugged drive for deleted files."""
+    _create_file(server, "a.jpg")
+    old_path, new_path = tmp_path / removed, tmp_path / added
+    files = tmp_path / (removed or added)
+    files.mkdir(exist_ok=True)
+    (files / "b.jpg").touch()
+
+    def _add(session):
+        folder = ReferenceFolder(
+            folder=str(old_path),
+            label="refs",
+            status="active",
+            mount_points=json.dumps(["."]),
+        )
+        session.add(folder)
+        session.flush()
+        inside = Picture(
+            file_path=str(files / "b.jpg"),
+            reference_folder_id=folder.id,
+            pixel_sha="sha-b",
+        )
+        loose = Picture(file_path="a.jpg", pixel_sha="sha-a", description="before")
+        session.add_all([inside, loose])
+        session.commit()
+        return folder.id, inside.id, loose.id
+
+    old_id, inside_id, loose_id = server.vault.db.run_task(_add)
+    new_id = old_id + 1
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    os.rename(os.path.join(server.vault.image_root, "a.jpg"), files / "a.jpg")
+
+    def _add_again(session):
+        session.delete(session.get(Picture, inside_id))
+        session.flush()
+        session.delete(session.get(ReferenceFolder, old_id))
+        session.add(
+            ReferenceFolder(
+                id=new_id,
+                folder=str(new_path),
+                label="refs",
+                status="active",
+                mount_points=json.dumps(["drive"]),
+            )
+        )
+        session.flush()
+        loose = session.get(Picture, loose_id)
+        loose.file_path = str(files / "a.jpg")
+        loose.reference_folder_id = new_id
+        loose.description = "after"
+        session.commit()
+
+    server.vault.db.run_task(_add_again)
+
+    if mode == "full":
+        server.vault.restore_service.restore_full(cp.id)
+    else:
+        server.vault.restore_service.restore_resource(cp.id, "picture", loose_id)
+
+    folders, digest = server.vault.db.run_immediate_read_task(
+        lambda s: (
+            s.exec(select(ReferenceFolder.id, ReferenceFolder.mount_points)).all(),
+            _compute_picture_metadata_hash(s, loose_id),
+        )
+    )
+    # Only a full restore brings the snapshot's folders back.
+    kept_id = old_id if mode == "full" and not removed else new_id
+    drives = {os.path.join(added, "drive"), removed or "."}
+    assert folders == [
+        (kept_id, json.dumps(sorted(drives) if mode == "full" else ["drive"]))
+    ]
+    loose = _get_picture(server, loose_id)
+    assert (loose.description, loose.file_path, loose.reference_folder_id) == (
+        "before",
+        str(files / "a.jpg"),
+        kept_id,
+    )
+    assert loose.metadata_hash in (None, digest)
+    if mode == "full":
+        assert _get_picture(server, inside_id).reference_folder_id == kept_id
+
+
+@pytest.mark.parametrize("hash_file", [True, False])
+def test_full_preview_counts_a_picture_that_only_moved_as_unchanged(
+    server, tmp_path, hash_file
+):
+    """The restore leaves a moved picture where it is, so the preview must not
+    list the move, also for an old snapshot without the file of hashes."""
+    ids = {}
+    for name in ("moved", "edited"):
+        _create_file(server, f"{name}.jpg")
+        ids[name] = _add_picture(
+            server, f"{name}.jpg", description="before", pixel_sha=f"sha-{name}"
+        ).id
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    if not hash_file:
+        os.remove(
+            os.path.join(
+                server.vault.image_root,
+                cp.manifest_relative_path.replace(".manifest.json", ".hashes.json"),
+            )
+        )
+
+    def _move(session):
+        folder = ReferenceFolder(folder=str(tmp_path), label="refs", status="active")
+        session.add(folder)
+        session.flush()
+        for name, pid in ids.items():
+            os.rename(
+                os.path.join(server.vault.image_root, f"{name}.jpg"),
+                tmp_path / f"{name}.jpg",
+            )
+            pic = session.get(Picture, pid)
+            pic.file_path = str(tmp_path / f"{name}.jpg")
+            pic.reference_folder_id = folder.id
+        session.get(Picture, ids["edited"]).description = "after"
+        session.commit()
+
+    server.vault.db.run_task(_move)
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+
+    assert [(r.id, r.changed_fields) for r in preview.resources] == [
+        (ids["edited"], ["description"])
+    ]
+
+
+def test_restore_does_not_repoint_a_folder_whose_id_was_taken_again(server, tmp_path):
+    """A folder id can come back after a full restore. A new folder with an old id
+    must not send the old folder's pictures to the new place."""
+    before, after = tmp_path / "before", tmp_path / "after"
+    before.mkdir()
+    after.mkdir()
+    _create_file(server, "a.jpg")
+    (before / "b.jpg").touch()
+
+    def _add(session):
+        folder = ReferenceFolder(folder=str(before), label="refs", status="active")
+        session.add(folder)
+        session.flush()
+        inside = Picture(
+            file_path=str(before / "b.jpg"),
+            reference_folder_id=folder.id,
+            pixel_sha="sha-b",
+        )
+        loose = Picture(file_path="a.jpg", pixel_sha="sha-a")
+        session.add_all([inside, loose])
+        session.commit()
+        return folder.id, inside.id, loose.id
+
+    folder_id, inside_id, loose_id = server.vault.db.run_task(_add)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    os.rename(os.path.join(server.vault.image_root, "a.jpg"), after / "a.jpg")
+
+    def _replace(session):
+        session.delete(session.get(Picture, inside_id))
+        session.get(ReferenceFolder, folder_id).folder = str(after)
+        loose = session.get(Picture, loose_id)
+        loose.file_path = str(after / "a.jpg")
+        loose.reference_folder_id = folder_id
+        session.commit()
+
+    server.vault.db.run_task(_replace)
+
+    server.vault.restore_service.restore_full(cp.id)
+
+    folder = server.vault.db.run_immediate_read_task(
+        lambda s: s.get(ReferenceFolder, folder_id)
+    )
+    assert folder.folder == str(before)
+    assert _get_picture(server, inside_id).file_path == str(before / "b.jpg")
 
 
 # ---------------------------------------------------------------------------
@@ -4056,13 +4459,16 @@ def test_backfill_all_snapshot_hashes_repairs_intermediate_schema_snapshot(serve
     from sqlmodel import create_engine
 
     _create_file(server, "backfill_intermediate.jpg")
-    pic = _add_picture(server, filename="backfill_intermediate.jpg")
+    pic = _add_picture(
+        server, filename="backfill_intermediate.jpg", pixel_sha="sha-backfill"
+    )
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
 
     _legacy_id, legacy_abs = _register_legacy_uncompressed_snapshot(
         server, cp, with_sidecar=False
     )
     _downgrade_snapshot_to_intermediate_schema(legacy_abs)
+    _move_picture(server, pic.id, "backfill_intermediate.jpg", "New/moved.jpg")
 
     server.vault.restore_service.backfill_all_snapshot_hashes()
 
@@ -4076,11 +4482,15 @@ def test_backfill_all_snapshot_hashes_repairs_intermediate_schema_snapshot(serve
         from sqlmodel import Session as _Session
 
         with _Session(engine) as session:
-            stored = session.get(Picture, pic.id).metadata_hash
+            row = session.get(Picture, pic.id)
+            stored, path = row.metadata_hash, row.file_path
     finally:
         engine.dispose()
     assert stored is not None, (
         "backfill must fill the NULL metadata_hash in the repaired snapshot"
+    )
+    assert path == "backfill_intermediate.jpg", (
+        "a file moved since is followed in a restore's scratch copy only"
     )
 
 
