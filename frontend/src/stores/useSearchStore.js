@@ -23,8 +23,8 @@ export const useSearchStore = defineStore("search", () => {
   // The searches that stand in for the view (#4271): by picture, by face, and
   // "Suggest more pictures" for a person or a set. Their ranked list is the
   // whole grid, so the open place and the filters do not apply to them. They
-  // live here, not in ImageGrid, so every way out (Clear all, the search
-  // field's ×, a sidebar click) can end them, and the grid reloads from the
+  // live here, not in ImageGrid, so every way out (Clear all, a sidebar
+  // click) can end them, and the grid reloads from the
   // state itself rather than from a reload request each caller has to send.
   const imageSearchPictureIds = ref([]);
   const faceSearchFaceId = ref(null);
@@ -32,13 +32,6 @@ export const useSearchStore = defineStore("search", () => {
   const suggestSet = ref(null); // { id, name }
 
   const isSearchActive = computed(() => !!searchQuery.value?.trim());
-  const isPictureSearchActive = computed(
-    () =>
-      imageSearchPictureIds.value.length > 0 ||
-      faceSearchFaceId.value != null ||
-      suggestPerson.value != null ||
-      suggestSet.value != null,
-  );
 
   /** End every search that stands in for the view. */
   function clearPictureSearches() {
@@ -88,9 +81,7 @@ export const useSearchStore = defineStore("search", () => {
 
   function commitSearch() {
     const nextQuery =
-      typeof searchInput.value === "string"
-        ? searchInput.value.trim()
-        : "";
+      typeof searchInput.value === "string" ? searchInput.value.trim() : "";
     if (nextQuery === searchQuery.value) return;
     searchQuery.value = nextQuery;
     addToSearchHistory(nextQuery);
@@ -109,7 +100,6 @@ export const useSearchStore = defineStore("search", () => {
     suggestPerson,
     suggestSet,
     isSearchActive,
-    isPictureSearchActive,
     filteredSearchHistory,
     requestSearchFocus,
     clearPictureSearches,

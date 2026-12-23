@@ -2,7 +2,7 @@
 //
 // Reported bug: after a reverse image search, nothing reset the grid, not
 // even Clear all. Two causes. The search lived inside the grid, so controls
-// outside it (Clear all, the search field's x, the sidebar) could not end it.
+// outside it (Clear all, the sidebar) could not end it.
 // And ending it did not load the grid by itself: it asked for a reload that
 // waits while an import runs, so the old matches stayed on screen.
 //
@@ -74,8 +74,6 @@ vi.mock("vuetify/components", async () => {
   return vuetifyComponentStubs();
 });
 
-
-
 vi.mock("vue-router", () => ({
   useRoute: () => ({ query: {}, params: {}, path: "/", name: "grid" }),
   useRouter: () => ({
@@ -121,7 +119,6 @@ function mountGrid(props = {}) {
     },
   });
 }
-
 
 /** Likeness-search POSTs, i.e. the reverse image search actually running. */
 function likenessSearchCount() {
@@ -237,8 +234,8 @@ describe("a reverse image search", () => {
   });
 
   it("ends when a control outside the grid clears it", async () => {
-    // The search field's x and a sidebar click on the place already open go
-    // through the search store.
+    // A sidebar click on the place already open goes through the search
+    // store (useAppNavigationPictureSearch.test.js).
     const wrapper = mountGrid();
     await settle(wrapper);
     await startReverseSearch(wrapper);
@@ -269,6 +266,31 @@ describe("a reverse image search", () => {
 
     expect(wrapper.vm.searchResultsActive).toBe(false);
     expect(likenessSearchCount()).toBe(0);
+    expect(gridQueryCount(), "the folder did not load").toBeGreaterThan(0);
     wrapper.unmount();
+  });
+
+  it("runs again when it is started again, as a retry after a failure", async () => {
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    await startReverseSearch(wrapper);
+    apiPost.mockClear();
+
+    await startReverseSearch(wrapper);
+
+    expect(likenessSearchCount(), "the same search did not run again").toBe(1);
+    wrapper.unmount();
+  });
+
+  it("ends when the grid unmounts, so another screen does not bring it back", async () => {
+    // App unmounts the grid for Workflows and Insights. The search lives in
+    // the store, which outlives it.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    await startReverseSearch(wrapper);
+
+    wrapper.unmount();
+
+    expect(useSearchStore().imageSearchPictureIds).toEqual([]);
   });
 });

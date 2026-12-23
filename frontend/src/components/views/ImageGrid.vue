@@ -6958,6 +6958,7 @@ const detachedLightbox = useDetachedLightbox({
 /** A search display 2's Lightbox asked for: its results belong in this grid. */
 function runDisplay2GridAction(action, id) {
   if (id == null) return;
+  const before = buildGridFetchKey();
   if (action === "reverse-image-search") {
     faceLikenessSearchFaceId.value = null;
     reverseImageSearchPictureIds.value = [id];
@@ -6969,6 +6970,7 @@ function runDisplay2GridAction(action, id) {
     return;
   }
   searchStore.clearTextSearch();
+  reloadIfSearchUnchanged(before);
 }
 const lightboxInitialExpandedStackIds = ref([]);
 // Set to true when a tag edit in the lightbox was deferred (applyTagFilter on). Triggers a filtered grid refetch once the lightbox closes.
@@ -8281,14 +8283,14 @@ function currentViewKey() {
   return JSON.stringify([
     selectionStore.selectedCharacter,
     selectionStore.selectedSet,
-    selectionStore.selectedSetIds || [],
+    (selectionStore.selectedSetIds || []).join(","),
     folderFacetKey(),
     selectionStore.characterMultiMode,
     selectionStore.setMultiMode,
     selectionStore.setDifferenceBaseId,
     projectStore.projectViewMode,
     projectStore.selectedProjectId,
-    selectionStore.selectedCharacterIds || [],
+    (selectionStore.selectedCharacterIds || []).join(","),
   ]);
 }
 
@@ -9496,11 +9498,13 @@ function handleLightboxReverseImageSearch() {
     detachedLightbox.store.sendGridAction("reverse-image-search", id);
     return;
   }
+  const before = buildGridFetchKey();
   faceLikenessSearchFaceId.value = null;
   reverseImageSearchPictureIds.value = [id];
   // Reveal the results behind the lightbox and clear any text search.
   closeLightbox(false);
   searchStore.clearTextSearch();
+  reloadIfSearchUnchanged(before);
 }
 
 function handleLightboxFindSimilarFaces(faceId) {
@@ -9509,6 +9513,7 @@ function handleLightboxFindSimilarFaces(faceId) {
     detachedLightbox.store.sendGridAction("find-similar-faces", faceId);
     return;
   }
+  const before = buildGridFetchKey();
   reverseImageSearchPictureIds.value = [];
   faceLikenessSearchFaceId.value = faceId;
   // Same contract as the overlay's reverse-image-search sibling: the results
@@ -9517,6 +9522,7 @@ function handleLightboxFindSimilarFaces(faceId) {
   // like it did nothing at all.
   closeLightbox(false);
   searchStore.clearTextSearch();
+  reloadIfSearchUnchanged(before);
 }
 
 function openLightboxSegmentDialog() {
@@ -10639,6 +10645,22 @@ function resetFaceAndImageSearches() {
   clearSetSuggestSearch();
 }
 
+// The store outlives the grid. App unmounts it for Workflows, Insights and the
+// other screens, and a search still armed there came back on return, over a
+// workflow's "Show N pictures". The grid's own state used to end with it.
+onUnmounted(() => searchStore.clearPictureSearches());
+
+/**
+ * Load the grid when a picture search starts with the state it already had,
+ * such as a retry after a failed load. The view watcher sees no change then.
+ *
+ * @param {string} before - `buildGridFetchKey()` from before the start.
+ */
+function reloadIfSearchUnchanged(before) {
+  if (before !== buildGridFetchKey()) return;
+  fetchAllGridImages({ force: true, showProgress: true });
+}
+
 /**
  * The result pill's Clear search. Writes state only: the view watcher reloads
  * the grid for it, at once, also while an import holds back other reloads.
@@ -10658,21 +10680,25 @@ function handleReverseImageSearch() {
     if (!imgId) return;
     ids.push(imgId);
   }
+  const before = buildGridFetchKey();
   faceLikenessSearchFaceId.value = null;
   clearCharacterFaceSearch();
   clearSetSuggestSearch();
   reverseImageSearchPictureIds.value = ids;
   // Clear any active text search so the two modes don't overlap.
   searchStore.clearTextSearch();
+  reloadIfSearchUnchanged(before);
 }
 
 function handleFindSimilarFaces(faceId) {
   if (!faceId) return;
+  const before = buildGridFetchKey();
   reverseImageSearchPictureIds.value = [];
   clearCharacterFaceSearch();
   clearSetSuggestSearch();
   faceLikenessSearchFaceId.value = faceId;
   searchStore.clearTextSearch();
+  reloadIfSearchUnchanged(before);
 }
 
 /**
