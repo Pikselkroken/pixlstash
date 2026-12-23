@@ -281,17 +281,21 @@ export async function openWorkflowRun(body) {
  * that picture was made from. `stack` files each new picture behind the one it
  * was made from.
  *
+ * The route answers only when every picture is uploaded and every run is
+ * queued, which can take minutes for a large batch, so the request has no
+ * client timeout.
+ *
  * @param {Object} body
  * @returns {Promise<{status: string, runs: number, groups: Array<Object>, prompts: Array<Object>}>}
  */
 export async function runWorkflowCard(body) {
-  return unwrap(apiClient.post("/workflows/run", body));
+  return unwrap(apiClient.post("/workflows/run", body, { timeout: 0 }));
 }
 
 /**
  * Upscale pictures (#1868): each one is upscaled in ComfyUI and the result
  * put first in its stack, as its cover. One run per picture, followed as
- * `runWorkflowCard`'s are.
+ * `runWorkflowCard`'s are, and like it without a client timeout.
  *
  * @param {number[]} pictureIds
  * @param {{factor: number, model_sha256: ?string}} upscale
@@ -299,7 +303,11 @@ export async function runWorkflowCard(body) {
  */
 export async function upscalePictures(pictureIds, upscale) {
   return unwrap(
-    apiClient.post("/workflows/upscale", { picture_ids: pictureIds, upscale }),
+    apiClient.post(
+      "/workflows/upscale",
+      { picture_ids: pictureIds, upscale },
+      { timeout: 0 },
+    ),
   );
 }
 

@@ -22,6 +22,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 const get = vi.fn();
+const post = vi.fn();
 vi.mock("../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
   appendShareToken: (url) => `${url}&token=test-share-token`,
@@ -29,13 +30,15 @@ vi.mock("../utils/apiClient", () => ({
     get: (...args) => get(...args),
     patch: vi.fn(),
     put: vi.fn(),
-    post: vi.fn(),
+    post: (...args) => post(...args),
   },
 }));
 
 import {
   getWorkflowCard,
   listWorkflowCards,
+  runWorkflowCard,
+  upscalePictures,
   workflowCoverUrl,
 } from "./workflows";
 
@@ -148,5 +151,28 @@ describe("getWorkflowCard", () => {
     get.mockResolvedValue({ data: { card: {} } });
     await getWorkflowCard("a/b c");
     expect(get).toHaveBeenCalledWith("/workflows/a%2Fb%20c");
+  });
+});
+
+describe("requests that answer once every run is queued", () => {
+  it.each([
+    [
+      "a workflow run",
+      () => runWorkflowCard({ picture_ids: [1, 2] }),
+      "/workflows/run",
+      { picture_ids: [1, 2] },
+    ],
+    [
+      "an upscale",
+      () => upscalePictures([1, 2], { factor: 2, model_sha256: null }),
+      "/workflows/upscale",
+      { picture_ids: [1, 2], upscale: { factor: 2, model_sha256: null } },
+    ],
+  ])("waits for %s without a client timeout", async (_name, send, url, body) => {
+    post.mockResolvedValue({ data: { status: "success", runs: 2 } });
+
+    await expect(send()).resolves.toMatchObject({ runs: 2 });
+
+    expect(post).toHaveBeenCalledWith(url, body, { timeout: 0 });
   });
 });
