@@ -2999,14 +2999,27 @@ and on the reads named in the list below:
   and its file is kept and recorded as kept. Library originals are not hashed.
   The check is sampled, so it stops a row from naming a different file; it is
   not a proof against a crafted file that matches the sampled bytes.
-- **Containment judges the stored path, not where a link points.** The
+- **For the owner, containment judges the stored path, not where a link
+  points; for a share link's recipient, it judges where the links lead.** The
   original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
   after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
   (`image_root` plus the validated reference roots), with the same 404 as a
   missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
   the stored path is normalised but no symlink in it is followed, and the roots
   are accepted in both their spelled and resolved forms. So a symlink the owner
-  made, inside or outside the library, is served through the link. The serve
+  made, inside or outside the library, is served to the owner through the link.
+  A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
+  set, character or project: `filter_helpers.is_resource_scoped_request`) is
+  sent an original only through `Vault.open_contained_picture`: with every link
+  in it resolved, the path must lie inside one of those roots (a reference
+  picture inside a reference folder that does not hold `image_root`), each
+  resolved too, and
+  `path_utils.open_within` opens it, so a link swapped in after the
+  check fails the open. The bytes sent come from that handle: on
+  `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
+  in the zip export, which copies each picture from it into the export's
+  private folder and leaves out one it refuses. A link that stays inside those
+  roots is served to the recipient as its target. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
   and root scans index such links as they did before this change. What keeps the
@@ -3019,7 +3032,16 @@ and on the reads named in the list below:
   the thumbnail, storyboard, waveform and video-copy routes, the zip and
   folder export, the copy into another library, the pictures an image plugin
   runs on and the location views' reads. The original-file route keeps its
-  own 503 for an unreadable list.
+  own 503 for an unreadable list. The routes a share link's recipient can
+  reach that build something from the file (thumbnail, storyboard, waveform,
+  video copy, set card, character face crop, anomaly crop, picture metadata,
+  ComfyUI workflow and recipe, and the LoRA list of `/pictures/workflows`)
+  take the path from `routes/_helpers.picture_path_for`. For the recipient it
+  answers `Vault.contained_picture_path`, which is also `None` when a link in
+  the path leads outside every resolved root (for a reference picture, every
+  reference folder that does not hold `image_root`). Those routes then read the file
+  by path, so the check and the read are two steps; what they send is built
+  from the file, never the file itself.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
@@ -5761,6 +5783,11 @@ locked: `create_private_file` (`CreateFileW`, `CREATE_NEW`,
 whose DACL is *protected* (nothing inherited) and grants full control to this
 account, `SYSTEM` and `BUILTIN\Administrators` only, `(OI)(CI)` on folders.
 There is no instant at which the object carries its folder's permissions.
+If that DACL cannot be built, the object is created with its folder's
+permissions and a warning is logged, except with `strict=True`: then nothing
+is created and `PermissionError` is raised. A library backup and the hub a
+restore stages use strict mode, because both carry the hub's credentials. A
+volume that keeps no permissions (FAT32, exFAT) is not refused either way.
 Every path reaching `os.open`/`mkdir` there (and the guard's inode pin) first
 goes through `_safe_resolved_path`: the directory resolved with `realpath`,
 then `fullmatch` against `[^\x00\n]+` - the repository's CodeQL-recognised
@@ -7618,6 +7645,8 @@ Both sites pass `expand_stacks=True, expand_stacks_include_deleted=True`. `norma
 **Permanent deletes are not recorded and are not undoable.** `DELETE /pictures/scrapheap` (purge / Empty Scrapheap) and the `ScrapheapRetentionPurgeTask` destroy the row and the file; there is nothing an undo could put back, so they append no operation row at all. They keep their own irreversibility guard, the `confirm_token` minted by `POST /pictures/scrapheap/delete-preview`.
 
 **Undoing a move whose picture has since been purged is refused (410).** This is the one lifecycle edge the metadata facets do not have, and it follows the locked-set guard's fail-closed contract exactly: `_enforce_scrapheap_targets_exist` runs beside `enforce_pictures_not_locked` at the single `apply_state_in_session` sink, **before** anything is written, and raises `410 Gone` with `detail = {"code": "pictures_purged", "action", "picture_ids", "message"}`. The whole request is refused — a partially-purged batch is refused in full, not partially restored — nothing commits (the DB worker rolls the session back), and the operation stays `applied` with `undone_at` null, so the user can retry after the purged pictures are re-imported rather than being left with a batch they must reconcile by hand. The guard is scoped to pictures whose recorded state carries the `deleted` facet; a purged picture appearing in some *other* operation's state (a tag edit, a stack renumber) keeps the long-standing skip-with-a-warning behaviour, because no lifecycle promise is being broken there.
+
+**A set, project or person deleted since is not written back.** Deleting one takes its member rows with it (and nulls the faces, waiting pictures and main projects that named it), but the operations that changed its membership stay in the log. Undoing or redoing one used to write the deleted id back, and the foreign key turned that into a 500. Every applier that writes such a pointer now checks the target still exists (`_alive_ids`) and logs a warning when it does not. The undo or redo then leaves what the delete left: `_apply_sets` and `_apply_projects` skip the membership; `_apply_characters` leaves the face unassigned; the `pending_character_id` facet leaves the picture waiting for nobody; and a gone `project_id` makes the picture fall back, once its memberships are restored, to `picture_fallback_project_id` (the lowest project it is still in, or none), the rule `DELETE /projects/{id}` uses. So undo never leaves a main project the picture is not in. Such an operation is still offered, and the restore applies what still has a target. Each skip site also records the skip (`_note_skip`, into the `skipped` collector of `apply_state_in_session`). `_restore` turns that into one entry per kind (`_skipped_summary`: `kind`, `count` and the deleted `target_ids`), and the undo and redo responses carry it as `skipped`; the client words it (integration doc §2.14). They also carry `nothing_applied`: true when something was skipped and no picture changed. The appliers report what they changed (the `changed` collector of `apply_state_in_session`): a scalar or membership value counts only when it differs from what the picture holds, and a tag, prediction, stack, file or Scrapheap write always counts. So working it out reads no picture state, which matters on a bulk undo, where a snapshot would load every tag and prediction on the one database worker. It is only true when every operation is a picture operation with a state and no post-restore hook, because a hook changes state the appliers cannot see.
 
 `change_kind` on the WS envelope follows the lifecycle rather than a blanket `"updated"`: `_emit` announces restored pictures as **`restored`** and re-scrapheaped ones as `removed`, matching what the delete/restore endpoints themselves broadcast — telling the grid that a vanished picture was "updated" leaves a 404-clickable thumbnail behind. The undo/redo responses carry the same split as `scrapheaped_picture_ids` / `restored_picture_ids` alongside `picture_ids`.
 
@@ -9609,7 +9638,7 @@ is not a conflict with itself.
 
 What does still differ is the answer to **an existing row at the same path**.
 `create_reference_folder` 409s outright. `register_reference_folder` reuses one
-in exactly two shapes, and refuses every other:
+in exactly three shapes, and refuses every other:
 
 - the row has never completed a scan (`last_scanned is None`) — a commit that
   registered the folder and crashed before the first scan finished; nothing has
@@ -9622,7 +9651,15 @@ in exactly two shapes, and refuses every other:
   transaction — so this is a commit interrupted *after* its scan completed, and
   finishing it is the entire purpose of the record. Refusing it (which is what
   the `last_scanned` test alone did) wedged the record `pending` for ever:
-  every start-up resumed it and failed identically.
+  every start-up resumed it and failed identically;
+- the newest earlier reference-mode record at this root is `deferred` and got
+  past `registering`: the owner pressed "Organise later" after the folder was
+  registered, so none of its mapping ran, and "Finish organising…" is a new
+  commit (a new `task_id`) over that same row. The record names a path, not a
+  row, so removing or moving that reference folder (`delete_reference_folder`,
+  both relocation routes) calls `withdraw_deferred_claims` in the same
+  transaction: the deferred records at the old path become `superseded`, and a
+  folder added there later is refused like any other existing folder.
 
 Anything else — an unrelated pre-existing reference folder, or an earlier
 *settled* commit of this same path from a since-cancelled read run again — is
@@ -9736,7 +9773,11 @@ and "done" is not a difference in whether a second commit may start, only in
 what the client is told. Checked and set separately from — and nested inside
 — the single global "a commit is already running" reservation, so a `POST`
 that loses to an *unrelated* read's in-flight commit is refused before it
-spends the read's one commit on a 409 it never got to act on.
+spends the read's one commit on a 409 it never got to act on. A commit the owner
+deferred ("Organise later") clears the flag again: it applied nothing, and
+"Finish organising…" commits the same read. An aborted commit keeps the flag:
+a reference folder it registered stays, and a retry over it would be refused
+as somebody else's folder at every start-up.
 
 #### Person is `pending_character_id`, not a fabricated Face
 
