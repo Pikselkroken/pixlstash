@@ -45,7 +45,7 @@ from pixlstash.hub.workflows import (
     input_modes_by_workflow,
     replace_parameter_pins,
 )
-from pixlstash.routes._helpers import require_hub
+from pixlstash.routes._helpers import picture_path_for, require_hub
 from pixlstash.utils.adapter_header import FILE_ADAPTER, FILE_UNKNOWN
 from pixlstash.utils.comfyui_utilities import (
     collect_seed_inputs,
@@ -1638,14 +1638,23 @@ def _offered_on_selection(picture_inputs: dict, stored, missing: list) -> bool:
     )
 
 
-def _resolve_picture_file(server, pic_id: int) -> str:
-    """Return the on-disk path for *pic_id*, or raise the matching HTTP error."""
+def _resolve_picture_file(server, pic_id: int, request: Request | None) -> str:
+    """Return the on-disk path for *pic_id*, or raise the matching HTTP error.
+
+    *request* is the route's, read by ``picture_path_for``; ``None`` for the
+    owner's own reads (the workflow card run), which follow links.
+    """
     pics = server.vault.db.run_immediate_read_task(
         Picture.find, id=pic_id, select_fields=["id", "file_path"]
     )
     if not pics:
         raise HTTPException(status_code=404, detail="Picture not found")
-    file_path = server.vault.library_picture_path(pics[0].file_path)
+    stored = pics[0].file_path
+    file_path = (
+        server.vault.library_picture_path(stored)
+        if request is None
+        else picture_path_for(server.vault, request, stored)
+    )
     if not file_path:
         raise HTTPException(
             status_code=404, detail="Picture file path could not be resolved"
@@ -1721,14 +1730,16 @@ def _picture_source_origin(server, pic_id: int) -> tuple[bool, str | None]:
     return False, None
 
 
-def _read_embedded_metadata(server, pic_id: int) -> dict:
-    """The picture file's embedded metadata.
+def _read_embedded_metadata(
+    server, pic_id: int, request: Request | None = None
+) -> dict:
+    """The picture file's embedded metadata, read as :func:`_resolve_picture_file`.
 
     Raises:
         HTTPException: 404 when the picture or its file cannot be resolved,
             500 when the file exists but its metadata cannot be read.
     """
-    file_path = _resolve_picture_file(server, pic_id)
+    file_path = _resolve_picture_file(server, pic_id, request)
     try:
         return ImageUtils.extract_embedded_metadata(file_path)
     except Exception as exc:
@@ -3923,7 +3934,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="Picture not found")
         pic = pics[0]
 
-        file_path = server.vault.library_picture_path(pic.file_path)
+        file_path = picture_path_for(server.vault, request, pic.file_path)
         if not file_path:
             raise HTTPException(
                 status_code=404, detail="Picture file path could not be resolved"
@@ -4001,7 +4012,7 @@ def create_router(server) -> APIRouter:
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Invalid picture id")
 
-        embedded_metadata = _read_embedded_metadata(server, pic_id)
+        embedded_metadata = _read_embedded_metadata(server, pic_id, request)
         prompt_graph = find_comfy_api_prompt(embedded_metadata)
         user = server.auth.get_user_for_request(request)
         comfyui_url = _comfyui_url(user)
