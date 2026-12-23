@@ -2753,7 +2753,7 @@ This rule is enforced by **`tests/test_architecture_guardrails.py::test_services
 | [utils/request_origin.py](../pixlstash/utils/request_origin.py) | `OriginClientMiddleware` — captures the per-tab `X-Client-Id` for the real-time event envelope (see §15) |
 | [utils/comfyui_utilities.py](../pixlstash/utils/comfyui_utilities.py) | ComfyUI workflow parsing |
 | [utils/insightface_batched.py](../pixlstash/utils/insightface_batched.py) | Batched InsightFace wrapper |
-| utils/image_processing/ | `image_utils`, `face_utils`, `video_utils`, `ffmpeg_utils` (ffmpeg as a subprocess, §3), `pixel_depth` (`eight_bit`: every Pillow read of a picture that reduces it to 8 bits calls it first, because Pillow's `convert` clips 16-bit grey, `I;16`, to white; it scales by 1/256 as cv2 does; migration 0173 cleared, once, every PNG and TIFF's thumbnail, colour summary, embedding, scores, read text and quality metrics so the finders read them again, leaving tags, descriptions and faces) |
+| utils/image_processing/ | `image_utils`, `face_utils`, `video_utils`, `ffmpeg_utils` (ffmpeg as a subprocess, §3), `pixel_depth` (`eight_bit`: every Pillow read of a picture that reduces it to 8 bits calls it first, because Pillow's `convert` clips 16-bit grey, `I;16`, to white; it scales by 1/256 as cv2 does; migration 0173 cleared, once, the thumbnail, colour summary, embedding, scores, read text and quality metrics of each PNG and TIFF whose file header says 16-bit grey, so the finders read them again, leaving tags, descriptions and faces) |
 | utils/likeness/ | `likeness_utils`, `likeness_parameter_utils` |
 | utils/quality/ | `quality_utils`, `smart_score_utils` |
 | utils/stack/ | `stack_utils` |

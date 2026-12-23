@@ -2,9 +2,9 @@
 
 Pillow's ``convert`` clipped a 16-bit grey picture (``I;16``) to near white, so
 its thumbnail, embedding and scores were made from a white picture. Every read
-that reduces a picture to 8 bits now calls ``pixel_depth.eight_bit`` first. The
-stored columns do not say which pictures were 16-bit grey, so this clears, for
-every PNG and TIFF, the columns those reads fed and a finder fills again:
+that reduces a picture to 8 bits now calls ``pixel_depth.eight_bit`` first. For
+the pictures it changes, this clears the columns those reads fed and a finder
+fills again:
 
 - the thumbnail size and square crop (``MissingThumbnailFinder``), and the
   colour summary read from that thumbnail (``MissingColourSharesFinder``);
@@ -15,6 +15,11 @@ every PNG and TIFF, the columns those reads fed and a finder fills again:
   (``MissingOcrFinder``);
 - the picture's quality metrics (``MissingQualityFinder``);
 - the smart score, scored from all of the above (``MissingSmartScoreFinder``).
+
+No stored column says which pictures are 16-bit grey, so this reads the header
+of the file, without decoding it. A picture that was scored as having colour
+cannot be one, so only the PNG and TIFF files without a colour score above zero
+are opened. A file that is not there, or cannot be read, keeps its data.
 
 Tags and descriptions are left alone: a person may have written or edited
 them, and nothing stored says which ones a machine made. Face rows are left
@@ -27,10 +32,13 @@ Revises: 0172_update_saved_freckle_rules
 Create Date: 2026-12-19
 """
 
+import logging
+import os
 from typing import Sequence, Union
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
+from PIL import Image
 
 # revision identifiers, used by Alembic.
 revision: str = "0173_rebuild_16_bit_grey_picture_data"
@@ -40,28 +48,73 @@ depends_on: Union[str, Sequence[str], None] = None
 
 __all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
 
-_PNG_OR_TIFF = "format IN ('PNG', 'TIFF', 'TIF')"
+logger = logging.getLogger(__name__)
+
+
+def _is_16_bit_grey(path: str) -> bool:
+    """Say whether the PNG or TIFF at *path* is 16-bit grey, from its header."""
+    try:
+        with Image.open(path, formats=("PNG", "TIFF")) as img:
+            return img.mode.startswith("I;16")
+    except Exception as exc:
+        # Pillow raises many types on a damaged header, and an exception here
+        # would stop the library from opening.
+        logger.warning("16-bit grey: could not read %s, left as it is: %s", path, exc)
+        return False
 
 
 def upgrade() -> None:
-    tables = sa.inspect(op.get_bind()).get_table_names()
+    bind = op.get_bind()
+    tables = sa.inspect(bind).get_table_names()
     if "picture" not in tables:
         # Partial databases used by migration tests carry no picture table.
         return
+    # A snapshot is upgraded in a scratch folder, so its caller says where the
+    # pictures are. A library's own database lies beside them.
+    image_root = context.config.attributes.get("image_root") or os.path.dirname(
+        bind.engine.url.database
+    )
+    candidates = (
+        "SELECT id, file_path FROM picture WHERE format IN ('PNG', 'TIFF', 'TIF')"
+    )
     if "quality" in tables:
-        op.execute(
-            "UPDATE quality SET sharpness = NULL, edge_density = NULL, "
-            "contrast = NULL, brightness = NULL, noise_level = NULL, "
-            "colorfulness = NULL, luminance_entropy = NULL, dominant_hue = NULL "
-            f"WHERE picture_id IN (SELECT id FROM picture WHERE {_PNG_OR_TIFF})"
+        candidates += (
+            " AND id NOT IN (SELECT picture_id FROM quality"
+            " WHERE colorfulness > 0 AND picture_id IS NOT NULL)"
         )
-    op.execute(
-        "UPDATE picture SET thumbnail_width = NULL, thumbnail_height = NULL, "
-        "square_crop_x = NULL, square_crop_y = NULL, square_crop_side = NULL, "
-        "colour_shares = NULL, image_embedding = NULL, aesthetic_score = NULL, "
-        "perceptual_hash = NULL, size_bin_index = NULL, text_score = NULL, "
-        "ocr_text = NULL, ocr_words = NULL, smart_score = NULL "
-        f"WHERE {_PNG_OR_TIFF}"
+    grey, absent = [], 0
+    for picture_id, file_path in bind.execute(sa.text(candidates)).fetchall():
+        path = os.path.join(image_root, file_path or "")
+        if not os.path.isfile(path):
+            absent += 1
+        elif _is_16_bit_grey(path):
+            grey.append({"id": picture_id})
+    logger.info(
+        "16-bit grey: %d picture(s) are read again; %d file(s) were not there to check",
+        len(grey),
+        absent,
+    )
+    if not grey:
+        return
+    if "quality" in tables:
+        bind.execute(
+            sa.text(
+                "UPDATE quality SET sharpness = NULL, edge_density = NULL, "
+                "contrast = NULL, brightness = NULL, noise_level = NULL, "
+                "colorfulness = NULL, luminance_entropy = NULL, dominant_hue = NULL "
+                "WHERE picture_id = :id"
+            ),
+            grey,
+        )
+    bind.execute(
+        sa.text(
+            "UPDATE picture SET thumbnail_width = NULL, thumbnail_height = NULL, "
+            "square_crop_x = NULL, square_crop_y = NULL, square_crop_side = NULL, "
+            "colour_shares = NULL, image_embedding = NULL, aesthetic_score = NULL, "
+            "perceptual_hash = NULL, size_bin_index = NULL, text_score = NULL, "
+            "ocr_text = NULL, ocr_words = NULL, smart_score = NULL WHERE id = :id"
+        ),
+        grey,
     )
 
 
