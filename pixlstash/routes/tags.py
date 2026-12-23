@@ -2,7 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlmodel import Session, delete, select
+from sqlmodel import Session, delete, select, update
 
 from pixlstash.db_models import (
     Picture,
@@ -516,6 +516,12 @@ def create_router(server) -> APIRouter:
                     # Explicit single-tag removal is a human NEG decision; record it.
                     record_human_label_if_relevant(session, pic_id, tag_value, NEG)
                     session.exec(delete(Tag).where(Tag.id.in_(tag_ids)))
+                    # The flush hook does not see a Core delete.
+                    session.exec(
+                        update(Picture)
+                        .where(Picture.id == pic_id)
+                        .values(metadata_hash=None)
+                    )
                 session.flush()
                 recompute_anomaly_tag_uncertainty(session, pic_id)
             session.flush()
@@ -783,6 +789,12 @@ def create_router(server) -> APIRouter:
                 origin_client_id=origin_client_id,
             ):
                 session.exec(delete(Tag).where(Tag.picture_id == pic_id))
+                # The flush hook does not see a Core delete.
+                session.exec(
+                    update(Picture)
+                    .where(Picture.id == pic_id)
+                    .values(metadata_hash=None)
+                )
                 session.flush()
                 recompute_anomaly_tag_uncertainty(session, pic_id)
             session.flush()

@@ -579,23 +579,85 @@ def _commit_owns_this_root(
     ``stage`` answers it without a column of its own: it leaves
     ``"registering"`` only once `register_reference_folder` has returned, so
     anything past that means the row at this root is this commit's own work.
+
+    One earlier commit hands its row on: the newest one at this root, when
+    the owner deferred it ("Organise later") after it registered. It applied
+    none of its mapping, and "Finish organising…" is a new commit over the
+    same folder. Removing or moving that folder withdraws the claim (see
+    `withdraw_deferred_claims`), so a different folder added at the same path
+    later is not adopted.
     """
     if not task_id:
         return False
     row = session.exec(
         select(FolderMappingCommit).where(FolderMappingCommit.task_id == task_id)
     ).first()
+    # Both sides through `canonical_path`, the same spelling
+    # `validate_reference_folder_conflicts` compares by. Comparing a
+    # merely-normalised record path would make a resumed commit under a
+    # symlinked root - or, on Windows, one whose root is spelled in another
+    # case - fail to recognise its own row and refuse to finish.
+    root = canonical_path(root_path)
+    if (
+        row is None
+        or row.state != STATE_PENDING
+        or canonical_path(row.root_path) != root
+    ):
+        return False
+    if row.stage != "registering":
+        return True
+    earlier = session.exec(
+        select(FolderMappingCommit)
+        .where(
+            FolderMappingCommit.mode == "reference",
+            FolderMappingCommit.id < row.id,
+        )
+        .order_by(FolderMappingCommit.id.desc())
+    ).all()
+    previous = next((r for r in earlier if canonical_path(r.root_path) == root), None)
     return (
-        row is not None
-        and row.state == STATE_PENDING
-        and row.stage != "registering"
-        # Both sides through `canonical_path`, the same spelling
-        # `validate_reference_folder_conflicts` compares by. Comparing a
-        # merely-normalised record path would make a resumed commit under a
-        # symlinked root - or, on Windows, one whose root is spelled in another
-        # case - fail to recognise its own row and refuse to finish.
-        and canonical_path(row.root_path) == canonical_path(root_path)
+        previous is not None
+        and previous.state == STATE_DEFERRED
+        and previous.stage != "registering"
     )
+
+
+def withdraw_deferred_claims(session: Session, folder_path: str) -> int:
+    """Stop an "Organise later" record at *folder_path* from claiming a new row.
+
+    `_commit_owns_this_root` lets "Finish organising…" adopt the reference
+    folder a deferred commit registered. The record names a path, not a row,
+    so once that folder is removed or moved away, a different folder later
+    registered at the same path would match it too, and a mapping read for the
+    old folder would be applied to the new one. Called in the same transaction
+    that removes or moves the row: the deferred records at its old path are
+    marked superseded, and a retry there is refused like any existing folder.
+
+    Returns:
+        How many records were withdrawn. The caller commits.
+    """
+    root = canonical_path(folder_path)
+    withdrawn = 0
+    for record in session.exec(
+        select(FolderMappingCommit).where(
+            FolderMappingCommit.mode == "reference",
+            FolderMappingCommit.state == STATE_DEFERRED,
+        )
+    ).all():
+        if canonical_path(record.root_path) != root:
+            continue
+        record.state = STATE_SUPERSEDED
+        record.updated_at = datetime.now(timezone.utc)
+        session.add(record)
+        withdrawn += 1
+    if withdrawn:
+        logger.info(
+            "Withdrew %d deferred folder-mapping record(s) at %s: the reference "
+            "folder they registered was removed or moved.",
+            withdrawn,
+            folder_path,
+        )
+    return withdrawn
 
 
 @holding_folder_overlap_lock

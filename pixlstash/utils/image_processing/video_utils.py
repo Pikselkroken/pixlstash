@@ -18,6 +18,13 @@ logger = get_logger(__name__)
 
 # MP4/MOV timestamps count seconds since midnight, 1 January 1904 (UTC).
 _MP4_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
+# 1 January 1970 in those seconds. Some encoders count from there, the Unix
+# epoch, instead; a time below it is read as such, as ffmpeg and ExifTool do.
+_UNIX_EPOCH_MP4_SECONDS = 2_082_844_800
+# How far past the present a movie date may lie and still be kept. Many
+# cameras write local time where the format wants UTC, and clocks run as far
+# as UTC+14; a day covers that and a clock set a little fast.
+_MOVIE_DATE_LEEWAY = timedelta(days=1)
 
 # Supported video file extensions (lowercase).
 VIDEO_EXTENSIONS = (".mp4", ".webm", ".avi", ".mov", ".mkv")
@@ -121,13 +128,40 @@ def _read_moov(handle, file_size: int):
 
 
 def _movie_created_at(header) -> Optional[datetime]:
-    """The recording time in a movie header (``mvhd``) payload, if it has one."""
-    if not header or header[0] not in (0, 1):
+    """The recording time in a movie header (``mvhd``) payload, if it has one.
+
+    Args:
+        header: The payload, or at least its first 12 bytes; ``None`` when the
+            file has no movie header.
+    """
+    if header is None:
         return None
     # [version:1][flags:3][creation_time:4, or 8 in version 1]
-    seconds = struct.unpack_from(">Q" if header[0] == 1 else ">I", header, 4)[0]
+    width = {0: 4, 1: 8}.get(header[0]) if header else None
+    if width is None or len(header) < 4 + width:
+        logger.warning(
+            "Not dating a movie from its damaged header: %d bytes, version %s",
+            len(header),
+            header[0] if header else None,
+        )
+        return None
+    seconds = int.from_bytes(header[4 : 4 + width], "big")
     if seconds == 0:
         return None  # Not recorded.
+    if seconds < _UNIX_EPOCH_MP4_SECONDS:
+        logger.info(
+            "A movie header records %d, before 1970; reading it as Unix time",
+            seconds,
+        )
+        seconds += _UNIX_EPOCH_MP4_SECONDS
+    latest = datetime.now(timezone.utc) + _MOVIE_DATE_LEEWAY - _MP4_EPOCH
+    if seconds > latest.total_seconds():
+        logger.warning(
+            "Not dating a movie from its header: %d seconds since 1904 is "
+            "in the future",
+            seconds,
+        )
+        return None
     return _MP4_EPOCH + timedelta(seconds=seconds)
 
 
@@ -325,6 +359,9 @@ class VideoUtils:
         (1904-01-01 UTC) to a timezone-aware UTC datetime. Top-level boxes are
         stepped over by their size, so the media data is never read as a
         header, and a file that is not a movie has no ``moov`` box to find.
+        The first ``moov`` is the one read, as ffmpeg does and as the tags are.
+        A time before 1970 is read as counting from 1970, as ffmpeg and
+        ExifTool read it. A time more than a day ahead of now is refused.
 
         Args:
             data: Raw file bytes.
@@ -332,7 +369,9 @@ class VideoUtils:
         Returns:
             UTC datetime if found, or None if no valid timestamp is present.
         """
-        moov = dict(_boxes(memoryview(data))).get(b"moov", b"")
+        moov = next(
+            (box for kind, box in _boxes(memoryview(data)) if kind == b"moov"), b""
+        )
         return _movie_created_at(dict(_boxes(moov)).get(b"mvhd"))
 
     @staticmethod
@@ -357,10 +396,8 @@ class VideoUtils:
                 handle.seek(header[0])
                 # Version, flags and the creation time are the first 12 bytes.
                 return _movie_created_at(handle.read(min(header[1], 12)))
-        # A version 1 header can record a time past datetime's range
-        # (OverflowError), and a 64-bit box size an offset no seek takes
-        # (ValueError).
-        except (struct.error, ValueError, OverflowError) as exc:
+        # A 64-bit box size can be an offset no seek takes (ValueError).
+        except (struct.error, ValueError) as exc:
             logger.debug("Could not read the movie header of %s: %s", file_path, exc)
             return None
 
