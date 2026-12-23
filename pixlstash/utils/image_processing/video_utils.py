@@ -381,7 +381,9 @@ class VideoUtils:
         headers and the start of the movie header are read, so neither the
         media data nor the sample tables in ``moov`` are.
 
-        Returns ``None`` when the file carries no time or cannot be parsed.
+        Returns ``None`` when the file carries no time or its header cannot be
+        parsed. A file that cannot be read raises ``OSError``: it cannot be
+        imported either, so it is not given its modified time as a date.
         """
         try:
             with open(file_path, "rb") as handle:
