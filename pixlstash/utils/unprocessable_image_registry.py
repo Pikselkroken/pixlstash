@@ -27,7 +27,7 @@ import threading
 import time
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 
 logger = get_logger(__name__)
 
@@ -342,9 +342,7 @@ class UnprocessableImageRegistry:
         if error is None:
             # Most loaders return None for any failure, so the reason is read here.
             try:
-                require_regular_file(file_path)
-                with open(file_path, "rb") as handle:
-                    handle.read(1)
+                ImageUtils.require_readable(file_path)
             except OSError as exc:
                 error = exc
         if error is not None:

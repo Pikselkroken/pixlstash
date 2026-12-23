@@ -796,7 +796,7 @@ def test_a_refused_hash_read_is_judged_by_its_own_error(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _refused)
     monkeypatch.setattr(
-        "pixlstash.utils.unprocessable_image_registry.open", _no_handles, raising=False
+        "pixlstash.utils.image_processing.image_utils.open", _no_handles, raising=False
     )
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
@@ -1078,7 +1078,7 @@ def test_a_failed_load_holds_the_picture_only_when_the_file_can_be_read(
         return open(file, *args, **kwargs)
 
     monkeypatch.setattr(
-        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
+        "pixlstash.utils.image_processing.image_utils.open", _open, raising=False
     )
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, corrupt_path)
