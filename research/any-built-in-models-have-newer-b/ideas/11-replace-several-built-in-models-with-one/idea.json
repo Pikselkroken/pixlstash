@@ -1,0 +1,10 @@
+{
+  "id": "11-replace-several-built-in-models-with-one",
+  "number": 11,
+  "title": "Replace several built-in models with one shared model that does all their jobs",
+  "body": "Today the app loads a separate model for each job: CLIP ViT-B/32 for picture search, the WD ConvNeXt tagger for booru tags, a DINOv3 backbone under the anomaly tagger that finds defects like bad hands, Florence-2 for descriptions, and so on. The idea is to find one newer model that can do several of these jobs at once, about as well as the separate models do. One example is a single picture encoder such as SigLIP 2 or DINOv3 that feeds search, the tag heads and the aesthetic score from the same vector. Another is one small vision-language model that writes descriptions and also gives tags. This might help because each model is loaded and run separately on every picture today. One shared model would read each picture once, take one download and one place in memory, and be one thing to maintain. A newer model is not needed for this to pay off: being shared is the gain. To tell whether it worked, run the shared model and the separate models on the same test pictures and queries as the single-model tests (search hits in the top 5, tag F1, how well the aesthetic score separates good from bad, blind rating of descriptions). Also measure the peak GPU memory and the time per picture for each job. It counts as a win if every job it takes over scores about as well as today's model, within a couple of points, and no single job needs more memory than it does now. Faster total time across the jobs is a bonus. It is not a win if one job gets clearly worse, even if the total memory goes down.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-23T11:42:54.771Z",
+  "reopenings": []
+}
