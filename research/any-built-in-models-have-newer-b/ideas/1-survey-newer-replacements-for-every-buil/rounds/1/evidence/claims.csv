@@ -1,0 +1,36 @@
+b,model,benchmark,value,source,needle,check
+clip,laion/CLIP-ViT-B-32-laion2B-s34B-b79K,ImageNet zero-shot top-1,66.6,https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K,66.6 zero-shot top-1 accuracy on ImageNet-1k,verified in card
+clip,facebook/PE-Core-B16-224,ImageNet zero-shot top-1,78.4,https://huggingface.co/facebook/PE-Core-B16-224,[PE-Core-B16-224](https://huggingface.co/facebook/PE-Core-B16-224) | 78.4,verified in card
+clip,apple/MobileCLIP2-S2,ImageNet zero-shot top-1,77.2 (35.7M image + 63.4M text params),https://huggingface.co/apple/MobileCLIP2-S2,| 35.7 + 63.4 | 3.6 + 3.3 | 77.2,verified in card
+clip,apple/MobileCLIP2-B,ImageNet zero-shot top-1,79.4,https://huggingface.co/apple/MobileCLIP2-B,| 86.3 + 63.4 | 10.4 + 3.3 | 79.4,verified in card
+clip,google/siglip2-base-patch16-224,ImageNet zero-shot top-1,78.2,https://arxiv.org/abs/2502.14786 (Table 1),,paper (not fetched)
+minilm,sentence-transformers/all-MiniLM-L6-v2,MTEB retrieval nDCG@10,41.95,https://huggingface.co/Snowflake/snowflake-arctic-embed-xs,| all-MiniLM-L6-v2 | 41.95,verified in card
+minilm,Snowflake/snowflake-arctic-embed-xs,MTEB retrieval nDCG@10,50.15 (22M params),https://huggingface.co/Snowflake/snowflake-arctic-embed-xs,| 50.15 | 22 | 384,verified in card
+minilm,Snowflake/snowflake-arctic-embed-s,MTEB retrieval nDCG@10,51.98,https://huggingface.co/Snowflake/snowflake-arctic-embed-s,| 51.98 | 33 | 384,verified in card
+minilm,BAAI/bge-small-en-v1.5,MTEB retrieval nDCG@10,51.68,https://huggingface.co/Snowflake/snowflake-arctic-embed-s,| bge-small-en-v1.5 | 51.68,verified in card
+minilm,ibm-granite/granite-embedding-small-english-r2,BEIR retrieval (15),50.9,https://huggingface.co/ibm-granite/granite-embedding-small-english-r2,| granite-embedding-small-english-r2 | 47 | 384 | 50.9,verified in card
+wd,SmilingWolf/wd-convnext-tagger-v3,WD macro-F1 (P=R),0.4419,https://huggingface.co/SmilingWolf/wd-convnext-tagger-v3,F1 = 0.4419,verified in card
+wd,SmilingWolf/wd-swinv2-tagger-v3,WD macro-F1 (P=R),0.4541,https://huggingface.co/SmilingWolf/wd-swinv2-tagger-v3,F1 = 0.4541,verified in card
+wd,SmilingWolf/wd-vit-large-tagger-v3,WD macro-F1 (P=R),0.4674,https://huggingface.co/SmilingWolf/wd-vit-large-tagger-v3,F1 = 0.4674,verified in card
+wd,SmilingWolf/wd-eva02-large-tagger-v3,WD macro-F1 (P=R),0.4772,https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3,F1 = 0.4772,verified in card
+wd,pixai-labs/pixai-tagger-v1.0,PixAI common-tag general micro-F1,0.6660 (vs EVA02-L family 0.6401; WD ConvNeXt not in table),https://huggingface.co/pixai-labs/pixai-tagger-v1.0,| AnimeTIMM EVA02 Large | 0.6401,verified in card
+wd,Camais03/camie-tagger-v2,PixAI common-tag general micro-F1,0.5775,https://huggingface.co/pixai-labs/pixai-tagger-v1.0,| Camie v2 | 0.5775,verified in card
+florence,microsoft/Florence-2-base,COCO caption CIDEr / COCO det mAP,133.0 / 34.7,https://huggingface.co/microsoft/Florence-2-base,| Florence-2-base| 0.23B | 133.0 | 118.7 | 70.1 | 34.7,verified in card
+florence,LiquidAI/LFM2.5-VL-450M,licence,lfm1.0 (not a free licence),https://huggingface.co/LiquidAI/LFM2.5-VL-450M,license_name: lfm1.0,verified in card
+joycaption,fancyfeast/llama-joycaption-beta-one-hf-llava,successor check,"newest caption model by its author (hub search, author=fancyfeast)",evidence/discovery.csv,,hub search
+aesthetic,LAION aesthetic predictor (retrained on AVA),AVA SRCC/PLCC,0.721/0.723,https://huggingface.co/q-future/one-align,| *Aesthetic Predictor (retrained on AVA_train)* | 0.721/0.723 |,verified in card
+aesthetic,q-future/one-align,AVA SRCC/PLCC,"0.823/0.819 (an ~8B model, mPLUG-Owl2 based)",https://huggingface.co/q-future/one-align,| **OneAlign** (IQA+IAA+VQA) | **0.823**/**0.819** |,verified in card
+aesthetic,fancyfeast/joyquality-siglip2-so400m-512-16-o8eg1n4c,licence,not stated,https://huggingface.co/fancyfeast/joyquality-siglip2-so400m-512-16-o8eg1n4c,- **License:** [More Information Needed],verified in card
+auraface,fal/AuraFace-v1,LFW / CFP-FP / AgeDB,0.9965 / 0.9519 / 0.9610,https://huggingface.co/fal/AuraFace-v1,- CFP-FP: 0.95186,verified in card
+buffalo,minchul/cvlface_adaface_ir101_webface12m,licence,"follows the training data (WebFace, non-commercial)",https://huggingface.co/minchul/cvlface_adaface_ir101_webface12m,follow the license of the training dataset,verified in card
+animeface,deepghs/anime_face_detection,F1 (v1.4 n / v1.4 s),0.94 / 0.95; v1.4 is the newest version in the repo,https://huggingface.co/deepghs/anime_face_detection,| face_detect_v1.4_n | 898 | 3.01M | 0.94,verified in card
+animeface,deepghs/yolo-face,licence,model-distribution-disclaimer-license,https://huggingface.co/deepghs/yolo-face,license_name: model-distribution-disclaimer-license,verified in card
+bisenet,jonathandinu/face-parsing,licence,non-commercial,https://huggingface.co/jonathandinu/face-parsing,RESTRICTED to **non-commercial research and educational purposes**,verified in card
+ade,nvidia/segformer-b5-finetuned-ade-640-640,ADE20k mIoU (single scale),51.0,https://arxiv.org/abs/2105.15203 (Table 1),,paper (not fetched)
+ade,nvidia/segformer-b5-finetuned-ade-640-640,licence,NVIDIA SegFormer licence (non-commercial),https://huggingface.co/nvidia/segformer-b5-finetuned-ade-640-640,The license for this model can be found [here](https://github.com/NVlabs/SegFormer/blob/master/LICENSE),verified in card
+clothes,sayeed99/segformer_b3_clothes,licence,"tagged MIT, but the card points to the NVIDIA SegFormer licence",https://huggingface.co/sayeed99/segformer_b3_clothes,The license for this model can be found [here](https://github.com/NVlabs/SegFormer/blob/master/LICENSE),verified in card
+da2s,depth-anything/DA3-SMALL,size / licence,"0.08B params, Apache 2.0",https://huggingface.co/depth-anything/DA3-SMALL,| **Parameters** | 0.08B |,verified in card
+depthpro,apple/DepthPro-hf,licence,apple-amlr (research only),https://huggingface.co/apple/DepthPro-hf,license: apple-amlr,verified in card
+rtmw,RTMW-x,COCO-WholeBody AP,70.2,https://arxiv.org/abs/2407.08634 (Table 2),,paper (not fetched)
+rtmw,usyd-community/vitpose-plus-base,"COCO keypoint AP (body only, no hands/face)","81.1 (family best, test-dev)",https://huggingface.co/usyd-community/vitpose-plus-base,It obtains 81.1 AP on MS COCO Keypoint test-dev set,verified in card
+rtmw,facebook/sapiens2-pose-0.4b,licence,Sapiens2 licence (not a standard free licence),https://huggingface.co/facebook/sapiens2-pose-0.4b,license_name: sapiens2-license,verified in card
