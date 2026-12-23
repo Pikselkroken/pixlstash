@@ -1,11 +1,12 @@
 {
-  "at": "2026-12-23T11:41:20.446Z",
-  "cause": "the question was approved and the first ten ideas filed",
+  "at": "2026-12-23T11:43:23.074Z",
+  "cause": "after 11 was filed",
   "order": [
     "1-survey-newer-replacements-for-every-buil",
     "2-replace-the-clip-vit-b-32-picture-model",
     "3-replace-the-minilm-text-model-used-for-d",
     "4-replace-the-wd-convnext-tagger-with-a-ne",
+    "11-replace-several-built-in-models-with-one",
     "8-replace-the-insightface-buffalo-l-face-m",
     "5-replace-florence-2-base-with-a-newer-sma",
     "7-replace-the-laion-aesthetic-scorer-with",
@@ -18,9 +19,9 @@
       "impact": 2,
       "odds": 3,
       "time": 2,
-      "line": "Cheap, and it names the candidates every other test needs, with one rate-limited round of web lookups instead of ten.",
+      "line": "Cheap, and it names the candidates every other test needs, with one rate-limited round of web lookups instead of eleven.",
       "why": {
-        "impact": "It decides nothing alone but points every later test at the right candidates.",
+        "impact": "It decides nothing alone but points every later test at the right candidates, including shared models for 11.",
         "odds": "A table of candidates is almost sure to come out, even if some rows say none exists.",
         "time": "A paced lookup script over about fifteen models takes a few hours.",
         "path": "Every per-model test picks its candidates from it."
@@ -35,7 +36,7 @@
         "impact": "Picture search, prompt match, the smart score and the aesthetic score all depend on it.",
         "odds": "SigLIP 2 and MobileCLIP 2 beat B/32 by wide margins on public search benchmarks.",
         "time": "Embedding a test set with two or three models and scoring queries is a same-day run.",
-        "path": "The aesthetic scorer test (7) waits for it."
+        "path": "The aesthetic scorer test (7) waits for it, and its baseline numbers serve the shared-model test (11)."
       }
     },
     "3-replace-the-minilm-text-model-used-for-d": {
@@ -59,7 +60,19 @@
         "impact": "Every picture's tags come from it.",
         "odds": "Larger WD v3 variants exist, but a clearly better tagger at similar speed is not certain.",
         "time": "Tagging a labelled set with two or three taggers is a same-day run.",
-        "path": "Nothing waits for it."
+        "path": "Its tag baseline serves the shared-model test (11)."
+      }
+    },
+    "11-replace-several-built-in-models-with-one": {
+      "impact": 3,
+      "odds": 2,
+      "time": 3,
+      "line": "Largest possible gain, but it needs every job to hold up at once, and is best run after the CLIP and tagger baselines exist.",
+      "why": {
+        "impact": "Collapsing search, tagging and scoring onto one model would cut downloads, passes over each picture and upkeep.",
+        "odds": "Shared encoders like SigLIP 2 and DINOv3 are strong, but matching a dedicated tagger usually needs a trained head.",
+        "time": "Fitting tag and score heads on a shared encoder and measuring every job takes more than a day.",
+        "path": "Reuses the baselines from 2 and 4, so it comes after them."
       }
     },
     "8-replace-the-insightface-buffalo-l-face-m": {
@@ -136,5 +149,13 @@
     }
   },
   "pinned": {},
-  "moved": {}
+  "moved": {
+    "11-replace-several-built-in-models-with-one": 6,
+    "8-replace-the-insightface-buffalo-l-face-m": -1,
+    "5-replace-florence-2-base-with-a-newer-sma": -1,
+    "7-replace-the-laion-aesthetic-scorer-with": -1,
+    "9-replace-the-bisenet-face-parser-used-for": -1,
+    "6-check-whether-joycaption-has-a-newer-or": -1,
+    "10-replace-the-studio-depth-segmentation-an": -1
+  }
 }
