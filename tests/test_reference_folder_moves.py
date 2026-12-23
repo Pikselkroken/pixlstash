@@ -36,6 +36,8 @@ from pixlstash.db_models.operation import Operation
 from pixlstash.server import Server
 from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services import move_reconciliation_service
+from pixlstash.services.scrapheap_service import remove_picture_files
+from pixlstash.task_runner import TaskCancelledError
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     ImageUtils,
@@ -346,6 +348,146 @@ def test_moved_file_keeps_its_picture(server, tmp_path):
     assert after[0].original_file_name == "final_042.png", (
         "a renamed file must not keep downloading under its old name"
     )
+
+
+def test_a_file_saved_over_after_indexing_keeps_its_picture_when_moved(
+    server, monkeypatch, tmp_path
+):
+    """A move is paired by the stored hash and size, so the scan after the
+    watcher reports an edited file stores that file's new hash, and the
+    file's next move is still followed."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    original = _make_image(os.path.join(folder_dir, "edited.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    [indexed] = _pictures(server, folder_dir)
+    _mark(server, indexed.id, "keepme")
+
+    _make_image(original, (200, 40, 90), size=64)
+    finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
+    monkeypatch.setitem(
+        server.vault._planner_work_finders, TaskType.REFERENCE_FOLDER_SCAN, finder
+    )
+    server.vault._on_reference_folder_fs_changed(folder_id, {original})
+    task = finder.find_task()
+    assert isinstance(task, ReferenceFolderScanTask), task
+    assert task.params["folder_id"] == folder_id
+    task._run_task()
+
+    moved_to = os.path.join(folder_dir, "final", "edited.png")
+    os.makedirs(os.path.dirname(moved_to))
+    os.rename(original, moved_to)
+    _run_scan(server, folder_id, folder_dir)
+
+    [after] = _pictures(server, folder_dir)
+    assert after.description == "keepme", "the edited file's row was deleted"
+    assert after.file_path == moved_to
+
+
+def test_changed_files_a_scan_did_not_read_go_to_the_next_scan(
+    server, monkeypatch, tmp_path
+):
+    """A scan that stops before it reads the reported files (here, one dropped
+    before submission) hands them back, so the folder's next scan hashes them."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    edited = _make_image(os.path.join(folder_dir, "edited.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
+    monkeypatch.setitem(
+        server.vault._planner_work_finders, TaskType.REFERENCE_FOLDER_SCAN, finder
+    )
+    server.vault._on_reference_folder_fs_changed(folder_id, {edited})
+    dropped = finder.find_task()
+    assert dropped.params["folder_id"] == folder_id
+    finder.on_task_complete(dropped, TaskCancelledError("dropped before submission"))
+
+    retried = finder.find_task()
+    assert retried.params["folder_id"] == folder_id
+    assert retried.changed_paths == {edited}, "the reported file was forgotten"
+    # Run it, so the module's later tests do not find this folder due.
+    retried._run_task()
+
+
+@pytest.mark.parametrize("unreadable", ["file", "folder"])
+def test_a_changed_file_that_could_not_be_read_is_hashed_at_the_next_scan(
+    server, monkeypatch, tmp_path, unreadable
+):
+    """A reported file the scan fails to read (held open by another program,
+    say), or whose folder it cannot list, goes back to the finder, so the
+    folder's next scan stores its hash."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    edited = _make_image(os.path.join(folder_dir, "sub", "edited.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    _make_image(edited, (200, 40, 90), size=64)
+    finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
+    monkeypatch.setitem(
+        server.vault._planner_work_finders, TaskType.REFERENCE_FOLDER_SCAN, finder
+    )
+    server.vault._on_reference_folder_fs_changed(folder_id, {edited})
+    task = finder.find_task()
+
+    def in_use(path):
+        raise PermissionError(13, "in use by another process", path)
+
+    if unreadable == "file":
+        with monkeypatch.context() as m:
+            m.setattr(ImageUtils, "calculate_hash_from_file_path", in_use)
+            task._run_task()
+    else:
+        os.chmod(os.path.dirname(edited), 0o000)
+        try:
+            task._run_task()
+        finally:
+            os.chmod(os.path.dirname(edited), 0o755)
+    finder.on_task_complete(task, None)
+
+    # A later event makes the folder due again; it reports no file itself.
+    server.vault._on_reference_folder_fs_changed(folder_id, ())
+    retried = finder.find_task()
+    assert retried.params["folder_id"] == folder_id
+    retried._run_task()
+
+    [after] = _pictures(server, folder_dir)
+    assert after.pixel_sha == ImageUtils.calculate_hash_from_file_path(edited), (
+        "the file that could not be read was never hashed again"
+    )
+
+
+def test_a_file_saved_over_a_binned_picture_is_kept_by_delete_forever(server, tmp_path):
+    """Delete forever removes a reference-folder file only while it matches
+    the hash its row stores, so a binned picture keeps the hash it was binned
+    with when the watcher reports its file changed."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    original = _make_image(os.path.join(folder_dir, "binned.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    [indexed] = _pictures(server, folder_dir)
+
+    def _scrapheap(session: Session):
+        pic = session.get(Picture, indexed.id)
+        pic.deleted = True
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_scrapheap)
+    _make_image(original, (200, 40, 90), size=64)
+    ReferenceFolderScanTask(
+        database=server.vault.db,
+        folder_id=folder_id,
+        folder_path=folder_dir,
+        resolved_path=folder_dir,
+        changed_paths=frozenset({original}),
+    )._run_task()
+
+    [binned] = _pictures(server, folder_dir)
+    remove_picture_files(
+        server.vault.db.image_root,
+        [(binned.id, binned.file_path, False, binned.pixel_sha)],
+        reference_roots=(folder_dir,),
+    )
+    assert os.path.exists(original), "the file saved over a binned one was deleted"
 
 
 def test_deleted_file_is_still_removed(server, tmp_path):

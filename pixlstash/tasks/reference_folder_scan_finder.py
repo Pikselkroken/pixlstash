@@ -8,7 +8,9 @@ row, so its schedule lives on this finder rather than in a column.
 """
 
 import os
+import threading
 import time
+from collections.abc import Collection
 
 from sqlmodel import Session, select
 
@@ -79,11 +81,34 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         self._root_scanned_once = False
         # When the import gate last said no, and when to ask it again.
         self._gate_retry_at: float | None = None
+        # Files the watcher saw change, per folder id (None for the root),
+        # until that folder's next scan takes them. Written from the watcher's
+        # timer threads, read from the planner's.
+        self._changed_files: dict[int | None, set[str]] = {}
+        self._changed_files_lock = threading.Lock()
 
     def mark_root_due(self) -> None:
         """Ask for the library root to be rescanned on the next planning cycle."""
         self._root_last_scanned = None
         self._gate_retry_at = None
+
+    def note_changed_files(self, folder_id: int | None, paths: Collection[str]) -> None:
+        """Hand *paths*, files the watcher saw change, to the next scan of
+        *folder_id*, which hashes the indexed ones again."""
+        with self._changed_files_lock:
+            self._changed_files.setdefault(folder_id, set()).update(paths)
+
+    def _take_changed_files(self, folder_id: int | None) -> frozenset[str]:
+        with self._changed_files_lock:
+            return frozenset(self._changed_files.pop(folder_id, ()))
+
+    def on_task_complete(self, task, error) -> None:
+        """Keep the changed files a scan did not read (it was skipped, found
+        the folder unreachable, failed, never ran or could not read the file)
+        for the folder's next scan."""
+        if task.changed_paths:
+            self.note_changed_files(task.params["folder_id"], task.changed_paths)
+        super().on_task_complete(task, error)
 
     def root_scan_complete(self) -> bool:
         """Whether the library root has been scanned at least once since boot.
@@ -173,6 +198,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
                     for other in folders
                     if other.id != rf.id
                 ),
+                changed_paths=self._take_changed_files(rf.id),
             )
 
         return self._root_task(folders, now)
@@ -210,6 +236,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             ),
             on_root_scanned=self._note_root_scanned,
             on_root_skipped=self.mark_root_due,
+            changed_paths=self._take_changed_files(None),
         )
 
     def _mark_mount_error(self, folder_id: int) -> None:

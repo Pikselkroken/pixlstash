@@ -7175,6 +7175,22 @@ and updates `file_path` on the existing row instead.
 - **Confirmation stops at the size.** Import de-dup follows a candidate match
   with a full-byte hash of *both* sides; here one side is a file that no longer
   exists, so the stored columns are all there is to compare.
+- **A file saved over after indexing is hashed again when the watcher reports
+  it.** An edited file keeps its path, so the scan has no other reason to read
+  it, and its next move would pair with nothing and cost the row.
+  `ReferenceFolderWatcher` hands the changed paths to
+  `Vault._on_reference_folder_fs_changed`, which passes them to
+  `ReferenceFolderScanFinder.note_changed_files`; the folder's next scan
+  (`_rehash_changed_files`) hashes each reported indexed file and stores its
+  new `pixel_sha` and `size_bytes` before matching. Only reported files are
+  read, so an edit made while the server was off is not seen. A scan that stops
+  before reading them (skipped at its start, folder unreachable, failed or never
+  run) hands them back through `on_task_complete` for the folder's next scan,
+  and so does a scan for each file it could not read or whose subfolder it did
+  not enter.
+  A row in the scrapheap is left alone, checked at the write: Delete forever
+  removes a reference-folder file only while it matches the row's `pixel_sha`,
+  so a file saved over a binned one is kept.
 - **Every thumbnail lives in `image_root/.pixlstash-thumbnails/` (#1164).**
   `ImageUtils.get_thumbnail_path` names it `<stem>_<sha256(stored file_path)[:16]>_thumb.webp`
   for managed and reference pictures alike; the hash is of the STORED path
