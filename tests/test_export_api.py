@@ -25,9 +25,11 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils import watermark as watermark_utils
+from pixlstash.utils.service import export_utils
 from pixlstash.utils.service.export_utils import (
     ExportUtils,
     safe_archive_stem,
+    _FolderSink,
     _unique_export_stem,
 )
 from tests.utils import (
@@ -768,6 +770,38 @@ def test_safe_archive_stem_preserves_legitimate_names():
     assert safe_archive_stem("café shot", "fb") == "café shot"
     assert safe_archive_stem("日本語", "fb") == "日本語"
     assert safe_archive_stem("a-b_c.1", "fb") == "a-b_c.1"
+
+
+def test_export_to_folder_writes_caption_files_with_lf_like_the_zip(
+    tmp_path, monkeypatch
+):
+    """A caption file is byte-for-byte the same in a folder as in a ZIP.
+
+    The ZIP stores the text as given, with ``\n``. Text mode on Windows turns
+    every ``\n`` into ``\r\n`` unless the write asks for no translation, so
+    the folder export and the training dataset wrote CRLF there. The patched
+    ``open`` does what Windows does, so this fails on every platform.
+    """
+    real_open = open
+
+    def windows_open(file, mode="r", *args, newline=None, **kwargs):
+        if "b" in mode:
+            return real_open(file, mode, *args, **kwargs)
+        return real_open(
+            file, mode, *args, newline="\r\n" if newline is None else newline, **kwargs
+        )
+
+    monkeypatch.setattr(export_utils, "open", windows_open, raising=False)
+    caption = "a red bicycle\nleaning on a wall\n"
+    with _FolderSink(str(tmp_path)) as sink:
+        sink.writestr("bike.txt", caption)
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("bike.txt", caption)
+    with zipfile.ZipFile(buffer) as archive:
+        from_zip = archive.read("bike.txt")
+
+    assert (tmp_path / "bike.txt").read_bytes() == from_zip == caption.encode()
 
 
 # The MS-DOS device names Win32 resolves ahead of the filesystem. Only the
