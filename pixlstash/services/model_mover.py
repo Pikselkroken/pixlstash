@@ -435,16 +435,22 @@ def file_signature(path: str) -> Optional[tuple[int, int, int, int]]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
-# Not on Windows, where ``os.link`` cannot take the argument at all.
-_NO_FOLLOW_LINK = (
-    {"follow_symlinks": False} if os.link in os.supports_follow_symlinks else {}
-)
+def _no_follow_link() -> dict:
+    """The ``os.link`` arguments that keep it from following a link.
+
+    Windows cannot take ``follow_symlinks`` at all: passing it raises
+    ``NotImplementedError``. It does not follow a link there anyway. Checked at
+    call time, so a test can stand in for Windows.
+    """
+    if os.link in os.supports_follow_symlinks:
+        return {"follow_symlinks": False}
+    return {}
 
 
-def _same_file(
+def same_file(
     found: Optional[tuple[int, int, int, int]], copied: tuple[int, int, int, int]
 ) -> bool:
-    """Whether the file taken aside is the one that was copied.
+    """Whether a file that was renamed, *found*, is the one signed as *copied*.
 
     On Windows a FAT or exFAT volume numbers a file by its directory entry, so
     the rename itself changes ``st_ino``; there the device, size and mtime
@@ -480,7 +486,7 @@ def unlink_source(
     file that does not match goes back under its own name if that is still
     free, and otherwise stays at the private name with an error naming it. The
     identity is checked by name first as well, so on Windows, where the check
-    after the rename cannot use the inode (:func:`_same_file`), a replacement
+    after the rename cannot use the inode (:func:`same_file`), a replacement
     made before the rename is still caught.
     What this cannot see is a writer that already holds the file open and
     writes after the check: the name is the only handle we have on it.
@@ -506,7 +512,7 @@ def unlink_source(
             exc_info=True,
         )
         return False
-    if _same_file(file_signature(aside), copied):
+    if same_file(file_signature(aside), copied):
         try:
             os.unlink(aside)
             return True
@@ -519,7 +525,7 @@ def unlink_source(
     try:
         # ``os.link`` never replaces a name, so a file written to the source
         # name since the rename keeps it.
-        os.link(aside, source_path, **_NO_FOLLOW_LINK)
+        os.link(aside, source_path, **_no_follow_link())
     except OSError:
         logger.debug(
             "Could not link %s back to %s; renaming it back instead.",
@@ -787,7 +793,7 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
             raise _destination_taken(destination_path) from exc
         return False
     try:
-        os.link(temporary_path, destination_path, **_NO_FOLLOW_LINK)
+        os.link(temporary_path, destination_path, **_no_follow_link())
         return True
     except FileExistsError as exc:
         raise _destination_taken(destination_path) from exc
