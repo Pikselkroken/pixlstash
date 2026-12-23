@@ -458,24 +458,6 @@ class _CaseFoldingOs:
         return getattr(os, name)
 
 
-class _WindowsOs:
-    """``os`` with Windows path rules, swapped in as ``_CaseFoldingOs`` is."""
-
-    path = ntpath
-    sep = ntpath.sep
-
-    def __getattr__(self, name):
-        return getattr(os, name)
-
-
-def _use_windows_paths(monkeypatch):
-    """Let `reference_folder_validator` read paths as it does on Windows."""
-    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
-    monkeypatch.setattr(
-        reference_folder_validator, "plain_path", strip_windows_namespace
-    )
-
-
 def test_has_hidden_component_answers_for_the_root_and_for_outside_it():
     """#1194 review. The helper decides which picture rows a reference-folder
     scan *keeps* instead of hard-deleting, so both of `relpath`'s non-name
@@ -530,16 +512,59 @@ def test_canonical_path_folds_case_where_the_filesystem_does(tmp_path, monkeypat
     assert canonical_path(str(real)) == canonical_path(shouted)
 
 
-def test_canonical_path_drops_an_extended_prefix_the_caller_wrote(monkeypatch):
+class _WindowsOsPath:
+    r"""``ntpath``, with a ``realpath`` that reads nothing from disk.
+
+    Windows' ``realpath`` keeps a ``\\?\`` prefix the caller wrote, and so does
+    ``normpath``. The real one would open the path: on a Windows runner a share
+    name becomes a network lookup.
+    """
+
+    realpath = staticmethod(ntpath.normpath)
+
+    def __getattr__(self, name):
+        return getattr(ntpath, name)
+
+
+class _WindowsOs:
+    """``os`` with Windows' path rules, for the validator module alone.
+
+    Swapped in for the module's own ``os`` name, for the reason
+    :class:`_CaseFoldingOs` gives.
+    """
+
+    path = _WindowsOsPath()
+    sep = "\\"
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+@pytest.fixture
+def windows_validator(monkeypatch):
+    """The validator on Windows path rules, with the Windows blocklist.
+
+    ``plain_path`` is given its Windows answer, ``strip_windows_namespace``,
+    because it asks ``os.name``, and that is one value for the whole process.
+    """
+    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+    monkeypatch.setattr(
+        reference_folder_validator, "plain_path", strip_windows_namespace
+    )
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: reference_folder_validator._WINDOWS_BLOCKLIST,
+    )
+
+
+def test_canonical_path_drops_an_extended_prefix_the_caller_wrote(windows_validator):
     """A link's target and each library folder are compared through
     `canonical_path`, and Windows `realpath` keeps a ``\\\\?\\`` prefix the
     caller wrote. Kept, ``\\\\?\\C:\\Library`` and ``C:\\Library`` lie on two
     different drives to `commonpath`, so a link from a reference folder into
     the library is not refused.
     """
-
-    _use_windows_paths(monkeypatch)
-
     assert canonical_path("\\\\?\\C:\\Library\\x.png") == canonical_path(
         "C:\\Library\\x.png"
     )
@@ -549,30 +574,25 @@ def test_canonical_path_drops_an_extended_prefix_the_caller_wrote(monkeypatch):
     )
 
 
-def test_a_picture_on_a_volume_guid_path_is_not_refused(monkeypatch):
+def test_a_picture_on_a_volume_guid_path_is_not_refused(windows_validator):
     """Wrong if `canonical_path` drops the prefix of a volume GUID path (a
     volume mounted without a drive letter): ``Volume{...}\\Photos\\a.jpg`` is
     relative, and every picture in such a reference folder is refused as
     "Path must be absolute."
     """
-    from pixlstash.utils import reference_folder_validator
-
-    _use_windows_paths(monkeypatch)
-
     path = "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Photos\\a.jpg"
     assert reference_folder_validator.reference_link_refusal(path, []) is None
 
 
 @pytest.mark.parametrize("drive", ["\\\\?\\E:", "E:\\"])
-def test_a_bare_drive_contains_a_reference_folder_on_it(server, monkeypatch, drive):
+def test_a_bare_drive_contains_a_reference_folder_on_it(
+    server, windows_validator, drive
+):
     """A whole drive and ``\\\\?\\E:\\Photos`` are compared in one spelling, so
     the registered folder is found inside the drive. Wrong if `canonical_path`
     drops the prefix of one and keeps it on the other, or if the drive's own
     ``\\`` gets a second separator behind it.
     """
-    from pixlstash.utils import reference_folder_validator
-
-    _use_windows_paths(monkeypatch)
     _add_reference_folder(server, "\\\\?\\E:\\Photos")
 
     def _conflict(session):
@@ -583,6 +603,120 @@ def test_a_bare_drive_contains_a_reference_folder_on_it(server, monkeypatch, dri
     assert server.vault.db.run_task(_conflict) == (
         "An existing reference folder is inside this path: \\\\?\\E:\\Photos"
     )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "\\\\?\\C:\\Windows\\System32",
+        "//?/c:/program files/App",
+        "\\\\.\\C:\\Windows",
+    ],
+)
+def test_the_windows_blocklist_refuses_a_system_folder_behind_a_namespace_prefix(
+    path, windows_validator
+):
+    r"""Wrong if ``\\?\C:\Windows`` passes: it names ``C:\Windows``, and the
+    route behind the check goes on to list, scan or write there."""
+    assert validate_reference_folder_path(path) is not None
+
+
+@pytest.mark.parametrize(
+    "path", ["\\\\?\\C:\\Pictures", "\\\\.\\C:\\Pictures", "\\\\?\\C:\\Windows2"]
+)
+def test_the_windows_blocklist_accepts_an_ordinary_folder_behind_a_namespace_prefix(
+    path, windows_validator
+):
+    """The prefix is not itself a refusal, nor a reason to match a neighbour."""
+    assert validate_reference_folder_path(path) is None
+
+
+@pytest.mark.parametrize(
+    "prefixed, plain",
+    [
+        ("\\\\?\\C:\\Photos", "C:\\Photos"),
+        ("\\\\.\\c:\\photos", "C:\\Photos"),
+        ("\\\\?\\UNC\\nas.invalid\\photos", "\\\\nas.invalid\\photos"),
+        ("\\\\.\\UNC\\nas.invalid\\photos", "\\\\nas.invalid\\photos"),
+        ("//./unc/nas.invalid/photos", "\\\\NAS.invalid\\Photos"),
+    ],
+)
+def test_canonical_path_reads_a_namespace_prefix_as_the_folder_it_names(
+    prefixed, plain, windows_validator
+):
+    r"""Wrong if ``\\?\C:\Photos`` and ``C:\Photos`` compare unequal: a second
+    reference folder over the same files, or one inside the data folder, is
+    then accepted as free. A share is compared as a string while it is offline,
+    so ``\\.\UNC\nas\photos`` must come out as ``\\nas\photos`` too."""
+    assert canonical_path(prefixed) == canonical_path(plain)
+
+
+@pytest.mark.parametrize(
+    "prefixed, plain",
+    [
+        ("\\\\?\\C:\\Photos2", "C:\\Photos"),
+        ("\\\\?\\D:\\Photos", "C:\\Photos"),
+        ("\\\\?\\UNC\\nas.invalid\\other", "\\\\nas.invalid\\photos"),
+        (
+            "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Photos",
+            "C:\\Photos",
+        ),
+    ],
+)
+def test_canonical_path_keeps_a_different_folder_behind_a_prefix_different(
+    prefixed, plain, windows_validator
+):
+    """Over-matching control: dropping the prefix must not make two folders
+    one. A volume GUID path has no plain spelling, so it stays as given."""
+    assert canonical_path(prefixed) != canonical_path(plain)
+
+
+class _StoredFolders:
+    """A session holding *folders* as reference folder rows, and nothing else."""
+
+    def __init__(self, *folders: str):
+        self._rows = [
+            ReferenceFolder(id=index, folder=folder)
+            for index, folder in enumerate(folders, start=1)
+        ]
+
+    def exec(self, _statement):
+        return types.SimpleNamespace(all=lambda: list(self._rows))
+
+
+@pytest.mark.parametrize(
+    "candidate, refusal",
+    [
+        ("\\\\?\\C:\\Photos", "already exists"),
+        ("\\\\?\\C:\\Photos\\Trips", "inside an existing"),
+        ("\\\\.\\C:\\Archive", "is inside this path"),
+        ("\\\\?\\UNC\\nas.invalid\\share\\in", "inside an existing"),
+    ],
+)
+def test_a_prefixed_new_folder_conflicts_with_a_plain_stored_one(
+    candidate, refusal, windows_validator
+):
+    r"""Wrong if ``\\?\C:\Photos\Trips`` is accepted next to a stored
+    ``C:\Photos``: two scans then index the same files, each believing it owns
+    them."""
+    session = _StoredFolders(
+        "C:\\Photos", "C:\\Archive\\2020", "\\\\nas.invalid\\share"
+    )
+    error = reference_folder_validator.validate_reference_folder_conflicts(
+        session, candidate, ""
+    )
+    assert error is not None and refusal in error
+
+
+def test_a_prefixed_new_folder_conflicts_with_the_plain_data_folder(
+    windows_validator,
+):
+    """The same through the library's own folder, in both directions."""
+    validate = reference_folder_validator.validate_reference_folder_conflicts
+    session = _StoredFolders()
+    assert validate(session, "\\\\?\\C:\\Lib\\in", "C:\\Lib") is not None
+    assert validate(session, "\\\\?\\C:\\Data", "C:\\Data\\Lib") is not None
+    assert validate(session, "\\\\?\\C:\\Library", "C:\\Lib") is None
 
 
 # ---------------------------------------------------------------------------
@@ -1158,11 +1292,13 @@ def test_reference_root_still_accepts_an_ordinary_folder_and_its_children(tmp_pa
         "c:/users/",
         "C:/Users\\",
         "\\\\?\\c:\\USERS",
+        "\\\\.\\C:\\Users",
         # Admin shares of this machine are the drive itself.
         "\\\\localhost\\C$",
         "\\\\127.0.0.1\\c$\\",
         "\\\\127.0.0.2\\c$",
         "\\\\?\\UNC\\localhost\\c$",
+        "\\\\.\\UNC\\localhost\\c$\\Users",
         "\\\\LOCALHOST\\c$\\Users",
         "//localhost/c$/users/",
         # Windows drops trailing dots and spaces from a name.
@@ -1187,6 +1323,7 @@ def test_reference_root_refuses_the_windows_system_drive_and_its_users(path):
         "\\\\nas\\photos\\",
         "//nas/photos",
         "\\\\?\\UNC\\nas\\photos",
+        "\\\\.\\UNC\\nas\\photos",
         "C:\\Users\\me",
         "C:\\Photos",
         "D:\\Users",

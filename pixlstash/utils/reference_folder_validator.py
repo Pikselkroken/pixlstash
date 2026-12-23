@@ -16,6 +16,7 @@ from pixlstash.utils.path_utils import (
     open_within,
     plain_path,
     real_path,
+    strip_windows_namespace,
 )
 
 if TYPE_CHECKING:
@@ -127,7 +128,8 @@ def canonical_path(path: str) -> str:
     registered root - the overlap this function exists to catch, reached by
     spelling instead of by symlink. It is identity on POSIX, so the gate cannot
     see the difference, which is exactly why it is applied unconditionally
-    rather than per-platform.
+    rather than per-platform. A Windows ``\\\\?\\`` prefix is dropped for the
+    same reason: ``\\\\?\\C:\\Photos`` is ``C:\\Photos`` spelled another way.
 
     Comparison only. The value is never stored or shown: a row keeps the real
     case so the scan walks the directory the owner named, and every refusal
@@ -284,11 +286,7 @@ def whole_disk_refusal(
         if norm in {pathmod.normcase(c) for c in _CONTAINER_ROOTS}:
             return _CONTAINER_REFUSAL
         return None
-    # `normcase` has lowered the prefix too.
-    if norm.startswith("\\\\?\\unc\\"):
-        norm = "\\\\" + norm[len("\\\\?\\unc\\") :]
-    elif norm.startswith(("\\\\?\\", "\\\\.\\")):
-        norm = norm[len("\\\\?\\") :]
+    norm = strip_windows_namespace(norm)
     # Windows drops trailing dots and spaces from a name: `Users.` is `Users`.
     norm = "\\".join(part.rstrip(". ") or part for part in norm.split("\\"))
     drive, tail = ntpath.splitdrive(norm)
