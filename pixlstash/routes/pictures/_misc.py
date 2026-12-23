@@ -68,6 +68,7 @@ from pixlstash.utils.query.predicate_filter import (
     numeric_id,
 )
 
+from pixlstash.routes._helpers import picture_path_for
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
@@ -193,7 +194,7 @@ class PictureWorkflowResponse(BaseModel):
     variants: list[PictureWorkflowVariant]
 
 
-def _embedded_loras(server, pic_id: int) -> list[dict] | None:
+def _embedded_loras(server, request: Request, pic_id: int) -> list[dict] | None:
     """The LoRA loaders in *pic_id*'s own ``prompt`` chunk, along the model path.
 
     The API chunk only: rebuilding an editor graph needs ComfyUI's node
@@ -203,11 +204,7 @@ def _embedded_loras(server, pic_id: int) -> list[dict] | None:
     pics = server.vault.db.run_immediate_read_task(
         Picture.find, id=pic_id, select_fields=["id", "file_path"]
     )
-    path = (
-        ImageUtils.resolve_picture_path(server.vault.image_root, pics[0].file_path)
-        if pics
-        else None
-    )
+    path = picture_path_for(server.vault, request, pics[0].file_path) if pics else None
     if not path:
         return None
     try:
@@ -529,7 +526,7 @@ def register_routes(router, server):
                 {
                     "picture_count": len(ids),
                     "example_picture_id": max(ids),
-                    "loras": _embedded_loras(server, max(ids)),
+                    "loras": _embedded_loras(server, request, max(ids)),
                 }
                 for ids in variants.values()
             ]
@@ -1109,7 +1106,7 @@ def register_routes(router, server):
         summary="Open picture location",
         description=(
             "Opens the containing folder of a picture in the OS file manager, "
-            "the file selected on Windows and macOS."
+            "the file selected where the file manager can."
         ),
         response_model=OpenLocationResponse,
     )

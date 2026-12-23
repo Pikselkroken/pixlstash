@@ -1,5 +1,6 @@
 import re
 import sys
+import unicodedata
 
 from fastapi import (
     HTTPException,
@@ -67,6 +68,29 @@ class PictureMetadataResponse(BaseModel):
     score: Optional[int] = None
     likeness_score: Optional[float] = None
     text_match: bool = False
+
+
+# What separates two words of a search query for the tag match: whitespace,
+# and the commas, semicolons and slashes people type between words, in the
+# forms other scripts and keyboards type them: the Arabic comma and semicolon,
+# the ideographic comma, and the full-width, half-width and small forms.
+_QUERY_WORD_SEPARATORS = re.compile(
+    "[\\s,;/\u060c\u061b\u3001\ufe50\ufe51\ufe54\uff0c\uff0f\uff1b\uff64]+"
+)
+
+
+def _trim_punctuation(token: str) -> str:
+    """Return ``token`` without the punctuation at its start and end.
+
+    Punctuation inside the word ("x-ray", "it's") and symbols such as emoji
+    stay, so the word still matches a tag written that way.
+    """
+    start, end = 0, len(token)
+    while start < end and unicodedata.category(token[start]).startswith("P"):
+        start += 1
+    while end > start and unicodedata.category(token[end - 1]).startswith("P"):
+        end -= 1
+    return token[start:end]
 
 
 def find_pictures_by_text(
@@ -451,7 +475,19 @@ def find_pictures_by_text(
             response.headers[SEARCH_MODELS_HEADER] = search_models_state
 
     def find_by_text(session, query, offset, limit):
-        words = re.findall(r"\b\w+\b", query.lower())
+        # Split on whitespace, as the tag match splits the tags, and on the
+        # separators between words ("woman,beach"), then trim the punctuation
+        # around each word. Split on all punctuation, "x-ray" and "it's" no
+        # longer match their own tag and an emoji is no word at all; untrimmed,
+        # "cat," no longer matches "cat".
+        words = [
+            word
+            for word in (
+                _trim_punctuation(token)
+                for token in _QUERY_WORD_SEPARATORS.split(query.lower())
+            )
+            if word
+        ]
         semantic_offset = 0 if sort_mech else offset
         semantic_limit = sys.maxsize if sort_mech else limit
         candidate_size = len(candidate_ids) if candidate_ids else None

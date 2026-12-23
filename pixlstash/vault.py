@@ -10,7 +10,7 @@ import numpy as np
 
 from functools import partial
 from pathlib import Path
-from typing import Collection, Optional
+from typing import BinaryIO, Collection, Optional
 from concurrent.futures import Future
 
 from sqlmodel import Session, select
@@ -112,7 +112,13 @@ from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
 from pixlstash.hub.registry import VAULT_FILENAME
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
-from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
+from pixlstash.utils.path_utils import (
+    LibraryRootsUnavailable,
+    is_within,
+    lexically_within,
+    open_within,
+    real_path,
+)
 from pixlstash.utils.reference_folder_validator import validate_reference_root
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
     MissingSavedRecipeWorkflowFinder,
@@ -1214,11 +1220,12 @@ class Vault:
         a derivative from it. A relative path is joined to ``image_root``; the
         result, with ``..`` collapsed, must lie under
         :meth:`library_picture_roots` by its spelling (:func:`lexically_within`).
-        Symlinks in the path are not followed: one the owner made inside a root
-        is served, by design (§13, "Stored path containment"). Anything else
-        answers ``None``, which every caller already reads as a missing
-        source. So does a list that cannot be read: for an allowlist an
-        unknown answer refuses.
+        Symlinks in the path are not followed: one the owner made is served to
+        the owner, by design (§13, "Stored path containment"); a share link's
+        recipient reads through :meth:`open_contained_picture` and
+        :meth:`contained_picture_path`. Anything else answers ``None``, which
+        every caller already reads as a missing source. So does a list that
+        cannot be read: for an allowlist an unknown answer refuses.
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
@@ -1248,6 +1255,73 @@ class Vault:
             "Refusing picture %s: it resolves outside the library and its reference folders",
             stored_path,
         )
+        return None
+
+    def open_contained_picture(self, stored_path: Optional[str]) -> BinaryIO:
+        """Open a stored picture for a share link's recipient.
+
+        :meth:`library_picture_path` with every link in the path resolved: the
+        file must lie inside one of :meth:`library_picture_roots` (a reference
+        picture inside one of :meth:`reference_folder_roots`), each resolved
+        too, or nothing is opened. :func:`open_within` opens it, so a link
+        swapped in after the check fails the open, and what is read from the
+        handle is the file that was checked.
+
+        Raises:
+            OSError: The path is not one of this library's pictures, leads
+                outside every root, or cannot be opened.
+        """
+        path = self.library_picture_path(stored_path)
+        if path is None:
+            raise FileNotFoundError(f"{stored_path} is not a picture of this library")
+        folder = self._root_holding_target(path)
+        if folder is None:
+            raise OSError(
+                f"{stored_path} leads to {real_path(path)}, outside the library"
+            )
+        return open_within(path, folder)
+
+    def contained_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
+        """:meth:`library_picture_path` for a share link's recipient.
+
+        Also ``None`` when, with every link in the path resolved, the file lies
+        outside every one of :meth:`library_picture_roots` (for a reference
+        picture, every one of :meth:`reference_folder_roots`), each resolved too.
+        For a route that reads the file by path to build something from it (a
+        thumbnail, a crop, its metadata); the original's bytes are sent through
+        :meth:`open_contained_picture`. A missing file inside the library still
+        answers its path, so an offline drive keeps its cached thumbnails.
+        """
+        path = self.library_picture_path(stored_path)
+        if path is None or self._root_holding_target(path) is not None:
+            return path
+        logger.warning(
+            "Not reading picture %s for a share link: it leads to %s, outside the library",
+            stored_path,
+            real_path(path),
+        )
+        return None
+
+    def _root_holding_target(self, path: str) -> Optional[str]:
+        """The resolved library root that holds *path* with its links resolved.
+
+        A reference picture (one outside ``image_root``) is held only by a
+        reference folder that does not hold ``image_root``, so a reference
+        picture is sent only from inside a reference folder.
+        """
+        resolved = real_path(path)
+        if lexically_within(path, (self.image_root,)):
+            folders = [real_path(root) for root in self.library_picture_roots()]
+        else:
+            library = real_path(self.image_root)
+            folders = [
+                folder
+                for folder in map(real_path, self.reference_folder_roots())
+                if not is_within(library, folder)
+            ]
+        for folder in folders:
+            if is_within(resolved, folder):
+                return folder
         return None
 
     def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
@@ -1317,7 +1391,9 @@ class Vault:
             self._on_reference_folder_fs_changed(folder_id)
         return exists
 
-    def _on_model_folder_fs_changed(self, folder_id: int) -> None:
+    def _on_model_folder_fs_changed(
+        self, folder_id: int, _paths: Collection[str]
+    ) -> None:
         """A model file in a registered model folder changed: scan it now."""
         finder = self._planner_work_finders.get(TaskType.MODEL_FOLDER_SCAN)
         if finder is None:
@@ -1326,13 +1402,16 @@ class Vault:
         if self._work_planner is not None:
             self._work_planner.wake()
 
-    def _on_reference_folder_fs_changed(self, folder_id: int | None) -> None:
+    def _on_reference_folder_fs_changed(
+        self, folder_id: int | None, paths: Collection[str] = ()
+    ) -> None:
         """Callback invoked by the filesystem watcher when a relevant file changes.
 
         Resets ``last_scanned`` to zero so the
         :class:`~pixlstash.tasks.reference_folder_scan_finder.ReferenceFolderScanFinder`
         schedules an immediate rescan, then wakes the work-planner thread.
         ``None`` is the library root, whose schedule the finder keeps itself.
+        *paths* are the files the watcher saw change, handed to that rescan.
         """
         from pixlstash.db_models.reference_folder import ReferenceFolder
 
@@ -1342,8 +1421,10 @@ class Vault:
                 rf.last_scanned = 0.0
                 session.commit()
 
+        finder = self._planner_work_finders.get(TaskType.REFERENCE_FOLDER_SCAN)
+        if finder is not None:
+            finder.note_changed_files(folder_id, paths)
         if folder_id is None:
-            finder = self._planner_work_finders.get(TaskType.REFERENCE_FOLDER_SCAN)
             if finder is not None:
                 finder.mark_root_due()
         else:
@@ -2082,6 +2163,23 @@ class Vault:
             self._pixlstash_tagger_threshold_offset = float(threshold_offset)
         if self._engine:
             self._engine.set_tagger_settings(settings)
+        # A tagger turned back on, or set up anew, may load now.
+        self.resume_tagging()
+
+    def resume_tagging(self, tagger: Optional[str] = None) -> None:
+        """End the pause a failed load put on tagging, and wake the planner.
+
+        Called when the tagger settings are saved and when a tagger's download
+        finishes, so the work starts then rather than when the pause runs out.
+
+        Args:
+            tagger: The tagger that may load now, or None for every tagger.
+        """
+        for task_type in (TaskType.TAGGER, TaskType.TAG_PREDICTION_BACKFILL):
+            finder = self._planner_work_finders.get(task_type)
+            if finder is not None:
+                finder.resume(tagger)
+        self.wake()
 
     def set_wd14_tagger_enabled(self, enabled: bool):
         self._wd14_tagger_enabled = bool(enabled)
@@ -2275,7 +2373,7 @@ class Vault:
                 session.exec(
                     update(Picture)
                     .where(Picture.id.in_(present))
-                    .values(description=sentinel)
+                    .values(description=sentinel, metadata_hash=None)
                 )
                 found.extend(present)
             session.commit()

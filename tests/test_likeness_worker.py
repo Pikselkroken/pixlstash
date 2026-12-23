@@ -15,6 +15,7 @@ from pixlstash.db_models.quality import Quality
 from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
+from pixlstash.utils.likeness.likeness_utils import BulkCandidateArrays, LikenessUtils
 from pixlstash.vault import Vault
 from sqlalchemy import delete, func
 from sqlmodel import select
@@ -346,6 +347,105 @@ def test_a_sweep_that_finds_no_pair_lets_the_likeness_finder_rest(tmp_path):
         assert finder.find_task() is None
         vault.db.run_task(drop_pairs)
         assert isinstance(finder.find_task(), LikenessTask)
+
+
+def test_a_late_copy_is_paired_with_its_original_among_unrelated_pictures(
+    tmp_path,
+):
+    """A copy added after its original and dated a year later, with each
+    quality value a little off, has an embedding and hash that pass the
+    likeness filters, so the sweep pairs it with its original however many
+    pictures lie between them in quality or date."""
+    rng = np.random.default_rng(7)
+    year = 365 * 24 * 3600.0
+
+    def unit(vector):
+        return (vector / np.linalg.norm(vector)).astype(np.float32)
+
+    def picture(name, embedding, params, phash):
+        return Picture(
+            file_path=name,
+            filename=name,
+            format="png",
+            width=64,
+            height=64,
+            image_embedding=embedding.tobytes(),
+            likeness_parameters=params.astype(np.float32).tobytes(),
+            perceptual_hash=phash,
+            size_bin_index=0,
+        )
+
+    def unrelated(i):
+        params = rng.random(len(LikenessParameter))
+        params[LikenessParameter.DATE] = rng.random() * year
+        return picture(
+            f"other_{i}.png", unit(rng.normal(size=512)), params, rng.bytes(8).hex()
+        )
+
+    original_embedding = unit(rng.normal(size=512))
+    original_params = rng.random(len(LikenessParameter))
+    original_params[LikenessParameter.DATE] = 0.0
+    original_hash = rng.bytes(8).hex()
+    # Cosine about 0.95 to the original, three of 64 hash bits flipped.
+    copy_embedding = unit(original_embedding + 0.33 * unit(rng.normal(size=512)))
+    copy_params = original_params + 0.01
+    copy_params[LikenessParameter.DATE] = year
+    copy_hash = f"{int(original_hash, 16) ^ 0b111:016x}"
+
+    def add(session, pictures):
+        session.add_all(pictures)
+        session.commit()
+        PictureLikenessQueue.enqueue(session, [p.id for p in pictures])
+        session.commit()
+        return pictures[0].id
+
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        original = picture(
+            "original.png", original_embedding, original_params, original_hash
+        )
+        others = [unrelated(i) for i in range(300)]
+        original_id = vault.db.run_task(lambda s: add(s, [original, *others]))
+        finder = MissingLikenessFinder(vault.db)
+        assert finder.find_task().run()["pairs_written"] == 0
+        assert finder.find_task() is None
+
+        copy = picture("copy.png", copy_embedding, copy_params, copy_hash)
+        copy_id = vault.db.run_task(lambda s: add(s, [copy]))
+        finder.find_task().run()
+
+        pairs = vault.db.run_task(
+            lambda s: s.exec(
+                select(PictureLikeness.picture_id_a, PictureLikeness.picture_id_b)
+            ).all()
+        )
+        assert (original_id, copy_id) in [tuple(pair) for pair in pairs]
+
+
+def test_a_picture_with_many_lookalikes_keeps_only_its_closest_pairs():
+    """A queued picture that passes the likeness filters with more than TOP_K
+    others yields only its TOP_K closest pairs, so the pairs a batch holds do
+    not grow with the number of pictures that look alike."""
+    helper = LikenessUtils(None)
+    count = helper.TOP_K + 50
+    rng = np.random.default_rng(11)
+    noise = np.linspace(0.05, 0.3, count + 1)[:, None]
+    embeddings = rng.normal(size=512) + noise * rng.normal(size=(count + 1, 512))
+    emb_norm = embeddings / np.linalg.norm(embeddings, axis=1, keepdims=True)
+    emb_norm = emb_norm.astype(np.float32)
+    ids = np.arange(1, count + 2, dtype=np.int64)
+    bulk = BulkCandidateArrays(
+        ids=ids,
+        param_matrix=np.zeros((count + 1, len(LikenessParameter)), np.float32),
+        emb_norm=emb_norm,
+        phash_vec=np.zeros(count + 1, np.uint64),
+        id_to_idx={int(pid): row for row, pid in enumerate(ids)},
+    )
+
+    pairs = helper.compute_bulk_likeness([1], bulk)
+
+    assert len(pairs) == helper.TOP_K
+    closest = ids[1:][np.argsort(-(emb_norm[1:] @ emb_norm[0]))][: helper.TOP_K]
+    assert {pair.picture_id_b for pair in pairs} == set(closest.tolist())
 
 
 def test_a_full_restore_lets_the_likeness_finder_sweep_again(tmp_path):
