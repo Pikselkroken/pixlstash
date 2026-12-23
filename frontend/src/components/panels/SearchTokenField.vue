@@ -645,10 +645,11 @@ function removeToken(token) {
   token.remove();
 }
 
-/** The ×: drop the words, the committed search and every filter at once. */
+/** The ×: drop the words, every kind of search and every filter at once. */
 function clearAll() {
   searchStore.searchInput = "";
   searchStore.searchQuery = "";
+  searchStore.clearPictureSearches();
   filters.resetFilters();
   selectionSize.value = 0;
   // The × vanishes with what it cleared, so focus goes to the field: the
