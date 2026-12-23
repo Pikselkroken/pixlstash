@@ -3618,6 +3618,7 @@ def test_the_desktop_needs_remote_access_and_a_password_for_a_network_link(
     server = SimpleNamespace(
         _server_config={"external_server_enabled": False, "require_ssl": True},
         _external_listener_password_ready=lambda: ready["password"],
+        _external_listener_error=None,
     )
     # No password is reported first: remote access will not bind without one.
     with pytest.raises(comfyui_link_service.LinkRefused) as refused:
@@ -3664,6 +3665,18 @@ def test_the_desktop_needs_remote_access_and_a_password_for_a_network_link(
     assert comfyui_link_service.link_target(
         server, "this_computer", "http://127.0.0.1:8188/"
     ) == ("http://127.0.0.1:9537", None)
+    # Another program holds the configured port: ComfyUI must not be sent there
+    # with its key, and a network link has nothing to reach.
+    server._external_listener_error = "Address already in use"
+    assert comfyui_link_service.link_target(
+        server, "this_computer", "http://127.0.0.1:8188/"
+    ) == ("http://127.0.0.1:61001", None)
+    server._server_config["require_ssl"] = True
+    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
+        comfyui_link_service.link_target(server, "local_network", "http://x:8188/")
+    assert refused.value.reason == "remote_port_unavailable"
+    assert "port 9537" in str(refused.value)
+    assert "Address already in use" in str(refused.value)
 
 
 def test_each_linked_comfyui_here_is_told_once_a_session(monkeypatch):

@@ -237,16 +237,26 @@ export function overlayMayBeAtFault(error: unknown): boolean {
 export const LIBRARY_UPGRADE_PREFIX = 'PIXLSTASH_LIBRARY_UPGRADE=';
 
 /**
- * Follows the upgrade record on one output stream. The output tail cannot: a
- * long upgrade logs enough to push the record out of it. A chunk can end inside
- * a line, so the unfinished line is kept for the next chunk, up to a length no
- * record reaches.
+ * The record the backend prints, on a line of its own, when it could not open
+ * the remote access port and serves the window only. The OS error code follows
+ * (`EADDRINUSE`). See `_bind_external_listener` in pixlstash/listeners.py.
+ */
+export const REMOTE_ACCESS_OFF_PREFIX = 'PIXLSTASH_REMOTE_ACCESS_OFF=';
+
+/**
+ * Follows the backend's records on one output stream: the upgrade record and
+ * the remote access one. The output tail cannot: a long upgrade logs enough to
+ * push the record out of it. A chunk can end inside a line, so the unfinished
+ * line is kept for the next chunk, up to a length no record reaches.
  */
 export class UpgradeMarkerReader {
   private static readonly MAX_LINE = 4096;
   private partial = '';
 
-  constructor(private readonly onChange: (upgrading: boolean) => void) {}
+  constructor(
+    private readonly onChange: (upgrading: boolean) => void,
+    private readonly onRemoteAccessOff?: (code: string) => void,
+  ) {}
 
   push(chunk: Buffer | string): void {
     const lines = (this.partial + chunk.toString()).split('\n');
@@ -256,6 +266,9 @@ export class UpgradeMarkerReader {
       const record = line.trim();
       if (record === `${LIBRARY_UPGRADE_PREFIX}started`) this.onChange(true);
       else if (record === `${LIBRARY_UPGRADE_PREFIX}finished`) this.onChange(false);
+      else if (record.startsWith(REMOTE_ACCESS_OFF_PREFIX)) {
+        this.onRemoteAccessOff?.(record.slice(REMOTE_ACCESS_OFF_PREFIX.length));
+      }
     }
   }
 }
@@ -533,6 +546,7 @@ export class ServerProcess {
   private stopping = false;
   /** Whether the backend was spawned in its own process group (see `start`). */
   private detached = false;
+  private remoteAccessCode: string | null = null;
 
   /**
    * @param onExit Called when the backend dies after a healthy start.
@@ -546,6 +560,14 @@ export class ServerProcess {
 
   get info(): RunningServer | null {
     return this.running;
+  }
+
+  /**
+   * The OS error code (`EADDRINUSE`, …) that stopped this backend from opening
+   * the remote access port, or null. It then serves the window only.
+   */
+  get remoteAccessError(): string | null {
+    return this.remoteAccessCode;
   }
 
   /**
@@ -662,8 +684,11 @@ export class ServerProcess {
       upgrading = value;
       this.onUpgrade?.(value);
     };
-    const stdoutRecords = new UpgradeMarkerReader(onUpgradeRecord);
-    const stderrRecords = new UpgradeMarkerReader(onUpgradeRecord);
+    const onRemoteAccessOff = (code: string) => {
+      this.remoteAccessCode = code;
+    };
+    const stdoutRecords = new UpgradeMarkerReader(onUpgradeRecord, onRemoteAccessOff);
+    const stderrRecords = new UpgradeMarkerReader(onUpgradeRecord, onRemoteAccessOff);
     this.child.stdout?.on('data', (c) => stdoutRecords.push(c));
     this.child.stderr?.on('data', (c) => stderrRecords.push(c));
 

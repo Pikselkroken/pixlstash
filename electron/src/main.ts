@@ -828,8 +828,13 @@ function lanAddresses(): string[] {
   return out;
 }
 
-/** Read the backend's external-listener settings (defaults when absent). */
-function readServerSettings(): ServerSettings & { urls: string[] } {
+/**
+ * Read the backend's external-listener settings (defaults when absent).
+ *
+ * `portError` is the OS error code when the running backend could not open the
+ * port and serves the window only. No URL reaches it then, so `urls` is empty.
+ */
+function readServerSettings(): ServerSettings & { urls: string[]; portError: string | null } {
   const configPath = serverConfigPath();
   const cfg = existsSync(configPath) ? readJsonFile(configPath) : null;
   const enabled = Boolean(cfg?.external_server_enabled);
@@ -837,8 +842,10 @@ function readServerSettings(): ServerSettings & { urls: string[] } {
     typeof cfg?.port === 'number' && cfg.port > 0 ? (cfg.port as number) : DEFAULT_EXTERNAL_PORT;
   const ssl = Boolean(cfg?.require_ssl);
   const scheme = ssl ? 'https' : 'http';
-  const urls = enabled ? lanAddresses().map((ip) => `${scheme}://${ip}:${port}`) : [];
-  return { enabled, port, ssl, urls };
+  const portError = (enabled && serverProcess?.remoteAccessError) || null;
+  const urls =
+    enabled && !portError ? lanAddresses().map((ip) => `${scheme}://${ip}:${port}`) : [];
+  return { enabled, port, ssl, urls, portError };
 }
 
 /** Result of probing whether the external listener could bind a given port. */
