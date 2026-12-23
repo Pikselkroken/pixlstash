@@ -202,9 +202,10 @@ object, so that move stays open.
    the first file to the last result. Rust functions take file paths, not
    pixels: pixels from Python are copied in while the GIL is held. Plugins
    are the exception, and they take the GIL only for their own call.
-6. **No silent fallback.** The native module is required (see "Shipping").
-   Where Rust refuses a picture and Python is asked to try it (step A,
-   "Errors"), that is logged with the file and the reason.
+6. **No fallback.** The native module is required (see "Shipping"). A
+   picture Rust refuses is not handed to Pillow: it is judged by its error,
+   as a picture Pillow refused was (step A, "Errors"). A fallback would keep
+   the Python decoders, and removing them is the point.
 
 ### Step A0: measure first
 
@@ -293,8 +294,8 @@ or the CPU as today.
 
 **What goes to Rust and what stays.** The task first splits the batch with
 `VideoUtils.is_multiframe_file`: Rust reads only the first frame of an
-animation. Videos and animations go down today's Python path, and so does
-any picture the crate refuses, with the reason logged. GIF, BMP, TIFF,
+animation. Videos and animations are read frame by frame in Python, with
+OpenCV, and their frames prepared by the crate. GIF, BMP, TIFF,
 HEIC, HEIF and AVIF are decoded in the crate; `libpixlstash.gif_is_animated` replaces Pillow's
 `is_animated` for GIF. For the image embedding task the
 aesthetic score, the non-finite deferral, the prompt match reset and the
@@ -319,9 +320,11 @@ step B.
   memory and gives it back, so memory another process takes in between can
   still end the server. `MemoryError` only shows under a memory limit or
   on Windows; elsewhere the system stops the process, as with Pillow.
-- A picture Rust refuses but Pillow might open (Rust and Pillow disagree on
-  some damaged files) is tried by the Python path before it is marked as
-  unprocessable, and the log says so. A JPEG Pillow refuses but Rust opens
+- A picture Rust refuses is not tried again in Python, even where Pillow
+  might open it (Rust and Pillow disagree on some damaged files). The
+  registry judges it by its error, as it judged Pillow's: a read that can
+  clear by itself is tried again later, and anything else is held as
+  undecodable until the file changes. A JPEG Pillow refuses but Rust opens
   is used.
 - Python writes a crash marker file with the batch's picture ids before
   each call, and removes it after. On the next start the pictures in a
@@ -334,7 +337,7 @@ step B.
   libwebp does. A picture can still use 65,536 groups, so `image-webp` is
   held to a memory limit with 160 MiB for its tables, more than libwebp's
   encoder ever writes. A picture over it is refused with a `ValueError`,
-  which goes to Pillow like any other picture Rust refuses. Done, with
+  and held as undecodable like any other picture Rust refuses. Done, with
   tests under a memory limit. Go back to crates.io once a release has the
   fix.
 - `cancel` is an object Python sets. Rust checks it between pictures and,
@@ -363,10 +366,10 @@ cannot import it refuses to start and says why (rule 6).
 - The CI change is reviewed by `chief-security-officer` before it is
   pushed.
 
-**Tests.** A test runs each task on a fixture library with the Rust
-functions and with the Python path, and compares the rows written: vectors
-within 1e-5, the dHash, tags and prediction rows exactly. The chain parity
-tests already prove the tensors.
+**Tests.** The parity tests in `libpixlstash/tests` compare each Rust
+function with the Python it replaces: the CLIP input within 1e-5, the
+dHash, tags and prediction rows exactly. The task tests run the task on
+the Rust functions, with the read errors each one can give.
 
 ### Step B: more per-picture work, the same way
 
@@ -382,8 +385,9 @@ returns plain data, a parity test, and a line in the measurements.
   drawn faces, face model refresh and training preview faces.
 - The per-file work of picture import: hashing, the size and format probe.
 
-A Python helper is deleted only when no caller is left. The Python path
-stays for videos and for formats Rust does not decode. Image search
+A Python helper is deleted only when no caller is left. Videos are read
+with OpenCV until the crate reads them. A format Rust does not decode is
+a picture PixlStash cannot open, not a picture for Pillow. Image search
 prepares uploaded pixels with the CLIP service's image half until step D.
 
 ### Step C: a Rust planner, only if A0's rule says so

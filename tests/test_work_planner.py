@@ -1260,8 +1260,8 @@ class _FakeClipWorkflow:
     def ensure_ready(self) -> None:
         return None
 
-    def encode_images(self, images):
-        return np.ones((len(images), 4), dtype=np.float32)
+    def encode_inputs(self, inputs):
+        return np.ones((len(inputs), 4), dtype=np.float32)
 
 
 class _EmbedDb:
@@ -1279,9 +1279,11 @@ def test_embed_timing_line_carries_every_field(caplog):
         clip_workflow=_FakeClipWorkflow(),
         batch=[(1, "a.png"), (2, "b.png")],
     )
-    img = Image.new("RGB", (16, 16))
+    clip_input = np.zeros((3, 224, 224), dtype=np.float32)
     with caplog.at_level(logging.DEBUG):
-        task._process_preloaded([(1, "a.png", img), (2, "b.png", img)])
+        task._process_preloaded(
+            [(1, "a.png", clip_input, None), (2, "b.png", clip_input, None)]
+        )
 
     line = _one_line(caplog, "[EMBED_TIMING]")
     for field in (

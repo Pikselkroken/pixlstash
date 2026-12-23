@@ -11,6 +11,7 @@ from typing import List, Optional
 import numpy as np
 from PIL import Image
 
+from pixlstash.native import libpixlstash
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import require_regular_file
 
@@ -290,11 +291,8 @@ class VideoUtils:
         if os.path.splitext(file_path)[1].lower() != ".gif":
             return False
         try:
-            require_regular_file(file_path)
-            with Image.open(file_path) as img:
-                # is_animated only looks for a second frame; n_frames walks
-                # the whole file.
-                return bool(getattr(img, "is_animated", False))
+            # Reads only a regular file, and no pixels, without the GIL.
+            return libpixlstash.gif_is_animated(file_path)
         except Exception as exc:
             logger.debug(
                 "Could not open %s to check for animation, treating it as a still: %s",

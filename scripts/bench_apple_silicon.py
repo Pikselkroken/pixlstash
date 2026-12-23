@@ -67,7 +67,6 @@ from pixlstash.inference.graphs.dinov3 import (
 from pixlstash.tagger_plugins import clip_service, sbert, wd14
 from pixlstash.tagger_plugins import pixlstash_tagger as tagger
 from pixlstash.tagger_plugins.clip_service import _first_resize, preprocess_image
-from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.utils.model_utils import hub_files_local_first
 
 try:
@@ -795,10 +794,13 @@ def _pillow_decode(path: Path) -> None:
 
 
 def _python_prepare(path: Path) -> None:
-    """The image embedding task's preparation of one picture, in Python."""
+    """What the image embedding task did with each picture in Python, before
+    libpixlstash: the decode, the perceptual hash and CLIP's preprocessing."""
     with Image.open(path) as image:
         rgb = image.convert("RGB")
-    ImageEmbeddingTask._compute_dhash(rgb)
+    grey = rgb.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+    pixels = np.asarray(grey, dtype=np.int16)
+    (pixels[:, 1:] > pixels[:, :-1]).flatten()
     small = _first_resize(rgb)
     preprocess_image(
         rgb if small.width * small.height >= rgb.width * rgb.height else small

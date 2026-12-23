@@ -232,63 +232,13 @@ class ClipService:
             self._textual = None
             self._tokenizer = None
 
-    def preprocess_images(self, images: list) -> "Optional[list]":
-        """Run CLIP's preprocessing (resize, crop, normalise) on the CPU.
-
-        The half of :meth:`encode_image_batch` that costs the time: ~30 ms per
-        full-resolution image. Split out so a task can run it in its preload
-        threads instead of on the single inference worker. Returns ``None``
-        when the model is not loaded - preloading must never be what loads it.
-
-        Args:
-            images: List of ``PIL.Image`` objects.
-
-        Returns:
-            One ``(3, 224, 224)`` float32 array per image, or ``None`` if the
-            model is not loaded.
-        """
-        if not self.is_loaded():
-            return None
-        return [preprocess_image(img) for img in images]
-
-    def reduce_for_preprocess(self, images: list) -> list:
-        """*images* put through the preprocessing's own first resize (#2748).
-
-        What a preload holds in place of the decoded original: a 24 MP photo
-        becomes a 224 px-short-side image, 0.2 MB against 72 MB. The resize
-        that follows in the preprocessing then leaves it as it is, so the
-        array is the one the original gives. Needs no model, so it works before
-        the model is loaded, which is when a preload most often runs.
-
-        An image the resize would enlarge (a short side under 224 px, such as
-        a thin strip) is returned as it is: the preprocessing gives the same
-        array from either, and the original is the smaller of the two.
-
-        Args:
-            images: List of RGB ``PIL.Image`` objects.
-
-        Returns:
-            The reduced images, in order.
-        """
-        reduced = []
-        for img in images:
-            small = _first_resize(img)
-            larger = small.width * small.height >= img.width * img.height
-            reduced.append(img if larger else small)
-        return reduced
-
-    def encode_image_batch(
-        self, images: list, tensors: "Optional[list]" = None
-    ) -> "Optional[np.ndarray]":
+    def encode_image_batch(self, images: list) -> "Optional[np.ndarray]":
         """Encode a batch of PIL images into unit-length CLIP image embeddings.
 
-        Preprocesses the images, unless *tensors* carries that work already
-        done. Falls back to the CPU when the accelerator fails.
+        Falls back to the CPU when the accelerator fails.
 
         Args:
             images: List of ``PIL.Image`` objects.
-            tensors: Their :meth:`preprocess_images` output, when the caller
-                did that on another thread; same order as *images*.
 
         Returns:
             Float32 numpy array of shape ``(N, 512)`` or ``None`` on failure.
@@ -297,13 +247,38 @@ class ClipService:
             return None
         self.ensure_ready()
         try:
-            if tensors is None or len(tensors) != len(images):
-                tensors = [preprocess_image(img) for img in images]
-            return self._run_visual(tensors)
+            return self._run_visual([preprocess_image(img) for img in images])
         except Exception as exc:
             logger.error(
                 "ClipService.encode_image_batch: %d images on %s: %s",
                 len(images),
+                self._device,
+                exc,
+            )
+            return None
+
+    def encode_inputs(self, inputs: np.ndarray) -> "Optional[np.ndarray]":
+        """Encode pictures already prepared for CLIP into unit-length embeddings.
+
+        The image embedding task prepares its pictures with libpixlstash,
+        which gives the array :func:`preprocess_image` gives, from one decode
+        and without the GIL. Falls back to the CPU when the accelerator fails.
+
+        Args:
+            inputs: ``float32`` array of shape ``(N, 3, 224, 224)``.
+
+        Returns:
+            Float32 numpy array of shape ``(N, 512)`` or ``None`` on failure.
+        """
+        if not len(inputs):
+            return None
+        self.ensure_ready()
+        try:
+            return self._run("visual", "image", np.asarray(inputs, dtype=np.float32))
+        except Exception as exc:
+            logger.error(
+                "ClipService.encode_inputs: %d pictures on %s: %s",
+                len(inputs),
                 self._device,
                 exc,
             )

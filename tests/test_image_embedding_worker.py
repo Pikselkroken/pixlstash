@@ -190,7 +190,6 @@ class _RecordingWorkflow:
 
     def __init__(self):
         self.calls = []
-        self.preprocessed = []
 
     def is_ready(self):
         return True
@@ -198,77 +197,35 @@ class _RecordingWorkflow:
     def ensure_ready(self):
         return None
 
-    def reduce_for_preprocess(self, images):
-        return images
-
-    def preprocess_images(self, images):
-        tensors = [f"tensor-for-{id(img)}" for img in images]
-        self.preprocessed.extend(tensors)
-        return tensors
-
-    def encode_images(self, images, tensors=None):
-        self.calls.append({"n": len(images), "tensors": tensors})
-        return np.ones((len(images), 4), dtype=np.float32)
+    def encode_inputs(self, inputs):
+        self.calls.append({"n": len(inputs), "inputs": np.array(inputs)})
+        return np.ones((len(inputs), 4), dtype=np.float32)
 
 
-def test_the_preload_pool_does_the_cpu_work_and_keeps_batch_order(tmp_path):
-    """Decode, dhash and CLIP preprocessing happen off the GPU worker.
+def _python_dhash(image) -> str:
+    """The perceptual hash the Python task stored, from the full frame."""
+    small = image.convert("L").resize((9, 8), PILImage.Resampling.LANCZOS)
+    pixels = np.asarray(small, dtype=np.int16)
+    bits = (pixels[:, 1:] > pixels[:, :-1]).flatten()
+    return f"{int(''.join('1' if bit else '0' for bit in bits), 2):016x}"
 
-    On the worker they were 4 s of a 4.2 s batch of 128; the forward pass is
-    a tenth of a second. The pool must also keep the batch's order, or a
-    hash lands on the wrong picture.
+
+def test_the_preload_gives_each_picture_the_input_and_hash_python_gave(tmp_path):
+    """Each picture carries its own CLIP input and perceptual hash, in batch
+    order, equal to what the Python preprocessing made from it, and no
+    decoded picture is held (#2748).
+
+    Holding the originals beside their arrays kept 6.6 GB for a batch of 64
+    large photos, three batches preloading at once. Wrong if a picture
+    carries another's input or hash, or one Python would not have made.
     """
-    from PIL import Image as PILImage
-
-    from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
-    from pixlstash.vault import Vault
-
-    names = [f"p{i}.png" for i in range(9)]
-    for i, name in enumerate(names):
-        PILImage.new("RGB", (32, 24), (i * 20, 40, 60)).save(tmp_path / name)
-    with Vault(image_root=str(tmp_path)) as vault:
-        workflow = _RecordingWorkflow()
-        task = ImageEmbeddingTask(
-            database=vault.db,
-            clip_workflow=workflow,
-            batch=[(i + 1, name) for i, name in enumerate(names)],
-        )
-        task._preload_images_task()
-        preloaded = task._preloaded_images
-
-        assert [entry[0] for entry in preloaded] == list(range(1, 10)), "order kept"
-        assert all(len(entry) == 5 for entry in preloaded)
-        assert all(entry[3] is not None for entry in preloaded), "dhash preloaded"
-        # The pool interleaves calls, so the workflow's own record is in call
-        # order; what matters is that every picture's tensor is ITS tensor.
-        assert [entry[4] for entry in preloaded] == [
-            f"tensor-for-{id(entry[2])}" for entry in preloaded
-        ], "each picture carries the tensor preprocessed from its own image"
-        assert sorted(workflow.preprocessed) == sorted(e[4] for e in preloaded)
-
-
-@pytest.mark.parametrize("clip_loaded", [False, True])
-def test_the_embedding_preload_keeps_only_what_clip_reads(tmp_path, clip_loaded):
-    """No decoded original survives the preload (#2748), and the array CLIP
-    is given is bit-identical to the one the original produces, whether or
-    not CLIP was loaded when the preload ran (the first batches after start-up).
-
-    Holding the originals beside their arrays kept 6.6 GB for a batch of
-    64 large photos, three batches preloading at once. An image CLIP would
-    enlarge is held as it is, never upscaled.
-    """
-    from pixlstash.inference.workflows.clip_embedding import ClipEmbeddingWorkflow
     from pixlstash.tagger_plugins.clip_service import preprocess_image
 
-    service = ClipService(device="cpu")
-    if clip_loaded:
-        service._visual = service._textual = service._tokenizer = object()
-    workflow = ClipEmbeddingWorkflow(SimpleNamespace(clip_service=service))
-
     rng = np.random.default_rng(2748)
-    # Landscape, portrait, one smaller than CLIP's input, two thin strips:
-    # the last two would be enlarged by the resize, and are held as they are.
+    # Landscape, portrait, one smaller than CLIP's input, two thin strips,
+    # and a run of small ones that the workers finish out of order.
     sizes = [(2400, 1600), (333, 1001), (100, 50), (1201, 77), (2000, 20)]
+    sizes += [(32 + i, 24) for i in range(9)]
     names = [f"p{i}.png" for i in range(len(sizes))]
     for (w, h), name in zip(sizes, names):
         array = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
@@ -276,26 +233,20 @@ def test_the_embedding_preload_keeps_only_what_clip_reads(tmp_path, clip_loaded)
     with Vault(image_root=str(tmp_path)) as vault:
         task = ImageEmbeddingTask(
             database=vault.db,
-            clip_workflow=workflow,
+            clip_workflow=_RecordingWorkflow(),
             batch=[(i + 1, name) for i, name in enumerate(names)],
         )
         task._preload_images_task()
         preloaded = task._preloaded_images
 
-    assert [entry[0] for entry in preloaded] == [1, 2, 3, 4, 5]
-    for (_pid, name, held, dhash, tensor), size in zip(preloaded, sizes):
+    assert [entry[0] for entry in preloaded] == list(range(1, len(names) + 1))
+    for (_pid, name, clip_input, dhash), size in zip(preloaded, sizes):
         original = PILImage.open(tmp_path / name).convert("RGB")
-        expected = size if min(size) < 224 else None
-        if expected is None:
-            assert min(held.size) == 224, f"{name} {size} held at {held.size}"
-        else:
-            assert held.size == expected, f"{name} {size} upscaled to {held.size}"
-        assert np.array_equal(preprocess_image(held), preprocess_image(original)), name
-        assert dhash == ImageEmbeddingTask._compute_dhash(original), name
-        if clip_loaded:
-            assert np.array_equal(tensor, preprocess_image(original)), name
-        else:
-            assert tensor is None
+        assert clip_input.shape == (3, 224, 224), f"{name} {size}"
+        np.testing.assert_allclose(
+            clip_input, preprocess_image(original), atol=1e-5, err_msg=name
+        )
+        assert dhash == _python_dhash(original), name
 
 
 @pytest.mark.parametrize(
@@ -368,6 +319,7 @@ def test_a_photo_stored_on_its_side_is_embedded_and_hashed_upright(tmp_path):
     """Orientation 6 means "turn 90 degrees clockwise to show" (EXIF 2.3),
     which is Pillow's ROTATE_270. The oracle turns the decoded pixels by hand.
     """
+    from pixlstash.tagger_plugins.clip_service import preprocess_image
     from pixlstash.utils.likeness.likeness_parameter_utils import (
         LikenessParameterUtils,
     )
@@ -394,9 +346,9 @@ def test_a_photo_stored_on_its_side_is_embedded_and_hashed_upright(tmp_path):
             batch=[(1, "side.jpg")],
         )
         task._preload_images_task()
-        ((_pid, _name, held, dhash, _tensor),) = task._preloaded_images
+        ((_pid, _name, clip_input, dhash),) = task._preloaded_images
 
-    assert held.size == (20, 40)
+    np.testing.assert_allclose(clip_input, preprocess_image(upright), atol=1e-5)
     assert dhash == upright_hash
     assert (
         LikenessParameterUtils.compute_phash_from_file_static(
@@ -406,43 +358,38 @@ def test_a_photo_stored_on_its_side_is_embedded_and_hashed_upright(tmp_path):
     )
 
 
-def test_the_worker_uses_the_preloaded_tensors_and_hashes(tmp_path, monkeypatch):
-    from PIL import Image as PILImage
-
-    from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
-    from pixlstash.vault import Vault
-
-    img = PILImage.new("RGB", (32, 24), "blue")
+def test_the_worker_encodes_the_preloaded_inputs_and_stores_their_hashes(
+    tmp_path, monkeypatch
+):
+    """The GPU worker reads no file: it encodes the preloaded inputs as one
+    batch, in order, and stores each picture's preloaded hash."""
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", True)
+    first = np.full((3, 224, 224), 0.25, dtype=np.float32)
+    second = np.full((3, 224, 224), -0.5, dtype=np.float32)
     with Vault(image_root=str(tmp_path)) as vault:
+        a_id, b_id = _seed_unembedded(vault, ["a.png", "b.png"])
         workflow = _RecordingWorkflow()
-        task = ImageEmbeddingTask(database=vault.db, clip_workflow=workflow, batch=[])
-        monkeypatch.setattr(
-            ImageEmbeddingTask,
-            "_compute_dhash",
-            staticmethod(
-                lambda *_: pytest.fail("the worker re-hashed a preloaded image")
-            ),
-        )
-        monkeypatch.setattr(task, "_save_results", staticmethod(lambda *_: []))
-        monkeypatch.setattr(
-            ImageEmbeddingTask,
-            "_save_results",
-            staticmethod(lambda session, updates: []),
+        task = ImageEmbeddingTask(
+            database=vault.db,
+            clip_workflow=workflow,
+            batch=[(a_id, "a.png"), (b_id, "b.png")],
         )
 
         task._process_preloaded(
-            [(1, "a.png", img, "aa" * 8, "t1"), (2, "b.png", img, "bb" * 8, "t2")]
+            [
+                (a_id, "a.png", first, "0123456789abcdef"),
+                (b_id, "b.png", second, "00112233445566ff"),
+            ]
+        )
+        hashes = vault.db.run_task(
+            lambda session: [
+                session.get(Picture, pid).perceptual_hash for pid in (a_id, b_id)
+            ]
         )
 
-        assert workflow.calls == [{"n": 2, "tensors": ["t1", "t2"]}]
-
-        # A batch with any tensor missing is handed over whole, untensored:
-        # one forward pass, preprocessed by the service in one go.
-        workflow.calls.clear()
-        task._process_preloaded(
-            [(1, "a.png", img, "aa" * 8, "t1"), (2, "b.png", img, "bb" * 8, None)]
-        )
-        assert workflow.calls == [{"n": 2, "tensors": None}]
+    (call,) = workflow.calls
+    assert np.array_equal(call["inputs"], np.stack([first, second]))
+    assert hashes == ["0123456789abcdef", "00112233445566ff"]
 
 
 class _ClipThatCannotLoad(_RecordingWorkflow):
@@ -530,17 +477,23 @@ def _run(task):
     return None
 
 
+def _is_red(clip_input) -> bool:
+    """Whether a CLIP input's top-left pixel is pure red, after the normalising."""
+    red, green, _blue = clip_input[:, 0, 0]
+    return red > 1.9 and green < -1.7
+
+
 class _ClipThatCannotTakeRed(_RecordingWorkflow):
     """Fails any batch with a red picture in it: a forward pass fails whole."""
 
     def suggested_batch_size(self):
         return 8
 
-    def encode_images(self, images, tensors=None):
-        super().encode_images(images, tensors)
-        if any(img.convert("RGB").getpixel((0, 0)) == (255, 0, 0) for img in images):
+    def encode_inputs(self, inputs):
+        super().encode_inputs(inputs)
+        if any(_is_red(clip_input) for clip_input in inputs):
             return None
-        return np.ones((len(images), 4), dtype=np.float32)
+        return np.ones((len(inputs), 4), dtype=np.float32)
 
 
 def test_one_picture_clip_cannot_embed_costs_only_that_picture(monkeypatch, tmp_path):
@@ -674,8 +627,8 @@ class _ClipWithAFullGpu(_RecordingWorkflow):
     def suggested_batch_size(self):
         return 8
 
-    def encode_images(self, images, tensors=None):
-        super().encode_images(images, tensors)
+    def encode_inputs(self, inputs):
+        super().encode_inputs(inputs)
         raise _OrtCudaOutOfMemory(
             "[ONNXRuntimeError] : 1 : FAIL : CUDA failure 2: out of memory ; "
             "GPU=0 ; expr=cudaMalloc((void**)&p, size);"
@@ -1031,9 +984,9 @@ def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
         def suggested_batch_size(self):
             return 8
 
-        def encode_images(self, images, tensors=None):
-            super().encode_images(images, tensors)
-            return np.full((len(images), 4), np.nan, dtype=np.float32)
+        def encode_inputs(self, inputs):
+            super().encode_inputs(inputs)
+            return np.full((len(inputs), 4), np.nan, dtype=np.float32)
 
     with Vault(image_root=str(tmp_path)) as vault:
         now = datetime.now(timezone.utc)
