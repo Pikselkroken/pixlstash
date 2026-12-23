@@ -45,6 +45,7 @@ from pixlstash.utils.field_allowlist import (
     require_servable_field,
     servable_field_names,
 )
+from pixlstash.utils.service.filter_helpers import GENERATION_DATA_REFUSAL
 from tests.authz_guard import assert_real_route
 from tests.multi_project_authz.shared_env import (
     API,
@@ -470,7 +471,13 @@ def test_servable_picture_fields_still_work(env):
         assert r.status_code == 200, (
             f"a picture token was blocked from its own picture's column: {r.text}"
         )
+        # The text embedding is made from the prompt too, so a link that removes
+        # the generation data does not get it (#3143). Another large column does
+        # answer.
         r = anon.get(f"{API}/pictures/{pic_a}/text_embedding", headers=hdr)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == GENERATION_DATA_REFUSAL, r.text
+        r = anon.get(f"{API}/pictures/{pic_a}/image_embedding", headers=hdr)
         assert r.status_code == 200, r.text
         # ...and #719's narrowing still applies to the scoped token.
         r = anon.get(f"{API}/pictures/{pic_a}/project_id", headers=hdr)
