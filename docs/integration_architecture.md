@@ -9,7 +9,7 @@
 ## Table of Contents
 
 1. [Single-Origin Model](#1-single-origin-model)
-2. [API Surface & URL Prefix](#2-api-surface--url-prefix) — incl. [2.13 The skin-detail contract](#213-the-skin-detail-contract), [2.14 The plugin catalogue contract](#214-the-plugin-catalogue-contract-3297)
+2. [API Surface & URL Prefix](#2-api-surface--url-prefix) — incl. [2.13 The skin-detail contract](#213-the-skin-detail-contract), [2.15 The plugin catalogue contract](#215-the-plugin-catalogue-contract-3297)
 3. [API Client (`apiClient.js`)](#3-api-client-apiclientjs)
 4. [Authentication & Session](#4-authentication--session)
 5. [Share Tokens (Public Read-Only Access)](#5-share-tokens-public-read-only-access)
