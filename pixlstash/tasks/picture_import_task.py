@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -613,6 +613,13 @@ class PictureImportTask(BaseTask):
                                 escape=TAG_SENTINEL_ESCAPE_CHAR,
                             ),
                         )
+                    )
+                    # The flush hook does not see a Core delete, and a row
+                    # that already has every caption tag gets none added.
+                    session.exec(
+                        update(Picture)
+                        .where(Picture.id == pic.id)
+                        .values(metadata_hash=None)
                     )
                 existing = set(
                     session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()

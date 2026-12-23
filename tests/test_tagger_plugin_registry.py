@@ -3,11 +3,14 @@
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from PIL import Image
 
 from pixlstash.db_models.tag_prediction import feeds_anomaly_score
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.routes import taggers as taggers_routes
 from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
@@ -287,6 +290,71 @@ def test_plugin_confidences_reach_the_caller(monkeypatch):
     assert scores["/tmp/a.png"] == {"watermark": 0.8, "sunset": 0.25}
 
 
+def test_a_plugin_that_cannot_load_fails_rather_than_finding_no_tags(monkeypatch):
+    """Wrong if the failure reads as "no tags": the pictures keep their pending
+    mark and the plugin is loaded again on every planner sweep."""
+
+    class _Unloadable(_StubTagger):
+        def init(self, parameters) -> None:
+            raise OSError("weights missing")
+
+    workflow = _workflow(monkeypatch, _Unloadable())
+    with pytest.raises(OSError, match="weights missing"):
+        workflow.tag_images(["/tmp/a.png"])
+
+
+def test_a_missing_tagger_plugin_fails_rather_than_finding_no_tags(monkeypatch):
+    """Wrong if a plugin that is gone reads as "no tags": the finder never
+    pauses on it, and hands the same pictures out on every planner sweep."""
+    workflow = _workflow(monkeypatch, _StubTagger(), active="removed_tagger")
+    with pytest.raises(RuntimeError, match="removed_tagger"):
+        workflow.tag_images(["/tmp/a.png"])
+
+
+class _ThreadThatRunsAtOnce:
+    def __init__(self, target, **_kwargs):
+        self._target = target
+
+    def start(self):
+        self._target()
+
+
+@pytest.mark.parametrize("download_fails", [False, True])
+def test_a_finished_tagger_download_resumes_its_tagging(monkeypatch, download_fails):
+    """Wrong if a download that brings a paused tagger's files leaves its
+    tagging waiting out the rest of the pause, or if a failed one ends it."""
+
+    class _Plugin:
+        def needs_download(self):
+            return True
+
+        def download(self):
+            if download_fails:
+                raise OSError("the network is down")
+
+    resumed = []
+    server = SimpleNamespace(
+        auth=SimpleNamespace(ensure_secure_when_required=lambda _request: None),
+        vault=SimpleNamespace(resume_tagging=resumed.append),
+    )
+    monkeypatch.setattr(
+        taggers_routes,
+        "get_tagger_plugin_manager",
+        lambda: SimpleNamespace(get_plugin=lambda _name: _Plugin()),
+    )
+    monkeypatch.setattr(
+        taggers_routes, "threading", SimpleNamespace(Thread=_ThreadThatRunsAtOnce)
+    )
+    app = FastAPI()
+    # Under the server's prefix: the test client adds it to every path.
+    app.include_router(taggers_routes.create_router(server), prefix="/api/v1")
+
+    response = TestClient(app).post("/taggers/wd14/download")
+
+    assert response.json() == {"status": "started"}
+    assert resumed == ([] if download_fails else ["wd14"])
+
+
 def test_plugin_predictions_are_stamped_with_the_plugin_and_version(monkeypatch):
     workflow = _workflow(monkeypatch, _StubTagger("2026-01"))
     assert workflow.active_model_version() == "stub_tagger@2026-01"
@@ -305,8 +373,10 @@ def test_a_plugin_whose_version_raises_does_not_break_tagging(monkeypatch):
     assert workflow.active_model_version() == "stub_tagger@unknown"
 
 
-def test_a_plugin_that_exits_costs_its_tags_not_the_run(monkeypatch):
-    """A SystemExit let out of the workflow fails the whole TagTask."""
+def test_a_plugin_that_exits_fails_like_one_that_raises(monkeypatch):
+    """Wrong if the workflow answers "no tags": the pictures keep their pending
+    mark and are handed out again on every planner sweep. The task runner fails
+    the task on a SystemExit as on any error, and tagging then pauses."""
 
     def _exit(*_args, **_kwargs):
         raise SystemExit(3)
@@ -316,7 +386,8 @@ def test_a_plugin_that_exits_costs_its_tags_not_the_run(monkeypatch):
     monkeypatch.setattr(plugin, "model_version", _exit, raising=False)
     workflow = _workflow(monkeypatch, plugin)
 
-    assert workflow.tag_images(["/tmp/a.png"]) == {}
+    with pytest.raises(SystemExit):
+        workflow.tag_images(["/tmp/a.png"])
     assert workflow.active_model_version() == "stub_tagger@unknown"
 
 
