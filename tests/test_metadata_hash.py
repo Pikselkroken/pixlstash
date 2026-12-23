@@ -181,6 +181,50 @@ def test_embedding_of_a_replaced_description_is_not_stored(server):
     assert _run(_Workflow()) == stored, "an unchanged description is stored"
 
 
+def test_embedding_of_a_renamed_person_is_not_stored(server, client):
+    """A rename that lands while a batch encodes the old name keeps the
+    embedding empty, so the finder embeds the new name next."""
+    pic = _add_picture(server)
+    stored = b"\x03" * 16
+
+    def _link_people(session):
+        people = [Character(name="Old Name"), Character(name="Somebody Else")]
+        session.add_all(people)
+        session.flush()
+        session.add_all(
+            Face(picture_id=pic.id, face_index=index, character_id=person.id)
+            for index, person in enumerate([*people, people[0]])
+        )
+        session.commit()
+        return people[0].id
+
+    character_id = server.vault.db.run_task(_link_people)
+
+    class _Workflow:
+        def __init__(self, rename_to=None):
+            self.rename_to = rename_to
+
+        def encode(self, pictures):
+            if self.rename_to is not None:
+                resp = client.patch(
+                    f"{API}/characters/{character_id}", json={"name": self.rename_to}
+                )
+                assert resp.status_code == 200, resp.text
+            return [stored for _ in pictures]
+
+    def _run(workflow):
+        snapshot = server.vault.db.run_immediate_read_task(
+            lambda s: s.get(Picture, pic.id)
+        )
+        TextEmbeddingTask(server.vault.db, workflow, [snapshot])._run_task()
+        return server.vault.db.run_immediate_read_task(
+            lambda s: s.get(Picture, pic.id).text_embedding
+        )
+
+    assert _run(_Workflow(rename_to="New Name")) is None
+    assert _run(_Workflow()) == stored, "unchanged people are stored"
+
+
 # ---------------------------------------------------------------------------
 # Tag mutation: SHOULD change the hash (sanity)
 # ---------------------------------------------------------------------------

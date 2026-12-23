@@ -2,7 +2,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Character, Picture
+from pixlstash.db_models import Character, Face, Picture
 from pixlstash.inference.workflows.text_embedding import TextEmbeddingWorkflow
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
@@ -90,16 +90,32 @@ class TextEmbeddingTask(BaseTask):
             return {"changed_count": 0, "changed": []}
 
         def update_pictures(session: Session, pics):
+            people_now = {pic.id: set() for pic in pics}
+            for picture_id, *person in session.exec(
+                select(
+                    Face.picture_id,
+                    Character.id,
+                    Character.name,
+                    Character.description,
+                )
+                .join(Character, Character.id == Face.character_id)
+                .where(Face.picture_id.in_(people_now))
+            ):
+                people_now[picture_id].add(tuple(person))
             changed = []
             stale = []
             for pic in pics:
                 db_pic = session.get(Picture, pic.id)
                 if db_pic is None:
                     continue
-                # A description written while this batch encoded has already
-                # emptied the embedding; storing the old text's embedding
-                # would hide the new words from search for good.
-                if db_pic.description != pic.description:
+                # A description or a person edited while this batch encoded has
+                # already emptied the embedding; storing the old text's
+                # embedding would hide the new words from search for good.
+                people_encoded = {(c.id, c.name, c.description) for c in pic.characters}
+                if (
+                    db_pic.description != pic.description
+                    or people_now[pic.id] != people_encoded
+                ):
                     stale.append(pic.id)
                     continue
                 db_pic.text_embedding = pic.text_embedding
@@ -108,8 +124,9 @@ class TextEmbeddingTask(BaseTask):
             session.commit()
             if stale:
                 logger.info(
-                    "TextEmbeddingTask: ids=%s got a new description while the "
-                    "batch ran; they are embedded again on the next pass",
+                    "TextEmbeddingTask: ids=%s got a new description or changed "
+                    "people while the batch ran; they are embedded again on the "
+                    "next pass",
                     stale,
                 )
             logger.debug(
