@@ -397,6 +397,15 @@
                     @loadedmetadata="updateLightboxDims"
                     @loadeddata="releaseHolds"
                     @error="handleVideoError"
+                    @pointerover="notePointerOnClip"
+                    @pointermove="notePointerOnClip"
+                    @pointerdown="notePointerOnClip"
+                    @pointerleave="notePointerOffClip"
+                    @play="takeKeysFromVideoControls"
+                    @pause="takeKeysFromVideoControls"
+                    @seeking="takeKeysFromVideoControls"
+                    @volumechange="takeKeysFromVideoControls"
+                    @ratechange="takeKeysFromVideoControls"
                   ></video>
                   <!-- One box for every way a refused clip goes (#2807): a
                        copy being made, a copy offered, or no copy at all. -->
@@ -1262,7 +1271,9 @@
                 :active-tab="pictureText.activeTab.value"
                 :selected-words="pictureText.selectedWords.value"
                 :text-read-busy="pictureText.readAgainBusy.value"
+                :read-failed="descriptionUnread"
                 @update-description="handleDescriptionUpdate"
+                @retry-read="image && fetchLightboxMetadata(image.id)"
                 @editing-finished="focusLightboxCanvas"
                 @pick-tab="pictureText.pickTab"
                 @select-word="pictureText.selectWord"
@@ -2392,7 +2403,9 @@ function setLightboxImageById(nextId) {
       // Preserve the existing description when re-setting the same image from filmstrip
       // data, which may only carry partial fields (no description). The full description
       // is loaded separately by fetchLightboxMetadata and must not be overwritten here.
-      ...(isSameImage && existingDescription != null
+      // A known empty one (null) too: no read follows a re-resolve, and a missing
+      // description is unknown, which the panel will not let anyone edit.
+      ...(isSameImage && existingDescription !== undefined
         ? { description: existingDescription }
         : {}),
       // Preserve smartScore fetched by fetchLightboxMetadata - grid images don't carry it.
@@ -4283,6 +4296,16 @@ function handleKeydown(e) {
     }
   }
 
+  // Space on a focused clip is the clip's own play and pause. Toggling the
+  // chrome as well made one press do two things.
+  if (
+    (e.key === " " || e.key === "Spacebar") &&
+    !(e.ctrlKey || e.metaKey || e.altKey) &&
+    e.target?.closest?.("video")
+  ) {
+    return;
+  }
+
   // With the chrome hidden, Space and Escape only bring it back and the arrows
   // step without it. Every other key is a hotkey: the chrome comes back first,
   // then the key does its job below (T, E, S, a digit...). A key held with
@@ -4991,7 +5014,7 @@ function onPanEnd(event) {
 }
 
 function handleMediaDragStart(event) {
-  if (isZoomed.value) {
+  if (isZoomed.value || pressOnControls) {
     event.preventDefault();
     return;
   }
@@ -7279,6 +7302,47 @@ function handleVideoError(event) {
   if (code === 4 && !videoCopy.value) void askForCopy(false);
 }
 
+// A mouse click on the clip's own controls (play, the seek bar, volume) leaves
+// focus on that control, inside the browser's part of the <video>. In Chromium,
+// and so in the desktop app, keys pressed there never reach the page: Escape did
+// not close the lightbox and the arrows moved the seek bar. The browser keeps
+// the press itself from the page too (no pointerdown or click comes out of the
+// controls), but the pointer's movement over them reaches the <video>, and so
+// does the media event the press fires. On that pair focus moves back to the
+// <video> itself, so keys reach handleKeydown again and Space still plays the
+// clip. Focus alone never moves it: a screen reader can put focus on the seek
+// bar with no key the page sees (WCAG F55). Focus that came by Tab stays on the
+// control until the pointer is on the clip again, so keyboard seeking works.
+//
+// A drag that starts on a control is the control's own drag, such as moving the
+// seek bar, and not a drag of the clip out of the lightbox. Chromium starts both,
+// and its drag of the clip ends the seek. The page cannot see where the press
+// landed, but a press on a control fires a media event before the pointer moves
+// on, and a press on the picture does not.
+let pointerOnClip = false;
+let pressOnControls = false;
+
+function notePointerOnClip(event) {
+  pointerOnClip = true;
+  if (event.buttons === 0) pressOnControls = false;
+}
+
+function notePointerOffClip() {
+  pointerOnClip = false;
+  pressOnControls = false;
+}
+
+function noteTabFocus(event) {
+  if (event.key === "Tab") pointerOnClip = false;
+}
+
+function takeKeysFromVideoControls(event) {
+  const video = event.currentTarget;
+  if (pointerOnClip) pressOnControls = true;
+  if (!pointerOnClip || document.activeElement !== video) return;
+  video.focus({ preventScroll: true });
+}
+
 // ── The map of a zoomed picture (#3880) ────────────────────────────────────
 // What is on the stage, which is not always `image`: stepping keeps the
 // outgoing picture up until the next one is ready, and a delete shows the next
@@ -7514,6 +7578,7 @@ onMounted(() => {
   document.addEventListener("fullscreenchange", onFullscreenChange);
   document.addEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.addEventListener("pointerdown", handleLightboxPointerDown, true);
+  window.addEventListener("keydown", noteTabFocus, true);
   // Mounted hooks run once App.vue's tree is in the document, so the host is
   // findable here and not during setup.
   lightboxHost.value = document.getElementById(LIGHTBOX_HOST_ID);
@@ -7537,6 +7602,7 @@ onUnmounted(() => {
   clearTimeout(fullscreenIdleTimer);
   document.removeEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.removeEventListener("pointerdown", handleLightboxPointerDown, true);
+  window.removeEventListener("keydown", noteTabFocus, true);
   if (lightboxResizeObserver) {
     lightboxResizeObserver.disconnect();
     lightboxResizeObserver = null;
@@ -7658,6 +7724,17 @@ const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);
 let metadataRequestId = 0;
+// The picture whose last metadata read failed or did not carry the
+// description, as a string id. Until a read lands, a picture opened from the
+// grid has no description at all (the grid rows do not carry it), and an
+// empty box there would let a save write over the one on the server.
+const metadataReadFailedId = ref(null);
+const descriptionUnread = computed(
+  () =>
+    metadataReadFailedId.value !== null &&
+    metadataReadFailedId.value === String(image.value?.id) &&
+    image.value?.description === undefined,
+);
 // The server rating a superseded history read still owes: `{ id, fields,
 // before }`, taken over by the next read of the same picture.
 let pendingServerRating = null;
@@ -7730,13 +7807,31 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
   pendingServerRating = ratingFields.size
     ? { id: String(imageId), fields: ratingFields, before: ratingBefore }
     : null;
+  // Reading again: the description is loading, not failed, until this read
+  // lands. A second failure is then a new message, which is said again.
+  metadataReadFailedId.value = null;
   try {
     const data = await getPictureMetadata(imageId, {
       smartScore: true,
     });
     if (metadataRequestId !== requestId) return;
     if (!image.value || image.value.id !== imageId) return;
-    if (!data || Array.isArray(data)) return;
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      // An empty or malformed answer says nothing about the description.
+      console.error(
+        `Picture ${imageId}'s metadata read returned no metadata:`,
+        data,
+      );
+      metadataReadFailedId.value = String(imageId);
+      return;
+    }
+    // Every metadata answer carries the description, `null` when the picture
+    // has none. One without it leaves the description unknown.
+    if (data.description === undefined) {
+      console.error(
+        `Picture ${imageId}'s metadata read did not carry its description.`,
+      );
+    }
     const merged = { ...data, ...image.value };
     // The picture's own BYTES, where the server is unconditionally
     // authoritative and this component never holds an optimistic value. The
@@ -7807,6 +7902,8 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
       merged.metadata = { ...currentMeta, ...dataMeta };
     }
     image.value = merged;
+    metadataReadFailedId.value =
+      merged.description === undefined ? String(imageId) : null;
     // Carry the orientation into the snapshot frozen on open as well. Every
     // re-resolve of the picture reads that snapshot - the grid's list refresh
     // after a rotate, and moving to a neighbour and back - so a stale entry
@@ -7829,7 +7926,11 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
     }
     void ensureLightboxFilmstripForImage();
   } catch (e) {
-    console.error("Failed to fetch lightbox metadata:", e);
+    console.error(`Failed to fetch lightbox metadata for picture ${imageId}:`, e);
+    if (metadataRequestId !== requestId) return;
+    if (String(image.value?.id) !== String(imageId)) return;
+    // The reopened live stream's resync reads it again.
+    metadataReadFailedId.value = String(imageId);
   }
 }
 

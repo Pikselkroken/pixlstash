@@ -56,6 +56,7 @@ from pixlstash.services.portable_identity import (
 from pixlstash.trusted_sqlite import (
     TrustedSQLiteLocation,
     TrustedSQLiteLocationError,
+    create_private_temp_file,
 )
 
 logger = get_logger(__name__)
@@ -73,9 +74,6 @@ def progress_disabled() -> bool:
     """
     return not (hasattr(sys.stderr, "isatty") and sys.stderr.isatty())
 
-
-# Only the owner may read a backup: it carries the hub.
-BACKUP_FILE_MODE = 0o600
 
 # What a backup is called. zstd rather than gzip: it decompresses several times
 # faster at a better ratio, which is what a restore of a large library feels.
@@ -703,6 +701,18 @@ def _destination_exists_error(destination: str) -> BackupError:
     )
 
 
+def _no_follow_link() -> dict:
+    """The ``os.link`` arguments that keep it from following a link.
+
+    Windows cannot take ``follow_symlinks`` at all: passing it raises
+    ``NotImplementedError``. It does not follow a link there anyway. Checked at
+    call time, so a test can stand in for Windows.
+    """
+    if os.link in os.supports_follow_symlinks:
+        return {"follow_symlinks": False}
+    return {}
+
+
 def _publish_private_temp(
     temp_path: str,
     destination: str,
@@ -716,7 +726,7 @@ def _publish_private_temp(
             raise BackupError(
                 "The private backup temporary file changed before publication."
             )
-        os.link(temp_path, destination, follow_symlinks=False)
+        os.link(temp_path, destination, **_no_follow_link())
         linked = True
         published = os.lstat(destination)
         if (published.st_dev, published.st_ino) != (expected.st_dev, expected.st_ino):
@@ -899,10 +909,13 @@ def _write_archive(
     temp_fd = -1
     temp_path: Optional[str] = None
     try:
-        temp_fd, temp_path = tempfile.mkstemp(
-            prefix=".pixlstash-backup-", suffix=".tmp", dir=destination_dir
+        # Only the owner may read a backup: it carries the hub. On Windows
+        # mkstemp would give it the folder's permissions, and os.fchmod does not
+        # exist there before Python 3.13. Strict: a backup that cannot be made
+        # private is refused before a byte of it is written.
+        temp_fd, temp_path = create_private_temp_file(
+            destination_dir, prefix=".pixlstash-backup-", suffix=".tmp", strict=True
         )
-        os.fchmod(temp_fd, BACKUP_FILE_MODE)
         expected = os.fstat(temp_fd)
         if not compress:
             with os.fdopen(temp_fd, "wb") as raw:

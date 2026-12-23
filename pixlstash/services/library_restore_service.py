@@ -978,9 +978,15 @@ def _stage_hub_beside_config(scratch: str, plan: RestorePlan) -> str:
     source = os.path.join(scratch, _HUB_NAME)
     # The temp becomes the live hub: created 0600, and owner-only on Windows
     # where the mode means nothing. copyfile rewrites its content in place.
-    handle, temp_path = create_private_temp_file(
-        plan.config_dir, prefix=".pixlstash-hub-", suffix=".tmp"
-    )
+    try:
+        handle, temp_path = create_private_temp_file(
+            plan.config_dir, prefix=".pixlstash-hub-", suffix=".tmp", strict=True
+        )
+    except OSError as exc:
+        raise RestoreError(
+            f"Could not create a private file for the restored hub in "
+            f"{plan.config_dir}: {exc}. Your installation is unchanged."
+        ) from exc
     os.close(handle)
     try:
         shutil.copyfile(source, temp_path)

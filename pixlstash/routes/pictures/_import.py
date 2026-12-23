@@ -21,6 +21,7 @@ from fastapi import (
 )
 from sqlalchemy import (
     delete,
+    update,
 )
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select, Session
@@ -1074,6 +1075,14 @@ def register_routes(router, server):
                                                     escape=TAG_SENTINEL_ESCAPE_CHAR,
                                                 ),
                                             )
+                                        )
+                                        # The flush hook does not see a Core
+                                        # delete, and a picture that already
+                                        # has every caption tag gets none added.
+                                        session.exec(
+                                            update(Picture)
+                                            .where(Picture.id == pic.id)
+                                            .values(metadata_hash=None)
                                         )
                                         changed = True
                                     for tag_value in sorted(tag_values):

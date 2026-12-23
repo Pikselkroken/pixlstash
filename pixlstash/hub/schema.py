@@ -79,7 +79,7 @@ CURRENT_SCHEMA_VERSION = 2
 # reasoning the model-shelf tables were amended into v2 for. ``user_version`` is
 # free (nothing in PixlStash has ever written it), costs no DDL, and an older
 # build ignores it entirely.
-CURRENT_DATA_VERSION = 26
+CURRENT_DATA_VERSION = 27
 
 # `model_file.state` for a copy the last scan actually looked at, spelled out
 # rather than imported from `services.model_folder_scanner`. That module imports
@@ -3181,6 +3181,16 @@ def _apply_migrations(conn: sqlite3.Connection, notice: UpgradeNotice) -> int:
                     # (`minimax_h3_image_*`) were filename guesses of MiniMax
                     # H3, the video model, so a sheet offered it video LoRAs.
                     _reidentify_filename_guesses(conn)
+                if data_version < 27:
+                    # The upscale stage leaves out a resize of the input and
+                    # one fitting the result to a picture, so a cached stage
+                    # may be one of those. The stage only lost nodes, so only
+                    # a row naming it can change. The variant finder re-reads
+                    # a NULL `specials`, as for step 20.
+                    conn.execute(
+                        "UPDATE workflow_topology_core SET specials = NULL "
+                        "WHERE specials LIKE '%upscale%'"
+                    )
                 if data_version < CURRENT_DATA_VERSION:
                     # No placeholder: PRAGMA takes no parameters, and the value
                     # is this module's own constant, nothing from outside.
