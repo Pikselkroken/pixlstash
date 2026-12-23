@@ -10824,14 +10824,14 @@ _OPEN_ROUTE = ("POST", "/api/v1/models/{model_id}/open-location")
 
 @pytest.fixture
 def opener(monkeypatch):
-    """The host spawn, replaced by a list of the paths it was asked to open."""
+    """The host spawn, replaced by a list of the paths it was asked to show."""
     opened: list[str] = []
 
     def fake(path):
         opened.append(path)
         return True
 
-    monkeypatch.setattr(model_shelf_routes, "open_in_file_manager", fake)
+    monkeypatch.setattr(model_shelf_routes, "show_in_file_manager", fake)
     return opened
 
 
@@ -10839,17 +10839,15 @@ def _open_location(shelf_env, model_id):
     return shelf_env.owner.post(f"{API}/models/{model_id}/open-location")
 
 
-def test_open_location_hands_the_containing_folder_to_the_file_manager(
-    shelf_env, real_files, opener
-):
-    """The folder holding a present copy, and not the file itself: opening the
-    directory is the one gesture every platform answers in a single call."""
+def test_open_location_shows_the_model_file_selected(shelf_env, real_files, opener):
+    """The present copy's file, not its folder: the file manager selects it,
+    and a model folder can hold hundreds of files (#4383)."""
     alice = shelf_env.model_ids["alice.safetensors"]
 
     r = _open_location(shelf_env, alice)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "ok"
-    assert opener == [str(real_files)], opener
+    assert opener == [str(real_files / "alice.safetensors")], opener
 
 
 def test_open_location_refuses_a_model_with_no_readable_copy(
@@ -10882,7 +10880,7 @@ def test_a_host_with_no_file_manager_says_so_rather_than_answering_ok(
     """A headless or containerised server has nothing to open. The click has no
     visible result either way, so a 200 there would be indistinguishable from
     success and the reader would press it again."""
-    monkeypatch.setattr(model_shelf_routes, "open_in_file_manager", lambda path: False)
+    monkeypatch.setattr(model_shelf_routes, "show_in_file_manager", lambda path: False)
     alice = shelf_env.model_ids["alice.safetensors"]
 
     r = _open_location(shelf_env, alice)
