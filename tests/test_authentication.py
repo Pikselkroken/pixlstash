@@ -15,7 +15,11 @@ from pixlstash import auth as auth_module
 from pixlstash.auth import _MAX_LOGIN_SOURCES
 from pixlstash.server import Server
 from tests.network_vectors import LAN_IPV4, PRIVATE_172_IPV4
-from tests.utils import ensure_share_target, reset_owner_auth
+from tests.utils import (
+    backdate_token_expiry,
+    ensure_share_target,
+    reset_owner_auth,
+)
 
 API_PREFIX = "/api/v1"
 
@@ -249,8 +253,11 @@ def test_login_refuses_an_expired_token(server):
             owner,
             description="expired",
             scope="ALL",
-            expires_at="2020-01-01T12:00:00",
+            expires_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
         )
+    backdate_token_expiry(
+        server, created["token_id"], datetime(2020, 1, 1, 12, tzinfo=timezone.utc)
+    )
     _assert_login_refused(server, created["token"])
 
 
@@ -271,6 +278,129 @@ def test_a_wrong_token_login_runs_no_bcrypt_check(server, monkeypatch):
     monkeypatch.setattr(auth_module.bcrypt, "verify", counting_verify)
     _assert_login_refused(server, "test-not-a-minted-token")
     assert verifies == []
+
+
+# --- The expiry a new token may be given -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "expires_at",
+    [
+        "2020-01-01T12:00:00",
+        "2020-01-01",
+        # A minute ago, in an offset the server converts.
+        "minute_ago",
+    ],
+)
+def test_creating_a_token_refuses_an_expiry_in_the_past(server, expires_at):
+    """The API holds a client to what the dialogs offer: no expiry already past."""
+    if expires_at == "minute_ago":
+        expires_at = (
+            (datetime.now(timezone.utc) - timedelta(minutes=1))
+            .astimezone(timezone(timedelta(hours=5)))
+            .isoformat()
+        )
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        response = owner.post(
+            f"{API_PREFIX}/users/me/token",
+            json={"description": "past", "scope": "ALL", "expires_at": expires_at},
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"] == "The expiry date must be in the future."
+        assert owner.get(f"{API_PREFIX}/users/me/token").json() == []
+
+
+@pytest.mark.parametrize("days", [369, 400, 365 * 100])
+def test_creating_a_token_refuses_an_expiry_more_than_a_year_ahead(server, days):
+    """Nor an expiry further ahead than the dialogs' one year."""
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        for scope, restriction in (
+            ("ALL", {}),
+            ("READ", {"resource_type": "picture_set", "resource_id": 1}),
+        ):
+            if restriction:
+                ensure_share_target(server, "picture_set", 1)
+            response = owner.post(
+                f"{API_PREFIX}/users/me/token",
+                json={
+                    "description": "too far",
+                    "scope": scope,
+                    "expires_at": expires_at,
+                    **restriction,
+                },
+            )
+            assert response.status_code == 400, response.text
+            assert (
+                response.json()["detail"]
+                == "The expiry date cannot be more than a year from now."
+            )
+        assert owner.get(f"{API_PREFIX}/users/me/token").json() == []
+
+
+def _furthest_dialog_date(now: datetime) -> str:
+    """The last date the dialogs offer, for a browser at UTC+14 at *now*.
+
+    The furthest ahead of UTC a browser can be, so its "same date next year"
+    is the latest the server must take.
+    """
+    local = (now + timedelta(hours=14)).date()
+    try:
+        return local.replace(year=local.year + 1).isoformat()
+    except ValueError:
+        return local.replace(year=local.year + 1, month=3, day=1).isoformat()
+
+
+@pytest.mark.parametrize(
+    "expires_at",
+    ["in_an_hour", "today", "furthest_dialog_date", "none"],
+)
+def test_creating_a_token_accepts_an_expiry_the_dialogs_offer(server, expires_at):
+    """Every expiry the dialogs can send is still taken, and no expiry at all."""
+    now = datetime.now(timezone.utc)
+    value = {
+        "in_an_hour": (now + timedelta(hours=1)).isoformat(),
+        "today": now.date().isoformat(),
+        "furthest_dialog_date": _furthest_dialog_date(now),
+        "none": None,
+    }[expires_at]
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        created = _create_token(
+            owner, description="fine", scope="ALL", expires_at=value
+        )
+    if value is None:
+        assert created["expires_at"] is None
+    else:
+        assert created["expires_at"] is not None
+    with TestClient(server.api) as client:
+        response = client.post(f"{API_PREFIX}/login", json={"token": created["token"]})
+        assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize(
+    ("now", "latest"),
+    [
+        (
+            datetime(2026, 12, 23, 10, tzinfo=timezone.utc),
+            datetime(2027, 12, 24, 23, 59, 59, tzinfo=timezone.utc),
+        ),
+        # From 29 February the browser's same date next year is 1 March.
+        (
+            datetime(2028, 2, 29, 10, tzinfo=timezone.utc),
+            datetime(2029, 3, 2, 23, 59, 59, tzinfo=timezone.utc),
+        ),
+        # A time in another offset is read on its UTC date.
+        (
+            datetime(2026, 12, 31, 23, tzinfo=timezone(timedelta(hours=-5))),
+            datetime(2028, 1, 2, 23, 59, 59, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_latest_token_expiry(now, latest):
+    assert auth_module.latest_token_expiry(now) == latest
 
 
 def test_login_accepts_an_unscoped_owner_token(server):
