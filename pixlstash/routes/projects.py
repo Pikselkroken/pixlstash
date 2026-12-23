@@ -2,6 +2,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import tempfile
 import unicodedata
 import uuid
@@ -39,7 +40,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.project import Project, ProjectAttachment
 from pixlstash.pixl_logging import get_logger
-from pixlstash.routes._helpers import content_disposition
+from pixlstash.routes._helpers import content_disposition, picture_path_for
 from pixlstash.routes.pictures._helpers import _get_hidden_tags_from_request
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.utils.library_layout import Facet
@@ -53,6 +54,7 @@ from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    is_resource_scoped_request,
     narrow_project_assignments,
     narrow_project_fields,
     visible_project_ids,
@@ -880,19 +882,34 @@ def create_router(server) -> APIRouter:
                     return candidate
                 i += 1
 
+        shared = is_resource_scoped_request(request)
+        missing: list[str] = []
+
         def _write_picture(sink, file_path: str, member_stem: str) -> None:
-            """Add one picture's file to the archive, or log why it is left out."""
-            full = server.vault.library_picture_path(file_path)
-            if full is None or not os.path.isfile(full):
-                logger.warning(
-                    "Project %s export: left out %s, its file is not available",
-                    project_id,
-                    file_path,
-                )
+            """Add one picture's file to the archive, or note why it is left out.
+
+            A share link's recipient is sent a copy made from the handle
+            ``Vault.open_contained_picture`` checked (§13).
+            """
+            full = picture_path_for(server.vault, request, file_path)
+            if full is None:
+                return  # Refused, and the vault has logged the reason.
+            if not os.path.isfile(full):
+                missing.append(file_path)
                 return
             ext = os.path.splitext(file_path)[1].lower()
             try:
-                sink.write(full, f"{member_stem}{ext}")
+                if not shared:
+                    sink.write(full, f"{member_stem}{ext}")
+                    return
+                with tempfile.TemporaryDirectory() as folder:
+                    copy = os.path.join(folder, f"original{ext}")
+                    with (
+                        server.vault.open_contained_picture(file_path) as source,
+                        open(copy, "wb") as target,
+                    ):
+                        shutil.copyfileobj(source, target)
+                    sink.write(copy, f"{member_stem}{ext}")
             except OSError as exc:
                 logger.warning(
                     "Project %s export: could not add %s: %s",
@@ -1077,6 +1094,14 @@ def create_router(server) -> APIRouter:
                     except OSError as exc:
                         logger.debug("Failed to add attachment to export ZIP: %s", exc)
 
+        if missing:
+            logger.warning(
+                "Project %s export: left out %d picture file(s) that are not on "
+                "disk, the first %s",
+                project_id,
+                len(missing),
+                missing[0],
+            )
         buf.seek(0)
         safe_filename = re.sub(r"[^\w\-.]", "_", project_data["name"] or "project")
         # A file iterates by lines, about one per 256 bytes of compressed data,

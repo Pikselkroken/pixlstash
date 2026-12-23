@@ -3015,8 +3015,8 @@ and on the reads named in the list below:
   `path_utils.open_within` opens it, so a link swapped in after the
   check fails the open. The bytes sent come from that handle: on
   `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
-  in the zip export, which copies each picture from it into the export's
-  private folder and leaves out one it refuses. A link that stays inside those
+  in the zip export and the project export, which copy each picture from it into
+  a private folder and leave out one it refuses. A link that stays inside those
   roots is served to the recipient as its target. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
@@ -3027,10 +3027,11 @@ and on the reads named in the list below:
   unlinks only the link (`os.remove` does not follow it). Other sinks that read or derive from an original go
   through `Vault.library_picture_path(stored)`, which is the same test and
   answers `None` (a missing source) for a refusal or an unreadable folder list:
-  the thumbnail, storyboard, waveform and video-copy routes, the zip and
-  folder export, the project export, the copy into another library, the
-  pictures an image plugin runs on and the location views' reads. The
-  original-file route keeps its own 503 for an unreadable list. The routes a share link's recipient can
+  the thumbnail, storyboard, waveform and video-copy routes, the zip,
+  folder and project exports (a zip for a share link's recipient takes its
+  files from the handle above), the copy into another library, the pictures an
+  image plugin runs on and the location views' reads. The original-file route
+  keeps its own 503 for an unreadable list. The routes a share link's recipient can
   reach that build something from the file (thumbnail, storyboard, waveform,
   video copy, set card, character face crop, anomaly crop, picture metadata,
   ComfyUI workflow and recipe, and the LoRA list of `/pictures/workflows`)
