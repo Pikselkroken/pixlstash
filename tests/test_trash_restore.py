@@ -6,7 +6,9 @@ trash call writes. The Windows half reads hand-written `$I` records, the format
 Windows writes, from a folder standing in for `$Recycle.Bin\\<SID>`.
 """
 
+import errno
 import os
+import shutil
 import struct
 import sys
 
@@ -58,6 +60,98 @@ def test_a_trashed_directory_comes_back_whole(home_trash, tmp_path):
     restore_from_trash(str(original))
 
     assert (original / "1__0_0.jpg").read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_a_copy_from_another_drive_is_on_disk_before_the_trash_entry_goes(
+    home_trash, tmp_path, monkeypatch, kind
+):
+    """A power cut right after the entry is removed must find the copy. Wrong if
+    the bytes, or a folder naming them, were not flushed by then."""
+    original = tmp_path / "models" / "alice"
+    weights = original if kind == "file" else original / "deep" / "alice.safetensors"
+    weights.parent.mkdir(parents=True)
+    weights.write_bytes(b"weights")
+    home_trash(str(original))
+    trash = str(tmp_path / "share")
+    in_trash = tmp_path / "share" / "Trash" / "files"
+    (in_trash / weights.relative_to(original.parent)).chmod(0o444)
+
+    def another_drive(real):
+        def move(source, destination, *args, **kwargs):
+            if str(source).startswith(trash):
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            return real(source, destination, *args, **kwargs)
+
+        return move
+
+    flushed = set()
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        real_fsync(fd)
+        flushed.add(os.fstat(fd).st_ino)
+
+    missing = []
+
+    def removing(real):
+        def remove(path, *args, **kwargs):
+            if str(path).startswith(str(in_trash)):
+                needed = [weights, *weights.parents]
+                needed = needed[: needed.index(original.parent) + 1]
+                missing.append([p for p in needed if p.stat().st_ino not in flushed])
+            return real(path, *args, **kwargs)
+
+        return remove
+
+    publish = trash_restore.publish_no_clobber
+    monkeypatch.setattr(trash_restore, "publish_no_clobber", another_drive(publish))
+    monkeypatch.setattr(os, "rename", another_drive(os.rename))
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "remove", removing(os.remove))
+    monkeypatch.setattr(shutil, "rmtree", removing(shutil.rmtree))
+
+    restore_from_trash(str(original))
+
+    assert missing == [[]]
+    assert weights.read_bytes() == b"weights"
+    assert weights.stat().st_mode & 0o777 == 0o444
+
+
+@pytest.mark.parametrize("saved_meanwhile", [False, True])
+def test_a_copy_that_cannot_be_flushed_gives_the_name_back(
+    home_trash, tmp_path, monkeypatch, saved_meanwhile
+):
+    """The trash entry stays and the undo can run again. Wrong if the name stays
+    taken by the copy, or if a file another program saved there is removed."""
+    original = tmp_path / "models" / "alice.safetensors"
+    original.parent.mkdir()
+    original.write_bytes(b"weights")
+    home_trash(str(original))
+    in_trash = tmp_path / "share" / "Trash" / "files" / original.name
+    publish = trash_restore.publish_no_clobber
+
+    def another_drive(source, destination):
+        if str(source) == str(in_trash):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        publish(source, destination)
+
+    def failing_flush(folder):
+        if saved_meanwhile:
+            newer = original.with_suffix(".new")
+            newer.write_bytes(b"newer")
+            os.replace(newer, original)
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(trash_restore, "publish_no_clobber", another_drive)
+    monkeypatch.setattr(trash_restore, "_fsync_directory", failing_flush)
+
+    with pytest.raises(OSError, match="Input/output error"):
+        restore_from_trash(str(original))
+
+    assert in_trash.read_bytes() == b"weights"
+    left = [(p.name, p.read_bytes()) for p in original.parent.iterdir()]
+    assert left == ([(original.name, b"newer")] if saved_meanwhile else [])
 
 
 def test_the_newest_of_two_entries_from_one_path_comes_back(home_trash, tmp_path):
