@@ -8964,6 +8964,35 @@ def test_removing_a_file_from_the_stack_an_import_is_filling_waits(
     assert r.json() == {"released": 2, "dissolved": True}
 
 
+def test_forgetting_a_model_in_the_stack_an_import_is_filling_waits(
+    shelf_env, import_folders, monkeypatch
+):
+    """A stack an import is filling can hold a model whose file is gone.
+    Forgetting that model deleted the stack and the rest of the run failed."""
+    import_one = RunImporter._import_one
+    during = []
+
+    def forget_the_first(self, *args, **kwargs):
+        outcome = import_one(self, *args, **kwargs)
+        if not during:
+            _set_states(shelf_env, outcome.model_id, "missing")
+            body = {"ids": [outcome.model_id]}
+            during.append(shelf_env.owner.post(f"{API}/models/forget", json=body))
+        return outcome
+
+    monkeypatch.setattr(RunImporter, "_import_one", forget_the_first)
+    ids, files = _import_clementine(shelf_env, import_folders)
+
+    assert [f["status"] for f in files] == ["imported", "imported"], files
+    assert [r.status_code for r in during] == [409]
+    assert "already running" in during[0].json()["detail"]
+
+    # Once the import is over, the same request goes through.
+    gone = ids["Clementine.safetensors"]
+    r = shelf_env.owner.post(f"{API}/models/forget", json={"ids": [gone]})
+    assert r.json() == {"forgotten": [gone], "refused": []}
+
+
 def test_fusing_is_refused_while_the_shelf_is_busy_but_stacking_is_not(shelf_env):
     """A fuse deletes the stacks it absorbs; stacking loose files deletes none."""
     alice = shelf_env.model_ids["alice.safetensors"]

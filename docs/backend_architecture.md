@@ -10473,6 +10473,8 @@ Three guards on it, none of them authz:
 
 **Ids that fail the gate come back under `refused` with a reason rather than failing the call.** A selection is made against a list that may be seconds old, and failing the whole request because one file came back is the wrong answer to good news. That response *is* the receipt the shelf shows.
 
+**Forget takes the `SHELF_IO_LOCK` slot without waiting**, before the hub transaction, and answers 409 while a move, an import or a delete holds it. A run trained longer imports into its existing stack, which can hold a model whose file is gone; forgetting that model mid-import could delete the stack the next file has to join. The four routes that can delete a stack (fuse, ungroup, take a file out, Forget) share `shelf_slot` in `routes/_helpers.py`.
+
 **Vault attachments survive a forget, deliberately.** `adapter_attachment` lives in each library's vault keyed by the content hash, so the rows held by libraries that are not open are unreachable from here and deleting only the active library's half would be an arbitrary subset. Left in place they are invisible (every read joins hub to vault) and they re-link by content if the file ever returns — the same property that makes folder removal a tombstone. What Forget destroys is the hub-side curation: name, base model, kind, trigger words. That is the whole reason it is one of the two confirmations while folder removal is neither.
 
 **No undo, and no operation-log half.** The v1.9 operation log is vault-only and the shelf's rows are hub-side; the decision to span it was overturned on 2026-08-09 and reaffirmed 2026-08-10. Confirmation only where the prior state cannot be reconstructed: a bulk base-model overwrite and Forget.

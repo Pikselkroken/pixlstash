@@ -1,5 +1,7 @@
 """Shared route helpers. Import these instead of duplicating an inline guard."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from io import BytesIO
 from typing import Callable, Sequence
 from urllib.parse import quote
@@ -22,6 +24,33 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
+from pixlstash.services.model_mover import SHELF_IO_LOCK
+
+
+@contextmanager
+def shelf_slot() -> Iterator[None]:
+    """Hold the model shelf's one I/O slot while a stack may be deleted.
+
+    A run import makes its stack first, or fills one that exists, and adds its
+    files one by one. A stack deleted between two of them leaves the rest
+    nothing to join.
+
+    Raises:
+        HTTPException: 409 when a move, an import or a delete holds the slot.
+    """
+    if not SHELF_IO_LOCK.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "A move, an import or a delete is already running. Changing a "
+                "stack or forgetting a model now could leave a running import "
+                "without the stack it is filling. Try again when it has finished."
+            ),
+        )
+    try:
+        yield
+    finally:
+        SHELF_IO_LOCK.release()
 
 
 def picture_referenced_by_project(
