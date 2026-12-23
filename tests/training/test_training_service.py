@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import copy
 import json
 import os
 import shutil
@@ -2233,6 +2234,57 @@ def test_the_ram_guard_stops_a_probe(hub, repo_dir, watched, monkeypatch):
     assert row.status == "error"
     assert row.error.startswith("Not enough system RAM to start")
     assert lease.release_count == 1
+
+
+@pytest.mark.parametrize("cover, kept", [(None, [4, 6, 8, 10]), (2, [2, 4, 6, 8, 10])])
+def test_a_finished_run_drops_its_early_saves(hub, repo_dir, monkeypatch, cover, kept):
+    """Every other save of the first half goes before the import, except the
+    one chosen as the cover while it trained."""
+    # The recipe's own values, not pins, which are never thinned.
+    recipe = copy.deepcopy(_ZIT)
+    recipe["effort"]["standard"].update(min_steps=12, max_steps=12)
+    recipe["defaults"].update({"save.save_every": 2, "sample.sample_every": 2})
+    monkeypatch.setattr(presets, "get_preset", lambda pid: recipe)
+    resolution = presets.resolve(
+        recipe,
+        subject="person",
+        effort="standard",
+        fit="auto",
+        picture_count=2,
+        vram_mb=22_800,
+        ram_mb=60_000,
+    )
+    importer = _RecordingImport()
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+        importer=importer,
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="thinned",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=12, save_every=2),
+        config_overrides=presets.to_patch(presets.resolved_values(resolution)),
+        locked=presets.to_patch(_ZIT["locked"]),
+        resolution=resolution,
+    )
+    if cover is not None:
+        training_runs.update_run(hub, job["uuid"], cover_step=cover)
+
+    row = _run_to_end(hub, service, job)
+
+    assert row.status == "completed", row.error
+    run_dir = importer.calls[0][0]
+    stem = os.path.basename(run_dir)
+    names = {n for n in os.listdir(run_dir) if n.endswith(".safetensors")}
+    assert names == {f"{stem}.safetensors"} | {
+        f"{stem}_{step:09d}.safetensors" for step in kept
+    }
 
 
 @pytest.mark.parametrize("id_prefix", [None, "09960682"])

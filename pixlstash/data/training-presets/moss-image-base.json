@@ -1,6 +1,6 @@
 {
   "id": "moss-image-base",
-  "version": 1,
+  "version": 2,
   "min_ai_toolkit": "0.13.28",
   "label": "MOSS-Image Base",
   "requires_arch": "moss_image",
@@ -21,6 +21,7 @@
     "train.optimizer": "adamw8bit",
     "train.batch_size": 1,
     "save.save_every": 250,
+    "save.max_step_saves_to_keep": 16,
     "sample.sample_every": 250
   },
   "inference_target": "base",
@@ -48,24 +49,24 @@
   },
   "effort": {
     "gentle": {
-      "steps_per_picture": 60,
-      "min_steps": 800,
-      "max_steps": 1500,
+      "steps_per_picture": 50,
+      "min_steps": 500,
+      "max_steps": 1200,
       "train.lr": 0.0001,
       "network.linear": 16
     },
     "standard": {
-      "steps_per_picture": 100,
-      "min_steps": 1200,
-      "max_steps": 3000,
+      "steps_per_picture": 75,
+      "min_steps": 1000,
+      "max_steps": 2000,
       "train.lr": 0.0001,
       "network.linear": 32
     },
     "strong": {
-      "steps_per_picture": 150,
-      "min_steps": 1800,
-      "max_steps": 4000,
-      "train.lr": 0.00015,
+      "steps_per_picture": 100,
+      "min_steps": 1500,
+      "max_steps": 2500,
+      "train.lr": 0.0001,
       "network.linear": 32
     }
   },
@@ -182,7 +183,8 @@
     "defaults": "ai-toolkit UI defaults for moss_image:base (timestep shift; the trainer's scheduler shift is 5, the vendor's)",
     "preview.base": "OpenMOSS-Team/MOSS-Image-Base model card: 50 steps at CFG 3, shift 5, block 22 skipped on the negative branch, 1024 x 1024; the vendor's user guide says Base needs at least 50 steps. Previews use 30 steps, ai-toolkit's own default for the arch, to keep a preview round short",
     "subject": "heuristic, as for Z-Image Turbo: ai-toolkit's own caption dropout default is 0.0; content_or_style per jobs/process/BaseSDTrainProcess.py",
-    "effort": "heuristic, as for Chroma1 Base: the vendor's user guide gives no LoRA steps or learning rate, so the step ranges are Z-Image Turbo's and the learning rates Krea 2's",
+    "defaults.save.max_step_saves_to_keep": "16 saves cover a 4000-step run at one per 250 steps, so ai-toolkit prunes none of them; when the run ends PixlStash drops every other save from its first half (presets.early_saves_to_drop). OmniChar's comparison (training-guides/character-lora-training-comparison.md, one run per setting) had likeness peak at step 1000 on several runs of 1500 to 2000 steps, a step the newest four saves of a long run no longer hold",
+    "effort": "reported: OmniChar's comparison trained MOSS-Image SFT (int8, rank 16, lr 1e-4, 1024) on 10 and 41 photos. Face likeness at 500 / 1000 / 1500 steps was 0.84 / 0.77 / 0.83 on 10, and on 41 it was 0.64 / 0.74 / 0.68, then 0.58 at 1750 and 0.71 at 2000. So standard gives 10 pictures 1000 steps and stops at 2000, and every effort uses the learning rate they tested. One run per setting, and SFT where this recipe trains Base; rank 32 is not tested there. The vendor's user guide gives no LoRA steps or learning rate",
     "fit": "the 8-bit profiles quantise with qfloat8, for which ai-toolkit picks the bf16 text encoder and transformer files and quantises them itself; its UI default, convrot8, is not a qtype PixlStash offers. ai-toolkit turns qfloat8 into float8 when layers are offloaded",
     "hardware_profiles": "derived from moss_image.py's load order and the weights, never run here: a 5.1B transformer (10.2 GB bf16, about 5.3 GB qfloat8 with its full-precision exclusions), the Qwen3.5-9B text encoder without its vision tower (18.4 GB bf16, about 10 GB qfloat8, of which 2 GB is the token embedding the quantiser leaves in bf16), a 0.3 GB VAE, about 0.7 GB of LoRA, gradients and 8-bit Adam at rank 32, about 2.2 GB of activations at 1024 and about 1 GB to encode a picture's latents; each vram_mb calibrated like every untested seed here: the derived peak plus 0.6 GB of CUDA context, x1.08 (what Krea 2's derivation missed against its measurement) and x1.1 (the margin a measured peak is admitted with). The text encoder is larger than the transformer, so wherever it reaches the GPU it sets the peak",
     "hardware_profiles.q8.vram_mb": "derived: the quantised transformer and text encoder resident, plus VAE, LoRA state and activations, 18.5 GB before calibration",
