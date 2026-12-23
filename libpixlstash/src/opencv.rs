@@ -21,8 +21,11 @@
 //!   linear interpolation, with the area variant of its weights.
 //!
 //! OpenCV's SIMD and IPP code give the same bytes as its plain C++ for these
-//! paths (checked against `cv2` with both switched off), so the plain C++ is
-//! what is ported.
+//! paths on x86-64 (checked against `cv2` with both switched off), so the
+//! plain C++ is what is ported. On aarch64 the float path's two weighted sums
+//! are fused multiply-adds in OpenCV's build (its NEON `v_fma`, and the
+//! compilers' default contraction of `a * b + c`), so [`madd`] fuses them
+//! there too.
 
 use crate::image::{Image, ImageError, ImageView, Rows, check_size};
 
@@ -40,6 +43,20 @@ fn cv_floor(v: f64) -> i64 {
 /// OpenCV's `cvCeil`.
 fn cv_ceil(v: f64) -> i64 {
     v.ceil() as i64
+}
+
+/// `a * b + c` as OpenCV's build computes it in the float area resize: one
+/// fused multiply-add on aarch64, a rounded product and then a sum elsewhere.
+#[inline(always)]
+fn madd(a: f32, b: f32, c: f32) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        a.mul_add(b, c)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        a * b + c
+    }
 }
 
 /// `saturate_cast<uchar>(float)`: round half to even, then clip.
@@ -288,7 +305,7 @@ fn area<R: Rows>(src: &R, width: usize, height: usize, scale_x: f64, scale_y: f6
             prev_dy = entry.di;
         } else {
             for (s, &b) in sum.iter_mut().zip(&buf) {
-                *s += beta * b;
+                *s = madd(beta, b, *s);
             }
         }
     }
@@ -303,7 +320,7 @@ fn accumulate_row<const CN: usize>(row: &[u8], xtab: &[DecimateAlpha], buf: &mut
         let src = &row[x.si..x.si + CN];
         let dst = &mut buf[x.di..x.di + CN];
         for c in 0..CN {
-            dst[c] += f32::from(src[c]) * x.alpha;
+            dst[c] = madd(f32::from(src[c]), x.alpha, dst[c]);
         }
     }
 }

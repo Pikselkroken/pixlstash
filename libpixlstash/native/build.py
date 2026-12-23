@@ -221,6 +221,22 @@ def _tarball(name: str, downloads: Path, sources: Path) -> Path:
     return inner
 
 
+def _patch_dav1d_for_msvc(dav1d: Path) -> None:
+    """Let MSVC's preprocessor read dav1d's stand-in ``stdatomic.h``.
+
+    The header asks ``defined(__clang__) && __has_include_next(...)``, which
+    is false for ``cl``. Current ``cl`` still rejects the undefined
+    ``__has_include_next`` (C7780), so the test becomes ``0``: the same
+    answer, for the only compiler this build uses on Windows.
+    """
+    header = dav1d / "include" / "compat" / "msvc" / "stdatomic.h"
+    old = "#if defined(__clang__) && __has_include_next(<stdatomic.h>)"
+    text = header.read_text()
+    if text.count(old) != 1:
+        raise SystemExit(f"{header}: the line to patch is not there once")
+    header.write_text(text.replace(old, "#if 0 /* libpixlstash: cl, never clang-cl */"))
+
+
 def _checkout(name: str, target: Path) -> Path:
     url, commit = CHECKOUTS[name]
     if target.exists():
@@ -365,7 +381,9 @@ def main() -> None:
     )
 
     avif = _checkout("libavif", sources / "libavif")
-    _checkout("dav1d", avif / "ext" / "dav1d")
+    dav1d = _checkout("dav1d", avif / "ext" / "dav1d")
+    if sys.platform == "win32":
+        _patch_dav1d_for_msvc(dav1d)
     _checkout("libyuv", avif / "ext" / "libyuv")
     _cmake(avif, builds / "libavif", prefix, LIBAVIF_OPTIONS, args.jobs)
     for name in ("yuv", "dav1d"):

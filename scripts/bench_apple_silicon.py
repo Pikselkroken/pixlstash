@@ -16,7 +16,11 @@ The stages, each model or setting in a fresh process:
   low-precision accumulation, with fixed input shapes, and on the Neural
   Engine. Load time cold and from CoreML's cache, how much of the graph
   CoreML takes, time per picture, memory, and how far the outputs move from
-  the CPU's.
+  the CPU's. Each model is also tried with smaller weights: float16 under
+  CoreML, and on the CPU 8-bit integers (weights and activations) and 8-bit
+  and 4-bit weights with float activations. The copies are made from
+  the downloaded model before the runs, and their outputs are compared with
+  the full-precision CPU's on 8 pictures.
 * ``concurrency``: CLIP, WD14 and the PixlStash tagger at once, as the app
   runs them, with each session's thread count at the default, 4 and 2.
 * ``decode``: Pillow against libpixlstash on 12 MP JPEG, PNG, WebP, HEIC and
@@ -57,6 +61,8 @@ import onnx
 import onnxruntime as ort
 import pillow_heif
 from huggingface_hub import hf_hub_download
+from onnxruntime.quantization import QuantType, quantize_dynamic
+from onnxruntime.transformers.float16 import convert_float_to_float16
 from PIL import Image, features
 
 from pixlstash.inference.graphs.dinov3 import (
@@ -112,7 +118,27 @@ VARIANTS: dict[str, dict] = {
         "static": True,
     },
     "coreml_all_static": {"provider": "coreml", "units": "ALL", "static": True},
+    # Smaller weights. CoreML computes in float16 on the GPU and the Neural
+    # Engine anyway; ONNX Runtime's CPU kernels gain from int8 and 4-bit.
+    "coreml_gpu_fp16": {
+        "provider": "coreml",
+        "units": "CPUAndGPU",
+        "precision": "fp16",
+    },
+    "coreml_ane_fp16": {
+        "provider": "coreml",
+        "units": "CPUAndNeuralEngine",
+        "static": True,
+        "precision": "fp16",
+    },
+    "cpu_int8": {"provider": "cpu", "precision": "int8"},
+    "cpu_q8": {"provider": "cpu", "precision": "q8"},
+    "cpu_q4": {"provider": "cpu", "precision": "q4"},
 }
+
+#: Weights per scale in the 4-bit copy, as llama.cpp's Q4_0 and ONNX Runtime's
+#: own 4-bit quantizer default to.
+Q4_BLOCK = 32
 
 #: (variant, intra-op threads per session) for the concurrency stage.
 CONCURRENCY = (
@@ -234,7 +260,11 @@ def _providers_stage(args, work: Path) -> dict:
     results: dict = {}
     # The CPU first: every other setting's outputs are compared with its.
     variants = sorted(args.variants, key=lambda v: v != "cpu")
+    precisions = {VARIANTS[v].get("precision") for v in variants} - {None}
     for model in args.models:
+        # Made here, so the conversion's memory is not in the runs' peaks.
+        for precision in sorted(precisions):
+            _precision_copy(model, precision, work)
         results[model] = {}
         for variant in variants:
             results[model][variant] = _child(
@@ -347,10 +377,14 @@ def _measure_provider(args, model_name: str, variant: str) -> dict:
     ):
         return {"skipped": "CoreML is not in this ONNX Runtime"}
     model = _model(model_name)
+    if settings.get("precision"):
+        model["source"] = str(
+            _precision_path(args.work, model_name, settings["precision"])
+        )
     cache = args.work / f"coreml-{model_name}-{variant}"
     shutil.rmtree(cache, ignore_errors=True)
     cache.mkdir(parents=True)
-    data: dict = {"batches": {}}
+    data: dict = {"batches": {}, "model_mb": _model_mb(model["source"])}
     batches = model["batches"]
     feeds = {b: model["feed"](b) for b in batches}
 
@@ -389,6 +423,10 @@ def _measure_provider(args, model_name: str, variant: str) -> dict:
             entry["energy_mj_per_item"] = round(
                 (energy_after - energy_before) / 1e6 / (args.repeats * batch), 2
             )
+    if "agreement_feeds" in model:
+        # More pictures than one batch, for a fairer view of the drift.
+        runs = [session.run(None, feed) for feed in model["agreement_feeds"]]
+        outputs = [np.concatenate(parts) for parts in zip(*runs)]
     data["agreement"] = _agreement(args.work, model_name, variant, outputs)
     memory = _memory()
     data["mb_after_runs"] = memory["footprint_mb"]
@@ -531,8 +569,13 @@ def _model(name: str) -> dict:
             clip_service.CLIP_ONNX_REVISION,
         )
         # The export takes one picture per call.
-        image = preprocess_image(pictures[0])[None].astype(np.float32)
-        return {"source": path, "batches": [1], "feed": lambda b: {"image": image}}
+        images = [preprocess_image(p)[None].astype(np.float32) for p in pictures]
+        return {
+            "source": path,
+            "batches": [1],
+            "feed": lambda b: {"image": images[0]},
+            "agreement_feeds": [{"image": image} for image in images],
+        }
     if name == "clip_text":
         (path,) = hub_files_local_first(
             clip_service.CLIP_ONNX_REPO,
@@ -610,6 +653,157 @@ def _model(name: str) -> dict:
             "feed": lambda b: {input_name: np.ascontiguousarray(blob)},
         }
     raise ValueError(name)
+
+
+def _precision_path(work: Path, model: str, precision: str) -> Path:
+    return work / f"{model}-{precision}.onnx"
+
+
+def _model_mb(source) -> float:
+    size = len(source) if isinstance(source, bytes) else os.path.getsize(source)
+    return round(size / 2**20, 1)
+
+
+def _precision_copy(model_name: str, precision: str, work: Path) -> None:
+    """Write *model_name* with *precision* weights, once per run."""
+    target = _precision_path(work, model_name, precision)
+    if target.exists():
+        return
+    source = _model(model_name)["source"]
+    proto = (
+        onnx.load_model_from_string(source)
+        if isinstance(source, bytes)
+        else onnx.load(source)
+    )
+    started = time.perf_counter()
+    if precision == "fp16":
+        # Inputs and outputs stay float32, so the feeds and the comparison
+        # with the CPU's outputs are unchanged.
+        proto = convert_float_to_float16(proto, keep_io_types=True)
+        onnx.save(proto, target)
+    elif precision == "int8":
+        # 8-bit weights, one scale per output column; each activation is
+        # quantized as it arrives.
+        plain = work / f"{model_name}-fp32.onnx"
+        onnx.save(proto, plain)
+        quantize_dynamic(
+            plain,
+            target,
+            weight_type=QuantType.QInt8,
+            per_channel=True,
+            op_types_to_quantize=["MatMul", "Gemm"],
+            extra_options={"MatMulConstBOnly": True},
+        )
+        plain.unlink()
+    elif precision in ("q8", "q4"):
+        onnx.save(_nbit_matmuls(proto, int(precision[1:])), target)
+    else:
+        raise ValueError(precision)
+    print(
+        f"... made the {precision} copy of {model_name} in "
+        f"{time.perf_counter() - started:.0f} s, {_model_mb(str(target))} MB",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _nbit_matmuls(proto: onnx.ModelProto, bits: int) -> onnx.ModelProto:
+    """Each MatMul or plain Gemm with a constant 2-D weight as ``MatMulNBits``.
+
+    Symmetric, weight-only: per block of :data:`Q4_BLOCK` weights along K,
+    one float32 scale, and values around the operator's default zero point
+    (8 for 4 bits, 128 for 8). Activations stay float32, so a model with a
+    few huge activations, as CLIP's text side has, is not hurt by them.
+    Everything else stays as it is.
+    """
+    top = (1 << (bits - 1)) - 1  # 7 or 127
+    zero = 1 << (bits - 1)
+    graph = proto.graph
+    weights = {init.name: init for init in graph.initializer}
+    uses: dict[str, int] = {}
+    for node in graph.node:
+        for name in node.input:
+            uses[name] = uses.get(name, 0) + 1
+    nodes, dropped = [], set()
+    for node in graph.node:
+        weight = weights.get(node.input[1]) if len(node.input) > 1 else None
+        attrs = {a.name: onnx.helper.get_attribute_value(a) for a in node.attribute}
+        plain_gemm = node.op_type == "Gemm" and (
+            attrs.get("alpha", 1.0) == 1.0
+            and attrs.get("beta", 1.0) == 1.0
+            and not attrs.get("transA", 0)
+        )
+        if (
+            weight is None
+            or len(weight.dims) != 2
+            or weight.data_type != onnx.TensorProto.FLOAT
+            or not (node.op_type == "MatMul" or plain_gemm)
+        ):
+            nodes.append(node)
+            continue
+        w = onnx.numpy_helper.to_array(weight).astype(np.float32)
+        # MatMulNBits holds the weight as (N, K): one row per output.
+        rows = w if node.op_type == "Gemm" and attrs.get("transB", 0) else w.T
+        n, k = rows.shape
+        blocks = -(-k // Q4_BLOCK)
+        padded = np.zeros((n, blocks * Q4_BLOCK), np.float32)
+        padded[:, :k] = rows
+        padded = padded.reshape(n, blocks, Q4_BLOCK)
+        scales = np.abs(padded).max(axis=2) / top
+        scales[scales == 0] = 1.0
+        q = np.clip(np.rint(padded / scales[..., None]) + zero, 0, 2 * zero - 1)
+        q = q.astype(np.uint8)
+        packed = q if bits == 8 else (q[..., 0::2] | (q[..., 1::2] << 4))
+        stem = node.name or weight.name
+        b_name, s_name = f"{stem}__q", f"{stem}__q_scales"
+        graph.initializer.extend(
+            [
+                onnx.numpy_helper.from_array(packed, b_name),
+                onnx.numpy_helper.from_array(scales.astype(np.float32), s_name),
+            ]
+        )
+        product = (
+            node.output[0]
+            if node.op_type == "MatMul" or len(node.input) < 3
+            else f"{stem}__q_out"
+        )
+        nodes.append(
+            onnx.helper.make_node(
+                "MatMulNBits",
+                [node.input[0], b_name, s_name],
+                [product],
+                name=f"{stem}__q_matmul",
+                domain="com.microsoft",
+                K=k,
+                N=n,
+                bits=bits,
+                # Multiply in int8, each block of activations scaled on its
+                # own. The default turns the weights back into float32 on
+                # every call, which was 2 to 4 times slower on x86-64.
+                accuracy_level=4,
+                block_size=Q4_BLOCK,
+            )
+        )
+        if product != node.output[0]:
+            nodes.append(
+                onnx.helper.make_node(
+                    "Add",
+                    [product, node.input[2]],
+                    [node.output[0]],
+                    name=f"{stem}__q_bias",
+                )
+            )
+        uses[weight.name] -= 1
+        if uses[weight.name] == 0:
+            dropped.add(weight.name)
+    del graph.node[:]
+    graph.node.extend(nodes)
+    kept = [init for init in graph.initializer if init.name not in dropped]
+    del graph.initializer[:]
+    graph.initializer.extend(kept)
+    if not any(o.domain == "com.microsoft" for o in proto.opset_import):
+        proto.opset_import.append(onnx.helper.make_opsetid("com.microsoft", 1))
+    return proto
 
 
 def _face_detector() -> str:
@@ -960,7 +1154,14 @@ def _system_line(system: dict) -> str:
 def _one_line(data: dict) -> str:
     if "error" in data or "skipped" in data:
         return data.get("error") or data["skipped"]
-    keys = ("load_cold_s", "load_cached_s", "mb_peak", "items_per_s", "wall_s")
+    keys = (
+        "model_mb",
+        "load_cold_s",
+        "load_cached_s",
+        "mb_peak",
+        "items_per_s",
+        "wall_s",
+    )
     line = {k: data[k] for k in keys if k in data}
     if "batches" in data:
         line["ms_per_item"] = {
