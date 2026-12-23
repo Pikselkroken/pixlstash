@@ -133,6 +133,7 @@ class TagTask(BaseTask):
         interactive: bool = False,
         engine_override: str | None = None,
         reset_generation: int | None = None,
+        tagger: str | None = None,
     ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
@@ -147,6 +148,9 @@ class TagTask(BaseTask):
         self._pictures = pictures or []
         self._interactive = interactive
         self._engine_override = engine_override
+        # The tagger the batch was handed out for: a failure pauses that one,
+        # even when the active tagger has changed since.
+        self.tagger = tagger
         # `reset_generation` is `database.tag_resets.current()` read BEFORE the
         # pictures were: a picture reset after it gets no write from this task
         # (#1361). The default, "now", is only right when they were read just
