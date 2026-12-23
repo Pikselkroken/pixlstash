@@ -14,6 +14,16 @@
   ],
   "followUps": [
     {
+      "title": "Retest the text model on pictures whose prompts are long",
+      "body": "For each picture, the app turns one block of text into a list of numbers (a vector) that search compares against. That text is the picture's description followed by the prompt it was generated from in ComfyUI (a tool for generating pictures) and the names of the models used. The current text model, MiniLM, reads at most 256 word-pieces (tokens) and was trained on only 128, so it cuts off the end of a long prompt without saying so. Newer small models such as bge-small and e5-small read 512, and this round found them just as accurate on descriptions alone, which is all the demo library holds. The test is to collect a few hundred generated pictures that have both a description and a long prompt, write searches aimed at the description and others aimed at details near the end of the prompt, and compare MiniLM as it runs today with bge-small or e5-small at 512 tokens. It worked if the 512-token model finds the prompt-detail searches clearly more often while doing no worse on the description searches, and the extra time per picture is acceptable.",
+      "importance": "do"
+    },
+    {
+      "title": "Keep the description in charge when a picture's prompt is long",
+      "body": "These text models average every word-piece they read into one vector, so a 300-token prompt can outweigh a 100-token description even when nothing is cut off, and searches for what the picture actually shows may miss it. Two ways to keep the description first: shorten the prompt part (for example to 150 tokens, and strip ComfyUI weighting syntax such as (word:1.2) and embedding names), or store two vectors per picture, one for the description and one for the prompt, and use the better of the two scores when searching. Test both against the plain combined text on the same generated pictures as follow-up 3.1, with a 512-token model. It worked if description searches keep their accuracy on prompt-heavy pictures without losing the prompt-detail searches.",
+      "importance": "do"
+    },
+    {
       "title": "Retest description search on a larger, more varied set of descriptions",
       "body": "This round's descriptions were 111 short captions of mostly portraits, and every model, even one five times larger, found the right one first about 50 times out of 58, so the test could hardly tell models apart. Repeating it on a few thousand descriptions of varied pictures (landscapes, objects, groups, documents), with queries written by more than one person, would show whether newer text models pull ahead when the search is harder. It worked if the gap between models grows beyond what chance explains (a paired test on the same queries).",
       "importance": "maybe"
@@ -39,6 +49,6 @@
     ],
     "showed": "The newer models found the right picture first about as often as the current one, at best two more times out of 58 searches, which is within chance. The ones that did slightly better were bigger and two to four times slower, so the current model stays."
   },
-  "status": "provisional",
+  "status": "superseded",
   "concludedAt": null
 }

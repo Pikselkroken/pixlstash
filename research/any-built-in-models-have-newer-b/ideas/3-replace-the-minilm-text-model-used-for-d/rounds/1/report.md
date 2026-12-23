@@ -79,6 +79,23 @@ queries, which is not significant. All the ones that do better have 33M paramete
 - **Same speed, no gain:** the two models as fast as MiniLM (arctic-embed-xs and mxbai-xsmall)
   are no better than it at search.
 
+## Input length (not tested in this round)
+
+| | MiniLM-L6-v2 | bge-small / e5-small / gte-small |
+|---|---|---|
+| input limit as loaded (the app sets none) | 256 tokens | 512 tokens |
+| input length it was trained on | 128 tokens | 512 tokens |
+| demo descriptions, median / longest | 92 / 115 tokens | 92 / 115 tokens |
+
+- **Descriptions fit:** a description alone fits within every model's limit.
+- **Long prompts get cut:** the app embeds the description, then the character descriptions,
+  then the ComfyUI prompt, then the model and LoRA names. MiniLM silently drops everything after
+  token 256, which is the tail of a long prompt and the names.
+- **Long prompts drown the description:** the models average over every token they read, so a
+  long prompt can outweigh the description in the vector even when nothing is cut.
+- **Why this round could not see it:** only 1 of the 111 demo pictures has a prompt. See
+  follow-ups 3.1 and 3.2.
+
 ## What this means for the question
 
 MiniLM is not obsolete for this job. On this material, the 2023–2024 small embedders buy at most
