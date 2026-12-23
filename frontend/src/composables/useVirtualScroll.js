@@ -431,13 +431,16 @@ export function useVirtualScroll(
   });
 
   // ── Scroll handler ────────────────────────────────────────────────────────
+  let scrollTimer = null;
+  onScopeDispose(() => clearTimeout(scrollTimer), true);
+
   function onGridScroll() {
     // A pending timer is kept, not restarted: scroll events keep coming for as
     // long as the scroll lasts, so a restarted one would not fire until it
     // stopped. The range is read when the timer fires.
-    if (window._scrollDebounceTimeout) return;
-    window._scrollDebounceTimeout = setTimeout(() => {
-      window._scrollDebounceTimeout = null;
+    if (scrollTimer !== null) return;
+    scrollTimer = setTimeout(() => {
+      scrollTimer = null;
       // Cards appear after a fetch without a resize, so the pitch is first
       // measurable here.
       syncRowHeightFromDom();
