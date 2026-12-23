@@ -39,6 +39,7 @@ from pixlstash.services.set_lock_service import (
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.stacking import move_to_stack_front, normalize_stack_positions
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
+from pixlstash.tasks.orientation_task import store_first_orientation
 from pixlstash.utils.field_allowlist import (
     PICTURE_CROSS_OBJECT_FIELDS,
     PICTURE_EXTRA_SERVABLE_FIELDS,
@@ -1995,8 +1996,7 @@ def register_routes(router, server):
                 # unplugged drive would keep that once the drive is back.
                 if not path or not os.path.exists(path):
                     continue
-                pic.orientation = read_orientation(path)
-                session.add(pic)
+                store_first_orientation(session, pic, read_orientation(path))
             session.commit()
 
         server.vault.db.run_task(prime_orientation, pic_ids)
