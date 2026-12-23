@@ -109,17 +109,32 @@ jobs:
             echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
           fi
 
-      # cmake and meson find MSVC through the variables vcvars64.bat sets,
-      # copied here into the job's environment for the steps after it.
+      # cmake, meson and cargo find MSVC through the variables vcvars64.bat
+      # sets. Those it adds or changes are copied into the job's environment
+      # for the steps after this one.
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vs) { throw "no Visual Studio with the C++ tools" }
+          $before = @{}
+          cmd /c set | ForEach-Object { $before[$_] = $true }
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+            if (-not $before.ContainsKey($_) -and $_ -match '^([^=]+)=(.*)$') {
+              "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
           }
+
+      # Git Bash puts its own /usr/bin first, and its coreutils link.exe
+      # would stand in for MSVC's linker in meson and cargo. The runner is
+      # thrown away after the job.
+      - name: Remove Git Bash's link.exe (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          rm -f /usr/bin/link.exe
+          command -v link.exe
 
       - name: Show the build tools
         run: |

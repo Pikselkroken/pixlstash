@@ -57,7 +57,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # tests/test_ci_shards.py loads tests/conftest.py, which imports the
+      # backend, and the backend requires libpixlstash.
       - uses: ./.github/actions/setup-backend
+        with:
+          libpixlstash-wheel: build
 
       - name: Resolve and validate the source run
         id: source

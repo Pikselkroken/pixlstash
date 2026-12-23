@@ -98,7 +98,9 @@ jobs:
         with:
           name: libpixlstash-wheel-linux
           path: ${{ steps.wheel.outputs.wheel-dir }}/libpixlstash-*.whl
-          retention-days: 1
+          # "Re-run failed jobs" does not run this job again, so the shards
+          # it re-runs must still find the wheel days later.
+          retention-days: 5
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------

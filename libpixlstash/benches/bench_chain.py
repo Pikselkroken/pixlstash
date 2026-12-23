@@ -117,9 +117,7 @@ def main() -> None:
             def run_python():
                 with ThreadPoolExecutor(cores) as pool:
                     prepared = list(pool.map(python_one, paths))
-                python.encode_image_batch(
-                    [image for image, _ in prepared], tensors=[t for _, t in prepared]
-                )
+                python.encode_inputs(np.stack([t for _, t in prepared]))
 
             seconds = {
                 "python": best(run_python),
