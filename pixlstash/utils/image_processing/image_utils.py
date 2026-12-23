@@ -761,7 +761,8 @@ class ImageUtils:
         try:
             with Image.open(file_path) as img:
                 return img.info.get("icc_profile")
-        except OSError:
+        except OSError as exc:
+            logger.debug("No colour profile read from %s: %s", file_path, exc)
             return None
 
     @staticmethod
