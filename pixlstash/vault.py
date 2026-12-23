@@ -1462,7 +1462,9 @@ class Vault:
             self._on_reference_folder_fs_changed(folder_id)
         return exists
 
-    def _on_model_folder_fs_changed(self, folder_id: int) -> None:
+    def _on_model_folder_fs_changed(
+        self, folder_id: int, _paths: Collection[str]
+    ) -> None:
         """A model file in a registered model folder changed: scan it now."""
         finder = self._planner_work_finders.get(TaskType.MODEL_FOLDER_SCAN)
         if finder is None:
@@ -1471,13 +1473,16 @@ class Vault:
         if self._work_planner is not None:
             self._work_planner.wake()
 
-    def _on_reference_folder_fs_changed(self, folder_id: int | None) -> None:
+    def _on_reference_folder_fs_changed(
+        self, folder_id: int | None, paths: Collection[str] = ()
+    ) -> None:
         """Callback invoked by the filesystem watcher when a relevant file changes.
 
         Resets ``last_scanned`` to zero so the
         :class:`~pixlstash.tasks.reference_folder_scan_finder.ReferenceFolderScanFinder`
         schedules an immediate rescan, then wakes the work-planner thread.
         ``None`` is the library root, whose schedule the finder keeps itself.
+        *paths* are the files the watcher saw change, handed to that rescan.
         """
         from pixlstash.db_models.reference_folder import ReferenceFolder
 
@@ -1487,8 +1492,10 @@ class Vault:
                 rf.last_scanned = 0.0
                 session.commit()
 
+        finder = self._planner_work_finders.get(TaskType.REFERENCE_FOLDER_SCAN)
+        if finder is not None:
+            finder.note_changed_files(folder_id, paths)
         if folder_id is None:
-            finder = self._planner_work_finders.get(TaskType.REFERENCE_FOLDER_SCAN)
             if finder is not None:
                 finder.mark_root_due()
         else:
