@@ -1379,7 +1379,9 @@ class Vault:
             self._on_reference_folder_fs_changed(folder_id)
         return exists
 
-    def _on_model_folder_fs_changed(self, folder_id: int) -> None:
+    def _on_model_folder_fs_changed(
+        self, folder_id: int, _paths: Collection[str]
+    ) -> None:
         """A model file in a registered model folder changed: scan it now."""
         finder = self._planner_work_finders.get(TaskType.MODEL_FOLDER_SCAN)
         if finder is None:
@@ -1388,13 +1390,16 @@ class Vault:
         if self._work_planner is not None:
             self._work_planner.wake()
 
-    def _on_reference_folder_fs_changed(self, folder_id: int | None) -> None:
+    def _on_reference_folder_fs_changed(
+        self, folder_id: int | None, paths: Collection[str] = ()
+    ) -> None:
         """Callback invoked by the filesystem watcher when a relevant file changes.
 
         Resets ``last_scanned`` to zero so the
         :class:`~pixlstash.tasks.reference_folder_scan_finder.ReferenceFolderScanFinder`
         schedules an immediate rescan, then wakes the work-planner thread.
         ``None`` is the library root, whose schedule the finder keeps itself.
+        *paths* are the files the watcher saw change, handed to that rescan.
         """
         from pixlstash.db_models.reference_folder import ReferenceFolder
 
@@ -1404,8 +1409,10 @@ class Vault:
                 rf.last_scanned = 0.0
                 session.commit()
 
+        finder = self._planner_work_finders.get(TaskType.REFERENCE_FOLDER_SCAN)
+        if finder is not None:
+            finder.note_changed_files(folder_id, paths)
         if folder_id is None:
-            finder = self._planner_work_finders.get(TaskType.REFERENCE_FOLDER_SCAN)
             if finder is not None:
                 finder.mark_root_due()
         else:
@@ -2129,6 +2136,23 @@ class Vault:
             self._pixlstash_tagger_threshold_offset = float(threshold_offset)
         if self._engine:
             self._engine.set_tagger_settings(settings)
+        # A tagger turned back on, or set up anew, may load now.
+        self.resume_tagging()
+
+    def resume_tagging(self, tagger: Optional[str] = None) -> None:
+        """End the pause a failed load put on tagging, and wake the planner.
+
+        Called when the tagger settings are saved and when a tagger's download
+        finishes, so the work starts then rather than when the pause runs out.
+
+        Args:
+            tagger: The tagger that may load now, or None for every tagger.
+        """
+        for task_type in (TaskType.TAGGER, TaskType.TAG_PREDICTION_BACKFILL):
+            finder = self._planner_work_finders.get(task_type)
+            if finder is not None:
+                finder.resume(tagger)
+        self.wake()
 
     def set_wd14_tagger_enabled(self, enabled: bool):
         self._wd14_tagger_enabled = bool(enabled)
@@ -2322,7 +2346,7 @@ class Vault:
                 session.exec(
                     update(Picture)
                     .where(Picture.id.in_(present))
-                    .values(description=sentinel)
+                    .values(description=sentinel, metadata_hash=None)
                 )
                 found.extend(present)
             session.commit()
