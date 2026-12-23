@@ -540,6 +540,18 @@ describe("LightboxDescriptionPanel - a description that changed during the edit"
     w.unmount();
   });
 
+  it("Save mine anyway sends nothing once the description is not known", async () => {
+    const w = await refusedEdit();
+    await w.setProps({ image: { id: 7 }, readFailed: true });
+    expect(w.find(".description-conflict").exists()).toBe(false);
+    // A click that was already on its way when the strip closed.
+    await w.vm.saveMineAnyway();
+
+    expect(patchPicture).toHaveBeenCalledTimes(1);
+    expect(w.emitted("update-description")).toBeFalsy();
+    w.unmount();
+  });
+
   it("Keep the current one drops the edit and asks for the stored text", async () => {
     const w = await refusedEdit();
     const keep = w
