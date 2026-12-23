@@ -3694,6 +3694,11 @@ function pauseVideo(id) {
 // ============================================================
 // GROUP / SET MEMBERSHIP
 // ============================================================
+// A restore the server carried out, after which the grid failed to update.
+// The desktop app has no reload key, so the way out is another view.
+const RESTORED_BUT_GRID_STALE =
+  "Restored, but the grid didn't update. Open another view and come back to see the change.";
+
 async function removeFromGroup() {
   if (!selectedImageIds.value.length && !selectedFaceIds.value.length) return;
   const faceIds = selectedFaceIds.value
@@ -3705,28 +3710,42 @@ async function removeFromGroup() {
       clearFaceSelection();
       return;
     }
-    restoreScrapheap(pictureIds)
-      .catch((err) => {
-        console.error("Failed to restore pictures from the scrapheap", err);
-        noticeStore.error(
-          `Couldn't restore those pictures. ${errorDetail(err)}`,
-          { key: "scrapheap-restore-selection" },
-        );
-      })
-      .finally(() => {
-        allGridImages.value = allGridImages.value.filter(
-          (img) => !pictureIds.includes(img.id),
-        );
-        selectedImageIds.value = [];
-        clearFaceSelection();
-        lastSelectedImageId.value = null;
-        fetchAllGridImages().then(() => {
-          loadedRanges.value = [];
-          updateVisibleThumbnails();
-          emit("refresh-sidebar");
-        });
+    // A failed restore keeps the tiles and the selection, so the pictures
+    // stay where the person can try again.
+    try {
+      await restoreScrapheap(pictureIds);
+    } catch (err) {
+      console.error("Failed to restore pictures from the scrapheap", err);
+      noticeStore.error(
+        `Couldn't restore those pictures. ${errorDetail(err)}`,
+        { key: "scrapheap-restore-selection" },
+      );
+      return;
+    }
+    // The pictures are restored from here on: a fault in the grid's own
+    // update must not report the restore as failed.
+    try {
+      allGridImages.value = allGridImages.value.filter(
+        (img) => !pictureIds.includes(img.id),
+      );
+      selectedImageIds.value = [];
+      clearFaceSelection();
+      lastSelectedImageId.value = null;
+      fetchAllGridImages().then(() => {
+        loadedRanges.value = [];
         updateVisibleThumbnails();
+        emit("refresh-sidebar");
       });
+      updateVisibleThumbnails();
+    } catch (err) {
+      console.error(
+        `The grid did not update after restoring pictures ${pictureIds.join(", ")} from the scrapheap`,
+        err,
+      );
+      noticeStore.warning(RESTORED_BUT_GRID_STALE, {
+        key: "scrapheap-restore-selection",
+      });
+    }
     return;
   }
   // Remove from character
@@ -6115,6 +6134,18 @@ async function confirmRestoreScrapheap() {
   scrapheapRestoring.value = true;
   try {
     await restoreScrapheap(undefined);
+  } catch (e) {
+    console.error("Failed to restore the scrapheap", e);
+    noticeStore.error(`Couldn't restore the scrapheap. ${errorDetail(e)}`, {
+      key: "scrapheap-restore-all",
+    });
+    return;
+  } finally {
+    scrapheapRestoring.value = false;
+  }
+  // The pictures are restored from here on: a fault in the grid's own update
+  // must not report the restore as failed.
+  try {
     allGridImages.value = [];
     selectedImageIds.value = [];
     selectedFaceIds.value = [];
@@ -6125,12 +6156,10 @@ async function confirmRestoreScrapheap() {
       updateVisibleThumbnails();
     });
   } catch (e) {
-    console.error("Failed to restore the scrapheap", e);
-    noticeStore.error(`Couldn't restore the scrapheap. ${errorDetail(e)}`, {
+    console.error("The grid did not update after restoring the scrapheap", e);
+    noticeStore.warning(RESTORED_BUT_GRID_STALE, {
       key: "scrapheap-restore-all",
     });
-  } finally {
-    scrapheapRestoring.value = false;
   }
 }
 
@@ -9523,6 +9552,8 @@ async function handleLightboxScrapheapRestore() {
     noticeStore.error(`Couldn't restore that picture. ${errorDetail(err)}`, {
       key: "scrapheap-restore-lightbox",
     });
+    // The picture is still in the scrapheap: keep its tile and the lightbox.
+    return;
   }
   removeImagesById([id]);
   closeLightbox(false);

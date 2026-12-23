@@ -30,6 +30,7 @@ import gc
 import io
 import json
 import os
+import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -40,7 +41,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import event
-from sqlmodel import delete, select, update
+from sqlmodel import Session, SQLModel, create_engine, delete, select, update
 
 from pixlstash import auth
 from pixlstash.db_models import (
@@ -1054,10 +1055,8 @@ def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server
     redone = client.post(f"{API}/operations/redo")
     assert redone.status_code == 200, redone.text
     assert _picture_memberships(server, picture_id) == (second, [second], [])
-    # The redo names P1 too, and still puts the picture back in P2.
-    assert redone.json()["skipped"] == [
-        {"kind": "project", "count": 1, "target_ids": [first]}
-    ]
+    # The redo repeats only the add to P2, so P1 is no part of it.
+    assert redone.json()["skipped"] == []
     assert redone.json()["nothing_applied"] is False
 
 
@@ -3483,6 +3482,166 @@ def test_a_task_that_read_the_picture_before_a_retag_writes_nothing(client, serv
 
 
 # ---------------------------------------------------------------------------
+# A restore reverses its own change, not what was written since
+# ---------------------------------------------------------------------------
+
+
+def test_undo_and_redo_of_a_tag_keep_what_a_retag_wrote_since(client, server):
+    """Retag records no operation, so the tag edit before it is still the next
+    undo. Writing the recorded list back dropped the new model tags and, before
+    the tagger got there, the marker that asks for them."""
+    picture_id = _upload(client)
+    _tagger_write(server, picture_id, ["old-model-tag"])
+    resp = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": CONTENT_TAG})
+    assert resp.status_code == 200, resp.text
+    # The route for several pictures: the one for a single picture also starts
+    # the real tagger, whose own tags could land between two asserts here.
+    resp = client.post(f"{API}/pictures/reset_tags", json={"picture_ids": [picture_id]})
+    assert resp.status_code == 200, resp.text
+    assert _raw_tags(server, picture_id) == ["__tag"]
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _raw_tags(server, picture_id) == ["__tag"]
+    _tagger_write(server, picture_id, ["new-model-tag"])
+
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _raw_tags(server, picture_id) == sorted([CONTENT_TAG, "new-model-tag"])
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _raw_tags(server, picture_id) == ["new-model-tag"]
+
+
+def test_undo_asks_for_tagging_again_only_if_nothing_tagged_the_picture(client, server):
+    """Adding a tag takes the pending marker away; its undo puts the marker
+    back, unless the tagger finished in between."""
+    untouched, tagged = _upload(client), _upload(client)
+    for picture_id in (untouched, tagged):
+        assert _raw_tags(server, picture_id) == ["__tag"]
+        resp = client.post(
+            f"{API}/pictures/{picture_id}/tags", json={"tag": CONTENT_TAG}
+        )
+        assert resp.status_code == 200, resp.text
+    _tagger_write(server, tagged, ["woman"])
+
+    for _ in range(2):
+        assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _raw_tags(server, untouched) == ["__tag"]
+    assert _raw_tags(server, tagged) == ["woman"]
+
+
+def test_undo_and_redo_keep_the_sets_and_projects_joined_since(client, server):
+    """A picture joins sets and projects without an operation when it is
+    stacked by a tool, so undoing an earlier add must leave those in place."""
+    picture_id = _upload(client)
+    sets = [
+        client.post(f"{API}/picture_sets", json={"name": name}).json()["picture_set"][
+            "id"
+        ]
+        for name in ("undo-first", "undo-later")
+    ]
+    projects = [
+        client.post(f"{API}/projects", json={"name": name}).json()["id"]
+        for name in ("undo-first", "undo-later")
+    ]
+    resp = client.post(f"{API}/picture_sets/{sets[0]}/members/{picture_id}")
+    assert resp.status_code == 200, resp.text
+    resp = client.patch(
+        f"{API}/pictures/project",
+        json={"picture_ids": [picture_id], "project_id": projects[0]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    def join_later(session):
+        session.add(PictureSetMember(set_id=sets[1], picture_id=picture_id))
+        session.add(PictureProjectMember(project_id=projects[1], picture_id=picture_id))
+        session.commit()
+
+    def memberships(session):
+        return (
+            sorted(
+                session.exec(
+                    select(PictureSetMember.set_id).where(
+                        PictureSetMember.picture_id == picture_id
+                    )
+                ).all()
+            ),
+            sorted(
+                session.exec(
+                    select(PictureProjectMember.project_id).where(
+                        PictureProjectMember.picture_id == picture_id
+                    )
+                ).all()
+            ),
+            session.get(Picture, picture_id).project_id,
+        )
+
+    server.vault.db.run_task(join_later)
+    assert server.vault.db.run_task(memberships) == (sets, projects, projects[0])
+
+    for _ in range(2):
+        assert client.post(f"{API}/operations/undo").status_code == 200
+    assert server.vault.db.run_task(memberships) == (
+        [sets[1]],
+        [projects[1]],
+        projects[1],
+    )
+    for _ in range(2):
+        assert client.post(f"{API}/operations/redo").status_code == 200
+    assert server.vault.db.run_task(memberships) == (sets, projects, projects[0])
+
+
+def test_undo_leaves_no_main_project_the_picture_has_left(client, server):
+    """Editing a set's projects moves its pictures without an operation, so an
+    undo must not point the main project at one the picture is no longer in."""
+    first, second = (
+        client.post(f"{API}/projects", json={"name": name}).json()["id"]
+        for name in ("undo-left", "undo-added")
+    )
+
+    def write(session, picture_id, project_ids, main):
+        for row in session.exec(
+            select(PictureProjectMember).where(
+                PictureProjectMember.picture_id == picture_id
+            )
+        ).all():
+            session.delete(row)
+        session.flush()
+        for project_id in project_ids:
+            session.add(
+                PictureProjectMember(project_id=project_id, picture_id=picture_id)
+            )
+        session.get(Picture, picture_id).project_id = main
+        session.commit()
+
+    def read(session, picture_id):
+        members = session.exec(
+            select(PictureProjectMember.project_id).where(
+                PictureProjectMember.picture_id == picture_id
+            )
+        ).all()
+        return sorted(members), session.get(Picture, picture_id).project_id
+
+    # (projects, main) before the edit, the edit, after the unrecorded change,
+    # and after the undo.
+    cases = (
+        (([first], first), ("add", second), ([second], second), ([], None)),
+        (([first, second], second), ("add", first), ([first], first), ([first], first)),
+        (([first, second], first), ("remove", second), ([], None), ([second], second)),
+    )
+    for before, (mode, project_id), since, undone in cases:
+        picture_id = _upload(client)
+        server.vault.db.run_task(write, picture_id, *before)
+        resp = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [picture_id], "project_id": project_id, "mode": mode},
+        )
+        assert resp.status_code == 200, resp.text
+        server.vault.db.run_task(write, picture_id, *since)
+
+        assert client.post(f"{API}/operations/undo").status_code == 200
+        assert server.vault.db.run_task(read, picture_id) == undone, mode
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
@@ -3781,3 +3940,72 @@ def test_tag_summary_counts_past_the_bulk_fetch_cap(client, server):
     assert body["total"] == 252
     counts = {t["tag"]: t["count"] for t in body["tags"]}
     assert counts == {"output": 2, "night": 1}
+
+
+def test_undo_reaches_past_the_bound_variable_limit():
+    """A step over more pictures than SQLite binds per query is undone whole."""
+    limit, count = 50, 60
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    moved = list(range(1, count + 1))
+    covers = [pid + count for pid in moved]
+    with Session(engine) as session:
+        for pid, cover in zip(moved, covers):
+            session.add(PictureStack(id=pid))
+            session.flush()
+            session.add(
+                Picture(id=pid, stack_id=pid, stack_position=1, deleted=True),
+            )
+            session.add(Picture(id=cover, stack_id=pid, stack_position=0))
+            session.flush()
+
+        def _state(deleted):
+            return json.dumps(
+                {
+                    str(pid): {
+                        "deleted": {"deleted": deleted, "deleted_at": None},
+                        "stack": {
+                            "id": pid,
+                            "name": None,
+                            "position": 1,
+                            "resequence": [pid],
+                        },
+                    }
+                    for pid in moved
+                }
+            )
+
+        move = Operation(
+            op_type="scrapheap",
+            target_type="picture",
+            target_ids=json.dumps(moved),
+            before_state=_state(False),
+            after_state=_state(True),
+        )
+        later = Operation(
+            op_type="score", target_type="picture", target_ids=json.dumps([1])
+        )
+        session.add(move)
+        session.flush()
+        session.add(later)
+        session.commit()
+        # Only now: one new picture row alone binds more values than this.
+        session.connection().connection.driver_connection.setlimit(
+            sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit
+        )
+
+        refusal = operation_log_service._not_latest_error(session, [move], later)
+        assert refusal.detail["scrapheap_picture_ids"] == moved
+
+        touched, _facets, lifecycle = operation_log_service._restore(
+            session, [move], to_before=True
+        )
+        session.commit()
+        assert lifecycle["restored"] == moved
+        assert lifecycle["stack_siblings"] == covers
+        assert set(moved) <= set(touched)
+        assert (
+            session.exec(select(Picture.id).where(Picture.deleted.is_(True))).all()
+            == []
+        )
+    engine.dispose()

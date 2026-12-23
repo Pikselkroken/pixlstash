@@ -37,6 +37,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -6922,6 +6923,65 @@ def test_a_relocation_with_a_failed_file_does_not_promote_the_new_folder(
     assert (relocatable_store.store / "one.safetensors").exists()
 
 
+def test_relocating_the_store_onto_a_folder_the_shelf_knows_finishes(
+    shelf_env, relocatable_store
+):
+    """The owner copied part of the store over by hand first, and registered it.
+    The store's own row for that file is a tombstone of the copy that is there."""
+    target = relocatable_store.target
+    target.mkdir(parents=True)
+    write_adapter(target / "ghost.safetensors")
+    r = shelf_env.owner.post(f"{API}/model-folders", json={"path": str(target)})
+    assert r.status_code in (200, 201), r.text
+    target_id = r.json()["id"]
+    ModelFolderScanner(shelf_env.server.hub).scan_folder(target_id, str(target), "user")
+
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_store.managed_id}/relocate",
+        json={"path": str(target)},
+    )
+    assert r.status_code == 202, r.text
+    _await_move(shelf_env)
+
+    assert [row["id"] for row in _managed_rows(shelf_env)] == [target_id]
+    rows = shelf_env.server.hub.fetchall(
+        "SELECT relpath, state FROM model_file WHERE model_folder_id = ?",
+        (target_id,),
+    )
+    assert {row["relpath"]: row["state"] for row in rows} == {
+        "ghost.safetensors": "present",
+        "one.safetensors": "present",
+        "two.safetensors": "present",
+    }
+
+
+def test_relocating_the_store_keeps_downloads_going_to_it(
+    shelf_env, relocatable_store, tmp_path
+):
+    default_id = shelf_env.owner.post(
+        f"{API}/model-folders",
+        json={"path": _new_folder_path(str(tmp_path), "default")},
+    ).json()["id"]
+    for folder_id, mark in (
+        (default_id, "is_default"),
+        (relocatable_store.managed_id, "is_download_target"),
+    ):
+        r = shelf_env.owner.patch(f"{API}/model-folders/{folder_id}", json={mark: True})
+        assert r.status_code == 200, r.text
+
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_store.managed_id}/relocate",
+        json={"path": str(relocatable_store.target)},
+    )
+    assert r.status_code == 202, r.text
+    _await_move(shelf_env)
+
+    folders = shelf_env.owner.get(f"{API}/model-folders").json()["folders"]
+    assert [f["path"] for f in folders if f["is_download_target"]] == [
+        str(relocatable_store.target)
+    ]
+
+
 # ===========================================================================
 # Relocating PixlStash's own download folder (#905, closing #112)
 # ===========================================================================
@@ -6981,6 +7041,22 @@ def test_relocating_the_download_folder_takes_the_companions_with_it(
         "pixlstash-anomaly-tagger_meta.json",
     ]
     assert not relocatable_downloads.downloads.exists()
+
+
+def test_the_download_folder_can_move_into_a_folder_inside_itself(
+    shelf_env, relocatable_downloads
+):
+    target = relocatable_downloads.downloads / "engines"
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_downloads.folder_id}/relocate",
+        json={"path": str(target)},
+    )
+    assert r.status_code == 202, r.text
+    assert [i["status"] for i in _await_move(shelf_env)["results"]] == ["moved"]
+    assert sorted(p.name for p in target.iterdir()) == [
+        "pixlstash-anomaly-tagger.safetensors",
+        "pixlstash-anomaly-tagger_meta.json",
+    ]
 
 
 def test_a_download_folder_swapped_for_a_link_during_its_relocation_is_left_alone(
@@ -10968,24 +11044,26 @@ def test_the_spawn_helper_reads_the_openers_exit_status(tmp_path):
 
 
 def test_show_in_file_manager_selects_the_file_where_the_os_can(tmp_path):
-    """Explorer and Finder get the file to select; Linux gets its folder.
-
-    Explorer's status is not read (it exits 1 on success), Finder's is.
-    """
+    """Each desktop is asked for the file, by a call that says whether it worked."""
     from unittest import mock
 
     from pixlstash.utils import host_open
 
-    picture = tmp_path / "a, b.png"
+    picture = tmp_path / "a, b's.png"
     picture.write_bytes(b"x")
     assert host_open.show_in_file_manager(str(tmp_path / "gone.png")) is False
+
+    # The Windows shell gets a plain path: it refuses a namespace prefix.
+    api = mock.MagicMock()
     with (
-        mock.patch.object(host_open.subprocess, "Popen") as popen,
+        mock.patch.object(host_open, "win32", return_value=api),
+        mock.patch.object(host_open.os.path, "isfile", return_value=True),
         mock.patch.object(host_open.sys, "platform", "win32"),
     ):
-        assert host_open.show_in_file_manager(str(picture)) is True
-    # Quoted as one argument whatever it holds: Explorer splits on commas too.
-    popen.assert_called_once_with(f'explorer /select,"{os.path.normpath(picture)}"')
+        assert host_open.show_in_file_manager("\\\\?\\C:\\pics\\a, b.png") is True
+    assert api.SHParseDisplayName.call_args.args[0] == "C:\\pics\\a, b.png"
+    api.SHOpenFolderAndSelectItems.assert_called_once()
+    api.CoUninitialize.assert_called_once_with()
 
     with mock.patch.object(host_open.subprocess, "run") as run:
         run.return_value = SimpleNamespace(returncode=1)
@@ -10998,7 +11076,38 @@ def test_show_in_file_manager_selects_the_file_where_the_os_can(tmp_path):
         run.reset_mock()
         with mock.patch.object(host_open.sys, "platform", "linux"):
             assert host_open.show_in_file_manager(str(picture)) is True
-        run.assert_called_once_with(["xdg-open", str(tmp_path)], check=False)
+    argv = run.call_args.args[0]
+    assert argv[0] == "gdbus"
+    # Percent-encoded, so neither the quote nor the comma can end the list early.
+    assert argv[-2:] == [f"['{tmp_path.as_uri()}/a%2C%20b%27s.png']", ""]
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        FileNotFoundError("gdbus"),
+        subprocess.CalledProcessError(1, "gdbus", stderr="ServiceUnknown"),
+        subprocess.TimeoutExpired("gdbus", 15),
+    ],
+    ids=["no gdbus", "no file manager on the bus", "no answer"],
+)
+def test_a_desktop_that_cannot_select_the_file_opens_its_folder(tmp_path, refusal):
+    from unittest import mock
+
+    from pixlstash.utils import host_open
+
+    picture = tmp_path / "a.png"
+    picture.write_bytes(b"x")
+    with (
+        mock.patch.object(host_open.sys, "platform", "linux"),
+        mock.patch.object(host_open.subprocess, "run") as run,
+    ):
+        run.side_effect = [refusal, SimpleNamespace(returncode=0)]
+        assert host_open.show_in_file_manager(str(picture)) is True
+        assert run.call_args.args[0] == ["xdg-open", str(tmp_path)]
+        # Neither works on a host with no desktop, and that is still a refusal.
+        run.side_effect = [refusal, SimpleNamespace(returncode=3)]
+        assert host_open.show_in_file_manager(str(picture)) is False
 
 
 # ---------------------------------------------------------------------------
