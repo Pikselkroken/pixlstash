@@ -1,0 +1,50 @@
+builtin,candidate,what,found_on_hub,created,licence,licence_class,gated,params_m,weights_mb,param_ratio_vs_builtin,newer_than_builtin,downloads_30d,claims
+clip,google/siglip2-base-patch32-256,"SigLIP 2, same patch size",True,2025-02-17,apache-2.0,free,False,376.9,1507,2.49,True,7822,
+clip,google/siglip2-base-patch16-224,SigLIP 2 base,True,2025-02-17,apache-2.0,free,False,375.2,1501,2.48,True,1464066,ImageNet zero-shot top-1 78.2 [paper (not fetched)]
+clip,facebook/PE-Core-B16-224,Meta Perception Encoder base,True,2025-04-17,apache-2.0,free,False,,1791,,True,30414,ImageNet zero-shot top-1 78.4 [verified in card]
+clip,facebook/PE-Core-S16-384,Perception Encoder small,True,2025-07-01,apache-2.0,free,False,,349,,True,1260,
+clip,apple/MobileCLIP2-S2,MobileCLIP 2 mid,True,2025-08-25,apple-amlr,restricted/other,False,,398,,True,183,ImageNet zero-shot top-1 77.2 (35.7M image + 63.4M text params) [verified in card]
+clip,apple/MobileCLIP2-B,MobileCLIP 2 base,True,2025-08-19,apple-amlr,restricted/other,False,,599,,True,91,ImageNet zero-shot top-1 79.4 [verified in card]
+minilm,BAAI/bge-small-en-v1.5,BGE small,True,2023-09-12,mit,free,False,33.4,134,1.47,True,37144735,MTEB retrieval nDCG@10 51.68 [verified in card]
+minilm,Snowflake/snowflake-arctic-embed-xs,"Arctic embed, same size",True,2024-04-12,apache-2.0 (card text),free,False,22.6,90,1.0,True,347293,MTEB retrieval nDCG@10 50.15 (22M params) [verified in card]
+minilm,Snowflake/snowflake-arctic-embed-s,Arctic embed small,True,2024-04-12,apache-2.0,free,False,33.2,133,1.46,True,56109,MTEB retrieval nDCG@10 51.98 [verified in card]
+minilm,ibm-granite/granite-embedding-small-english-r2,Granite r2 small,True,2025-07-17,apache-2.0,free,False,47.7,95,2.1,True,9685424,BEIR retrieval (15) 50.9 [verified in card]
+minilm,google/embeddinggemma-300m,EmbeddingGemma,True,2025-07-17,gemma,restricted/other,True,302.9,1211,13.34,True,1538566,
+wd,SmilingWolf/wd-swinv2-tagger-v3,"same family, SwinV2",True,2024-03-06,apache-2.0,free,False,98.0,467,0.99,True,481304,WD macro-F1 (P=R) 0.4541 [verified in card]
+wd,SmilingWolf/wd-vit-large-tagger-v3,"same family, ViT-L",True,2024-07-26,apache-2.0,free,False,315.1,1261,3.19,True,3201,WD macro-F1 (P=R) 0.4674 [verified in card]
+wd,SmilingWolf/wd-eva02-large-tagger-v3,"same family, EVA02-L",True,2024-07-28,apache-2.0,free,False,315.2,1261,3.19,True,53775,WD macro-F1 (P=R) 0.4772 [verified in card]
+wd,Camais03/camie-tagger-v2,Camie tagger v2,True,2025-08-31,gpl-3.0,copyleft,False,,789,,True,555,PixAI common-tag general micro-F1 0.5775 [verified in card]
+wd,pixai-labs/pixai-tagger-v1.0,PixAI tagger v1.0,True,2026-09-15,apache-2.0,free,False,486.3,1945,4.93,True,9653,PixAI common-tag general micro-F1 0.6660 (vs EVA02-L family 0.6401; WD ConvNeXt not in table) [verified in card]
+florence,HuggingFaceTB/SmolVLM-256M-Instruct,SmolVLM 256M,True,2025-01-17,apache-2.0,free,False,256.5,513,1.11,True,242668,
+florence,HuggingFaceTB/SmolVLM2-500M-Video-Instruct,SmolVLM2 500M,True,2025-02-11,apache-2.0,free,False,507.5,2030,2.19,True,1045891,
+florence,LiquidAI/LFM2.5-VL-450M,Liquid LFM2.5-VL 450M,True,2026-04-08,other,restricted/other,False,448.7,897,1.94,True,41163,licence lfm1.0 (not a free licence) [verified in card]
+florence,Qwen/Qwen3-VL-2B-Instruct,Qwen3-VL 2B,True,2025-10-19,apache-2.0,free,False,2127.5,4255,9.19,True,874564,
+florence,vikhyatk/moondream2,moondream 2,True,2024-03-04,apache-2.0,free,False,1927.2,3855,8.32,False,1681277,
+joycaption,Qwen/Qwen3-VL-4B-Instruct,Qwen3-VL 4B,True,2025-10-11,apache-2.0,free,False,4437.8,8876,0.52,True,1109493,
+joycaption,Qwen/Qwen3-VL-8B-Instruct,Qwen3-VL 8B,True,2025-10-11,apache-2.0,free,False,8767.1,17534,1.03,True,2592750,
+joycaption,John6666/llama-joycaption-beta-one-hf-llava-nf4,"same model, 4-bit",True,2025-05-17,,unstated,False,3145.3,5944,0.37,True,7428,
+joycaption,LiquidAI/LFM2.5-VL-3B,Liquid LFM2.5-VL 3B,True,2026-08-11,other,restricted/other,False,3123.5,6247,0.37,True,129203,
+aesthetic,discus0434/aesthetic-predictor-v2-5,SigLIP-based aesthetic v2.5,False,,,unstated,,,,,,,
+aesthetic,fancyfeast/joyquality-siglip2-so400m-512-16-o8eg1n4c,JoyQuality (JoyCaption author),True,2025-10-28,,unstated,False,428.8,1715,714.67,True,100,licence not stated [verified in card]
+aesthetic,Eugeoter/waifu-scorer-v3,anime aesthetic head,True,2024-04-08,openrail,restricted/other,False,2.8,11,4.67,True,0,
+aesthetic,q-future/one-align,"Q-Align, LMM-based",True,2023-12-22,mit,free,False,,16409,,True,15112,"AVA SRCC/PLCC 0.823/0.819 (an ~8B model, mPLUG-Owl2 based) [verified in card]"
+buffalo,fal/AuraFace-v1,already shipped as option,True,2024-08-16,apache-2.0,free,False,,428,,True,0,LFW / CFP-FP / AgeDB 0.9965 / 0.9519 / 0.9610 [verified in card]
+buffalo,minchul/cvlface_adaface_ir101_webface12m,AdaFace IR101 (CVLFace),True,2024-06-06,,unstated,False,65.2,261,,True,2345,"licence follows the training data (WebFace, non-commercial) [verified in card]"
+buffalo,deepghs/real_face_detection,YOLO real-face detector,True,2025-02-06,,unstated,False,,,,True,0,
+auraface,minchul/cvlface_adaface_vit_base_kprpe_webface12m,AdaFace ViT KP-RPE,True,2024-06-06,,unstated,False,115.1,460,,False,1119,
+animeface,deepghs/yolo-face,deepghs YOLO face family,True,2025-01-30,other,restricted/other,False,,,,True,0,licence model-distribution-disclaimer-license [verified in card]
+bisenet,jonathandinu/face-parsing,SegFormer-B5 face parsing,True,2022-07-06,non-commercial (card text),restricted/other,False,84.6,339,6.36,True,276988,licence non-commercial [verified in card]
+bisenet,facebook/sapiens-seg-0.3b,Sapiens body-part seg,True,2024-09-10,cc-by-nc-4.0,restricted/other,False,,1358,,True,317,
+ade,tue-mps/ade20k_semantic_eomt_large_512,EoMT large,True,2025-03-26,mit,free,False,316.0,1264,3.73,True,4077,
+ade,facebook/mask2former-swin-tiny-ade-semantic,Mask2Former Swin-T,True,2023-01-05,other,restricted/other,False,,190,,True,5850,
+ade,nvidia/segformer-b2-finetuned-ade-512-512,smaller same family,True,2022-03-02,other,restricted/other,False,,110,,False,360268,
+clothes,mattmdjaga/segformer_b2_clothes,older sibling,True,2022-11-24,other,restricted/other,False,27.4,219,0.58,False,1359980,
+clothes,facebook/sapiens2-pose-0.4b,Sapiens 2 (family check),True,2026-04-23,other,restricted/other,False,425.7,3406,9.02,True,15901,licence Sapiens2 licence (not a standard free licence) [verified in card]
+da2s,depth-anything/DA3-SMALL,Depth Anything 3 small,True,2025-11-13,apache-2.0,free,False,34.3,137,1.38,True,50235,"size / licence 0.08B params, Apache 2.0 [verified in card]"
+da2s,Ruicheng/moge-2-vits-normal,MoGe-2 ViT-S,True,2025-06-10,cc-by-nc-sa-4.0,restricted/other,False,,,,True,0,
+depthpro,depth-anything/DA3METRIC-LARGE,DA3 metric,True,2025-11-13,apache-2.0,free,False,334.2,1337,0.35,True,139960,
+depthpro,Ruicheng/moge-2-vitl,MoGe-2 ViT-L (metric + focal),True,2025-06-10,cc-by-nc-sa-4.0,restricted/other,False,,,,True,0,
+depthpro,Ruicheng/moge-2-vitb-normal,MoGe-2 ViT-B,True,2025-06-10,cc-by-nc-sa-4.0,restricted/other,False,,,,True,0,
+rtmw,facebook/sapiens2-pose-0.4b,Sapiens 2 pose,True,2026-04-23,other,restricted/other,False,425.7,3406,,True,15901,licence Sapiens2 licence (not a standard free licence) [verified in card]
+rtmw,usyd-community/vitpose-plus-base,ViTPose++ base,True,2025-01-08,apache-2.0,free,False,125.4,502,,True,50892,"COCO keypoint AP (body only, no hands/face) 81.1 (family best, test-dev) [verified in card]"
+rtmw,yzd-v/DWPose,DWPose (predecessor),True,2023-08-07,apache-2.0,free,False,,1788,,False,0,
