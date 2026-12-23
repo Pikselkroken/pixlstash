@@ -78,10 +78,17 @@ export function useActionReceipt({ announce = true } = {}) {
       : `Undone: ${entry.summary}`;
   });
 
-  /** What the action left alone; dropped once the work is taken back. */
-  const note = computed(() =>
-    receipt.value && !undone.value ? receipt.value.note : "",
-  );
+  /**
+   * What the action left alone, dropped once the work is taken back, then what
+   * the undo or redo could not put back, kept in both modes.
+   */
+  const note = computed(() => {
+    const entry = receipt.value;
+    if (!entry) return "";
+    return [undone.value ? "" : entry.note, entry.skipped]
+      .filter(Boolean)
+      .join(". ");
+  });
 
   /** The number the notice leads with: steps for a walk, else pictures. */
   const count = computed(() => {
@@ -110,7 +117,7 @@ export function useActionReceipt({ announce = true } = {}) {
     const entry = receipt.value;
     if (!entry) return "";
     if (undone.value && entry.steps > 1) {
-      return `Undone ${entry.steps} steps: ${entry.summary}`;
+      return `Undone ${entry.steps} steps: ${entry.summary}${note.value ? `. ${note.value}` : ""}`;
     }
     const many =
       entry.targetCount > 1

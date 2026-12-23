@@ -1,6 +1,7 @@
 import errno
 import os
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -9,9 +10,11 @@ from sqlalchemy import event
 from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
+from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.inference.model_lifecycle import ModelLifecycleManager
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.tagger_plugins.pixlstash_tagger import (
     CENTRE_CROP_TAG_WHITELIST,
@@ -19,6 +22,9 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
     PixlStashTaggerPlugin,
     QUALITY_CROP_TAG_WHITELIST,
 )
+from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks import missing_tag_finder
+from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from tests.utils import named_pipe
@@ -489,6 +495,182 @@ def test_a_crop_never_deletes_another_models_tags(tmp_path):
         "the crop pass deleted a tag the plugin emitted, leaving the plugin's "
         "own prediction row with nothing to confirm it"
     )
+
+
+def test_a_tagger_that_cannot_load_fails_the_batch(tmp_path):
+    """Wrong if the failed load is reported as "no tags": the pictures keep
+    their pending mark, so the finder hands them out, and the tagger is loaded
+    again, on every sweep."""
+    path = _png(tmp_path, "a.png")
+    db = _PredictionDb(str(tmp_path), [1])
+    tagger = SimpleNamespace(
+        is_loaded=lambda: False,
+        files_missing=lambda: False,
+        download_due=lambda: False,
+        download_if_due=lambda: None,
+        init_or_cpu_fallback=lambda: False,
+    )
+    inference = SimpleNamespace(
+        lifecycle=ModelLifecycleManager("cpu"),
+        wd14_service=None,
+        pixlstash_tagger_service=tagger,
+        pixlstash_tagger_version=lambda: 7,
+    )
+    workflow = TaggingWorkflow(
+        engine=inference,
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+    )
+    task = _prediction_task(db, workflow, [Picture(id=1, file_path=str(path))])
+
+    with pytest.raises(RuntimeError, match="could not be loaded"):
+        task._tag_pictures_batch()
+
+
+def test_a_failed_tag_task_pauses_the_finder_but_a_stopped_one_does_not(
+    monkeypatch,
+):
+    """Retrying a tagger that cannot load on every planner sweep would load it
+    over and over; a stop to make room on the GPU, or a GPU that was full for
+    a moment, says nothing about it."""
+    picture = SimpleNamespace(id=1, width=64, height=48, tags=[])
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn, *args):
+            return [picture]
+
+    engine = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: engine)
+
+    finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
+    finder.on_task_complete(finder.find_task(), RuntimeError("CUDA out of memory"))
+    task = finder.find_task()
+    assert task is not None
+    finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
+    assert finder.find_task() is None
+
+    # Wrong if the pause never ends: tagging would wait for a restart.
+    later = time.monotonic() + missing_tag_finder.RETRY_AFTER_FAILURE_S + 1
+    monkeypatch.setattr(
+        missing_tag_finder, "time", SimpleNamespace(monotonic=lambda: later)
+    )
+    assert finder.find_task() is not None, "tried again once the pause ends"
+
+
+def test_a_paused_tagger_starts_again_when_it_is_resumed():
+    """Wrong if a download that brings the tagger's files, or turning it back
+    on, still leaves tagging waiting for the rest of the ten minutes."""
+    picture = SimpleNamespace(id=1, width=64, height=48, tags=[])
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn, *args):
+            return [picture]
+
+    engine = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: engine)
+    finder.on_task_complete(finder.find_task(), RuntimeError("no model files"))
+    assert finder.find_task() is None
+
+    finder.resume("wd14")
+    assert finder.find_task() is None, "another tagger's download changes nothing"
+    finder.resume("pixlstash_tagger")
+    task = finder.find_task()
+    assert task is not None, "the tagger whose files arrived starts at once"
+
+    finder.on_task_complete(task, RuntimeError("no model files"))
+    finder.resume()
+    assert finder.find_task() is not None, "a settings save resumes every tagger"
+
+
+def test_a_failed_tagger_does_not_hold_up_another(tmp_path):
+    """Wrong if one tagger's failure pauses all tagging: a user whose tagger
+    cannot load picks another one, and nothing is tagged for ten minutes."""
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        for picture_id, sentinel in [(1, "__tag"), (2, "__tag:wd14")]:
+            session.add(Picture(id=picture_id, file_path=f"{picture_id}.png"))
+            session.add(Face(picture_id=picture_id, face_index=-1))
+            session.add(Tag(picture_id=picture_id, tag=sentinel))
+        session.commit()
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn):
+            with Session(engine) as session:
+                return fn(session)
+
+    settings = {"active_tag_plugin": "pixlstash_tagger"}
+    inference = SimpleNamespace(
+        tagger_settings=settings,
+        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: inference)
+    task = finder.find_task()
+    assert task.params["picture_ids"] == [1]
+    finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
+
+    # A retag that names another tagger goes on; then that one fails too.
+    task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == [2]
+    finder.on_task_complete(task, RuntimeError("no such model"))
+    assert finder.find_task() is None
+
+    # The user picks another tagger in the settings.
+    settings["active_tag_plugin"] = "joycaption"
+    task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == [1]
+
+
+def test_a_tag_task_names_the_tagger_it_runs_when_the_settings_change():
+    """Wrong if a switch of tagger during the read makes the task run the new
+    tagger but name the old one: its failure then pauses the wrong tagger, and
+    the failing one is handed work again at once."""
+    picture = SimpleNamespace(id=1, width=64, height=48, tags=[])
+
+    class _Engine:
+        tagger_settings = {"active_tag_plugin": "pixlstash_tagger"}
+
+        @property
+        def tagging_workflow(self):
+            active = self.tagger_settings["active_tag_plugin"]
+            return SimpleNamespace(suggested_task_size=lambda: 8, runs=active)
+
+    engine = _Engine()
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn):
+            # The user saves another tagger while the read runs.
+            engine.tagger_settings = {"active_tag_plugin": "wd14"}
+            return [picture]
+
+    task = MissingTagFinder(_Db(), engine_getter=lambda: engine).find_task()
+    assert task._tagging_workflow.runs == task.tagger
 
 
 class _FakeFace:

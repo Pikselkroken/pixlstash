@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from sqlalchemy import func
+from sqlalchemy import func, update as sa_update
 from sqlmodel import Session, select, delete
 import os
 import threading
@@ -133,6 +133,7 @@ class TagTask(BaseTask):
         interactive: bool = False,
         engine_override: str | None = None,
         reset_generation: int | None = None,
+        tagger: str | None = None,
     ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
@@ -147,6 +148,9 @@ class TagTask(BaseTask):
         self._pictures = pictures or []
         self._interactive = interactive
         self._engine_override = engine_override
+        # The tagger the batch was handed out for: a failure pauses that one,
+        # even when the active tagger has changed since.
+        self.tagger = tagger
         # `reset_generation` is `database.tag_resets.current()` read BEFORE the
         # pictures were: a picture reset after it gets no write from this task
         # (#1361). The default, "now", is only right when they were read just
@@ -835,13 +839,21 @@ class TagTask(BaseTask):
         update_pic_ids = [pid for pid, _ in pics_to_update]
 
         def _write(batch: list[tuple[int, set]]) -> None:
+            batch_ids = [pid for pid, _ in batch]
             session.exec(
                 delete(Tag).where(
-                    Tag.picture_id.in_([pid for pid, _ in batch]),
+                    Tag.picture_id.in_(batch_ids),
                     Tag.tag.like(
                         TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
                     ),
                 )
+            )
+            # The flush hook does not see a Core delete, and a pass that found
+            # no tags adds none for it to see either; the sentinel is hashed.
+            session.exec(
+                sa_update(Picture)
+                .where(Picture.id.in_(batch_ids))
+                .values(metadata_hash=None)
             )
             for pic_id, tags_to_add in batch:
                 for tag_value in tags_to_add:
