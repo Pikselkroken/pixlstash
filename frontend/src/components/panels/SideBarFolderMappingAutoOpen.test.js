@@ -218,6 +218,31 @@ describe("a pending local_import entry", () => {
     wrapper.unmount();
   });
 
+  it("leaves an import the owner chose to organise later to the row", async () => {
+    // Finishing that library reloads the page; reopening the wizard then would
+    // ask again at once.
+    const saved = { ...entry, commitTaskId: "commit-1" };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("commit/status")
+          ? { data: { status: "deferred" } }
+          : respond(),
+      ),
+    );
+    activeLibraryAt(entry.path);
+    const wrapper = await mountSidebar();
+
+    const wizard = wrapper.findComponent(FolderMappingWizard);
+    expect(wizard.props("open")).toBe(false);
+    await wrapper.find(".sidebar-mapping-resume-row").trigger("click");
+    await flushPromises();
+    expect(wizard.props("open")).toBe(true);
+    expect(wizard.props("resume")).toEqual(saved);
+
+    wrapper.unmount();
+  });
+
   it("does not auto-open against a different library", async () => {
     // A stale entry from a folder added and cancelled earlier met a
     // re-attached vault and offered to "set up" a library already set up.

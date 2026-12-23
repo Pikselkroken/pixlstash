@@ -43,6 +43,8 @@ from pixlstash.server import Server
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
 from pixlstash.services.import_dedup_service import _has_fine_timestamps
+from pixlstash.services.library_settings_service import set_caption_sync
+from pixlstash.tasks import TaskType
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -1016,10 +1018,17 @@ def test_file_the_scan_indexed_first_keeps_one_row(owner_server, monkeypatch, pa
     assert stored.full_sha == ImageUtils.calculate_full_hash_from_bytes(data)
 
 
-def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch):
+@pytest.mark.parametrize("tagger_adds", [False, True], ids=["captions", "and-tagger"])
+def test_adopted_row_takes_the_staged_sidecar_captions(
+    owner_server, monkeypatch, tagger_adds
+):
     """The scan's row has the pending sentinel but cannot see a sidecar that
-    sits in staging; adopting it must give it the captions instead."""
+    sits in staging; adopting it must give it the captions instead, and keep
+    the sentinel only when the tagger also runs on captioned pictures."""
     srv, client = owner_server
+    srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
+    srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
+    set_caption_sync(srv.vault.db, sync_tags=True, tagger_adds_to_captions=tagger_adds)
     real = ImageUtils.create_picture_from_bytes
     scanned: list[int] = []
 
@@ -1054,7 +1063,9 @@ def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch
     tags = srv.vault.db.run_task(
         lambda s: set(s.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
     )
-    assert tags == {"hat", "sky"}, tags
+    assert tags == {"hat", "sky"} | (
+        {TAG_PENDING_SENTINEL} if tagger_adds else set()
+    ), tags
 
 
 def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
