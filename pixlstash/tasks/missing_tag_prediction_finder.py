@@ -13,6 +13,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.utils.service.scope_table import without_ids
 from .base_task_finder import SimpleMissingFinder
 from .tag_prediction_backfill_task import TagPredictionBackfillTask
@@ -99,9 +100,24 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
             tagger_failures=self._tagger_failures,
         )
 
+    def resume(self, tagger: str | None = None) -> None:
+        """End a pause before its timer: the PixlStash tagger may load now.
+
+        Args:
+            tagger: The tagger that may load now, or None for every tagger.
+                Only the PixlStash tagger's pause is this finder's.
+        """
+        if tagger in (None, "pixlstash_tagger"):
+            self._paused_until = 0.0
+
     def on_task_complete(self, task, error) -> None:
-        # A stop to make room on the GPU says nothing about the tagger.
-        if error is not None and not isinstance(error, TaskCancelledError):
+        # A stop to make room on the GPU, or a GPU that was briefly full, says
+        # nothing about the tagger.
+        if (
+            error is not None
+            and not isinstance(error, TaskCancelledError)
+            and not is_vram_oom(error)
+        ):
             self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
             logger.warning(
                 "The tag prediction backfill failed (%s); pausing it for %d s.",
