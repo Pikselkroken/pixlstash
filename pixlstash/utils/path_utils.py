@@ -20,6 +20,10 @@ from pixlstash.utils.win32_api import win32
 _EXTENDED_PREFIX = "\\\\?\\"
 _EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"
 _DRIVE_PATH = re.compile(r"[A-Za-z]:\\")
+# A Win32 namespace prefix (``\\?\`` or ``\\.\``) before a drive or a UNC
+# share, as ``ntpath.normpath`` leaves it. Case-insensitive, as Windows is.
+_NAMESPACE_DRIVE = re.compile(r"^\\\\[?.]\\(?=[A-Za-z]:(?:\\|$))")
+_NAMESPACE_UNC = re.compile(r"^\\\\[?.]\\UNC\\", re.IGNORECASE)
 
 
 class LibraryRootsUnavailable(RuntimeError):
@@ -120,6 +124,43 @@ def resolve_path_within(base_dir: str, *segments: str) -> str:
     return resolved
 
 
+def strip_windows_namespace(path: str) -> str:
+    """*path* in its plain Windows spelling, without a namespace prefix.
+
+    ``\\\\?\\C:\\x`` and ``\\\\.\\C:\\x`` become ``C:\\x``;
+    ``\\\\?\\UNC\\srv\\share`` becomes ``\\\\srv\\share``. Windows' ``realpath``
+    keeps a prefix the caller wrote, and ``commonpath`` reads ``\\\\?\\C:`` as
+    another drive than ``C:``, so a folder spelled with the prefix was never
+    "within" the same folder spelled plainly. A guard that refuses an overlap
+    then let it through. A path with no plain spelling (a volume GUID,
+    ``GLOBALROOT``, a device) is returned as given.
+
+    A pure ``ntpath`` string operation, so it behaves the same on any platform;
+    callers apply it only on Windows (`plain_path`).
+    """
+    normalised = ntpath.normpath(path)
+    unc = _NAMESPACE_UNC.match(normalised)
+    if unc:
+        return "\\\\" + normalised[unc.end() :]
+    match = _NAMESPACE_DRIVE.match(normalised)
+    if match:
+        plain = normalised[match.end() :]
+        # ``\\?\C:`` names the drive's root; a bare ``C:`` is its working folder.
+        return plain + "\\" if len(plain) == 2 else plain
+    return path
+
+
+def plain_path(path: str) -> str:
+    """*path* without a Windows namespace prefix; unchanged on other systems.
+
+    For comparing two folders, where one spelling must not hide that they
+    are the same folder or one holds the other.
+    """
+    if os.name != "nt" or not path:
+        return path
+    return strip_windows_namespace(path)
+
+
 def path_is_within(path: str, base: str) -> bool:
     """Whether *path* lies within *base*, lexically or after symlink resolution.
 
@@ -145,12 +186,14 @@ def path_is_within(path: str, base: str) -> bool:
     if not path or not base:
         return False
     try:
-        norm_path = os.path.normcase(os.path.normpath(path))
-        norm_base = os.path.normcase(os.path.normpath(base))
+        # Both spellings plain first: a ``\\?\`` prefix on one side read as
+        # another drive, so "not within", and an overlap guard let it through.
+        norm_path = os.path.normcase(os.path.normpath(plain_path(path)))
+        norm_base = os.path.normcase(os.path.normpath(plain_path(base)))
         if os.path.commonpath([norm_path, norm_base]) == norm_base:
             return True
-        resolved_path = os.path.normcase(real_path(path))
-        resolved_base = os.path.normcase(real_path(base))
+        resolved_path = os.path.normcase(plain_path(real_path(path)))
+        resolved_base = os.path.normcase(plain_path(real_path(base)))
         return os.path.commonpath([resolved_path, resolved_base]) == resolved_base
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.

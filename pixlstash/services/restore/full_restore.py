@@ -23,6 +23,7 @@ from sqlalchemy import (
     update as sa_update,
 )
 
+from pixlstash.auth import token_covers_library
 from pixlstash.database import DBPriority, create_configured_engine
 from pixlstash.db_models import (
     DeletedFileLog,
@@ -122,9 +123,10 @@ class FullRestoreMixin:
         3. Scan snapshot Picture rows; collect missing-file IDs.
         4. Dispose the live engine, copy the snapshot over the live DB, and
            re-open it.
-        5. Clear every API token (see ``_clear_hub_api_tokens``) and the vault's
-           guest state (see ``_clear_guest_state``) - a restore always leaves the
-           vault with no tokens, whatever the snapshot held.
+        5. Revoke the API tokens that work in this library (see
+           ``_clear_hub_api_tokens``) and clear the vault's guest state (see
+           ``_clear_guest_state``) - a restore always leaves the vault with no
+           tokens, whatever the snapshot held.
         6. Delete rows whose files are missing and perform post-swap cleanup.
         7. Reset the in-memory authentication state the swap invalidated (see
            ``_reset_auth_state``); clients sign in again afterwards.
@@ -269,7 +271,11 @@ class FullRestoreMixin:
         # know what they are doing (e.g. live DB is already broken and the
         # whole point IS to overwrite it) can pass allow_without_safety.
         try:
-            self._vault.snapshot_service.create_snapshot("OPPORTUNISTIC")
+            # It can push the oldest safety snapshot out of retention, and that
+            # may be the one being restored.
+            self._vault.snapshot_service.create_snapshot(
+                "OPPORTUNISTIC", keep_snapshot_id=report.snapshot_id
+            )
         except Exception as exc:
             if not allow_without_safety:
                 msg = (
@@ -771,10 +777,20 @@ class FullRestoreMixin:
                 # re-insert any captured row whose file still exists on disk and
                 # isn't already present (deduped by relative_path). This brings the
                 # newer snapshots - and the safety snapshot from step 1 - back into
-                # the list so they remain valid restore points.
-                existing_snapshot_paths = set(
-                    session.exec(select(Snapshot.relative_path)).all()
-                )
+                # the list so they remain valid restore points. The other way
+                # round, a row for a snapshot deleted or pruned since has no
+                # files any more and goes, and a later rename is kept.
+                live_labels = {
+                    snap["relative_path"]: snap["label"] for snap in live_snapshots
+                }
+                existing_snapshot_paths = set()
+                for row in session.exec(select(Snapshot)).all():
+                    if row.relative_path not in live_labels:
+                        session.delete(row)
+                        continue
+                    row.label = live_labels[row.relative_path]
+                    existing_snapshot_paths.add(row.relative_path)
+                session.commit()
                 reinserted_snapshots = 0
                 for snap in live_snapshots:
                     if snap["relative_path"] in existing_snapshot_paths:
@@ -987,15 +1003,25 @@ class FullRestoreMixin:
         )
 
     def _clear_hub_api_tokens(self) -> None:
-        """Revoke tokens in the identity hub; tokens no longer live in a vault."""
+        """Revoke the identity hub's tokens that work in the restored library.
+
+        Other libraries in the hub keep theirs.
+        """
         auth_service = getattr(self._vault, "auth_service", None)
         if auth_service is None:
             return
+        library_uuid = self._vault.library_uuid
 
         def clear(session: Session) -> int:
-            count = session.execute(sa_delete(UserToken)).rowcount
+            tokens = [
+                token
+                for token in session.exec(select(UserToken)).all()
+                if token_covers_library(token, library_uuid)
+            ]
+            for token in tokens:
+                session.delete(token)
             session.commit()
-            return count
+            return len(tokens)
 
         count = auth_service._db.run_task(clear, priority=0)
         logger.info(

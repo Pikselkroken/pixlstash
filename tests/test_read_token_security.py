@@ -3505,7 +3505,9 @@ class TestResourceScopedReadTokenIsolation:
         # Positive: in-scope picture still readable (no over-block).
         # Stub the ML helpers so any face-bearing path is deterministic
         # and never touches the GPU.
-        def _fake_select_reference_faces(session, character_id, max_refs=10):
+        def _fake_select_reference_faces(
+            session, character_id, max_refs=10, model_pack=None
+        ):
             return []
 
         def _fake_compute_likeness(reference_faces, candidate_faces):
@@ -3579,7 +3581,7 @@ class TestResourceScopedReadTokenIsolation:
                 patch.object(
                     likeness_module,
                     "select_reference_faces_for_character",
-                    lambda session, character_id, max_refs=10: [],
+                    lambda session, character_id, max_refs=10, model_pack=None: [],
                 ),
                 patch.object(
                     likeness_module,
@@ -3655,7 +3657,7 @@ class TestResourceScopedReadTokenIsolation:
                 patch.object(
                     likeness_module,
                     "select_reference_faces_for_character",
-                    lambda session, character_id, max_refs=10: [],
+                    lambda session, character_id, max_refs=10, model_pack=None: [],
                 ),
                 patch.object(
                     likeness_module,
