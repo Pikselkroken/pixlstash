@@ -796,6 +796,7 @@ def create_router(server) -> APIRouter:
                 .where(func.unicode_lower(Project.name) == project_name.lower())
                 # An older build could keep "Ärzte" and "ärzte" both: the exact one wins.
                 .order_by(Project.name != project_name)
+                .limit(1)
             ).first()
             # Scope guard on the PROJECT half of the path, before the membership
             # query below can answer from it (#708 condition 2). Without it the
@@ -818,6 +819,7 @@ def create_router(server) -> APIRouter:
                 )
                 # An older build could keep "Ärzte" and "ärzte" both: the exact one wins.
                 .order_by(PictureSet.name != picture_set_name)
+                .limit(1)
             ).first()
             if picture_set is None:
                 raise HTTPException(status_code=404, detail="Picture set not found")

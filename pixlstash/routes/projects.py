@@ -457,6 +457,7 @@ def create_router(server) -> APIRouter:
                     .where(func.unicode_lower(Project.name) == pid_or_name.lower())
                     # An older build could keep "Ärzte" and "ärzte" both: the exact one wins.
                     .order_by(Project.name != pid_or_name)
+                    .limit(1)
                 ).first()
             # Resolve first, then refuse identically (#708 condition 2). The old
             # order raised 404 "Project not found" for a project that does not
@@ -521,6 +522,7 @@ def create_router(server) -> APIRouter:
                     .where(func.unicode_lower(Project.name) == value.lower())
                     # An older build could keep "Ärzte" and "ärzte" both: the exact one wins.
                     .order_by(Project.name != value)
+                    .limit(1)
                 ).first()
             # Same reordering as list_project_picture_sets (#708 condition 2):
             # 403-for-existing / 404-for-missing was a project existence oracle.

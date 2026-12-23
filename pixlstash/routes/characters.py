@@ -1433,6 +1433,7 @@ def create_router(server) -> APIRouter:
                 .where(func.unicode_lower(Project.name) == project_name.lower())
                 # An older build could keep "Ärzte" and "ärzte" both: the exact one wins.
                 .order_by(Project.name != project_name)
+                .limit(1)
             ).first()
             # Scope guard on the PROJECT half of the path - the picture-set twin
             # in picture_sets.py::get_picture_set_by_name has the same guard for
@@ -1453,6 +1454,7 @@ def create_router(server) -> APIRouter:
                 )
                 # An older build could keep "Ärzte" and "ärzte" both: the exact one wins.
                 .order_by(Character.name != character_name)
+                .limit(1)
             ).first()
             if character is None:
                 raise HTTPException(status_code=404, detail="Character not found")
