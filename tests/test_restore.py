@@ -1668,6 +1668,146 @@ def test_restore_deleted_person_with_their_reference_set(server, restored_as):
     assert reference_set.description == "Ada"
 
 
+def _add_person_with_reference_set(server, name, set_id=None, **fields) -> tuple:
+    """Add a person the way the app does; returns the person and set ids."""
+
+    def _do(session):
+        reference_set = PictureSet(
+            id=set_id, name="reference_pictures", description=name
+        )
+        session.add(reference_set)
+        session.flush()
+        person = Character(
+            name=name, reference_picture_set_id=reference_set.id, **fields
+        )
+        session.add(person)
+        session.commit()
+        return person.id, reference_set.id
+
+    return server.vault.db.run_task(_do)
+
+
+def _delete_person_with_reference_set(server, person_id, set_id):
+    server.vault.db.run_task(delete_characters, [person_id])
+
+    def _do(session):
+        session.delete(session.get(PictureSet, set_id))
+        session.commit()
+
+    server.vault.db.run_task(_do)
+
+
+@pytest.mark.parametrize("other", ["Bob", "Ada"])
+@pytest.mark.parametrize("restored_as", ["person", "parent"])
+def test_restored_person_does_not_take_over_another_reference_set(
+    server, restored_as, other
+):
+    """Libraries used to give the id of a deleted set to the next one, so the
+    set that holds the old id can be somebody else's, even of the same name."""
+    _create_file(server, "of_ada.jpg")
+    pic = _add_picture(server, filename="of_ada.jpg")
+    ada, set_id = _add_person_with_reference_set(server, "Ada")
+
+    def _add_face(session):
+        session.add(Face(picture_id=pic.id, face_index=0, character_id=ada))
+        session.commit()
+
+    server.vault.db.run_task(_add_face)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _delete_person_with_reference_set(server, ada, set_id)
+    stranger, _ = _add_person_with_reference_set(server, other, set_id=set_id)
+    assert stranger != ada
+
+    def _restore():
+        if restored_as == "person":
+            server.vault.restore_service.restore_resource(cp.id, "character", ada)
+        else:
+            server.vault.restore_service.restore_resource(
+                cp.id, "picture", pic.id, confirm_restore_dependencies=True
+            )
+        return server.vault.db.run_immediate_read_task(
+            lambda s: (
+                s.get(Character, ada).reference_picture_set_id,
+                s.get(Character, stranger).reference_picture_set_id,
+                {row.id: row.description for row in s.exec(select(PictureSet)).all()},
+            )
+        )
+
+    new_id, others_id, sets = _restore()
+    assert others_id == set_id
+    assert new_id != set_id
+    assert sets == {set_id: other, new_id: "Ada"}
+    # Restoring once more finds the set made the first time.
+    assert _restore() == (new_id, others_id, sets)
+
+
+def test_restored_person_renamed_since_keeps_their_reference_set(server):
+    """A rename leaves the set as it is, so the person still gets their own."""
+    person_id, set_id = _add_person_with_reference_set(server, "Ada")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _rename(session):
+        session.get(Character, person_id).name = "Ada L."
+        session.commit()
+
+    server.vault.db.run_task(_rename)
+    server.vault.restore_service.restore_resource(cp.id, "character", person_id)
+
+    person, sets = server.vault.db.run_immediate_read_task(
+        lambda s: (s.get(Character, person_id), s.exec(select(PictureSet.id)).all())
+    )
+    assert (person.name, person.reference_picture_set_id) == ("Ada", set_id)
+    assert sets == [set_id]
+
+
+def test_restore_two_deleted_people_of_a_deleted_project(server):
+    """Adding the second reference set writes the first person as well, so the
+    project they name has to be there by then."""
+    _create_file(server, "both.jpg")
+    pic = _add_picture(server, filename="both.jpg")
+
+    def _add_project(session):
+        project = Project(name="Trip")
+        session.add(project)
+        session.commit()
+        return project.id
+
+    project_id = server.vault.db.run_task(_add_project)
+    people = [
+        _add_person_with_reference_set(server, name, project_id=project_id)
+        for name in ("Ada", "Bob")
+    ]
+
+    def _add_faces(session):
+        for index, (person_id, _) in enumerate(people):
+            session.add(
+                Face(picture_id=pic.id, face_index=index, character_id=person_id)
+            )
+        session.add(PictureProjectMember(project_id=project_id, picture_id=pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_add_faces)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    for person_id, set_id in people:
+        _delete_person_with_reference_set(server, person_id, set_id)
+    server.vault.db.run_task(delete_projects, [project_id])
+
+    server.vault.restore_service.restore_resource(
+        cp.id, "picture", pic.id, confirm_restore_dependencies=True
+    )
+
+    restored = server.vault.db.run_immediate_read_task(
+        lambda s: [
+            (row.name, row.project_id, row.reference_picture_set_id)
+            for row in s.exec(select(Character).order_by(Character.id)).all()
+        ]
+    )
+    assert restored == [
+        ("Ada", project_id, people[0][1]),
+        ("Bob", project_id, people[1][1]),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Concurrent restore is rejected with RestoreInProgressError (C2 guardrail)
 # ---------------------------------------------------------------------------

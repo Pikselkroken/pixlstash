@@ -251,20 +251,49 @@ def _reference_set_fields(snap_session: Session, character: Character) -> dict |
     )
 
 
-def _restore_reference_set(session: Session, fields: dict | None) -> None:
+def _restore_reference_set(session: Session, person_id: int, fields: dict) -> int:
     """Bring back a person's reference set when it was deleted with them.
 
-    The person's row names it, so without it that row cannot be written.
+    The person's row names it, so without it that row cannot be written. The id
+    it had may belong to somebody else's set by now, so a live set is used only
+    if its name and description are the snapshot's and no other person has it.
 
     Args:
         session: Live writer session.
-        fields: The set's columns in the snapshot, or None for no set.
+        person_id: The person being restored.
+        fields: The set's columns in the snapshot.
+
+    Returns:
+        The id the person's row has to name.
     """
-    if fields is None or session.get(PictureSet, fields["id"]) is not None:
-        return
+    person = session.get(Character, person_id)
+    for set_id in (person and person.reference_picture_set_id, fields["id"]):
+        live = session.get(PictureSet, set_id) if set_id is not None else None
+        if live is None or (live.name, live.description) != (
+            fields["name"],
+            fields["description"],
+        ):
+            continue
+        taken = select(Character.id).where(
+            Character.reference_picture_set_id == set_id, Character.id != person_id
+        )
+        if session.exec(taken).first() is None:
+            return set_id
     # Its project may be gone as well, and nothing asked about that one.
-    session.add(PictureSet(**{**fields, "project_id": None}))
+    restored = PictureSet(**{**fields, "project_id": None})
+    if session.get(PictureSet, fields["id"]) is not None:
+        restored.id = None
+    session.add(restored)
     session.flush()
+    if restored.id != fields["id"]:
+        logger.info(
+            "RestoreService: set %s now belongs to somebody else; the reference "
+            "set of person %s is restored as set %s",
+            fields["id"],
+            person_id,
+            restored.id,
+        )
+    return restored.id
 
 
 def _drop_links_to_removed_rows(session: Session, picture: Picture) -> None:
@@ -980,10 +1009,12 @@ class ResourceRestoreMixin:
         """
         restored = 0
         pending_memberships: list[tuple[type, str, int, list[int]]] = []
+        # Projects first: adding a reference set writes the people before it too,
+        # and their rows name a project.
         for plural, model in (
+            ("projects", Project),
             ("characters", Character),
             ("picture_sets", PictureSet),
-            ("projects", Project),
         ):
             wanted = set(missing_ids.get(plural, ()))
             if not wanted:
@@ -993,9 +1024,11 @@ class ResourceRestoreMixin:
                     continue
                 fields = dict(parent)
                 project_ids = fields.pop(_PROJECT_IDS_KEY, None)
-                _restore_reference_set(
-                    live_session, fields.pop(_REFERENCE_SET_KEY, None)
-                )
+                reference_set = fields.pop(_REFERENCE_SET_KEY, None)
+                if reference_set is not None:
+                    fields["reference_picture_set_id"] = _restore_reference_set(
+                        live_session, fields["id"], reference_set
+                    )
                 live_session.merge(model(**fields))
                 restored += 1
                 if project_ids:
@@ -1174,8 +1207,12 @@ class ResourceRestoreMixin:
         if snap_rows.get("picture_set"):
             _merge(snap_rows["picture_set"])
         if snap_rows.get("character"):
-            _restore_reference_set(session, snap_rows["reference_set"])
-            _merge(snap_rows["character"])
+            person = snap_rows["character"]
+            if snap_rows["reference_set"] is not None:
+                person.reference_picture_set_id = _restore_reference_set(
+                    session, person.id, snap_rows["reference_set"]
+                )
+            _merge(person)
 
         # Character/PictureSet project membership is a snapshot-owned
         # collection for root restores, just like a picture's Face/Tag rows.
