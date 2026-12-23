@@ -42,6 +42,7 @@ from pixlstash.db_models import Face, Picture
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.server import Server
 from pixlstash.services.folder_structure_commit_service import _build_managed_picture
+from pixlstash.services.library_settings_service import CaptionReadPlan
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -482,6 +483,9 @@ class TestReferenceFolderScanIsVideo:
             task = ReferenceFolderScanTask(
                 vault.db, 1, str(folder_dir), str(folder_dir)
             )
+            # `_run_task` loads the folder's caption plan before any build;
+            # this calls the builder alone, so it sets a reference folder's.
+            task._caption_plan = CaptionReadPlan(None, None, False)
             return task._build_picture(str(target), "sha-for-test", 1)
 
     def test_scan_marks_a_video_file(self, tmp_path):

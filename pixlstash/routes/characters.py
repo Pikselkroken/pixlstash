@@ -65,6 +65,7 @@ from pixlstash.routes._helpers import (
     check_search_upload_bytes,
     check_search_upload_count,
     open_search_image,
+    picture_path_for,
     read_json_object,
 )
 from pixlstash.routes.pictures import FaceListResponse
@@ -1548,11 +1549,13 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 12: a photo stored on its side is cut as shown. (11 made the
-            # automatic crop the best-ranked picture's face; 10 tightened it to
-            # the detector's face box; 9 made it WebP; 8 added
+            # 15: a CMYK picture keeps the colours its profile gives, not neon.
+            # (14 took a share link's crop only from a picture whose links stay
+            # inside the library; 12 cut a photo stored on its side as shown; 11
+            # made the automatic crop the best-ranked picture's face; 10
+            # tightened it to the detector's face box; 9 made it WebP; 8 added
             # ``pinned_picture_id``.)
-            thumbnail_cache_version = 13
+            thumbnail_cache_version = 15
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1744,7 +1747,7 @@ def create_router(server) -> APIRouter:
             if isinstance(best_pic, list):
                 best_pic = best_pic[0]
 
-            picture_path = server.vault.library_picture_path(best_pic.file_path)
+            picture_path = picture_path_for(server.vault, request, best_pic.file_path)
             if picture_path is None:
                 # Refused like a missing file: the same 404 an unreadable one gets.
                 raise HTTPException(

@@ -207,6 +207,10 @@ class PixlStashTaggerService:
         import torch
 
         self._device = device
+        # What ``unload`` puts back: an out-of-memory error moves ``_device``
+        # to the CPU, and the next load would otherwise stay there. The load
+        # sets ``_dtype`` from the device, so that needs no restoring.
+        self._configured_device = device
         self._model_path = os.path.join(model_dir, PIXLSTASH_TAGGER_FILENAME)
         self._meta_path = os.path.join(model_dir, PIXLSTASH_TAGGER_META_FILENAME)
         self._rev_path = os.path.join(model_dir, PIXLSTASH_TAGGER_REV_FILENAME)
@@ -518,6 +522,7 @@ class PixlStashTaggerService:
             self._label_to_idx = None
             self._transform = None
             self._transform_cache = {}
+            self._device = self._configured_device
 
     # ------------------------------------------------------------------ #
     # Inference
