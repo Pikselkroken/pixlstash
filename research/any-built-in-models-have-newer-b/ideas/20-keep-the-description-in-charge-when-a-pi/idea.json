@@ -1,0 +1,10 @@
+{
+  "id": "20-keep-the-description-in-charge-when-a-pi",
+  "number": 20,
+  "title": "Keep the description in charge when a picture's prompt is long",
+  "body": "These text models average every word-piece they read into one vector, so a 300-token prompt can outweigh a 100-token description, and searches for what the picture actually shows may miss it even with a long-input model. Two ways to keep the description first: shorten the prompt part (for example to 150 tokens, and strip ComfyUI weighting syntax such as (word:1.2) and embedding names), or store two vectors per picture, one for the description and one for the prompt, and use the better score when searching. Run it on the same pictures and searches as follow-up 3.1. It worked if description searches keep their accuracy on prompt-heavy pictures without losing the prompt-detail searches.",
+  "origin": "session",
+  "parent": "3-replace-the-minilm-text-model-used-for-d",
+  "createdAt": "2026-12-23T15:11:29.023Z",
+  "reopenings": []
+}

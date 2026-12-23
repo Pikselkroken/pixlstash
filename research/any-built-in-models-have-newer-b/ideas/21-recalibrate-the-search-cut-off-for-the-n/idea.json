@@ -1,0 +1,10 @@
+{
+  "id": "21-recalibrate-the-search-cut-off-for-the-n",
+  "number": 21,
+  "title": "Recalibrate the search cut-off for the new text model",
+  "body": "Search hides pictures whose text score falls below a fixed value (0.45), which was tuned so that unrelated words stay below it with MiniLM. A different model gives scores on a different scale, so the value must be measured again before switching, or search will show too much or too little. The app's own search tests (test_semantic_search and the nonsense-word checks) can be rerun with the new model to find a value where every true match passes and unrelated words do not.",
+  "origin": "session",
+  "parent": "3-replace-the-minilm-text-model-used-for-d",
+  "createdAt": "2026-12-23T15:11:29.024Z",
+  "reopenings": []
+}

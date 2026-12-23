@@ -1,0 +1,10 @@
+{
+  "id": "19-test-mxbai-embed-xsmall-v1-on-full-pictu",
+  "number": 19,
+  "title": "Test mxbai-embed-xsmall-v1 on full picture texts with long prompts",
+  "body": "This round picked mxbai-embed-xsmall-v1, a small text model that turns a picture's text into a list of numbers (a vector) for search, as the replacement for MiniLM because it reads up to 4096 word-pieces (tokens) where MiniLM was trained on 128. But its search quality was only measured on short descriptions. The test: collect a few hundred generated pictures that carry a description and a long ComfyUI prompt (ComfyUI is the tool that generates pictures; the prompt is the text it was given), build each picture's full search text as the app does (description, character names, prompt, model and LoRA names), and write searches aimed at the description and others aimed at details near the end of the prompt. Compare MiniLM as it runs today, mxbai-xsmall with a 512-token limit, and bge-small-en-v1.5 as the fallback. Also measure the time to embed each picture at that length on the M1. It worked if mxbai-xsmall finds the prompt-detail searches clearly more often than MiniLM, does no worse on the description searches, and stays within a small increase in time.",
+  "origin": "session",
+  "parent": "3-replace-the-minilm-text-model-used-for-d",
+  "createdAt": "2026-12-23T15:11:29.023Z",
+  "reopenings": []
+}
