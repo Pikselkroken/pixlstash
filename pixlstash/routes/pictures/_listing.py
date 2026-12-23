@@ -198,7 +198,10 @@ class GridPicture(BaseModel):
     )
     file_path: str | None = Field(
         None,
-        description="Path relative to the image root (omitted when grid_lite=true).",
+        description=(
+            "Path relative to the image root (omitted when grid_lite=true). A "
+            "resource-scoped token reads only the file name."
+        ),
     )
     set_ids: list[int] | None = Field(
         None,

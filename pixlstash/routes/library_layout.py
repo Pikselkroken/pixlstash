@@ -46,6 +46,7 @@ from pixlstash.utils.library_layout import (
     format_layout,
     parse_layout,
 )
+from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 
 logger = get_logger(__name__)
 
@@ -105,8 +106,9 @@ class PictureLayoutResponse(BaseModel):
     that for every 2xx JSON response, and it is the reason this model exists.
 
     Every field but `status` is nullable, and all three go null together for a
-    picture that is not in a root with a layout. That is a 200, not a 404: the
-    picture exists and there is simply nothing to say about its folder.
+    picture that is not in a root with a layout, and for a token tied to one
+    object. That is a 200, not a 404: the picture exists and there is simply
+    nothing to say about its folder.
     """
 
     status: str = "success"
@@ -690,7 +692,9 @@ def register_picture_routes(router: APIRouter, server) -> None:
             "whenever there is nothing to offer: the root has no layout, the "
             "picture is not in a laid-out root, its folder is one of the "
             "owner's own (a permanent override the layout will not touch), or "
-            "it is already where the layout would put it.\n\n"
+            "it is already where the layout would put it. A token tied to one "
+            "object always reads null for all three fields, because folders are "
+            "named after projects, people and sets.\n\n"
             "An offer is never a correction. A picture filed under one project "
             "that has become mostly another's job is still filed truthfully; "
             "the tree is not wrong, it is only not always what the owner would "
@@ -699,9 +703,12 @@ def register_picture_routes(router: APIRouter, server) -> None:
         response_model=PictureLayoutResponse,
     )
     def get_picture_layout(id: int, request: Request):
-        entry = picture_layout(server.vault, id)
+        # The gate lets a scoped token reach its picture. The folder names are
+        # the problem: they are other projects, people and sets.
+        scoped = is_resource_scoped_request(request)
+        entry = None if scoped else picture_layout(server.vault, id)
         if entry is None:
-            # Either the picture is not in a laid-out root or it does not exist.
+            # Either there is nothing to say about the folder or no such picture.
             # Told apart here so a missing picture is a 404 and a picture with
             # no layout is an honest "nothing to say".
             if not picture_exists(server.vault, id):
