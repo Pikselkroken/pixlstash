@@ -117,7 +117,12 @@ from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import STATE_PRESENT, TAKEN_FROM_KINDS
 from pixlstash.services.portable_identity import _fsync_directory
-from pixlstash.utils.path_utils import is_junction, real_path, resolve_path_within
+from pixlstash.utils.path_utils import (
+    is_junction,
+    real_path,
+    require_regular_file,
+    resolve_path_within,
+)
 
 logger = get_logger(__name__)
 
@@ -854,6 +859,73 @@ def refuse_junctions(path: str) -> None:
                 )
 
 
+def copy_flushed(source: str, destination: str) -> str:
+    """``shutil.copy2``, with the bytes on disk before it returns.
+
+    For a copy whose original is removed next: nothing orders writes across two
+    drives, so a power cut could otherwise leave neither. Flushed through the
+    handle that wrote it, which a read-only file's mode does not refuse. The
+    name is the caller's to flush, with the folder it is in.
+    """
+    require_regular_file(source)  # opening a named pipe would wait for a writer
+    with open(source, "rb") as reader, open(destination, "wb") as writer:
+        shutil.copyfileobj(reader, writer, _COPY_CHUNK_BYTES)
+        writer.flush()
+        os.fsync(writer.fileno())
+    shutil.copystat(source, destination)
+    return destination
+
+
+def make_folders(path: str, source: str) -> None:
+    """``os.makedirs`` for a folder that *source* is about to be moved into.
+
+    From another drive, the names of the folders made here are on disk before
+    this returns. The move flushes the folder a file lands in before it removes
+    the original, and that does not cover the folders above it.
+
+    Raises:
+        OSError: A folder could not be made, or its name could not be flushed.
+    """
+    made_in = []
+    folder = path
+    while not os.path.isdir(folder) and folder != os.path.dirname(folder):
+        folder = os.path.dirname(folder)
+        made_in.append(folder)
+    os.makedirs(path, exist_ok=True)
+    if made_in and os.path.exists(source) and not same_device(source, path):
+        for folder in made_in:
+            _fsync_directory(folder)
+
+
+def publish_copied_tree(partial: str, destination_path: str) -> None:
+    """Rename the finished copy at *partial* to *destination_path*, on disk.
+
+    The step before the source of a folder move is removed. The copy function
+    flushed what is in each file; the names of the files and folders are in the
+    folders, so each of those is flushed here, and the one *destination_path* is
+    in after the rename. *destination_path* is resolved, as a plan stores it.
+
+    Raises:
+        OSError: The rename or a flush failed. The copy is at *partial* again,
+            for the caller to discard, and *destination_path* is free.
+    """
+
+    def unreadable(exc: OSError) -> None:
+        raise exc
+
+    for folder, _dirs, _names in os.walk(partial, onerror=unreadable):
+        _fsync_directory(folder)
+    os.rename(partial, destination_path)
+    try:
+        _fsync_directory(os.path.dirname(destination_path))
+    except OSError:
+        # By name: a folder on the way swapped for a link to the source since
+        # the rename would hand the caller the source to discard.
+        require_as_planned(destination_path)
+        os.rename(destination_path, partial)
+        raise
+
+
 def move_directory(source_path: str, destination_path: str) -> None:
     """Move a whole directory so that a *complete* copy survives any interruption.
 
@@ -861,7 +933,8 @@ def move_directory(source_path: str, destination_path: str) -> None:
     root whose registered rows are directories rather than files: an InsightFace
     pack is ``scrfd_10g_bnkps.onnx`` plus ``glintr100.onnx`` and the shelf
     catalogues the pack, not the files. The ordering is the same shape and has
-    the same property - **copy → rename into place → then remove the source** -
+    the same property - **copy → rename into place → then remove the source**,
+    with the copy and every folder naming it flushed to disk before the last -
     so every interruption leaves the pack loadable at the source, at the
     destination, or (harmlessly) at both. The intermediate copy carries
     :data:`PARTIAL_SUFFIX`, so a crash mid-copy can never leave a
@@ -894,13 +967,13 @@ def move_directory(source_path: str, destination_path: str) -> None:
     partial = destination_path + PARTIAL_SUFFIX
     resolved = real_path(source_path)
     try:
-        shutil.copytree(source_path, partial)
+        shutil.copytree(source_path, partial, copy_function=copy_flushed)
         # The copy reads by name and can take minutes: a folder on the way
         # swapped for a link meanwhile fed it files from behind that link, and
         # the removal below would follow the same link.
         if real_path(source_path) != resolved:
             raise OSError(f"{source_path} leads elsewhere than when its copy began.")
-        os.rename(partial, destination_path)
+        publish_copied_tree(partial, destination_path)
     except BaseException:
         discard_partial_tree(partial)
         raise
@@ -1563,7 +1636,7 @@ class ModelMover:
             # removed since the plan fails the file (the write finds no
             # directory) rather than being quietly recreated.
             if not plan.flatten:
-                os.makedirs(os.path.dirname(move.destination_path), exist_ok=True)
+                make_folders(os.path.dirname(move.destination_path), move.source_path)
             if move.same_device and delete_source:
                 return self._rename(move, plan)
             return self._copy_verify_repoint_unlink(
