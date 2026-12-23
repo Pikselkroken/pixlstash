@@ -1097,13 +1097,15 @@ async function activeOverlayAccel(): Promise<Accel | null> {
 
 /**
  * Launch (or relaunch) the backend with `accel`, falling back to the bundled
- * CPU/Metal env when startup fails while a GPU overlay is active: deactivate the
- * overlay (dir kept on disk for reinstall/inspection), show the fallback dialog,
- * retry once on CPU (see {@link launchWithOverlayFallback}). EVERY launch site
- * that can start with a non-null overlay must go through this wrapper - a broken
- * overlay must never leave the app dead, and because the fallback ends with the
+ * CPU/Metal env when startup fails while a GPU overlay is active: retry once on
+ * CPU, and when that works deactivate the overlay (dir kept on disk for
+ * reinstall/inspection) and show the fallback dialog (see
+ * {@link launchWithOverlayFallback}). EVERY launch site that can start with a
+ * non-null overlay must go through this wrapper - a broken overlay must never
+ * leave the app dead, and because a fallback that worked ends with the
  * active-accel state cleared, a state read AFTER the launch can never report a
- * phantom-active GPU with no backend running (the accel:use zombie, 2026-07-20).
+ * phantom-active GPU over a CPU backend (the accel:use zombie, 2026-07-20).
+ * When the CPU start fails too, the launch throws and the overlay stays chosen.
  * With `accel === null` a failure rethrows unchanged (nothing to fall back from).
  */
 async function startWithOverlayFallback(
@@ -2411,9 +2413,10 @@ function registerIpc(): void {
     const accel = raw === null || raw === undefined ? null : requireAccel(raw);
     // setActiveAccel BEFORE the start is fine only because the fallback wrapper
     // guarantees a failed overlay start ends with the active state cleared
-    // (deactivateOverlay) and a CPU backend running - and acceleratorState() is
-    // computed AFTER, so the UI can never show a phantom-active GPU over a dead
-    // backend (the 2026-07-20 zombie: active-accel.json said cu128, no server).
+    // (deactivateOverlay) and a CPU backend running, or throws because neither
+    // started - and acceleratorState() is computed AFTER, so the UI can never
+    // show a phantom-active GPU over a dead backend (the 2026-07-20 zombie:
+    // active-accel.json said cu128, no server).
     await manager.setActiveAccel(accel);
     await startWithOverlayFallback(accel);
     return acceleratorState();

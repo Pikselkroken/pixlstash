@@ -93,15 +93,16 @@ describe('launchWithOverlayFallback — a broken overlay must never prevent laun
     assert.deepEqual(rec.notifications, []);
   });
 
-  it('overlay launch fails AND the CPU retry fails → rethrows the CPU error, exactly two attempts', async () => {
-    // Both fail: the overlay fallback ran (deactivate + notify), and then the
-    // bundled-env failure propagates to the caller's fatal path. The retry is a
-    // plain call in the catch block, so a third attempt is impossible.
+  it('overlay launch fails AND the CPU retry fails → rethrows the CPU error, and the overlay stays chosen', async () => {
+    // The CPU start fails as well, so nothing says the overlay is at fault: a
+    // full disk or a held port stops both. The caller's fatal path gets the CPU
+    // error, and the next launch starts with the same accelerator again. The
+    // retry is a plain call in the catch block, so a third attempt is impossible.
     const rec = recordingHooks(['cu128', null]);
     await assert.rejects(launchWithOverlayFallback('cu128', rec.hooks), /bundled env/);
     assert.deepEqual(rec.starts, ['cu128', null], 'exactly two attempts, never a loop');
-    assert.equal(rec.deactivations, 1, 'the broken overlay was still deactivated');
-    assert.deepEqual(rec.notifications, [OVERLAY_FALLBACK_MESSAGE]);
+    assert.equal(rec.deactivations, 0, 'the chosen overlay was not turned off');
+    assert.deepEqual(rec.notifications, [], 'the overlay was not blamed');
   });
 });
 

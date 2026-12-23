@@ -361,7 +361,9 @@ Quit stops the backend and exits. A start that runs out of time with no upgrade
 running fails with `StartupTimeoutError`, and with a GPU overlay active it
 falls back to the CPU like a crash, because a GPU runtime that hangs looks
 exactly like that. Only the three typed errors above skip the fallback
-(`overlayMayBeAtFault`).
+(`overlayMayBeAtFault`). The overlay is turned off, and the owner told, only
+after the CPU start worked. When that start fails too, the overlay stays chosen
+and the error shown is the CPU start's (`launchWithOverlayFallback`).
 
 Subsequent launches see the config exists → no steps to run → straight into the
 library.
