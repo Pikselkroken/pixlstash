@@ -15,6 +15,7 @@ import math
 import os
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 import time
@@ -203,6 +204,41 @@ def test_write_sidecar_leaves_a_caption_other_users_can_read(tmp_path):
     assert mode(new) == mode(beside)
     assert mode(shared) == 0o664
     assert mode(private) == 0o600
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux access lists")
+def test_write_sidecar_keeps_a_caption_access_list(tmp_path):
+    """Wrong if a caption shared with one user through an access list loses the
+    list: that user can no longer read it, and the file's group can."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    caption.chmod(0o600)
+    # What ``setfacl -m u:1234:r`` stores: (tag, permissions, user id) for the
+    # owner, user 1234, the group (nothing), the mask and everyone else.
+    no_id = 0xFFFFFFFF
+    entries = [(1, 6, no_id), (2, 4, 1234), (4, 0, no_id), (16, 4, no_id)]
+    access_list = struct.pack("<I", 2) + b"".join(
+        struct.pack("<HHI", *entry) for entry in [*entries, (32, 0, no_id)]
+    )
+    try:
+        os.setxattr(caption, "system.posix_acl_access", access_list)
+    except OSError as exc:
+        pytest.skip(f"this file system has no access lists: {exc}")
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+
+    assert os.getxattr(caption, "system.posix_acl_access") == access_list
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_write_sidecar_gives_an_emptied_caption_a_new_time(tmp_path):
+    """Wrong if a caption that loses its last tag keeps its old modification
+    time, so a backup or another tool misses the change."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    os.utime(caption, (1_000_000_000, 1_000_000_000))
+
+    assert write_sidecar(str(caption), "", str(tmp_path)) > 1_000_000_000
 
 
 def test_write_sidecar_writes_on_a_drive_that_refuses_permissions(

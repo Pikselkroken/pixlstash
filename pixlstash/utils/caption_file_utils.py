@@ -17,7 +17,7 @@ classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 import codecs
 import os
 import re
-import stat
+import shutil
 import threading
 import uuid
 from collections import Counter
@@ -745,30 +745,6 @@ def attach_sidecars(
     return tags
 
 
-def _caption_mode(path: str) -> int | None:
-    """Return the permissions of the caption file *path* to keep, or ``None``.
-
-    ``None`` stands for the permissions any new file gets: the caption does not
-    exist yet or is a link, or this is not a POSIX system.
-    """
-    if os.name != "posix":
-        return None
-    try:
-        mode = os.lstat(path).st_mode
-    except FileNotFoundError:
-        logger.debug("Caption file %s is new, so it has no mode to keep", path)
-        return None
-    except OSError as exc:
-        logger.warning(
-            "Could not read the permissions of caption file %s, so it gets those "
-            "of a new file: %s",
-            path,
-            exc,
-        )
-        return None
-    return stat.S_IMODE(mode) if stat.S_ISREG(mode) else None
-
-
 def write_sidecar(path: str, content: str, folder: str) -> float | None:
     """Write *content* to *path* atomically (temp file + rename).
 
@@ -817,10 +793,12 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
     # Not ``mkstemp``: its file is for this user only, and the caption would keep
     # that mode, so no other user or container could read it.
     tmp_path = os.path.join(os.path.dirname(path), f"{uuid.uuid4().hex}.tmp")
+    # A caption that is there keeps its permissions. A new one, or one that
+    # replaces a link, gets those of any new file.
+    keep = os.name == "posix" and os.path.isfile(path) and not os.path.islink(path)
+    # Private until it has them, so nobody reads a private caption meanwhile.
+    create_mode = 0o600 if keep else 0o666
     try:
-        mode = _caption_mode(path)
-        # Made with that mode, so a private caption is private from the start.
-        create_mode = 0o666 if mode is None else mode
         fh = open(
             tmp_path,
             "x",
@@ -830,10 +808,10 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
         try:
             with fh:
                 fh.write(content)
-            if mode is not None:
-                # The umask may have taken some of it away.
+            if keep:
                 try:
-                    os.chmod(tmp_path, mode)
+                    # The mode, and on Linux the access list with it.
+                    shutil.copystat(path, tmp_path)
                 except OSError as exc:
                     # Some network and FAT drives refuse it. The text matters
                     # more than the mode, so the write goes on.
@@ -842,6 +820,8 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
                         path,
                         exc,
                     )
+                # ``copystat`` copies the old modification time too.
+                os.utime(tmp_path)
             replace_file(tmp_path, path)
         except Exception:
             try:
