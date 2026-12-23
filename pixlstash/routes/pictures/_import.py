@@ -508,7 +508,8 @@ def register_routes(router, server):
             """Read a zip's media and captions into ``uploaded_files`` and
             ``sidecar_text_by_key``.
 
-            Runs on a worker thread: unpacking a multi-GB zip takes minutes.
+            Runs on a worker thread: unpacking a large zip on the event loop
+            blocks every other request.
             """
             with zipfile.ZipFile(upload_file) as zip_file:
                 entries = [i for i in zip_file.infolist() if not i.is_dir()]
