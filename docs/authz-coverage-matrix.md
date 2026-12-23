@@ -191,7 +191,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | GET | `/api/v1/pictures/workflows` | scoped_list |  | The workflows behind the in-scope pictures, with counts and each variant's LoRAs read off one in-scope picture's own file (#1616). Never asks ComfyUI; carries no card name, note, model fix or cover. |
 | GET | `/api/v1/pictures/count` | scoped_list |  |  |
 | POST | `/api/v1/pictures/detect` | scoped_list |  |  |
-| GET | `/api/v1/pictures/export` | scoped_list |  |  |
+| GET | `/api/v1/pictures/export` | scoped_list |  | With `include_character_name`, the captions name only the people the token may see (`fetch_scope_allowed_character_ids`). |
 | POST | `/api/v1/pictures/export/cancel/{task_id}` | owner_only |  | Stops a running export (Abort) or drops a finished one; POST not in READ_SAFE, so READ tokens are blocked; owner only. The handler still answers only the export's starter (`owned_export`), so the owner cannot stop a share token's export; any other starter gets the unknown-id 404. Returns the task's status only. Backend §16.1 |
 | POST | `/api/v1/pictures/export` | scoped_list |  | `GET /pictures/export` with the selection's ids in the body (#3496). In `READ_SAFE_POST_PATHS`; the export scope-filters the ids |
 | GET | `/api/v1/pictures/export/download/{task_id}` | any_token |  | Answers only the credential that started the export (owner, or the scoped token by public id); any other gets the unknown-id 404. Backend §16.1 |
