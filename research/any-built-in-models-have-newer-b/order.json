@@ -1,10 +1,13 @@
 {
-  "at": "2026-12-23T15:05:55.383Z",
-  "cause": "after 3 came back negative",
+  "at": "2026-12-23T15:12:16.929Z",
+  "cause": "after 3 was concluded and 19 to 21 filed",
   "order": [
     "2-replace-the-clip-vit-b-32-picture-model",
     "14-replace-the-face-detector-and-landmark-m",
+    "19-test-mxbai-embed-xsmall-v1-on-full-pictu",
+    "21-recalibrate-the-search-cut-off-for-the-n",
     "15-try-google-s-free-hair-segmenter-for-the",
+    "20-keep-the-description-in-charge-when-a-pi",
     "13-try-depth-anything-3-metric-in-place-of",
     "11-replace-several-built-in-models-with-one",
     "18-check-whether-we-can-make-the-two-studio",
@@ -23,7 +26,7 @@
       "impact": 3,
       "odds": 2,
       "time": 2,
-      "line": "The biggest model to replace, but the free successor costs about 4 times the compute, which strains the no-slower rule.",
+      "line": "The biggest model to replace; MiniLM's published lead held on the app's queries, which makes CLIP's more believable, but PE-Core costs about 4 times the compute.",
       "why": {
         "impact": "Picture search, prompt match, the smart score and the aesthetic score all depend on it.",
         "odds": "PE-Core-B16 scores 78.4 against 66.6, but it has about 4 times the picture compute.",
@@ -43,6 +46,30 @@
         "path": "Idea 16 waits for it."
       }
     },
+    "19-test-mxbai-embed-xsmall-v1-on-full-pictu": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "The one thing standing between idea 3's result and a switch: mxbai's quality on long prompt-carrying texts is unmeasured.",
+      "why": {
+        "impact": "It decides whether the MiniLM replacement holds for the texts the app really stores.",
+        "odds": "Long-input models often weaken as texts grow, so a clear win on prompt details is not certain.",
+        "time": "Gathering a few hundred prompt-carrying pictures and embedding them with three small models is a same-day job.",
+        "path": "Idea 20 waits for it, and 21 should follow it in case the fallback model wins."
+      }
+    },
+    "21-recalibrate-the-search-cut-off-for-the-n": {
+      "impact": 2,
+      "odds": 3,
+      "time": 1,
+      "line": "Required before any switch and cheap, but it should run on whichever model 19 confirms.",
+      "why": {
+        "impact": "Without it, search shows too much or too little after a switch.",
+        "odds": "The app's own search tests give a clear pass or fail for each cut-off value.",
+        "time": "Rerunning the existing search tests takes minutes.",
+        "path": "Best after 19, which may change the chosen model."
+      }
+    },
     "15-try-google-s-free-hair-segmenter-for-the": {
       "impact": 2,
       "odds": 2,
@@ -53,6 +80,18 @@
         "odds": "The app uses only BiSeNet's hair class, which is exactly what MediaPipe's segmenter does, but hairlines are fine detail.",
         "time": "Two small models over the test portraits run in hours.",
         "path": "It covers the licence half of idea 9."
+      }
+    },
+    "20-keep-the-description-in-charge-when-a-pi": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "Only worth testing if 19 shows long prompts crowd out the description, so it waits for 19.",
+      "why": {
+        "impact": "It protects the searches most users make, for what a picture shows.",
+        "odds": "Both fixes, a shorter prompt or two vectors per picture, are standard and likely to help if the problem is real.",
+        "time": "It reuses 19's pictures and searches, so a run finishes in hours.",
+        "path": "Waits for 19."
       }
     },
     "13-try-depth-anything-3-metric-in-place-of": {
@@ -202,7 +241,21 @@
   },
   "pinned": {},
   "moved": {
-    "2-replace-the-clip-vit-b-32-picture-model": 1,
-    "14-replace-the-face-detector-and-landmark-m": -1
+    "19-test-mxbai-embed-xsmall-v1-on-full-pictu": 13,
+    "21-recalibrate-the-search-cut-off-for-the-n": 14,
+    "15-try-google-s-free-hair-segmenter-for-the": -2,
+    "20-keep-the-description-in-charge-when-a-pi": 11,
+    "13-try-depth-anything-3-metric-in-place-of": -3,
+    "11-replace-several-built-in-models-with-one": -3,
+    "18-check-whether-we-can-make-the-two-studio": -3,
+    "17-show-each-model-s-licence-in-the-app-and": -3,
+    "16-make-studio-and-skin-detail-use-the-face": -3,
+    "4-replace-the-wd-convnext-tagger-with-a-ne": -3,
+    "7-replace-the-laion-aesthetic-scorer-with": -3,
+    "5-replace-florence-2-base-with-a-newer-sma": -3,
+    "10-replace-the-studio-depth-segmentation-an": -3,
+    "8-replace-the-insightface-buffalo-l-face-m": -3,
+    "9-replace-the-bisenet-face-parser-used-for": -3,
+    "6-check-whether-joycaption-has-a-newer-or": -3
   }
 }
