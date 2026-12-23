@@ -82,13 +82,18 @@ class MissingTagFinder(BaseTaskFinder):
                 return {}
             return {k: v for k, v in per_tagger.items() if k != tagger}
 
-        # Bound whole, never changed in place: a sweep may be reading them.
-        self._paused_until = others(self._paused_until)
-        self._deferred = others(self._deferred)
-        # One of those failing again is a first failure, not a second in a row.
-        self._failed_alone = set() if tagger is None else self._failed_alone - {tagger}
+        # The lock keeps a task that ends now from writing back what this drops.
+        with self._claim_lock:
+            # Bound whole, never changed in place: a sweep may be reading them.
+            self._paused_until = others(self._paused_until)
+            self._deferred = others(self._deferred)
+            # One of those failing again is a first failure, not a second in a row.
+            self._failed_alone = (
+                set() if tagger is None else self._failed_alone - {tagger}
+            )
 
     def _pause(self, tagger: str, reason: object) -> None:
+        """Pause *tagger*'s work. The caller holds the claim lock."""
         # Bound whole, never changed in place: a sweep may be reading it.
         self._paused_until = {
             **self._paused_until,
@@ -103,6 +108,8 @@ class MissingTagFinder(BaseTaskFinder):
 
     def _defer(self, task) -> None:
         """Leave out the pictures *task*'s tagger failed on.
+
+        The caller holds the claim lock.
 
         One picture says nothing about the tagger. Two tasks of one picture
         that fail in a row do, and pause it: a tagger that takes one picture
@@ -131,11 +138,13 @@ class MissingTagFinder(BaseTaskFinder):
             and not isinstance(error, TaskCancelledError)
             and not is_vram_oom(error)
         ):
-            self._pause(task.tagger, error)
+            with self._claim_lock:
+                self._pause(task.tagger, error)
         elif error is None:
             # Before the claims are released: the planner may run `find_task`
             # in between and would hand the pictures straight back.
-            self._defer(task)
+            with self._claim_lock:
+                self._defer(task)
         super().on_task_complete(task, error)
 
     def find_task(self):

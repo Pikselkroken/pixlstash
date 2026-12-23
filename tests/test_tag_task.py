@@ -716,6 +716,75 @@ def test_a_picture_a_tagger_fails_on_is_left_out_of_that_taggers_work(tmp_path):
     assert handed_out() == [3], "one failure since the resume is not two in a row"
 
 
+def test_a_picture_that_failed_during_the_read_is_not_handed_out_again(tmp_path):
+    """Wrong if the sweep that read it before it failed hands it straight back,
+    or keeps its claim: it is then never tried again before a restart."""
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        for picture_id in (1, 2):
+            session.add(Picture(id=picture_id, file_path=f"{picture_id}.png"))
+            session.add(Face(picture_id=picture_id, face_index=-1))
+            session.add(Tag(picture_id=picture_id, tag="__tag"))
+        session.commit()
+    during_the_read = []
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn):
+            with Session(engine) as session:
+                pictures = fn(session)
+            while during_the_read:
+                during_the_read.pop()()
+            return pictures
+
+    inference = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "stub"},
+        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 2),
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: inference)
+    first = finder.find_task()
+    assert first.params["picture_ids"] == [1, 2]
+    first.result = {"deferred": [1]}
+    during_the_read.append(lambda: finder.on_task_complete(first, None))
+
+    second = finder.find_task()
+    assert second.params["picture_ids"] == [2]
+    finder.on_task_complete(second, TaskCancelledError("fake: handed back"))
+    finder.resume()
+    assert finder.find_task().params["picture_ids"] == [1, 2]
+
+
+def test_a_resume_is_not_undone_by_a_task_that_ends_with_it():
+    """Wrong if a settings save that lands while a failed picture is being set
+    aside leaves the earlier ones set aside until a restart."""
+    finder = MissingTagFinder(None, engine_getter=lambda: None)
+    resumes = []
+
+    class _ResumedMidway(dict):
+        def get(self, *args):
+            if not resumes:
+                resumes.append(threading.Thread(target=finder.resume))
+                resumes[0].start()
+                resumes[0].join(0.5)
+            return super().get(*args)
+
+    finder._deferred = _ResumedMidway({"stub": frozenset({1})})
+    finder.on_task_complete(
+        SimpleNamespace(
+            tagger="stub",
+            result={"deferred": [2]},
+            params={"picture_ids": [2, 3]},
+        ),
+        None,
+    )
+    resumes[0].join(5)
+    assert finder._deferred == {}
+
+
 def test_a_tag_task_reports_the_pictures_its_tagger_failed_on(tmp_path):
     """Wrong if the finder is not told: it hands the picture out again on
     every planner sweep."""

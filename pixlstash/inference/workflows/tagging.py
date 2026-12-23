@@ -646,7 +646,8 @@ class TaggingWorkflow:
                 if scores:
                     out_raw_scores[path_str] = scores
         if failed:
-            if not combined and len(failed) > 1:
+            # Of the whole batch: a stop leaves pictures the plugin never saw.
+            if len(failed) == len(image_paths) > 1:
                 raise RuntimeError(
                     f"Tagger plugin {plugin_name!r} failed on all {len(failed)} "
                     "pictures of a batch"
@@ -712,7 +713,12 @@ class TaggingWorkflow:
                 )
                 raw[path] = None
                 last_error = exc
-        if last_error is not None and all(tags is None for tags in raw.values()):
+        # Of the whole batch: a stop leaves pictures the plugin never saw.
+        if (
+            last_error is not None
+            and len(raw) == len(image_paths)
+            and all(tags is None for tags in raw.values())
+        ):
             raise last_error
         return raw
 

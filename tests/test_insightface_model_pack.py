@@ -27,9 +27,11 @@ from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask, _bbox_iou
 from pixlstash.tasks import model_file_watch
+from pixlstash.tasks import missing_drawn_face_finder as drawn_finder_module
 from pixlstash.tasks import missing_face_extraction_finder as extraction_finder_module
 from pixlstash.tasks import missing_face_model_refresh_finder as refresh_finder_module
 from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
@@ -1915,14 +1917,23 @@ def test_commit_reraises_on_unexpected_error(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "finder_cls, finder_module",
+    "finder_cls, finder_module, model_file",
     [
-        (MissingFaceExtractionFinder, extraction_finder_module),
-        (MissingFaceModelRefreshFinder, refresh_finder_module),
+        (
+            MissingFaceExtractionFinder,
+            extraction_finder_module,
+            "models/auraface/glintr100.onnx",
+        ),
+        (
+            MissingFaceModelRefreshFinder,
+            refresh_finder_module,
+            "models/auraface/glintr100.onnx",
+        ),
+        (MissingDrawnFaceFinder, drawn_finder_module, "drawn/model.onnx"),
     ],
 )
 def test_a_face_model_that_arrives_ends_the_pause(
-    tmp_path, monkeypatch, finder_cls, finder_module
+    tmp_path, monkeypatch, finder_cls, finder_module, model_file
 ):
     """Wrong if face work waits out the ten minutes after the model's files
     were put in place, or tries a model that is still being copied."""
@@ -1931,10 +1942,12 @@ def test_a_face_model_that_arrives_ends_the_pause(
     monkeypatch.setattr(finder_module, "time", fake_time)
     monkeypatch.setattr(model_file_watch, "time", fake_time)
     monkeypatch.setattr(model_utils, "insightface_root", lambda: str(tmp_path))
+    model_file = tmp_path / model_file
+    monkeypatch.setattr(drawn_finder_module, "model_path", lambda: str(model_file))
     looks = []
     db = types.SimpleNamespace(
         unprocessable_images=UnprocessableImageRegistry(),
-        run_immediate_read_task=lambda _fn: looks.append(clock[0]) or [],
+        run_immediate_read_task=lambda _fn, *_: looks.append(clock[0]) or [],
     )
     finder = finder_cls(database=db, engine_getter=lambda: _make_engine("auraface"))
     finder.on_task_complete(types.SimpleNamespace(), RuntimeError("no model"))
@@ -1947,12 +1960,11 @@ def test_a_face_model_that_arrives_ends_the_pause(
     clock[0] += model_file_watch.SETTLE_S
     assert not looks_for_work(), "nothing arrived"
 
-    pack = tmp_path / "models" / "auraface"
-    pack.mkdir(parents=True)
-    (pack / "glintr100.onnx").write_bytes(b"half")
+    model_file.parent.mkdir(parents=True)
+    model_file.write_bytes(b"half")
     assert not looks_for_work()
     clock[0] += model_file_watch.SETTLE_S
-    (pack / "glintr100.onnx").write_bytes(b"the whole file")
+    model_file.write_bytes(b"the whole file")
     assert not looks_for_work(), "the file is still being copied"
     clock[0] += model_file_watch.SETTLE_S
     assert looks_for_work()

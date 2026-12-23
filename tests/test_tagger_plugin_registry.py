@@ -1,5 +1,6 @@
 """Tests for TaggerPluginManager and first-party plugin schemas."""
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -341,6 +342,33 @@ def test_one_picture_a_plugin_cannot_take_costs_the_others_nothing(
     )
     with pytest.raises(RuntimeError if answers_none else ZeroDivisionError):
         workflow.tag_images(["/tmp/a.png", "/tmp/c.png"])
+
+
+@pytest.mark.parametrize("answers_none", [False, True])
+def test_a_stop_does_not_blame_the_plugin_for_the_pictures_it_never_saw(
+    monkeypatch, answers_none
+):
+    """Wrong if two bad pictures and a stop before the third read as "failed on
+    all": tagging then pauses for ten minutes, and the two are not set aside."""
+    stop = threading.Event()
+
+    class _Stopped(_StubTagger):
+        def tag_images(self, image_paths, parameters, **_kwargs):
+            if answers_none:
+                stop.set()
+                return {"/tmp/a.png": None, "/tmp/b.png": None}
+            if image_paths == ["/tmp/b.png"]:
+                stop.set()
+            raise ValueError("cannot take it")
+
+    failed: set = set()
+    tags = _workflow(monkeypatch, _Stopped()).tag_images(
+        ["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"],
+        stop_event=stop,
+        out_failed_paths=failed,
+    )
+    assert tags == {}
+    assert failed == {"/tmp/a.png", "/tmp/b.png"}
 
 
 def test_a_plugin_that_finds_the_gpu_full_is_not_asked_picture_by_picture(
