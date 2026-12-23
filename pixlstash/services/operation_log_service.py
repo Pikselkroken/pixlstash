@@ -2789,8 +2789,54 @@ def _keep_later_memberships(
                 added = {tag for tag in added if not is_tag_sentinel(tag)}
             result = (current - (left - wanted)) | added
             facets[facet] = sorted(result)
+    _keep_later_tag_sources(session, kept, replaced)
     _settle_main_projects(session, state, kept)
     return kept
+
+
+def _keep_later_tag_sources(
+    session: Session, kept: dict[str, dict], replaced: dict[str, dict]
+) -> None:
+    """Keep in *kept* the source of every tag the operations did not change.
+
+    Writing the recorded map back would take the source from a tag written
+    since, and *Retag* would then remove the person's tag as the tagger's own.
+
+    Args:
+        session: Pre-opened DB session.
+        kept: The state that will be written; changed in place.
+        replaced: The same operations' other side, which the restore takes away.
+    """
+    present: dict[str, dict[str, str]] = {
+        picture_id: {}
+        for picture_id, facets in kept.items()
+        if facets.get(FACET_TAG_SOURCES) is not None
+        and (replaced.get(picture_id) or {}).get(FACET_TAG_SOURCES) is not None
+    }
+    if not present:
+        return
+    scope = scope_id_subquery(
+        session,
+        [int(picture_id) for picture_id in present],
+        name="_pixlstash_restored_tag_source_ids",
+    )
+    for picture_id, tag, source in session.exec(
+        select(Tag.picture_id, Tag.tag, Tag.source).where(
+            Tag.picture_id.in_(scope), Tag.source.is_not(None)
+        )
+    ).all():
+        present[str(int(picture_id))][tag] = source
+    for picture_id, sources in present.items():
+        wanted = kept[picture_id][FACET_TAG_SOURCES]
+        left = replaced[picture_id][FACET_TAG_SOURCES]
+        for tag in wanted.keys() | left.keys():
+            if wanted.get(tag) == left.get(tag):
+                continue
+            if tag in wanted:
+                sources[tag] = wanted[tag]
+            else:
+                sources.pop(tag, None)
+        kept[picture_id][FACET_TAG_SOURCES] = sources
 
 
 def _settle_main_projects(
