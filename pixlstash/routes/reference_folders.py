@@ -22,6 +22,9 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.folder_structure_commit_service import (
+    withdraw_deferred_claims,
+)
 from pixlstash.services.model_mover import (
     discard_partial,
     file_signature,
@@ -1080,6 +1083,7 @@ def create_router(server) -> APIRouter:
                         if path_rewritten or tags_rewritten or description_rewritten:
                             session.add(pic)
 
+                    withdraw_deferred_claims(session, rf.folder)
                     rf.folder = new_folder
                     access_error = (
                         None
@@ -1341,6 +1345,7 @@ def create_router(server) -> APIRouter:
                         new_root,
                     )
                 )
+                withdraw_deferred_claims(session, rf.folder)
                 rf.folder = new_root
                 rf.status = ReferenceFolderStatus.ACTIVE
                 rf.last_scanned = None
@@ -1948,6 +1953,7 @@ def create_router(server) -> APIRouter:
             )
             for pic in pictures:
                 session.delete(pic)
+            withdraw_deferred_claims(session, rf.folder)
             session.delete(rf)
             session.commit()
             logger.info(

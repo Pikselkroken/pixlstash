@@ -2195,21 +2195,18 @@ def test_a_finished_first_import_makes_the_folder_a_library(owner_env, first_imp
     assert {rel: after.get(rel) for rel in before} == before, "a picture changed"
 
 
-def test_an_abandoned_first_import_gives_the_folder_back(
-    owner_env, first_import, monkeypatch
-):
-    """Aborting a first import discards it: no library, the folder as found."""
+def _stop_first_import(owner, folder: str, stop: str, monkeypatch) -> str:
+    """Commit *folder* and stop it; returns the task id.
+
+    Holds the commit at "indexing" until the stop is in, so it is seen at the
+    pre-assign check however fast the tiny import runs.
+    """
     import threading
 
     from pixlstash.services import (
         folder_structure_commit_service as commit_service_module,
     )
 
-    owner, server = owner_env["owner"], owner_env["server"]
-    library, before = first_import
-    folder = library.path
-    # Hold the commit at "indexing" until the abort is in, so the stop is
-    # seen at the pre-assign check however fast the tiny import runs.
     reached, proceed = threading.Event(), threading.Event()
     real_stage = commit_service_module.record_commit_stage
 
@@ -2225,12 +2222,59 @@ def test_an_abandoned_first_import_gives_the_folder_back(
     task_id = _commit_first_import(owner, folder)
     assert reached.wait(30), "the commit never reached indexing"
     stopped = owner.request(
-        "DELETE", _COMMIT, params={"task_id": task_id, "stop": "abort"}
+        "DELETE", _COMMIT, params={"task_id": task_id, "stop": stop}
     )
     proceed.set()
     assert stopped.status_code == 200, stopped.text
-    assert stopped.json()["status"] == "abandoned"
+    return task_id
 
+
+def test_organising_a_first_import_later_keeps_the_library(
+    owner_env, first_import, monkeypatch
+):
+    """Stopping with ``defer`` promotes; unpromoted, the next start deletes it all."""
+    from pixlstash.hub.registry import VAULT_FILENAME
+
+    owner, server = owner_env["owner"], owner_env["server"]
+    library, before = first_import
+    folder = library.path
+
+    task_id = _stop_first_import(owner, folder, "defer", monkeypatch)
+    body = _settled_status(owner, task_id)
+
+    assert body["status"] == "deferred", body
+    assert os.path.isfile(os.path.join(folder, VAULT_FILENAME)), "not promoted"
+    assert server.library_registry.by_uuid(library.uuid).pending_import_at is None
+    assert server.vault.image_root == folder, "the session serves the new library"
+    after = _snapshot(folder)
+    assert {rel: after.get(rel) for rel in before} == before, "a picture changed"
+
+    # "Finish organising…" sends the same read back, now with the mapping.
+    monkeypatch.undo()
+    resumed = owner.post(
+        _COMMIT,
+        json={
+            "task_id": server.folder_structure_read["task_id"],
+            "mode": "local_import",
+            "assignments": [{"relative_path": "Holiday", "kind": "set"}],
+        },
+    )
+    assert resumed.status_code == 200, resumed.text
+    body = _settled_status(owner, resumed.json()["task_id"])
+    assert body["status"] == "completed", body
+    assert body["result"]["sets_created"] == 1
+    assert body["result"]["pictures_indexed"] == 2
+
+
+def test_an_abandoned_first_import_gives_the_folder_back(
+    owner_env, first_import, monkeypatch
+):
+    """Aborting a first import discards it: no library, the folder as found."""
+    owner, server = owner_env["owner"], owner_env["server"]
+    library, before = first_import
+    folder = library.path
+
+    task_id = _stop_first_import(owner, folder, "abort", monkeypatch)
     body = _settled_status(owner, task_id)
 
     assert body["status"] == "abandoned", body
@@ -2240,3 +2284,190 @@ def test_an_abandoned_first_import_gives_the_folder_back(
         "the folder must be exactly as found: pictures untouched, and no "
         "database or thumbnails left behind"
     )
+
+
+def test_a_reference_commit_organised_later_can_be_finished(owner_env, monkeypatch):
+    """ "Finish organising…" after "Organise later" on an added folder.
+
+    The deferred commit registered the folder and its scan ran on to the end.
+    The retry is a new commit over that row, and it used to be refused as if
+    the folder belonged to somebody else.
+    """
+    import threading
+
+    from pixlstash.db_models.reference_folder import ReferenceFolder
+    from pixlstash.services import (
+        folder_structure_commit_service as commit_service_module,
+    )
+
+    owner, server = owner_env["owner"], owner_env["server"]
+    root = os.path.join(owner_env["tmp"], "reference-organised-later")
+    _make_tree(root, {"Trips": ["a.jpg", "b.jpg"]})
+    read_task_id = owner.post(_READ, json={"path": root}).json()["task_id"]
+    assert _drain_read(owner, read_task_id)["status"] == "completed"
+
+    reached, proceed = threading.Event(), threading.Event()
+    real_stage = commit_service_module.record_commit_stage
+
+    def held_stage(srv, task_id, stage, *args, **kwargs):
+        result = real_stage(srv, task_id, stage, *args, **kwargs)
+        if stage == "indexing":
+            reached.set()
+            assert proceed.wait(30), "the test never released the commit"
+        return result
+
+    monkeypatch.setattr(commit_service_module, "record_commit_stage", held_stage)
+    started = owner.post(_COMMIT, json={"task_id": read_task_id, "assignments": []})
+    assert started.status_code == 200, started.text
+    assert reached.wait(30), "the commit never reached indexing"
+    stopped = owner.request(
+        "DELETE",
+        _COMMIT,
+        params={"task_id": started.json()["task_id"], "stop": "defer"},
+    )
+    proceed.set()
+    assert stopped.status_code == 200, stopped.text
+    assert _settled_status(owner, started.json()["task_id"])["status"] == "deferred"
+    monkeypatch.undo()
+
+    def last_scanned(session):
+        row = session.exec(
+            select(ReferenceFolder).where(
+                ReferenceFolder.folder == os.path.realpath(root)
+            )
+        ).first()
+        return row.last_scanned if row is not None else None
+
+    deadline = time.monotonic() + 60
+    while server.vault.db.run_immediate_read_task(last_scanned) is None:
+        assert time.monotonic() < deadline, "the folder's scan never finished"
+        time.sleep(0.05)
+
+    resumed = owner.post(
+        _COMMIT,
+        json={
+            "task_id": read_task_id,
+            "assignments": [{"relative_path": "Trips", "kind": "set"}],
+        },
+    )
+    assert resumed.status_code == 200, resumed.text
+    body = _drain_commit(owner, resumed.json()["task_id"], timeout_s=60.0)
+    assert body["status"] == "completed", body
+    assert body["result"]["sets_created"] == 1
+
+
+def _stop_reference_commit(owner, root: str, stop: str, monkeypatch) -> str:
+    """Read *root*, commit it as a reference folder and stop it with *stop*.
+
+    Holds the commit at "indexing" until the stop is in. Returns the read's
+    task id, which "Finish organising…" sends back.
+    """
+    import threading
+
+    from pixlstash.services import (
+        folder_structure_commit_service as commit_service_module,
+    )
+
+    read_task_id = owner.post(_READ, json={"path": root}).json()["task_id"]
+    assert _drain_read(owner, read_task_id)["status"] == "completed"
+
+    reached, proceed = threading.Event(), threading.Event()
+    real_stage = commit_service_module.record_commit_stage
+
+    def held_stage(srv, task_id, stage, *args, **kwargs):
+        result = real_stage(srv, task_id, stage, *args, **kwargs)
+        if stage == "indexing":
+            reached.set()
+            assert proceed.wait(30), "the test never released the commit"
+        return result
+
+    monkeypatch.setattr(commit_service_module, "record_commit_stage", held_stage)
+    started = owner.post(_COMMIT, json={"task_id": read_task_id, "assignments": []})
+    assert started.status_code == 200, started.text
+    assert reached.wait(30), "the commit never reached indexing"
+    stopped = owner.request(
+        "DELETE",
+        _COMMIT,
+        params={"task_id": started.json()["task_id"], "stop": stop},
+    )
+    proceed.set()
+    assert stopped.status_code == 200, stopped.text
+    wanted = "abandoned" if stop == "abort" else "deferred"
+    assert _settled_status(owner, started.json()["task_id"])["status"] == wanted
+    monkeypatch.undo()
+    return read_task_id
+
+
+def _scanned_reference_folder(owner, root: str, timeout_s: float = 60.0) -> int:
+    """The id of the reference folder at *root*, once its first scan is done."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        r = owner.get(f"{API}/reference-folders")
+        assert r.status_code == 200, r.text
+        row = next(
+            (
+                rf
+                for rf in r.json()["folders"]
+                if os.path.realpath(rf["folder"]) == os.path.realpath(root)
+            ),
+            None,
+        )
+        if row is not None and row["last_scanned"] is not None:
+            return row["id"]
+        assert time.monotonic() < deadline, "the folder's scan never finished"
+        time.sleep(0.05)
+
+
+def test_an_aborted_reference_commit_cannot_be_committed_again(owner_env, monkeypatch):
+    """Abort leaves the folder registered, so a retry is refused at once.
+
+    Released, the retry was accepted, then refused as a folder that belongs to
+    somebody else, and its record stayed pending for every start-up to retry.
+    """
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "reference-aborted")
+    _make_tree(root, {"Trips": ["a.jpg", "b.jpg"]})
+    read_task_id = _stop_reference_commit(owner, root, "abort", monkeypatch)
+
+    retried = owner.post(
+        _COMMIT,
+        json={
+            "task_id": read_task_id,
+            "assignments": [{"relative_path": "Trips", "kind": "set"}],
+        },
+    )
+    assert retried.status_code == 409, retried.text
+
+
+def test_a_deferred_commit_does_not_claim_a_folder_added_again_later(
+    owner_env, monkeypatch
+):
+    """ "Finish organising…" adopts the row the deferred commit registered only.
+
+    Once that folder is removed and a new one is added at the same path, the
+    retry must be refused like any existing reference folder, or a mapping
+    read for the old folder lands on the new one.
+    """
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "reference-deferred-then-replaced")
+    _make_tree(root, {"Trips": ["a.jpg", "b.jpg"]})
+    read_task_id = _stop_reference_commit(owner, root, "defer", monkeypatch)
+
+    first_id = _scanned_reference_folder(owner, root)
+    removed = owner.delete(f"{API}/reference-folders/{first_id}")
+    assert removed.status_code == 200, removed.text
+    added = owner.post(f"{API}/reference-folders", json={"folder": root})
+    assert added.status_code == 200, added.text
+    _scanned_reference_folder(owner, root)
+
+    retried = owner.post(
+        _COMMIT,
+        json={
+            "task_id": read_task_id,
+            "assignments": [{"relative_path": "Trips", "kind": "set"}],
+        },
+    )
+    assert retried.status_code == 200, retried.text
+    body = _drain_commit(owner, retried.json()["task_id"], timeout_s=60.0)
+    assert body["status"] == "failed", body
+    assert "already a reference folder" in body["error"]

@@ -50,6 +50,7 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.routes._helpers import picture_path_for
 from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
@@ -1170,8 +1171,10 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        # 19: a 16-bit grey picture is scaled to 8 bits, not clipped to white.
-        thumbnail_cache_version = 19
+        # 22: a 16-bit grey picture is scaled to 8 bits, not clipped to white.
+        # (20 left a picture whose links lead outside the library out of a share
+        # link's collage.)
+        thumbnail_cache_version = 22
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1296,7 +1299,9 @@ def create_router(server) -> APIRouter:
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
             resolved_path = (
-                server.vault.library_picture_path(file_path) if file_path else None
+                picture_path_for(server.vault, request, file_path)
+                if file_path
+                else None
             )
             if not resolved_path:
                 cards.append(build_card(None))
