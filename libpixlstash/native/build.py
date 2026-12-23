@@ -35,6 +35,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -302,12 +303,27 @@ def _msvc_names(prefix: Path) -> None:
             raise SystemExit(f"no static {name} library in {lib}")
 
 
+def _check_tools() -> None:
+    """Stop at once, naming each missing tool, rather than partway through."""
+    tools = ["cmake", "ninja", "meson", "git"]
+    if platform.machine().lower() in ("x86_64", "amd64"):
+        tools.append("nasm")  # dav1d's assembly; arm64 needs none
+    missing = [tool for tool in tools if shutil.which(tool) is None]
+    if missing:
+        raise SystemExit(
+            f"native/build.py needs {', '.join(missing)} on PATH. meson and "
+            'ninja come from pip: pip install "meson==1.6.1" "ninja==1.13.0". '
+            "cmake, git and nasm come from the system's package manager."
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--prefix", type=Path, default=CRATE / "target" / "native")
     parser.add_argument("--work", type=Path, default=CRATE / "target" / "native-build")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     args = parser.parse_args()
+    _check_tools()
     prefix, work = args.prefix.resolve(), args.work.resolve()
     downloads, sources, builds = work / "downloads", work / "src", work / "build"
     for folder in (downloads, sources, builds):
