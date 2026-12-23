@@ -315,10 +315,12 @@ sentence of consequence, one decision — and it names what starting over costs
 stops somebody deleting it themselves. Accepting relaunches with
 `PIXLSTASH_RECREATE_VAULT=1`; the backend does the renaming, so a dismissed
 dialog changes nothing on disk. The decline button differs by where it happens:
-from setup it is **Choose Another Folder** and returns to the picker, from
-`boot()` there is no picker to return to, so it is **Quit**. Neither path falls
-back to the CPU overlay first — the database has nothing to do with the
-accelerator, and retrying there would throw the typed error away.
+from setup it is **Choose Another Folder** and returns to the picker (the
+backend has taken the failed folder's registration back, so the next start reads
+the new choice from the config), from `boot()` there is no picker to return to,
+so it is **Quit**. Neither path falls back to the CPU overlay first — the
+database has nothing to do with the accelerator, and retrying there would throw
+the typed error away.
 
 **The third is an active library that will not open at all** (#2637): its
 folder is gone, its `vault.db` is gone, it cannot be read, or it is a different

@@ -337,6 +337,11 @@ class HubBootstrap:
     engine: HubEngine
     library: Library
     migrated: bool = False
+    # This start registered ``library`` (or attached it again), and
+    # ``previous`` was the active one before. Both are for
+    # :func:`roll_back_registration`, if the library then does not open.
+    registered_now: bool = False
+    previous: Optional[Library] = None
 
     @property
     def image_root(self) -> str:
@@ -381,9 +386,13 @@ def bootstrap_hub(
     hub = HubDatabase(hub_path or default_hub_path())
     registry = LibraryRegistry(hub)
     _sweep_unfinished_imports(registry)
-    library = registry.active_library()
+    already_attached = {known.uuid for known in registry.list_libraries()}
+    previous = library = registry.active_library()
     if library is None:
         library = _register_first_library(registry, configured_image_root)
+        if not library.is_active:
+            # A folder that was registered before is attached again as it was.
+            library = registry.set_active(library.id)
     # Before anything reads the vault: a registration made while the folder
     # carried no fingerprint would otherwise conflict forever with whatever
     # stamped it first.
@@ -415,7 +424,14 @@ def bootstrap_hub(
     engine = HubEngine(hub.path)
     migrated = _copy_legacy_identity_if_needed(hub, library)
     library = registry.by_uuid(library.uuid) or library
-    return HubBootstrap(hub=hub, engine=engine, library=library, migrated=migrated)
+    return HubBootstrap(
+        hub=hub,
+        engine=engine,
+        library=library,
+        migrated=migrated,
+        registered_now=library.uuid not in already_attached,
+        previous=previous,
+    )
 
 
 def _legacy_owner_present(vault_path: str) -> bool:
@@ -864,37 +880,46 @@ def _folders_overlap(first: str, second: str) -> bool:
     return common in (a, b)
 
 
-def _roll_back_replacement(
-    registry: LibraryRegistry, library: Library, replacement: Library
+def roll_back_registration(
+    registry: LibraryRegistry, previous: Optional[Library], registered: Library
 ) -> None:
-    """Undo a half-made replacement, so trying the same folder again works.
+    """Take back a library this start registered and could not open.
 
-    Left registered, the replacement would make every retry of that folder an
-    overlap with a library this recovery made itself, and nothing on the
-    recovery screen could remove it. The missing library goes back to being
-    the active one first (detach refuses the active library), then the
-    replacement is detached - not forgotten: a row this call revived rather
-    than created is a library somebody detached before, with share links that
-    must survive, and a detached row at the same path is revived by the retry.
-    Nothing in either folder is touched.
+    Left registered, a first library stays the active one, so every later start
+    opens it again whatever folder is chosen next; and a replacement makes every
+    retry of its folder an overlap with a library this recovery made itself.
+    *previous*, the active library before this start, goes back to being active
+    first. Then *registered* is detached - not forgotten: a row this start
+    revived rather than created is a library somebody detached before, with
+    share links that must survive, and a detached row at the same path is
+    revived by the retry. Nothing in either folder is touched.
+
+    A failure here is logged and not raised: the caller is already reporting
+    why the library did not open.
     """
     try:
         active = registry.active_library()
-        if active is None or active.uuid != library.uuid:
-            registry.set_active(library.id)
-        current = registry.by_uuid(replacement.uuid)
-        if current is not None and current.attached:
-            registry.detach(replacement.id)
-    except LibraryError as exc:
+        if previous is not None and (active is None or active.uuid != previous.uuid):
+            registry.set_active(previous.id)
+        current = registry.by_uuid(registered.uuid)
+        if current is None or not current.attached:
+            return
+        if current.pending_import_at:
+            # The next start's sweep clears an unfinished first import, its
+            # temporary database included, and looks only at attached rows.
+            return
+        if previous is None:
+            registry.detach(current.id, allow_active=True)
+        else:
+            registry.detach(current.id)
+    except (LibraryError, sqlite3.Error) as exc:
         logger.error(
-            "Could not roll back the replacement library %s at %s after it "
-            "failed; %s at %s may need `libraries activate`, and %s "
-            "`libraries detach`: %s",
-            replacement.name,
-            replacement.path,
-            library.name,
-            library.path,
-            replacement.name,
+            "Could not take back the registration of %s at %s after it failed "
+            "to open; it may need `libraries detach`, and %s "
+            "`libraries activate`: %s",
+            registered.name,
+            registered.path,
+            previous.path if previous is not None else "the library to use instead",
             exc,
         )
 
@@ -917,7 +942,7 @@ def _replace_unavailable_library(
     back with the reason rather than the app ending on a start-up error. The
     new library is checked, then made active, and only then is the old one
     detached. A failure after the new one was registered is rolled back by
-    :func:`_roll_back_replacement`: the missing library is active and attached
+    :func:`roll_back_registration`: the missing library is active and attached
     again, the replacement is detached, and trying the same folder again works.
     The new folder may by then exist, empty.
 
@@ -980,7 +1005,7 @@ def _replace_unavailable_library(
         registry.detach(library.id)
     except (LibraryError, HubBootstrapError, OSError) as exc:
         if replacement is not None:
-            _roll_back_replacement(registry, library, replacement)
+            roll_back_registration(registry, library, replacement)
         raise refuse(f"Could not start a new library in {resolved}: {exc}") from exc
     logger.warning(
         "Started a new library at %s in place of %s, which could not be opened "

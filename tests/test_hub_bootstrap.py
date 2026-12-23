@@ -21,8 +21,10 @@ from sqlalchemy.exc import NoSuchTableError, OperationalError
 
 from pixlstash import app as app_module
 from pixlstash.hub import bootstrap as bootstrap_module
+from pixlstash.hub import registry as registry_module
 from pixlstash.hub.bootstrap import (
     LIBRARY_REPLACE_ENV,
+    VAULT_RECREATE_ENV,
     HubBootstrapError,
     LibraryUnavailableError,
     UnusableVaultError,
@@ -2563,6 +2565,159 @@ class TestOpeningTheRegisteredVault:
         assert not os.path.exists(vault_path), "the replacement is made by the open"
         # Without this the new vault would be refused for carrying no fingerprint.
         assert double._hub_bootstrap.library.vault_uuid is None
+
+
+class TestALibraryThisStartRegisteredThatWillNotOpen:
+    """The failed start takes its own registration back.
+
+    Left active, it won over the folder chosen next: every later start opened
+    the same broken library again, whatever the config said.
+    """
+
+    @staticmethod
+    def _config(tmp_path, folder):
+        """Point the one config beside the hub at *folder*, as setup does."""
+        config_path = tmp_path / "server-config.json"
+        config_path.write_text(
+            json.dumps({"image_root": str(folder), "disable_background_workers": True})
+        )
+        return str(config_path)
+
+    @staticmethod
+    def _rows(tmp_path):
+        hub = HubDatabase(str(tmp_path / "hub.db"))
+        try:
+            return {
+                library.path: (library.attached, library.is_active)
+                for library in LibraryRegistry(hub).list_libraries(
+                    include_detached=True
+                )
+            }
+        finally:
+            hub.close()
+
+    def test_the_next_start_opens_the_folder_chosen_instead(self, tmp_path):
+        broken = str(tmp_path / "broken")
+        chosen = str(tmp_path / "chosen")
+        vault = make_pre_alembic_vault(broken)
+        with pytest.raises(UnusableVaultError):
+            Server(self._config(tmp_path, broken))
+
+        with Server(self._config(tmp_path, chosen)) as server:
+            assert server.vault.image_root == chosen
+            assert server.library_registry.active_library().path == chosen
+
+        assert os.path.exists(vault), "the folder keeps its database"
+
+    def test_starting_over_in_the_same_folder_still_works(self, tmp_path, monkeypatch):
+        """The other answer to the same question: a new database there."""
+        folder = str(tmp_path / "broken")
+        make_pre_alembic_vault(folder)
+        config_path = self._config(tmp_path, folder)
+        with pytest.raises(UnusableVaultError):
+            Server(config_path)
+        monkeypatch.setenv(VAULT_RECREATE_ENV, "1")
+
+        with Server(config_path) as server:
+            assert server.vault.image_root == folder
+            # Revived by this start, so it has to be made active again.
+            assert server.library_registry.active_library().path == folder
+
+        assert self._rows(tmp_path) == {folder: (True, True)}
+        assert any(n.startswith("vault.db.unusable-") for n in os.listdir(folder))
+
+    def test_a_library_registered_before_this_start_is_kept(self, tmp_path):
+        folder = str(tmp_path / "library")
+        make_pre_alembic_vault(folder)
+        hub = HubDatabase(str(tmp_path / "hub.db"))
+        LibraryRegistry(hub).attach(folder, "Mine")
+        hub.close()
+
+        with pytest.raises(UnusableVaultError):
+            Server(self._config(tmp_path, tmp_path / "elsewhere"))
+
+        assert self._rows(tmp_path) == {folder: (True, True)}
+
+    def test_a_library_that_opened_is_kept_when_start_up_fails_later(
+        self, tmp_path, monkeypatch
+    ):
+        opened = []
+        open_vault = Server._open_registered_vault
+
+        def remember(self):
+            opened.append(open_vault(self))
+            return opened[-1]
+
+        def fail(self, *args, **kwargs):
+            raise RuntimeError("simulated: a later step failed")
+
+        monkeypatch.setattr(Server, "_open_registered_vault", remember)
+        monkeypatch.setattr("pixlstash.server.AuthService.__init__", fail)
+        folder = str(tmp_path / "library")
+
+        with pytest.raises(RuntimeError, match="a later step failed"):
+            Server(self._config(tmp_path, folder))
+
+        # The constructor raised, so nobody else can close it.
+        [vault] = opened
+        vault.close()
+        assert self._rows(tmp_path) == {folder: (True, True)}
+
+    def test_an_unfinished_first_import_is_left_for_the_next_start_to_clear(
+        self, tmp_path, monkeypatch
+    ):
+        """That start removes its temporary database, which needs the row."""
+        pictures = tmp_path / "pictures"
+        pictures.mkdir()
+        (pictures / "holiday.jpg").write_bytes(b"not really a jpeg")
+
+        def fail(self, *args, **kwargs):
+            raise sqlalchemy_operational_error("database or disk is full")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(Server, "build_vault", fail)
+            with pytest.raises(OperationalError):
+                Server(self._config(tmp_path, pictures))
+        (pictures / registry_module.TEMP_VAULT_FILENAME).write_bytes(b"half written")
+        chosen = str(tmp_path / "chosen")
+
+        result = bootstrap_hub(chosen, str(tmp_path / "hub.db"))
+        try:
+            assert result.library.path == chosen
+        finally:
+            result.engine.close()
+            result.hub.close()
+
+        assert os.listdir(pictures) == ["holiday.jpg"]
+        assert self._rows(tmp_path) == {chosen: (True, True)}
+
+    def test_a_replacement_gives_way_to_the_missing_library_again(
+        self, tmp_path, monkeypatch
+    ):
+        """The recovery screen says nothing was changed, and offers it again."""
+        missing = make_vault(str(tmp_path / "missing"))
+        conn = sqlite3.connect(os.path.join(missing, "vault.db"))
+        conn.execute("UPDATE library_settings SET library_uuid = ?", (GONE_UUID,))
+        conn.commit()
+        conn.close()
+        hub = HubDatabase(str(tmp_path / "hub.db"))
+        missing_uuid = LibraryRegistry(hub).attach(missing, "Missing").uuid
+        hub.close()
+        shutil.rmtree(missing)
+        broken = str(tmp_path / "broken")
+        make_pre_alembic_vault(broken)
+        monkeypatch.setenv(LIBRARY_REPLACE_ENV, missing_uuid)
+
+        with pytest.raises(UnusableVaultError):
+            Server(self._config(tmp_path, broken))
+
+        assert self._rows(tmp_path) == {
+            missing: (True, True),
+            broken: (False, False),
+        }
+        chosen = str(tmp_path / "chosen")
+        with Server(self._config(tmp_path, chosen)) as server:
+            assert server.vault.image_root == chosen
 
 
 class TestLegacyAndRegistryReadsAreChecked:

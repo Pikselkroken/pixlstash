@@ -68,6 +68,7 @@ from pixlstash.hub.bootstrap import (
     VAULT_RECREATE_ENV,
     bootstrap_hub,
     registered_vault_path,
+    roll_back_registration,
     set_aside_unusable_vault,
     unusable_vault_from_open_failure,
 )
@@ -869,7 +870,17 @@ class Server(
                 self.hub.path,
             )
 
-        self.vault = self._open_registered_vault()
+        try:
+            self.vault = self._open_registered_vault()
+        except Exception:
+            if self._hub_bootstrap.registered_now:
+                # Still active, it would win over the folder chosen next.
+                roll_back_registration(
+                    self.library_registry,
+                    self._hub_bootstrap.previous,
+                    self._hub_bootstrap.library,
+                )
+            raise
         self._hub_bootstrap.library = (
             self.library_registry.by_uuid(self._hub_bootstrap.library.uuid)
             or self._hub_bootstrap.library
