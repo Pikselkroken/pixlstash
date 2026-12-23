@@ -16,22 +16,26 @@
     {
       "title": "Replace the face detector and landmark models that AuraFace still borrows from InsightFace",
       "body": "PixlStash offers AuraFace as the free face pack for people who use the app commercially. This round found that AuraFace only replaces the model that tells faces apart. The face finder (detector), the two models that place points on a face (landmarks) and the gender and age model are copied byte for byte from InsightFace, whose models are for non-commercial research only. Free alternatives exist on paper: Google's BlazeFace (Apache-2.0) or YuNet (BSD-3) to find faces, and MediaPipe Face Landmarker (Apache-2.0, 478 points) for landmarks. Try them on the app's test pictures, including drawn faces. It worked if they find at least as many faces as the current detector, the face crops and skin-detail hairlines look the same, and they are no slower on the M1.",
-      "importance": "do"
+      "importance": "do",
+      "filed": "14-replace-the-face-detector-and-landmark-m"
     },
     {
       "title": "Try Google's free hair segmenter for the skin-detail hairline in place of BiSeNet",
       "body": "Skin detail uses a face-parsing model, BiSeNet, only to find where the hair is. Its training data, CelebAMask-HQ, forbids commercial use of anything derived from it, so BiSeNet is not free to use commercially. Google's MediaPipe hair segmenter is Apache-2.0 and does exactly the hair part. Run both on the app's test portraits and compare the hairline that skin detail draws. It worked if the hairline lands in the same place within a few pixels on most faces and the hair segmenter is no slower.",
-      "importance": "do"
+      "importance": "do",
+      "filed": "15-try-google-s-free-hair-segmenter-for-the"
     },
     {
       "title": "Make Studio and skin detail use the face pack the user chose",
       "body": "A user can pick the free AuraFace face pack instead of the default buffalo_l. Three features ignore that choice and always download and run buffalo_l: Studio's figure placement, Studio's face swap and skin detail. So a user who chose the free pack still runs the non-commercial one. Pass the user's chosen pack to these three places and check that each still finds faces. It worked if a fresh install set to AuraFace never downloads buffalo_l while using these features. This matters only once the free pack has its own detector and landmarks (12.1). Until then, every pack ships the same InsightFace files.",
-      "importance": "maybe"
+      "importance": "maybe",
+      "filed": "16-make-studio-and-skin-detail-use-the-face"
     },
     {
       "title": "Show each model's licence in the app and fix the clothes model's wrong 'MIT' label",
       "body": "Users cannot see in the app which models they may use commercially. Licences appear only in plugin code headers and in a command-line listing. One label there is wrong: the clothes segmenter is called 'MIT', but its own page points to NVIDIA's non-commercial licence. Where no free model exists (the clothes segmenter, and the gender and age model), the app should say that commercial use needs a licence from the model's maker. This is a product change, not an experiment. It is done when every built-in model shows its licence and the restricted ones are marked.",
-      "importance": "maybe"
+      "importance": "maybe",
+      "filed": "17-show-each-model-s-licence-in-the-app-and"
     }
   ],
   "plain": {
@@ -43,6 +47,6 @@
     ],
     "showed": "All six models got an answer backed by the licence's own words. The captioning model turned out to be free for business use. Three others have free stand-ins to try. One has none. The surprise was the planned free face pack: only its face-recognition part is new, and 4 of its 5 files are the original restricted ones."
   },
-  "status": "provisional",
-  "concludedAt": null
+  "status": "concluded",
+  "concludedAt": "2026-12-23T14:27:34.050Z"
 }

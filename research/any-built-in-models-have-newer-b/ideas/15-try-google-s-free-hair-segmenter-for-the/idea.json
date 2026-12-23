@@ -1,0 +1,10 @@
+{
+  "id": "15-try-google-s-free-hair-segmenter-for-the",
+  "number": 15,
+  "title": "Try Google's free hair segmenter for the skin-detail hairline in place of BiSeNet",
+  "body": "Skin detail uses a face-parsing model, BiSeNet, only to find where the hair is. Its training data, CelebAMask-HQ, forbids commercial use of anything derived from it, so BiSeNet is not free to use commercially. Google's MediaPipe hair segmenter is Apache-2.0 and does exactly the hair part. Run both on the app's test portraits and compare the hairline that skin detail draws. It worked if the hairline lands in the same place within a few pixels on most faces and the hair segmenter is no slower.",
+  "origin": "session",
+  "parent": "12-check-the-licences-of-the-built-in-model",
+  "createdAt": "2026-12-23T14:27:34.051Z",
+  "reopenings": []
+}

@@ -1,0 +1,10 @@
+{
+  "id": "17-show-each-model-s-licence-in-the-app-and",
+  "number": 17,
+  "title": "Show each model's licence in the app and fix the clothes model's wrong 'MIT' label",
+  "body": "Users cannot see in the app which models they may use commercially. Licences appear only in plugin code headers and in a command-line listing. One label there is wrong: the clothes segmenter is called 'MIT', but its own page points to NVIDIA's non-commercial licence. Where no free model exists (the clothes segmenter, and the gender and age model), the app should say that commercial use needs a licence from the model's maker. This is a product change, not an experiment. It is done when every built-in model shows its licence and the restricted ones are marked.",
+  "origin": "session",
+  "parent": "12-check-the-licences-of-the-built-in-model",
+  "createdAt": "2026-12-23T14:27:34.051Z",
+  "reopenings": []
+}
