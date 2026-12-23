@@ -596,6 +596,9 @@ def _make_folder(server, folder_dir, **kwargs):
 def _make_image(folder_dir, file_name):
     path = os.path.join(folder_dir, file_name)
     Image.new("RGB", (8, 8), color=(10, 20, 30)).save(path, format="PNG")
+    # Past the scan's settle window, so the scan indexes it.
+    old = time.time() - 600
+    os.utime(path, (old, old))
     return path
 
 

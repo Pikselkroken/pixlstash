@@ -69,7 +69,7 @@ from pixlstash.services.layout_move_service import (
 )
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
-from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS
+from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.reference_folder_validator import folder_unreadable
 from pixlstash.utils.service.smart_score_invalidation import (
@@ -100,6 +100,22 @@ _ROOT_INTERNAL_DIRS = ROOT_INTERNAL_DIRS
 # owner drops in is picked up once it has settled, on the next scan. A rename
 # keeps the mtime, so a moved file is followed at once.
 _ROOT_SETTLE_S = 60.0
+
+
+# Stands in for the watcher's 0.0 in ``last_scanned`` while the scan it woke runs:
+# still long overdue, so a scan that never finishes is retried, but told apart
+# from a wake that comes while the scan is running.
+_WAKE_TAKEN = 1.0
+
+
+def _last_write(path: str) -> float:
+    """When *path* was last written, for the settle checks.
+
+    A file dated in the future (a camera's wrong clock, a drive that stores
+    local time) would never settle by its own date, so its change time is used.
+    """
+    stat = os.stat(path)
+    return stat.st_ctime if stat.st_mtime > time.time() else stat.st_mtime
 
 
 def _is_supported_file(file_path: str) -> bool:
@@ -284,7 +300,7 @@ class ReferenceFolderScanTask(BaseTask):
             if self._is_root:
                 settings = session.exec(select(LibrarySettings)).first()
                 if settings is None:
-                    return (None, None, False, False, False, None, None, False)
+                    return (None, None, False, False, False, None, None, False, False)
                 return (
                     settings.tags_suffix,
                     settings.description_suffix,
@@ -294,10 +310,14 @@ class ReferenceFolderScanTask(BaseTask):
                     settings.layout,
                     settings.layout_unfiled,
                     bool(settings.tagger_adds_to_captions),
+                    False,
                 )
             rf = session.get(ReferenceFolder, folder_id)
             if rf is None:
                 return None
+            if rf.last_scanned == 0.0:
+                rf.last_scanned = _WAKE_TAKEN
+                session.commit()
             return (
                 rf.tags_suffix,
                 rf.description_suffix,
@@ -307,6 +327,7 @@ class ReferenceFolderScanTask(BaseTask):
                 rf.layout,
                 rf.layout_unfiled,
                 False,
+                rf.last_scanned is None,
             )
 
         config = self._db.run_task(fetch_folder_config, priority=DBPriority.LOW)
@@ -319,7 +340,8 @@ class ReferenceFolderScanTask(BaseTask):
             layout_text,
             layout_unfiled,
             tagger_adds_to_captions,
-        ) = config or (None, None, False, False, False, None, None, False)
+            scan_requested,
+        ) = config or (None, None, False, False, False, None, None, False, False)
         # v1.11 Phase 5: only a laid-out root has a vocabulary a folder name
         # can contradict, so only a laid-out root's moves are worth queuing for
         # reconciliation at all (see move_reconciliation_service.record_pending_reviews).
@@ -393,10 +415,13 @@ class ReferenceFolderScanTask(BaseTask):
         _thumb_suffix = f"_thumb{THUMBNAIL_EXTENSION}"
         other_roots = self._other_resolved_paths
         disk_paths: set[str] = set()
-        # Root mode: files too young to be anyone's but the writer's. On disk,
-        # so never "removed"; not indexed, so never "new" - see _ROOT_SETTLE_S.
+        # Files too young to be anyone's but the writer's. On disk, so never
+        # "removed"; not indexed, so never "new". For the root see
+        # _ROOT_SETTLE_S. A new file in a reference folder may still be being
+        # copied in, and its last write wakes the watcher, which scans again
+        # once the folder has been quiet for _DEBOUNCE_S.
         settling: set[str] = set()
-        settle_before = time.time() - _ROOT_SETTLE_S
+        settle_before = time.time() - (_ROOT_SETTLE_S if self._is_root else _DEBOUNCE_S)
         # Every subtree this walk did not look inside. "Absent from disk_paths"
         # is what this task hard-deletes a Picture row for -- tags, scores,
         # memberships and all -- so a subtree nobody looked in must never be
@@ -485,7 +510,7 @@ class ReferenceFolderScanTask(BaseTask):
                     disk_paths.add(full_path)
                     if self._is_root:
                         try:
-                            if os.stat(full_path).st_mtime > settle_before:
+                            if _last_write(full_path) > settle_before:
                                 settling.add(full_path)
                         except OSError as exc:
                             # Gone between listing and stat - the next scan
@@ -559,6 +584,22 @@ class ReferenceFolderScanTask(BaseTask):
             fetch_deleted_path_shas, priority=DBPriority.LOW
         )
 
+        # A folder's first scan takes every file: a folder mapping is applied to
+        # what that scan indexed, so a file left for later would miss it.
+        first_scan = scan_requested and not existing_by_path
+        if not self._is_root and not first_scan:
+            for path in disk_paths - existing_by_path.keys():
+                try:
+                    if _last_write(path) > settle_before:
+                        settling.add(path)
+                except OSError as exc:
+                    logger.debug(
+                        "Reference folder %s: could not stat %s: %s",
+                        self._folder_path,
+                        path,
+                        exc,
+                    )
+
         # Determine what is new and what has been removed.  A disk path is new
         # only if it is not already indexed.
         candidate_new = disk_paths - set(existing_by_path.keys()) - settling
@@ -579,8 +620,11 @@ class ReferenceFolderScanTask(BaseTask):
         is_explicit_import = pending_reimport
         if is_explicit_import:
             new_paths = set(candidate_new)
+            # A settling file is indexed by a later, routine scan, which still
+            # honours the ledger, so its entry is cleared now as well.
             override_path_shas = {
-                DeletedFileLog.hash_path(self._stored(p)) for p in candidate_new
+                DeletedFileLog.hash_path(self._stored(p))
+                for p in candidate_new | settling
             } & deleted_path_shas
         else:
             new_paths = {
@@ -895,13 +939,14 @@ class ReferenceFolderScanTask(BaseTask):
                 # After move matching and after the journal, so a rename is
                 # still followed and our own move is still repaired: what is
                 # deferred is only the delete. A file copied across
-                # filesystems inside the root is a removal plus a young file,
+                # filesystems inside the folder is a removal plus a young file,
                 # and deleting the row now would lose the pairing the next scan
                 # makes once the copy has settled.
                 logger.info(
-                    "Library root: %d indexed path(s) vanished while %d file(s) "
-                    "are still settling; keeping their records until the next "
-                    "scan.",
+                    "Reference folder %s: %d indexed path(s) vanished while %d "
+                    "file(s) are still settling; keeping their records until "
+                    "the next scan.",
+                    self._folder_path,
                     len(still_missing),
                     len(settling),
                 )
@@ -2066,7 +2111,9 @@ class ReferenceFolderScanTask(BaseTask):
             if rf is None:
                 return
             rf.status = status
-            if update_last_scanned:
+            # A wake that came while this scan ran may be for a file it left to
+            # settle, so the folder stays due.
+            if update_last_scanned and rf.last_scanned != 0.0:
                 rf.last_scanned = time.time()
             if clear_pending_reimport:
                 rf.pending_reimport = False

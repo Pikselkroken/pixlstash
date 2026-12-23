@@ -43,7 +43,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
-from pixlstash.tasks import TaskType
+from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from tests.utils import let_next_insert_reuse_id, named_pipe
@@ -128,16 +128,22 @@ def _make_folder(server, folder_dir, layout=None):
     return server.vault.db.run_task(_insert)
 
 
-def _make_image(path, color, size=8):
+def _make_image(path, color, size=8, *, settled=True):
     """A flat image at ``path``. ``size`` is the square edge in pixels.
 
     A large flat BMP is how a sampled-hash collision is produced on purpose: the
     format is uncompressed, so the file is far past the 128 KiB sampling
     threshold and every sampled window is the same repeated pixel.
+
+    Backdated past the scan's settle window unless ``settled=False``: a fresh
+    file is left to whoever is writing it.
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fmt = "BMP" if path.lower().endswith(".bmp") else "PNG"
     Image.new("RGB", (size, size), color=color).save(path, format=fmt)
+    if settled:
+        old = time.time() - 600
+        os.utime(path, (old, old))
     return path
 
 
@@ -303,6 +309,94 @@ class _WriteBetween:
     def run_immediate_read_task(self, func, *args, **kwargs):
         self._run_before(func)
         return self._db.run_immediate_read_task(func, *args, **kwargs)
+
+
+def test_a_new_file_is_indexed_once_it_has_settled(server, tmp_path):
+    """A file written moments ago may still be being copied in, and a row made
+    from it keeps a hash and size that match nothing once the copy completes,
+    so its next rename finds no pair and costs its tags. Wrong if a scan indexes
+    a file younger than the settle window, or if the first scan after that
+    window does not."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(
+        os.path.join(folder_dir, "arriving.png"), (10, 20, 30), settled=False
+    )
+
+    _run_scan(server, folder_id, folder_dir)
+    assert _pictures(server, folder_dir) == []
+
+    old = time.time() - 600
+    os.utime(path, (old, old))
+    _run_scan(server, folder_id, folder_dir)
+    assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
+
+
+def test_the_first_scan_indexes_a_file_still_settling(server, tmp_path):
+    """A folder mapping is applied to what the first scan indexed. Wrong if that
+    scan leaves a young file for later: it would miss its project and tags."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(
+        os.path.join(folder_dir, "young.png"), (10, 20, 30), settled=False
+    )
+
+    def _never_scanned(session: Session):
+        session.get(ReferenceFolder, folder_id).last_scanned = None
+        session.commit()
+
+    server.vault.db.run_task(_never_scanned)
+    _run_scan(server, folder_id, folder_dir)
+    assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
+
+
+def test_a_file_that_settles_during_the_scan_is_picked_up_next(
+    server, tmp_path, monkeypatch
+):
+    """The scan leaves a young file for the rescan its last write wakes. Wrong if
+    a wake that comes while the scan still runs is lost under the scan's own
+    stamp: the picture then stays out of the library for the five minutes until
+    the routine rescan."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(
+        os.path.join(folder_dir, "arriving.png"), (10, 20, 30), settled=False
+    )
+    match_moved_paths = ReferenceFolderScanTask._match_moved_paths
+
+    def _settle_and_wake(*args):
+        # A slow scan: the quiet time passes, and the watcher calls in.
+        old = time.time() - 600
+        os.utime(path, (old, old))
+        server.vault._on_reference_folder_fs_changed(folder_id)
+        return match_moved_paths(*args)
+
+    with monkeypatch.context() as slow_scan:
+        slow_scan.setattr(
+            ReferenceFolderScanTask, "_match_moved_paths", _settle_and_wake
+        )
+        _run_scan(server, folder_id, folder_dir)
+    assert _pictures(server, folder_dir) == []
+
+    due = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN].find_task()
+    assert due is not None, "the wake was lost, so no scan is due"
+    assert due.params["folder_id"] == folder_id
+    due._run_task()
+    assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
+
+
+def test_a_new_file_dated_in_the_future_is_indexed(server, tmp_path, monkeypatch):
+    """A camera with a wrong clock dates its files ahead. Wrong if the scan
+    waits for that date instead of for the copy to settle."""
+    monkeypatch.setattr(reference_folder_scan_task, "_DEBOUNCE_S", 0.0)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(os.path.join(folder_dir, "ahead.png"), (10, 20, 30))
+    ahead = time.time() + 86400
+    os.utime(path, (ahead, ahead))
+
+    _run_scan(server, folder_id, folder_dir)
+    assert [p.file_path for p in _pictures(server, folder_dir)] == [path]
 
 
 def test_moved_file_keeps_its_picture(server, tmp_path):
@@ -694,6 +788,9 @@ def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
     _make_image(os.path.join(folder_dir, "new.png"), (7, 200, 90))
 
     with named_pipe(os.path.join(folder_dir, "pipe.png")) as freed:
+        # Settled, so the scan reaches the pipe rather than holding it back.
+        old = time.time() - 600
+        os.utime(os.path.join(folder_dir, "pipe.png"), (old, old))
         _run_scan(server, folder_id, folder_dir)
 
     assert freed == [], "the scan opened the named pipe"
