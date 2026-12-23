@@ -855,12 +855,28 @@ class ImageUtils:
                 if exif_data and piexif:
                     exif_dict = piexif.load(exif_data)
                     date_str = None
-                    for tag in ("DateTimeOriginal", "DateTime", "DateTimeDigitised"):
-                        val = exif_dict["0th"].get(
-                            piexif.ImageIFD.__dict__.get(tag)
-                        ) or exif_dict["Exif"].get(piexif.ExifIFD.__dict__.get(tag))
+                    date_offset_tag = None
+                    # When it was taken, then when it was scanned, then when
+                    # the file was last changed. A scanner often writes only
+                    # the second. Each date has its own offset tag.
+                    exif_ifd_tags = piexif.ExifIFD
+                    for ifd, tag, offset_tag in (
+                        (
+                            "Exif",
+                            exif_ifd_tags.DateTimeOriginal,
+                            exif_ifd_tags.OffsetTimeOriginal,
+                        ),
+                        (
+                            "Exif",
+                            exif_ifd_tags.DateTimeDigitized,
+                            exif_ifd_tags.OffsetTimeDigitized,
+                        ),
+                        ("0th", piexif.ImageIFD.DateTime, exif_ifd_tags.OffsetTime),
+                    ):
+                        val = (exif_dict.get(ifd) or {}).get(tag)
                         if val:
                             date_str = val.decode() if isinstance(val, bytes) else val
+                            date_offset_tag = offset_tag
                             break
                     if date_str:
 
@@ -868,6 +884,7 @@ class ImageUtils:
                             try:
                                 exif_ifd = exif_dict.get("Exif") or {}
                                 offset_tag_ids = [
+                                    date_offset_tag,
                                     getattr(piexif.ExifIFD, "OffsetTimeOriginal", None),
                                     getattr(piexif.ExifIFD, "OffsetTime", None),
                                     getattr(
