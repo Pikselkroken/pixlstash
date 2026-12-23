@@ -44,8 +44,10 @@ from sqlmodel import delete, select, update
 
 from pixlstash import auth
 from pixlstash.db_models import (
+    Face,
     Operation,
     Picture,
+    PictureProjectMember,
     PictureSet,
     PictureSetMember,
     PictureStack,
@@ -889,6 +891,272 @@ def test_record_failure_rolls_back_set_membership(monkeypatch, client, server):
     )
     assert members == []
     assert _operations(server, op_type="picture_sets.members.add") == []
+
+
+def _picture_memberships(server, picture_id):
+    """The picture's main project, its project rows and its set rows."""
+
+    def _read(session):
+        picture = session.get(Picture, picture_id)
+        projects = session.exec(
+            select(PictureProjectMember.project_id).where(
+                PictureProjectMember.picture_id == picture_id
+            )
+        ).all()
+        sets = session.exec(
+            select(PictureSetMember.set_id).where(
+                PictureSetMember.picture_id == picture_id
+            )
+        ).all()
+        return picture.project_id, sorted(projects), sorted(sets)
+
+    return server.vault.db.run_task(_read)
+
+
+def test_undo_and_redo_skip_a_project_deleted_since(client, server):
+    """A deleted project is not written back, so redo does not fail.
+
+    Its member rows went with the project. Redo used to put them back and
+    the foreign key turned the redo into a server error.
+    """
+    picture_id = _upload(client)
+    project_id = client.post(f"{API}/projects", json={"name": "Gone soon"}).json()["id"]
+    added = client.patch(
+        f"{API}/pictures/project",
+        json={"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+    )
+    assert added.status_code == 200, added.text
+    assert client.delete(f"{API}/projects/{project_id}").status_code == 200
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    redone = client.post(f"{API}/operations/redo")
+    assert redone.status_code == 200, redone.text
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+
+
+def test_undo_and_redo_skip_a_set_deleted_since(client, server):
+    """The same for a set: undo of a removal and redo of an add both skip it."""
+    picture_id = _upload(client)
+    set_id = client.post(f"{API}/picture_sets", json={"name": "Gone soon"}).json()[
+        "picture_set"
+    ]["id"]
+    added = client.post(f"{API}/picture_sets/{set_id}/members/{picture_id}")
+    assert added.status_code == 200, added.text
+    removed = client.delete(f"{API}/picture_sets/{set_id}/members/{picture_id}")
+    assert removed.status_code == 200, removed.text
+    assert client.delete(f"{API}/picture_sets/{set_id}").status_code == 200
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+    # The receipt says what was skipped, and that it left nothing to change.
+    assert undone.json()["skipped"] == [
+        {"kind": "set", "count": 1, "target_ids": [set_id]}
+    ]
+    assert undone.json()["nothing_applied"] is True
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+
+
+def test_undo_and_redo_skip_a_person_deleted_since(client, server):
+    """A face is not put back on a person who was deleted since."""
+    picture_id = _upload(client)
+
+    def _add_face(session):
+        face = Face(picture_id=picture_id, frame_index=0, face_index=0)
+        session.add(face)
+        session.commit()
+        session.refresh(face)
+        return face.id
+
+    face_id = server.vault.db.run_task(_add_face)
+    character_id = client.post(f"{API}/characters", json={"name": "Gone soon"}).json()[
+        "character"
+    ]["id"]
+    assigned = client.post(
+        f"{API}/characters/{character_id}/faces",
+        json={"face_assignments": [{"picture_id": picture_id, "face_id": face_id}]},
+    )
+    assert assigned.status_code == 200, assigned.text
+    assert client.delete(f"{API}/characters/{character_id}").status_code == 200
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["skipped"] == []
+    redone = client.post(f"{API}/operations/redo")
+    assert redone.status_code == 200, redone.text
+    face = server.vault.db.run_task(lambda session: session.get(Face, face_id))
+    assert face.character_id is None
+    assert redone.json()["skipped"] == [
+        {"kind": "person", "count": 1, "target_ids": [character_id]}
+    ]
+    assert redone.json()["nothing_applied"] is True
+
+
+def test_an_undo_with_nothing_skipped_takes_no_snapshot(monkeypatch, client, server):
+    """Working out whether an undo changed anything reads no picture state.
+
+    A bulk undo can cover many pictures, and a snapshot of them loads every tag
+    and prediction on the one database worker. The appliers already know what
+    they wrote, so the undo takes no snapshot, whether or not it skips anything.
+    """
+    pictures = [_upload(client) for _ in range(2)]
+    for picture_id in pictures:
+        added = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "kept"})
+        assert added.status_code == 200, added.text
+    captured = []
+    real_capture = operation_log_service.capture_state_in_session
+
+    def _counting_capture(session, picture_ids):
+        captured.append(list(picture_ids))
+        return real_capture(session, picture_ids)
+
+    monkeypatch.setattr(
+        operation_log_service, "capture_state_in_session", _counting_capture
+    )
+
+    undone = client.post(f"{API}/operations/undo")
+
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["skipped"] == []
+    assert undone.json()["nothing_applied"] is False
+    assert captured == []
+
+
+def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server):
+    """The main project falls back as a project delete does.
+
+    The picture is in P1, is added to P2 (its main project becomes P2), and P1
+    is deleted. Undoing the add takes it out of P2 and cannot put back P1, so
+    it is left in no project and must have no main project either.
+    """
+    picture_id = _upload(client)
+    first = client.post(f"{API}/projects", json={"name": "First"}).json()["id"]
+    second = client.post(f"{API}/projects", json={"name": "Second"}).json()["id"]
+    for project_id in (first, second):
+        added = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+        )
+        assert added.status_code == 200, added.text
+    assert _picture_memberships(server, picture_id) == (second, [first, second], [])
+    assert client.delete(f"{API}/projects/{first}").status_code == 200
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+    # Taking it out of P2 still applied, so the undo did change something.
+    assert undone.json()["skipped"] == [
+        {"kind": "project", "count": 1, "target_ids": [first]}
+    ]
+    assert undone.json()["nothing_applied"] is False
+    redone = client.post(f"{API}/operations/redo")
+    assert redone.status_code == 200, redone.text
+    assert _picture_memberships(server, picture_id) == (second, [second], [])
+    # The redo names P1 too, and still puts the picture back in P2.
+    assert redone.json()["skipped"] == [
+        {"kind": "project", "count": 1, "target_ids": [first]}
+    ]
+    assert redone.json()["nothing_applied"] is False
+
+
+def test_undo_of_a_stack_does_not_leave_a_main_project_the_picture_is_not_in(
+    client, server
+):
+    """The main project also falls back when the undone action never moved it.
+
+    Stacking a picture of P1 with one of P2 puts both in both projects, and the
+    first keeps P1 as its main project, so the step records only its
+    memberships. Deleting P1 moves its main project to P2. The undo takes it
+    out of P2 and cannot put back P1.
+    """
+    ids = [_upload(client) for _ in range(2)]
+    projects = [
+        client.post(f"{API}/projects", json={"name": name}).json()["id"]
+        for name in ("Stacked first", "Stacked second")
+    ]
+    for picture_id, project_id in zip(ids, projects):
+        added = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+        )
+        assert added.status_code == 200, added.text
+    stacked = client.post(f"{API}/stacks", json={"picture_ids": ids})
+    assert stacked.status_code == 200, stacked.text
+    assert _picture_memberships(server, ids[0]) == (projects[0], projects, [])
+    assert client.delete(f"{API}/projects/{projects[0]}").status_code == 200
+    assert _picture_memberships(server, ids[0]) == (projects[1], [projects[1]], [])
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert _picture_memberships(server, ids[0]) == (None, [], [])
+    assert _picture_memberships(server, ids[1]) == (projects[1], [projects[1]], [])
+
+
+def test_undo_of_a_face_move_leaves_it_unassigned_when_the_old_person_is_gone(
+    client, server
+):
+    """A face moved from A to B ends unassigned when A is deleted and the move undone.
+
+    Deleting A would have left the face on nobody, so that is what the undo
+    writes. Redo still puts it back on B.
+    """
+    picture_id = _upload(client)
+
+    def _add_face(session):
+        face = Face(picture_id=picture_id, frame_index=0, face_index=0)
+        session.add(face)
+        session.commit()
+        session.refresh(face)
+        return face.id
+
+    face_id = server.vault.db.run_task(_add_face)
+    old, new = (
+        client.post(f"{API}/characters", json={"name": name}).json()["character"]["id"]
+        for name in ("Old person", "New person")
+    )
+    for character_id in (old, new):
+        assigned = client.post(
+            f"{API}/characters/{character_id}/faces",
+            json={"face_assignments": [{"picture_id": picture_id, "face_id": face_id}]},
+        )
+        assert assigned.status_code == 200, assigned.text
+    assert client.delete(f"{API}/characters/{old}").status_code == 200
+
+    def _face_character(session):
+        return session.get(Face, face_id).character_id
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert server.vault.db.run_task(_face_character) is None
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert server.vault.db.run_task(_face_character) == new
+
+
+def test_restore_does_not_leave_a_picture_waiting_for_a_deleted_person(client, server):
+    """A recorded pending person who was deleted since is not written back.
+
+    Deleting a person clears every picture waiting for them, because SQLite
+    hands the id to the next person created. A restore must clear it too.
+    """
+    picture_id = _upload(client)
+    gone = client.post(f"{API}/characters", json={"name": "Gone soon"}).json()[
+        "character"
+    ]["id"]
+    assert client.delete(f"{API}/characters/{gone}").status_code == 200
+
+    def _restore_and_read(session):
+        # Read inside the session and roll back, so face extraction finishing on
+        # this upload cannot clear the field between the write and the read.
+        operation_log_service.apply_state_in_session(
+            session,
+            {str(picture_id): {operation_log_service.FACET_PENDING_CHARACTER_ID: gone}},
+        )
+        pending = session.get(Picture, picture_id).pending_character_id
+        session.rollback()
+        return pending
+
+    assert server.vault.db.run_task(_restore_and_read) is None
 
 
 def test_stacking_is_recorded_and_undone(client, server):

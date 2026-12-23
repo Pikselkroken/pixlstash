@@ -2508,6 +2508,31 @@ people spec as JSON text) makes the server draw it on each output of the
 source's size, as a skin-detail result over it. The client runs Detail face on
 a result's original, so the face is detailed without its freckles.
 
+### 2.14 What an undo or redo skipped
+
+`POST /operations/undo`, `POST /operations/{id}/undo`,
+`POST /operations/batches/{batch_id}/undo` and `POST /operations/redo` return
+`skipped` and `nothing_applied` next to the operations and picture ids. An
+operation whose set, project or person was deleted since is still offered. The
+restore applies what still has a target and lists the rest:
+
+```jsonc
+{ "skipped": [ { "kind": "set", "count": 1, "target_ids": [12] } ],
+  "nothing_applied": true }
+```
+
+- `kind` is `picture` (deleted for good), `face` (no longer exists), or `set`,
+  `project`, `person` or `pending` (a picture waiting for a person), whose
+  target was deleted. `count` is the pictures or faces skipped, and
+  `target_ids` the deleted targets they named (empty for the first two).
+- The server sends counts, not sentences. `skippedNote` in the operation store
+  adds the counts of every response of one gesture per kind and joins the
+  target ids, then words the note. So an `undoTo` over two steps that each
+  skipped one picture says two.
+- `nothing_applied` is true only when something was skipped and the restore
+  changed no picture. The server works it out from what it wrote, without
+  reading the pictures again.
+
 ---
 
 ## 3. API Client ([apiClient.js](../frontend/src/utils/apiClient.js))
@@ -2687,7 +2712,7 @@ Per-type payload specifics (all carry the envelope fields above):
 
 ### 8.1 Client id & origin attribution
 
-Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). It is:
+Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). A tab made with the browser's "Duplicate tab" also starts with that copy, so at load each page posts its id on the `pixlstash:clientId` `BroadcastChannel`; when an open page answers that it holds the id, the new page generates another one. A reload finds no other holder and keeps its id. It is:
 
 - stored in `useWsStore` and mirrored into `apiClient.js` module scope (to dodge Pinia-init timing);
 - sent on **every mutating HTTP request** as the `X-Client-Id` header (≤200 chars — an oversized value is **dropped, not truncated**, so a crafted long value can never collide with a legitimate short one);
