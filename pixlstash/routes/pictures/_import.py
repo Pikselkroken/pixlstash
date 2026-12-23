@@ -104,10 +104,11 @@ FILE_NOT_WRITTEN_REASON = "The file could not be written to the library."
 _ZIP_READ_CHUNK_BYTES = 1024 * 1024
 
 
-# What reading one zip member raises when the member, not the request, is at
-# fault: a bad checksum, damaged compressed data, a member cut short, or one that
-# needs a password or a compression method Python lacks (``RuntimeError`` and its
-# subclass ``NotImplementedError``).
+# What reading a zip or one member of it raises when the file, not the request, is
+# at fault: a bad checksum, damaged compressed data, a member cut short, a name
+# that is not the UTF-8 it claims to be, or a member that needs a password or a
+# compression method Python lacks (``RuntimeError`` and its subclass
+# ``NotImplementedError``).
 _ZIP_MEMBER_ERRORS = (
     zipfile.BadZipFile,
     zlib.error,
@@ -115,6 +116,7 @@ _ZIP_MEMBER_ERRORS = (
     EOFError,
     OSError,
     RuntimeError,
+    UnicodeDecodeError,
 )
 
 
@@ -1777,11 +1779,12 @@ def register_routes(router, server):
                         skipped.append(upload.filename)
                 except HTTPException:
                     raise
-                except zipfile.BadZipFile:
+                except _ZIP_MEMBER_ERRORS as exc:
                     logger.error(
-                        "Staging %s: invalid zip file %s",
+                        "Staging %s: invalid zip file %s: %s",
                         staging_id,
                         upload.filename,
+                        exc,
                     )
                     skipped.append(upload.filename)
                 continue

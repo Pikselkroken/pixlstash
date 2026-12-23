@@ -987,11 +987,14 @@ def _broken_zip_bytes(fault: str, broken: tuple[int, ...]) -> bytes:
             raw[central + 8] |= 1
         elif index in broken and fault == "unknown method":
             raw[local + 8] = raw[central + 10] = 97
+        elif index in broken and fault == "damaged name":
+            raw[local + 7] |= 0x08  # the name is UTF-8, which 0xFF never is
+            raw[local + 30] = 0xFF
         central += 46 + len(info.filename)
     return bytes(raw)
 
 
-ZIP_FAULTS = ["bad checksum", "bad data", "password", "unknown method"]
+ZIP_FAULTS = ["bad checksum", "bad data", "password", "unknown method", "damaged name"]
 
 
 @pytest.mark.parametrize("fault", ZIP_FAULTS)
@@ -1037,6 +1040,34 @@ def test_an_unreadable_picture_in_a_zip_fails_alone(owner_server, fault):
     r = client.post(
         f"{API}/pictures/import",
         files=[("file", ("bundle.zip", _broken_zip_bytes(fault, (1,))))],
+    )
+    assert r.status_code == 400, r.text
+
+
+def test_a_zip_whose_file_list_is_damaged_is_refused_by_name(owner_server):
+    """The other files of the request still come in."""
+    _srv, client = owner_server
+    raw = bytearray(_zip_bytes({"one.png": _png_bytes()}))
+    central = raw.index(b"PK\x01\x02")
+    raw[central + 9] |= 0x08  # the name is UTF-8, which 0xFF never is
+    raw[central + 46] = 0xFF
+
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[
+            ("file", ("bundle.zip", bytes(raw))),
+            ("file", ("after.png", _png_bytes(color=(9, 9, 9)))),
+        ],
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == ["bundle.zip"], r.json()
+    assert r.json()["received"] == ["after.png"], r.json()
+
+    r = client.post(
+        f"{API}/pictures/import", files=[("file", ("bundle.zip", bytes(raw)))]
     )
     assert r.status_code == 400, r.text
 
