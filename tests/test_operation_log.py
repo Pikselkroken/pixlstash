@@ -3493,7 +3493,9 @@ def test_undo_and_redo_of_a_tag_keep_what_a_retag_wrote_since(client, server):
     _tagger_write(server, picture_id, ["old-model-tag"])
     resp = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": CONTENT_TAG})
     assert resp.status_code == 200, resp.text
-    resp = client.post(f"{API}/pictures/{picture_id}/reset_tags")
+    # The route for several pictures: the one for a single picture also starts
+    # the real tagger, whose own tags could land between two asserts here.
+    resp = client.post(f"{API}/pictures/reset_tags", json={"picture_ids": [picture_id]})
     assert resp.status_code == 200, resp.text
     assert _raw_tags(server, picture_id) == ["__tag"]
 
