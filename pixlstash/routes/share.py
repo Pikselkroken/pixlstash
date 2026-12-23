@@ -122,13 +122,20 @@ def create_router(server) -> APIRouter:
             transcoded or apply_wm or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
 
-        # Turned with no watermark, the render is the same for every link, so
-        # a plain link reads and fills the picture route's cache of it, valid
-        # while at least as new as the picture. A watermarked link renders
-        # every time and reads no cache. None for a reference-folder picture,
-        # which renders per request.
+        # Turned or transcoded with no watermark, the render is the same for
+        # every link, so a plain link reads and fills the picture route's cache
+        # of it, valid while at least as new as the picture. A watermarked link
+        # renders every time and reads no cache. None for a turned
+        # reference-folder picture, which renders per request.
+        served_fmt = fmt_lower
+        if transcoded:
+            served_fmt = BROWSER_TRANSCODED_FORMATS[fmt_lower].lower()
         cache_path = None
-        if needs_transpose and not (transcoded or apply_wm):
+        if transcoded and not apply_wm:
+            cache_path = ImageUtils.derived_media_path(
+                server.vault.image_root, pic.file_path, f"view_{served_fmt}"
+            )
+        elif needs_transpose and not apply_wm:
             cache_path = ImageUtils.render_cache_path(
                 server.vault.image_root, pic.file_path, ORIENTED_CACHE_SUFFIX
             )
@@ -140,7 +147,7 @@ def create_router(server) -> APIRouter:
                     # says so.
                     cached = open(cache_path, "rb")
                     handle.close()
-                    handle, needs_transpose = cached, False
+                    handle, needs_transpose, transcoded = cached, False, False
             except OSError as exc:
                 logger.warning(
                     "Failed to access derived-render cache for shared picture "
@@ -185,7 +192,7 @@ def create_router(server) -> APIRouter:
                     content="500 Internal Server Error", status_code=500
                 )
 
-        media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
+        media_type = MEDIA_TYPE_BY_FORMAT.get(served_fmt, "application/octet-stream")
         try:
             response = shared_file_response(
                 handle,

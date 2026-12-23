@@ -5992,6 +5992,7 @@ this record and needs its own independent adversarial sign-off.
 | Thumbnails | Disk, `<library root>/.pixlstash-thumbnails/`, named by a hash of the picture's stored path | Made by the thumbnail task, or on demand by `GET /pictures/thumbnails/{id}.webp` |
 | Video storyboards | Disk, beside the thumbnails (`DERIVED_MEDIA_KINDS` in `image_utils.py`) | Made on demand by `GET /pictures/storyboards/{id}.webp` (a clip of up to `STORYBOARD_READ_THROUGH_MAX_FRAMES` frames is read straight through, since a seek cannot reach the last frames of some short generated mp4s and their reported count can overstate them; a longer clip is sought tile by tile); deleted and moved with the thumbnail (below) |
 | Video waveforms | Disk, beside the thumbnails (`DERIVED_MEDIA_KINDS`, `_waveform.json`) | Made on demand by `GET /pictures/waveforms/{id}.json`; a silent clip's null answer is cached too |
+| Browser views | Disk, `<library root>/.pixlstash-thumbnails/browser-views/` (`DERIVED_MEDIA_KINDS`, `_view.png` and `_view.jpg`) | The PNG of a TIFF and the JPEG of a HEIC, saved the first time `GET /pictures/{id}.{ext}` or a share link sends one, reference-folder pictures included. Valid while at least as new as the picture. A watermark link and a download (`?original=1`) neither read nor write it. Not in backups |
 | Playable video copies | Disk, `<library root>/.pixlstash-thumbnails/video-copies/<picture id>.mp4`, plus a `video_copy` row | Made by `POST /pictures/video-copies/{id}` (below); kept for the picture's lifetime; not in backups |
 | Watermarks | In-memory rendered images | Seed-keyed |
 | Quality stats | In-memory (≈60 s TTL) | Used by aggregate endpoints |
@@ -7862,9 +7863,10 @@ worth knowing:
   encoded again as a TIFF (`DOWNLOAD_KEEPS_FORMAT`; the strip does not apply to
   TIFF). Pillow cannot strip a HEIC, so a turned, watermarked or stripped HEIC
   download is the JPEG render, as it was before. PNG keeps a TIFF's alpha and 16-bit grey; a
-  mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA. These renders
-  are not disk-cached, because a cache hit takes its media type from the
-  stored file's extension.
+  mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA. The plain
+  render is saved as a browser view (Caches), under a name of its own rather
+  than the stored file's extension, since a cache hit takes its media type from
+  the format sent. A link that strips metadata gets the saved bytes stripped.
 
 `tests/test_inline_rotate.py` asserts this on the **response bytes**, not on the
 file or the column: both of those were correct throughout, which is precisely

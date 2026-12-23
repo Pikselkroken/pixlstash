@@ -44,6 +44,7 @@ from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing import ffmpeg_utils, video_utils
 from pixlstash.utils.image_processing.image_utils import (
+    BROWSER_VIEW_DIR,
     STORYBOARD_FRAMES,
     STORYBOARD_TILE_HEIGHT,
     THUMBNAIL_DIR_NAME,
@@ -854,15 +855,20 @@ def test_describe_names_the_codec_or_the_container(tmp_path):
 
 
 def test_backups_leave_the_video_copies_out(tmp_path):
-    assert library_backup_service._VIDEO_COPY_DIR == VIDEO_COPY_DIR
+    """And the browser views of HEIC and TIFF pictures."""
     root = str(tmp_path)
     copy = ImageUtils.video_copy_path(root, 3)
-    os.makedirs(os.path.dirname(copy))
-    Path(copy).write_bytes(b"copy")
+    view = ImageUtils.derived_media_path(root, "scan.tif", "view_png")
+    for path in (copy, view):
+        os.makedirs(os.path.dirname(path))
+        Path(path).write_bytes(b"copy")
     thumb = ImageUtils.write_thumbnail_bytes(root, "clip.mp4", b"thumb")
     payload = [path for path, _ in library_backup_service._library_files(root)]
     assert thumb in payload
     assert copy not in payload
+    assert view not in payload
+    assert library_backup_service._VIDEO_COPY_DIR == VIDEO_COPY_DIR
+    assert library_backup_service._BROWSER_VIEW_DIR == BROWSER_VIEW_DIR
 
 
 def _sound_clip(server, tmp_path, name="s.mp4", sound=True) -> int:

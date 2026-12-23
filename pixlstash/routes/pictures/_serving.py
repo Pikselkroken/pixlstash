@@ -1,9 +1,9 @@
 """Original / watermarked picture file serving.
 
 ``GET /pictures/{id}.{ext}`` streams the original media file for a picture, with
-on-the-fly transcoding of the formats browsers cannot draw (HEIC to JPEG, TIFF
-to PNG) and optional watermark compositing (disk-cached) for watermark-scoped
-tokens.
+transcoding of the formats browsers cannot draw (HEIC to JPEG, TIFF to PNG) and
+optional watermark compositing for watermark-scoped tokens. Both are disk-cached,
+though never the two together.
 
 Object scope: this is a per-object data endpoint declared ``PICTURE_SCOPED``
 (id_param ``id``) in ``pixlstash/authz/registry.py``; the centralised authz gate
@@ -449,8 +449,9 @@ def register_routes(router, server):
         # next to the original. Valid while the cached file is at least as new as
         # the source. Served directly via FileResponse so the browser can also
         # cache it by ETag.
-        # Never disk-cached: the cache file keeps the original's extension,
-        # and the media type of a cache hit is taken from it.
+        # A transcode is cached too, but among the thumbnails and under the
+        # format it is sent in, which is where a cache hit's media type
+        # comes from.
         # A download (`original=1`) gets the stored bytes only when they can go
         # out as stored. A watermark, a turn or a metadata strip needs a
         # re-encode. A TIFF download stays a TIFF through it (its strip is a
@@ -515,18 +516,31 @@ def register_routes(router, server):
         if shared:
             _open_shared().close()
 
-        # None for a reference-folder picture, which renders per request.
-        wm_cache_path = ImageUtils.render_cache_path(
-            server.vault.image_root,
-            pic.file_path,
-            WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX,
-        )
-        if not transcoded and wm_cache_path and (apply_wm or needs_transpose):
+        served_fmt = fmt_lower
+        if transcoded:
+            served_fmt = BROWSER_TRANSCODED_FORMATS[fmt_lower].lower()
+            # Holds the plain browser view only: neither a watermark nor a
+            # download may read or fill it.
+            wm_cache_path = (
+                None
+                if apply_wm or original
+                else ImageUtils.derived_media_path(
+                    server.vault.image_root, pic.file_path, f"view_{served_fmt}"
+                )
+            )
+        else:
+            # None for a reference-folder picture, which renders per request.
+            wm_cache_path = ImageUtils.render_cache_path(
+                server.vault.image_root,
+                pic.file_path,
+                WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX,
+            )
+        if wm_cache_path and (transcoded or apply_wm or needs_transpose):
             if os.path.isfile(wm_cache_path):
                 try:
                     if os.path.getmtime(wm_cache_path) >= os.path.getmtime(file_path):
                         media_type = MEDIA_TYPE_BY_FORMAT.get(
-                            fmt_lower, "application/octet-stream"
+                            served_fmt, "application/octet-stream"
                         )
                         # The cache holds the render with its metadata; a
                         # token that must not receive it is stripped here,

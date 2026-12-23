@@ -9,7 +9,9 @@ import json
 import os
 import tempfile
 import time
+from functools import partial
 from io import BytesIO
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -23,6 +25,7 @@ from pixlstash.server import Server
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
+    ImageUtils,
 )
 from tests.utils import bearer_client, mint_read_token, wipe_tables
 
@@ -327,9 +330,9 @@ def test_an_original_that_needs_a_re_encode(
 def test_a_turned_tiff_sent_as_png_never_uses_the_turned_picture_cache(server):
     """The turned-picture cache file keeps the original's ``.tif`` name, and a
     cache hit is sent with the type that name maps to. A TIFF sent as a PNG,
-    to its owner or through a share link, is rendered from the stored file
-    every time: the cache is not filled with PNG bytes, and a TIFF already in
-    it (as a download leaves) is not read."""
+    to its owner or through a share link, does not use it: the cache is not
+    filled with PNG bytes, and a TIFF already in it (as a download leaves) is
+    not read."""
     rel = os.path.join("render-cache", "tiff", "scan.tif")
     path = os.path.join(server.vault.image_root, rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -399,6 +402,220 @@ def test_a_turned_tiff_sent_as_png_never_uses_the_turned_picture_cache(server):
         with Image.open(BytesIO(response.content)) as img:
             assert img.format == "PNG", name
             assert list(img.convert("RGB").getdata()) == upright, name
+
+
+#: A format sent converted: the stored name, Pillow's format, the kind of the
+#: saved copy and the type it is sent as.
+CONVERTED = [
+    ("scan.tif", "TIFF", "view_png", "image/png"),
+    ("photo.heic", "HEIF", "view_jpeg", "image/jpeg"),
+]
+READERS = ("owner", "link", "link route", "strip link", "strip link route")
+NON_READERS = (
+    "watermark link",
+    "watermark link route",
+    "download",
+    # A HEIC cannot be stripped as stored, so this one is converted.
+    "strip link download",
+)
+RED, GREEN, BLUE = range(3)
+
+
+@pytest.fixture
+def opened(server):
+    """``opened(pic_id, suffix)``: a call per way to open a picture, by name.
+
+    A link is opened both ways: its own ``/share`` URL, and the picture route
+    with the link's token (``... route``)."""
+    clients = [TestClient(server.api)]
+
+    def _ways(pic_id, suffix):
+        owner = clients[0]
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        url = f"/pictures/{pic_id}{suffix}"
+        ways = {
+            "owner": partial(owner.get, url),
+            "download": partial(owner.get, f"{url}?original=1"),
+        }
+        for who in ("link", "strip link", "watermark link"):
+            token = mint_read_token(
+                owner,
+                who,
+                resource_type="picture",
+                resource_id=pic_id,
+                watermark=who == "watermark link",
+                strip_metadata=who == "strip link",
+            )
+            clients.extend([TestClient(server.api), bearer_client(server, token)])
+            # Absolute, so the conftest leaves the path unprefixed.
+            share_url = f"http://testserver/share/{token}{suffix}"
+            ways[who] = partial(clients[-2].get, share_url)
+            ways[f"{who} route"] = partial(clients[-1].get, url)
+        ways["strip link download"] = partial(
+            ways["strip link route"].func, f"{url}?original=1"
+        )
+        return ways
+
+    yield _ways
+    for client in clients:
+        client.close()
+
+
+def _write_picture(path, colour, pil_format, camera="PixlCam 9000"):
+    """A picture of one *colour* (``RED``...) that names its *camera*."""
+    exif = Image.Exif()
+    exif[0x0110] = camera
+    pixel = tuple(200 if band == colour else 0 for band in range(3))
+    Image.new("RGB", (64, 64), pixel).save(path, format=pil_format, exif=exif)
+
+
+def _colour_and_camera(data):
+    with Image.open(BytesIO(data)) as img:
+        pixel = img.convert("RGB").getpixel((0, 0))
+        return pixel.index(max(pixel)), img.getexif().get(0x0110)
+
+
+@pytest.mark.parametrize(("name", "pil_format", "kind", "served_type"), CONVERTED)
+def test_a_converted_picture_is_saved_for_the_next_open(
+    server, tmp_path, opened, name, pil_format, kind, served_type
+):
+    """The PNG of a TIFF and the JPEG of a HEIC are saved by whoever opens the
+    picture first, in a reference folder too. A watermark link and a download
+    save nothing."""
+    stored = tmp_path / "refs" / name
+    stored.parent.mkdir()
+    _write_picture(stored, RED, pil_format)
+    pic_id = _add_picture(
+        server, str(stored), _add_reference_folder(server, str(stored.parent))
+    )
+    ways = opened(pic_id, stored.suffix)
+    saved = Path(
+        ImageUtils.derived_media_path(server.vault.image_root, str(stored), kind)
+    )
+
+    for who in NON_READERS:
+        assert ways[who]().status_code == 200, who
+        assert not saved.exists(), who
+    for who in READERS:
+        response = ways[who]()
+        assert response.status_code == 200, (who, response.text)
+        assert response.headers["content-type"] == served_type, who
+        assert _colour_and_camera(saved.read_bytes())[0] == RED, who
+        saved.unlink()
+
+
+@pytest.mark.parametrize(("name", "pil_format", "kind", "served_type"), CONVERTED)
+def test_a_saved_conversion_is_sent_until_the_picture_changes(
+    server, tmp_path, opened, name, pil_format, kind, served_type
+):
+    """The saved copy here has other pixels than the picture, so a response
+    with them came from it. A link that strips metadata gets it stripped, a
+    watermark link and a download never get it, and a picture changed since is
+    converted again."""
+    stored = tmp_path / "refs" / name
+    stored.parent.mkdir()
+    _write_picture(stored, RED, pil_format)
+    pic_id = _add_picture(
+        server, str(stored), _add_reference_folder(server, str(stored.parent))
+    )
+    ways = opened(pic_id, stored.suffix)
+    saved = Path(
+        ImageUtils.derived_media_path(server.vault.image_root, str(stored), kind)
+    )
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    _write_picture(saved, GREEN, served_type.split("/")[1])
+    decoy = saved.read_bytes()
+
+    for who in READERS:
+        response = ways[who]()
+        assert response.status_code == 200, (who, response.text)
+        assert response.headers["content-type"] == served_type, who
+        camera = None if who.startswith("strip") else "PixlCam 9000"
+        assert _colour_and_camera(response.content) == (GREEN, camera), who
+        etag = response.headers["etag"]
+        assert ways[who](headers={"If-None-Match": etag}).status_code == 304, who
+    for who in NON_READERS:
+        response = ways[who]()
+        assert response.status_code == 200, (who, response.text)
+        assert _colour_and_camera(response.content)[0] == RED, who
+    assert saved.read_bytes() == decoy
+
+    past = time.time() - 60
+    for who in READERS:
+        saved.write_bytes(decoy)
+        os.utime(saved, (past, past))
+        _write_picture(stored, BLUE, pil_format)
+        assert _colour_and_camera(ways[who]().content)[0] == BLUE, who
+        assert _colour_and_camera(saved.read_bytes())[0] == BLUE, who
+
+
+def test_a_saved_conversion_is_not_sent_for_a_picture_that_leads_outside(
+    server, tmp_path, opened
+):
+    """A link's recipient is refused a picture that now links to a file outside
+    the library's folders, whatever is saved for it."""
+    stored = tmp_path / "refs" / "scan.tif"
+    stored.parent.mkdir()
+    outside = tmp_path / "private.tif"
+    _write_picture(outside, RED, "TIFF")
+    try:
+        stored.symlink_to(outside)
+    except OSError:
+        pytest.skip("this system does not allow a symlink")
+    pic_id = _add_picture(
+        server, str(stored), _add_reference_folder(server, str(stored.parent))
+    )
+    ways = opened(pic_id, stored.suffix)
+    saved = Path(
+        ImageUtils.derived_media_path(server.vault.image_root, str(stored), "view_png")
+    )
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    _write_picture(saved, GREEN, "PNG")
+
+    for who in ("link", "link route"):
+        assert ways[who]().status_code == 404, who
+
+
+def test_deleting_a_picture_for_good_removes_its_saved_conversion(server):
+    rel = os.path.join("render-cache", "purged.tif")
+    path = Path(server.vault.image_root) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_picture(path, RED, "TIFF")
+    pic_id = _add_picture(server, rel)
+    saved = Path(
+        ImageUtils.derived_media_path(server.vault.image_root, rel, "view_png")
+    )
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        assert owner.get(f"/pictures/{pic_id}.tif").status_code == 200
+        assert saved.is_file()
+
+        assert owner.delete(f"/pictures/{pic_id}").status_code == 200
+        preview = owner.post(
+            "/pictures/scrapheap/delete-preview", json={"ids": [pic_id]}
+        )
+        confirm = preview.json()["confirm_token"]
+        purged = owner.request(
+            "DELETE",
+            "/api/v1/pictures/scrapheap",
+            json={"picture_ids": [pic_id], "confirm_token": confirm},
+        )
+        assert purged.status_code == 200, purged.text
+    finally:
+        owner.close()
+    # The files go in a background job, after the row.
+    deadline = time.monotonic() + 10
+    while saved.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not path.exists()
+    assert not saved.exists()
 
 
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
