@@ -1,0 +1,10 @@
+{
+  "id": "12-check-the-licences-of-the-built-in-model",
+  "number": 12,
+  "title": "Check the licences of the built-in models that are not freely licensed",
+  "body": "The survey found that five built-in models carry weights that may not be used commercially, or whose licence is unclear: the default face pack (buffalo_l), the room segmenter (SegFormer-B5, NVIDIA non-commercial), the clothes segmenter (tagged MIT but linking the NVIDIA licence), the face parser (trained on non-commercial face data) and Depth Pro (Apple research licence). JoyCaption states no licence at all. This is a bigger risk than model age. The test is a short legal reading per model, ending in one of three answers: fine to ship, ship only as an optional download, or replace. Free candidates already exist for two of them: AuraFace for faces and Depth Anything 3 metric for Depth Pro.",
+  "origin": "session",
+  "parent": "1-survey-newer-replacements-for-every-buil",
+  "createdAt": "2026-12-23T12:14:22.990Z",
+  "reopenings": []
+}

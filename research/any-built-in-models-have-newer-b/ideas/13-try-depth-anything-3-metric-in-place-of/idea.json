@@ -1,0 +1,10 @@
+{
+  "id": "13-try-depth-anything-3-metric-in-place-of",
+  "number": 13,
+  "title": "Try Depth Anything 3 metric in place of Depth Pro in Studio",
+  "body": "Depth Pro gives Studio its metric depth and focal length, but its licence is research only and it has about 950 million parameters. Depth Anything 3 metric large is newer, Apache-licensed and about a third of the size. No shared benchmark compares the two, so run both on the Studio test scenes and compare the camera height and focal length they give with the known values, plus the time and memory used on the owner's M1. It works if the errors are no worse and it is no slower.",
+  "origin": "session",
+  "parent": "1-survey-newer-replacements-for-every-buil",
+  "createdAt": "2026-12-23T12:14:22.990Z",
+  "reopenings": []
+}

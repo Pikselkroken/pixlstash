@@ -17,17 +17,20 @@
     {
       "title": "Check the licences of the built-in models that are not freely licensed",
       "body": "The survey found that five built-in models carry weights that may not be used commercially, or whose licence is unclear: the default face pack (buffalo_l), the room segmenter (SegFormer-B5, NVIDIA non-commercial), the clothes segmenter (tagged MIT but linking the NVIDIA licence), the face parser (trained on non-commercial face data) and Depth Pro (Apple research licence). JoyCaption states no licence at all. This is a bigger risk than model age. The test is a short legal reading per model, ending in one of three answers: fine to ship, ship only as an optional download, or replace. Free candidates already exist for two of them: AuraFace for faces and Depth Anything 3 metric for Depth Pro.",
-      "importance": "do"
+      "importance": "do",
+      "filed": "12-check-the-licences-of-the-built-in-model"
     },
     {
       "title": "Try Depth Anything 3 metric in place of Depth Pro in Studio",
       "body": "Depth Pro gives Studio its metric depth and focal length, but its licence is research only and it has about 950 million parameters. Depth Anything 3 metric large is newer, Apache-licensed and about a third of the size. No shared benchmark compares the two, so run both on the Studio test scenes and compare the camera height and focal length they give with the known values, plus the time and memory used on the owner's M1. It works if the errors are no worse and it is no slower.",
-      "importance": "do"
+      "importance": "do",
+      "filed": "13-try-depth-anything-3-metric-in-place-of"
     },
     {
       "title": "Try a small aesthetic head on a newer picture embedder",
       "body": "No small, free aesthetic scorer that clearly beats the LAION heads was found. The only clearly better one, One-Align, has about 8 billion parameters. If idea 2 moves search to a newer picture embedder, a small linear head trained on public aesthetic ratings (the AVA dataset) on top of that embedder could replace the LAION head at almost no cost. Compare how well each separates the owner's good and bad pictures.",
-      "importance": "maybe"
+      "importance": "maybe",
+      "filed": null
     }
   ],
   "plain": {
@@ -39,6 +42,6 @@
     ],
     "showed": "Two models look outdated. The text search model and the picture search model both have free replacements of about the same size that score clearly higher on public tests. Seven more have newer rivals that are bigger or cannot be compared without a test, and six are still the best free choice. The survey also found that several models in use have licences that do not allow commercial use."
   },
-  "status": "provisional",
-  "concludedAt": null
+  "status": "concluded",
+  "concludedAt": "2026-12-23T12:14:22.989Z"
 }
