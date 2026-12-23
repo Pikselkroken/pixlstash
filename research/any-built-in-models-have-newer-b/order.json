@@ -1,10 +1,9 @@
 {
-  "at": "2026-12-23T14:28:25.550Z",
-  "cause": "after 12 was concluded and 14 to 18 filed",
+  "at": "2026-12-23T14:53:44.447Z",
+  "cause": "after 3 came back negative",
   "order": [
-    "3-replace-the-minilm-text-model-used-for-d",
-    "2-replace-the-clip-vit-b-32-picture-model",
     "14-replace-the-face-detector-and-landmark-m",
+    "2-replace-the-clip-vit-b-32-picture-model",
     "15-try-google-s-free-hair-segmenter-for-the",
     "13-try-depth-anything-3-metric-in-place-of",
     "11-replace-several-built-in-models-with-one",
@@ -20,40 +19,28 @@
     "6-check-whether-joycaption-has-a-newer-or"
   ],
   "notes": {
-    "3-replace-the-minilm-text-model-used-for-d": {
-      "impact": 2,
-      "odds": 3,
-      "time": 1,
-      "line": "The survey found a same-size, free successor with a clear published lead, so this is the likeliest yes.",
+    "14-replace-the-face-detector-and-landmark-m": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "Now first: a licence fix pays off even at equal quality, while benchmark leads may not carry over to the app's pictures. Not yet judged.",
       "why": {
-        "impact": "It drives description search only, a narrower part of the app than CLIP.",
-        "odds": "Arctic-embed-xs is the same 22M size and scores 50.2 against 42.0 on MTEB retrieval.",
-        "time": "The models are small and the regression queries are already written.",
-        "path": "Nothing waits for it."
+        "impact": "Without it, no face feature in the app is free for commercial use, whichever pack the user picks.",
+        "odds": "BlazeFace, YuNet and MediaPipe landmarks are free and small, but they are untested on drawn faces and on the skin-detail hairline.",
+        "time": "The models are tiny, so a run over the test pictures finishes in hours.",
+        "path": "Idea 16 waits for it."
       }
     },
     "2-replace-the-clip-vit-b-32-picture-model": {
       "impact": 3,
       "odds": 2,
       "time": 2,
-      "line": "The biggest model to replace, but the free successor costs about 4 times the compute, which strains the no-slower rule.",
+      "line": "Still the biggest prize, but MiniLM's published lead did not hold on the app's own queries, so CLIP's may not either. Not yet judged.",
       "why": {
         "impact": "Picture search, prompt match, the smart score and the aesthetic score all depend on it.",
-        "odds": "PE-Core-B16 scores 78.4 against 66.6, but it has about 4 times the picture compute.",
+        "odds": "PE-Core-B16 leads on ImageNet but costs about 4 times the compute, and idea 3 suggests benchmark leads may not transfer.",
         "time": "Embedding a test set with two or three models and scoring queries is a same-day run.",
         "path": "The aesthetic scorer test (7) waits for it, and its baseline numbers serve the shared-model test (11)."
-      }
-    },
-    "14-replace-the-face-detector-and-landmark-m": {
-      "impact": 3,
-      "odds": 2,
-      "time": 2,
-      "line": "The licence check showed the free face pack still runs four non-commercial InsightFace files; this is the gap that matters most.",
-      "why": {
-        "impact": "Without it, no face feature in the app is free for commercial use, whichever pack the user picks.",
-        "odds": "BlazeFace, YuNet and MediaPipe landmarks are free and small, but they are untested on drawn faces and on the skin-detail hairline.",
-        "time": "The models are tiny, so a run over the test pictures finishes in hours.",
-        "path": "Idea 16 waits for it."
       }
     },
     "15-try-google-s-free-hair-segmenter-for-the": {
@@ -72,7 +59,7 @@
       "impact": 2,
       "odds": 2,
       "time": 2,
-      "line": "The licence check found DA3 metric needs a focal length from a second free model, which makes it harder than it looked.",
+      "line": "DA3 metric needs a focal length from a second free model, which makes it harder than it looked.",
       "why": {
         "impact": "Studio only, but it removes the research-only Depth Pro.",
         "odds": "Depth needs DA3-BASE or DA3-SMALL to estimate the camera, and no score shows their focal length is good enough.",
@@ -215,19 +202,7 @@
   },
   "pinned": {},
   "moved": {
-    "14-replace-the-face-detector-and-landmark-m": 9,
-    "15-try-google-s-free-hair-segmenter-for-the": 9,
-    "13-try-depth-anything-3-metric-in-place-of": -1,
-    "11-replace-several-built-in-models-with-one": -3,
-    "18-check-whether-we-can-make-the-two-studio": 9,
-    "17-show-each-model-s-licence-in-the-app-and": 7,
-    "16-make-studio-and-skin-detail-use-the-face": 5,
-    "4-replace-the-wd-convnext-tagger-with-a-ne": -5,
-    "7-replace-the-laion-aesthetic-scorer-with": -5,
-    "5-replace-florence-2-base-with-a-newer-sma": -5,
-    "10-replace-the-studio-depth-segmentation-an": -4,
-    "8-replace-the-insightface-buffalo-l-face-m": -6,
-    "9-replace-the-bisenet-face-parser-used-for": -5,
-    "6-check-whether-joycaption-has-a-newer-or": -5
+    "14-replace-the-face-detector-and-landmark-m": 1,
+    "2-replace-the-clip-vit-b-32-picture-model": -1
   }
 }
