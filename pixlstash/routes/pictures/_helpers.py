@@ -3,7 +3,7 @@ import os
 import re
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Optional
 
 from fastapi import (
@@ -26,9 +26,12 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import face_clusters, import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
+from pixlstash.services.library_settings_service import CaptionReadPlan
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.caption_file_utils import (
+    SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
+    _looks_like_tags,
     known_sidecar_suffixes,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -255,49 +258,79 @@ def _normalise_sidecar_stem(filename: str) -> str:
     return os.path.splitext(os.path.basename(filename or ""))[0].strip().lower()
 
 
-def _match_sidecar_tags(
+def _match_captions(
     media_keys: Iterable[tuple[str, str]],
     sidecar_text_by_key: dict[tuple[str, str], str],
-    tags_suffixes: Optional[list[str]],
-) -> tuple[dict[tuple[str, str], list[str]], set[tuple[str, str]]]:
-    """The tags each uploaded picture takes from a ``.txt`` uploaded beside it.
+    plan: CaptionReadPlan,
+) -> tuple[
+    dict[tuple[str, str], list[str]],
+    dict[tuple[str, str], str],
+    set[tuple[str, str]],
+]:
+    """The tags and the description each uploaded picture takes from the
+    ``.txt`` files uploaded beside it.
 
     Keys are ``(folder, stem)``; a ``.txt`` is keyed by its own stem, so
-    ``img_tags.txt`` is ``(folder, "img_tags")``. *tags_suffixes* is the
-    library's `CaptionReadPlan` answer: a list names the files read, as on
-    every other path, so with ``_tags.txt`` stored a ComfyUI prompt
-    ``img.txt`` is not read as tags. ``None`` probes the known conventions in
-    order. A file that does not parse as tags gives none, and the next
-    suffix is tried.
+    ``img_tags.txt`` is ``(folder, "img_tags")``. *plan* is the library's
+    answer: for each kind a list names the files read, as on every other path,
+    so with ``_tags.txt`` stored a ComfyUI prompt ``img.txt`` is not read as
+    tags. ``None`` probes the known conventions in order, and ``[]``, a kind
+    that is off, reads nothing. A file that gives nothing of the kind is
+    passed over, and the next suffix is tried.
 
     Returns:
-        The tags per picture key, and the sidecar keys that were read.
+        The tags per picture key, the description per picture key, and the
+        sidecar keys that were read.
     """
-    suffixes = (
-        known_sidecar_suffixes(SIDECAR_TYPE_TAGS)
-        if tags_suffixes is None
-        else tags_suffixes
-    )
-    # Only .txt files are uploaded as sidecars, so only a .txt suffix names one.
-    stem_tails = [
-        suffix[: -len(".txt")].lower()
-        for suffix in suffixes
-        if suffix.lower().endswith(".txt")
-    ]
-    tags_by_key: dict[tuple[str, str], list[str]] = {}
+    media_keys = list(media_keys)
     read: set[tuple[str, str]] = set()
-    for folder, stem in media_keys:
-        for tail in stem_tails:
-            sidecar_key = (folder, stem + tail)
-            raw_text = sidecar_text_by_key.get(sidecar_key)
-            if raw_text is None:
-                continue
-            read.add(sidecar_key)
-            parsed = _parse_sidecar_tags(raw_text)
-            if parsed:
-                tags_by_key[(folder, stem)] = parsed
-                break
-    return tags_by_key, read
+
+    def match(kind: str, suffixes: Optional[list[str]], parse: Callable) -> dict:
+        if suffixes is None:
+            suffixes = known_sidecar_suffixes(kind)
+        # Only .txt files are uploaded as sidecars, so only a .txt suffix names
+        # one.
+        stem_tails = [
+            suffix[: -len(".txt")].lower()
+            for suffix in suffixes
+            if suffix.lower().endswith(".txt")
+        ]
+        found = {}
+        for folder, stem in media_keys:
+            for tail in stem_tails:
+                sidecar_key = (folder, stem + tail)
+                raw_text = sidecar_text_by_key.get(sidecar_key)
+                if raw_text is None:
+                    continue
+                read.add(sidecar_key)
+                parsed = parse(raw_text, tail)
+                if parsed:
+                    found[(folder, stem)] = parsed
+                    break
+        return found
+
+    def description(raw_text: str, tail: str) -> str:
+        text = raw_text.strip()
+        if plan.description_suffixes is None and (
+            # The rule of `sniff_caption`: a generator's metadata, markup or a
+            # binary file is not a caption, and a bare .txt is a description
+            # only when it reads as prose.
+            text[:1] in ("{", "[", "<")
+            or "\x00" in text
+            or (not tail and _looks_like_tags(text))
+        ):
+            return ""
+        return text
+
+    tags_by_key = match(
+        SIDECAR_TYPE_TAGS,
+        plan.tags_suffixes,
+        lambda raw_text, _tail: _parse_sidecar_tags(raw_text),
+    )
+    descriptions_by_key = match(
+        SIDECAR_TYPE_DESCRIPTION, plan.description_suffixes, description
+    )
+    return tags_by_key, descriptions_by_key, read
 
 
 def _parse_sidecar_tags(raw_text: str) -> list[str]:

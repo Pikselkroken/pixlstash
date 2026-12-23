@@ -496,6 +496,17 @@ _LABEL_SINK_EXEMPT = {
     ("pixlstash/routes/pictures/_import.py", "apply_sidecar_tags"): (
         "applies sidecar tags to freshly-imported pictures (new pics)"
     ),
+    ("pixlstash/routes/pictures/_import.py", "run_import_task"): (
+        "description from the uploaded caption file, set on new pictures before "
+        "their rows exist"
+    ),
+    ("pixlstash/tasks/picture_import_task.py", "_insert_batch"): (
+        "the same for the staged import: set before the rows exist"
+    ),
+    ("pixlstash/services/import_dedup_service.py", "insert_or_adopt_in_session"): (
+        "the uploaded description of a file the library scan indexed while this "
+        "same import was writing it; only fills an empty one on that new row"
+    ),
     ("pixlstash/routes/pictures/_library_move.py", "_copy_into"): (
         "score and description carried onto the copy of a picture that is being "
         "created in ANOTHER library (new pic there); the source's own lock is "

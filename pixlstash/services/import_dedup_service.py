@@ -340,7 +340,8 @@ def insert_or_adopt_in_session(
     import's own row after the scan got there would give one file two pictures.
     So a picture whose ``file_path`` is already taken is not inserted: it takes
     that row's id, so the caller's project, set and character still apply to
-    it, and its full hash is stored on that row.
+    it, and its full hash is stored on that row. So is its description, which
+    the scan could not see, unless the row has one by now.
 
     Args:
         session: The writer session; flushed here, committed by the caller.
@@ -378,6 +379,11 @@ def insert_or_adopt_in_session(
                 if p.full_sha and p.full_sha_stat
             },
         )
+        for picture in adopted:
+            if picture.description:
+                scanned = session.get(Picture, picture.id)
+                if not scanned.description:
+                    scanned.description = picture.description
     session.add_all(fresh)
     session.flush()
     return fresh

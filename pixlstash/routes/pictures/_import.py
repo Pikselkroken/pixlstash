@@ -66,7 +66,7 @@ from pixlstash.utils.service.smart_score_invalidation import (
 
 from ._helpers import (
     _create_picture_imports,
-    _match_sidecar_tags,
+    _match_captions,
     _normalise_sidecar_stem,
 )
 
@@ -638,24 +638,21 @@ def register_routes(router, server):
             total_import_bytes_log,
         )
 
-        # Caption files are read only while the library's tags switch is on
+        # Each kind of caption file is read only while its switch is on
         # (Settings, Libraries, Caption files): a ComfyUI save node writes its
         # prompt to a ``.txt`` beside the picture, and that is not a caption.
+        # Only files named for a media file in the same folder are read, by the
+        # library's suffixes as on every other path.
         caption_plan = caption_read_plan(server.vault.db)
-        sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
-        if sidecar_text_by_key and not caption_plan.reads_tags:
+        sidecar_tags_by_key, sidecar_descriptions_by_key, read_keys = _match_captions(
+            set(uploaded_file_keys), sidecar_text_by_key, caption_plan
+        )
+        unread_count = len(sidecar_text_by_key.keys() - read_keys)
+        if unread_count:
             logger.info(
-                "Import: %d caption file(s) not read; the library's caption "
-                "tags switch is off",
-                len(sidecar_text_by_key),
-            )
-        elif sidecar_text_by_key:
-            # Only caption files named for a media file in the same folder are
-            # read, by the library's tag suffix as on every other path.
-            sidecar_tags_by_key, _ = _match_sidecar_tags(
-                set(uploaded_file_keys),
-                sidecar_text_by_key,
-                caption_plan.tags_suffixes,
+                "Import: %d caption file(s) not read; no picture beside them "
+                "takes them under the library's caption file settings",
+                unread_count,
             )
 
         total_import_bytes = sum(len(data) for data, *_ in uploaded_files)
@@ -806,6 +803,17 @@ def register_routes(router, server):
 
                 if new_pictures:
                     _mark_stage("persisting_new_pictures")
+                    # Set before the rows are saved, so the captioner never
+                    # sees them without. A file repeated in the upload is one
+                    # picture, and the first description beside it is kept.
+                    for sidecar_key, fingerprint in zip(
+                        uploaded_file_keys, fingerprints
+                    ):
+                        pic = new_picture_map.get(fingerprint)
+                        if pic is not None and not pic.description:
+                            pic.description = sidecar_descriptions_by_key.get(
+                                sidecar_key
+                            )
 
                     def import_task(session):
                         # A file the library scan indexed while this import
@@ -1898,41 +1906,29 @@ def register_routes(router, server):
         )
 
         # Resolve caption sidecars to their images by folder and basename stem,
-        # parsing each via the one-shot import's tag rule (comma-separated tag
-        # lists). A caption only matches an image in its own folder; one at the
-        # top of the drop only matches an image there. Orphan sidecars (no
-        # matching staged image) are logged and skipped, not applied.
-        # Read only while the library's caption tags switch is on, as in the
-        # one-shot import.
+        # reading each as the one-shot import does. A caption only matches an
+        # image in its own folder; one at the top of the drop only matches an
+        # image there. Sidecars no staged image takes are logged and skipped.
         sidecar_text_by_key: dict[tuple[str, str], str] = session["sidecar_text_by_key"]
         caption_plan = caption_read_plan(server.vault.db)
-        sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
-        if sidecar_text_by_key and not caption_plan.reads_tags:
+        media_keys = {
+            (
+                entry["sidecar_folder"],
+                _normalise_sidecar_stem(entry.get("original_file_name") or ""),
+            )
+            for entry in staged_files
+        }
+        sidecar_tags_by_key, sidecar_descriptions_by_key, read_keys = _match_captions(
+            media_keys, sidecar_text_by_key, caption_plan
+        )
+        for sidecar_key in sidecar_text_by_key.keys() - read_keys:
             logger.info(
-                "Staging %s: %d caption file(s) not read; the library's "
-                "caption tags switch is off",
+                "Staging %s: caption sidecar %r in folder %r has no matching "
+                "image under the library's caption file settings; skipping",
                 staging_id,
-                len(sidecar_text_by_key),
+                sidecar_key[1],
+                sidecar_key[0],
             )
-        elif sidecar_text_by_key:
-            media_keys = {
-                (
-                    entry["sidecar_folder"],
-                    _normalise_sidecar_stem(entry.get("original_file_name") or ""),
-                )
-                for entry in staged_files
-            }
-            sidecar_tags_by_key, read_keys = _match_sidecar_tags(
-                media_keys, sidecar_text_by_key, caption_plan.tags_suffixes
-            )
-            for sidecar_key in sidecar_text_by_key.keys() - read_keys:
-                logger.info(
-                    "Staging %s: caption sidecar %r in folder %r has no "
-                    "matching image under the library's tag suffix; skipping",
-                    staging_id,
-                    sidecar_key[1],
-                    sidecar_key[0],
-                )
 
         # Guard against committing more than the vault can hold. The background
         # import moves each staged file into the library, so the files need no
@@ -1979,6 +1975,7 @@ def register_routes(router, server):
             set_id=session["set_id"],
             character_id=session["character_id"],
             sidecar_tags_by_key=sidecar_tags_by_key,
+            sidecar_descriptions_by_key=sidecar_descriptions_by_key,
             tagger_adds_to_captions=caption_plan.tagger_adds_to_captions,
             staging_id=staging_id,
             staging_dir=session["staging_dir"],

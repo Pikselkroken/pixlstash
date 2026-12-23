@@ -7249,9 +7249,10 @@ and updates `file_path` on the existing row instead.
   caption answer, and the root scan indexing a new file. A kind that is off
   reads `[]`; on, it reads the stored suffix, or probes the known conventions
   while none is stored. An upload matches a `.txt` to its picture by stem plus
-  suffix (`_helpers._match_sidecar_tags`), so with `_tags.txt` stored
-  `img_tags.txt` is read and a prompt `img.txt` is not. A `.txt` beside a picture is not a caption until the
-  owner says so: ComfyUI save nodes write the prompt there, and read as tags
+  suffix (`_helpers._match_captions`), so with `_tags.txt` stored
+  `img_tags.txt` is read and a prompt `img.txt` is not. An uploaded description
+  goes to a new picture only; one already in the library keeps its own. A `.txt`
+  beside a picture is not a caption until the owner says so: ComfyUI save nodes write the prompt there, and read as tags
   it put weights, LoRA names and the negative prompt on the picture and kept
   the tagger off it. `tagger_adds_to_captions` (migration 0171, default off)
   keeps the pending-tag sentinel beside a caption's tags (`tags_to_write`), so

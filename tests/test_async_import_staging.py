@@ -1228,6 +1228,100 @@ def test_an_upload_reads_tags_by_the_librarys_stored_suffix(
     assert tags == expected, tags
 
 
+_DESCRIPTION_FILE = b"A cat sleeps on a red sofa. It looks happy."
+
+
+def _read_descriptions(srv, **settings):
+    """Switch the library's description files on. Holds the captioner and the
+    tagger off, so what a test reads back is what the upload stored."""
+    for task_type in (TaskType.DESCRIPTION, TaskType.TAGGER):
+        srv.vault._planner_work_finders.pop(task_type, None)
+        srv.vault._work_planner.detach_finders((task_type,))
+    set_caption_sync(srv.vault.db, **{"sync_descriptions": True, **settings})
+
+
+def _description_of(srv, picture_id):
+    return srv.vault.db.run_task(lambda s: s.get(Picture, picture_id).description)
+
+
+@pytest.mark.parametrize(
+    "importer",
+    [_staged_suffix_import, _one_shot_suffix_import],
+    ids=["staged", "one-shot"],
+)
+@pytest.mark.parametrize(
+    ("settings", "sidecars", "expected"),
+    [
+        (
+            {"description_suffix": "_text.txt"},
+            [(".txt", _PROMPT_FILE), ("_text.txt", b" red, blue \n")],
+            "red, blue",
+        ),
+        ({}, [("_caption.txt", _DESCRIPTION_FILE)], _DESCRIPTION_FILE.decode()),
+        ({}, [(".txt", _DESCRIPTION_FILE)], _DESCRIPTION_FILE.decode()),
+        ({}, [(".txt", b"cat, sofa, red")], None),
+        ({}, [(".txt", b'{"prompt": "a cat sleeps on a red sofa."}')], None),
+        ({"sync_descriptions": False}, [("_caption.txt", _DESCRIPTION_FILE)], None),
+    ],
+    ids=["stored-suffix", "known-name", "prose", "tag-list", "metadata", "switch-off"],
+)
+def test_an_upload_reads_descriptions_by_the_librarys_setting(
+    owner_server, importer, settings, sidecars, expected
+):
+    """The description beside an uploaded picture is kept, by the rule every
+    other way in uses: the stored suffix names the file, and with none stored
+    the known names are tried and a bare ``.txt`` is read only as prose. The
+    tags switch is off here, so it cannot be what lets the file in."""
+    srv, client = owner_server
+    _read_descriptions(srv, **settings)
+
+    importer(client, "described", sidecars)
+
+    picture_id = _only_picture_id(srv)
+    assert _description_of(srv, picture_id) == expected
+    assert _tags_for(srv, picture_id) == {TAG_PENDING_SENTINEL}
+
+
+@pytest.mark.parametrize(
+    "importer",
+    [_staged_suffix_import, _one_shot_suffix_import],
+    ids=["staged", "one-shot"],
+)
+def test_an_upload_reads_tags_and_a_description_for_one_picture(owner_server, importer):
+    srv, client = owner_server
+    _read_descriptions(srv, sync_tags=True)
+
+    importer(
+        client,
+        "both",
+        [("_tags.txt", b"dog, beach"), ("_description.txt", _DESCRIPTION_FILE)],
+    )
+
+    picture_id = _only_picture_id(srv)
+    assert _description_of(srv, picture_id) == _DESCRIPTION_FILE.decode()
+    assert _tags_for(srv, picture_id) == {"dog", "beach"}
+
+
+@pytest.mark.parametrize(
+    "importer",
+    [_staged_suffix_import, _one_shot_suffix_import],
+    ids=["staged", "one-shot"],
+)
+def test_a_reimported_duplicate_keeps_its_description(owner_server, importer):
+    """The picture is in the library already, and its owner may have written
+    the description there."""
+    srv, client = owner_server
+    _read_descriptions(srv)
+    importer(client, "again", [("_caption.txt", b"The first text.")])
+    picture_id = _only_picture_id(srv)
+    assert _description_of(srv, picture_id) == "The first text."
+
+    importer(client, "again", [("_caption.txt", b"Another text.")])
+
+    assert _only_picture_id(srv) == picture_id
+    assert _description_of(srv, picture_id) == "The first text."
+
+
 def _give_tags(srv, picture_id, *tags):
     def write(session):
         for tag in session.exec(select(Tag).where(Tag.picture_id == picture_id)):

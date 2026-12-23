@@ -1137,6 +1137,57 @@ def test_adopted_row_that_already_has_its_captions_is_rehashed(
     assert stored in (None, current), "the stored hash still counts the sentinel"
 
 
+@pytest.mark.parametrize("path", ["staging", "one_shot"])
+@pytest.mark.parametrize("described", [None, "Written since"], ids=["empty", "written"])
+def test_adopted_row_takes_the_uploaded_description(
+    owner_server, monkeypatch, path, described
+):
+    """The scan's row cannot see a description uploaded beside the picture, so
+    adopting the row fills it in, and leaves one written there since alone."""
+    srv, client = owner_server
+    for task_type in (TaskType.DESCRIPTION, TaskType.TAGGER):
+        srv.vault._planner_work_finders.pop(task_type, None)
+        srv.vault._work_planner.detach_finders((task_type,))
+    set_caption_sync(srv.vault.db, sync_descriptions=True)
+    builder = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, builder)
+    scanned: list[int] = []
+
+    def scan_gets_there_first(*args, **kwargs):
+        picture = real(*args, **kwargs)
+
+        def index(session):
+            row = Picture(
+                file_path=picture.file_path,
+                pixel_sha=picture.pixel_sha,
+                size_bytes=picture.size_bytes,
+                description=described,
+            )
+            session.add(row)
+            session.commit()
+            return row.id
+
+        scanned.append(srv.vault.db.run_task(index))
+        return picture
+
+    monkeypatch.setattr(ImageUtils, builder, staticmethod(scan_gets_there_first))
+    run_import = _staging_import if path == "staging" else _one_shot_import
+    status = run_import(
+        client,
+        [
+            ("a.png", _png_bytes(color=(12, 34, 57))),
+            ("a_description.txt", b"A hat under the sky."),
+        ],
+    )
+    assert status["imported_count"] == 1, status
+    assert _picture_ids(srv) == scanned
+
+    stored = srv.vault.db.run_task(lambda s: s.get(Picture, scanned[0]).description)
+    assert stored == (described or "A hat under the sky.")
+
+
 def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
     """Rows are saved while the import runs, so none waits out the scan's
     settle window; the last partial batch is saved too."""

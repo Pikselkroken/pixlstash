@@ -121,6 +121,7 @@ class PictureImportTask(BaseTask):
         set_id: Optional[int] = None,
         character_id: Optional[int] = None,
         sidecar_tags_by_key: Optional[dict[tuple[str, str], list[str]]] = None,
+        sidecar_descriptions_by_key: Optional[dict[tuple[str, str], str]] = None,
         tagger_adds_to_captions: bool = False,
         staging_id: str,
         staging_dir: Optional[str] = None,
@@ -145,7 +146,9 @@ class PictureImportTask(BaseTask):
                 imported picture with that stem whose staged entry has that
                 ``sidecar_folder``. Mirrors the one-shot import. Empty when
                 the library's tags switch is off: the commit route reads no
-                caption then.
+                tags file then.
+            sidecar_descriptions_by_key: The same for the description each
+                picture takes. A picture already in the library keeps its own.
             tagger_adds_to_captions: The library's setting to run the tagger
                 on a captioned picture too: its caption tags then keep the
                 pending-tag sentinel beside them.
@@ -178,6 +181,7 @@ class PictureImportTask(BaseTask):
         self._set_id = set_id
         self._character_id = character_id
         self._sidecar_tags_by_key = sidecar_tags_by_key or {}
+        self._sidecar_descriptions_by_key = sidecar_descriptions_by_key or {}
         self._caption_plan = CaptionReadPlan(
             tags_suffixes=None,
             description_suffixes=None,
@@ -577,13 +581,16 @@ class PictureImportTask(BaseTask):
         """
         sidecar_tags_by_key = self._sidecar_tags_by_key
         plan = self._caption_plan
-        folder_of = {id(pic): folder for pic, folder in pictures}
+        # A caption only goes to a picture with its stem in its own folder.
+        key_of = {
+            id(pic): (folder, _sidecar_stem(pic.original_file_name or ""))
+            for pic, folder in pictures
+        }
+        for pic, _folder in pictures:
+            pic.description = self._sidecar_descriptions_by_key.get(key_of[id(pic)])
 
         def caption_tags(pic: Picture) -> Optional[list[str]]:
-            # A caption only tags a picture with its stem in its own folder.
-            return sidecar_tags_by_key.get(
-                (folder_of[id(pic)], _sidecar_stem(pic.original_file_name or ""))
-            )
+            return sidecar_tags_by_key.get(key_of[id(pic)])
 
         def insert_pictures(session: Session, batch: list[Picture]) -> list[int]:
             fresh = import_dedup_service.insert_or_adopt_in_session(session, batch)

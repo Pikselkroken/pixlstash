@@ -362,7 +362,6 @@ def test_an_import_reads_only_the_caption_kinds_switched_on(env):
     )
     plan = caption_read_plan(server.vault.db)
     assert (plan.tags_suffixes, plan.description_suffixes) == ([], [])
-    assert not plan.reads_tags and not plan.reads_descriptions
     assert plan.tags_to_write(None) == [TAG_PENDING_SENTINEL]
 
     _set_sync(server, sync_tags=True, sync_descriptions=True)
