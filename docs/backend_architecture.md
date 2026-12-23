@@ -7150,7 +7150,7 @@ All snapshot routes require `auth.require_unscoped_owner` — scoped tokens are 
 `deleted_file_log` (`db_models/deleted_file_log.py`) is not a block-list that hides files forever — it is the record *restore* consults so it never resurrects content the user permanently deleted. A row keys on `path_sha` (SHA-256 of the picture's vault/absolute path — never cleartext) plus an optional `pixel_sha`, and carries a `file_removed` flag:
 
 - **`file_removed=True`** means a genuine hard delete: the on-disk file is gone. `restore/full_restore.py::_load_deleted_file_index` returns only these rows, so restore drops/never resurrects them. Pre-migration rows default to `True`.
-- **`file_removed=False`** — the picture was removed from the library but its file was deliberately **kept** on disk (a protected reference-folder picture, `allow_delete_file=False`, or a file that a picture row the purge leaves in place still names). Its content is *not* gone, so restore must **not** treat it as a permanent deletion. The row exists only so the routine scanner does not auto re-import that path.
+- **`file_removed=False`** — the picture was removed from the library but its file was deliberately **kept** on disk (a protected reference-folder picture, `allow_delete_file=False`, or a file that a picture row the purge leaves in place still names, in the same capitals or in others that reach the same file). Its content is *not* gone, so restore must **not** treat it as a permanent deletion. The row exists only so the routine scanner does not auto re-import that path.
 
 Two writers create rows — the scrapheap purge (`routes/pictures/_crud.py::delete_rows`) and the missing-file purge (`tasks/missing_file_purge_task.py`). Both **dedup by `path_sha`**, and on a genuine hard delete they **upgrade** an existing `file_removed=False` row to `True` (they never downgrade `True`→`False`), so a kept path that is later truly purged is recorded truthfully rather than relying solely on restore's ledger-independent missing-file pass.
 
@@ -7175,6 +7175,12 @@ and updates `file_path` on the existing row instead.
   than the bug being fixed — a lost row is visible, one picture's curation
   silently rebound onto another picture's file is not — so every ambiguous group
   logs and falls through to the previous delete-and-re-add.
+- **A path that differs only in capitals is settled by the disk, not by the
+  hash.** On a disk that ignores capitals, renaming `holiday` to `Holiday`
+  changes every stored path below it and no file. `_match_respelled_paths` runs
+  first and pairs two such paths when `is_same_path` says they reach one file.
+  So binned rows and identical copies are followed too. Where capitals count,
+  the two names are two files and stay two pictures.
 - **Confirmation stops at the size.** Import de-dup follows a candidate match
   with a full-byte hash of *both* sides; here one side is a file that no longer
   exists, so the stored columns are all there is to compare.

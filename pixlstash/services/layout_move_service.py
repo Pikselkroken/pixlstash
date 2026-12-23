@@ -1718,14 +1718,14 @@ def _tail_under(path: str, directory: str, same: dict) -> Optional[str]:
         return None
     spelled = os.sep.join(parts[:depth])
     if spelled not in same:
-        same[spelled] = _match_key(spelled) == _match_key(
-            directory
-        ) and _is_same_directory(spelled, directory)
+        same[spelled] = _match_key(spelled) == _match_key(directory) and is_same_path(
+            spelled, directory
+        )
     return os.sep.join(parts[depth:]) if same[spelled] else None
 
 
-def _is_same_directory(left: str, right: str) -> bool:
-    """Whether two spellings reach one directory on this filesystem."""
+def is_same_path(left: str, right: str) -> bool:
+    """Whether two spellings reach one file or folder on this filesystem."""
     try:
         return os.path.samefile(left, right)
     except FileNotFoundError:
@@ -1733,8 +1733,8 @@ def _is_same_directory(left: str, right: str) -> bool:
         return False
     except OSError as exc:
         logger.warning(
-            "Layout rename: cannot tell whether %s and %s are one folder (%s); "
-            "pictures stored under the first are not repointed.",
+            "Cannot tell whether %s and %s are one file or folder (%s); they "
+            "are treated as two.",
             left,
             right,
             exc,
