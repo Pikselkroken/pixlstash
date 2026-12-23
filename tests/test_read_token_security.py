@@ -5417,6 +5417,9 @@ class TestComfyuiFilterCannotEscapeTokenScope:
             "single picture share",
             resource_type="picture",
             resource_id=e.ids["cover"],
+            # Scope, not metadata, is under test: a link that removes the
+            # generation data may not send these filters at all (#3143).
+            strip_metadata=False,
         )
 
         layout = _stack_layout(e.server)
@@ -5611,6 +5614,7 @@ class TestComfyuiFilterCannotEscapeTokenScope:
             "quiet cover share",
             resource_type="picture",
             resource_id=quiet_cover,
+            strip_metadata=False,
         )
         views = (
             ("/pictures", {"fields": "grid", "limit": 500}),
@@ -5719,6 +5723,7 @@ class TestComfyuiFilterCannotEscapeTokenScope:
                         "scope": "READ",
                         "resource_type": "picture_set",
                         "resource_id": set_id,
+                        "strip_metadata": False,
                     },
                 )
                 assert r.status_code == 200, r.text
@@ -5848,6 +5853,7 @@ class TestComfyuiFilterCannotEscapeTokenScope:
                             f"{kind} {label}",
                             resource_type=kind,
                             resource_id=resource_id,
+                            strip_metadata=False,
                         )
                         # The token reads its scope, so an empty answer below
                         # is the filter, not a refusal.

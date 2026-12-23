@@ -893,6 +893,9 @@ class TestTheReadOnlyWorkflowListing:
         return alpha, beta, set_id
 
     def _reader(self, server, client, **scope) -> TestClient:
+        # Scope is what most of these check, so the link keeps the generation
+        # data unless a test asks otherwise.
+        scope = {"strip_metadata": False, **scope}
         r = client.post(
             f"{API}/users/me/token",
             json={"description": "workflow listing", "scope": "READ", **scope},
@@ -976,6 +979,15 @@ class TestTheReadOnlyWorkflowListing:
         # Deleted, it leaves every listing.
         assert client.delete(f"{API}/pictures/{gamma}").status_code == 200
         assert self._listing(reader)[shared]["picture_count"] == 1
+
+    def test_a_link_without_generation_data_lists_no_workflows(self, env):
+        """Names and LoRAs come out of the graph such a link removes (#3143)."""
+        server, client, _pic_id = env
+        _alpha, _beta, set_id = self._setup(server, client)
+        link = {"resource_type": "picture_set", "resource_id": set_id}
+        assert self._listing(self._reader(server, client, **link))
+        stripping = self._reader(server, client, strip_metadata=True, **link)
+        assert self._listing(stripping) == {}
 
     def test_a_scope_with_no_pictures_lists_nothing(self, env):
         server, client, _pic_id = env

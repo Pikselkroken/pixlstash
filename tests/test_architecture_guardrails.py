@@ -1794,6 +1794,32 @@ def test_set_filter_params_are_declared(built_app):
     )
 
 
+def test_generation_filter_params_are_declared(built_app):
+    """Every ``comfyui_*`` / ``workflow*`` QUERY parameter is known to the gate.
+
+    ``enforce_generation_filter_allowed`` refuses these for a share link that
+    removes generation data (#3143), but only by the names in
+    ``GENERATION_FILTER_QUERY_PARAMS``. A new filter of the kind that is not in
+    it would tell such a link which pictures a guessed model made. The same
+    limits as ``test_project_filter_params_are_declared``.
+    """
+    from pixlstash.authz.membership import GENERATION_FILTER_QUERY_PARAMS
+    from pixlstash.route_inventory import iter_api_query_params
+
+    # The saved-recipe routes' own key; both are OWNER_ONLY.
+    not_a_picture_filter = {"workflow_id"}
+    found = {
+        name
+        for _method, _path, name in iter_api_query_params(built_app)
+        if name.startswith(("comfyui_", "workflow"))
+    }
+    assert found == set(GENERATION_FILTER_QUERY_PARAMS) | not_a_picture_filter, (
+        "A query parameter names generation data but is not in "
+        "authz.membership.GENERATION_FILTER_QUERY_PARAMS (or a declared one is "
+        "gone). Add it there, or to not_a_picture_filter with a reason."
+    )
+
+
 def test_query_parameter_enumeration_descends_nested_depends():
     """A filter parameter contributed by a nested ``Depends`` is still enumerated.
 
@@ -2034,6 +2060,10 @@ _PICTURE_METADATA_FIELDS = {
     # those filenames outright, so pinning these three changes nothing about
     # that exposure -- it is `comfyui_models` that would have to be narrowed,
     # and §16.3 already has it open as the host-information question.
+    #
+    # A link that removes generation data (#3143) is the exception: it does not
+    # get `comfyui_models`, so GENERATION_DATA_FIELDS blanks the three digests,
+    # the prompt and the two `run_workflow_*` columns above for it as well.
     "workflow_hash_version",
     "workflow_instance_hash",
     "workflow_structural_hash",
