@@ -21,6 +21,9 @@ The stages, each model or setting in a fresh process:
   and 4-bit weights with float activations. The copies are made from
   the downloaded model before the runs, and their outputs are compared with
   the full-precision CPU's on 8 pictures.
+* ``parallel``: CLIP on the CPU, several pictures at once against more
+  threads per picture, with full and 8-bit weights. Each picture at once has
+  its own session, so their thread pools do not wait on each other.
 * ``concurrency``: CLIP, WD14 and the PixlStash tagger at once, as the app
   runs them, with each session's thread count at the default, 4 and 2.
 * ``decode``: Pillow against libpixlstash on 12 MP JPEG, PNG, WebP, HEIC and
@@ -86,7 +89,7 @@ else:
 REPO = Path(__file__).resolve().parent.parent
 TEST_PICTURES = REPO / "test-data" / "images"
 
-STAGES = ("providers", "concurrency", "decode", "app")
+STAGES = ("providers", "parallel", "concurrency", "decode", "app")
 MODELS = ("clip_image", "clip_text", "sbert", "wd14", "tagger", "face_detect")
 
 #: The tagger's full-picture input side, as the app runs it.
@@ -148,6 +151,24 @@ CONCURRENCY = (
     ("coreml_gpu", None),
     ("coreml_gpu", 2),
 )
+
+#: (pictures at once, threads per picture, one shared session) for the
+#: parallel stage. 0 threads is ONNX Runtime's default, one per core. A
+#: shared session holds one copy of the weights however many pictures are in
+#: flight; with one thread per picture each call runs on its caller's thread,
+#: so the calls share no thread pool.
+PARALLEL = (
+    (1, 0, False),
+    (1, 4, False),
+    (4, 1, False),
+    (8, 1, False),
+    (2, 1, True),
+    (4, 1, True),
+    (6, 1, True),
+    (8, 1, True),
+)
+#: Weights for the parallel stage: the export's own, and 8-bit.
+PARALLEL_PRECISIONS = (None, "q8")
 
 #: The fields of ``struct rusage_info_v4`` after its 16-byte UUID, in order.
 _RUSAGE_V4_FIELDS = (
@@ -232,6 +253,8 @@ def main() -> None:
     try:
         if "providers" in args.stages:
             run["providers"] = _providers_stage(args, work)
+        if "parallel" in args.stages:
+            run["parallel"] = _parallel_stage(args, work)
         if "concurrency" in args.stages:
             run["concurrency"] = _concurrency_stage(args, work)
         if "decode" in args.stages:
@@ -269,6 +292,36 @@ def _providers_stage(args, work: Path) -> dict:
         for variant in variants:
             results[model][variant] = _child(
                 args, work, "provider", model=model, variant=variant
+            )
+            if VARIANTS[variant]["provider"] == "coreml" and (
+                "error" not in results[model][variant]
+                and "skipped" not in results[model][variant]
+            ):
+                # The app's next start: a new process, CoreML's cache filled.
+                results[model][variant]["reload"] = _child(
+                    args, work, "reload", model=model, variant=variant
+                )
+    return results
+
+
+def _parallel_stage(args, work: Path) -> dict:
+    results = {}
+    for precision in PARALLEL_PRECISIONS:
+        if precision:
+            _precision_copy("clip_image", precision, work)
+        for workers, threads, shared in PARALLEL:
+            name = (
+                f"{precision or 'fp32'}/{workers}x{threads or 'default'}"
+                f"{' shared' if shared else ''}"
+            )
+            results[name] = _child(
+                args,
+                work,
+                "parallel",
+                precision=precision,
+                workers=workers,
+                threads=threads,
+                shared=shared,
             )
     return results
 
@@ -361,8 +414,18 @@ def _run_child(args) -> None:
     try:
         if spec["kind"] == "provider":
             data = _measure_provider(args, spec["model"], spec["variant"])
+        elif spec["kind"] == "parallel":
+            data = _measure_parallel(
+                args,
+                spec["precision"],
+                spec["workers"],
+                spec["threads"],
+                spec["shared"],
+            )
         elif spec["kind"] == "concurrency":
             data = _measure_concurrency(args, spec["variant"], spec["threads"])
+        elif spec["kind"] == "reload":
+            data = _measure_reload(args, spec["model"], spec["variant"])
         elif spec["kind"] == "decode":
             data = _measure_decode(args)
     except Exception as exc:  # noqa: BLE001 - every failure is a result here
@@ -439,6 +502,83 @@ def _measure_provider(args, model_name: str, variant: str) -> dict:
     session, _ = _session(model, settings, feeds[batches[0]], cache)
     data["load_cached_s"] = round(time.perf_counter() - started, 2)
     return data
+
+
+def _measure_reload(args, model_name: str, variant: str) -> dict:
+    """Load *model_name* from the CoreML cache the provider run left, in a
+    fresh process, and time the load and the first two calls.
+
+    Says where a start's time goes: converting the graph, compiling it for
+    the device, or the first call. The kinds of file in the cache say what
+    ONNX Runtime keeps there.
+    """
+    settings = VARIANTS[variant]
+    model = _model(model_name)
+    if settings.get("precision"):
+        model["source"] = str(
+            _precision_path(args.work, model_name, settings["precision"])
+        )
+    cache = args.work / f"coreml-{model_name}-{variant}"
+    feed = model["feed"](model["batches"][0])
+    started = time.perf_counter()
+    session, _ = _session(model, settings, feed, cache)
+    data: dict = {"load_s": round(time.perf_counter() - started, 2)}
+    for key in ("first_ms", "second_ms"):
+        started = time.perf_counter()
+        session.run(None, feed)
+        data[key] = round((time.perf_counter() - started) * 1000, 1)
+    files = [p for p in cache.rglob("*") if p.is_file()]
+    data["cache_mb"] = round(sum(p.stat().st_size for p in files) / 2**20, 1)
+    data["cache_kinds"] = sorted(
+        {part for p in cache.rglob("*") for part in p.suffixes if part}
+    )
+    data["mb_peak"] = _memory()["peak_footprint_mb"]
+    return data
+
+
+def _measure_parallel(
+    args, precision: str | None, workers: int, threads: int, shared: bool
+) -> dict:
+    """CLIP pictures per second with *workers* pictures in flight at once,
+    on their own sessions or on one *shared* session."""
+    model = _model("clip_image")
+    if precision:
+        model["source"] = str(_precision_path(args.work, "clip_image", precision))
+    feed = model["feed"](1)
+    sessions = []
+    for _ in range(1 if shared else workers):
+        options = ort.SessionOptions()
+        if threads:
+            options.intra_op_num_threads = threads
+        options.inter_op_num_threads = 1
+        session = ort.InferenceSession(
+            model["source"], options, providers=["CPUExecutionProvider"]
+        )
+        session.run(None, feed)  # warm up before the clock starts
+        sessions.append(session)
+    if shared:
+        sessions = sessions * workers
+    counts = [0] * workers
+    stop = threading.Event()
+
+    def work(index: int) -> None:
+        while not stop.is_set():
+            sessions[index].run(None, feed)
+            counts[index] += 1
+
+    pool = [threading.Thread(target=work, args=(i,)) for i in range(workers)]
+    started = time.perf_counter()
+    for thread in pool:
+        thread.start()
+    time.sleep(args.concurrency_seconds)
+    stop.set()
+    for thread in pool:
+        thread.join()
+    elapsed = time.perf_counter() - started
+    return {
+        "items_per_s": round(sum(counts) / elapsed, 2),
+        "mb_peak": _memory()["peak_footprint_mb"],
+    }
 
 
 def _measure_concurrency(args, variant: str, threads: int | None) -> dict:
@@ -1196,6 +1336,46 @@ def _report(run: dict) -> str:
                 f"| {variant} | {data['load_cold_s']} | {data['load_cached_s']} "
                 f"| {per_item} | {data['mb_peak']} | {data.get('coreml_nodes', '')} "
                 f"| {min(cosines) if cosines else ''} "
+                f"| {data['max_memory_pressure']} |"
+            )
+        lines.append("")
+    reloads = [
+        (model, variant, data["reload"])
+        for model, variants in run.get("providers", {}).items()
+        for variant, data in variants.items()
+        if isinstance(data.get("reload"), dict)
+    ]
+    if reloads:
+        lines += [
+            "## CoreML on the next start (fresh process, cache filled)",
+            "",
+            "| model / setting | load s | first call ms | second call ms "
+            "| cache MB | in the cache | peak MB |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for model, variant, data in reloads:
+            if "load_s" not in data:
+                lines.append(f"| {model}/{variant} | {_one_line(data)[:90]} ||||||")
+                continue
+            lines.append(
+                f"| {model}/{variant} | {data['load_s']} | {data['first_ms']} "
+                f"| {data['second_ms']} | {data['cache_mb']} "
+                f"| {' '.join(data['cache_kinds'])} | {data['mb_peak']} |"
+            )
+        lines.append("")
+    if "parallel" in run:
+        lines += [
+            "## CLIP on the CPU: pictures at once x threads each",
+            "",
+            "| weights / setting | pictures per s | peak MB | pressure |",
+            "|---|---|---|---|",
+        ]
+        for name, data in run["parallel"].items():
+            if "items_per_s" not in data:
+                lines.append(f"| {name} | {_one_line(data)[:90]} |||")
+                continue
+            lines.append(
+                f"| {name} | {data['items_per_s']} | {data['mb_peak']} "
                 f"| {data['max_memory_pressure']} |"
             )
         lines.append("")
