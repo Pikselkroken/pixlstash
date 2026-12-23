@@ -185,6 +185,22 @@ class TestWhatIsInTheArchive:
         assert tarfile.is_tarfile(result.path)
         assert "vault.db" in read_archive(result.path)
 
+    @pytest.mark.parametrize("compress", [True, False])
+    def test_a_file_with_two_names_is_stored_under_both(
+        self, registry, library, tmp_path, compress
+    ):
+        """tar stores a second name as a link, which no released restore reads."""
+        original = os.path.join(library.path, "0.png")
+        os.link(original, os.path.join(library.path, "twin.png"))
+        result = create_backup(
+            library, str(tmp_path / "out"), registry.hub_path, compress=compress
+        )
+
+        # ``read_archive`` holds the regular members only.
+        entries = read_archive(result.path)
+        assert entries["images/0.png"] == b"not really a png"
+        assert entries["images/twin.png"] == b"not really a png"
+
 
 class TestLegacySnapshotIdentity:
     """A backup must never carry pre-hub credentials out of the machine.

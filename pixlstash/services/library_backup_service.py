@@ -909,6 +909,10 @@ def _write_archive(
     destination_dir = os.path.dirname(destination) or "."
     if os.path.lexists(destination):
         raise _destination_exists_error(destination)
+    # ``dereference`` stores a hard-linked file in full under each of its names (a
+    # snapshot links the freckle maps). Without it tar stores the later names as
+    # links, which PixlStash 2.1.1 and older refuse to restore. Symlinks are
+    # refused by ``_add_payload`` before tar sees them.
     temp_fd = -1
     temp_path: Optional[str] = None
     try:
@@ -922,7 +926,7 @@ def _write_archive(
         if not compress:
             with os.fdopen(temp_fd, "wb") as raw:
                 temp_fd = -1
-                with tarfile.open(fileobj=raw, mode="w") as tar:
+                with tarfile.open(fileobj=raw, mode="w", dereference=True) as tar:
                     _add_payload(tar, payload, payload_bytes)
                 raw.flush()
                 os.fsync(raw.fileno())
@@ -932,7 +936,9 @@ def _write_archive(
             with os.fdopen(temp_fd, "wb") as raw:
                 temp_fd = -1
                 with compressor.stream_writer(raw, closefd=False) as stream:
-                    with tarfile.open(mode="w|", fileobj=stream) as tar:
+                    with tarfile.open(
+                        mode="w|", fileobj=stream, dereference=True
+                    ) as tar:
                         _add_payload(tar, payload, payload_bytes)
                 raw.flush()
                 os.fsync(raw.fileno())
