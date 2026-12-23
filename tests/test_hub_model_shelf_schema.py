@@ -1306,12 +1306,12 @@ class TestComponentRoleBackfill:
         ]
         assert hub.execute("PRAGMA user_version").fetchone()[0] == CURRENT_DATA_VERSION
 
-    def test_a_data_v26_hub_refiles_an_xlabs_lora(self, hub, tmp_path):
-        # Data version 27: XLabs' FLUX LoRAs carry names no adapter marker
+    def test_a_data_v27_hub_refiles_an_xlabs_lora(self, hub, tmp_path):
+        # Data version 28: XLabs' FLUX LoRAs carry names no adapter marker
         # knew. A row not hashed yet cannot be an `adapter`, a `checkpoint`
         # is the owner's word, and the same publisher's IP-Adapter is no LoRA.
         apply_migrations(hub)
-        hub.execute("PRAGMA user_version = 26")
+        hub.execute("PRAGMA user_version = 27")
         folder_id = add_folder(hub, str(tmp_path))
 
         def shelved(name, tensor, file_kind="unknown", sha256=None):
