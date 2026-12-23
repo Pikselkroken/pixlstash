@@ -10,6 +10,7 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, text, update as sa_update
@@ -483,6 +484,41 @@ def test_a_purge_warning_names_a_snapshot_still_being_archived(server, monkeypat
             release.set()
         snapshot = taken.result(timeout=60)
         assert snapshot.id in [entry["id"] for entry in named.result(timeout=60)]
+
+
+def test_a_failed_automatic_snapshot_waits_before_it_is_tried_again(
+    server, monkeypatch
+):
+    # A failed snapshot records no row, so its tier stays due. A failure that
+    # does not go away by itself, such as a full disk, must not cost a whole
+    # snapshot attempt at every five-minute check.
+    from pixlstash.tasks import base_task_finder, ensure_gfs_snapshot_finder
+    from pixlstash.tasks.ensure_gfs_snapshot_finder import (
+        _CHECK_INTERVAL_S,
+        EnsureGfsSnapshotFinder,
+    )
+
+    now = [1000.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(base_task_finder, "time", clock)
+    monkeypatch.setattr(ensure_gfs_snapshot_finder, "time", clock, raising=False)
+
+    def _disk_full(src_sqlite_path, dst_zst_path):
+        raise OSError(errno.ENOSPC, "No space left on device", dst_zst_path)
+
+    monkeypatch.setattr(snapshot_service, "compress_snapshot", _disk_full)
+
+    finder = EnsureGfsSnapshotFinder(server.vault)
+    task = finder.find_task()
+    with pytest.raises(OSError) as failure:
+        task.run()
+    finder.on_task_complete(task, failure.value)
+
+    now[0] += _CHECK_INTERVAL_S
+    assert finder.find_task() is None, "the failed snapshot was tried again at once"
+
+    now[0] += 24 * 3600
+    assert finder.find_task() is not None, "the failed snapshot was never tried again"
 
 
 # ---------------------------------------------------------------------------
