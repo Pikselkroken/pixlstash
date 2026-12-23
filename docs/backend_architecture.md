@@ -7020,7 +7020,7 @@ keep count independently. The whole schedule is gated by the
 
 ### 18.3 `metadata_hash`
 
-Every `Picture` row carries a `metadata_hash` column — a SHA-256 fingerprint of its user-visible columns plus its tag list. The hash is recomputed by an `after_flush` hook (`_after_flush_hash_updater` in `database.py`) on any write that mutates a picture or its tags/faces, using a Core SQL `UPDATE` so the change commits with the same transaction without re-firing the hook.
+Every `Picture` row carries a `metadata_hash` column — a SHA-256 fingerprint of its user-visible columns plus its tag list. The hash is recomputed by an `after_flush` hook (`_after_flush_hash_updater` in `database.py`) on any write that mutates a picture or its tags/faces, using a Core SQL `UPDATE` so the change commits with the same transaction without re-firing the hook. The hook sees only ORM objects, so a write it cannot see (a Core `UPDATE` or `DELETE`, or membership rows removed with their set) sets `metadata_hash` to `NULL` instead, and `compare_hashes`, the snapshot manifest and `preview_full` compute a `NULL` hash when they read it.
 
 The hash is used to:
 

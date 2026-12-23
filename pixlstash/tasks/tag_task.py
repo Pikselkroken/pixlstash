@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from sqlalchemy import func
+from sqlalchemy import func, update as sa_update
 from sqlmodel import Session, select, delete
 import os
 import threading
@@ -835,13 +835,21 @@ class TagTask(BaseTask):
         update_pic_ids = [pid for pid, _ in pics_to_update]
 
         def _write(batch: list[tuple[int, set]]) -> None:
+            batch_ids = [pid for pid, _ in batch]
             session.exec(
                 delete(Tag).where(
-                    Tag.picture_id.in_([pid for pid, _ in batch]),
+                    Tag.picture_id.in_(batch_ids),
                     Tag.tag.like(
                         TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
                     ),
                 )
+            )
+            # The flush hook does not see a Core delete, and a pass that found
+            # no tags adds none for it to see either; the sentinel is hashed.
+            session.exec(
+                sa_update(Picture)
+                .where(Picture.id.in_(batch_ids))
+                .values(metadata_hash=None)
             )
             for pic_id, tags_to_add in batch:
                 for tag_value in tags_to_add:
