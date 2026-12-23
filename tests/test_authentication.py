@@ -761,6 +761,117 @@ def test_change_password_on_claimed_account_allowed_from_lan(server, monkeypatch
     assert result["status"] == "success"
 
 
+# --- An owner account with only a password, or only a username, can be finished
+
+
+def _login(server, monkeypatch, host, username, password):
+    monkeypatch.setattr(server.auth, "_get_real_client_ip", lambda request: host)
+    return TestClient(server.api).post(
+        f"{API_PREFIX}/login", json={"username": username, "password": password}
+    )
+
+
+def _stored_credentials(server):
+    user = server.auth.get_user()
+    return user.username, user.password_hash
+
+
+def _set_first_password(server, monkeypatch, password):
+    """Set a password the way the desktop owner does, before any username."""
+    with monkeypatch.context() as desktop:
+        owner = server.auth.get_user()
+        desktop.setattr(server.auth, "get_user_for_request", lambda request: owner)
+        server.auth.change_password(
+            _fake_request("127.0.0.1"),
+            SimpleNamespace(current_password=None, new_password=password),
+        )
+    username, password_hash = _stored_credentials(server)
+    assert username is None and password_hash
+    return password_hash
+
+
+def test_owner_who_set_only_a_password_signs_in_with_it(server, monkeypatch):
+    """The password proves the owner, and the username given is stored with it."""
+    password_hash = _set_first_password(server, monkeypatch, "test-first-password")
+
+    response = _login(server, monkeypatch, "127.0.0.1", "owner", "test-first-password")
+    assert response.status_code == 200, response.text
+    assert _stored_credentials(server) == ("owner", password_hash)
+
+    again = _login(server, monkeypatch, "127.0.0.1", "owner", "test-first-password")
+    assert again.json()["message"] == "Login successful."
+
+
+def test_a_password_without_a_username_is_not_claimable_without_it(server, monkeypatch):
+    """A wrong password, or the right one from the LAN, changes nothing."""
+    password_hash = _set_first_password(server, monkeypatch, "test-first-password")
+
+    wrong = _login(server, monkeypatch, "127.0.0.1", "other", "test-other-password")
+    assert wrong.status_code == 401
+    assert wrong.json()["detail"] == "Invalid username or password"
+    assert "session_id" not in wrong.cookies
+    assert server.auth._login_failures["127.0.0.1"][0] == 1
+
+    remote = _login(server, monkeypatch, LAN_IPV4, "other", "test-first-password")
+    assert remote.status_code == 403
+
+    assert _stored_credentials(server) == (None, password_hash)
+
+
+def test_owner_with_only_a_username_sets_the_password_for_it(server, monkeypatch):
+    """Setup stopped after the username: only that name can be given a password."""
+    server.auth.set_username("owner")
+
+    other = _login(server, monkeypatch, "127.0.0.1", "other", "test-first-password")
+    assert other.status_code == 401
+    remote = _login(server, monkeypatch, LAN_IPV4, "owner", "test-first-password")
+    assert remote.status_code == 403
+    assert _stored_credentials(server) == ("owner", None)
+
+    response = _login(server, monkeypatch, "127.0.0.1", "owner", "test-first-password")
+    assert response.status_code == 200, response.text
+    assert _stored_credentials(server)[0] == "owner"
+    assert _stored_credentials(server)[1]
+
+
+@pytest.mark.parametrize("password_first", [False, True])
+def test_a_change_made_while_a_claim_is_checked_is_kept(
+    server, monkeypatch, password_first
+):
+    """The row is written only if it is still the one the claim was checked on.
+
+    Without a password set, another client claims the account meanwhile. With
+    one set, the password is replaced after the old one was verified.
+    """
+    if password_first:
+        _set_first_password(server, monkeypatch, "test-first-password")
+    real_bcrypt = auth_module.bcrypt
+
+    def _change_the_row_then(work):
+        def _run(*args):
+            if not password_first:
+                server.auth.set_username("winner")
+            server.auth.set_password_hash("test-newer-hash")
+            return work(*args)
+
+        return _run
+
+    monkeypatch.setattr(
+        auth_module,
+        "bcrypt",
+        SimpleNamespace(
+            hash=_change_the_row_then(real_bcrypt.hash),
+            verify=_change_the_row_then(real_bcrypt.verify),
+        ),
+    )
+
+    response = _login(server, monkeypatch, "127.0.0.1", "loser", "test-first-password")
+    assert response.status_code == 401
+    assert "session_id" not in response.cookies
+    winner = None if password_first else "winner"
+    assert _stored_credentials(server) == (winner, "test-newer-hash")
+
+
 def test_a_refused_password_change_does_not_echo_the_passwords_sent(server):
     """A 422 names the field that failed, never the values the caller sent.
 
@@ -909,6 +1020,19 @@ def test_env_claim_never_touches_claimed_account(server, monkeypatch, caplog):
     assert unchanged.username == "realowner"
     assert unchanged.password_hash == original_hash
     assert any("already claimed" in r.getMessage() for r in caplog.records)
+
+
+def test_env_claim_finishes_an_account_only_with_its_password(server, monkeypatch):
+    """A password without a username: the env password has to match it."""
+    password_hash = _set_first_password(server, monkeypatch, "test-first-password")
+
+    _set_initial_creds(monkeypatch, server, "attacker", "test-other-password")
+    assert server.auth.claim_owner_from_env() is False
+    assert _stored_credentials(server) == (None, password_hash)
+
+    _set_initial_creds(monkeypatch, server, "dockerowner", "test-first-password")
+    assert server.auth.claim_owner_from_env() is True
+    assert _stored_credentials(server) == ("dockerowner", password_hash)
 
 
 def test_env_claim_with_only_one_var_claims_nothing(server, monkeypatch, caplog):

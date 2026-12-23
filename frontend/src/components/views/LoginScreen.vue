@@ -63,7 +63,7 @@
     <p class="subtext">
       {{
         needsRegistration
-          ? "Type in a new password to register and log in"
+          ? "Type in a new password to register and log in. If you already set one in Settings, use that."
           : "If you've forgotten the login, start backend with --remove-password to reset"
       }}
     </p>
