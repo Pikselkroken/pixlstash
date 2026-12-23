@@ -1,0 +1,1038 @@
+"""Measure what makes PixlStash fast or slow on Apple Silicon, M1 with 8 GiB first.
+
+One command runs every stage and writes ``bench-apple-silicon.json`` and
+``bench-apple-silicon.md`` in the current folder::
+
+    python scripts/bench_apple_silicon.py
+
+It takes 30 to 60 minutes on an M1 and downloads the models the app uses
+(about 2 GB) into the usual Hugging Face cache. For the cleanest numbers, plug
+the machine in and close other apps. ``--quick`` runs fewer repeats.
+
+The stages, each model or setting in a fresh process:
+
+* ``providers``: each model under each ONNX Runtime setting: the CPU with its
+  default and with 4 threads, and CoreML on the GPU (the app's setting), with
+  low-precision accumulation, with fixed input shapes, and on the Neural
+  Engine. Load time cold and from CoreML's cache, how much of the graph
+  CoreML takes, time per picture, memory, and how far the outputs move from
+  the CPU's.
+* ``concurrency``: CLIP, WD14 and the PixlStash tagger at once, as the app
+  runs them, with each session's thread count at the default, 4 and 2.
+* ``decode``: Pillow against libpixlstash on 12 MP JPEG, PNG, WebP, HEIC and
+  AVIF, one picture at a time and as the image embedding task's whole
+  preparation. Without libpixlstash, Pillow alone is timed.
+* ``app``: ``scripts/bench_inference.py`` on the default device, each model
+  through the app's own service.
+
+Memory is macOS's physical footprint, the figure Activity Monitor shows and
+the one the system acts on, with the peak over the process's life. While each
+run goes, the system's memory pressure level and swap use are sampled.
+
+The results hold no paths and no file names, so they can be pasted as they
+are.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import gc
+import json
+import os
+import platform
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import onnx
+import onnxruntime as ort
+import pillow_heif
+from huggingface_hub import hf_hub_download
+from PIL import Image, features
+
+from pixlstash.inference.graphs.dinov3 import (
+    build_dinov3_tagger,
+    pixel_values,
+    rope_tables,
+)
+from pixlstash.tagger_plugins import clip_service, sbert, wd14
+from pixlstash.tagger_plugins import pixlstash_tagger as tagger
+from pixlstash.tagger_plugins.clip_service import _first_resize, preprocess_image
+from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
+from pixlstash.utils.model_utils import hub_files_local_first
+
+try:
+    import libpixlstash
+except ImportError as _exc:  # optional: the decode stage says it was skipped
+    libpixlstash = None
+    _LIBPIXLSTASH_MISSING = str(_exc)
+else:
+    _LIBPIXLSTASH_MISSING = None
+
+REPO = Path(__file__).resolve().parent.parent
+TEST_PICTURES = REPO / "test-data" / "images"
+
+STAGES = ("providers", "concurrency", "decode", "app")
+MODELS = ("clip_image", "clip_text", "sbert", "wd14", "tagger", "face_detect")
+
+#: The tagger's full-picture input side, as the app runs it.
+TAGGER_SIDE = tagger.PIXLSTASH_TAGGER_IMAGE_SIZE_FULL
+#: SBERT's token count per text; captions are about this long.
+SBERT_TOKENS = 64
+#: InsightFace's detector input side.
+FACE_SIDE = 640
+
+#: name -> settings. ``coreml_gpu`` is what the app uses today.
+VARIANTS: dict[str, dict] = {
+    "cpu": {"provider": "cpu"},
+    "cpu_t4": {"provider": "cpu", "threads": 4},
+    "coreml_gpu": {"provider": "coreml", "units": "CPUAndGPU"},
+    "coreml_gpu_lowp": {
+        "provider": "coreml",
+        "units": "CPUAndGPU",
+        "extra": {"AllowLowPrecisionAccumulationOnGPU": "1"},
+    },
+    "coreml_gpu_fast": {
+        "provider": "coreml",
+        "units": "CPUAndGPU",
+        "extra": {"SpecializationStrategy": "FastPrediction"},
+    },
+    "coreml_gpu_static": {"provider": "coreml", "units": "CPUAndGPU", "static": True},
+    "coreml_ane_static": {
+        "provider": "coreml",
+        "units": "CPUAndNeuralEngine",
+        "static": True,
+    },
+    "coreml_all_static": {"provider": "coreml", "units": "ALL", "static": True},
+}
+
+#: (variant, intra-op threads per session) for the concurrency stage.
+CONCURRENCY = (
+    ("cpu", None),
+    ("cpu", 4),
+    ("cpu", 2),
+    ("coreml_gpu", None),
+    ("coreml_gpu", 2),
+)
+
+#: The fields of ``struct rusage_info_v4`` after its 16-byte UUID, in order.
+_RUSAGE_V4_FIELDS = (
+    "user_time",
+    "system_time",
+    "pkg_idle_wkups",
+    "interrupt_wkups",
+    "pageins",
+    "wired_size",
+    "resident_size",
+    "phys_footprint",
+    "proc_start_abstime",
+    "proc_exit_abstime",
+    "child_user_time",
+    "child_system_time",
+    "child_pkg_idle_wkups",
+    "child_interrupt_wkups",
+    "child_pageins",
+    "child_elapsed_abstime",
+    "diskio_bytesread",
+    "diskio_byteswritten",
+    "cpu_time_qos_default",
+    "cpu_time_qos_maintenance",
+    "cpu_time_qos_background",
+    "cpu_time_qos_utility",
+    "cpu_time_qos_legacy",
+    "cpu_time_qos_user_initiated",
+    "cpu_time_qos_user_interactive",
+    "billed_system_time",
+    "serviced_system_time",
+    "logical_writes",
+    "lifetime_max_phys_footprint",
+    "instructions",
+    "cycles",
+    "billed_energy",
+    "serviced_energy",
+    "interval_max_phys_footprint",
+    "runnable_time",
+)
+
+
+class _RusageInfoV4(ctypes.Structure):
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64) for name in _RUSAGE_V4_FIELDS
+    ]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--stages", nargs="+", default=list(STAGES), choices=STAGES)
+    parser.add_argument("--models", nargs="+", default=list(MODELS), choices=MODELS)
+    parser.add_argument(
+        "--variants", nargs="+", default=list(VARIANTS), choices=list(VARIANTS)
+    )
+    parser.add_argument("--repeats", type=int, default=5, help="timed calls")
+    parser.add_argument(
+        "--quick", action="store_true", help="2 repeats, 8 s concurrency runs"
+    )
+    parser.add_argument(
+        "--pictures",
+        type=Path,
+        help="a folder of your own photos for the decode stage (default: "
+        "12 MP pictures made from the test pictures); no names are recorded",
+    )
+    parser.add_argument("--decode-count", type=int, default=6)
+    parser.add_argument("--concurrency-seconds", type=float, default=20.0)
+    parser.add_argument("--out", type=Path, default=Path("bench-apple-silicon.json"))
+    parser.add_argument("--child", help=argparse.SUPPRESS)
+    parser.add_argument("--work", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.quick:
+        args.repeats = 2
+        args.concurrency_seconds = 8.0
+
+    if args.child:
+        _run_child(args)
+        return
+
+    work = Path(tempfile.mkdtemp(prefix="pixlstash-bench-"))
+    run: dict = {"system": _system(), "settings": _settings(args)}
+    print(_system_line(run["system"]), file=sys.stderr, flush=True)
+    try:
+        if "providers" in args.stages:
+            run["providers"] = _providers_stage(args, work)
+        if "concurrency" in args.stages:
+            run["concurrency"] = _concurrency_stage(args, work)
+        if "decode" in args.stages:
+            run["decode"] = _child(args, work, "decode")
+        if "app" in args.stages:
+            run["app"] = _app_stage(work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    run = json.loads(_scrub(json.dumps(run)))
+    report = _report(run)
+    args.out.write_text(json.dumps(run, indent=1) + "\n")
+    args.out.with_suffix(".md").write_text(report)
+    print(report)
+    print(
+        f"Wrote {args.out} and {args.out.with_suffix('.md')}.",
+        file=sys.stderr,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Stages, run from the parent
+# --------------------------------------------------------------------------- #
+
+
+def _providers_stage(args, work: Path) -> dict:
+    results: dict = {}
+    # The CPU first: every other setting's outputs are compared with its.
+    variants = sorted(args.variants, key=lambda v: v != "cpu")
+    for model in args.models:
+        results[model] = {}
+        for variant in variants:
+            results[model][variant] = _child(
+                args, work, "provider", model=model, variant=variant
+            )
+    return results
+
+
+def _concurrency_stage(args, work: Path) -> dict:
+    return {
+        f"{variant}/threads={threads or 'default'}": _child(
+            args, work, "concurrency", variant=variant, threads=threads
+        )
+        for variant, threads in CONCURRENCY
+    }
+
+
+def _app_stage(work: Path) -> dict:
+    out = work / "app.json"
+    print("... app: scripts/bench_inference.py", file=sys.stderr, flush=True)
+    completed = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "bench_inference.py"), "--out", out],
+        cwd=str(REPO),
+        capture_output=True,
+        text=True,
+    )
+    try:
+        data = json.loads(out.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        tail = (completed.stderr or completed.stdout).strip().splitlines()[-3:]
+        return {"error": f"no result ({exc}): {' | '.join(tail)}"}
+    data.pop("source", None)
+    return data
+
+
+def _child(args, work: Path, kind: str, **params) -> dict:
+    """Run one measurement in a fresh interpreter, watching the system."""
+    label = " ".join([kind] + [f"{k}={v}" for k, v in params.items()])
+    print(f"... {label}", file=sys.stderr, flush=True)
+    result = work / f"result-{os.getpid()}-{time.monotonic_ns()}.json"
+    spec = {"kind": kind, **params}
+    command = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--child",
+        json.dumps(spec),
+        "--work",
+        str(work),
+        "--repeats",
+        str(args.repeats),
+        "--decode-count",
+        str(args.decode_count),
+        "--concurrency-seconds",
+        str(args.concurrency_seconds),
+        "--out",
+        str(result),
+    ]
+    if args.pictures:
+        command += ["--pictures", str(args.pictures)]
+    started = time.perf_counter()
+    swap_before = _swap_used_mb()
+    pressure = 0
+    swap_max = swap_before
+    with open(work / "child.log", "w") as log:
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        while process.poll() is None:
+            pressure = max(pressure, _pressure_level() or 0)
+            swap = _swap_used_mb()
+            if swap is not None and (swap_max is None or swap > swap_max):
+                swap_max = swap
+            time.sleep(0.5)
+    try:
+        data = json.loads(result.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        tail = (work / "child.log").read_text().strip().splitlines()[-4:]
+        data = {"error": f"no result ({exc}): {' | '.join(tail)}"}
+    data["wall_s"] = round(time.perf_counter() - started, 1)
+    # 1 normal, 2 warning, 4 critical; 0 where the system does not say.
+    data["max_memory_pressure"] = pressure
+    if swap_before is not None and swap_max is not None:
+        data["swap_grew_mb"] = round(swap_max - swap_before)
+    print(f"    {_one_line(data)}", file=sys.stderr, flush=True)
+    return data
+
+
+# --------------------------------------------------------------------------- #
+# Children
+# --------------------------------------------------------------------------- #
+
+
+def _run_child(args) -> None:
+    spec = json.loads(args.child)
+    data: dict = {}
+    try:
+        if spec["kind"] == "provider":
+            data = _measure_provider(args, spec["model"], spec["variant"])
+        elif spec["kind"] == "concurrency":
+            data = _measure_concurrency(args, spec["variant"], spec["threads"])
+        elif spec["kind"] == "decode":
+            data = _measure_decode(args)
+    except Exception as exc:  # noqa: BLE001 - every failure is a result here
+        data["error"] = f"{type(exc).__name__}: {exc}"
+    args.out.write_text(json.dumps(data))
+
+
+def _measure_provider(args, model_name: str, variant: str) -> dict:
+    settings = VARIANTS[variant]
+    if settings["provider"] == "coreml" and (
+        "CoreMLExecutionProvider" not in ort.get_available_providers()
+    ):
+        return {"skipped": "CoreML is not in this ONNX Runtime"}
+    model = _model(model_name)
+    cache = args.work / f"coreml-{model_name}-{variant}"
+    shutil.rmtree(cache, ignore_errors=True)
+    cache.mkdir(parents=True)
+    data: dict = {"batches": {}}
+    batches = model["batches"]
+    feeds = {b: model["feed"](b) for b in batches}
+
+    started = time.perf_counter()
+    session, coreml = _session(model, settings, feeds[batches[0]], cache)
+    data["load_cold_s"] = round(time.perf_counter() - started, 2)
+    data["providers"] = session.get_providers()
+    data.update(coreml)
+    data["coreml_cache_files"] = sum(1 for p in cache.rglob("*") if p.is_file())
+    data["mb_after_load"] = _memory()["footprint_mb"]
+
+    outputs = None
+    for batch in batches:
+        if batch != batches[0] and settings.get("static"):
+            # A fixed shape is a session per batch size.
+            del session
+            gc.collect()
+            started = time.perf_counter()
+            session, _ = _session(model, settings, feeds[batch], cache)
+            data["batches"].setdefault(batch, {})["load_s"] = round(
+                time.perf_counter() - started, 2
+            )
+        entry = data["batches"].setdefault(batch, {})
+        started = time.perf_counter()
+        outputs = session.run(None, feeds[batch])
+        entry["first_ms"] = round((time.perf_counter() - started) * 1000, 1)
+        energy_before = _memory().get("billed_energy")
+        times = []
+        for _ in range(args.repeats):
+            started = time.perf_counter()
+            session.run(None, feeds[batch])
+            times.append(time.perf_counter() - started)
+        entry["per_item_ms"] = round(statistics.median(times) * 1000 / batch, 2)
+        energy_after = _memory().get("billed_energy")
+        if energy_before and energy_after and energy_after > energy_before:
+            entry["energy_mj_per_item"] = round(
+                (energy_after - energy_before) / 1e6 / (args.repeats * batch), 2
+            )
+    data["agreement"] = _agreement(args.work, model_name, variant, outputs)
+    memory = _memory()
+    data["mb_after_runs"] = memory["footprint_mb"]
+    data["mb_peak"] = memory["peak_footprint_mb"]
+    del session, outputs
+    gc.collect()
+    data["mb_after_release"] = _memory()["footprint_mb"]
+
+    started = time.perf_counter()
+    session, _ = _session(model, settings, feeds[batches[0]], cache)
+    data["load_cached_s"] = round(time.perf_counter() - started, 2)
+    return data
+
+
+def _measure_concurrency(args, variant: str, threads: int | None) -> dict:
+    """CLIP, WD14 and the tagger, each on its own thread, for a fixed time."""
+    settings = dict(VARIANTS[variant])
+    if settings["provider"] == "coreml" and (
+        "CoreMLExecutionProvider" not in ort.get_available_providers()
+    ):
+        return {"skipped": "CoreML is not in this ONNX Runtime"}
+    if threads:
+        settings["threads"] = threads
+    plan = (("clip_image", 1), ("wd14", 4), ("tagger", 1))
+    runners = []
+    for name, batch in plan:
+        model = _model(name)
+        feed = model["feed"](batch)
+        cache = args.work / f"coreml-{name}-{variant}"
+        cache.mkdir(parents=True, exist_ok=True)
+        session, _ = _session(model, settings, feed, cache)
+        session.run(None, feed)  # compile and warm up before the clock starts
+        runners.append((name, batch, session, feed))
+    counts = {name: 0 for name, *_ in runners}
+    stop = threading.Event()
+
+    def work(name, batch, session, feed):
+        while not stop.is_set():
+            session.run(None, feed)
+            counts[name] += batch
+
+    pool = [threading.Thread(target=work, args=r) for r in runners]
+    started = time.perf_counter()
+    for thread in pool:
+        thread.start()
+    time.sleep(args.concurrency_seconds)
+    stop.set()
+    for thread in pool:
+        thread.join()
+    elapsed = time.perf_counter() - started
+    memory = _memory()
+    return {
+        "items_per_s": {k: round(v / elapsed, 2) for k, v in counts.items()},
+        "mb_peak": memory["peak_footprint_mb"],
+    }
+
+
+def _measure_decode(args) -> dict:
+    pillow_heif.register_heif_opener()
+    folder = args.work / "decode"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    sources = _decode_sources(args)
+    data: dict = {
+        "pictures": len(sources),
+        "megapixels": round(
+            statistics.median(s.width * s.height for s in sources) / 1e6, 1
+        ),
+        "formats": {},
+    }
+    if libpixlstash is None:
+        # Pillow and the Python preparation are still timed.
+        data["libpixlstash"] = f"not installed ({_LIBPIXLSTASH_MISSING})"
+    by_format: dict[str, list[Path]] = {}
+    for fmt, suffix, options in (
+        ("jpeg", ".jpg", {"quality": 90}),
+        ("png", ".png", {}),
+        ("webp", ".webp", {"quality": 85}),
+        ("heic", ".heic", {"quality": 80}),
+        ("avif", ".avif", {"quality": 75}),
+    ):
+        if fmt == "avif" and not features.check("avif"):
+            data["formats"][fmt] = {"skipped": "this Pillow cannot write AVIF"}
+            continue
+        paths = []
+        try:
+            for i, picture in enumerate(sources):
+                path = folder / f"{i}{suffix}"
+                picture.save(path, **options)
+                paths.append(path)
+        except Exception as exc:  # noqa: BLE001 - recorded per format
+            data["formats"][fmt] = {"error": f"could not write: {exc}"}
+            continue
+        by_format[fmt] = paths
+        data["formats"][fmt] = {
+            "pillow_ms": _median_ms(paths, args.repeats, _pillow_decode)
+        }
+        if libpixlstash is not None:
+            data["formats"][fmt]["libpixlstash_ms"] = _median_ms(
+                paths, args.repeats, lambda p: libpixlstash.read(str(p))
+            )
+    # The image embedding task's whole preparation, on every picture made.
+    everything = [p for paths in by_format.values() for p in paths]
+    cores = os.cpu_count() or 1
+    performance = _sysctl_int("hw.perflevel0.physicalcpu") or cores
+    prepare: dict = {}
+    started = time.perf_counter()
+    with ThreadPoolExecutor(4) as pool:  # the task's preload pool
+        list(pool.map(_python_prepare, everything))
+    prepare["python_4_threads_ms"] = round(
+        (time.perf_counter() - started) * 1000 / len(everything), 1
+    )
+    for workers in sorted({4, performance, cores}) if libpixlstash else ():
+        started = time.perf_counter()
+        _, _, errors = libpixlstash.clip_prepare_files(
+            [str(p) for p in everything], workers=workers
+        )
+        prepare[f"libpixlstash_{workers}_workers_ms"] = round(
+            (time.perf_counter() - started) * 1000 / len(everything), 1
+        )
+        if errors:
+            prepare[f"libpixlstash_{workers}_workers_errors"] = len(errors)
+    data["clip_prepare_per_picture"] = prepare
+    return data
+
+
+# --------------------------------------------------------------------------- #
+# Models
+# --------------------------------------------------------------------------- #
+
+
+def _model(name: str) -> dict:
+    """``source`` (a path or serialized bytes), ``feed(batch)`` and ``batches``."""
+    rng = np.random.default_rng(sum(map(ord, name)))
+    pictures = _test_pictures(8)
+    if name == "clip_image":
+        (path,) = hub_files_local_first(
+            clip_service.CLIP_ONNX_REPO,
+            [clip_service.CLIP_VISUAL_FILE],
+            clip_service.CLIP_ONNX_REVISION,
+        )
+        # The export takes one picture per call.
+        image = preprocess_image(pictures[0])[None].astype(np.float32)
+        return {"source": path, "batches": [1], "feed": lambda b: {"image": image}}
+    if name == "clip_text":
+        (path,) = hub_files_local_first(
+            clip_service.CLIP_ONNX_REPO,
+            [clip_service.CLIP_TEXTUAL_FILE],
+            clip_service.CLIP_ONNX_REVISION,
+        )
+        tokens = np.zeros((1, 77), np.int32)
+        tokens[0, 0] = 49406
+        tokens[0, 1:13] = rng.integers(300, 40000, 12)
+        tokens[0, 13] = 49407
+        return {"source": path, "batches": [1], "feed": lambda b: {"text": tokens}}
+    if name == "sbert":
+        (path,) = hub_files_local_first(
+            sbert.SBERT_HF_REPO, [sbert.SBERT_ONNX_FILE], sbert.SBERT_MODEL_REVISION
+        )
+        ids = rng.integers(1000, 29000, (8, SBERT_TOKENS)).astype(np.int64)
+        ids[:, 0], ids[:, -1] = 101, 102
+
+        def feed(b):
+            return {
+                "input_ids": ids[:b],
+                "attention_mask": np.ones_like(ids[:b]),
+                "token_type_ids": np.zeros_like(ids[:b]),
+            }
+
+        return {"source": path, "batches": [1, 8], "feed": feed}
+    if name == "wd14":
+        path = hf_hub_download(wd14.WD14_HF_REPO, "model.onnx")
+        # 448 px, BGR, 0..255, as the tagger's input; padding is left out.
+        images = np.stack(
+            [
+                np.asarray(p.resize((448, 448), Image.BICUBIC), np.float32)[..., ::-1]
+                for p in pictures
+            ]
+        )
+        return {
+            "source": path,
+            "batches": [1, 8],
+            "feed": lambda b: {"input": np.ascontiguousarray(images[:b])},
+        }
+    if name == "tagger":
+        from safetensors.numpy import load_file  # noqa: PLC0415 - only here
+
+        weights = hf_hub_download(
+            tagger.PIXLSTASH_TAGGER_HF_REPO,
+            tagger.PIXLSTASH_TAGGER_FILENAME,
+            revision=tagger.PIXLSTASH_TAGGER_REVISION,
+        )
+        config_path = hf_hub_download(
+            tagger.PIXLSTASH_TAGGER_HF_REPO,
+            tagger.PIXLSTASH_TAGGER_HF_CONFIG_FILENAME,
+            revision=tagger.PIXLSTASH_TAGGER_REVISION,
+        )
+        config = json.loads(Path(config_path).read_text())
+        proto = build_dinov3_tagger(config, load_file(weights))
+        values = pixel_values(pictures[:4], (TAGGER_SIDE, TAGGER_SIDE))
+        cos, sin = rope_tables(config, TAGGER_SIDE, TAGGER_SIDE)
+        return {
+            "source": proto.SerializeToString(),
+            "batches": [1, 4],
+            "feed": lambda b: {
+                "pixel_values": values[:b],
+                "rope_cos": cos,
+                "rope_sin": sin,
+            },
+        }
+    if name == "face_detect":
+        path = _face_detector()
+        picture = np.asarray(pictures[0].resize((FACE_SIDE, FACE_SIDE)), np.float32)
+        blob = ((picture[..., ::-1] - 127.5) / 128.0).transpose(2, 0, 1)[None]
+        input_name = onnx.load(path, load_external_data=False).graph.input[0].name
+        return {
+            "source": path,
+            "batches": [1],
+            "feed": lambda b: {input_name: np.ascontiguousarray(blob)},
+        }
+    raise ValueError(name)
+
+
+def _face_detector() -> str:
+    """The detector of the default ``buffalo_l`` pack, fetched as the app does."""
+    from insightface.app import FaceAnalysis  # noqa: PLC0415 - only here
+
+    from pixlstash.utils.insightface_model_utils import (  # noqa: PLC0415
+        insightface_root,
+    )
+
+    root = insightface_root()
+    FaceAnalysis(
+        name="buffalo_l",
+        root=root,
+        allowed_modules=["detection"],
+        providers=["CPUExecutionProvider"],
+    )
+    found = sorted((Path(root) / "models" / "buffalo_l").glob("det_*.onnx"))
+    if not found:
+        raise FileNotFoundError("the buffalo_l pack has no detector")
+    return str(found[0])
+
+
+def _session(model: dict, settings: dict, feed: dict, cache: Path):
+    """The session for *settings*, and what CoreML said it took of the graph."""
+    options = ort.SessionOptions()
+    if settings.get("threads"):
+        options.intra_op_num_threads = settings["threads"]
+    if settings["provider"] == "cpu":
+        return (
+            ort.InferenceSession(
+                model["source"], options, providers=["CPUExecutionProvider"]
+            ),
+            {},
+        )
+    coreml = {
+        "ModelFormat": "MLProgram",
+        "MLComputeUnits": settings["units"],
+        "ModelCacheDirectory": str(cache),
+        **settings.get("extra", {}),
+    }
+    if settings.get("static"):
+        coreml["RequireStaticInputShapes"] = "1"
+        for name, size in _free_dimensions(model["source"], feed).items():
+            options.add_free_dimension_override_by_name(name, size)
+    # CoreML reports how much of the graph it takes at INFO, on stderr.
+    options.log_severity_level = 1
+    with _captured_stderr() as captured:
+        session = ort.InferenceSession(
+            model["source"],
+            options,
+            providers=[("CoreMLExecutionProvider", coreml), "CPUExecutionProvider"],
+        )
+    return session, _coreml_coverage(captured.read())
+
+
+def _free_dimensions(source, feed: dict) -> dict[str, int]:
+    """Each named dimension of the inputs, set to its size in *feed*."""
+    proto = (
+        onnx.load_model_from_string(source)
+        if isinstance(source, bytes)
+        else onnx.load(source, load_external_data=False)
+    )
+    sizes = {}
+    for graph_input in proto.graph.input:
+        if graph_input.name not in feed:
+            continue
+        dims = graph_input.type.tensor_type.shape.dim
+        for axis, dim in enumerate(dims):
+            if dim.dim_param:
+                sizes[dim.dim_param] = int(feed[graph_input.name].shape[axis])
+    return sizes
+
+
+def _coreml_coverage(log: str) -> dict:
+    match = re.search(
+        r"number of partitions supported by CoreML: (\d+).*?"
+        r"number of nodes in the graph: (\d+).*?"
+        r"number of nodes supported by CoreML: (\d+)",
+        log,
+        re.S,
+    )
+    if match:
+        partitions, nodes, taken = map(int, match.groups())
+        return {"coreml_partitions": partitions, "coreml_nodes": f"{taken}/{nodes}"}
+    lines = [line for line in log.splitlines() if "CoreML" in line]
+    return {"coreml_log": lines[:12]}
+
+
+def _agreement(work: Path, model: str, variant: str, outputs) -> dict | None:
+    """How far *outputs* are from the CPU's, on the same input."""
+    reference = work / f"reference-{model}.npz"
+    if variant == "cpu":
+        np.savez(reference, *outputs)
+        return None
+    if not reference.exists():
+        return None
+    saved = np.load(reference)
+    result = {}
+    for i, out in enumerate(outputs):
+        want = saved[f"arr_{i}"].astype(np.float64)
+        got = np.asarray(out, np.float64)
+        rows_want = want.reshape(len(want), -1)
+        rows_got = got.reshape(len(got), -1)
+        cos = (rows_want * rows_got).sum(1) / (
+            np.linalg.norm(rows_want, axis=1) * np.linalg.norm(rows_got, axis=1) + 1e-12
+        )
+        result[f"out{i}"] = {
+            "min_cosine": round(float(cos.min()), 6),
+            "max_abs_diff": float(f"{np.abs(want - got).max():.3g}"),
+        }
+    if model == "wd14":
+        # Tags the app would show differently at its 0.35 threshold.
+        result["tag_flips_at_0.35"] = int(
+            ((saved["arr_0"] >= 0.35) != (outputs[0] >= 0.35)).sum()
+        )
+    return result
+
+
+class _captured_stderr:
+    """Collect what native code writes to file descriptor 2."""
+
+    def __enter__(self):
+        sys.stderr.flush()
+        self._file = tempfile.TemporaryFile(mode="w+")
+        self._saved = os.dup(2)
+        os.dup2(self._file.fileno(), 2)
+        return self
+
+    def __exit__(self, *exc):
+        sys.stderr.flush()
+        os.dup2(self._saved, 2)
+        os.close(self._saved)
+        return False
+
+    def read(self) -> str:
+        self._file.seek(0)
+        text = self._file.read()
+        self._file.close()
+        return text
+
+
+# --------------------------------------------------------------------------- #
+# Pictures
+# --------------------------------------------------------------------------- #
+
+
+def _test_pictures(count: int) -> list[Image.Image]:
+    """The largest test pictures, as RGB."""
+    paths = sorted(TEST_PICTURES.glob("*.jpg"))
+    sized = sorted(paths, key=lambda p: -Image.open(p).size[0] * Image.open(p).size[1])
+    return [Image.open(p).convert("RGB") for p in sized[:count]]
+
+
+def _decode_sources(args) -> list[Image.Image]:
+    if args.pictures:
+        found = [
+            p
+            for p in sorted(args.pictures.iterdir())
+            if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".heic", ".webp"}
+        ][: args.decode_count]
+        if not found:
+            raise FileNotFoundError("no .jpg, .png, .heic or .webp in --pictures")
+        return [Image.open(p).convert("RGB") for p in found]
+    # A phone photo's size. Upscaled pictures are smooth and decode faster
+    # than a photo, so some sensor-like grain is added.
+    rng = np.random.default_rng(7)
+    made = []
+    for i, base in enumerate(_test_pictures(2) * args.decode_count):
+        if len(made) == args.decode_count:
+            break
+        big = np.asarray(base.resize((4032, 3024), Image.LANCZOS), np.int16)
+        big = big + rng.normal(0, 4, big.shape).astype(np.int16)
+        picture = Image.fromarray(np.clip(big, 0, 255).astype(np.uint8))
+        made.append(picture.transpose(Image.FLIP_LEFT_RIGHT) if i % 2 else picture)
+    return made
+
+
+def _pillow_decode(path: Path) -> None:
+    with Image.open(path) as image:
+        image.convert("RGB")
+
+
+def _python_prepare(path: Path) -> None:
+    """The image embedding task's preparation of one picture, in Python."""
+    with Image.open(path) as image:
+        rgb = image.convert("RGB")
+    ImageEmbeddingTask._compute_dhash(rgb)
+    small = _first_resize(rgb)
+    preprocess_image(
+        rgb if small.width * small.height >= rgb.width * rgb.height else small
+    )
+
+
+def _median_ms(paths: list[Path], repeats: int, decode) -> float:
+    times = []
+    for _ in range(max(1, repeats // 2)):
+        for path in paths:
+            started = time.perf_counter()
+            decode(path)
+            times.append(time.perf_counter() - started)
+    return round(statistics.median(times) * 1000, 1)
+
+
+# --------------------------------------------------------------------------- #
+# The system
+# --------------------------------------------------------------------------- #
+
+
+def _memory() -> dict:
+    """The process's physical footprint, its peak, and the energy it was billed."""
+    info = _rusage()
+    if info is not None:
+        return {
+            "footprint_mb": round(info.phys_footprint / 2**20),
+            "peak_footprint_mb": round(info.lifetime_max_phys_footprint / 2**20),
+            "billed_energy": info.billed_energy or None,
+        }
+    import resource  # noqa: PLC0415 - the fallback off macOS
+
+    peak_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    try:
+        import psutil  # noqa: PLC0415
+
+        rss = psutil.Process().memory_info().rss
+    except ImportError:
+        rss = peak_kb * 1024
+    return {
+        "footprint_mb": round(rss / 2**20),
+        "peak_footprint_mb": round(peak_kb / 1024),
+    }
+
+
+def _rusage() -> _RusageInfoV4 | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        info = _RusageInfoV4()
+        # RUSAGE_INFO_V4 = 4
+        if libc.proc_pid_rusage(os.getpid(), 4, ctypes.byref(info)) != 0:
+            return None
+        return info
+    except (OSError, AttributeError):
+        return None
+
+
+def _sysctl(name: str) -> str | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        out = subprocess.run(
+            ["sysctl", "-n", name], capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
+
+
+def _sysctl_int(name: str) -> int | None:
+    value = _sysctl(name)
+    return int(value) if value and value.isdigit() else None
+
+
+def _pressure_level() -> int | None:
+    return _sysctl_int("kern.memorystatus_vm_pressure_level")
+
+
+def _swap_used_mb() -> float | None:
+    value = _sysctl("vm.swapusage")
+    match = re.search(r"used = ([\d.]+)M", value or "")
+    return float(match.group(1)) if match else None
+
+
+def _system() -> dict:
+    memsize = _sysctl_int("hw.memsize")
+    return {
+        "chip": _sysctl("machdep.cpu.brand_string") or platform.processor(),
+        "memory_gb": round(memsize / 2**30, 1) if memsize else None,
+        "performance_cores": _sysctl_int("hw.perflevel0.physicalcpu"),
+        "efficiency_cores": _sysctl_int("hw.perflevel1.physicalcpu"),
+        "cpus": os.cpu_count(),
+        "os": f"macOS {platform.mac_ver()[0]}"
+        if sys.platform == "darwin"
+        else platform.platform(),
+        "machine": platform.machine(),
+        "python": platform.python_version(),
+        "onnxruntime": ort.__version__,
+        "providers": ort.get_available_providers(),
+        "numpy": np.__version__,
+        "pillow": Image.__version__,
+        "libpixlstash": getattr(libpixlstash, "__version__", None),
+        "commit": _commit(),
+    }
+
+
+def _settings(args) -> dict:
+    return {
+        "stages": args.stages,
+        "models": args.models,
+        "variants": args.variants,
+        "repeats": args.repeats,
+        "own_pictures": bool(args.pictures),
+        "concurrency_seconds": args.concurrency_seconds,
+    }
+
+
+def _commit() -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
+
+
+def _scrub(text: str) -> str:
+    """Leave no home folder or temporary path in the results."""
+    for path, name in (
+        (tempfile.gettempdir(), "<tmp>"),
+        (str(REPO), "<checkout>"),
+        (str(Path.home()), "~"),
+    ):
+        text = text.replace(path, name)
+    return text
+
+
+# --------------------------------------------------------------------------- #
+# Reporting
+# --------------------------------------------------------------------------- #
+
+
+def _system_line(system: dict) -> str:
+    return (
+        f"{system['chip']}, {system['memory_gb']} GB, "
+        f"{system['performance_cores']}P+{system['efficiency_cores']}E, "
+        f"{system['os']}, onnxruntime {system['onnxruntime']}"
+    )
+
+
+def _one_line(data: dict) -> str:
+    if "error" in data or "skipped" in data:
+        return data.get("error") or data["skipped"]
+    keys = ("load_cold_s", "load_cached_s", "mb_peak", "items_per_s", "wall_s")
+    return json.dumps({k: data[k] for k in keys if k in data})
+
+
+def _report(run: dict) -> str:
+    lines = ["# PixlStash on Apple Silicon", "", _system_line(run["system"]), ""]
+    for model, variants in run.get("providers", {}).items():
+        lines += [
+            f"## {model}",
+            "",
+            "| setting | cold load s | cached load s | ms/item (batch) | peak MB "
+            "| CoreML nodes | min cosine vs CPU | pressure |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for variant, data in variants.items():
+            if "error" in data or "skipped" in data:
+                reason = (data.get("error") or data["skipped"])[:90]
+                lines.append(f"| {variant} | {reason} |||||||")
+                continue
+            per_item = ", ".join(
+                f"{e.get('per_item_ms')} ({b})" for b, e in data["batches"].items()
+            )
+            agreement = data.get("agreement") or {}
+            cosines = [
+                v["min_cosine"] for v in agreement.values() if isinstance(v, dict)
+            ]
+            lines.append(
+                f"| {variant} | {data['load_cold_s']} | {data['load_cached_s']} "
+                f"| {per_item} | {data['mb_peak']} | {data.get('coreml_nodes', '')} "
+                f"| {min(cosines) if cosines else ''} "
+                f"| {data['max_memory_pressure']} |"
+            )
+        lines.append("")
+    if "concurrency" in run:
+        lines += [
+            "## Three models at once (items/s)",
+            "",
+            "| setting | clip_image | wd14 | tagger | peak MB | pressure |",
+            "|---|---|---|---|---|---|",
+        ]
+        for name, data in run["concurrency"].items():
+            if "items_per_s" not in data:
+                lines.append(f"| {name} | {_one_line(data)[:90]} |||||")
+                continue
+            rate = data["items_per_s"]
+            lines.append(
+                f"| {name} | {rate['clip_image']} | {rate['wd14']} | {rate['tagger']} "
+                f"| {data['mb_peak']} | {data['max_memory_pressure']} |"
+            )
+        lines.append("")
+    decode = run.get("decode")
+    if decode:
+        lines += ["## Decoding", ""]
+        if "formats" in decode:
+            lines += [
+                f"{decode['pictures']} pictures, {decode['megapixels']} MP.",
+                "",
+                "| format | Pillow ms | libpixlstash ms |",
+                "|---|---|---|",
+            ]
+            for fmt, data in decode["formats"].items():
+                lines.append(
+                    f"| {fmt} | {data.get('pillow_ms', data.get('skipped', data.get('error')))} "
+                    f"| {data.get('libpixlstash_ms', '')} |"
+                )
+            lines += ["", "Embedding preparation, ms per picture:", ""]
+            for name, value in decode.get("clip_prepare_per_picture", {}).items():
+                lines.append(f"- {name}: {value}")
+        else:
+            lines.append(_one_line(decode))
+        lines.append("")
+    if "app" in run:
+        lines += ["## App services", "", "```", json.dumps(run["app"], indent=1), "```"]
+    return "\n".join(lines) + "\n"
+
+
+if __name__ == "__main__":
+    main()
