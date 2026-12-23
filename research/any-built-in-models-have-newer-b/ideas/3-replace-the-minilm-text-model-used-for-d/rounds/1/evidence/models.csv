@@ -1,0 +1,11 @@
+model,repo,licence,year,params_m,weights_mb,dim,query_ms_cpu,doc_ms_cpu,doc_ms_mps
+all-MiniLM-L6-v2 (current),sentence-transformers/all-MiniLM-L6-v2,Apache-2.0,2021,22.7,90.9,384,12.22,7.57,2.47
+all-MiniLM-L12-v2,sentence-transformers/all-MiniLM-L12-v2,Apache-2.0,2021,33.4,133.5,384,24.72,12.91,4.77
+snowflake-arctic-embed-xs,Snowflake/snowflake-arctic-embed-xs,Apache-2.0,2024,22.6,90.3,384,14.1,6.61,2.47
+snowflake-arctic-embed-s,Snowflake/snowflake-arctic-embed-s,Apache-2.0,2024,33.2,132.9,384,25.0,16.92,4.73
+mxbai-embed-xsmall-v1,mixedbread-ai/mxbai-embed-xsmall-v1,Apache-2.0,2024,24.1,48.2,384,8.76,36.06,2.74
+granite-embedding-30m-english,ibm-granite/granite-embedding-30m-english,Apache-2.0,2024,30.3,60.6,384,13.59,63.39,4.59
+bge-small-en-v1.5,BAAI/bge-small-en-v1.5,MIT,2023,33.4,133.5,384,28.19,22.63,4.82
+gte-small,thenlper/gte-small,MIT,2023,33.4,66.7,384,42.2,119.11,4.23
+e5-small-v2,intfloat/e5-small-v2,MIT,2023,33.4,133.5,384,51.3,21.44,4.85
+"bge-base-en-v1.5 (ref, 110M)",BAAI/bge-base-en-v1.5,MIT,2023,109.5,438.0,768,205.21,620.18,33.78
