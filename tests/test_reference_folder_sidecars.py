@@ -231,6 +231,24 @@ def test_write_sidecar_keeps_a_caption_access_list(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file groups")
+def test_write_sidecar_keeps_the_group_of_a_caption(tmp_path):
+    """Wrong if a caption shared through its group ends up in another group: the
+    people it was shared with can no longer read it, and others can."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    others = [gid for gid in os.getgroups() if gid != caption.stat().st_gid]
+    if not others:
+        pytest.skip("this user is in one group only")
+    os.chown(caption, -1, others[0])
+    caption.chmod(0o640)
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+
+    after = caption.stat()
+    assert (after.st_gid, stat.S_IMODE(after.st_mode)) == (others[0], 0o640)
+
+
 def test_write_sidecar_gives_an_emptied_caption_a_new_time(tmp_path):
     """Wrong if a caption that loses its last tag keeps its old modification
     time, so a backup or another tool misses the change."""

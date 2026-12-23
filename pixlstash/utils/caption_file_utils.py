@@ -810,6 +810,14 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
                 fh.write(content)
             if keep:
                 try:
+                    # Its group first: the mode says what that group may do.
+                    os.chown(tmp_path, -1, os.stat(path).st_gid)
+                except OSError as exc:
+                    # Only a member may give a file to a group.
+                    logger.warning(
+                        "Could not keep the group of caption file %s: %s", path, exc
+                    )
+                try:
                     # The mode, and on Linux the access list with it.
                     shutil.copystat(path, tmp_path)
                 except OSError as exc:
