@@ -899,7 +899,7 @@ Public guest scoring and shared-link endpoints.
 | PUT    | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Save a person's body freckles on a picture                    |
 | DELETE | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Delete a person's body freckles on a picture                  |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
-| POST   | /api/v1/pictures/{picture_id}/skin-detail/redraw                              | characters      | Draw a skin-detail result again, in place, from its original  |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/versions                            | characters      | The pictures in a stack made from the same original           |
 | GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
 | GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
 | POST   | /api/v1/projects                                                              | projects        | Create a project                                              |
@@ -1992,29 +1992,43 @@ combined, 0 pixels different.
   tint and edge (`soft_variation`, seeded by each mark's seed). Moles are drawn as before. A blemish layer saved
   without the block passes `check_layer` and draws its old bytes; setting its Light angle (the editor sends it on
   every save) gives it today's block, so an old layer opened and saved unchanged is re-lit.
-- **Freckles sit where real faces have them** (the freckle rule's `measured` entry). 18,000 freckles were measured on
-  34 openly licensed photos of 24 people: each found by a black top-hat on the skin's lightness, placed on the face
+- **Freckles sit where real faces have them** (the freckle rule's `measured` entry). 44,288 freckles were measured on
+  100 openly licensed photos of 87 people: each found by a black top-hat on the skin's lightness, placed on the face
   map through the fitted mesh and sized on the skin. Their density, relative to each face's mean, is stored as 35
   circular-harmonic coefficients around the nose tip (`layers.density_weight`; held at its value past `hold_mm`, 75
   mm, where the photos had no skin), and it replaces the centre rule's Gaussian as the program freckles' weight
-  (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
-  log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
-  shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
+  (`face_weight`). Each cos(m theta) term is scaled by rho^m, rho = r / sqrt(r^2 + `regular_mm`^2), so it fades to
+  nothing at the tip. Without it the terms kept their full size there: one point read 1.4 of the mean sideways and
+  -6.7 straight down, so the nose ball and the underside sat on the 0.1 floor and were drawn bare. Within 25 mm of
+  the tip the coefficients follow the measured field around it, not the nose's own parts, so the nose fills smoothly
+  from its surroundings; past 30 mm the field moved under 1 %. Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
+  log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial spreads
+  its freckles evenly over the nose's parts, the freckle map's dots are placed by the same density (`build.placement`, program v8, which also leaves out the darkest 5 % of its dots), and new layers
   take Subtle's Size 0.31-1.15 mm, Darkness 0.0115-0.127 and Colour 0.47-1.8 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
+  A layer saved with the nose's own rules (`nose_fit`, `underside`, `nose_scatter.part_share`) is rewritten to
+  today's shape by migration `0172`, which keeps its `by_skin` and gives it today's density; its map file stays as
+  it was built.
   The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
   lip, is its own part (`underside`). It once fell in the nostrils' cut-out, so neither the map nor the program
   freckles drew there and the photos' freckles there were thrown away. The mesh's nostrils are not exact, so the
   openings are found on the picture instead: `layers.fade_in_nostrils`, run by `apply.draw_face` on every combined
   stack, blends each layer's change back to the picture where the bottom of the nose is far darker than the skin
   round it (L* under `NOSTRIL_FADE` dark..light of a grey closing wider than a nostril). A broad shadow or a crease,
-  only a little darker, keeps the layer, and where no opening shows nothing is spared. Measured again with only the openings masked it holds 0.41 of a face's mean density; the nose
-  dial's share is `layers.UNDERSIDE_SHARE` (0.32 of the outer cheek), a code value saved layers take too.
-  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full), are drawn from a photo of intense freckles.
-  Full was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
+  only a little darker, keeps the layer, and where no opening shows nothing is spared. Like every part, it takes the
+  measured density.
+  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Rich), are drawn from a photo of intense freckles.
+  Rich was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
   a freckle's colour as well as its darkening: the study's detector saw darkening only and missed the faint orange
   freckles, so presets fitted to its numbers came out dark and colourless. The fit matched sizes, strength and how
-  much strength varies; the sizes and darkness were then set by eye. Medium is the same look at Amount 12; Subtle
+  much strength varies; the sizes and darkness were then set by eye. With the map's halo it showed 4.4 freckles per
+  cm2 against the photo's 5.9. More Amount did not close the gap: three quarters of its program freckles were
+  under the 6 % darkening a spot needs to show. Its darkness range starts at 2.9 % instead of 1.45 %, which
+  gives 6.0 per cm2 at Amount 40. It was then set against Erin's photo on the light its found freckles take at
+  7 px/mm and the freckles found at 3 to 8 px/mm. Its darkness range now ends at 22 % instead of 12.1 %, so its
+  darkest tenth take more than 34 % of the light (hers 36 %, the median 21 % for both). Darker freckles are found
+  more often, so it draws at Amount 23, 1 to 10 % above her at every resolution. Its colour range is 20 % narrower
+  about the same middle (0.82 to 2.31), as the darker freckles showed a spread from grey to red. It was called Full, which read as the slider's top. Medium is the same look at Amount 12; Subtle
   is halfway from the earlier Subtle to Medium. None clumps (Uneven 0): the clumping drew a repeating pattern of
   patches. Subtle is the default of a new layer. `GET .../skin-detail` gives them in
   `limits.freckle_presets`; the editor shows them as buttons with
@@ -2039,14 +2053,27 @@ combined, 0 pixels different.
   divided by its own mean over `spread_mm` so freckles bunch within a few mm without leaving the measured density.
   The field covers the padded map, so clumps carry on past the mesh, and is made once per seed and setting.
   A layer saved without either entry draws as before it; changing it pins both (`pin_freckle_rule`).
+- **The stored map's freckles have a halo** (`layers.map_halo`, code values `HALO_WIDTH` 1.8, `HALO_DEPTH` 0.4,
+  `HALO_COLOUR` 2.0, so saved layers change too). Real freckles fade out over a wider, fainter, browner rim than ours
+  had. Each map freckle gets a copy 1.8 x as wide, 0.4 x as dark and 2 x as coloured, and the darker of the two is
+  drawn. It is one blur over the thinned map (about 0.06 s a face), not a second stamp per freckle: blurring a round
+  freckle of sd s0 by s0 x sqrt(1.8^2 - 1) widens it 1.8 x, so the blur x 0.4 x 1.8^2 is the halo. Fitted on two
+  photos' radial profiles of darkening and b*, it cut the profile error from 0.112 to 0.084 and from 0.164 to 0.101.
+  Program freckles take none: there it added nothing measurable, and on their many faint ones it drew an orange haze.
 - **Face freckles land on all the face's skin** (`layers.face_ground`): every part and the rest of the skin. The
   upper eyelids, between brow and eye, belong to no part; freckles stopped at the parts' edges there, a bare band
   under the brows and a hard line round the eyes. The measured density decides how many land where.
 - **Freckles are not cut away round the mesh's brows** (`skin_map.FRECKLE_CUT`, `freckle_skin`): the mesh's brow
   outline is wider than a real brow and sits off it, and freckles stopped in a bare band about 3 mm round the
   brows. The face freckles' ground, the haze and the outer freckles' reach (`map_weight(FRECKLE_CUT)`) now cut
-  only the eyes and lips; the face parser keeps freckles off the brow hair itself. Moles and blemishes keep the
-  full cut (`skin_mask()`), and so does `build.generate`, so stored maps stay byte for byte.
+  only the eyes and the mouth opening; the face parser keeps freckles off the brow hair itself. Moles and
+  blemishes keep the full cut (`skin_mask()`), and so does `build.generate`, so stored maps stay byte for byte.
+- **Freckles reach onto the lips** (`skin_map.LOOPS["mouth"]`, `NOT_SKIN_CLASSES`): on freckled faces the spots
+  run up to the lip line and some lie on the lips, and a cut along the outer lip outline left a bare ring round
+  the mouth. `FRECKLE_CUT` cuts the `mouth` loop (the lips' inner edge) instead of `lips`, and the parser's lip
+  classes (12, 13) are no longer in `NOT_SKIN_CLASSES`; its mouth class (11, teeth and tongue) still is. The
+  `mouth` loop lies inside `lips`, so the full cut is unchanged. The lips take a small share of a face's pool:
+  over 200 seeds the nose tip's density fell from 0.60 to 0.53 of the inner cheek's.
 - **Freckles carry on under the brows** (`layers.fade_on_brow_hair`, `BROW_FADE`): the face parser's brow classes
   are no longer in `NOT_SKIN_CLASSES`. Over each brow (its mesh outline widened by `pad` x the face's width) a
   pixel keeps the layer's change by its L* against the skin's round the brow (a grey closing over `span` x the
@@ -2056,14 +2083,12 @@ combined, 0 pixels different.
 - **Below Full, freckles appear in a plain random order** (`layers._reveal_order`). The pool is scattered by the
   measured density; a weighted reveal order counted it again, so below the pool's end sparse parts got about the
   density squared (the nose wings 0.13 of the face's mean at Medium against the measured 0.41, the lower nose bare).
-  A layer saved before the measured entry keeps the weighted order its centre rule was tuned with. The underside
-  of the nose is set to its measured 0.41 of the face's mean (`NOSE_DENSITY`; the density's smooth fit gave 0.35),
-  blended into its neighbours over `NOSE_DENSITY_BLEND` map px.
+  A layer saved before the measured entry keeps the weighted order its centre rule was tuned with.
 - **A program freckle's size and darkness are log-normal** (`layers._size_at`, `_depth_at`), as real freckles' are
   (a photo of intense freckles: log-normal above the detector's cut, KS 0.033 for strength; a normal does not fit):
-  many small, faint ones and a few larger, stronger ones. The slider ends are the 5th and 95th percentiles; a few
-  freckles are darker than the top Darkness end (none past the slider's top), and sizes are drawn only up to the
-  top Size end (`SIZE_TOP_SHARE`), as the few past it read as splats. A layer saved before the measured entry draws
+  many small, faint ones and a few larger, stronger ones. The slider ends are the 5th and 95th percentiles, and
+  both are drawn only up to the top end (`SIZE_TOP_SHARE`, and the rule's `depth_top` for darkness): the few past it
+  read as splats, or stood out far darker than any other. A layer saved before `depth_top` keeps its dark ones. A layer saved before the measured entry draws
   evenly between the ends, as it did. The rule's stored `size_t` skew is no longer read.
 - **Program freckles are stamped in batches** (`layers._stamp_many`). Their ellipses are worked out for all of
   them at once (`_picture_ellipses`), then each batch of one window size gets its coverage, outline, blur (a
@@ -2078,12 +2103,27 @@ combined, 0 pixels different.
   dL*. Real freckles (34 photos, against the skin next to them) gain chroma at about 0.56 per unit of darkening
   while faint and 0.35 at their darkest; without the knee the darkest of ours were the most saturated, and read
   red. The colour swatches use the same knee.
+- **The nose has no rules of its own.** Freckles on the nose follow the measured density, as on every other part;
+  only what is not skin (nostril openings, brow hair, the mouth) is spared. The nose dial scatters its freckles evenly
+  over its parts. `by_skin` lets the map darken in proportion to the skin under it, as the program freckles do
+  (`layers.by_skin_light`): a fixed L* step faded on a bright nose. The map's dots are placed per cm2 of skin, not per
+  map pixel, which holds twice a cheek's skin on the nose tip.
+- **Freckles gain less colour on darker skin** (the freckle rule's `tone` entry). On the study's faces and six more
+  with darker skin, freckles gained the same colour per unit of darkening from about L* 55 up, and less and less
+  below it, down to none at 40; their size and darkness did not change with the skin. The entry holds the share of the
+  dial's tint at five base tones, linear between them (`layers.tone_colour`), and scales the program freckles, the
+  map's tint, the haze and the body freckles alike. The tone is the median L* of the face's skin
+  (`layers.face_tone`), read by `apply.freckle_tone` from the picture before anyone's layers were drawn on it
+  (`apply(original=...)`) and kept in the draw cache per picture, face and rule. So it is measured once for a picture
+  being edited: a slider move, or another person's freckles in the same picture, does not measure it again. A layer
+  saved without the entry draws the same tint on every skin; changing it pins the entry.
 - **Freckles gather toward the middle of the face** (the freckle rule's `centre` entry, research idea 64). The
   program freckles outside the nose dial come from one pool of `pool_f` x the full face's count, scattered over every
   face part by skin area x w, where w is a Gaussian of the distance from the nose's middle (vertex 197; 40 mm
   sideways, 90 mm up and down). The pool is put in a weighted random order (Efraimidis-Spirakis), and an amount takes
   as many from its front as `face_scatter`'s fixed counts would: the same number of freckles, and a higher amount
-  keeps every lower amount's freckles where they were. Edge over centre density goes 0.63, 0.54, 0.48 at amounts
+  keeps every lower amount's freckles where they were. The pools are scattered once and kept
+  (`_centre_pool`, by seeds, rule, size and uneven): the amount, strength, colour and edges take from the same ones. Edge over centre density goes 0.63, 0.54, 0.48 at amounts
   0.47, 0.9, 1.5 (`face_scatter` gave 0.85, 0.98, 1.14; real freckled faces about 0.43). The stored map's own dots are
   not moved.
 - **Freckles fade into the character's hairline** (the rule's `hairline` entry, research idea 66).
@@ -2111,7 +2151,24 @@ combined, 0 pixels different.
   comes from `skin_detail/face_parser.py`: facexlib's BiSeNet face parser (CelebAMask-HQ, classes 17 hair and 18
   hat; architecture vendored, Apache-2.0), run on the CPU on a square of 2.4 x the face's height scaled to 512 px.
   Its 53 MB weights are a declared built-in engine (`face-parser-bisenet`), downloaded from facexlib's release on
-  first use, checked against their SHA-256 before they are renamed into place, and loaded with `weights_only`. A
+  first use and checked against their SHA-256 before they are renamed into place. They are in torch's format from
+  before 1.6, which `torch.load(weights_only=True)` no longer reads (torch 2.16 refuses it), so
+  `utils/torch_checkpoint.read_state_dict` reads them into numpy arrays, handed to the network as tensors. Its
+  unpickler resolves only the names a state dict of tensors uses (`collections.OrderedDict`, torch's tensor and
+  parameter rebuild functions, the `torch.*Storage` classes), so a file that names any other function is refused
+  before it runs, as `weights_only` refused it. It runs the pickles through Python's pure-Python unpickler so that
+  `BUILD` can be refused (only a state dict's `_metadata` is let through, and dropped), and refuses extension codes
+  (copyreg's cache of them is shared by the process and skips `find_class`) and the buffer opcodes (`BYTEARRAY8`
+  makes its bytearray at the length the file names before reading a byte). A tensor is built only on a storage the
+  file holds, never on another tensor (a 2-D array's slices count rows, and the bounds check counts elements), and
+  never with more elements than its storage. All the tensors together may copy out at most twice the bytes their
+  storages hold (two names may share one, as tied weights do), so a small file cannot repeat one storage into a
+  large dict. A compressed archive entry is refused before any entry is read, and a legacy storage that names more
+  bytes than the file has left is refused before it is read. Every refusal, a damaged archive and a pickle nested
+  too deep, a cut-off opcode and a request for more memory than there is included, is raised as `CheckpointError`, a
+  `ValueError`. `_net()` opens the parser's file without waiting and reads it only if the open file is a regular
+  file (so a pipe swapped in after a check by path cannot hang it), and at most `PARSER_MAX_BYTES` plus one byte. `tests/regression/torch_checkpoints/`
+  holds files torch wrote, in both formats. A
   failed download (offline) skips the face with a plain reason, like any other face that cannot be drawn, and is
   not tried again for `RETRY_AFTER_FAILURE_S` (5 minutes). Only the part of the parser's square inside the picture
   is scaled, both ways, so a large face costs no more memory than its picture. `apply.parse_hair` imports the parser (and torch) only
@@ -2121,6 +2178,27 @@ combined, 0 pixels different.
   research parser's; at the hair 1-4 % of the lower forehead's density is left; darkened pixels on hair go from
   2,600-204,000 a face to none. A layer saved before either entry draws byte for byte as before (the same 7 faces at
   amounts 0.47 and 1.5).
+- **Every layer is as soft as the face** (`colour.edge_sigma`, `layers.blur_to_face`). The face's blur is the
+  re-blur gradient ratio at its strongest edges (Zhuo & Sim 2011, the rule's `face_blur` numbers), read per edge
+  direction (`EDGE_BINS` 4): an edge shows only the blur across it, so read over all edges at once a motion blur's
+  sharp edges along the motion set the reading, and a face smeared by several px read about 1.4 px. The face's
+  blur is the round blur with the mean variance over the directions (two perpendicular directions add up to the
+  blur's trace). A direction that reads over `BLUR_LEVEL_LIMITS` or has too few edges is read again on a
+  `cv2.pyrDown` copy and keeps the larger reading, converted by `BLUR_LEVEL_FLOOR` (fitted on Gaussian blurs of
+  five sharp faces). On sharp faces blurred by Gaussian, motion and disc kernels the reading's log is within
+  about -0.3 and +0.5 of the true blur's (pooled, motion blurs of 13 px and more read under a third of it); sharp
+  faces read about as before. These are code values, so saved layers change too. A freckle's colour fields
+  (chroma, hue, colour) are blurred with its darkness, weighted by it, so on a blurred face the colour no longer
+  stops in a hard ring at the freckle's unblurred outline.
+- **A picture without colour gets none** (`apply.picture_grey`, `colour.tint_spread`, `colour.keep_colour`). On a
+  black and white photo the freckles drew brown. The crop the layers are drawn on (of the picture before anything
+  was drawn on it) is grey when its pixels' (a*, b*) stray less than `GREY_SPREAD` (3, the 95th percentile of the
+  distance from their median) and that median's chroma is under `GREY_TINT` (6). Colour photos stray 12 to 41;
+  black and white ones 0, also as JPEGs. On a grey picture `draw_face` gives every changed pixel back its own a*
+  and b*, so every layer (freckles, moles, blemishes) changes lightness only, and a grey pixel stays exactly grey;
+  body freckles (`paint.draw_filled(grey=)`) do the same. The crop, not the whole picture, so a coloured logo on a
+  black and white photo does not count. A sepia of chroma 12 is a colour and gets coloured freckles. Measured
+  once per picture and face, and cached like the tone.
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles 0-1.5, blemishes 0-1, and
   mole darkness 0.40-0.85. `apply.check_strength` rejects values outside those ranges.
 - **Combining** (`apply.compose`): every layer is drawn alone on the untouched picture and the log ratios
@@ -2185,7 +2263,7 @@ combined, 0 pixels different.
   `POST .../layers` with `kind: "freckles"` and an optional `seed` makes the map on the CPU in about a
   second, inside the request, and answers 201 like the other kinds. No picture, no ComfyUI and no image
   model take part. The generator places Gaussian pigment dots and banded skin grain by a 12 x 12 placement
-  grid, colours them, and applies the high-pass and soft cap a model-made map had. Below the map's own amount (`map_amount`), `layers.thin_map` drops dots at random and fades the fine specks between them by the same share, so amount 0 draws nothing from the map. The specks once stayed at full strength (a crust at amount 0); removed outright, the freckles left were all one size and depth. Only the map's darkening is drawn (`draw_freckles` zeroes every pixel whose dL* is positive): the map is high-passed, and its lighter half drew as pale flecks between the freckles. Every freckle layer is then kept off what the face parser calls not skin (`layers.NOT_SKIN_CLASSES`: background, hair, hat, brows, eyes, glasses, lips, mouth, clothes, jewellery), feathered by `SKIN_FEATHER`: on a turned face the mesh hangs past the cheek onto the background. So every freckle layer now loads the parser, not only one with a hairline rule. The size dial grows a freckle by at most `MAX_GROWTH` (2x), a code limit that holds for saved layers too. Each program freckle has its own look (`layers.freckle_look`): a lopsided outline of 12 harmonics, an edge frayed by fractal noise and softened by its size, a mottled depth, and its own colour strength and hue (`colour_fields`, read per pixel by `colour.apply_drop`). Sizes are drawn log-uniformly within the rule's `d250`, so most are small. These are code, so saved layers change too; their stored size and depth ranges do not. A freckle layer may also hold three two-ended sliders (`layers.FRECKLE_RANGES`): `sizes_mm`, `darkness` and `colours`, each `[low, high]`. Each program freckle takes its own size (log-uniformly), darkness and colour between the ends; `ranged_rule` puts the first two in place of the rule's `d250` and `depth`, and `sizes_mm` turns the size dial off. New layers get the default ends. `GET .../skin-detail` gives their limits as `[min, max, [low, high]]`, a layer's view gives its ends (for one saved without them, the ends it draws between today: `freckle_ranges`), and `PATCH .../layers/{id}` and the preview's draft take them. The editor shows them as two-ended sliders in place of the single Size and Colour dials. Its numbers are
+  grid, colours them, and applies the high-pass and soft cap a model-made map had. Below the map's own amount (`map_amount`), `layers.thin_map` drops dots at random and fades the fine specks between them by the same share, so amount 0 draws nothing from the map. The specks once stayed at full strength (a crust at amount 0); removed outright, the freckles left were all one size and depth. Only the map's darkening is drawn (`draw_freckles` zeroes every pixel whose dL* is positive): the map is high-passed, and its lighter half drew as pale flecks between the freckles. Every freckle layer is then kept off what the face parser calls not skin (`layers.NOT_SKIN_CLASSES`: background, hair, hat, eyes, glasses, the inside of the mouth, clothes, jewellery), feathered by `SKIN_FEATHER`: on a turned face the mesh hangs past the cheek onto the background. So every freckle layer now loads the parser, not only one with a hairline rule. The size dial grows a freckle by at most `MAX_GROWTH` (2x), a code limit that holds for saved layers too. Each program freckle has its own look (`layers.freckle_look`): a lopsided outline of 12 harmonics, an edge frayed by fractal noise and softened by its size, a mottled depth, and its own colour strength and hue (`colour_fields`, read per pixel by `colour.apply_drop`). Sizes are drawn log-uniformly within the rule's `d250`, so most are small. These are code, so saved layers change too; their stored size and depth ranges do not. A freckle layer may also hold three two-ended sliders (`layers.FRECKLE_RANGES`): `sizes_mm`, `darkness` and `colours`, each `[low, high]`. Each program freckle takes its own size (log-uniformly), darkness and colour between the ends; `ranged_rule` puts the first two in place of the rule's `d250` and `depth`, and `sizes_mm` turns the size dial off. New layers get the default ends. `GET .../skin-detail` gives their limits as `[min, max, [low, high]]`, a layer's view gives its ends (for one saved without them, the ends it draws between today: `freckle_ranges`), and `PATCH .../layers/{id}` and the preview's draft take them. The editor shows them as two-ended sliders in place of the single Size and Colour dials. Its numbers are
   `data/skin_detail/freckle_program.json`, set once against a model-made map (its placement grid, since v6, is the
   freckle density measured on real faces); the same seed gives the same
   bytes. The port was checked byte-identical to the research generator for one seed. The
@@ -2222,38 +2300,32 @@ combined, 0 pixels different.
   the picture. `_stack` leaves those out, for the plugin and the preview alike, unless the person's choice has
   `reapply: true`. A run that leaves every layer out returns the picture unchanged, so no new picture is made.
   The preview answers `X-Skin-Detail-Applied`, the named people's applied layer ids, comma-separated.
-- **A run draws on the original and replaces its earlier result** (`skin_detail_render`, migration 0167, PK
+- **A run draws on the original and keeps every earlier result** (`skin_detail_render`, migration 0167, PK
   `picture_id`, `original_id` indexed, both foreign keys to `picture` with CASCADE and the 0155 triggers;
   `db_models/skin_detail_render.py`). `POST /pictures/plugins/skin_detail` swaps each picture id for its original
   (`originals_of`: the picture a result was drawn on, unless that picture is in the Scrapheap) before the scope
-  guard, so the guard checks the picture that is read. After the run, `take_over_renders` records each new output
-  against its original and returns the original's other results that are not in the Scrapheap, and the route moves
-  them there with `scrapheap_pictures` (one undoable move, locked sets skipped) and answers them as
-  `replaced_picture_ids`. Nothing is replaced when the run left the original unchanged, or when its output is an
-  existing picture that is not one of that original's results; a scoped token's run keeps an earlier result outside
-  its scope. So a layer hidden or changed since the result was made is gone from, or changed on, the new result,
-  instead of being drawn over the old marks. Only the plugin run is redirected: the preview and the face map draw
+  guard, so the guard checks the picture that is read. After the run, `record_renders` records each new output
+  against its original. So a layer hidden or changed since a result was made is gone from, or changed on, the new
+  result, instead of being drawn over the old marks. Nothing is moved to the Scrapheap by a run: only the person
+  decides which versions go. Only the plugin run is redirected: the preview and the face map draw
   the picture in their path, and the client sends them the original. `GET /pictures/{picture_id}/skin-detail/original`
   (picture-scoped) answers `{original_id, format, people}`, all null for a picture that is not a result; the id goes
   through `narrow_cross_object_ids`, so a token that cannot see the original reads null. The new result copies the
-  original's sets and projects like any plugin output; what the user changed on the earlier result stays with it
-  in the Scrapheap. A run with `replace: false` (Apply as a new picture, to keep another copy) records its result
-  and replaces nothing.
-- **A result stays live.** `take_over_renders` keeps the run's `people` parameter with each result
-  (`skin_detail_render.people_json`, migration 0170, nullable), and `original` answers it (never to a resource-scoped token), so the Edit tab shows
-  the result's own sets, hidden layers and body freckles. `POST /pictures/{picture_id}/skin-detail/redraw` (owner only;
-  `redraw_result`) draws a result again from its original with the request's people and writes over the result's
-  own file (the same picture id, the same path and format, through a temporary file and `os.replace`), its
-  thumbnail and crop, its `pixel_sha` (the full sha, the perceptual hash and the colour shares are cleared for their
-  finders), its `skin_detail_applied` rows and its kept people, and announces `updated` with `fields: ["pixels"]`.
-  An empty `people` gives back the original's pixels. A result in a locked set is refused (423), a reference-folder
-  result or one of another format is refused (422) with "apply as a new picture instead". Its tags, scores and
-  embeddings are not recomputed: the change is skin marks on the same picture.
+  original's sets and projects like any plugin output.
+- **A result's file never changes.** `record_renders` keeps the run's `people` parameter with each result
+  (`skin_detail_render.people_json`, migration 0170, nullable), and `original` answers it (never to a resource-scoped
+  token), so the Edit tab shows the result's own sets, hidden layers and body freckles. A change there is a preview
+  drawn on the original until Apply makes another picture.
+- **Versions** (`versions_view`, `GET /pictures/{picture_id}/skin-detail/versions`, picture-scoped): the pictures in
+  the picture's stack made from the same original, as `{original_id, stack_id, versions: [{picture_id}]}`.
+  The original comes first (left out when it is in the Scrapheap), then the results in the order they were made.
+  A picture outside a stack has none, and a resource-scoped token is told of none: the stack may hold pictures outside
+  its scope.
 - **Body freckles** (`skin_detail/paint.py`, `skin_detail_paint`, migration 0170: PK `picture_id` and
   `character_id`, `layer_id` SET NULL, the 0155 triggers). The body has no landmarks, so its freckles belong to one
   picture: a person's area on it is a Mark where selection (`selection_json`, the `services/edit_selection.py`
   document), saved with `PUT`/`GET`/`DELETE /pictures/{picture_id}/skin-detail/paint[/{character_id}]` against the
-  original. A people entry's `paint: {layer_id, selection}` fills it on a preview, a run or a redraw
+  original. A people entry's `paint: {layer_id, selection}` fills it on a preview or a run
   (`draw_people` after the person's set, `_painted`): the selection's mask (`render_mask`) times `body_skin` (the
   face skin's colour range: its lightness span, widened by `BODY_SHADE_MARGIN` below for shade and
   `BODY_LIGHT_MARGIN` above, and at each lightness the hue the face has there, within `BODY_HUE_D2`), filled at
@@ -2265,7 +2337,7 @@ combined, 0 pixels different.
 - **Detail face, then the skin detail again.** A workflow run's `skin_detail` (the people spec, JSON) is handed
   to `_process_comfyui_outputs`, which calls `then_on_outputs` once a kept run's pictures are imported: each
   output of the source's size gets the source's face rows (`_copy_source_faces`; the outputs' own faces are not
-  found yet) and a skin-detail result over it, through the plugin and `take_over_renders(replace=False)`, so the
+  found yet) and a skin-detail result over it, through the plugin and `record_renders`, so the
   detailed face is the picture underneath and its freckles stay live. An output of another size is left as it is,
   and a failure is logged without failing the run. The client runs Detail face on the original of a result, so
   the face is detailed without its freckles.
@@ -2941,14 +3013,27 @@ and on the reads named in the list below:
   and its file is kept and recorded as kept. Library originals are not hashed.
   The check is sampled, so it stops a row from naming a different file; it is
   not a proof against a crafted file that matches the sampled bytes.
-- **Containment judges the stored path, not where a link points.** The
+- **For the owner, containment judges the stored path, not where a link
+  points; for a share link's recipient, it judges where the links lead.** The
   original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
   after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
   (`image_root` plus the validated reference roots), with the same 404 as a
   missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
   the stored path is normalised but no symlink in it is followed, and the roots
   are accepted in both their spelled and resolved forms. So a symlink the owner
-  made, inside or outside the library, is served through the link. The serve
+  made, inside or outside the library, is served to the owner through the link.
+  A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
+  set, character or project: `filter_helpers.is_resource_scoped_request`) is
+  sent an original only through `Vault.open_contained_picture`: with every link
+  in it resolved, the path must lie inside one of those roots (a reference
+  picture inside a reference folder that does not hold `image_root`), each
+  resolved too, and
+  `path_utils.open_within` opens it, so a link swapped in after the
+  check fails the open. The bytes sent come from that handle: on
+  `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
+  in the zip export, which copies each picture from it into the export's
+  private folder and leaves out one it refuses. A link that stays inside those
+  roots is served to the recipient as its target. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
   and root scans index such links as they did before this change. What keeps the
@@ -2961,7 +3046,16 @@ and on the reads named in the list below:
   the thumbnail, storyboard, waveform and video-copy routes, the zip and
   folder export, the copy into another library, the pictures an image plugin
   runs on and the location views' reads. The original-file route keeps its
-  own 503 for an unreadable list.
+  own 503 for an unreadable list. The routes a share link's recipient can
+  reach that build something from the file (thumbnail, storyboard, waveform,
+  video copy, set card, character face crop, anomaly crop, picture metadata,
+  ComfyUI workflow and recipe, and the LoRA list of `/pictures/workflows`)
+  take the path from `routes/_helpers.picture_path_for`. For the recipient it
+  answers `Vault.contained_picture_path`, which is also `None` when a link in
+  the path leads outside every resolved root (for a reference picture, every
+  reference folder that does not hold `image_root`). Those routes then read the file
+  by path, so the check and the read are two steps; what they send is built
+  from the file, never the file itself.
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
@@ -3012,6 +3106,15 @@ and on the reads named in the list below:
   path `Vault.library_picture_path` would give, against the library folders
   read once before its database sessions: a picture outside them is skipped,
   and a folder list that cannot be read answers 503.
+- **Overlap guards compare plain Windows spellings.** Windows' `realpath`
+  keeps a `\\?\` or `\\.\` prefix the owner typed, and `commonpath` reads
+  `\\?\C:` as another drive than `C:`. So a watch folder typed as
+  `\\?\C:\<library folder>` was "not within" the library, and the #1223
+  guard let it through with delete-after-import. `path_is_within`, the hub's
+  `_is_within` (`overlapping`, `refuse_overlapping_watch_or_reference_folder`)
+  and `bootstrap._folders_overlap` now compare `path_utils.plain_path` of both
+  sides, which strips the prefix before a drive or a UNC share and keeps a
+  volume GUID or device path, which has no plain spelling. A no-op off Windows.
 - **Sidecar write-backs** funnel through `caption_file_utils.writeback_path`,
   which only honours a recorded `tags_file`/`description_file` value that is
   exactly the image stem plus a safe suffix, so a fabricated column cannot
@@ -5694,6 +5797,11 @@ locked: `create_private_file` (`CreateFileW`, `CREATE_NEW`,
 whose DACL is *protected* (nothing inherited) and grants full control to this
 account, `SYSTEM` and `BUILTIN\Administrators` only, `(OI)(CI)` on folders.
 There is no instant at which the object carries its folder's permissions.
+If that DACL cannot be built, the object is created with its folder's
+permissions and a warning is logged, except with `strict=True`: then nothing
+is created and `PermissionError` is raised. A library backup and the hub a
+restore stages use strict mode, because both carry the hub's credentials. A
+volume that keeps no permissions (FAT32, exFAT) is not refused either way.
 Every path reaching `os.open`/`mkdir` there (and the guard's inode pin) first
 goes through `_safe_resolved_path`: the directory resolved with `realpath`,
 then `fullmatch` against `[^\x00\n]+` - the repository's CodeQL-recognised
@@ -5815,7 +5923,7 @@ go through it.
   the switch's schema-revision check (`library_switch_service.assert_vault_not_newer`,
   followed by a guarded open), backup's snapshot-scrub count and the snapshot
   `VACUUM INTO` (both on a vault this process already opened through the
-  guard), and restore's `BEGIN IMMEDIATE` lock probe on the hub (reads no rows).
+  guard), and restore's exclusive-lock probe on the hub (reads no rows).
 - **Over-reporting.** The conservative readings above can name an account
   that cannot in fact write; a logon-session SID (`S-1-5-5-x-y`) is reported as
   another account.
@@ -5917,7 +6025,8 @@ switch and, through `_close_active_vault`, on shutdown (Python's executor exit
 hook would otherwise still run queued jobs). A failed job is reported once as `failed`, then
 forgotten. Where the files go: the Scrapheap keeps a copy; the permanent purge
 (`scrapheap_service.remove_picture_files`) deletes the file where it deletes the
-thumbnail. Every other path that deletes a picture row (start-up missing-file
+thumbnail, or, when another picture still names the original,
+`purge_scrapheap_pictures` deletes it alone. Every other path that deletes a picture row (start-up missing-file
 cleanup, removing a reference folder, its scan, a full restore) drops the row
 by cascade and leaves the file, and the start-up
 `_sweep_video_copies` (`maintenance.py`) removes every `<id>.mp4` no row owns
@@ -7044,7 +7153,7 @@ All snapshot routes require `auth.require_unscoped_owner` — scoped tokens are 
 `deleted_file_log` (`db_models/deleted_file_log.py`) is not a block-list that hides files forever — it is the record *restore* consults so it never resurrects content the user permanently deleted. A row keys on `path_sha` (SHA-256 of the picture's vault/absolute path — never cleartext) plus an optional `pixel_sha`, and carries a `file_removed` flag:
 
 - **`file_removed=True`** means a genuine hard delete: the on-disk file is gone. `restore/full_restore.py::_load_deleted_file_index` returns only these rows, so restore drops/never resurrects them. Pre-migration rows default to `True`.
-- **`file_removed=False`** — the picture was removed from the library but its file was deliberately **kept** on disk (a protected reference-folder picture, `allow_delete_file=False`). Its content is *not* gone, so restore must **not** treat it as a permanent deletion. The row exists only so the routine scanner does not auto re-import that path.
+- **`file_removed=False`** — the picture was removed from the library but its file was deliberately **kept** on disk (a protected reference-folder picture, `allow_delete_file=False`, or a file that a picture row the purge leaves in place still names). Its content is *not* gone, so restore must **not** treat it as a permanent deletion. The row exists only so the routine scanner does not auto re-import that path.
 
 Two writers create rows — the scrapheap purge (`routes/pictures/_crud.py::delete_rows`) and the missing-file purge (`tasks/missing_file_purge_task.py`). Both **dedup by `path_sha`**, and on a genuine hard delete they **upgrade** an existing `file_removed=False` row to `True` (they never downgrade `True`→`False`), so a kept path that is later truly purged is recorded truthfully rather than relying solely on restore's ledger-independent missing-file pass.
 
@@ -7097,7 +7206,11 @@ and updates `file_path` on the existing row instead.
   `description_suffix`, migration 0116): with a kind on, the root gets the
   reference folder's reconcile pass for that kind only (a sidecar edited on
   disk is read in, a picture with content and no file gets one exported under
-  the stored or default suffix), an unset suffix is detected over the walked
+  the stored or default suffix; a tags file the picture never recorded, such
+  as one already on disk when tags were switched on, adds its tags to the
+  picture's own rather than replacing them, and once recorded an edit to it
+  replaces them; in a reference folder, which reads on first indexing, a new
+  file still replaces them, #1361), an unset suffix is detected over the walked
   tree and persisted, and `caption_utils.sync_picture_sidecar` writes a
   managed picture's edits back by the same settings. A picture's recorded
   file wins while it exists (`recorded_sidecar`); a file on disk the picture
@@ -7116,7 +7229,22 @@ and updates `file_path` on the existing row instead.
   characters back from its unchanged recorded file on the next scan, the owner's
   other edits kept (`_restore_misread_captions`); and one
   suffix for both kinds is refused everywhere a suffix is stored
-  (`suffixes_collide`). **The root scan
+  (`suffixes_collide`). **A kind that is off is not read on import either.**
+  Every path that brings pictures into the library asks
+  `library_settings_service.caption_read_plan`: upload and zip import (one-shot
+  and staged), watch folders, the local import when the commit carries no
+  caption answer, and the root scan indexing a new file. A kind that is off
+  reads `[]`; on, it reads the stored suffix, or probes the known conventions
+  while none is stored. An upload matches a `.txt` to its picture by stem plus
+  suffix (`_helpers._match_sidecar_tags`), so with `_tags.txt` stored
+  `img_tags.txt` is read and a prompt `img.txt` is not. A `.txt` beside a picture is not a caption until the
+  owner says so: ComfyUI save nodes write the prompt there, and read as tags
+  it put weights, LoRA names and the negative prompt on the picture and kept
+  the tagger off it. `tagger_adds_to_captions` (migration 0171, default off)
+  keeps the pending-tag sentinel beside a caption's tags (`tags_to_write`), so
+  the tagger adds its own; `TagTask` keeps tags it did not write. Reference
+  folders keep their own per-folder fields and still read on first indexing.
+  **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,
   `folder_structure_commit_service`): an empty library over a folder that
   holds pictures is one whose owner has not been asked what those pictures
@@ -7487,6 +7615,8 @@ Metadata mutation sites call `operation_log_service.run_recorded_metadata_task(v
 
 **A batch takes new rows only while it is the newest undoable unit.** Undo takes a batch only when it is whole at the top of the applied history (`_enforce_latest_undo_unit`), and a gesture sent as several requests shares one id, so another change recorded between two of them would leave neither the batch nor that change undoable. The recorder therefore refuses an undoable row whose batch already has applied rows below a newer change, with a **409** before anything is written (`enforce_batch_is_latest`); the earlier requests stay one undo step. Undo pressed while a gesture is still sending reverts the rows recorded so far; the batch then has no applied rows, so the rest is accepted as a new undo step under the same id and nothing is lost. Callers that would otherwise catch that refusal and carry on, or would have changed files by then, check up front: the bulk auto-stack before its first group (a dry run is not checked), the move to another library before it copies anything, and a layout migration pass and `move_to_match` before they rename a file.
 
+**Undo is last-in-first-out, and its refusal says how to get back.** A named undo (`POST /operations/{id}/undo`, `POST /operations/undo` with a body, or the batch route) of a step that is not the newest is refused by `_enforce_latest_undo_unit`, because writing an older `before` over a newer change would leave that change reading `applied` while its effect is gone. The refusal is a **409** whose `detail` is an object, built by `_not_latest_error` (`UndoNotLatestError.detail`): `code: "undo_not_latest"`, a readable `message`, `operation_ids` (the step's applied rows), `batch_id`, `later_change_count` (later steps counted as History shows them, a batch as one), `blocking_operation` (the newest later step outside the batch), and `scrapheap_picture_ids` (pictures the step moved to the Scrapheap that are still there). A bare "stale" read as "the data is gone" to someone who deleted by mistake and kept working, when the pictures were sitting in the Scrapheap. So the message names both ways back: undo to the step from History (which takes the later steps too), or restore from the Scrapheap without undoing anything. It never mentions the Scrapheap for pictures restored or permanently purged since. The builder selects columns only, so a refusal hydrates no history rows beyond the ones it already held (`test_stale_batch_check_builds_only_the_newest_blocking_operation`). Every other `OperationLogError` keeps a plain string `detail`.
+
 **The background layout move counts as another change.** `LayoutMoveTask` records an undoable row with no batch (`source="system"`). Under a project, set or person layout, a membership change stamps its pictures, and once `CHECK_DEBOUNCE_S` (5 s) has passed with no further change to them the task may move them. A long batched action (a tag fan-out, Auto-stack, a move to another library) started within about 5 s of such a change can have that move recorded between two of its requests, so its next request is refused with the same 409 although the person made no other change. System rows are not left out of the check, because the batch would then be split around the move's row and Undo would refuse both.
 
 **The undo notice counts a batch, not a row (#3858).** A delete of 1,284 pictures is sent in requests of 1,000, so its newest row says 284. `GET /operations/{operation_id}/pictures` adds up the rows sharing the `batch_id` (and the status), each picture once, and returns the count, how many are favourites, how many are scored 4 or 5, and the seven ids to show: favourites first, then the highest score. For the op types that send pictures to the Scrapheap (`SCRAPHEAPING_OP_TYPES`) it counts only the pictures whose recorded change is the move, because those rows also name stack siblings that stayed.
@@ -7529,6 +7659,8 @@ Both sites pass `expand_stacks=True, expand_stacks_include_deleted=True`. `norma
 **Permanent deletes are not recorded and are not undoable.** `DELETE /pictures/scrapheap` (purge / Empty Scrapheap) and the `ScrapheapRetentionPurgeTask` destroy the row and the file; there is nothing an undo could put back, so they append no operation row at all. They keep their own irreversibility guard, the `confirm_token` minted by `POST /pictures/scrapheap/delete-preview`.
 
 **Undoing a move whose picture has since been purged is refused (410).** This is the one lifecycle edge the metadata facets do not have, and it follows the locked-set guard's fail-closed contract exactly: `_enforce_scrapheap_targets_exist` runs beside `enforce_pictures_not_locked` at the single `apply_state_in_session` sink, **before** anything is written, and raises `410 Gone` with `detail = {"code": "pictures_purged", "action", "picture_ids", "message"}`. The whole request is refused — a partially-purged batch is refused in full, not partially restored — nothing commits (the DB worker rolls the session back), and the operation stays `applied` with `undone_at` null, so the user can retry after the purged pictures are re-imported rather than being left with a batch they must reconcile by hand. The guard is scoped to pictures whose recorded state carries the `deleted` facet; a purged picture appearing in some *other* operation's state (a tag edit, a stack renumber) keeps the long-standing skip-with-a-warning behaviour, because no lifecycle promise is being broken there.
+
+**A set, project or person deleted since is not written back.** Deleting one takes its member rows with it (and nulls the faces, waiting pictures and main projects that named it), but the operations that changed its membership stay in the log. Undoing or redoing one used to write the deleted id back, and the foreign key turned that into a 500. Every applier that writes such a pointer now checks the target still exists (`_alive_ids`) and logs a warning when it does not. The undo or redo then leaves what the delete left: `_apply_sets` and `_apply_projects` skip the membership; `_apply_characters` leaves the face unassigned; the `pending_character_id` facet leaves the picture waiting for nobody; and a gone `project_id` makes the picture fall back, once its memberships are restored, to `picture_fallback_project_id` (the lowest project it is still in, or none), the rule `DELETE /projects/{id}` uses. So undo never leaves a main project the picture is not in. Such an operation is still offered, and the restore applies what still has a target. Each skip site also records the skip (`_note_skip`, into the `skipped` collector of `apply_state_in_session`). `_restore` turns that into one entry per kind (`_skipped_summary`: `kind`, `count` and the deleted `target_ids`), and the undo and redo responses carry it as `skipped`; the client words it (integration doc §2.14). They also carry `nothing_applied`: true when something was skipped and no picture changed. The appliers report what they changed (the `changed` collector of `apply_state_in_session`): a scalar or membership value counts only when it differs from what the picture holds, and a tag, prediction, stack, file or Scrapheap write always counts. So working it out reads no picture state, which matters on a bulk undo, where a snapshot would load every tag and prediction on the one database worker. It is only true when every operation is a picture operation with a state and no post-restore hook, because a hook changes state the appliers cannot see.
 
 `change_kind` on the WS envelope follows the lifecycle rather than a blanket `"updated"`: `_emit` announces restored pictures as **`restored`** and re-scrapheaped ones as `removed`, matching what the delete/restore endpoints themselves broadcast — telling the grid that a vanished picture was "updated" leaves a 404-clickable thumbnail behind. The undo/redo responses carry the same split as `scrapheaped_picture_ids` / `restored_picture_ids` alongside `picture_ids`.
 
@@ -9520,7 +9652,7 @@ is not a conflict with itself.
 
 What does still differ is the answer to **an existing row at the same path**.
 `create_reference_folder` 409s outright. `register_reference_folder` reuses one
-in exactly two shapes, and refuses every other:
+in exactly three shapes, and refuses every other:
 
 - the row has never completed a scan (`last_scanned is None`) — a commit that
   registered the folder and crashed before the first scan finished; nothing has
@@ -9533,7 +9665,15 @@ in exactly two shapes, and refuses every other:
   transaction — so this is a commit interrupted *after* its scan completed, and
   finishing it is the entire purpose of the record. Refusing it (which is what
   the `last_scanned` test alone did) wedged the record `pending` for ever:
-  every start-up resumed it and failed identically.
+  every start-up resumed it and failed identically;
+- the newest earlier reference-mode record at this root is `deferred` and got
+  past `registering`: the owner pressed "Organise later" after the folder was
+  registered, so none of its mapping ran, and "Finish organising…" is a new
+  commit (a new `task_id`) over that same row. The record names a path, not a
+  row, so removing or moving that reference folder (`delete_reference_folder`,
+  both relocation routes) calls `withdraw_deferred_claims` in the same
+  transaction: the deferred records at the old path become `superseded`, and a
+  folder added there later is refused like any other existing folder.
 
 Anything else — an unrelated pre-existing reference folder, or an earlier
 *settled* commit of this same path from a since-cancelled read run again — is
@@ -9584,10 +9724,12 @@ forever.
 read `ReferenceFolderScanTask._build_picture` and the watch-folder import go
 through, at the suffixes the owner confirmed (`caption_suffixes` turns the
 commit's `CaptionPattern` rows into one list per kind; `None`, no answer,
-probes the known conventions; `[]` reads nothing). Tags land as real `Tag`
-rows in the same transaction as the picture, and only a picture with no tags
-file gets the pending sentinel, so the tagger runs where nothing was written
-and nowhere else. The answers are stored on `FolderMappingCommit.captions`
+probes the known conventions; `[]` reads nothing). A commit with no answer
+reads what `caption_read_plan` allows, so nothing while the library's
+switches are off. Tags land as real `Tag` rows in the same transaction as the
+picture, and only a picture with no tags file gets the pending sentinel, so
+the tagger runs where nothing was written and nowhere else, unless
+`tagger_adds_to_captions` is on. The answers are stored on `FolderMappingCommit.captions`
 (migration 0115, JSON `null` for no answer) so a resume honours them.
 
 **Confirming a pattern on import turns that kind's root sync on.**
@@ -9645,7 +9787,11 @@ and "done" is not a difference in whether a second commit may start, only in
 what the client is told. Checked and set separately from — and nested inside
 — the single global "a commit is already running" reservation, so a `POST`
 that loses to an *unrelated* read's in-flight commit is refused before it
-spends the read's one commit on a 409 it never got to act on.
+spends the read's one commit on a 409 it never got to act on. A commit the owner
+deferred ("Organise later") clears the flag again: it applied nothing, and
+"Finish organising…" commits the same read. An aborted commit keeps the flag:
+a reference folder it registered stays, and a retry over it would be refused
+as somebody else's folder at every start-up.
 
 #### Person is `pending_character_id`, not a fabricated Face
 
@@ -9998,6 +10144,12 @@ none of them, and the purge sweep would delete those pictures. The same match
 decides whether the destination is taken, so a rename that only changes case is
 made rather than refused, and a sibling spelled differently blocks it even where
 `os.path.exists` cannot see it.
+
+**The rows are matched the same way.** A move writes the entity's spelling into
+`file_path` even when it lands in a folder already there as `summer`, so a row
+can say `Summer`. `_pictures_under` lists the rows before the rename and asks
+the filesystem whether the two spellings are one folder. On a case-sensitive
+filesystem they are two, and the other folder's rows stay as they are.
 
 The renames and the `file_path` rewrites that describe them commit **together**,
 inside `rename_entity_folders` itself, and the directories are renamed back if

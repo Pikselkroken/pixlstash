@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.transparency import opaque_rgb
+from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -362,6 +363,18 @@ async def read_json_object(request: Request) -> dict:
             status_code=422, detail="The request body must be a JSON object."
         )
     return body
+
+
+def picture_path_for(vault, request: Request, stored_path: str | None) -> str | None:
+    """The path a route may read a stored picture from for *request*, or ``None``.
+
+    The owner reads through links (:meth:`Vault.library_picture_path`); a share
+    link's recipient only when every link in the path stays inside the library
+    (:meth:`Vault.contained_picture_path`).
+    """
+    if is_resource_scoped_request(request):
+        return vault.contained_picture_path(stored_path)
+    return vault.library_picture_path(stored_path)
 
 
 def content_disposition(disposition: str, filename: str) -> str:
