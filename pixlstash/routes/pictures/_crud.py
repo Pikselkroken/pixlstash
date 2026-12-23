@@ -841,7 +841,8 @@ def register_routes(router, server):
                                 score_updates,
                                 value=Picture.id,
                                 else_=Picture.score,
-                            )
+                            ),
+                            metadata_hash=None,
                         )
                     )
                 reset_triggered = anchors["reset"]
@@ -934,7 +935,7 @@ def register_routes(router, server):
                 session.exec(
                     update(Picture)
                     .where(Picture.id.in_(scope_id_subquery(session, changed)))
-                    .values(favourite=on)
+                    .values(favourite=on, metadata_hash=None)
                 )
                 session.flush()
             # The heart is the cover gesture (#3318): a newly hearted stack

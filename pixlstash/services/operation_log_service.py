@@ -2069,7 +2069,13 @@ def _enforce_scrapheap_targets_exist(
     alive = {
         int(picture_id)
         for picture_id in session.exec(
-            select(Picture.id).where(Picture.id.in_(wanted))
+            select(Picture.id).where(
+                Picture.id.in_(
+                    scope_id_subquery(
+                        session, wanted, name="_pixlstash_undo_target_ids"
+                    )
+                )
+            )
         ).all()
         if picture_id is not None
     }
@@ -2194,7 +2200,15 @@ def apply_state_in_session(
     guarded_ids = [int(pid) for pid in (state or {})]
     if rebuilt_stack_ids:
         guarded_ids += session.exec(
-            select(Picture.id).where(Picture.stack_id.in_(rebuilt_stack_ids))
+            select(Picture.id).where(
+                Picture.stack_id.in_(
+                    scope_id_subquery(
+                        session,
+                        rebuilt_stack_ids,
+                        name="_pixlstash_undo_rebuilt_stack_ids",
+                    )
+                )
+            )
         ).all()
     enforce_pictures_not_locked(session, guarded_ids, action)
     _enforce_scrapheap_targets_exist(session, state, action)
@@ -2640,7 +2654,9 @@ def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:
         int(stack_id)
         for stack_id in session.exec(
             select(Picture.stack_id).where(
-                Picture.id.in_(moved),
+                Picture.id.in_(
+                    scope_id_subquery(session, moved, name="_pixlstash_undo_moved_ids")
+                ),
                 Picture.stack_id.is_not(None),
             )
         ).all()
@@ -2652,7 +2668,11 @@ def _stack_siblings_in_session(session: Session, moved: set[int]) -> list[int]:
         int(picture_id)
         for picture_id in session.exec(
             select(Picture.id).where(
-                Picture.stack_id.in_(stack_ids),
+                Picture.stack_id.in_(
+                    scope_id_subquery(
+                        session, stack_ids, name="_pixlstash_undo_moved_stack_ids"
+                    )
+                ),
                 Picture.deleted.is_(False),
             )
         ).all()
@@ -3007,7 +3027,13 @@ def _not_latest_error(
             int(picture_id)
             for picture_id in session.exec(
                 select(Picture.id)
-                .where(Picture.id.in_(sorted(moved_in)))
+                .where(
+                    Picture.id.in_(
+                        scope_id_subquery(
+                            session, moved_in, name="_pixlstash_undo_refused_ids"
+                        )
+                    )
+                )
                 .where(Picture.deleted.is_(True))
             ).all()
             if picture_id is not None
