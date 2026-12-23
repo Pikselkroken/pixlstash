@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import stat
 import struct
 import threading
@@ -1053,6 +1054,49 @@ def create_configured_engine(
     return engine
 
 
+# The free space a migration needs beyond the database's own size: half that
+# size again, but never more than this.
+_MIGRATION_MARGIN_CAP_BYTES = 100 * 1024 * 1024
+
+
+def _refuse_migration_without_room(connection, config, db_path: str) -> None:
+    """Refuse to migrate when the database's volume cannot hold a rebuild.
+
+    Migrations run on the only copy of the library, and a table rebuild and
+    the WAL both grow beside the database file. The volume needs the
+    database's size plus half again, at most
+    ``_MIGRATION_MARGIN_CAP_BYTES`` more. The size is the connection's page
+    count times its page size, which includes committed pages still in the
+    WAL. A database already at the newest revision migrates nothing and is
+    not checked.
+
+    Raises:
+        StartupCheckError: The volume has less free space than that.
+    """
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    current = set(MigrationContext.configure(connection).get_current_heads())
+    if current == set(ScriptDirectory.from_config(config).get_heads()):
+        return
+    page_size = connection.exec_driver_sql("PRAGMA page_size").scalar()
+    size = page_size * connection.exec_driver_sql("PRAGMA page_count").scalar()
+    needed = size + min(size // 2, _MIGRATION_MARGIN_CAP_BYTES)
+    folder = os.path.dirname(os.path.abspath(db_path))
+    free = shutil.disk_usage(folder).free
+    if free < needed:
+        from pixlstash.startup_checks import StartupCheckError
+
+        mib = 1024 * 1024
+        raise StartupCheckError(
+            [
+                f"Insufficient disk space at '{folder}' to upgrade the library "
+                f"database: {free // mib} MB free, requires >= "
+                f"{math.ceil(needed / mib)} MB."
+            ]
+        )
+
+
 def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
     try:
         from alembic import command
@@ -1125,6 +1169,7 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
                 schema_compat.record_older_open(connection, script.get_heads())
                 connection.commit()
                 return
+            _refuse_migration_without_room(connection, config, db_path)
             with UpgradeNotice("the library database") as notice:
                 if set(schema_compat.library_revisions(connection)) != set(
                     script.get_heads()
@@ -1140,6 +1185,7 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
                 connection.commit()
             return
         if table_names:
+            _refuse_migration_without_room(connection, config, db_path)
             logger.info(
                 "Existing database without Alembic version table detected; "
                 "stamping baseline and upgrading to head to apply missing columns."

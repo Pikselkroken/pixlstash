@@ -1,8 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from sqlalchemy import func
+from sqlalchemy import func, update as sa_update
 from sqlmodel import Session, select, delete
 import os
+import shutil
 import threading
 import time
 from sqlalchemy.exc import IntegrityError
@@ -28,6 +29,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.image_processing.face_utils import expand_bbox_to_square
 from pixlstash.utils.image_processing.pixel_depth import eight_bit
+from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.utils.service.smart_score_invalidation import (
     anomaly_state_signature,
     invalidate_changed_anomaly_scores,
@@ -134,6 +136,7 @@ class TagTask(BaseTask):
         interactive: bool = False,
         engine_override: str | None = None,
         reset_generation: int | None = None,
+        tagger: str | None = None,
     ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
@@ -148,6 +151,9 @@ class TagTask(BaseTask):
         self._pictures = pictures or []
         self._interactive = interactive
         self._engine_override = engine_override
+        # The tagger the batch was handed out for: a failure pauses that one,
+        # even when the active tagger has changed since.
+        self.tagger = tagger
         # `reset_generation` is `database.tag_resets.current()` read BEFORE the
         # pictures were: a picture reset after it gets no write from this task
         # (#1361). The default, "now", is only right when they were read just
@@ -175,6 +181,7 @@ class TagTask(BaseTask):
         self._model_preload_error: Exception | None = None
 
     def on_queued(self) -> None:
+        self._leave_out_special_files()
         # Start image preloading immediately so it overlaps with model loading.
         if self._preload_thread is None or not self._preload_thread.is_alive():
             self._preload_cancel.clear()
@@ -198,6 +205,41 @@ class TagTask(BaseTask):
             )
             self._model_preload_thread.start()
         self._model_preload_done.wait()
+
+    def _leave_out_special_files(self) -> None:
+        """Take each picture whose file is not a regular file out of the batch,
+        marked unprocessable, before anything opens it.
+
+        The preload, the batch and the tag plugins each open a picture by its
+        path, and opening a named pipe to read waits for a writer: one pipe
+        would hold the GPU worker, which waits for the preload, and every task
+        queued behind it.
+        """
+        kept = []
+        for pic in self._pictures:
+            file_path = ImageUtils.resolve_picture_path(
+                self._db.image_root, pic.file_path
+            )
+            try:
+                if file_path:
+                    require_regular_file(file_path)
+            except shutil.SpecialFileError as exc:
+                self._mark_unprocessable(
+                    pic,
+                    file_path,
+                    reason="tag source is not a regular file",
+                    error=exc,
+                )
+                continue
+            except OSError as exc:
+                # A missing or unreadable file is the loaders' to report.
+                logger.debug(
+                    "TagTask: could not check %s before loading it: %s",
+                    file_path,
+                    exc,
+                )
+            kept.append(pic)
+        self._pictures = kept
 
     def _preload_model(self) -> None:
         t_start = time.perf_counter()
@@ -473,20 +515,28 @@ class TagTask(BaseTask):
             reason="tag source location is not mounted",
         )
 
-    def _mark_unprocessable(self, pic, file_path, error) -> None:
+    def _mark_unprocessable(
+        self,
+        pic,
+        file_path,
+        error,
+        *,
+        reason: str = "tag source could not be decoded",
+    ) -> None:
         """Record *pic* as undecodable so the finders stop re-selecting it (#585).
 
         Mirrors `thumbnail_generation_task` / `quality_task`: the registry is
         optional on the database object, and its absence degrades to a warning
-        rather than a crash. *error* is `_load_pic`'s ``read_error``; the
-        registry reads the picture again while that error can clear by itself.
+        rather than a crash. *error* is `_load_pic`'s ``read_error``, or for a
+        file that is not a regular file the error that says so; the registry
+        reads the picture again while that error can clear by itself.
         """
         registry = getattr(self._db, "unprocessable_images", None)
         if registry is not None:
             registry.mark_unprocessable(
                 getattr(pic, "id", None),
                 str(file_path),
-                reason="tag source could not be decoded",
+                reason=reason,
                 error=error,
             )
         else:
@@ -838,13 +888,21 @@ class TagTask(BaseTask):
         update_pic_ids = [pid for pid, _ in pics_to_update]
 
         def _write(batch: list[tuple[int, set]]) -> None:
+            batch_ids = [pid for pid, _ in batch]
             session.exec(
                 delete(Tag).where(
-                    Tag.picture_id.in_([pid for pid, _ in batch]),
+                    Tag.picture_id.in_(batch_ids),
                     Tag.tag.like(
                         TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
                     ),
                 )
+            )
+            # The flush hook does not see a Core delete, and a pass that found
+            # no tags adds none for it to see either; the sentinel is hashed.
+            session.exec(
+                sa_update(Picture)
+                .where(Picture.id.in_(batch_ids))
+                .values(metadata_hash=None)
             )
             for pic_id, tags_to_add in batch:
                 for tag_value in tags_to_add:
