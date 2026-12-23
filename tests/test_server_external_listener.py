@@ -373,7 +373,7 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch, tmp_path):
     )
 
 
-def test_a_server_started_off_the_main_thread_runs_and_closes(monkeypatch):
+def test_a_server_started_off_the_main_thread_runs_and_closes(monkeypatch, tmp_path):
     """Only the main thread may set signal handlers; uvicorn skips them elsewhere."""
     monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
     monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
@@ -392,6 +392,7 @@ def test_a_server_started_off_the_main_thread_runs_and_closes(monkeypatch):
     server = SimpleNamespace(
         api=object(),
         _server_config={"host": "127.0.0.1", "port": 9537},
+        _server_config_path=str(tmp_path / "server-config.json"),
         vault=SimpleNamespace(),
         _get_version=lambda: "0.0.0-test",
         _print_banner=lambda *a, **k: None,
@@ -552,6 +553,7 @@ def test_the_desktop_backend_stops_when_the_shell_is_gone():
 
 _STANDARD_SERVER = """
 import logging
+import sys
 from types import SimpleNamespace
 from pixlstash.server import Server
 
@@ -565,6 +567,7 @@ async def app(scope, receive, send):
 stand_in = SimpleNamespace(
     api=app,
     _server_config={"host": "127.0.0.1", "port": 0},
+    _server_config_path=sys.argv[1],
     _get_version=lambda: "0.0.0-test",
     _print_banner=lambda *args: None,
     vault=SimpleNamespace(),
@@ -596,7 +599,9 @@ uvicorn.server.HANDLED_SIGNALS += (signal.SIGBREAK,)
         ),
     ],
 )
-def test_a_stop_signal_still_closes_the_vault_and_the_hub(prelude, stop_signal):
+def test_a_stop_signal_still_closes_the_vault_and_the_hub(
+    prelude, stop_signal, tmp_path
+):
     """A stop signal closes the library like Ctrl-C does.
 
     ``kill`` and ``systemctl stop`` send SIGTERM, and Ctrl+Break on Windows
@@ -609,7 +614,12 @@ def test_a_stop_signal_still_closes_the_vault_and_the_hub(prelude, stop_signal):
         if key not in ("PIXLSTASH_INSTALL_TYPE", "PIXLSTASH_HOST", "PIXLSTASH_PORT")
     }
     backend = subprocess.Popen(
-        [sys.executable, "-c", prelude + _STANDARD_SERVER],
+        [
+            sys.executable,
+            "-c",
+            prelude + _STANDARD_SERVER,
+            str(tmp_path / "server-config.json"),
+        ],
         cwd=REPO_ROOT,
         env=env,
         stdout=subprocess.PIPE,
