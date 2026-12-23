@@ -18,6 +18,7 @@ These tests pin both directions:
 * the buckets are disjoint and sum to the file total, on every path.
 """
 
+from datetime import datetime, timezone
 import io
 import os
 import tempfile
@@ -38,6 +39,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     Tag,
 )
+from pixlstash.database import _compute_picture_metadata_hash
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.server import Server
 from pixlstash.services import import_dedup_service, scrapheap_service
@@ -1182,6 +1184,73 @@ def test_a_duplicate_upload_leaves_the_tags_of_a_locked_picture_alone(owner_serv
     tags = _tags_of(srv, [frozen, unlocked])
     assert tags[frozen] == before, tags
     assert tags[unlocked] == {"hat", "sky"}, tags
+
+
+@pytest.mark.parametrize("path", ["staging", "one_shot"])
+def test_adopted_row_that_already_has_its_captions_is_rehashed(
+    owner_server, monkeypatch, path
+):
+    """When the scan's row already carries every caption tag, adopting it
+    removes only the pending sentinel. The sentinel is hashed, so the stored
+    hash must not keep describing the row with it."""
+    srv, client = owner_server
+    # A background pass that writes the picture would rehash it and hide the
+    # import's own write, so none runs. Face extraction stays registered, or
+    # the import is refused, but finds nothing.
+    finders = [
+        task_type
+        for task_type in srv.vault._planner_work_finders
+        if task_type != TaskType.FACE_EXTRACTION
+    ]
+    srv.vault._work_planner.detach_finders(finders)
+    for task_type in finders:
+        srv.vault._planner_work_finders.pop(task_type)
+    monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
+    set_caption_sync(srv.vault.db, sync_tags=True, tagger_adds_to_captions=False)
+    builder = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, builder)
+    scanned: list[int] = []
+
+    def scan_gets_there_first(*args, **kwargs):
+        picture = real(*args, **kwargs)
+
+        def index(session):
+            # The scan stamps the import time, as the library scan does.
+            row = Picture(
+                file_path=picture.file_path,
+                pixel_sha=picture.pixel_sha,
+                size_bytes=picture.size_bytes,
+                imported_at=datetime.now(timezone.utc),
+            )
+            session.add(row)
+            session.flush()
+            for tag in (TAG_PENDING_SENTINEL, "hat", "sky"):
+                session.add(Tag(picture_id=row.id, tag=tag))
+            session.commit()
+            return row.id
+
+        scanned.append(srv.vault.db.run_task(index))
+        return picture
+
+    monkeypatch.setattr(ImageUtils, builder, staticmethod(scan_gets_there_first))
+    run_import = _staging_import if path == "staging" else _one_shot_import
+    status = run_import(
+        client,
+        [("a.png", _png_bytes(color=(21, 43, 65))), ("a.txt", b"hat, sky")],
+    )
+    assert status["imported_count"] == 1, status
+    assert _picture_ids(srv) == scanned
+
+    def _read(session):
+        tags = set(session.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
+        stored = session.get(Picture, scanned[0]).metadata_hash
+        return tags, stored, _compute_picture_metadata_hash(session, scanned[0])
+
+    tags, stored, current = srv.vault.db.run_task(_read)
+    assert tags == {"hat", "sky"}, tags
+    assert stored in (None, current), "the stored hash still counts the sentinel"
 
 
 def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):

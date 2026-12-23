@@ -461,6 +461,13 @@ def add_caption_tags(
                     ),
                 )
             )
+            # The flush hook does not see a Core delete, and a picture that
+            # already has every caption tag gets none added.
+            session.exec(
+                update(Picture)
+                .where(Picture.id == picture_id)
+                .values(metadata_hash=None)
+            )
         existing = set(
             session.exec(select(Tag.tag).where(Tag.picture_id == picture_id)).all()
         )
