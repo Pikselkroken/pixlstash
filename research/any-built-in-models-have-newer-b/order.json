@@ -1,9 +1,9 @@
 {
-  "at": "2026-12-23T14:53:44.447Z",
+  "at": "2026-12-23T15:05:55.383Z",
   "cause": "after 3 came back negative",
   "order": [
-    "14-replace-the-face-detector-and-landmark-m",
     "2-replace-the-clip-vit-b-32-picture-model",
+    "14-replace-the-face-detector-and-landmark-m",
     "15-try-google-s-free-hair-segmenter-for-the",
     "13-try-depth-anything-3-metric-in-place-of",
     "11-replace-several-built-in-models-with-one",
@@ -19,28 +19,28 @@
     "6-check-whether-joycaption-has-a-newer-or"
   ],
   "notes": {
+    "2-replace-the-clip-vit-b-32-picture-model": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "The biggest model to replace, but the free successor costs about 4 times the compute, which strains the no-slower rule.",
+      "why": {
+        "impact": "Picture search, prompt match, the smart score and the aesthetic score all depend on it.",
+        "odds": "PE-Core-B16 scores 78.4 against 66.6, but it has about 4 times the picture compute.",
+        "time": "Embedding a test set with two or three models and scoring queries is a same-day run.",
+        "path": "The aesthetic scorer test (7) waits for it, and its baseline numbers serve the shared-model test (11)."
+      }
+    },
     "14-replace-the-face-detector-and-landmark-m": {
       "impact": 3,
       "odds": 2,
       "time": 2,
-      "line": "Now first: a licence fix pays off even at equal quality, while benchmark leads may not carry over to the app's pictures. Not yet judged.",
+      "line": "The free face pack still runs four non-commercial InsightFace files; a free swap pays off even at equal quality.",
       "why": {
         "impact": "Without it, no face feature in the app is free for commercial use, whichever pack the user picks.",
         "odds": "BlazeFace, YuNet and MediaPipe landmarks are free and small, but they are untested on drawn faces and on the skin-detail hairline.",
         "time": "The models are tiny, so a run over the test pictures finishes in hours.",
         "path": "Idea 16 waits for it."
-      }
-    },
-    "2-replace-the-clip-vit-b-32-picture-model": {
-      "impact": 3,
-      "odds": 2,
-      "time": 2,
-      "line": "Still the biggest prize, but MiniLM's published lead did not hold on the app's own queries, so CLIP's may not either. Not yet judged.",
-      "why": {
-        "impact": "Picture search, prompt match, the smart score and the aesthetic score all depend on it.",
-        "odds": "PE-Core-B16 leads on ImageNet but costs about 4 times the compute, and idea 3 suggests benchmark leads may not transfer.",
-        "time": "Embedding a test set with two or three models and scoring queries is a same-day run.",
-        "path": "The aesthetic scorer test (7) waits for it, and its baseline numbers serve the shared-model test (11)."
       }
     },
     "15-try-google-s-free-hair-segmenter-for-the": {
@@ -202,7 +202,7 @@
   },
   "pinned": {},
   "moved": {
-    "14-replace-the-face-detector-and-landmark-m": 1,
-    "2-replace-the-clip-vit-b-32-picture-model": -1
+    "2-replace-the-clip-vit-b-32-picture-model": 1,
+    "14-replace-the-face-detector-and-landmark-m": -1
   }
 }
