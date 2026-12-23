@@ -404,6 +404,36 @@ def test_a_clip_load_holds_the_construction_lock(monkeypatch):
     assert seen == [True]
 
 
+def test_a_clip_download_does_not_hold_the_construction_lock(monkeypatch):
+    """Wrong if it does: on a first run every other model load, a search's
+    query encoders among them, waits for the whole download."""
+    seen = []
+
+    def _hub_download(**kwargs):
+        if kwargs.get("local_files_only"):
+            raise OSError("not cached")
+        seen.append(_lock_held_by_another_thread())
+        return "example-weights"
+
+    model = SimpleNamespace(to=lambda device: model)
+    monkeypatch.setitem(
+        sys.modules,
+        "open_clip",
+        SimpleNamespace(
+            create_model_and_transforms=lambda *a, **k: (model, None, object()),
+            get_pretrained_cfg=lambda name, tag: {
+                "hf_hub": "example-org/example-clip/"
+            },
+            get_tokenizer=lambda name: object(),
+        ),
+    )
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _hub_download)
+
+    ClipService(device="cpu")._load()
+
+    assert seen == [False]
+
+
 # A stand-in torch whose body stops half-way until the test releases it.
 _SLOW_TORCH = """
 import types
