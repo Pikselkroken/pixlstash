@@ -72,6 +72,7 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_picture_project_ids,
 )
 from pixlstash.utils.watermark import request_requires_metadata_strip
+from pixlstash.routes._helpers import picture_path_for
 from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
@@ -859,7 +860,8 @@ def register_routes(router, server):
                                 score_updates,
                                 value=Picture.id,
                                 else_=Picture.score,
-                            )
+                            ),
+                            metadata_hash=None,
                         )
                     )
                 reset_triggered = anchors["reset"]
@@ -952,7 +954,7 @@ def register_routes(router, server):
                 session.exec(
                     update(Picture)
                     .where(Picture.id.in_(scope_id_subquery(session, changed)))
-                    .values(favourite=on)
+                    .values(favourite=on, metadata_hash=None)
                 )
                 session.flush()
             # The heart is the cover gesture (#3318): a newly hearted stack
@@ -1211,7 +1213,7 @@ def register_routes(router, server):
         # EXIF and generation text here either.
         strip = request_requires_metadata_strip(request)
         try:
-            file_path = server.vault.library_picture_path(pic.file_path)
+            file_path = picture_path_for(server.vault, request, pic.file_path)
             if file_path is None:
                 # Refused like a missing file: the same warning, and no metadata.
                 raise FileNotFoundError(f"{pic.file_path} is not a library picture")

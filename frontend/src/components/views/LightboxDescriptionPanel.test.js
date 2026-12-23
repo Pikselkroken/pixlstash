@@ -38,12 +38,22 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const IMAGE = { id: 7, description: "a quiet harbour" };
 
-function mountPanel(props = {}) {
+function mountPanel(props = {}, options = {}) {
   return mount(LightboxDescriptionPanel, {
     props: { image: IMAGE, backendUrl: "http://b.test", ...props },
     attachTo: document.body,
+    ...options,
   });
 }
+
+// v-menu is not registered here; render its activator so the caret mounts.
+const WITH_MENU = {
+  global: {
+    stubs: {
+      "v-menu": { template: '<span><slot name="activator" :props="{}" /></span>' },
+    },
+  },
+};
 
 beforeEach(() => {
   setActivePinia(createPinia());
@@ -272,6 +282,150 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     await w.setProps({ image: { id: 7, description: "restored text" } });
     await w.vm.$nextTick();
     expect(w.find("textarea").element.value).toBe("restored text");
+  });
+});
+
+describe("LightboxDescriptionPanel - a description it does not know", () => {
+  // The grid's rows carry no description, so until the lightbox's read lands
+  // (or when it fails) the picture has none on the client while the server
+  // may hold one.
+  const UNREAD = { id: 7 };
+  const regenerate = (w) =>
+    w.find('button[aria-label^="Regenerate description - "]');
+  const regenerateWith = (w) =>
+    w.find('button[aria-label="Regenerate description with a specific model..."]');
+  const status = (w) => w.find('[role="status"]');
+
+  it("while the read is loading: the field cannot be edited or saved", async () => {
+    const w = mountPanel({ image: UNREAD });
+    const area = w.find("textarea");
+    expect(area.exists()).toBe(true);
+    area.element.focus();
+    await area.trigger("click");
+    await w.vm.$nextTick();
+    expect(w.vm.isEditingDescription).toBe(false);
+    expect(area.attributes("readonly")).toBeDefined();
+    expect(w.find('button[aria-label="Save description"]').exists()).toBe(false);
+
+    await w.vm.saveDescription();
+    expect(patchPicture).not.toHaveBeenCalled();
+    expect(w.find(".section-head__count").exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("while the read is loading: regenerate is off", async () => {
+    const w = mountPanel({ image: UNREAD }, WITH_MENU);
+    expect(regenerate(w).attributes("disabled")).toBeDefined();
+    expect(regenerateWith(w).attributes("disabled")).toBeDefined();
+    await w.vm.refreshDescription();
+    expect(patchPicture).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("a picture whose description is known to be empty can be edited", async () => {
+    const w = mountPanel({ image: { id: 7, description: null } }, WITH_MENU);
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    expect(w.vm.isEditingDescription).toBe(true);
+    expect(regenerate(w).attributes("disabled")).toBeUndefined();
+    w.unmount();
+  });
+
+  it("a failed read says so, offers no field to type in and shows no count", () => {
+    const w = mountPanel({ image: UNREAD, readFailed: true });
+    expect(status(w).text()).toContain("Couldn't read this picture's description.");
+    expect(w.find("textarea").exists()).toBe(false);
+    expect(w.find(".section-head__count").exists()).toBe(false);
+    w.unmount();
+  });
+
+  it("a failed read cannot be saved over or regenerated", async () => {
+    const w = mountPanel({ image: UNREAD, readFailed: true }, WITH_MENU);
+    w.vm.selectText("harbour");
+    await w.vm.saveDescription();
+    expect(regenerate(w).attributes("disabled")).toBeDefined();
+    expect(regenerateWith(w).attributes("disabled")).toBeDefined();
+    await w.vm.refreshDescription();
+    expect(patchPicture).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("a failed read offers Try again, which asks the parent to read again", async () => {
+    const w = mountPanel({ image: UNREAD, readFailed: true });
+    const retry = status(w).find("button");
+    expect(retry.text()).toBe("Try again");
+    await retry.trigger("click");
+    expect(w.emitted("retry-read")).toEqual([[]]);
+    w.unmount();
+  });
+
+  it("Try again keeps the focus while it reads, and hands it back after", async () => {
+    const w = mountPanel({ image: UNREAD, readFailed: true });
+    const retry = status(w).find("button");
+    retry.element.focus();
+    await retry.trigger("click");
+    // The parent starts the read: the description is loading again.
+    await w.setProps({ readFailed: false });
+    const busy = status(w).find("button");
+    expect(busy.element).toBe(retry.element);
+    expect(busy.attributes("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(retry.element);
+    expect(status(w).text()).toContain("Reading the description again");
+    expect(w.find("textarea").exists()).toBe(false);
+    // A second press while it reads asks for nothing.
+    await busy.trigger("click");
+    expect(w.emitted("retry-read")).toHaveLength(1);
+
+    // It fails again: said again, and the focus stays on Try again.
+    await w.setProps({ readFailed: true });
+    expect(status(w).text()).toContain("Couldn't read this picture's description.");
+    expect(document.activeElement).toBe(retry.element);
+    expect(retry.attributes("aria-disabled")).toBeUndefined();
+
+    // Then it reads: the button goes, and the keyboard goes back to the parent.
+    await retry.trigger("click");
+    await w.setProps({ readFailed: false });
+    await w.setProps({ image: IMAGE });
+    expect(status(w).find("button").exists()).toBe(false);
+    expect(w.emitted("editing-finished")).toHaveLength(1);
+    w.unmount();
+  });
+
+  it("the status region is on the page before a read fails", async () => {
+    // A live region only announces a change to a region already in the page.
+    const w = mountPanel({ image: UNREAD });
+    const region = status(w);
+    expect(region.exists()).toBe(true);
+    expect(region.text()).toBe("");
+    await w.setProps({ readFailed: true });
+    expect(status(w).element).toBe(region.element);
+    expect(region.text()).toContain("Couldn't read this picture's description.");
+    w.unmount();
+  });
+
+  it("drops an edit when the description stops being known", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("typed over nothing");
+    expect(w.vm.isEditingDescription).toBe(true);
+
+    await w.setProps({ image: { id: 7 }, readFailed: true });
+    await w.vm.saveDescription();
+
+    expect(w.vm.isEditingDescription).toBe(false);
+    expect(patchPicture).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("offers the field again once the description is read", async () => {
+    const w = mountPanel({ image: UNREAD, readFailed: true });
+    await w.setProps({ image: IMAGE, readFailed: false });
+    expect(w.find("textarea").element.value).toBe("a quiet harbour");
+    expect(status(w).text()).toBe("");
+    w.unmount();
   });
 });
 
