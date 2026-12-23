@@ -1,6 +1,6 @@
 [project]
 name = "pixlstash"
-version = "2.1.1rc1"
+version = "2.1.1"
 description = "Image library for photographers and creators, with local AI tagging, search, ComfyUI workflows, editing and LoRA training"
 readme = "README.md"
 license = "GPL-3.0-only AND MIT"
@@ -79,6 +79,11 @@ dependencies = [
     "urllib3>=2.8.0,<3",
     "accelerate~=1.15",
     "transformers~=5.12",
+    # Ceiling: 1.16.3 needs click 8.4, and click is held at 8.1 below. Without
+    # this line pip has to find that out by trying releases one by one, and the
+    # pip that Python 3.11 and 3.12 ship (24.0, 25.0.1) gives up with
+    # ResolutionImpossible. Lift it together with the click limit.
+    "huggingface_hub>=1.5.0,<1.16.3",
     "bitsandbytes>=0.44.0",
     "torch~=2.12",
     "torchvision~=0.27",

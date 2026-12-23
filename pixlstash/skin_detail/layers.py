@@ -1396,6 +1396,22 @@ def _picture_ellipses(marks, J, A3, px_per_mm):
     return J @ C @ np.swapaxes(J, 1, 2)
 
 
+def blur_to_face(D, fields, extra):
+    """The marks' drop D blurred by extra px to match the face, and their colour fields (colour_fields, filled by
+    _stamp_many; None for none) with it, in place. A field holds each mark's colour out to its unblurred outline
+    and the neutral value past it; blurred with D alone, the colour stopped there in a hard ring on a blurred face.
+    So each field is blurred as the drop-weighted mean of the marks' own values, and keeps its value where no mark
+    reaches. Returns the blurred D."""
+    out = cv2.GaussianBlur(D, (0, 0), extra)
+    if fields is None:
+        return out
+    reach = out > 1e-6
+    weight = np.maximum(out, 1e-6)
+    for f in fields:
+        f[reach] = (cv2.GaussianBlur(D * f, (0, 0), extra) / weight)[reach]
+    return out
+
+
 def marks_darkness(
     marks,
     face,
@@ -1447,7 +1463,7 @@ def marks_darkness(
             edge,
         )
     if extra > r["extra_blur_min"]:
-        D = cv2.GaussianBlur(D, (0, 0), extra)
+        D = blur_to_face(D, fields, extra)
     return D, n
 
 
@@ -1849,7 +1865,7 @@ def _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, cle
         n += nu
     extra = float(np.sqrt(max(s_face**2 - m["psf_px"] ** 2, 0.0)))
     if extra > r["extra_blur_min"]:
-        D = cv2.GaussianBlur(D, (0, 0), extra)
+        D = blur_to_face(D, F, extra)
     D = D * clear
     rec["program_marks_drawn"] = n
     return fields_drop(out, D, r, m["exponent"], F, tone), rec

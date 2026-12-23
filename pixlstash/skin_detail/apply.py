@@ -30,12 +30,16 @@ import numpy as np
 from . import geometry as G
 from .colour import (
     EPS,
+    GREY_SPREAD,
+    GREY_TINT,
     HairFinderError,
     NoEdgesError,
     NoSkinLightError,
     edge_sigma,
+    keep_colour,
     lin64,
     srgb,
+    tint_spread,
 )
 from .layers import (
     BLEMISH_KINDS,
@@ -411,6 +415,46 @@ def freckle_tone(img, face, rule, cache=None, picture=None):
     return tone
 
 
+def picture_grey(img, face, cache=None, picture=None):
+    """Whether the picture has no colour of its own round this face (colour.tint_spread of the crop its layers are
+    drawn on is under GREY_SPREAD and GREY_TINT): then the layers change its lightness only. img: the picture as it was before
+    anything was drawn on it. With a cache it is measured once for a picture and face. picture: img's _picture_key,
+    when the caller has it. The crop, not the whole picture: a coloured logo or border on a black and white photo
+    does not count, and a face left grey in a colour picture gets no colour either."""
+    key = None
+    if cache is not None:
+        key = ("grey", _content_key(img, face, picture))
+        hit = cache.get(key)
+        if hit is not None:
+            return hit[0]
+    box = _crop_box(face, img.shape)
+    if box is None:
+        return False
+    x0, y0, x1, y1 = box
+    spread, tint = tint_spread(img[y0:y1, x0:x1])
+    grey = spread < GREY_SPREAD and tint < GREY_TINT
+    if grey:
+        logger.info(
+            "Skin detail: no colour round the face at box %s (colours stray %.2f from a tint of chroma %.2f, under "
+            "%.1f and %.1f); its layers change lightness only",
+            box,
+            spread,
+            tint,
+            GREY_SPREAD,
+            GREY_TINT,
+        )
+    else:
+        logger.debug(
+            "Skin detail: colour round the face at box %s (colours stray %.2f from a tint of chroma %.2f)",
+            box,
+            spread,
+            tint,
+        )
+    if cache is not None:
+        cache.put(key, (grey,))
+    return grey
+
+
 def _measurer(img, face):
     """The face's blur (edge_sigma) in its region of img, for a rounded or truncated region and a rule; each
     measured once."""
@@ -458,7 +502,7 @@ def _hair_measurer(img, face):
 
 def draw_face(
     img, face, stack, cache=None, face_blur=None, base=None, hair=None, not_skin=None,
-    tone=None,
+    tone=None, grey=None,
 ):  # fmt: skip
     """Every layer of the stack drawn alone on one face, then combined. Returns (picture, records).
 
@@ -471,6 +515,7 @@ def draw_face(
     not_skin: () -> where the face parser sees no skin on img, which freckles are kept off. None parses img,
     once, for the first freckle layer.
     tone: rule -> freckle_tone. None measures it on img.
+    grey: () -> picture_grey: when true, the layers change the picture's lightness only. None measures it on img.
     """
     if cache is not None and base is None:
         base = _content_key(img, face)
@@ -480,6 +525,8 @@ def draw_face(
         hair = _hair_measurer(img, face)
     if tone is None:
         tone = functools.partial(freckle_tone, img, face, cache=cache)
+    if grey is None:
+        grey = functools.partial(picture_grey, img, face, cache=cache)
     if not_skin is None:
         parsed = []
 
@@ -521,7 +568,10 @@ def draw_face(
         drawn.append((kind, out, cover))
         records.append(dict(kind=kind, **rec))
     out = fade_on_brow_hair(img, compose(img, drawn), face)
-    return fade_in_nostrils(img, out, face), records
+    out = fade_in_nostrils(img, out, face)
+    if grey():
+        out = keep_colour(img, out)
+    return out, records
 
 
 def _crop_box(face, shape):
@@ -563,9 +613,10 @@ def draw_face_cropped(img, face, stack, cache=None, original=None, pictures=(Non
     if original is None:
         original, pictures = img, (pictures[0], pictures[0])
     tone = functools.partial(freckle_tone, original, face, cache=cache, picture=pictures[1])  # fmt: skip
+    grey = functools.partial(picture_grey, original, face, cache=cache, picture=pictures[1])  # fmt: skip
     box = _crop_box(face, img.shape)
     if box is None:
-        return draw_face(img, face, stack, cache, tone=tone)
+        return draw_face(img, face, stack, cache, tone=tone, grey=grey)
     x0, y0, x1, y1 = box
     measure = _measurer(img, face)
     # The whole picture and the face: a layer's drawing reads the crop and the blur measured on the whole.
@@ -619,6 +670,7 @@ def draw_face_cropped(img, face, stack, cache=None, original=None, pictures=(Non
         hair=hair,
         not_skin=not_skin,
         tone=tone,
+        grey=grey,
     )
     out = img.copy()
     out[y0:y1, x0:x1] = drawn
@@ -697,6 +749,7 @@ __all__ = [
     "FaceLandmarks",
     "StackEntry",
     "face_blur",
+    "picture_grey",
     "apply",
     "check_layer",
     "check_strength",
