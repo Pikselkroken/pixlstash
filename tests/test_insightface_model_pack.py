@@ -101,7 +101,10 @@ def test_get_or_init_passes_model_pack_name(pack, cpu_spillover):
             "insightface.app.FaceAnalysis",
             return_value=fake_app,
         ) as fa,
-        mock.patch("torch.cuda.is_available", return_value=False),
+        mock.patch(
+            "pixlstash.tasks.face_extraction_task.available_accelerator",
+            return_value=None,
+        ),
     ):
         FaceExtractionTask.get_or_init_insightface(engine, cpu_spillover=cpu_spillover)
 
@@ -131,7 +134,10 @@ def test_get_or_init_bounds_every_cuda_session_by_the_budget():
     with (
         mock.patch("pixlstash.tasks.face_extraction_task.ensure_model_pack_available"),
         mock.patch("insightface.app.FaceAnalysis") as fa,
-        mock.patch("torch.cuda.is_available", return_value=True),
+        mock.patch(
+            "pixlstash.tasks.face_extraction_task.available_accelerator",
+            return_value="cuda",
+        ),
         mock.patch(
             "onnxruntime.get_available_providers",
             return_value=["CUDAExecutionProvider", "CPUExecutionProvider"],
@@ -158,7 +164,7 @@ def test_get_or_init_bounds_every_cuda_session_by_the_budget():
 @pytest.mark.parametrize(
     "available, expected, ctx_id",
     [
-        # A ROCm torch beside the bundled CPU ORT: no CUDA provider ORT cannot
+        # An AMD GPU beside the bundled CPU ORT: no CUDA provider ORT cannot
         # load, and ctx_id=-1 so InsightFace does not pretend it is on a GPU.
         (["CPUExecutionProvider"], ["CPUExecutionProvider"], -1),
         # The AMD ORT build (#458): the GPU, and ctx_id=0 so prepare() keeps it.
@@ -187,8 +193,11 @@ def test_get_or_init_on_a_rocm_host_uses_what_ort_offers(available, expected, ct
     with (
         mock.patch("pixlstash.tasks.face_extraction_task.ensure_model_pack_available"),
         mock.patch("insightface.app.FaceAnalysis") as fa,
-        # ROCm torch answers through the CUDA API.
-        mock.patch("torch.cuda.is_available", return_value=True),
+        # An AMD GPU is a CUDA-class accelerator, as ROCm's HIP answers to CUDA.
+        mock.patch(
+            "pixlstash.tasks.face_extraction_task.available_accelerator",
+            return_value="cuda",
+        ),
         mock.patch("onnxruntime.get_available_providers", return_value=available),
     ):
         FaceExtractionTask.get_or_init_insightface(engine)
@@ -218,7 +227,10 @@ def test_get_or_init_says_so_when_the_gpu_provider_did_not_load():
         with (
             mock.patch.object(face_extraction_task, "ensure_model_pack_available"),
             mock.patch("insightface.app.FaceAnalysis") as fa,
-            mock.patch("torch.cuda.is_available", return_value=True),
+            mock.patch(
+                "pixlstash.tasks.face_extraction_task.available_accelerator",
+                return_value="cuda",
+            ),
             mock.patch(
                 "onnxruntime.get_available_providers",
                 return_value=["MIGraphXExecutionProvider", "CPUExecutionProvider"],
@@ -318,7 +330,10 @@ def test_get_or_init_loads_from_the_recorded_root(tmp_path, monkeypatch, cpu_spi
                 "pixlstash.tasks.face_extraction_task.ensure_model_pack_available"
             ),
             mock.patch("insightface.app.FaceAnalysis") as fa,
-            mock.patch("torch.cuda.is_available", return_value=False),
+            mock.patch(
+                "pixlstash.tasks.face_extraction_task.available_accelerator",
+                return_value=None,
+            ),
         ):
             FaceExtractionTask.get_or_init_insightface(
                 _make_engine("buffalo_l"), cpu_spillover=cpu_spillover
@@ -345,7 +360,10 @@ def test_get_or_init_unknown_pack_raises():
     with (
         # Patch the source module: the import is function-local (see above).
         mock.patch("insightface.app.FaceAnalysis") as fa,
-        mock.patch("torch.cuda.is_available", return_value=False),
+        mock.patch(
+            "pixlstash.tasks.face_extraction_task.available_accelerator",
+            return_value=None,
+        ),
     ):
         with pytest.raises(ValueError, match="Unknown InsightFace model pack"):
             FaceExtractionTask.get_or_init_insightface(engine)
