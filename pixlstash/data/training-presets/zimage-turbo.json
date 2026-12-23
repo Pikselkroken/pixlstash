@@ -1,6 +1,6 @@
 {
   "id": "zimage-turbo",
-  "version": 1,
+  "version": 2,
   "label": "Z-Image Turbo",
   "requires_arch": "z_image",
   "template": "zimage-turbo-lora",
@@ -21,6 +21,7 @@
     "train.optimizer": "adamw8bit",
     "train.batch_size": 1,
     "save.save_every": 250,
+    "save.max_step_saves_to_keep": 16,
     "sample.sample_every": 250
   },
   "inference_target": "turbo",
@@ -182,6 +183,7 @@
     "defaults": "the shipped ai-toolkit-jobs template; ai-toolkit UI defaults for zimage:turbo (timestep weighted, which flowmatch samples like linear)",
     "preview.turbo": "Tongyi-MAI/Z-Image-Turbo model card: 9 steps (8 DiT forwards), guidance 0, which ai-toolkit spells guidance_scale 1",
     "subject": "heuristic: ai-toolkit's own caption dropout default is 0.0; content_or_style per jobs/process/BaseSDTrainProcess.py (style favours low-noise timesteps)",
+    "defaults.save.max_step_saves_to_keep": "16 saves cover a 4000-step run at one per 250 steps, so ai-toolkit prunes none of them; when the run ends PixlStash drops every other save from its first half (presets.early_saves_to_drop). OmniChar's comparison (training-guides/character-lora-training-comparison.md, one run per setting) had likeness peak at step 1000 on several runs of 1500 to 2000 steps, a step the newest four saves of a long run no longer hold",
     "effort": "heuristic anchored on ostris/ai-toolkit#550: 1200-3000 steps at lr 1e-4 to 2e-4 for 6-46 pictures; no source gives a steps-per-picture rule",
     "hardware_profiles.q8_cached.vram_mb": "reported, ostris/ai-toolkit#550: 1024px, float8 transformer, cached text and latents, 11.5-11.7 GB on a 12 GB card and briefly above 12 GB; the figure is set past that peak",
     "hardware_profiles.q8_offload.vram_mb": "reported fit on a 12 GB card at 15% transformer offload (ostris/ai-toolkit#550); figure derived: 11.7 GB less 15% of the 6.15 GB float8 transformer",
