@@ -70,9 +70,12 @@ from pixlstash.services.model_mover import (
     PARTIAL_SUFFIX,
     SHELF_IO_LOCK,
     MoveRefused,
+    copy_and_digest,
     discard_partial,
+    file_digest,
     publish_no_clobber,
     require_space,
+    same_device,
 )
 from pixlstash.utils.adapter_header import folder_name_role
 from pixlstash.utils.path_utils import real_path, resolve_path_within
@@ -391,6 +394,8 @@ def start_download(
         ):
             raise DownloadRefused(f"{relpath} is already being downloaded.", 409)
         entry["_target"] = target
+        # As asked, so a folder moved meanwhile can place it again (`_follow`).
+        entry["_asked"] = file
         entry["_cancel"] = threading.Event()
         _downloads[entry["id"]] = entry
     thread = threading.Thread(
@@ -531,25 +536,25 @@ def _run(
             )
         model_id = _publish(hub, partial, entry, folder_id, relpath, digest)
     except _Cancelled:
-        discard_partial(partial)
+        _discard_partials(entry, partial)
         logger.info("Download of %s cancelled.", target)
         _end(entry, STATUS_CANCELLED)
         return
     except (OSError, requests.RequestException, MoveRefused, ValueError) as exc:
-        discard_partial(partial)
+        _discard_partials(entry, partial)
         logger.warning("Download of %s from %s failed: %s", target, entry["host"], exc)
         _end(entry, STATUS_FAILED, str(exc))
         return
     except Exception as exc:
         # A thread's last stop: anything else (the hub refusing the row) would
         # otherwise leave the entry reading "running" forever.
-        discard_partial(partial)
+        _discard_partials(entry, partial)
         logger.exception("Download of %s failed unexpectedly.", target)
         _end(entry, STATUS_FAILED, f"The download failed: {exc}")
         return
     entry["model_id"] = model_id
     _end(entry, STATUS_DONE)
-    logger.info("Downloaded %s onto the shelf as model %s.", target, model_id)
+    logger.info("Downloaded %s onto the shelf as model %s.", entry["_target"], model_id)
     if on_arrived is not None:
         try:
             on_arrived(model_id)
@@ -729,7 +734,6 @@ def _publish(
     relpath: str,
     digest: str,
 ) -> int:
-    target = entry["_target"]
     cancel = entry["_cancel"]
     # Waited for rather than refused: the bytes are already here, and a move
     # running now is no reason to fetch gigabytes again.
@@ -743,6 +747,10 @@ def _publish(
             if cancel.is_set():
                 raise _Cancelled()
             entry["_committed"] = True
+        folder_id, relpath, partial = _follow(
+            hub, entry, folder_id, relpath, partial, digest
+        )
+        target = entry["_target"]
         publish_no_clobber(partial, target)
         try:
             model_id = ModelFolderScanner(hub).register_file(
@@ -763,3 +771,94 @@ def _publish(
         return model_id
     finally:
         SHELF_IO_LOCK.release()
+
+
+def _follow(
+    hub: HubDatabase,
+    entry: dict,
+    folder_id: int,
+    relpath: str,
+    partial: str,
+    digest: str,
+) -> tuple[int, str, str]:
+    """Where the download lands now, its bytes brought there: folder, relpath, partial.
+
+    Called under ``SHELF_IO_LOCK``, which a move of the download folder held
+    while this download waited for it. A relocation registers the folder at
+    its new path and drops the old row (``routes/model_moves.py``), so the file
+    is placed again in the download folder as it is now, where the move sent
+    the rest, rather than published into a folder no row names and removed
+    (#4490). The bytes are the partial file where it was written, else the one
+    the move carried along with the folder's other files
+    (``_move_leftovers``). A copy across drives, or a carried file the fetch
+    may still have been writing as it went, must have the digest the fetch
+    took, or the download fails rather than registering other bytes.
+    """
+    row = hub.fetchone("SELECT path FROM model_folder WHERE id = ?", (folder_id,))
+    if row is not None and row["path"] == entry["folder_path"]:
+        return folder_id, relpath, partial
+    moved_from = entry["folder_path"]
+    folder = find_download_folder(hub)
+    if folder is None:
+        raise ValueError(
+            f"{moved_from} was moved or removed while {entry['file']} downloaded, "
+            "and there is no folder to download into now. Add a model folder "
+            "and download it again."
+        )
+    refusal = refused_by_path_rules(folder)
+    if refusal is not None:
+        raise ValueError(f"{folder['path']} is not allowed now ({refusal}).")
+    if not os.path.isdir(folder["path"]):
+        raise ValueError(f"{folder['path']} is not a readable directory right now.")
+    relpath = _relpath(folder["path"], entry["_asked"], entry["directory"])
+    target = resolve_path_within(folder["path"], relpath)
+    if os.path.lexists(target):
+        raise ValueError(f"{relpath} is already in {folder['path']}.")
+    landing = target + PARTIAL_SUFFIX
+    if os.path.lexists(partial):
+        os.makedirs(os.path.dirname(landing), exist_ok=True)
+        if same_device(partial, os.path.dirname(landing)):
+            os.replace(partial, landing)
+        else:
+            require_space(os.path.dirname(landing), os.path.getsize(partial))
+            try:
+                copied = copy_and_digest(partial, landing)
+            except OSError:
+                discard_partial(landing)
+                raise
+            if copied != digest:
+                discard_partial(landing)
+                raise ValueError(
+                    f"{entry['file']} did not copy intact to {folder['path']}, "
+                    "so it was not kept. Download it again."
+                )
+            discard_partial(partial)
+    elif not os.path.lexists(landing):
+        raise ValueError(
+            f"{entry['file']} was no longer in {moved_from} once the folder "
+            "had moved. Download it again."
+        )
+    elif file_digest(landing) != digest:
+        discard_partial(landing)
+        raise ValueError(
+            f"{entry['file']} was moved with {moved_from} before it had "
+            "finished downloading, so it was not kept. Download it again."
+        )
+    with _lock:
+        entry["_target"] = target
+        entry["folder_path"] = folder["path"]
+    logger.info(
+        "%s was moved to %s while %s downloaded; the file goes there.",
+        moved_from,
+        folder["path"],
+        entry["file"],
+    )
+    return int(folder["id"]), relpath, landing
+
+
+def _discard_partials(entry: dict, partial: str) -> None:
+    """Remove the partial file, and the one :func:`_follow` moved it to."""
+    discard_partial(partial)
+    landing = entry["_target"] + PARTIAL_SUFFIX
+    if landing != partial:
+        discard_partial(landing)

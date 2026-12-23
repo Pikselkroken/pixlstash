@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from pixlstash.hub.db import HubDatabase
+from pixlstash.routes.model_moves import _finish_relocation, _register_or_reuse
 from pixlstash.routes.workflows import RunGroup, _mark_live_downloads
 from pixlstash.services import comfyui_templates, model_downloads
 from pixlstash.services.model_downloads import (
@@ -1027,6 +1028,138 @@ def test_a_cancel_after_the_commit_says_no_and_the_file_lands(
         done = _wait(entry["id"])
     assert done["status"] == STATUS_DONE
     assert (chosen / "landing.safetensors").is_file()
+
+
+def _relocated_while_waiting(hub, target, adapter_bytes, file, during_move=None):
+    """Download *file* and move its folder while the download waits to publish.
+
+    The move holds ``SHELF_IO_LOCK`` and ends as a relocation does: the new
+    path is registered, takes the old folder's role and its download mark, and
+    the old row is dropped. *during_move* runs inside it, with the old and new
+    paths. Returns the ended download and the new folder.
+    """
+    chosen, chosen_id = target
+    moved = chosen.parent / "moved"
+    (moved / "loras").mkdir(parents=True)
+    with SHELF_IO_LOCK:
+        entry = start_download(hub, file)
+        deadline = time.monotonic() + 5
+        while next(d for d in live_downloads() if d["id"] == entry["id"])[
+            "received"
+        ] < len(adapter_bytes):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        moved_id = _register_or_reuse(hub, str(moved))
+        _finish_relocation(hub, chosen_id, moved_id, ("user", None, "per_item"))
+        with hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model_folder SET is_download_target = 1 WHERE id = ?",
+                (moved_id,),
+            )
+        if during_move is not None:
+            during_move(chosen, moved)
+    return _wait(entry["id"]), moved, moved_id
+
+
+def test_a_download_that_finishes_during_a_folder_move_lands_in_the_new_folder(
+    hub, target, adapter_bytes, linked
+):
+    """Wrong if it fails, or lands in the old folder no row names (#4490)."""
+    chosen, _ = target
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done, moved, moved_id = _relocated_while_waiting(
+            hub, target, adapter_bytes, "follows.safetensors"
+        )
+    assert done["status"] == STATUS_DONE, done
+    assert done["folder_path"] == str(moved)
+    assert (moved / "loras" / "follows.safetensors").read_bytes() == adapter_bytes
+    row = hub.fetchone(
+        "SELECT model_id FROM model_file WHERE model_folder_id = ? AND relpath = ?",
+        (moved_id, "loras/follows.safetensors"),
+    )
+    assert row is not None and row["model_id"] == done["model_id"]
+    assert os.listdir(chosen / "loras") == []
+    assert os.listdir(moved / "loras") == ["follows.safetensors"]
+
+
+def test_a_download_the_move_carried_along_lands_where_it_was_carried(
+    hub, target, adapter_bytes, linked
+):
+    """The download folder's move takes every file, the partial one included."""
+
+    def carry(old, new):
+        os.replace(
+            old / "loras" / f"carried.safetensors{PARTIAL_SUFFIX}",
+            new / "loras" / f"carried.safetensors{PARTIAL_SUFFIX}",
+        )
+
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done, moved, _ = _relocated_while_waiting(
+            hub, target, adapter_bytes, "carried.safetensors", carry
+        )
+    assert done["status"] == STATUS_DONE, done
+    assert os.listdir(moved / "loras") == ["carried.safetensors"]
+
+
+def test_a_download_carried_along_half_written_is_not_kept(
+    hub, target, adapter_bytes, linked
+):
+    """Wrong if the cut copy is registered as the model."""
+
+    def carry_half(old, new):
+        partial = old / "loras" / f"cut.safetensors{PARTIAL_SUFFIX}"
+        carried = new / "loras" / f"cut.safetensors{PARTIAL_SUFFIX}"
+        carried.write_bytes(partial.read_bytes()[: len(adapter_bytes) // 2])
+        partial.unlink()
+
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done, moved, _ = _relocated_while_waiting(
+            hub, target, adapter_bytes, "cut.safetensors", carry_half
+        )
+    assert done["status"] == STATUS_FAILED, done
+    assert "before it had finished downloading" in done["error"]
+    assert os.listdir(moved / "loras") == []
+    assert hub.fetchone("SELECT 1 FROM model_file") is None
+
+
+def test_a_download_follows_its_folder_to_another_drive(
+    hub, target, adapter_bytes, linked, monkeypatch
+):
+    chosen, _ = target
+    monkeypatch.setattr(model_downloads, "same_device", lambda *args: False)
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done, moved, _ = _relocated_while_waiting(
+            hub, target, adapter_bytes, "far.safetensors"
+        )
+    assert done["status"] == STATUS_DONE, done
+    assert (moved / "loras" / "far.safetensors").read_bytes() == adapter_bytes
+    assert os.listdir(chosen / "loras") == []
+
+
+def test_a_download_whose_folder_went_with_no_other_to_take_it_fails_cleanly(
+    hub, target, adapter_bytes, linked
+):
+    chosen, chosen_id = target
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        with SHELF_IO_LOCK:
+            entry = start_download(hub, "orphan.safetensors")
+            deadline = time.monotonic() + 5
+            while next(d for d in live_downloads() if d["id"] == entry["id"])[
+                "received"
+            ] < len(adapter_bytes):
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            with hub.transaction() as conn:
+                conn.execute("DELETE FROM model_folder")
+        done = _wait(entry["id"])
+    assert done["status"] == STATUS_FAILED, done
+    assert "no folder to download into now" in done["error"]
+    assert os.listdir(chosen / "loras") == []
 
 
 def test_two_spellings_of_one_file_are_one_download(hub, target, adapter_bytes, linked):
