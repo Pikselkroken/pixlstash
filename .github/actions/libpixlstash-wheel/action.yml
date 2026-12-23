@@ -1,0 +1,81 @@
+name: libpixlstash wheel
+description: >-
+  Put the libpixlstash wheel for this runner in ~/.cache/libpixlstash-wheel:
+  from the cache when the crate's sources are unchanged, or built here.
+
+  The backend requires libpixlstash (pixlstash/native.py), and it is not on
+  PyPI yet, so CI builds it from the crate in the checkout. The build fetches
+  the C libraries for HEIC, HEIF and AVIF at pinned versions, checked by
+  SHA-256 or commit id (libpixlstash/native/build.py), as the libpixlstash
+  workflow does.
+
+  The cache is keyed on every file that goes into the wheel, so a restored
+  wheel is the one these sources build. It is saved only from a branch push:
+  a pull request's entries only fill the repository's cache budget (see
+  `warm_models` in ci.yml). A pull request that changes the crate builds the
+  wheel once per run, in the job that calls this.
+
+  Linux only. Needs Python 3.12 set up before it.
+
+outputs:
+  wheel-dir:
+    description: The folder holding the one libpixlstash wheel.
+    value: ${{ steps.dir.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Wheel folder
+      id: dir
+      shell: bash
+      run: echo "path=$HOME/.cache/libpixlstash-wheel" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the wheel
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/libpixlstash-wheel
+        key: libpixlstash-wheel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('libpixlstash/Cargo.toml', 'libpixlstash/Cargo.lock', 'libpixlstash/rust-toolchain.toml', 'libpixlstash/build.rs', 'libpixlstash/pyproject.toml', 'libpixlstash/src/**', 'libpixlstash/native/**', 'libpixlstash/README.md', 'libpixlstash/THIRD_PARTY_NOTICES*', 'libpixlstash/LICENSE*') }}
+
+    # cmake, git and a C and C++ compiler are on the runner image. meson,
+    # ninja and nasm come from Ubuntu's signed archive. The runner image ships
+    # rustup, and libpixlstash/rust-toolchain.toml pins the compiler.
+    - name: Install the build tools
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: libpixlstash
+      run: |
+        set -euo pipefail
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends meson ninja-build nasm
+        rustup show active-toolchain || rustup toolchain install
+        python -m pip install maturin==1.16.0
+
+    - name: Build the wheel
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: libpixlstash
+      run: |
+        set -euo pipefail
+        rm -rf ~/.cache/libpixlstash-wheel
+        python native/build.py
+        maturin build --release --locked --out ~/.cache/libpixlstash-wheel
+
+    - name: Check there is one wheel
+      shell: bash
+      run: |
+        set -euo pipefail
+        count=$(find ~/.cache/libpixlstash-wheel -name 'libpixlstash-*.whl' | wc -l)
+        if [ "$count" != 1 ]; then
+          echo "::error::expected one libpixlstash wheel, found $count"
+          exit 1
+        fi
+        ls -l ~/.cache/libpixlstash-wheel
+
+    - name: Save the wheel
+      if: >-
+        steps.restore.outputs.cache-hit != 'true' && github.event_name == 'push'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/libpixlstash-wheel
+        key: ${{ steps.restore.outputs.cache-primary-key }}

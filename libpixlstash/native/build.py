@@ -25,7 +25,8 @@ Usage::
 
 The prefix defaults to ``libpixlstash/target/native``, where ``build.rs``
 looks; ``LIBPIXLSTASH_NATIVE`` points ``build.rs`` elsewhere. Needs cmake,
-ninja, meson, nasm (x86-64) and a C and C++ compiler.
+ninja, meson, nasm (x86-64) and a C and C++ compiler: on Windows, MSVC's,
+from a shell where ``vcvars64.bat`` has run.
 """
 
 from __future__ import annotations
@@ -144,6 +145,21 @@ LIBAVIF_OPTIONS = [
 LINK_ORDER = ["pixlstash_native", "heif", "de265", "avif", "yuv", "dav1d"]
 
 
+# On Windows a header marks its functions as imported from a DLL unless told
+# the library is static. libheif reads libde265's header, and the shim
+# libavif's, so every build gets the defines. CMake adds CFLAGS and CXXFLAGS
+# to its own flags; it does not replace them.
+WINDOWS_STATIC_DEFINES = "/DLIBDE265_STATIC_BUILD /DLIBHEIF_STATIC_BUILD"
+
+
+def _build_env() -> dict[str, str]:
+    env = dict(os.environ)
+    if sys.platform == "win32":
+        for name in ("CFLAGS", "CXXFLAGS"):
+            env[name] = f"{env.get(name, '')} {WINDOWS_STATIC_DEFINES}".strip()
+    return env
+
+
 def _run(args: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(args), flush=True)
     subprocess.run(args, cwd=cwd, check=True, env=env)
@@ -229,8 +245,9 @@ def _cmake(
             *options,
         ],
         build,
+        _build_env(),
     )
-    _run(["cmake", "--build", ".", "--parallel", str(jobs)], build)
+    _run(["cmake", "--build", ".", "--parallel", str(jobs)], build, _build_env())
     _run(["cmake", "--install", "."], build)
 
 
@@ -243,6 +260,25 @@ def _copy_built(build: Path, prefix: Path, name: str) -> None:
     if not found:
         raise SystemExit(f"libavif's build made no static {name} library")
     shutil.copy2(found[0], prefix / "lib" / found[0].name)
+
+
+def _msvc_names(prefix: Path) -> None:
+    """Give each library the name Rust's MSVC linker looks for, ``NAME.lib``.
+
+    CMake names some ``libNAME.lib``, and meson names dav1d ``libdav1d.a``
+    even when MSVC's ``lib.exe`` made it. Either is the same COFF archive.
+    """
+    lib = prefix / "lib"
+    for name in LINK_ORDER:
+        wanted = lib / f"{name}.lib"
+        if wanted.exists():
+            continue
+        for other in (f"lib{name}.lib", f"lib{name}.a"):
+            if (lib / other).exists():
+                shutil.copy2(lib / other, wanted)
+                break
+        else:
+            raise SystemExit(f"no static {name} library in {lib}")
 
 
 def main() -> None:
@@ -300,6 +336,8 @@ def main() -> None:
             _copy_built(builds / "libavif", prefix, name)
 
     _cmake(HERE, builds / "shim", prefix, ["-DCMAKE_BUILD_TYPE=Release"], args.jobs)
+    if sys.platform == "win32":
+        _msvc_names(prefix)
     # Each library's own licence text, which a built wheel must carry.
     licences = prefix / "licenses"
     licences.mkdir()

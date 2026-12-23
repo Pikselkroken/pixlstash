@@ -1,9 +1,11 @@
-"""clip_prepare_files and clip_prepare_frames against the image embedding task.
+"""clip_prepare_files and clip_prepare_frames against the Python they replaced.
 
-The task reads each picture with Pillow, as stored, hashes the full frame
-with ``ImageEmbeddingTask._compute_dhash``, reduces it with CLIP's first
-resize and runs ``preprocess_image``. The crate must give the same hash and
-exactly the same CLIP input, from one decode, for every format it reads.
+Before libpixlstash, the image embedding task read each picture with Pillow,
+as stored, hashed the full frame (``_python_dhash`` below, the task's code as
+it was), reduced it with CLIP's first resize and ran ``preprocess_image``.
+Libraries hold the hashes and vectors that made, so the crate must give the
+same hash and exactly the same CLIP input, from one decode, for every format
+it reads.
 """
 
 import errno
@@ -16,7 +18,6 @@ import pytest
 from PIL import Image
 
 from pixlstash.tagger_plugins.clip_service import _first_resize, preprocess_image
-from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 
 pillow_heif.register_heif_opener()
 
@@ -33,10 +34,24 @@ def _pixels(width: int, height: int, seed: int) -> np.ndarray:
     )
 
 
+def _python_dhash(image: Image.Image, hash_size: int = 8) -> str:
+    """``ImageEmbeddingTask._compute_dhash`` as the task had it, kept unchanged
+    as the reference for the hashes libraries already store."""
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    img = image.convert("L").resize((hash_size + 1, hash_size), resample)
+    pixels = np.asarray(img, dtype=np.int16)
+    diff = pixels[:, 1:] > pixels[:, :-1]
+    bits = diff.flatten()
+    value = 0
+    for bit in bits:
+        value = (value << 1) | int(bit)
+    return f"{value:0{hash_size * hash_size // 4}x}"
+
+
 def _task(image: Image.Image) -> tuple[np.ndarray, str]:
-    """What the task makes from a decoded picture today."""
+    """What the task made from a decoded picture in Python."""
     rgb = image.convert("RGB")
-    dhash = ImageEmbeddingTask._compute_dhash(rgb)
+    dhash = _python_dhash(rgb)
     small = _first_resize(rgb)
     reduced = rgb if small.width * small.height >= rgb.width * rgb.height else small
     return preprocess_image(reduced), dhash
@@ -110,9 +125,10 @@ def test_every_picture_gives_the_tasks_input_and_hash(cases):
 def test_the_hash_is_the_tasks_on_any_rgb_frame():
     for seed, (w, h) in enumerate(SIZES + [(4000, 3000), (17, 1)]):
         frame = _pixels(w, h, seed + 100)
-        assert libpixlstash.dhash(frame) == ImageEmbeddingTask._compute_dhash(
-            Image.fromarray(frame)
-        ), (w, h)
+        assert libpixlstash.dhash(frame) == _python_dhash(Image.fromarray(frame)), (
+            w,
+            h,
+        )
 
 
 def test_frames_give_the_tasks_input_and_hash():

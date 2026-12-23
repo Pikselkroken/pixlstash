@@ -70,6 +70,37 @@ env:
     --durations=0 --durations-min=0
 
 jobs:
+  # The backend requires libpixlstash, PixlStash's Rust module
+  # (pixlstash/native.py), and it is not on PyPI yet. This job builds the
+  # Linux wheel once per run, or restores it from the cache when the crate is
+  # unchanged, and hands it to every job that installs the backend as a run
+  # artifact. See .github/actions/libpixlstash-wheel.
+  libpixlstash_wheel:
+    name: libpixlstash wheel
+    runs-on: ubuntu-24.04 # pinned: see the note on `checks`
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The crate's native build runs here; it needs no git credentials.
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - id: wheel
+        uses: ./.github/actions/libpixlstash-wheel
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libpixlstash-wheel-linux
+          path: ${{ steps.wheel.outputs.wheel-dir }}/libpixlstash-*.whl
+          retention-days: 1
+          if-no-files-found: error
+
   # ---------------------------------------------------------------------------
   # Cheap, high-signal checks. Deliberately has no HF_TOKEN: it runs no pytest
   # step, so it needs no HuggingFace downloads, and the token is kept to the
@@ -82,9 +113,12 @@ jobs:
     # setup-backend and `playwright install --with-deps` cannot find
     # packages. Move to the next LTS deliberately, after a green run on it.
     runs-on: ubuntu-24.04
+    needs: libpixlstash_wheel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-backend
+        with:
+          libpixlstash-wheel: libpixlstash-wheel-linux
 
       - name: Verify wheel includes Alembic assets
         run: |
@@ -196,6 +230,7 @@ jobs:
   # ---------------------------------------------------------------------------
   warm_models:
     name: warm model cache
+    needs: libpixlstash_wheel
     runs-on: ubuntu-24.04 # pinned: see the note on `checks`
     # A ceiling on the cold path. InsightFace fetches buffalo_l from a GitHub
     # release asset with `requests.get` and no timeout, so a stalled asset would
@@ -226,6 +261,8 @@ jobs:
       # already complete — which is every run that does not change the model set.
       - if: steps.models.outputs.hit != 'true' && github.event_name == 'push'
         uses: ./.github/actions/setup-backend
+        with:
+          libpixlstash-wheel: libpixlstash-wheel-linux
 
       - name: Download every model the gate loads
         if: steps.models.outputs.hit != 'true' && github.event_name == 'push'
@@ -468,7 +505,7 @@ jobs:
     #
     # `!cancelled()` also overrides the skip a draft gives `warm_models`, so the
     # draft clause has to be stated here too, not inherited.
-    needs: warm_models
+    needs: [warm_models, libpixlstash_wheel]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     strategy:
       # Every shard must report: one shard failing tells you nothing about the
@@ -493,6 +530,8 @@ jobs:
           # nodes (a public submodule) to hold the ComfyUI token scope to them.
           submodules: true
       - uses: ./.github/actions/setup-backend
+        with:
+          libpixlstash-wheel: libpixlstash-wheel-linux
 
       - name: Backend tests (shard ${{ matrix.shard }} of 8)
         env:
@@ -848,7 +887,7 @@ jobs:
     runs-on: ubuntu-24.04 # pinned: see the note on `checks`
     # Same reason as the gate: read the model cache, never fill it, and never
     # let a failed warming job silently skip the sweep instead of running it.
-    needs: warm_models
+    needs: [warm_models, libpixlstash_wheel]
     strategy:
       # Every block must report, for the same reason as the gate: one red block
       # says nothing about the other five, and release prep cannot afford
@@ -866,6 +905,8 @@ jobs:
           # nodes (a public submodule) to hold the ComfyUI token scope to them.
           submodules: true
       - uses: ./.github/actions/setup-backend
+        with:
+          libpixlstash-wheel: libpixlstash-wheel-linux
 
       - name: Full suite in collection order (block ${{ matrix.shard }} of 6)
         continue-on-error: true
@@ -899,6 +940,7 @@ jobs:
     # disabled, no ML models needed). The fixture is committed release input:
     # its absence is a coverage failure, never permission to skip the lane.
     runs-on: ubuntu-24.04 # pinned: see the note on `checks`
+    needs: libpixlstash_wheel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -948,11 +990,20 @@ jobs:
           key: pip-cpu-${{ runner.os }}-py3.12-${{ hashFiles('setup.py', 'requirements.txt') }}
           restore-keys: pip-cpu-${{ runner.os }}-py3.12-
 
+      # The backend requires it; see the `libpixlstash_wheel` job.
+      - name: Download the libpixlstash wheel
+        if: steps.fixture.outputs.present == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: libpixlstash-wheel-linux
+          path: ${{ runner.temp }}/libpixlstash-wheel
+
       - name: Install backend
         if: steps.fixture.outputs.present == 'true'
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
+          pip install --no-deps "$RUNNER_TEMP"/libpixlstash-wheel/libpixlstash-*.whl
           pip install .
           df -h /
           # No PyTorch: every model runs on ONNX Runtime. Same guard as
