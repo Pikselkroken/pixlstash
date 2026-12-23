@@ -17,6 +17,7 @@ from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
 from pixlstash.tagger_plugins.wd14 import WD14Service
+from pixlstash.utils.service.caption_utils import normalize_undesired_tags
 
 
 EXPECTED_PLUGINS = {"wd14", "pixlstash_tagger", "florence2", "joycaption"}
@@ -401,6 +402,32 @@ def test_undesired_tags_match_wd14s_output_and_the_quality_crops(monkeypatch):
 
     assert workflow.tag_images(["/tmp/a.png"]) == {"/tmp/a.png": ["1girl", "solo"]}
     assert workflow.tag_quality_crops([("face", None)]) == {"face": ["blocky"]}
+
+
+def test_an_undesired_tag_typed_with_a_double_space_still_matches():
+    """Wrong if ``male  focus`` is saved and shown but blocks nothing: the
+    saved form and the compared form must be the same."""
+    saved = normalize_undesired_tags(["male  focus", " Solo_ "])
+    engine = SimpleNamespace(
+        device="cpu",
+        lifecycle=SimpleNamespace(ensure_tagging_ready=lambda *_args: True),
+        wd14_service=SimpleNamespace(
+            tag_images=lambda paths, **_kwargs: {
+                path: ["male_focus", "solo", "1girl"] for path in paths
+            }
+        ),
+        pixlstash_tagger_service=None,
+    )
+    workflow = TaggingWorkflow(
+        engine=engine,
+        use_wd14=True,
+        use_pixlstash_tagger=False,
+        tagger_settings={"active_tag_plugin": "wd14"},
+        undesired_tags=frozenset(saved),
+    )
+
+    assert saved == ["male focus", "solo"]
+    assert workflow.tag_images(["/tmp/a.png"]) == {"/tmp/a.png": ["1girl"]}
 
 
 def test_wd14_no_longer_drops_tags_of_its_own(tmp_path):

@@ -19,6 +19,10 @@ logger = get_logger(__name__)
 LAST_SEEN_VERSION_MAX_LENGTH = 64
 WHATS_CHANGED_KEYS = frozenset({"done", "checklist", "card"})
 WHATS_CHANGED_MAX_DONE = 16
+# Only the owner writes the undesired tags; the caps keep a bad client from
+# storing a list every tagging run then has to compare against.
+UNDESIRED_TAGS_MAX = 500
+UNDESIRED_TAG_MAX_LENGTH = 100
 WHATS_CHANGED_STEP_RE = re.compile(r"[a-z0-9_-]{1,32}")
 
 
@@ -515,6 +519,15 @@ def apply_user_config_patch(user, patch_data) -> bool:
                 normalized = normalize_undesired_tags(value)
                 if normalized is None:
                     raise ValueError("undesired_tags must be a JSON list of strings")
+                if len(normalized) > UNDESIRED_TAGS_MAX:
+                    raise ValueError(
+                        f"undesired_tags holds at most {UNDESIRED_TAGS_MAX} tags"
+                    )
+                if any(len(tag) > UNDESIRED_TAG_MAX_LENGTH for tag in normalized):
+                    raise ValueError(
+                        "an undesired tag is at most "
+                        f"{UNDESIRED_TAG_MAX_LENGTH} characters long"
+                    )
             new_value = json.dumps(normalized)
             if user.undesired_tags != new_value:
                 user.undesired_tags = new_value

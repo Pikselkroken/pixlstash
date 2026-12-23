@@ -31,7 +31,8 @@ from pixlstash.utils.accelerator import (
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.service.caption_utils import merge_video_frame_tags, sanitise_tag
+from pixlstash.services.tag_group_defaults import normalise_tag
+from pixlstash.utils.service.caption_utils import merge_video_frame_tags
 
 if TYPE_CHECKING:
     from pixlstash.inference.engine import InferenceEngine
@@ -485,12 +486,13 @@ class TaggingWorkflow:
         """*results* (``{key: [tag, ...]}``) without the undesired tags.
 
         A tag is compared in the form it is stored in, so the setting's
-        ``male focus`` also matches WD14's raw ``male_focus``.
+        ``male focus`` also matches WD14's raw ``male_focus``. Both sides use
+        :func:`normalise_tag`, the form the setting is saved in.
         """
         if not self._undesired_tags:
             return results
         return {
-            key: [t for t in tags if sanitise_tag(t) not in self._undesired_tags]
+            key: [t for t in tags if normalise_tag(t) not in self._undesired_tags]
             for key, tags in results.items()
         }
 

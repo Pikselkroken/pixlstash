@@ -2152,8 +2152,8 @@ class Vault:
     def set_undesired_tags(self, tags: list[str]) -> None:
         """The tags auto-tagging never adds (the owner's ``undesired_tags``).
 
-        Pictures tagged before keep their tags; only later tagging runs drop
-        them.
+        Pictures tagged before keep their tags until they are re-tagged; a
+        re-tag deletes a picture's tags first, so they are gone after it.
         """
         self._undesired_tags = list(tags or [])
         if self._engine:

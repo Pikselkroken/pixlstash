@@ -169,16 +169,16 @@ def normalize_hidden_tags(value):
 def normalize_undesired_tags(value):
     """Parse and normalise an undesired-tags value to a sorted de-duped list.
 
-    Each tag is written the way the tagger's output is stored
-    (:meth:`CaptionUtils.sanitise_tag`), so ``male_focus`` and ``Male Focus``
-    both become ``male focus`` and match the tag they name.
+    Each tag is written the way tags are stored (:func:`normalise_tag`), so
+    ``male_focus``, ``Male Focus`` and ``male  focus`` all become
+    ``male focus`` and match the tag they name.
 
     Returns an empty list for None/empty, None for unparseable input.
     """
     tags = normalize_hidden_tags(value)
     if tags is None:
         return None
-    return sorted({sanitise_tag(tag) for tag in tags} - {""})
+    return sorted({normalise_tag(tag) for tag in tags} - {""})
 
 
 def stored_undesired_tags(raw) -> list[str]:

@@ -561,6 +561,35 @@ describe("the Undesired Tags list", () => {
     expect(wrapper.text()).toContain("Could not read your undesired tags.");
   });
 
+  it("an earlier save's timer does not clear a later Saved", async () => {
+    getUserConfig.mockResolvedValueOnce({ undesired_tags: [] });
+    patchUserConfig
+      .mockResolvedValueOnce(saved(["test-a"]))
+      .mockResolvedValueOnce(saved(["test-a", "test-b"]));
+    const wrapper = mountPane();
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      const addRow = wrapper.findComponent(SettingsAddTagRow);
+      addRow.vm.$emit("update:modelValue", "test-a");
+      addRow.vm.$emit("add");
+      await flushPromises();
+      vi.advanceTimersByTime(1500);
+      addRow.vm.$emit("update:modelValue", "test-b");
+      addRow.vm.$emit("add");
+      await flushPromises();
+      // The first save's 2 s are up; the second's are not.
+      vi.advanceTimersByTime(1000);
+      await flushPromises();
+      expect(wrapper.text()).toContain("Saved.");
+      vi.advanceTimersByTime(1000);
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("Saved.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the list and says so when a save fails", async () => {
     getUserConfig.mockResolvedValueOnce({ undesired_tags: ["solo"] });
     patchUserConfig.mockRejectedValueOnce(new Error("offline"));

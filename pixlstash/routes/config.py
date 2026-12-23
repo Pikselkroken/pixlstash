@@ -350,8 +350,9 @@ def create_router(server) -> APIRouter:
         undesired_tags: Optional[list[str]] = Field(
             default=None,
             description=(
-                "Tags auto-tagging never adds, whichever tagger runs. Pictures "
-                "tagged before keep their tags. Null or an empty list clears it."
+                "Tags auto-tagging never adds, whichever tagger runs. A picture "
+                "loses them when it is re-tagged. At most 500 tags of up to 100 "
+                "characters. Null or an empty list clears it."
             ),
         )
         tagger_settings: Optional[dict] = None

@@ -213,12 +213,25 @@ def test_patch_user_config():
         assert server.vault._undesired_tags == []
         resp = client.patch(
             "/users/me/config",
-            json={"undesired_tags": ["Male_Focus", " solo ", "male focus", ""]},
+            json={
+                "undesired_tags": ["Male_Focus", " solo ", "male  focus", ""],
+            },
         )
         assert resp.status_code == 200
         cfg = client.get("/users/me/config").json()
         assert cfg["undesired_tags"] == ["male focus", "solo"]
         assert server.vault._undesired_tags == ["male focus", "solo"]
+        # Too many tags, or one too long, is refused and the list is kept.
+        for bad in (
+            [f"test-{n}" for n in range(501)],
+            ["x" * 101],
+        ):
+            resp = client.patch("/users/me/config", json={"undesired_tags": bad})
+            assert resp.status_code == 400, len(bad)
+        assert client.get("/users/me/config").json()["undesired_tags"] == [
+            "male focus",
+            "solo",
+        ]
         # A restart or a library switch hands the stored list to the vault.
         server.vault.set_undesired_tags([])
         server.apply_user_settings_to_vault(server.vault)

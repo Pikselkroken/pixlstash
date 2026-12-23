@@ -63,6 +63,7 @@ const undesiredTagsSuccess = ref("");
 // False until a read has answered. Each save sends the whole list, so a save
 // made from a list that never loaded would replace the stored one.
 const undesiredTagsLoaded = ref(false);
+let undesiredSavedTimer = null;
 
 // Reads and edits run one at a time, in order, in the same turns as the Smart
 // score pane's tag lists. Each save sends the whole list, so an edit builds
@@ -85,7 +86,9 @@ async function saveUndesiredTags(nextTags) {
     // as "male focus").
     undesiredTags.value = body.config.undesired_tags;
     undesiredTagsSuccess.value = "Saved.";
-    setTimeout(() => {
+    // One timer: an earlier save's must not clear this save's message early.
+    clearTimeout(undesiredSavedTimer);
+    undesiredSavedTimer = setTimeout(() => {
       undesiredTagsSuccess.value = "";
     }, 2000);
   } catch (e) {
@@ -215,6 +218,7 @@ function stopTaggerPoll() {
 
 onUnmounted(() => {
   stopTaggerPoll();
+  clearTimeout(undesiredSavedTimer);
 });
 
 watch(
@@ -316,7 +320,7 @@ watch(
 
     <SettingsSection
       title="Undesired Tags"
-      desc="Auto-tagging never adds these tags. Pictures tagged before keep theirs."
+      desc="Auto-tagging never adds these tags. Re-tagging a picture removes them."
     >
       <SettingsChipGrid
         class="undesired-tags__list"
@@ -541,8 +545,10 @@ watch(
 }
 
 /* Two rows, then it scrolls in its own box: with the PixlStash Tagger's
-   settings open above it, two is what the fixed pane height leaves. */
+   settings open above it, two is what the fixed pane height leaves. The chip
+   grid's own minimum is taller than two rows, so it is lifted here. */
 .undesired-tags__list {
+  min-height: 0;
   max-height: calc(2 * (var(--control-h) + var(--space-1)));
 }
 </style>
