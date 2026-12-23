@@ -18,6 +18,7 @@ import codecs
 import os
 import re
 import shutil
+import stat
 import threading
 import uuid
 from collections import Counter
@@ -809,17 +810,25 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
             with fh:
                 fh.write(content)
             if keep:
+                same_group = True
                 try:
                     # Its group first: the mode says what that group may do.
                     os.chown(tmp_path, -1, os.stat(path).st_gid)
                 except OSError as exc:
                     # Only a member may give a file to a group.
+                    same_group = False
                     logger.warning(
                         "Could not keep the group of caption file %s: %s", path, exc
                     )
                 try:
-                    # The mode, and on Linux the access list with it.
-                    shutil.copystat(path, tmp_path)
+                    if same_group:
+                        # The mode, and on Linux the access list with it.
+                        shutil.copystat(path, tmp_path)
+                    else:
+                        # To the group it is in now, the old file gave only what
+                        # it gave everyone.
+                        mode = stat.S_IMODE(os.stat(path).st_mode)
+                        os.chmod(tmp_path, mode & ~0o070 | (mode & 0o007) << 3)
                 except OSError as exc:
                     # Some network and FAT drives refuse it. The text matters
                     # more than the mode, so the write goes on.

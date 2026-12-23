@@ -249,6 +249,27 @@ def test_write_sidecar_keeps_the_group_of_a_caption(tmp_path):
     assert (after.st_gid, stat.S_IMODE(after.st_mode)) == (others[0], 0o640)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file groups")
+@pytest.mark.parametrize(("before", "after"), [(0o640, 0o600), (0o644, 0o644)])
+def test_write_sidecar_gives_another_group_only_what_everyone_had(
+    tmp_path, monkeypatch, before, after
+):
+    """Wrong if a caption that cannot keep its group gives that group's access
+    to the group the new file is in: those people could not read it before."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    caption.chmod(before)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("not a member of the group")
+
+    monkeypatch.setattr(os, "chown", refuse)
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+
+    assert stat.S_IMODE(caption.stat().st_mode) == after
+
+
 def test_write_sidecar_gives_an_emptied_caption_a_new_time(tmp_path):
     """Wrong if a caption that loses its last tag keeps its old modification
     time, so a backup or another tool misses the change."""
