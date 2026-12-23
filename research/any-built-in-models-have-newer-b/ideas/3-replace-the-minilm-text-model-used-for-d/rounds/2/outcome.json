@@ -1,0 +1,40 @@
+{
+  "idea": "3-replace-the-minilm-text-model-used-for-d",
+  "round": 2,
+  "questionRev": 1,
+  "verdict": "positive",
+  "finding": "If a picture's search text must hold its prompt and LoRA names as well as its description, MiniLM is obsolete: it was trained on 128 tokens and a description alone uses up to 115 of them, while mxbai-embed-xsmall-v1 (same 6-layer size class, Apache-2.0, no query prompt) accepts 4096 tokens, ranks the right description first just as often (49 of 58 against MiniLM's 49) and was no slower per search; its quality on long prompt-carrying texts is still untested (follow-up 3.1).",
+  "wouldSettle": null,
+  "evidence": [
+    "evidence/context_room.png",
+    "evidence/context_candidates.csv"
+  ],
+  "followUps": [
+    {
+      "title": "Test mxbai-embed-xsmall-v1 on full picture texts with long prompts",
+      "body": "This round picked mxbai-embed-xsmall-v1, a small text model that turns a picture's text into a list of numbers (a vector) for search, as the replacement for MiniLM because it reads up to 4096 word-pieces (tokens) where MiniLM was trained on 128. But its search quality was only measured on short descriptions. The test: collect a few hundred generated pictures that carry a description and a long ComfyUI prompt (ComfyUI is the tool that generates pictures; the prompt is the text it was given), build each picture's full search text as the app does (description, character names, prompt, model and LoRA names), and write searches aimed at the description and others aimed at details near the end of the prompt. Compare MiniLM as it runs today, mxbai-xsmall with a 512-token limit, and bge-small-en-v1.5 as the fallback. Also measure the time to embed each picture at that length on the M1. It worked if mxbai-xsmall finds the prompt-detail searches clearly more often than MiniLM, does no worse on the description searches, and stays within a small increase in time.",
+      "importance": "do"
+    },
+    {
+      "title": "Keep the description in charge when a picture's prompt is long",
+      "body": "These text models average every word-piece they read into one vector, so a 300-token prompt can outweigh a 100-token description, and searches for what the picture actually shows may miss it even with a long-input model. Two ways to keep the description first: shorten the prompt part (for example to 150 tokens, and strip ComfyUI weighting syntax such as (word:1.2) and embedding names), or store two vectors per picture, one for the description and one for the prompt, and use the better score when searching. Run it on the same pictures and searches as follow-up 3.1. It worked if description searches keep their accuracy on prompt-heavy pictures without losing the prompt-detail searches.",
+      "importance": "do"
+    },
+    {
+      "title": "Recalibrate the search cut-off for the new text model",
+      "body": "Search hides pictures whose text score falls below a fixed value (0.45), which was tuned so that unrelated words stay below it with MiniLM. A different model gives scores on a different scale, so the value must be measured again before switching, or search will show too much or too little. The app's own search tests (test_semantic_search and the nonsense-word checks) can be rerun with the new model to find a value where every true match passes and unrelated words do not.",
+      "importance": "maybe"
+    }
+  ],
+  "plain": {
+    "idea": "When you search your pictures by typing words, the app compares your words with a text made from each picture's description, the prompt it was generated from and the names of the tools used. The current text model can only read a short text, so most of that is cut off or read poorly. The idea is to switch to a newer model that reads much longer texts.",
+    "settles": [
+      "Measure how much text each candidate model can read, and how much a description already uses.",
+      "Keep only models as accurate as the current one at finding the right description.",
+      "Keep only models about as small and fast as the current one, with a free licence."
+    ],
+    "showed": "A description alone nearly fills what the current model reads well, leaving no room for the prompt. One newer model, mxbai-embed-xsmall, reads about 30 times as much text, found the right description just as often and was no slower. Whether it also finds pictures by words deep in a long prompt still needs its own test."
+  },
+  "status": "provisional",
+  "concludedAt": null
+}

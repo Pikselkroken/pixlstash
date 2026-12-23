@@ -1,0 +1,10 @@
+model,licence,params_m,layers,trained_tokens,loaded_limit,position_limit,desc_tokens_median,desc_tokens_max,room_after_longest_desc,top1_of_58,top5_of_58,query_ms_cpu,doc_ms_mps,needs_query_prompt
+all-MiniLM-L6-v2 (current),Apache-2.0,22.7,6,128,256,512,92,115,13,49,56,12.22,2.47,no
+all-MiniLM-L12-v2,Apache-2.0,33.4,12,128,128,512,92,115,13,47,57,24.72,4.77,no
+snowflake-arctic-embed-xs,Apache-2.0,22.6,6,512,512,512,92,115,397,47,54,14.1,2.47,yes
+snowflake-arctic-embed-s,Apache-2.0,33.2,12,512,512,512,92,115,397,50,55,25.0,4.73,yes
+mxbai-embed-xsmall-v1,Apache-2.0,24.1,6,4096,4096,4096,92,115,3981,49,56,8.76,2.74,no
+granite-embedding-30m-english,Apache-2.0,30.3,6,512,512,512,92,118,394,46,55,13.59,4.59,no
+bge-small-en-v1.5,MIT,33.4,12,512,512,512,92,115,397,51,56,28.19,4.82,yes
+gte-small,MIT,33.4,12,512,512,512,92,115,397,50,57,42.2,4.23,no
+e5-small-v2,MIT,33.4,12,512,512,512,92,115,397,51,55,51.3,4.85,yes
