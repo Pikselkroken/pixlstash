@@ -1,9 +1,8 @@
 {
-  "at": "2026-12-23T12:15:12.519Z",
-  "cause": "after 1 was concluded and 12 and 13 filed",
+  "at": "2026-12-23T14:24:57.629Z",
+  "cause": "after 12 came back",
   "order": [
     "3-replace-the-minilm-text-model-used-for-d",
-    "12-check-the-licences-of-the-built-in-model",
     "2-replace-the-clip-vit-b-32-picture-model",
     "11-replace-several-built-in-models-with-one",
     "13-try-depth-anything-3-metric-in-place-of",
@@ -26,18 +25,6 @@
         "odds": "Arctic-embed-xs is the same 22M size and scores 50.2 against 42.0 on MTEB retrieval.",
         "time": "The models are small and the regression queries are already written.",
         "path": "Nothing waits for it."
-      }
-    },
-    "12-check-the-licences-of-the-built-in-model": {
-      "impact": 3,
-      "odds": 3,
-      "time": 1,
-      "line": "The survey says licences, not age, are the bigger risk, and a reading needs no GPU.",
-      "why": {
-        "impact": "Five built-ins may not be usable commercially, which can force a replacement whatever their quality.",
-        "odds": "The licence texts are public, so a clear answer per model is very likely.",
-        "time": "A short reading of six licences takes well under a day.",
-        "path": "Its answers decide how much the face, segmenter and depth tests (8, 10, 13) matter."
       }
     },
     "2-replace-the-clip-vit-b-32-picture-model": {
@@ -116,7 +103,7 @@
       "impact": 2,
       "odds": 1,
       "time": 2,
-      "line": "The survey found no free face model better than buffalo_l or AuraFace; the licence question moves to 12.",
+      "line": "The survey found no free face model better than buffalo_l or AuraFace; the licence answer is in 12.",
       "why": {
         "impact": "Face matching drives people in the library.",
         "odds": "Rated still current, and newer AdaFace weights are also non-commercial.",
@@ -162,15 +149,5 @@
     }
   },
   "pinned": {},
-  "moved": {
-    "12-check-the-licences-of-the-built-in-model": 9,
-    "2-replace-the-clip-vit-b-32-picture-model": -1,
-    "13-try-depth-anything-3-metric-in-place-of": 7,
-    "4-replace-the-wd-convnext-tagger-with-a-ne": -3,
-    "5-replace-florence-2-base-with-a-newer-sma": -2,
-    "8-replace-the-insightface-buffalo-l-face-m": -4,
-    "10-replace-the-studio-depth-segmentation-an": -1,
-    "9-replace-the-bisenet-face-parser-used-for": -3,
-    "6-check-whether-joycaption-has-a-newer-or": -2
-  }
+  "moved": {}
 }
