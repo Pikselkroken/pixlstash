@@ -153,7 +153,9 @@ def derived_render(
             out_fmt = pil_img.format or fmt_lower.upper()
             if out_fmt.upper() in ("JPG", "JPEG"):
                 out_fmt = "JPEG"
-                pil_img = convert_for_display(pil_img, source=file_path)
+                pil_img = convert_for_display(
+                    pil_img, source=getattr(source, "name", source)
+                )
                 save_kwargs = {"quality": 92}
             else:
                 save_kwargs = {}
