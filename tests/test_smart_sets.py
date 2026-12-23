@@ -348,6 +348,20 @@ def test_undoing_a_hand_add_of_a_rule_row_gives_it_back_to_the_rule(env, monkeyp
     assert _row(client, set_id)["smart"]["custom"] is True
 
 
+def test_undoing_a_claim_on_a_deleted_smart_set_says_it_was_skipped(env):
+    server, client = env
+    (a,) = _pictures(server, "smart-undo-gone", [5])
+    set_id = _smart(client, "Undo gone", "tag=smart-undo-gone&min_score=4")
+    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
+    assert r.status_code == 200, r.text
+    assert client.delete(f"/picture_sets/{set_id}").status_code == 200
+
+    r = client.post("/operations/undo")
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == [{"kind": "set", "count": 1, "target_ids": [set_id]}]
+    assert r.json()["nothing_applied"] is True
+
+
 def test_an_ordinary_set_is_not_recorded_as_a_smart_set(env):
     server, client = env
     (a,) = _pictures(server, "smart-plain-set", [5])

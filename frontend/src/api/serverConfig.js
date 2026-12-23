@@ -107,8 +107,11 @@ const CAPTIONS_URL = "/server-config/captions";
  * Read whether tag and description edits are kept in sync with caption files
  * beside the pictures in the library's own root, and under what filename.
  *
- * @returns {Promise<Object>} `{sync_tags, sync_descriptions, tags_suffix,
- *   description_suffix, default_tags_suffix, default_description_suffix}`.
+ * @returns {Promise<Object>} `{sync_tags, sync_descriptions,
+ *   tagger_adds_to_captions, tags_suffix, description_suffix,
+ *   default_tags_suffix, default_description_suffix}`. A type that is off is
+ *   not read on import; `tagger_adds_to_captions` runs the tagger on pictures
+ *   that got tags from a file.
  *   A `null` suffix means none confirmed or detected yet; the default then
  *   names new files.
  */
@@ -122,18 +125,22 @@ export async function getCaptionSettings() {
  * type on makes the server rescan the library root. Rejects with a 400 when
  * a suffix is not a bare filename fragment or both types would share one.
  *
- * @param {{syncTags?: boolean, syncDescriptions?: boolean, tagsSuffix?: string|null, descriptionSuffix?: string|null}} patch
+ * @param {{syncTags?: boolean, syncDescriptions?: boolean, taggerAddsToCaptions?: boolean, tagsSuffix?: string|null, descriptionSuffix?: string|null}} patch
  * @returns {Promise<Object>} the updated settings.
  */
 export async function setCaptionSettings({
   syncTags,
   syncDescriptions,
+  taggerAddsToCaptions,
   tagsSuffix,
   descriptionSuffix,
 } = {}) {
   const body = {};
   if (syncTags !== undefined) body.sync_tags = syncTags;
   if (syncDescriptions !== undefined) body.sync_descriptions = syncDescriptions;
+  if (taggerAddsToCaptions !== undefined) {
+    body.tagger_adds_to_captions = taggerAddsToCaptions;
+  }
   if (tagsSuffix !== undefined) body.tags_suffix = tagsSuffix;
   if (descriptionSuffix !== undefined) body.description_suffix = descriptionSuffix;
   return unwrap(apiClient.patch(CAPTIONS_URL, body));
