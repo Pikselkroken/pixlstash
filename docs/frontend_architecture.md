@@ -9333,8 +9333,9 @@ inside its lightboxes, so the rail is empty on `/studio`.
   that is its own source is not filed: the server answers that way when the
   plugin changed nothing, and when none changed a notice says so. A take the
   plugin reported an error on comes back as itself too, so it is named in an
-  error notice instead, and the others are still filed. The new takes are
-  selected when the dialog closes.
+  error notice instead, and the others are still filed. A notice the run sends
+  back (it worked but left something out) is shown as information, and its take
+  is still filed. The new takes are selected when the dialog closes.
 - **Scene clips are off for now** (`SCENE_CLIPS = false` in
   `utils/studioWorkflows.js`): no *Clips with*, Lightning or *Make a clip*
   control, no *Make a clip from this still* verb, and no clip pre-flights.

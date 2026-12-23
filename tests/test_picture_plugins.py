@@ -908,6 +908,8 @@ def test_a_run_that_leaves_something_out_returns_each_notice_once(monkeypatch):
 
         def run(self, images, parameters=None, notice_callback=None, **_):
             self.report_notice(notice_callback, message="Kept the colours.", index=0)
+            notice_callback("not a notice")
+            notice_callback({"message": "  ", "details": object()})
             return [image.copy() for image in images]
 
         def run_video(self, source_path, parameters=None, notice_callback=None, **_):
@@ -942,8 +944,9 @@ def test_a_run_that_leaves_something_out_returns_each_notice_once(monkeypatch):
 
     result = service.apply_plugin_to_pictures(None, DropsTheSound(), [1, 2, 3], {})
     assert result["notices"] == [
-        {"plugin": "test-drops-the-sound", "message": no_sound},
-        {"plugin": "test-drops-the-sound", "message": "Kept the colours.", "index": 0},
+        {"plugin": "test-drops-the-sound", "message": no_sound, "index": 0},
+        # The still is the third picture: its index counts the run, not run()'s batch.
+        {"plugin": "test-drops-the-sound", "message": "Kept the colours.", "index": 2},
     ]
     assert result["errors"] == []
     assert result["output_picture_ids"] == [1, 2, 3]

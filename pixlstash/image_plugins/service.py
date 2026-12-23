@@ -1019,16 +1019,37 @@ def apply_plugin_to_pictures(
         if error_reporter is not None:
             error_reporter(payload)
 
-    def notice_cb(payload):
-        # Once per run: a filter on three videos without ffmpeg says it once.
-        message = str((payload or {}).get("message") or "").strip()
-        if not message or any(n["message"] == message for n in notices):
-            return
-        logger.info("Plugin %r notice: %s", plugin.name, message)
-        notices.append({**payload, "message": message})
+    def notice_kwargs(run_index):
+        """The ``notice_callback`` keyword for one call, or none for a plugin that did not opt in.
 
-    # Only a plugin that opts in gets the keyword, so every other plugin is called as before.
-    notice_kwargs = {"notice_callback": notice_cb} if plugin.reports_notices else {}
+        Args:
+            run_index: Maps the index the plugin reports, which counts the
+                images of that call, to its picture's place in ``picture_ids``.
+        """
+        if not plugin.reports_notices:
+            return {}
+
+        def notice_cb(payload):
+            message = payload.get("message") if isinstance(payload, dict) else None
+            if not isinstance(message, str) or not message.strip():
+                logger.warning(
+                    "Plugin %r reported a notice with no text, ignored: %r",
+                    plugin.name,
+                    payload,
+                )
+                return
+            message = message.strip()
+            # Once per run: a filter on three videos without ffmpeg says it once.
+            if any(n["message"] == message for n in notices):
+                return
+            logger.info("Plugin %r notice: %s", plugin.name, message)
+            notice: dict[str, Any] = {"plugin": plugin.name, "message": message}
+            index = run_index(payload.get("index"))
+            if index is not None:
+                notice["index"] = index
+            notices.append(notice)
+
+        return {"notice_callback": notice_cb}
 
     outputs: list[Any] = [None] * len(loaded)
     # loaded index -> skin-detail layer ids the plugin drew on that picture (a context's ``drawn_layer_ids``).
@@ -1048,7 +1069,7 @@ def apply_plugin_to_pictures(
                     parameters=params,
                     progress_callback=progress_cb,
                     error_callback=error_cb,
-                    **notice_kwargs,
+                    **notice_kwargs(lambda _index, idx=idx: idx),
                 )
             else:
                 image_indices.append(idx)
@@ -1060,7 +1081,13 @@ def apply_plugin_to_pictures(
     if image_inputs:
         input_captions = [resolved_captions[i] for i in image_indices]
         # Only a plugin that opts in gets the keyword, so every other plugin's run() is called as before.
-        extra = dict(notice_kwargs)
+        extra = notice_kwargs(
+            lambda index: (
+                image_indices[index]
+                if isinstance(index, int) and 0 <= index < len(image_indices)
+                else None
+            )
+        )
         if plugin.needs_picture_context:
             extra["picture_context"] = _picture_contexts(
                 server, [loaded[i][0].id for i in image_indices], image_inputs
