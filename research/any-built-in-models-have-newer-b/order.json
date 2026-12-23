@@ -1,16 +1,21 @@
 {
-  "at": "2026-12-23T14:24:57.629Z",
-  "cause": "after 12 came back",
+  "at": "2026-12-23T14:28:25.550Z",
+  "cause": "after 12 was concluded and 14 to 18 filed",
   "order": [
     "3-replace-the-minilm-text-model-used-for-d",
     "2-replace-the-clip-vit-b-32-picture-model",
-    "11-replace-several-built-in-models-with-one",
+    "14-replace-the-face-detector-and-landmark-m",
+    "15-try-google-s-free-hair-segmenter-for-the",
     "13-try-depth-anything-3-metric-in-place-of",
+    "11-replace-several-built-in-models-with-one",
+    "18-check-whether-we-can-make-the-two-studio",
+    "17-show-each-model-s-licence-in-the-app-and",
+    "16-make-studio-and-skin-detail-use-the-face",
     "4-replace-the-wd-convnext-tagger-with-a-ne",
     "7-replace-the-laion-aesthetic-scorer-with",
     "5-replace-florence-2-base-with-a-newer-sma",
-    "8-replace-the-insightface-buffalo-l-face-m",
     "10-replace-the-studio-depth-segmentation-an",
+    "8-replace-the-insightface-buffalo-l-face-m",
     "9-replace-the-bisenet-face-parser-used-for",
     "6-check-whether-joycaption-has-a-newer-or"
   ],
@@ -34,9 +39,45 @@
       "line": "The biggest model to replace, but the free successor costs about 4 times the compute, which strains the no-slower rule.",
       "why": {
         "impact": "Picture search, prompt match, the smart score and the aesthetic score all depend on it.",
-        "odds": "PE-Core-B16 scores 78.4 against 66.6, but it has about 4 times the picture compute. The smaller MobileCLIP2 has a restricted licence.",
+        "odds": "PE-Core-B16 scores 78.4 against 66.6, but it has about 4 times the picture compute.",
         "time": "Embedding a test set with two or three models and scoring queries is a same-day run.",
         "path": "The aesthetic scorer test (7) waits for it, and its baseline numbers serve the shared-model test (11)."
+      }
+    },
+    "14-replace-the-face-detector-and-landmark-m": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "The licence check showed the free face pack still runs four non-commercial InsightFace files; this is the gap that matters most.",
+      "why": {
+        "impact": "Without it, no face feature in the app is free for commercial use, whichever pack the user picks.",
+        "odds": "BlazeFace, YuNet and MediaPipe landmarks are free and small, but they are untested on drawn faces and on the skin-detail hairline.",
+        "time": "The models are tiny, so a run over the test pictures finishes in hours.",
+        "path": "Idea 16 waits for it."
+      }
+    },
+    "15-try-google-s-free-hair-segmenter-for-the": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "A narrow, cheap swap that removes a non-commercial model, if the hairline lands in the same place.",
+      "why": {
+        "impact": "It frees skin detail from BiSeNet's restricted training data.",
+        "odds": "The app uses only BiSeNet's hair class, which is exactly what MediaPipe's segmenter does, but hairlines are fine detail.",
+        "time": "Two small models over the test portraits run in hours.",
+        "path": "It covers the licence half of idea 9."
+      }
+    },
+    "13-try-depth-anything-3-metric-in-place-of": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "The licence check found DA3 metric needs a focal length from a second free model, which makes it harder than it looked.",
+      "why": {
+        "impact": "Studio only, but it removes the research-only Depth Pro.",
+        "odds": "Depth needs DA3-BASE or DA3-SMALL to estimate the camera, and no score shows their focal length is good enough.",
+        "time": "The models fit in 8 GiB, and a fixed set of scenes runs in hours.",
+        "path": "Covers the depth half of idea 10."
       }
     },
     "11-replace-several-built-in-models-with-one": {
@@ -51,16 +92,40 @@
         "path": "Reuses the baselines from 2 and 4."
       }
     },
-    "13-try-depth-anything-3-metric-in-place-of": {
+    "18-check-whether-we-can-make-the-two-studio": {
       "impact": 2,
       "odds": 2,
-      "time": 2,
-      "line": "Fixes a research-only licence with a model a third the size, if its focal length is good enough for Studio.",
+      "time": 1,
+      "line": "A quick read of the code would say whether the restricted Studio models can be made optional, but it has no description yet.",
       "why": {
-        "impact": "Studio only, but it removes one of the licence problems.",
-        "odds": "It is newer and smaller, but no shared score compares it with Depth Pro.",
-        "time": "Both models fit in 8 GiB, and a fixed set of scenes runs in hours.",
-        "path": "Covers the depth half of idea 10."
+        "impact": "It decides how Studio handles models that have no free replacement.",
+        "odds": "Studio already installs some parts on demand, so making them optional is plausible.",
+        "time": "Reading the Studio code paths takes under a day.",
+        "path": "Its answer shapes idea 17's labels."
+      }
+    },
+    "17-show-each-model-s-licence-in-the-app-and": {
+      "impact": 2,
+      "odds": 3,
+      "time": 2,
+      "line": "Needed whatever else comes out, since the clothes segmenter and gender/age model have no free option. It is product work, not an experiment.",
+      "why": {
+        "impact": "Users today cannot see in the app which models they may use commercially, and one label is wrong.",
+        "odds": "It is a change to build, so it will work if built.",
+        "time": "New UI plus labels for every model is a few hours to a day.",
+        "path": "Best done after 14, 15 and 18 settle which models stay restricted."
+      }
+    },
+    "16-make-studio-and-skin-detail-use-the-face": {
+      "impact": 2,
+      "odds": 3,
+      "time": 2,
+      "line": "Pointless until the free pack has its own detector and landmarks, so it waits for 14.",
+      "why": {
+        "impact": "Three features ignore the user's face-pack choice and always run buffalo_l.",
+        "odds": "Passing the chosen pack to three call sites is straightforward.",
+        "time": "A code change and a fresh-install check take hours.",
+        "path": "Waits for 14."
       }
     },
     "4-replace-the-wd-convnext-tagger-with-a-ne": {
@@ -99,47 +164,47 @@
         "path": "Nothing waits for it."
       }
     },
-    "8-replace-the-insightface-buffalo-l-face-m": {
-      "impact": 2,
-      "odds": 1,
-      "time": 2,
-      "line": "The survey found no free face model better than buffalo_l or AuraFace; the licence answer is in 12.",
-      "why": {
-        "impact": "Face matching drives people in the library.",
-        "odds": "Rated still current, and newer AdaFace weights are also non-commercial.",
-        "time": "Matching pairs over a small face set is a same-day run.",
-        "path": "Its weight depends on the licence answer in 12."
-      }
-    },
     "10-replace-the-studio-depth-segmentation-an": {
       "impact": 1,
       "odds": 1,
       "time": 3,
-      "line": "Its depth part is now 13, and the survey rated the clothes segmenter and pose model still current.",
+      "line": "Its depth part is 13 and its restricted segmenters are 18; what is left is a quality check on EoMT-L for floors.",
       "why": {
         "impact": "Only the Studio 3D-figure feature uses these models.",
-        "odds": "Only EoMT-L for floors is a candidate, at nearly 4 times the size.",
+        "odds": "EoMT-L is free but nearly 4 times the size and untested on rooms.",
         "time": "Several models across a full pipeline, rated by hand, takes more than a day.",
-        "path": "Overlaps 13 for depth."
+        "path": "Overlaps 13 and 18."
+      }
+    },
+    "8-replace-the-insightface-buffalo-l-face-m": {
+      "impact": 1,
+      "odds": 1,
+      "time": 2,
+      "line": "The licence answer is now split: AuraFace covers identity and 14 covers detection and landmarks, so little is left here.",
+      "why": {
+        "impact": "Its licence goal is covered by AuraFace and idea 14.",
+        "odds": "The survey found no free face model better than buffalo_l or AuraFace.",
+        "time": "Matching pairs over a small face set is a same-day run.",
+        "path": "Overlaps 14."
       }
     },
     "9-replace-the-bisenet-face-parser-used-for": {
       "impact": 1,
       "odds": 1,
       "time": 3,
-      "line": "Rated still current, with no free alternative, and the test needs hand-drawn masks.",
+      "line": "Idea 15 tests the one free replacement for the only part the app uses, so this broader test adds little.",
       "why": {
         "impact": "It affects freckle placement only.",
         "odds": "The alternatives found are older or non-commercial.",
         "time": "Drawing reference masks takes more than a day of work.",
-        "path": "Its weight depends on the licence answer in 12."
+        "path": "Overlaps 15."
       }
     },
     "6-check-whether-joycaption-has-a-newer-or": {
       "impact": 1,
       "odds": 1,
       "time": 3,
-      "line": "Cannot be compared in 8 GiB, and its author has released no successor.",
+      "line": "Free to use after all, cannot be compared in 8 GiB, and its author has released no successor.",
       "why": {
         "impact": "It is optional and heavy, so few libraries use it.",
         "odds": "No newer JoyCaption exists, and a fair side-by-side cannot run on this laptop.",
@@ -149,5 +214,20 @@
     }
   },
   "pinned": {},
-  "moved": {}
+  "moved": {
+    "14-replace-the-face-detector-and-landmark-m": 9,
+    "15-try-google-s-free-hair-segmenter-for-the": 9,
+    "13-try-depth-anything-3-metric-in-place-of": -1,
+    "11-replace-several-built-in-models-with-one": -3,
+    "18-check-whether-we-can-make-the-two-studio": 9,
+    "17-show-each-model-s-licence-in-the-app-and": 7,
+    "16-make-studio-and-skin-detail-use-the-face": 5,
+    "4-replace-the-wd-convnext-tagger-with-a-ne": -5,
+    "7-replace-the-laion-aesthetic-scorer-with": -5,
+    "5-replace-florence-2-base-with-a-newer-sma": -5,
+    "10-replace-the-studio-depth-segmentation-an": -4,
+    "8-replace-the-insightface-buffalo-l-face-m": -6,
+    "9-replace-the-bisenet-face-parser-used-for": -5,
+    "6-check-whether-joycaption-has-a-newer-or": -5
+  }
 }
