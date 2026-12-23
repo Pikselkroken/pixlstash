@@ -106,6 +106,12 @@ _DATABASE_FILES = frozenset(
 # it equals ``image_utils.VIDEO_COPY_DIR``.
 _VIDEO_COPY_DIR = os.path.join(".pixlstash-thumbnails", "video-copies")
 
+# Second names of the originals, made for a drag or a copy and removed by a later
+# share. Archived, a drag of a whole view would be a second copy of it. Spelled
+# out for the same reason; a test asserts it equals
+# ``share_copies.SHARE_LINKS_DIRNAME``.
+_SHARE_LINKS_DIR = ".pixlstash-share"
+
 
 @dataclass
 class BackupResult:
@@ -281,7 +287,7 @@ def _library_files(library_root: str) -> list[tuple[str, str]]:
         ):
             subdirs[:] = []
             continue
-        if relative_directory == _VIDEO_COPY_DIR:
+        if relative_directory in (_VIDEO_COPY_DIR, _SHARE_LINKS_DIR):
             subdirs[:] = []
             continue
         for dirname in subdirs:

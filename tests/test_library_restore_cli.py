@@ -44,6 +44,7 @@ from pixlstash.services.library_restore_service import (
     plan_restore,
 )
 from pixlstash.services.snapshot_service import _copy_skin_detail_maps
+from pixlstash.utils.service.share_copies import make_share_copies, share_links_root
 
 _VAULT_SCHEMA = (
     "CREATE TABLE picture (id INTEGER PRIMARY KEY, file_path TEXT)",
@@ -715,6 +716,33 @@ def test_an_archive_that_stores_linked_files_as_links_is_restored(
     assert _restore(source, archive, destination) == 0, capsys.readouterr().err
     assert f"({len(members)} file(s))" in capsys.readouterr().out
     _assert_restored_as_separate_files(destination, expected)
+
+
+def test_a_library_whose_pictures_were_dragged_out_is_restored(temp_root, capsys):
+    """Dragging or copying a picture out hard-links it into a folder of the
+    library that a later share empties; a backup leaves that folder out."""
+    source = _install(temp_root, "dragged")
+    library = source["library_dir"]
+    shared = make_share_copies(
+        [{"id": 1, "file_path": "picture-0.jpg"}],
+        library,
+        os.path.join(source["config_dir"], "share-copies"),
+        link_originals=True,
+        link_root=share_links_root(library),
+        resolve_source=lambda path: os.path.join(library, path),
+    )
+    assert shared["files"][0]["path"].startswith(share_links_root(library))
+    assert os.stat(os.path.join(library, "picture-0.jpg")).st_nlink == 2
+    archive = os.path.join(temp_root, "dragged.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, "dragged-restored")
+    assert _restore(source, archive, destination) == 0, capsys.readouterr().err
+    _assert_restored_as_separate_files(
+        destination, {"picture-0.jpg": b"\xff\xd8\xff\x00"}
+    )
+    assert not os.path.exists(share_links_root(destination))
 
 
 def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):

@@ -3278,7 +3278,9 @@ size the space check and the progress count. Archives written by 2.1.1 and
 older can hold link members. `_extract` copies such a member when it is a
 library file and names one, by its member name, that the same restore has
 already unpacked. It refuses every other link and never uses the linked name as
-a path. The restored names are separate files.
+a path. The restored names are separate files. `_library_files` leaves out
+`.pixlstash-share/`, the hard links made for a drag or a copy: they are the
+originals again, and a later share removes them.
 
 New snapshots are scrubbed before compression and written mode `0600` on POSIX.
 All restore, preview, and resource-restore paths scrub their materialized scratch
