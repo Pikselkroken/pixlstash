@@ -413,6 +413,43 @@ def test_a_large_video_is_imported_from_its_file_in_pieces(tmp_path):
     assert peak < padding // 4
 
 
+def test_a_large_video_is_written_to_the_library_in_large_pieces(tmp_path, monkeypatch):
+    """The library folder is watched, and every write is one more event for the
+    watcher, so a copy in small pieces makes a large import slower."""
+    size = 16 * 1024 * 1024
+    clip = Path(_write_clip(str(tmp_path / "clip.mp4"), 3)).read_bytes()
+    clip += struct.pack(">I4s", 8 + size, b"free") + bytes(size)
+    library = tmp_path / "library"
+
+    writes = []
+    real_open = builtins.open
+
+    class _CountedWrites:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def write(self, data):
+            writes.append(len(data))
+            return self._handle.write(data)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+
+    def counting_open(file, mode="r", *args, **kwargs):
+        handle = real_open(file, mode, *args, **kwargs)
+        return _CountedWrites(handle) if mode == "xb" else handle
+
+    monkeypatch.setattr(builtins, "open", counting_open)
+    picture = ImageUtils.create_picture_from_bytes(str(library), clip)
+
+    assert (library / picture.file_path).read_bytes() == clip
+    assert sum(writes) == len(clip)
+    assert len(writes) <= size // (1024 * 1024) + 1
+
+
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
     root = tmp_path / "library"
     with pytest.raises(ValueError, match="first frame"):

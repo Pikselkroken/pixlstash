@@ -1600,7 +1600,9 @@ class ImageUtils:
             with claim as f:
                 if not move:
                     source.seek(0)
-                    shutil.copyfileobj(source, f)
+                    # The watcher of the library folder takes every write as an
+                    # event, so the default pieces of 64 KiB slow a large copy.
+                    shutil.copyfileobj(source, f, 1024 * 1024)
             if move:
                 # Windows refuses to rename a file that is still open: Python
                 # opens files without FILE_SHARE_DELETE.
