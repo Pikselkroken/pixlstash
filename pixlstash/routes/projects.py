@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Body, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
-from sqlalchemy import delete, exists, func
+from sqlalchemy import delete, exists, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from starlette.background import BackgroundTask
@@ -45,6 +45,7 @@ from pixlstash.utils.library_layout import Facet
 from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.services.project_membership_service import (
     character_project_ids,
+    picture_fallback_project_id,
     picture_set_project_ids,
 )
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
@@ -658,6 +659,17 @@ def create_router(server) -> APIRouter:
                 session.add(picture_set)
 
             session.exec(
+                update(Picture)
+                .where(
+                    Picture.id.in_(
+                        select(PictureProjectMember.picture_id).where(
+                            PictureProjectMember.project_id == pid
+                        )
+                    )
+                )
+                .values(metadata_hash=None)
+            )
+            session.exec(
                 delete(PictureProjectMember).where(
                     PictureProjectMember.project_id == pid
                 )
@@ -670,12 +682,9 @@ def create_router(server) -> APIRouter:
                 # The picture's own memberships are gone for this project; fall
                 # back to any project it still belongs to, mirroring the
                 # reconciliation service's repoint rule.
-                picture.project_id = session.exec(
-                    select(PictureProjectMember.project_id)
-                    .where(PictureProjectMember.picture_id == picture.id)
-                    .order_by(PictureProjectMember.project_id.asc())
-                    .limit(1)
-                ).first()
+                picture.project_id = picture_fallback_project_id(
+                    session, int(picture.id)
+                )
                 session.add(picture)
 
             # Read before the commit, which expires every loaded set.

@@ -37,6 +37,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -10989,24 +10990,26 @@ def test_the_spawn_helper_reads_the_openers_exit_status(tmp_path):
 
 
 def test_show_in_file_manager_selects_the_file_where_the_os_can(tmp_path):
-    """Explorer and Finder get the file to select; Linux gets its folder.
-
-    Explorer's status is not read (it exits 1 on success), Finder's is.
-    """
+    """Each desktop is asked for the file, by a call that says whether it worked."""
     from unittest import mock
 
     from pixlstash.utils import host_open
 
-    picture = tmp_path / "a, b.png"
+    picture = tmp_path / "a, b's.png"
     picture.write_bytes(b"x")
     assert host_open.show_in_file_manager(str(tmp_path / "gone.png")) is False
+
+    # The Windows shell gets a plain path: it refuses a namespace prefix.
+    api = mock.MagicMock()
     with (
-        mock.patch.object(host_open.subprocess, "Popen") as popen,
+        mock.patch.object(host_open, "win32", return_value=api),
+        mock.patch.object(host_open.os.path, "isfile", return_value=True),
         mock.patch.object(host_open.sys, "platform", "win32"),
     ):
-        assert host_open.show_in_file_manager(str(picture)) is True
-    # Quoted as one argument whatever it holds: Explorer splits on commas too.
-    popen.assert_called_once_with(f'explorer /select,"{os.path.normpath(picture)}"')
+        assert host_open.show_in_file_manager("\\\\?\\C:\\pics\\a, b.png") is True
+    assert api.SHParseDisplayName.call_args.args[0] == "C:\\pics\\a, b.png"
+    api.SHOpenFolderAndSelectItems.assert_called_once()
+    api.CoUninitialize.assert_called_once_with()
 
     with mock.patch.object(host_open.subprocess, "run") as run:
         run.return_value = SimpleNamespace(returncode=1)
@@ -11019,7 +11022,38 @@ def test_show_in_file_manager_selects_the_file_where_the_os_can(tmp_path):
         run.reset_mock()
         with mock.patch.object(host_open.sys, "platform", "linux"):
             assert host_open.show_in_file_manager(str(picture)) is True
-        run.assert_called_once_with(["xdg-open", str(tmp_path)], check=False)
+    argv = run.call_args.args[0]
+    assert argv[0] == "gdbus"
+    # Percent-encoded, so neither the quote nor the comma can end the list early.
+    assert argv[-2:] == [f"['{tmp_path.as_uri()}/a%2C%20b%27s.png']", ""]
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        FileNotFoundError("gdbus"),
+        subprocess.CalledProcessError(1, "gdbus", stderr="ServiceUnknown"),
+        subprocess.TimeoutExpired("gdbus", 15),
+    ],
+    ids=["no gdbus", "no file manager on the bus", "no answer"],
+)
+def test_a_desktop_that_cannot_select_the_file_opens_its_folder(tmp_path, refusal):
+    from unittest import mock
+
+    from pixlstash.utils import host_open
+
+    picture = tmp_path / "a.png"
+    picture.write_bytes(b"x")
+    with (
+        mock.patch.object(host_open.sys, "platform", "linux"),
+        mock.patch.object(host_open.subprocess, "run") as run,
+    ):
+        run.side_effect = [refusal, SimpleNamespace(returncode=0)]
+        assert host_open.show_in_file_manager(str(picture)) is True
+        assert run.call_args.args[0] == ["xdg-open", str(tmp_path)]
+        # Neither works on a host with no desktop, and that is still a refusal.
+        run.side_effect = [refusal, SimpleNamespace(returncode=3)]
+        assert host_open.show_in_file_manager(str(picture)) is False
 
 
 # ---------------------------------------------------------------------------

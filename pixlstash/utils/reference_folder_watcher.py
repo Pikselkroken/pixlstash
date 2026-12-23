@@ -65,12 +65,13 @@ class ReferenceFolderWatcher:
 
     On changes to relevant files (image files or sidecar caption files) the
     caller-supplied *on_folder_changed* callback is invoked with the
-    ``folder_id`` of the affected reference folder.  Calls are debounced so
-    that burst events produce at most one callback per folder per
-    ``_DEBOUNCE_S`` window.
+    ``folder_id`` of the affected reference folder and the paths that changed.
+    Calls are debounced so that burst events produce at most one callback per
+    folder per ``_DEBOUNCE_S`` window.
 
     Args:
-        on_folder_changed: Called with ``folder_id: int`` when a relevant
+        on_folder_changed: Called with ``folder_id: int`` and the ``set[str]``
+            of file paths reported since the last call when a relevant
             filesystem change is detected for that folder.
         extensions: The lower-cased suffixes whose changes count. Pictures and
             sidecars by default; the model shelf passes its model suffixes.
@@ -91,6 +92,7 @@ class ReferenceFolderWatcher:
         self._timers: dict[
             int | None, threading.Timer
         ] = {}  # folder_id → debounce timer
+        self._changed_paths: dict[int | None, set[str]] = {}  # folder_id → paths
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -184,9 +186,10 @@ class ReferenceFolderWatcher:
         if watch:
             self._observer.unschedule(watch)
 
-    def _schedule_rescan(self, folder_id: int | None) -> None:
-        """Debounce a rescan notification for *folder_id*."""
+    def _schedule_rescan(self, folder_id: int | None, path: str) -> None:
+        """Debounce a rescan notification for *folder_id*, which *path* is in."""
         with self._lock:
+            self._changed_paths.setdefault(folder_id, set()).add(path)
             timer = threading.Timer(
                 self._debounce_s, self._trigger_rescan, args=(folder_id,)
             )
@@ -202,12 +205,13 @@ class ReferenceFolderWatcher:
         """Invoke the caller's callback after the debounce window has elapsed."""
         with self._lock:
             self._timers.pop(folder_id, None)
+            paths = self._changed_paths.pop(folder_id, set())
         logger.debug(
             "ReferenceFolderWatcher: change detected - triggering rescan for folder %s",
             folder_id,
         )
         try:
-            self._on_folder_changed(folder_id)
+            self._on_folder_changed(folder_id, paths)
         except Exception as exc:
             logger.warning(
                 "ReferenceFolderWatcher: on_folder_changed callback failed for folder %s: %s",
@@ -268,7 +272,7 @@ class _ChangeHandler(FileSystemEventHandler):
                 and not self._is_internal(end)
                 for end in {path, event.src_path}
             ):
-                self._callback(self._folder_id)
+                self._callback(self._folder_id, path)
         except Exception:
             logger.exception(
                 "ReferenceFolderWatcher: could not handle a change to %s in folder "

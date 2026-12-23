@@ -299,6 +299,75 @@ function humanizeOpType(opType) {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** The order the kinds of skipped part are named in. */
+const SKIPPED_KINDS = [
+  "picture",
+  "face",
+  "set",
+  "project",
+  "person",
+  "pending",
+];
+
+/**
+ * Say what an undo or redo could not put back, from the server's results.
+ *
+ * Each result lists, per kind of part, how many pictures or faces had nothing
+ * left to write to and the deleted sets, projects or people they named
+ * (`skipped`). The server applied the rest. The counts of every result are
+ * added up per kind, and the deleted targets joined, before the note is
+ * worded, so two steps that each skipped one picture read as two. When every
+ * result says that left nothing to change, the note says so first.
+ *
+ * @param {Array<Object|null>} results - the undo or redo responses of one step.
+ * @returns {string} the note, or "" when nothing was skipped.
+ */
+export function skippedNote(results) {
+  const list = results.filter(Boolean);
+  const totals = new Map();
+  for (const result of list) {
+    for (const part of Array.isArray(result.skipped) ? result.skipped : []) {
+      if (!SKIPPED_KINDS.includes(part?.kind)) continue;
+      const total = totals.get(part.kind) ?? { count: 0, targets: new Set() };
+      total.count += Number(part.count) || 0;
+      for (const id of part.target_ids ?? []) total.targets.add(id);
+      totals.set(part.kind, total);
+    }
+  }
+  const was = (n) => (n === 1 ? "was" : "were");
+  const pictures = (n) => (n === 1 ? "1 picture" : `${n} pictures`);
+  const faces = (n) => (n === 1 ? "1 face" : `${n} faces`);
+  const deleted = (kind, targets) => {
+    const noun = kind === "pending" ? "person" : kind;
+    if (targets === 1) return `a deleted ${noun}`;
+    return `${targets} deleted ${noun === "person" ? "people" : `${noun}s`}`;
+  };
+  const sentences = SKIPPED_KINDS.filter((kind) => totals.has(kind)).map(
+    (kind) => {
+      const { count: n, targets } = totals.get(kind);
+      const where = deleted(kind, targets.size);
+      if (kind === "picture") {
+        return `${pictures(n)} ${was(n)} deleted for good and ${was(n)} skipped`;
+      }
+      if (kind === "face") {
+        return `${faces(n)} no longer ${n === 1 ? "exists" : "exist"}`;
+      }
+      if (kind === "person") {
+        return `${faces(n)} ${was(n)} not put back on ${where}`;
+      }
+      if (kind === "pending") {
+        return `${pictures(n)} ${was(n)} not left waiting for ${where}`;
+      }
+      return `${pictures(n)} ${was(n)} not put back in ${where}`;
+    },
+  );
+  if (!sentences.length) return "";
+  const text = sentences.join(". ");
+  return list.every((result) => result.nothing_applied)
+    ? `Nothing changed: ${text}`
+    : text;
+}
+
 /**
  * Local time-of-day label for a history row, matching the design's `14:02`.
  * @param {string} createdAt - ISO timestamp from the API (UTC, naive).
@@ -537,9 +606,17 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Object|null} [pictures=null] - the step's whole-batch count and
    *   previews from {@link getOperationPictures}. Without it the count comes
    *   from the rows already loaded, and there is nothing to show large.
+   * @param {string} [skipped=""] - what an undo or redo could not put back,
+   *   from {@link skippedNote}.
    * @returns {Object} the receipt.
    */
-  function buildReceipt(operation, mode, steps = 1, pictures = null) {
+  function buildReceipt(
+    operation,
+    mode,
+    steps = 1,
+    pictures = null,
+    skipped = "",
+  ) {
     const opType = operation?.op_type ?? "";
     const loss = lossOfOpType(opType);
     const batchId = operation?.batch_id ?? null;
@@ -575,6 +652,9 @@ export const useOperationStore = defineStore("operation", () => {
       // What the action deliberately left alone, as a second sentence on the
       // same pill. Empty for everything that has nothing to add.
       note,
+      // What the undo or redo behind this pill could not put back. Unlike the
+      // note it stays once the pill reads "Undone": that is when it applies.
+      skipped,
       targetCount,
       pictures,
       steps,
@@ -599,9 +679,10 @@ export const useOperationStore = defineStore("operation", () => {
    * @param {Object} operation
    * @param {'did'|'undone'|'blocked'} mode
    * @param {number} [steps=1]
+   * @param {string} [skipped=""] - from {@link skippedNote}.
    * @returns {Promise<void>}
    */
-  async function raiseReceipt(operation, mode, steps = 1) {
+  async function raiseReceipt(operation, mode, steps = 1, skipped = "") {
     let pictures = null;
     if (steps === 1 && operation?.target_type !== TARGET_TAG_GROUP) {
       const live = receipt.value;
@@ -628,7 +709,7 @@ export const useOperationStore = defineStore("operation", () => {
         if (!requestIsCurrent(request) || receiptKey !== raisedBefore) return;
       }
     }
-    showReceipt(buildReceipt(operation, mode, steps, pictures));
+    showReceipt(buildReceipt(operation, mode, steps, pictures, skipped));
   }
 
   /**
@@ -750,6 +831,7 @@ export const useOperationStore = defineStore("operation", () => {
       icon,
       summary: String(summary ?? "").replace(/\.$/, ""),
       note: "",
+      skipped: "",
       targetCount: 0,
       pictures: null,
       steps: 1,
@@ -1357,7 +1439,9 @@ export const useOperationStore = defineStore("operation", () => {
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return null;
       const reverted = target ?? result?.operations?.[0] ?? null;
-      if (reverted) await raiseReceipt(reverted, "undone");
+      if (reverted) {
+        await raiseReceipt(reverted, "undone", 1, skippedNote([result]));
+      }
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;
@@ -1410,7 +1494,9 @@ export const useOperationStore = defineStore("operation", () => {
         markGhosted(rescrapheaped);
       }
       const replayed = target ?? result?.operations?.[0] ?? null;
-      if (replayed) await raiseReceipt(replayed, "did");
+      if (replayed) {
+        await raiseReceipt(replayed, "did", 1, skippedNote([result]));
+      }
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;
@@ -1453,6 +1539,7 @@ export const useOperationStore = defineStore("operation", () => {
     busy.value = true;
     const request = beginRequest();
     let reverted = 0;
+    const results = [];
     // One POST per step: a 20-step walk on a slow link would otherwise look
     // like the app froze, with the popover shut and both buttons greyed until
     // a receipt appeared from nowhere. Say what is happening while it happens.
@@ -1475,6 +1562,7 @@ export const useOperationStore = defineStore("operation", () => {
           signal: request.controller.signal,
         });
         if (!requestIsCurrent(request)) return reverted;
+        results.push(result);
         applyLifecycleToGhosts(result);
         reloadRestoredDomains(result);
         const done = new Set((result?.operations ?? []).map((op) => op?.id));
@@ -1486,7 +1574,9 @@ export const useOperationStore = defineStore("operation", () => {
       }
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return reverted;
-      if (oldest) await raiseReceipt(oldest, "undone", steps);
+      if (oldest) {
+        await raiseReceipt(oldest, "undone", steps, skippedNote(results));
+      }
       return reverted;
     } catch (e) {
       if (!requestIsCurrent(request)) return reverted;
@@ -1531,7 +1621,9 @@ export const useOperationStore = defineStore("operation", () => {
       await refresh({ narrate: false });
       if (!requestIsCurrent(request)) return null;
       const reverted = target ?? result?.operations?.[0] ?? null;
-      if (reverted) await raiseReceipt(reverted, "undone");
+      if (reverted) {
+        await raiseReceipt(reverted, "undone", 1, skippedNote([result]));
+      }
       return result;
     } catch (e) {
       if (!requestIsCurrent(request)) return null;

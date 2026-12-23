@@ -120,6 +120,7 @@ from pixlstash.services.model_folder_scanner import (
     STATES_WITHOUT_FILE,
     TAKEN_FROM_KINDS,
 )
+from pixlstash.services.portable_identity import _fsync_directory
 from pixlstash.utils.path_utils import is_junction, real_path, resolve_path_within
 
 logger = get_logger(__name__)
@@ -416,6 +417,10 @@ def copy_and_digest(
     the opened handle is the file ``os.lstat`` found at that name: a link put
     there after the caller's check would otherwise be read through, bringing a
     file from anywhere onto the shelf.
+
+    The bytes are on disk before this returns. A caller that then removes a
+    source on another drive also fsyncs the destination folder once the copy
+    has its final name: no journal orders writes across two drives.
     """
     checked = os.lstat(source_path)
     digest = hashlib.sha256()
@@ -431,6 +436,8 @@ def copy_and_digest(
                 destination.write(chunk)
                 if on_bytes is not None:
                     on_bytes(len(chunk))
+            destination.flush()
+            os.fsync(destination.fileno())
     # From the handle that was read: by now the name may hold another file.
     os.utime(destination_path, ns=(opened.st_atime_ns, opened.st_mtime_ns))
     os.chmod(destination_path, stat.S_IMODE(opened.st_mode))
@@ -457,16 +464,22 @@ def file_signature(path: str) -> Optional[tuple[int, int, int, int]]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
-# Not on Windows, where ``os.link`` cannot take the argument at all.
-_NO_FOLLOW_LINK = (
-    {"follow_symlinks": False} if os.link in os.supports_follow_symlinks else {}
-)
+def _no_follow_link() -> dict:
+    """The ``os.link`` arguments that keep it from following a link.
+
+    Windows cannot take ``follow_symlinks`` at all: passing it raises
+    ``NotImplementedError``. It does not follow a link there anyway. Checked at
+    call time, so a test can stand in for Windows.
+    """
+    if os.link in os.supports_follow_symlinks:
+        return {"follow_symlinks": False}
+    return {}
 
 
-def _same_file(
+def same_file(
     found: Optional[tuple[int, int, int, int]], copied: tuple[int, int, int, int]
 ) -> bool:
-    """Whether the file taken aside is the one that was copied.
+    """Whether a file that was renamed, *found*, is the one signed as *copied*.
 
     On Windows a FAT or exFAT volume numbers a file by its directory entry, so
     the rename itself changes ``st_ino``; there the device, size and mtime
@@ -502,7 +515,7 @@ def unlink_source(
     file that does not match goes back under its own name if that is still
     free, and otherwise stays at the private name with an error naming it. The
     identity is checked by name first as well, so on Windows, where the check
-    after the rename cannot use the inode (:func:`_same_file`), a replacement
+    after the rename cannot use the inode (:func:`same_file`), a replacement
     made before the rename is still caught.
     What this cannot see is a writer that already holds the file open and
     writes after the check: the name is the only handle we have on it.
@@ -528,7 +541,7 @@ def unlink_source(
             exc_info=True,
         )
         return False
-    if _same_file(file_signature(aside), copied):
+    if same_file(file_signature(aside), copied):
         try:
             os.unlink(aside)
             return True
@@ -541,7 +554,7 @@ def unlink_source(
     try:
         # ``os.link`` never replaces a name, so a file written to the source
         # name since the rename keeps it.
-        os.link(aside, source_path, **_NO_FOLLOW_LINK)
+        os.link(aside, source_path, **_no_follow_link())
     except OSError:
         logger.debug(
             "Could not link %s back to %s; renaming it back instead.",
@@ -594,6 +607,32 @@ def discard_partial(partial: str) -> None:
             "Could not remove the partial copy %s: %s. It is inert - no row "
             "names it and the scanner ignores it - but it is occupying disk.",
             partial,
+            exc,
+        )
+
+
+def discard_publication(destination_path: str, published: os.stat_result) -> None:
+    """Remove the copy this attempt published at *destination_path*, so a retry
+    finds the name free. Never raises, for the reason :func:`discard_partial`
+    gives.
+
+    *published* is the ``os.lstat`` of the partial copy taken before
+    :func:`publish_no_clobber` gave it the final name. A file at that name with
+    another device or inode is left alone. The compare and the unlink are two
+    steps, and a freed inode number can be reused, so a writer outside the shelf
+    lock that replaces the name meanwhile is not detected.
+    """
+    try:
+        found = os.lstat(destination_path)
+        if (found.st_dev, found.st_ino) == (published.st_dev, published.st_ino):
+            os.unlink(destination_path)
+    except FileNotFoundError:
+        logger.debug("No published copy at %s to discard.", destination_path)
+    except OSError as exc:
+        logger.warning(
+            "Could not remove the copy published at %s: %s. No row names it, and "
+            "the next attempt at that name is refused until it is removed.",
+            destination_path,
             exc,
         )
 
@@ -783,7 +822,7 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
             raise _destination_taken(destination_path) from exc
         return False
     try:
-        os.link(temporary_path, destination_path, **_NO_FOLLOW_LINK)
+        os.link(temporary_path, destination_path, **_no_follow_link())
         return True
     except FileExistsError as exc:
         raise _destination_taken(destination_path) from exc
@@ -1663,7 +1702,13 @@ class ModelMover:
                     f"registered as {move.sha256}; try again once its folder's "
                     "next scan has re-read it."
                 )
+            published = os.lstat(partial)
             publish_no_clobber(partial, move.destination_path)
+            try:
+                _fsync_directory(os.path.dirname(move.destination_path))
+            except OSError:
+                discard_publication(move.destination_path, published)
+                raise
         except OSError:
             discard_partial(partial)
             raise
