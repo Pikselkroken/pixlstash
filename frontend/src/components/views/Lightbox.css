@@ -1167,6 +1167,16 @@
   color: rgb(var(--v-theme-on-tertiary));
 }
 
+/* The version under this name is on its way to the Scrapheap. */
+.paint-compare-going {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-2);
+  padding-left: var(--space-2);
+  border-left: 1px solid currentColor;
+}
+
 .paint-compare-split {
   position: absolute;
   top: 0;
