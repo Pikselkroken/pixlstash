@@ -1094,7 +1094,7 @@ class FullRestoreMixin:
                 exc,
                 exc_info=True,
             )
-        may_be_renamed = unstorable_rename_check(roots)
+        may_be_renamed = unstorable_rename_check(roots, mounts)
         return [i for i, resolved in missing if not may_be_renamed(resolved)], total
 
     def _load_deleted_file_index(self) -> tuple[set[str], set[str]]:

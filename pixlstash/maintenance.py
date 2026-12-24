@@ -56,7 +56,7 @@ class MaintenanceMixin:
             if not resolved or picture_file_is_gone(resolved, roots, mounts):
                 missing.append((pic_id, file_path, resolved))
 
-        may_be_renamed = unstorable_rename_check(roots)
+        may_be_renamed = unstorable_rename_check(roots, mounts)
         missing = [m for m in missing if not (m[2] and may_be_renamed(m[2]))]
         missing_ids = [pic_id for pic_id, _, _ in missing]
         missing_paths = [file_path for _, file_path, _ in missing]

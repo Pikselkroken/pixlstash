@@ -111,7 +111,7 @@ class MissingFilePurgeTask(BaseTask):
         mounts = ()
         if self._reference_folder_mount_points is not None:
             mounts = self._reference_folder_mount_points()
-        may_be_renamed = unstorable_rename_check(roots)
+        may_be_renamed = unstorable_rename_check(roots, mounts)
         unreachable = 0
         reachable = []
         for pic in missing:

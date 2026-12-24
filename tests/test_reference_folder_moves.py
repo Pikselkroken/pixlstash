@@ -896,7 +896,7 @@ def test_a_move_to_a_name_that_cannot_be_stored_keeps_the_picture(
     assert is_removed()
 
 
-@pytest.mark.parametrize("unseen", ["unlisted"])
+@pytest.mark.parametrize("unseen", ["unlisted", "unplugged"])
 @pytest.mark.parametrize("removal", ["scan", "purge", "startup", "restore"])
 def test_a_part_of_the_folder_nobody_could_look_in_keeps_a_missing_picture(
     server, tmp_path, monkeypatch, caplog, removal, unseen

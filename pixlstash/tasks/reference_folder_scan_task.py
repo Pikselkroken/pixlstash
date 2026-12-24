@@ -539,6 +539,8 @@ class ReferenceFolderScanTask(BaseTask):
             mount = os.path.normpath(os.path.join(resolved, relative))
             if not os.path.ismount(os.path.realpath(mount)):
                 unscanned_roots.append(mount)
+                if mount not in other_roots:
+                    unsearched.append(mount)
                 logger.warning(
                     "Reference folder %s: %s was a mount point and is not "
                     "mounted now; the records under it are kept rather than "
@@ -2101,8 +2103,8 @@ class ReferenceFolderScanTask(BaseTask):
         plain folder, so a scan that no longer sees it must not forget it.
         """
         # ponytail: a mount point removed for good stays recorded, so files
-        # deleted under the plain folder left behind keep their rows; add a
-        # way to forget one if that turns up in practice.
+        # deleted anywhere in this folder keep their rows; add a way to
+        # forget one if that turns up in practice.
         logger.info(
             "Reference folder %s: recording mount points %s",
             self._folder_path,

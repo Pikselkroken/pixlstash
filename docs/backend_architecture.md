@@ -7305,7 +7305,12 @@ and updates `file_path` on the existing row instead.
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and
-  rows beneath any of them are kept. A pass that finds no files at all while rows
+  rows beneath any of them are kept. A directory it could not list and a recorded
+  mount point that is away may also hold a file moved there from anywhere in the
+  folder, so such a pass removes no missing row at all; the folders a file system
+  or a NAS keeps for itself (`is_in_system_folder`) do not count.
+  `scrapheap_service.unstorable_rename_check` holds the purge, the start-up
+  cleanup, the full restore and its preview to the same rule. A pass that finds no files at all while rows
   exist deletes nothing — an unmounted drive is an empty directory, and
   `Vault.__init__` will have recreated the mount point. `delete_removed` then
   consults the `PictureMove` journal through

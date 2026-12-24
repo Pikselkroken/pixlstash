@@ -676,7 +676,7 @@ class PreviewMixin:
 
         roots = (vault_root, *self._vault.reference_folder_roots())
         mounts = self._vault.reference_folder_mount_points()
-        may_be_renamed = unstorable_rename_check(roots)
+        may_be_renamed = unstorable_rename_check(roots, mounts)
         missing_ids: list[int] = []
         pictures_to_revert = 0
         pictures_unchanged = 0
