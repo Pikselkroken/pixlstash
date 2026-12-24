@@ -7909,6 +7909,15 @@ thread. The capture therefore reads the column; the *applier* reads the file.
 primes its own targets first — a target still `NULL` at capture time would record
 `{"orientation": null}` and its undo would have nothing to write back.
 
+**A `NULL` orientation also says which frame the Segment boxes are in.** Before
+v2.1.0 they were stored in the frame of the file's pixels. Migration `0164`
+turned them to the shown frame, but could not do so for a picture whose
+orientation was not known yet. So `store_first_orientation`
+(`tasks/orientation_task.py`) turns them as it fills the column, for the backfill
+and for the endpoint. `DetectionTask` stores the orientation together with its
+new boxes, which are as shown already. Any new code that fills an empty
+`orientation` must keep to this.
+
 **Everything except the orientation is derived and re-derived**, never
 snapshotted, exactly as §21's derived-value rule requires. `apply_orientation`
 re-derives, per picture:
