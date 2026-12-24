@@ -61,6 +61,7 @@ def _stand_in_vault(create_engine):
         _wd14_threshold=None,
         _pixlstash_tagger_threshold_offset=0.0,
         _keep_models_in_memory=False,
+        _undesired_tags=[],
         _tagger_settings=None,
         _create_engine=create_engine,
         _bind_engine_services=lambda: None,
@@ -118,11 +119,13 @@ def test_a_setting_changed_during_the_build_reaches_the_engine():
         thread = Vault.start_engine_build(stand_in)
         assert inside.wait(5), "the build never started"
         Vault.set_wd14_tagger_enabled(stand_in, True)
+        Vault.set_undesired_tags(stand_in, ["test-undesired"])
     finally:
         release.set()
     thread.join(5)
 
     assert ("set_wd14_tagger_enabled", True) in engine.calls
+    assert ("set_undesired_tags", ["test-undesired"]) in engine.calls
 
 
 def test_a_setting_changed_during_a_lazy_build_reaches_the_engine():
