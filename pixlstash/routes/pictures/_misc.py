@@ -68,7 +68,7 @@ from pixlstash.utils.query.predicate_filter import (
     numeric_id,
 )
 
-from ._crud import scrapheap_pictures
+from pixlstash.routes._helpers import picture_path_for
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
@@ -194,7 +194,7 @@ class PictureWorkflowResponse(BaseModel):
     variants: list[PictureWorkflowVariant]
 
 
-def _embedded_loras(server, pic_id: int) -> list[dict] | None:
+def _embedded_loras(server, request: Request, pic_id: int) -> list[dict] | None:
     """The LoRA loaders in *pic_id*'s own ``prompt`` chunk, along the model path.
 
     The API chunk only: rebuilding an editor graph needs ComfyUI's node
@@ -204,11 +204,7 @@ def _embedded_loras(server, pic_id: int) -> list[dict] | None:
     pics = server.vault.db.run_immediate_read_task(
         Picture.find, id=pic_id, select_fields=["id", "file_path"]
     )
-    path = (
-        ImageUtils.resolve_picture_path(server.vault.image_root, pics[0].file_path)
-        if pics
-        else None
-    )
+    path = picture_path_for(server.vault, request, pics[0].file_path) if pics else None
     if not path:
         return None
     try:
@@ -349,8 +345,6 @@ def register_routes(router, server):
         # the historical behaviour; when false, outputs skip the stack but still
         # inherit the source's set/project/face associations.
         stack = bool(payload.get("stack", True))
-        # Skin detail: False keeps the earlier results of the same original (Apply as a new picture).
-        replace = bool(payload.get("replace", True))
         if name == skin_detail_service.PLUGIN_NAME:
             people = parameters.get("people")
             if not isinstance(people, str):
@@ -392,26 +386,13 @@ def register_routes(router, server):
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=f"Plugin failed: {exc}")
         if name == skin_detail_service.PLUGIN_NAME:
-            # One result per original: the new one replaces the earlier ones,
-            # which go to the Scrapheap (one undoable move).
-            replaced = skin_detail_service.take_over_renders(
+            skin_detail_service.record_renders(
                 server,
                 picture_ids,
                 result.get("output_picture_ids") or [],
                 result.get("created_picture_ids") or [],
-                allowed=scope_allowed,
                 people=skin_detail_service.people_text(parameters.get("people")),
-                replace=replace,
             )
-            moved, kept = (
-                scrapheap_pictures(server, request, replaced) if replaced else ([], [])
-            )
-            if kept:
-                logger.info(
-                    "Skin detail: earlier results %s are in a locked set and stay",
-                    kept,
-                )
-            result["replaced_picture_ids"] = moved
         return result
 
     @router.get(
@@ -545,7 +526,7 @@ def register_routes(router, server):
                 {
                     "picture_count": len(ids),
                     "example_picture_id": max(ids),
-                    "loras": _embedded_loras(server, max(ids)),
+                    "loras": _embedded_loras(server, request, max(ids)),
                 }
                 for ids in variants.values()
             ]
@@ -1125,7 +1106,7 @@ def register_routes(router, server):
         summary="Open picture location",
         description=(
             "Opens the containing folder of a picture in the OS file manager, "
-            "the file selected on Windows and macOS."
+            "the file selected where the file manager can."
         ),
         response_model=OpenLocationResponse,
     )

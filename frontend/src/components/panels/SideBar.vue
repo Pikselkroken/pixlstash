@@ -867,9 +867,10 @@ async function folderMappingWizardCommitted(result) {
 // Watched rather than checked once on mount: the library list that says
 // which root is active loads after this component does.
 let autoOpenedPendingMapping = false;
-// commit task id -> in-flight Promise<completed?>; see `pendingEntryIsLive`.
+// commit task id -> in-flight Promise<status?>; see `pendingEntryIsLive`.
 // Above the watch, which runs immediately.
 const commitChecks = new Map();
+let deferredCommitId = "";
 watch(
   () => pendingForThisLibrary.value,
   async (entry) => {
@@ -878,6 +879,9 @@ watch(
     // "Finish organising…" row renders from the same entry.
     if (!(await pendingEntryIsLive(entry))) return;
     if (autoOpenedPendingMapping || entry.mode !== "local_import") return;
+    // "Organise later" was the answer, and finishing the library reloaded the
+    // page onto it. The row still offers it.
+    if (entry.commitTaskId && entry.commitTaskId === deferredCommitId) return;
     autoOpenedPendingMapping = true;
     openFolderMappingWizard(entry);
   },
@@ -937,23 +941,23 @@ async function pendingEntryIsLive(entry) {
       id,
       getFolderStructureCommitStatus(id)
         .then((body) => {
-          if (body?.status !== "completed") return false;
-          warnLockedSetsSkipped(body.result);
-          return true;
+          if (body?.status === "completed") warnLockedSetsSkipped(body.result);
+          return body?.status;
         })
         .catch((error) => {
           console.warn("Could not check whether the saved import finished", {
             commitTaskId: id,
             error,
           });
-          return false;
+          return undefined;
         }),
     );
   }
-  const completed = await commitChecks.get(id);
+  const status = await commitChecks.get(id);
   // Only a finished commit is final. One still running (or unreachable) may
   // finish later in this session, so the next opener asks again.
-  if (!completed) {
+  if (status !== "completed") {
+    if (status === "deferred") deferredCommitId = id;
     commitChecks.delete(id);
     return true;
   }

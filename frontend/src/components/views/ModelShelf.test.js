@@ -2838,6 +2838,35 @@ describe("the manual stack verb", () => {
     confirmSpy.mockRestore();
   });
 
+  it("counts every file of a stack before it forgets them or clears their thumbnails", async () => {
+    // Both verbs write the whole stack, so the prompt is about all of
+    // them. Off the cover it said "its file", or did not ask at all.
+    const gone = (id, position) =>
+      adapter({
+        id,
+        stack_id: 7,
+        stack_position: position,
+        icon_sha256: "c".repeat(64),
+        locations: [
+          { state: "missing", folder_id: 1, folder_path: "/m", relpath: `${id}` },
+        ],
+      });
+    const wrapper = await mountShelf([gone(1, 0), gone(2, 1), gone(3, 2)]);
+    useModelShelfStore().selectFromClick(1, { ctrl: true });
+    await wrapper.vm.$nextTick();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const said = [];
+    for (const verb of ["forget", "clear-icons"]) {
+      await wrapper.find(`[data-verb="${verb}"]`).trigger("click");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      said.push(confirmSpy.mock.calls.at(-1)?.[0] ?? "");
+      confirmSpy.mockClear();
+    }
+    confirmSpy.mockRestore();
+    expect(said[0]).toContain("Their files are already gone");
+    expect(said[1]).toContain("Those models go back");
+  });
+
   it("ungroups the selected stacks, one call each", async () => {
     const stacked = (id, sha, stackId, position) =>
       adapter({

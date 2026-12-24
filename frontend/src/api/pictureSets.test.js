@@ -110,6 +110,15 @@ describe("api/pictureSets", () => {
     );
   });
 
+  it("removePictureFromSet takes a picture that had already left as removed", async () => {
+    apiClient.delete.mockRejectedValueOnce({ response: { status: 404 } });
+    await expect(removePictureFromSet(5, 42)).resolves.toBeNull();
+
+    const refused = { response: { status: 423 } };
+    apiClient.delete.mockRejectedValueOnce(refused);
+    await expect(removePictureFromSet(5, 42)).rejects.toBe(refused);
+  });
+
   it("getLockedMembers GETs the locked-members route", async () => {
     apiClient.get.mockResolvedValue({ data: { sets: [] } });
     const result = await getLockedMembers();

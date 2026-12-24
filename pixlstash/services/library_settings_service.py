@@ -15,12 +15,14 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from dataclasses import dataclass
 from typing import Optional
 
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.library_settings import LibrarySettings
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.utils.caption_file_utils import suffixes_collide
 from pixlstash.utils.service.smart_score_invalidation import invalidate_all_smart_scores
 from pixlstash.pixl_logging import get_logger
@@ -183,7 +185,83 @@ CAPTION_SYNC_FIELDS = (
     "sync_descriptions",
     "tags_suffix",
     "description_suffix",
+    "tagger_adds_to_captions",
 )
+
+
+@dataclass(frozen=True)
+class CaptionReadPlan:
+    """What an import into the library reads from the caption files beside it.
+
+    The one answer every path that brings pictures into the library asks for:
+    upload and zip import, watch folders, the local import with no caption
+    answer, and the root scan indexing a new file. A kind is read only while
+    its switch is on. A ``.txt`` beside a picture is not a caption the owner
+    asked for until then: ComfyUI save nodes write the prompt there, and read
+    as tags it put the prompt's weights, LoRA names and negative prompt on the
+    picture and kept the tagger off it. Every path reads by the stored
+    suffix, so with ``_tags.txt`` stored a prompt ``img.txt`` is never read as
+    tags. Reference folders keep their own settings and are not planned here.
+
+    Attributes:
+        tags_suffixes: ``attach_sidecars``' argument: ``[]`` reads no tags
+            file, ``None`` probes the known conventions, a list reads exactly
+            those suffixes.
+        description_suffixes: The same for the description file.
+        tagger_adds_to_captions: The tagger also runs on a picture that got
+            tags from a caption file.
+    """
+
+    tags_suffixes: Optional[list[str]]
+    description_suffixes: Optional[list[str]]
+    tagger_adds_to_captions: bool
+
+    @property
+    def reads_tags(self) -> bool:
+        """Whether any tags file is read."""
+        return self.tags_suffixes != []
+
+    @property
+    def reads_descriptions(self) -> bool:
+        """Whether any description file is read."""
+        return self.description_suffixes != []
+
+    def tags_to_write(self, caption_tags: Optional[list[str]]) -> list[str]:
+        """The tag rows a newly imported picture starts with.
+
+        No caption tags: the pending-tag sentinel alone, so the tagger runs.
+        Caption tags: those, plus the sentinel when the tagger also runs on
+        captioned pictures. The tagger keeps tags it did not write, so the
+        caption survives it.
+        """
+        if not caption_tags:
+            return [TAG_PENDING_SENTINEL]
+        if self.tagger_adds_to_captions:
+            return [*caption_tags, TAG_PENDING_SENTINEL]
+        return list(caption_tags)
+
+
+def caption_read_plan_in_session(session: Session) -> CaptionReadPlan:
+    """`CaptionReadPlan` from the settings row, on an open session."""
+    row = _row(session)
+
+    def suffixes(on: bool, suffix: Optional[str]) -> Optional[list[str]]:
+        if not on:
+            return []
+        return [suffix] if suffix else None
+
+    return CaptionReadPlan(
+        tags_suffixes=suffixes(bool(row.sync_tags), row.tags_suffix),
+        description_suffixes=suffixes(
+            bool(row.sync_descriptions), row.description_suffix
+        ),
+        tagger_adds_to_captions=bool(row.tagger_adds_to_captions),
+    )
+
+
+def caption_read_plan(vault_db) -> CaptionReadPlan:
+    """`CaptionReadPlan` for the open library."""
+    return vault_db.run_immediate_read_task(caption_read_plan_in_session)
 
 
 def _caption_fields(row: LibrarySettings) -> dict:
@@ -204,7 +282,7 @@ def _rescan_due(before: dict, after: dict) -> bool:
 
 
 def get_caption_sync(vault_db) -> dict:
-    """The root's caption-file sync settings, the four `CAPTION_SYNC_FIELDS`."""
+    """The root's caption-file settings, the `CAPTION_SYNC_FIELDS`."""
     return vault_db.run_immediate_read_task(
         lambda session: _caption_fields(_row(session))
     )
