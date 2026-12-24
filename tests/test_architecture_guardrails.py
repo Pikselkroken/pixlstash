@@ -493,9 +493,6 @@ _LABEL_SINK_EXEMPT = {
         "compute an embedding; no persistent label change"
     ),
     # --- New-picture ingest: a not-yet-imported picture cannot be in a locked set ---
-    ("pixlstash/routes/pictures/_import.py", "apply_sidecar_tags"): (
-        "applies sidecar tags to freshly-imported pictures (new pics)"
-    ),
     ("pixlstash/routes/pictures/_library_move.py", "_copy_into"): (
         "score and description carried onto the copy of a picture that is being "
         "created in ANOTHER library (new pic there); the source's own lock is "
@@ -517,10 +514,11 @@ _LABEL_SINK_EXEMPT = {
     ("pixlstash/vault.py", "import_default_data"): (
         "logo / default-data import (new pictures)"
     ),
-    # --- Whole-DB snapshot restore rebuilds every row (CSO-named exempt) ---
+    # --- Per-resource restore: the guard lives in its only caller ---
     ("pixlstash/services/restore/resource_restore.py", "_upsert_rows"): (
-        "whole-DB snapshot restore rebuilds all rows; a locked set is itself "
-        "restored from the snapshot, not mutated in place"
+        "reached only from _restore_resource_from_snapshot, whose writer task "
+        "calls _refuse_changes_to_locked_sets (enforce_pictures_not_locked, "
+        "enforce_set_not_locked) before it restores any parent or row"
     ),
     # NB: characters.py::alter_char now SKIPS the description clear for locked pics
     # (keeps character reassignment + text_embedding invalidation), so it is

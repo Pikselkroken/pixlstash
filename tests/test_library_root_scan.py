@@ -31,7 +31,7 @@ from pixlstash.server import Server
 from pixlstash.services import folder_structure_commit_service as commit_service
 from pixlstash.services import move_reconciliation_service
 from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
-from pixlstash.tasks import TaskType
+from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
 from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
@@ -51,6 +51,8 @@ _CONFLICTING_FINDERS = (
     TaskType.REFERENCE_FOLDER_SCAN,
     TaskType.MISSING_FILE_PURGE,
     TaskType.TAGGER,
+    # Moves a file at a picture's legacy thumbnail name into the cache.
+    TaskType.COLOUR_SHARES,
 )
 
 
@@ -473,6 +475,20 @@ def test_a_freshly_written_file_is_left_to_its_writer(server):
     os.utime(path, (old, old))
     _run_root_scan(server)
     assert [p.file_path for p in _managed(server, "fresh/")] == ["fresh/f.png"]
+
+
+def test_a_file_dated_in_the_future_is_indexed(server, monkeypatch):
+    """A camera with a wrong clock dates its files ahead. Wrong if the scan
+    waits for that date instead of for the copy to settle."""
+    monkeypatch.setattr(reference_folder_scan_task, "_ROOT_SETTLE_S", 0.0)
+    path = _make_image(
+        os.path.join(server.vault.image_root, "ahead", "f.png"), (4, 3, 3)
+    )
+    ahead = time.time() + 86400
+    os.utime(path, (ahead, ahead))
+
+    _run_root_scan(server)
+    assert [p.file_path for p in _managed(server, "ahead/")] == ["ahead/f.png"]
 
 
 def test_a_removal_waits_while_a_copy_is_still_settling(server):

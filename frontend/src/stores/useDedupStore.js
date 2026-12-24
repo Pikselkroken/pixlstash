@@ -2821,12 +2821,13 @@ export const useDedupStore = defineStore("dedup", () => {
       Math.min(Number.isFinite(max) ? max : next, next),
     );
     if (clamped === threshold.value) return;
-    const loosened = clamped < threshold.value;
     threshold.value = clamped;
     rememberFilters();
-    // Lowering the threshold asks for groups a stricter scan never wrote to
-    // the cache; raising it just narrows the query over what is already there.
-    if (loosened) await triggerScan();
+    // Rescan both ways. Lowering asks for groups a stricter scan never wrote.
+    // Raising needs a scan too: a group's confidence is its weakest link, so
+    // a looser scan joined the strict groups into one weaker group and
+    // replaced them, and a query alone cannot bring them back.
+    await triggerScan();
     await loadFirstPage();
     refreshCounts();
     // The mixed list IS a function of the threshold, but it is an optional page.

@@ -259,8 +259,8 @@ def register_routes(router, server):
         export reads the PredicateFilter, set_mode, sort, descending and
         face_cluster through the search; the rest are checked as for the
         listing, all but reference_character_id. The keys that may reach
-        ``Picture.find`` are the listing's, and the task lists only when the
-        export names no ``query`` either.
+        ``Picture.find`` are the listing's, since a search ranks only what the
+        listing returns for the view.
         """
         params = request.query_params
         is_truthy_flag(params.get("only_deleted"))
@@ -292,8 +292,6 @@ def register_routes(router, server):
                     status_code=400,
                     detail="reference_character_id is required for CHARACTER_LIKENESS sort",
                 )
-        if params.get("query"):
-            return
         # The listing's own key check, on the request as the task lists it.
         select_pictures_for_listing(
             server=server,
@@ -343,8 +341,9 @@ def register_routes(router, server):
         include_stack_members: bool = Query(
             False,
             description=(
-                "Export every member of each stack. By default a stack "
-                "exports its cover alone."
+                "Export every member of each stack. By default a stack in "
+                "the view exports its cover alone, and pictures named by "
+                "`id` export as named."
             ),
         ),
     ):
@@ -433,8 +432,9 @@ def register_routes(router, server):
         include_stack_members: bool = Query(
             False,
             description=(
-                "Export every member of each stack. By default a stack "
-                "exports its cover alone."
+                "Export every member of each stack. By default a stack in "
+                "the view exports its cover alone, and pictures named by "
+                "`id` export as named."
             ),
         ),
     ):
@@ -768,6 +768,7 @@ def register_routes(router, server):
         return FileResponse(
             task["file_path"],
             filename=filename,
+            headers={"X-Content-Type-Options": "nosniff"},
             background=BackgroundTask(discard_export, task_id, task),
         )
 

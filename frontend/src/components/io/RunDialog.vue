@@ -1743,10 +1743,10 @@
   <SaveRecipeDialog
     v-if="saveOpen"
     :workflow-id="activeKey"
-    :models="formChanges.models.length ? runModels : null"
+    :models="recipeModels"
     :suggested-name="card?.name || ''"
     :prompt="prompt"
-    :negative="negative"
+    :negative="recipeNegative"
     :loras="recipeLoras"
     :overrides="recipeOverrides"
     :seed="seedMode === 'fixed' ? String(seed).trim() : ''"
@@ -2606,11 +2606,34 @@ function inPlaceOf(file) {
   return savedReplacement(file)?.now || file;
 }
 
-/** The checkpoint the recipe names: the picture's own, else the default's. */
+/**
+ * The models the saved recipe pins over the workflow's default recipe, while
+ * the form is still on the workflow it was saved from: a pin names a loader by
+ * address, which says nothing about another workflow's.
+ */
+const recipePins = computed(() =>
+  savedRecipe.value && activeKey.value === props.source?.workflowId
+    ? savedRecipe.value.models || []
+    : [],
+);
+
+/** A pin's file, or its digest where it names the model by that. */
+const pinName = (pin) => pin?.filename ?? pin?.sha256;
+
+/**
+ * The checkpoint the recipe names: the saved recipe's pin, else the picture's
+ * own, else the default's. The row stands for every loader of its file, so a
+ * pin on only some of them is not the row's: it is sent for its own loader.
+ */
 const checkpointNamed = computed(() => {
-  const own = runsOwnWorkflow.value
-    ? recipe.value?.settings?.[CHECKPOINT_INPUT]
-    : null;
+  const pinned = new Set(
+    checkpointModels.value.map((model) =>
+      pinName(recipePins.value.find((pin) => pin.address === model.address)),
+    ),
+  );
+  const own =
+    (pinned.size === 1 && [...pinned][0]) ||
+    (runsOwnWorkflow.value ? recipe.value?.settings?.[CHECKPOINT_INPUT] : null);
   return String(own || checkpointModel.value?.filename || "");
 });
 /** The owner's saved replacement for that checkpoint, or null. */
@@ -2638,20 +2661,39 @@ function setCheckpoint(raw, typed = true) {
 const checkpointRunModels = computed(() =>
   checkpointModel.value && checkpointValue.value && !checkpointFiles.value
     ? // Every loader of the one file: two loaders of it read as one row.
-      checkpointModels.value.map((model) => ({
-        address: model.address,
-        filename: checkpointValue.value,
-      }))
+      checkpointModels.value.map((model) =>
+        // A recipe's pin by digest goes back as a digest, not as a file name.
+        recipePins.value.some(
+          (pin) => pin.sha256 && pin.sha256 === checkpointValue.value,
+        )
+          ? { address: model.address, sha256: checkpointValue.value }
+          : { address: model.address, filename: checkpointValue.value },
+      )
     : [],
 );
 /**
- * Every model this run names: the checkpoint row, with the other rows the
- * owner changed and the picks still waiting in the Workflow tab on top.
+ * Every model this run names: the checkpoint row, the saved recipe's pins that
+ * row does not show, and on top the other rows the owner changed and the picks
+ * still waiting in the Workflow tab. The pins are sent because a request that
+ * names any model replaces the recipe's whole list.
  */
-const runModels = computed(
-  () =>
-    over({ models: checkpointRunModels.value }, { models: runChanges.value.models })
-      .models,
+const runModels = computed(() => {
+  const row = checkpointRunModels.value;
+  const shown = (pin) =>
+    pinName(pin) === checkpointNamed.value &&
+    row.some((model) => model.address === pin.address);
+  const models = recipePins.value.filter((pin) => !shown(pin));
+  return over(over({ models: row }, { models }), { models: runChanges.value.models })
+    .models;
+});
+/**
+ * The models a saved recipe would pin: all of the run's when the owner changed
+ * one here or the recipe this opened on pins one, else none.
+ */
+const recipeModels = computed(() =>
+  formChanges.value.models.length || recipePins.value.length
+    ? runModels.value
+    : [],
 );
 
 /** ComfyUI's folders for a base model, as `missing_models` names them. */
@@ -3635,6 +3677,16 @@ const baseNegative = computed(
 );
 
 /**
+ * The negative prompt as a recipe keeps it: `""` is one the owner emptied, so
+ * the recipe runs without it; `null` leaves the workflow's own alone.
+ */
+const recipeNegative = computed(() => {
+  if (negative.value.trim()) return negative.value;
+  const emptied = baseNegative.value && !negativeUnset.value;
+  return emptied || savedRecipe.value?.negative === "" ? "" : null;
+});
+
+/**
  * The LoRAs as a recipe keeps them: by name and strength, not by slot.
  *
  * A row the shelf could name goes by its digest, which finds it again after a
@@ -3713,11 +3765,12 @@ const savedReasonId = useId();
  */
 const thisSave = computed(() => ({
   prompt: prompt.value,
-  negative: negative.value,
+  negative: recipeNegative.value,
   loras: recipeLoras.value,
   overrides: Object.fromEntries(
     recipeOverrides.value.map((row) => [row.address, row.value]),
   ),
+  models: recipeModels.value,
 }));
 
 /**
@@ -5564,6 +5617,8 @@ function loraRow(slot, { added = false } = {}) {
     slot.sha256 ||
     (slot.by === "digest" ? graphValue : shelfDigestFor(graphValue));
   const strength = Number(slot.strengths?.model ?? 1);
+  const baseClip =
+    slot.strengths && "clip" in slot.strengths ? slot.strengths.clip : undefined;
   return {
     key: `${slot.field}@${slot.node_id}`,
     node_id: String(slot.node_id),
@@ -5574,10 +5629,10 @@ function loraRow(slot, { added = false } = {}) {
     skipped: false,
     baseSha: sha256,
     baseStrength: strength,
-    // Only a loader read off the workflow's chain says its CLIP strength,
-    // and whether the graph had it as one number with the model's.
-    baseClip: slot.strengths && "clip" in slot.strengths ? slot.strengths.clip : undefined,
-    clipTied: Boolean(slot.strengths?.tied),
+    // Only a loader read off the workflow's chain says whether the graph had
+    // CLIP as one number with the model's; a picture's slots give just the two.
+    baseClip,
+    clipTied: slot.strengths?.tied ?? baseClip === slot.strengths?.model,
     sha256,
     strength,
   };
@@ -6304,11 +6359,15 @@ async function load() {
     destinationSetId.value =
       loraSource.value?.entityType === "set"
         ? String(loraSource.value.entityId)
-        : readLastSet() ||
-          (props.context?.set_id ? String(props.context.set_id) : "");
+        : readLastSet() || viewedSet();
     // Both branches need the names: one to pick a set, the other to say which
     // one the output is going into.
-    void entityLists.refresh("sets");
+    const known = entityLists.pictureSets;
+    void entityLists.refresh("sets").then(() => {
+      // A read that failed leaves the old list, which says nothing about what
+      // is gone.
+      if (entityLists.pictureSets !== known) dropDeletedSet();
+    });
     await runPreflight();
   } catch (err) {
     if (mine()) {
@@ -6361,12 +6420,28 @@ function applySavedRecipe() {
   }
 }
 
+/** The set the popup was opened from, or "" for none. */
+function viewedSet() {
+  return props.context?.set_id ? String(props.context.set_id) : "";
+}
+
 function readLastSet() {
   try {
     return window.localStorage?.getItem(LAST_SET_KEY) || "";
   } catch {
     return "";
   }
+}
+
+/**
+ * The last set may have been deleted since. The menu would show nothing while
+ * the run still asked for it, so it falls back as if none was remembered.
+ */
+function dropDeletedSet() {
+  const last = readLastSet();
+  if (!last || destinationSetId.value !== last) return;
+  if (entityLists.pictureSets.some((row) => String(row.id) === last)) return;
+  destinationSetId.value = viewedSet();
 }
 
 function rememberSet(value) {

@@ -14,7 +14,7 @@ import {
   Tray,
 } from 'electron';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
@@ -25,6 +25,7 @@ import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetecto
 import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
+import { linuxTrayAvailable } from './linuxTray';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
 import {
   WINDOWS_COPY_FILES_SCRIPT,
@@ -45,6 +46,7 @@ import {
   devInterpreter,
   devPythonPath,
   devRepoRoot,
+  overlayMayBeAtFault,
 } from './backend/ServerProcess';
 import { SAFE_PATH } from './backend/pythonFlags';
 import {
@@ -89,8 +91,10 @@ import {
   serverLogPath,
   setBackendsRoot,
   shareCopiesRoot,
+  writePrivateFileAtomically,
 } from './config';
 import { inspectFolder } from './setup/InspectFolder';
+import { activeLibraryFolder } from './backend/ActiveLibraryFolder';
 import { readLibraryFolder } from './setup/ReadLibraryFolder';
 import { overlayStateFor, runFirstRunSetup } from './setup/RunSetup';
 import { prepareLegacyIdentity } from './setup/LegacyIdentityPreparation';
@@ -484,6 +488,10 @@ function showWindow(): void {
  */
 function createTray(): boolean {
   if (process.platform === 'darwin') return false; // macOS keeps the dock icon
+  if (process.platform === 'linux' && !linuxTrayAvailable()) {
+    console.warn('[tray] this desktop has no system tray; keeping quit-on-close');
+    return false;
+  }
   try {
     tray = new Tray(APP_ICON.isEmpty() ? nativeImage.createEmpty() : APP_ICON);
   } catch (e) {
@@ -541,10 +549,31 @@ async function toggleServerEnabled(enabled: boolean): Promise<void> {
   }
 }
 
-/** Reveal the active library (image_root) in the OS file manager. */
-function openLibraryFolder(): void {
-  const cfg = existsSync(serverConfigPath()) ? readJsonFile(serverConfigPath()) : null;
-  const imageRoot = typeof cfg?.image_root === 'string' ? cfg.image_root : null;
+/**
+ * Reveal the active library in the OS file manager.
+ *
+ * The running server names it. `image_root` in `server-config.json` is only the
+ * library the first run chose, and a library switch does not change it.
+ */
+async function openLibraryFolder(): Promise<void> {
+  let imageRoot: string | null = null;
+  if (runningServer) {
+    try {
+      imageRoot = await activeLibraryFolder(
+        (url, init) => net.fetch(url, init),
+        runningServer.url,
+        session.defaultSession.cookies,
+      );
+    } catch (e) {
+      console.warn(`[library] could not ask ${runningServer.url} for the active library:`, e);
+      void dialog.showMessageBox({
+        type: 'warning',
+        message: 'Could not open the library folder',
+        detail: 'The PixlStash server could not be reached.',
+      });
+      return;
+    }
+  }
   if (!imageRoot || !existsSync(imageRoot)) {
     void dialog.showMessageBox({
       type: 'info',
@@ -898,7 +927,7 @@ async function writeServerSettings(settings: ServerSettings): Promise<void> {
   // into a fresh server config, not a new one invented here.
   cfg.host = settings.enabled ? '0.0.0.0' : LOOPBACK_HOST;
   mkdirSync(dirname(configPath), { recursive: true });
-  writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  writeServerConfigAtomically(JSON.stringify(cfg, null, 2));
   // Keep the tray's "Enable server" checkbox in sync with the new config.
   refreshTrayMenu();
   await startWithOverlayFallback(await activeOverlayAccel());
@@ -1037,14 +1066,17 @@ async function startAndLoad(
   // Await teardown so the previous backend has released its port/files before
   // the new one binds (a restart must not race the old process).
   await serverProcess?.stop();
-  serverProcess = new ServerProcess((code) => {
-    if (!quitting) {
-      dialog.showErrorBox(
-        'PixlStash backend stopped',
-        `The PixlStash server exited unexpectedly (code ${code}). Check the log for details.`,
-      );
-    }
-  });
+  serverProcess = new ServerProcess(
+    (code) => {
+      if (!quitting) {
+        dialog.showErrorBox(
+          'PixlStash backend stopped',
+          `The PixlStash server exited unexpectedly (code ${code}). Check the log for details.`,
+        );
+      }
+    },
+    (upgrading) => sendPhase({ phase: upgrading ? 'upgrading' : 'starting' }),
+  );
   const running = await serverProcess.start(overlayFor(accel), deviceFor(accel), recovery);
   // Setup reads the library folder through this server after the launch
   // returns, so where it is and how to authenticate to it outlive this
@@ -1124,9 +1156,10 @@ async function startWithOverlayFallback(
     // Permission failures and an unopenable library database are unrelated to
     // an accelerator: retrying on the CPU env fails identically and throws the
     // typed error away. Preserve the active overlay and let the caller offer
-    // the dedicated recovery dialog.
-    shouldFallback: (error) =>
-      !isPermissionRepairRequired(error) && !isVaultUnusable(error) && !isLibraryUnavailable(error),
+    // the dedicated recovery dialog. A start that runs out of time does fall
+    // back: a GPU runtime can hang, and a library upgrade never runs out of
+    // time (ServerProcess holds the window open while the backend reports one).
+    shouldFallback: overlayMayBeAtFault,
   });
 }
 
@@ -1281,12 +1314,9 @@ type LibraryRecoveryChoice =
       previousConfig?: string;
     };
 
-/** Replace the server config in one rename, so a crash cannot leave half a file. */
+/** Replace the server config in one rename; see {@link writePrivateFileAtomically}. */
 function writeServerConfigAtomically(text: string): void {
-  const target = serverConfigPath();
-  const staging = `${target}.recovery-${process.pid}.tmp`;
-  writeFileSync(staging, text);
-  renameSync(staging, target);
+  writePrivateFileAtomically(serverConfigPath(), text);
 }
 
 const LIBRARY_RECOVERY_CHANNELS = [
@@ -1978,8 +2008,7 @@ function registerIpc(): void {
         // Loopback HTTP; the active runtime drives the device (default_device
         // left as auto).
         writeConfig: (imageRoot) =>
-          writeFileSync(
-            serverConfigPath(),
+          writeServerConfigAtomically(
             JSON.stringify(
               {
                 host: '127.0.0.1',

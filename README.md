@@ -558,6 +558,12 @@ Example:
 > untrusted address allows that host to spoof any client IP, bypassing the local
 > network restriction entirely.
 
+Emptying or restoring the Scrapheap and restoring a snapshot answer only when
+the work is done, which can take minutes. Set the proxy's read timeout to allow
+for that (nginx's `proxy_read_timeout` defaults to 60 seconds). If the proxy
+gives up first, the browser shows an error but the server still finishes the
+work; refresh the page to see the result.
+
 ### SSL / HTTPS
 
 | Key               | Default                     | Description                                                                   |
@@ -997,9 +1003,10 @@ so it keeps working if you change any of them. If you have **Require SSL** on,
 it connects over https and trusts PixlStash's own self-signed certificate.
 The desktop app keeps a separate `server-config.json`, and its shim passes that
 path with `--server-config`; point a hand-written config at it the same way.
-Beside that file the desktop app records the address of its own window each
-time it starts, and `pixlstash-mcp` uses that address first, so the agent
-reaches the desktop app without remote access turned on. Pass `--url` (or set
+Beside that file PixlStash records its address each time it starts, and
+`pixlstash-mcp` uses that address first. So the agent reaches the desktop app
+without remote access turned on, and a server started with `PIXLSTASH_HOST` or
+`PIXLSTASH_PORT`. Pass `--url` (or set
 `PIXLSTASH_URL`) only to point it at a different machine. **Do not copy the
 address out of the desktop app's window** - its port can change between
 launches, so a copied address can stop working the next time PixlStash starts.

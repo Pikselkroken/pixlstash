@@ -39,7 +39,9 @@ from pixlstash.db_models import (
     Picture,
     PicturePendingPerson,
     PictureProjectMember,
+    PictureSet,
     PictureSetMember,
+    Project,
     Tag,
     TAG_PENDING_SENTINEL,
 )
@@ -1496,7 +1498,8 @@ def _wait_for_comfyui_outputs(
     *timeout_s* is how often ComfyUI's queue is asked whether it still holds
     the prompt, not a cap on the run: a video, or a prompt behind others in
     the queue, takes longer than any fixed budget, so while ComfyUI still lists
-    the prompt as running or pending the wait goes on.
+    the prompt as running or pending the wait goes on. It is also how long the
+    history may go unread before ComfyUI is taken to have stopped answering.
 
     Returns the files to download and import, plus the picture ids a PixlStash
     saver node imported on its own (None when no such node ran).
@@ -1511,6 +1514,7 @@ def _wait_for_comfyui_outputs(
     batch wants one shared queue read instead of one per poller.
     """
     deadline = time.time() + timeout_s
+    unanswered_since = None
     cleared = _queue_cleared
     while True:
         # Asked BEFORE the history read, so a prompt that finishes in between
@@ -1526,7 +1530,18 @@ def _wait_for_comfyui_outputs(
                 deadline = time.time() + timeout_s
             else:
                 gone = True
-        history_payload = _fetch_comfyui_history(base_url, prompt_id)
+        try:
+            history_payload = _fetch_comfyui_history(base_url, prompt_id)
+        except HTTPException:
+            # A busy ComfyUI can drop or be slow on one answer while the run
+            # goes on; only a whole *timeout_s* without one means it is gone.
+            if unanswered_since is None:
+                unanswered_since = time.time()
+            if time.time() - unanswered_since >= timeout_s:
+                raise
+            time.sleep(poll_s)
+            continue
+        unanswered_since = None
         images = _extract_comfyui_output_images(
             history_payload, prompt_id, output_node_ids
         )
@@ -1955,6 +1970,26 @@ def _assign_pictures_to_view_context(
             picture_ids=new_ids,
         )
 
+        # The run can outlast the set or project it was started for. The pictures
+        # are kept without it: a row for a missing one would fail the commit, and
+        # with it everything that still has to happen to this run's pictures.
+        for sid in [s for s in effective_set_ids if not session.get(PictureSet, s)]:
+            logger.warning(
+                "Set %s was deleted before the run's pictures %s could be added to it",
+                sid,
+                new_ids,
+            )
+            effective_set_ids.remove(sid)
+        target_project_id = project_id
+        if project_id is not None and not session.get(Project, project_id):
+            logger.warning(
+                "Project %s was deleted before the run's pictures %s could be "
+                "added to it",
+                project_id,
+                new_ids,
+            )
+            target_project_id = None
+
         for pic_id in new_ids:
             existing_sets = {
                 row.set_id
@@ -1968,7 +2003,7 @@ def _assign_pictures_to_view_context(
                 if sid not in existing_sets:
                     session.add(PictureSetMember(set_id=sid, picture_id=pic_id))
 
-            if project_id is not None:
+            if target_project_id is not None:
                 existing_projects = {
                     row.project_id
                     for row in session.exec(
@@ -1977,9 +2012,11 @@ def _assign_pictures_to_view_context(
                         )
                     ).all()
                 }
-                if project_id not in existing_projects:
+                if target_project_id not in existing_projects:
                     session.add(
-                        PictureProjectMember(project_id=project_id, picture_id=pic_id)
+                        PictureProjectMember(
+                            project_id=target_project_id, picture_id=pic_id
+                        )
                     )
         session.commit()
 

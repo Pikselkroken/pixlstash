@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
-from sqlalchemy import desc, exists, func, nullslast
+from sqlalchemy import desc, exists, func, nullslast, update
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from pixlstash.authz.membership import (
@@ -50,6 +50,7 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.routes._helpers import picture_path_for
 from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
@@ -87,6 +88,7 @@ from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
 from pixlstash.utils.query.predicate_filter import (
+    _SQLITE_MAX_INT,
     PredicateFilter,
     json_id,
     numeric_id,
@@ -423,21 +425,27 @@ def create_router(server) -> APIRouter:
                     status_code=400, detail="project_ids must be a list"
                 )
             try:
-                return sorted({int(v) for v in raw_ids if v is not None}), True
-            except (TypeError, ValueError) as exc:
+                project_ids = sorted({int(v) for v in raw_ids if v is not None})
+                if any(abs(v) > _SQLITE_MAX_INT for v in project_ids):
+                    raise OverflowError
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(
                     status_code=400, detail="Invalid project_id"
                 ) from exc
+            return project_ids, True
         if "project_id" in payload:
             raw = payload.get("project_id")
             if raw is None:
                 return [], True
             try:
-                return [int(raw)], True
-            except (TypeError, ValueError) as exc:
+                project_id = int(raw)
+                if abs(project_id) > _SQLITE_MAX_INT:
+                    raise OverflowError
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(
                     status_code=400, detail="Invalid project_id"
                 ) from exc
+            return [project_id], True
         return (list(current) if current is not None else []), False
 
     def _project_membership_exists(project_id_value: int):
@@ -1162,7 +1170,9 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        thumbnail_cache_version = 18
+        # 20: a share link's collage leaves out a picture whose links lead outside
+        # the library.
+        thumbnail_cache_version = 20
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1287,7 +1297,9 @@ def create_router(server) -> APIRouter:
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
             resolved_path = (
-                server.vault.library_picture_path(file_path) if file_path else None
+                picture_path_for(server.vault, request, file_path)
+                if file_path
+                else None
             )
             if not resolved_path:
                 cards.append(build_card(None))
@@ -1390,7 +1402,11 @@ def create_router(server) -> APIRouter:
 
             buf = BytesIO()
             final_img.save(buf, format="PNG")
-            return Response(content=buf.getvalue(), media_type="image/png")
+            return Response(
+                content=buf.getvalue(),
+                media_type="image/png",
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
 
     @router.get(
         "/picture_sets/{id}",
@@ -1965,6 +1981,17 @@ def create_router(server) -> APIRouter:
                 select(PictureSetMember.picture_id).where(PictureSetMember.set_id == id)
             ).all()
             lift_children(session, set_id=id)
+            session.exec(
+                update(Picture)
+                .where(
+                    Picture.id.in_(
+                        select(PictureSetMember.picture_id).where(
+                            PictureSetMember.set_id == id
+                        )
+                    )
+                )
+                .values(metadata_hash=None)
+            )
             session.delete(picture_set)
             session.commit()
             return run_keys, member_ids

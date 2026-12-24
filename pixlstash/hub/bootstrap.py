@@ -25,6 +25,7 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase, default_hub_path
 from pixlstash.hub.engine import HubEngine
 from pixlstash.utils.media_files import has_media_files
+from pixlstash.utils.path_utils import plain_path
 from pixlstash.hub.registry import (
     Library,
     LibraryError,
@@ -304,6 +305,7 @@ _USER_COLUMNS_TO_COPY = (
     "smart_score_penalised_tags",
     "hidden_tags",
     "apply_tag_filter",
+    "undesired_tags",
     "check_for_updates",
     "embed_watermark",
     "watermark_image",
@@ -810,8 +812,13 @@ def _vault_gone_from_a_populated_folder(library: Library) -> bool:
     """
     if library.is_reachable or not os.path.isdir(library.path):
         return False
-    with os.scandir(library.path) as entries:
-        return any(True for _ in entries)
+    try:
+        with os.scandir(library.path) as entries:
+            return any(True for _ in entries)
+    except OSError as exc:
+        # Nothing shows the vault is gone, so never start a fresh one here.
+        logger.warning("Could not list library folder %s: %s", library.path, exc)
+        return False
 
 
 def _alternatives_note(alternatives: list[Library]) -> str:
@@ -847,7 +854,8 @@ def _same_folder_key(path: str) -> str:
     missing ``Photos/Lib`` and a typed ``photos/lib`` must still read as one
     folder on Windows and macOS.
     """
-    path = os.path.normcase(os.path.normpath(path))
+    # Plain first: \\?\C:\Lib and C:\Lib are one folder on Windows.
+    path = os.path.normcase(os.path.normpath(plain_path(path)))
     return path.casefold() if sys.platform == "darwin" else path
 
 
