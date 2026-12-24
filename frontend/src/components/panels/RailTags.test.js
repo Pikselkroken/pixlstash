@@ -455,6 +455,25 @@ describe("selecting tags", () => {
     expect(batches.size).toBe(1);
   });
 
+  it("removes every selected tag from the picture they were picked on, after a step to another", async () => {
+    const wrapper = await mountTags([5]);
+    for (const name of ["rain", "coat"]) await label(wrapper, name).trigger("click");
+    const answers = [];
+    bulkRemoveTag.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    press("Delete");
+    await wrapper.setProps({ ids: [6] });
+    while (answers.length) {
+      answers.shift()({});
+      await flush();
+    }
+    expect(bulkRemoveTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[5], "coat"],
+      [[5], "rain"],
+    ]);
+  });
+
   it("the × of a chip outside the selection removes that chip alone", async () => {
     const wrapper = await mountTags([5]);
     await label(wrapper, "rain").trigger("click");
