@@ -45,10 +45,8 @@ from pixlstash.tagger_plugins.clip_service import (
     preprocess_image,
 )
 from pixlstash.tagger_plugins.wd14 import (
-    WD14_CAPTION_SEPARATOR,
     WD14_CSV_FILE,
     WD14_GENERAL_THRESHOLD,
-    WD14_UNDESIRED_TAGS,
     WD14Service,
 )
 from pixlstash.utils.model_utils import hub_files_local_first
@@ -155,11 +153,6 @@ def main() -> None:
         os.path.join(wd14._model_location, "model.onnx"),
         os.path.join(wd14._model_location, WD14_CSV_FILE),
     )
-    undesired = [
-        t.strip()
-        for t in WD14_UNDESIRED_TAGS.split(WD14_CAPTION_SEPARATOR.strip())
-        if t.strip()
-    ]
     print()
     print("WD14 tags; pictures per second")
     print(f"{'Picture':22} {'Python':>8} {'Rust':>8}")
@@ -168,9 +161,7 @@ def main() -> None:
             paths = make_files(Path(tmp), size)
             python_rate = COUNT / best(lambda: wd14.tag_images(paths))
             rust_rate = COUNT / best(
-                lambda: rust_wd14.tag_files(
-                    paths, threshold=WD14_GENERAL_THRESHOLD, exclude=undesired
-                )
+                lambda: rust_wd14.tag_files(paths, threshold=WD14_GENERAL_THRESHOLD)
             )
             print(f"{label:22} {python_rate:8.1f} {rust_rate:8.1f}")
 

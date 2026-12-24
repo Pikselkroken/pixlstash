@@ -18,21 +18,9 @@ from platformdirs import user_data_dir
 
 from chain_support import onnxruntime_library, sample_files
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
-from pixlstash.tagger_plugins.wd14 import (
-    WD14_CAPTION_SEPARATOR,
-    WD14_CSV_FILE,
-    WD14_UNDESIRED_TAGS,
-    WD14Service,
-)
+from pixlstash.tagger_plugins.wd14 import WD14_CSV_FILE, WD14Service
 
 TOLERANCE = 1e-5
-
-#: ``tag_images``' own set of undesired tags.
-UNDESIRED = sorted(
-    t.strip()
-    for t in WD14_UNDESIRED_TAGS.split(WD14_CAPTION_SEPARATOR.strip())
-    if t.strip()
-)
 
 
 @pytest.fixture(scope="module")
@@ -85,15 +73,16 @@ def test_files_give_the_python_task_paths_probabilities(model, python_wd14, tmp_
 def test_files_give_the_tags_the_service_stores(
     model, python_wd14, tmp_path, threshold
 ):
-    """The whole of ``tag_images``: threshold, undesired tags, order and
-    names. A low threshold gives each picture many tags to order."""
+    """The whole of ``tag_images``: threshold, order and names. WD14 drops no
+    tag itself: the owner's undesired tags are dropped above every tagger.
+    A low threshold gives each picture many tags to order."""
     paths = sample_files(tmp_path)
     python_wd14.set_threshold(threshold)
     try:
         expected = python_wd14.tag_images(paths)
     finally:
         python_wd14.set_threshold(0.85)
-    tags, errors = model.tag_files(paths, threshold=threshold, exclude=UNDESIRED)
+    tags, errors = model.tag_files(paths, threshold=threshold)
     assert errors == {}
     for path, got in zip(paths, tags):
         assert got == expected[str(path)], path.name
