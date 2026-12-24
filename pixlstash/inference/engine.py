@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import threading
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Callable, Iterator
 
 from pixlstash.inference.cpu_query_encoders import (
     build_cpu_query_encoders,
@@ -133,6 +133,8 @@ class InferenceEngine:
         self.image_root = image_root
         self._keep_models_in_memory = keep_models_in_memory
         self.insightface_model_pack = insightface_model_pack
+        # Tags no tagger's output keeps; see TaggingWorkflow.
+        self._undesired_tags: frozenset[str] = frozenset()
         # tagger_settings is the authoritative config; the per-tagger flags are
         # kept for backward compat but derived from settings when settings are set.
         if tagger_settings is not None:
@@ -258,6 +260,7 @@ class InferenceEngine:
                 )
             ),
             tagger_settings=self._tagger_settings,
+            undesired_tags=self._undesired_tags,
         )
 
     @property
@@ -299,6 +302,10 @@ class InferenceEngine:
     def set_keep_models_in_memory(self, value: bool) -> None:
         """Control whether models stay loaded between inference runs."""
         self._keep_models_in_memory = bool(value)
+
+    def set_undesired_tags(self, tags) -> None:
+        """Set the tags auto-tagging never adds, in the form tags are stored."""
+        self._undesired_tags = frozenset(tags or ())
 
     def set_tagger_settings(self, settings: dict) -> None:
         """Replace the full tagger plugin settings dict.
@@ -593,6 +600,7 @@ class InferenceEngine:
         keep_models_in_memory: bool = True,
         insightface_model_pack: str = "buffalo_l",
         tagger_settings: dict | None = None,
+        stop_requested: Callable[[], bool] = lambda: False,
     ) -> "InferenceEngine":
         """Construct a fully-wired :class:`InferenceEngine`.
 
@@ -613,6 +621,9 @@ class InferenceEngine:
             keep_models_in_memory: Whether to keep models loaded between runs.
             insightface_model_pack: Name of the InsightFace model pack used by
                 the face pipeline (e.g. ``"buffalo_l"`` or ``"auraface"``).
+            stop_requested: Answers whether the caller is closing. A download
+                cannot be stopped once it runs, so the WD14 one, which follows
+                the PixlStash tagger's, is not begun after that.
 
         Returns:
             A fully constructed :class:`InferenceEngine` ready for use.
@@ -686,7 +697,7 @@ class InferenceEngine:
             silent=True,
             vram_budget=vram_budget,
         )
-        if wd14_service.needs_download():
+        if wd14_service.needs_download() and not stop_requested():
             # Best-effort, mirroring the PixlStash tagger above: a transient
             # model-download failure (e.g. a HuggingFace 429) must disable WD14
             # tagging, not propagate out of engine creation and fail the

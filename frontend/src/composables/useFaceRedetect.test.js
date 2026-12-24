@@ -60,4 +60,43 @@ describe("useFaceRedetect", () => {
     await land(ws, { newFaces: 0, ids: [1] });
     expect(notices.notices).toEqual([]);
   });
+
+  it("splits a large selection and answers once, for all of it", async () => {
+    const { api, ws, notices } = setup();
+    const ids = Array.from({ length: 2500 }, (_, i) => i + 1);
+    await api.detectFacesAgain(ids);
+    expect(detectFaces.mock.calls.map(([chunk]) => chunk.length)).toEqual([
+      1000, 1000, 500,
+    ]);
+
+    // The runs land in any order, and one names only the pictures it changed.
+    await land(ws, { newFaces: 0, ids: ids.slice(2000) });
+    await land(ws, { newFaces: 0, ids: [1, 2] });
+    expect(notices.notices).toEqual([]);
+    await land(ws, { newFaces: 0, ids: ids.slice(1000, 2000) });
+    expect(notices.notices.at(-1).text).toBe(
+      "No new faces found in these 2,500 pictures.",
+    );
+  });
+
+  it("stays quiet when only one part of a large selection had new faces", async () => {
+    const { api, ws, notices } = setup();
+    const ids = Array.from({ length: 1500 }, (_, i) => i + 1);
+    await api.detectFacesAgain(ids);
+    await land(ws, { newFaces: 3, ids: ids.slice(0, 1000) });
+    await land(ws, { newFaces: 0, ids: ids.slice(1000) });
+    expect(notices.notices).toEqual([]);
+  });
+
+  it("says how much was started when a later request fails", async () => {
+    const { api, notices } = setup();
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    detectFaces
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce({ response: { data: { detail: "Busy." } } });
+    await api.detectFacesAgain(Array.from({ length: 1500 }, (_, i) => i + 1));
+    expect(notices.notices.at(-1).text).toBe(
+      "Face detection started for only 1,000 of 1,500 pictures. Busy.",
+    );
+  });
 });
