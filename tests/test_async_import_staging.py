@@ -110,12 +110,15 @@ def _tags_for(srv, picture_id) -> set:
 def _read_captions(srv, *, tagger_adds_to_captions=False):
     """Switch the library's caption tags on, the opt-in every import that
     reads a ``.txt`` now needs. Holds the tagger off, so a pending-tag
-    sentinel a test looks for is not consumed under it."""
+    sentinel a test looks for is not consumed under it. The suffix is named,
+    because the root scan stores ``_tags.txt`` over an unset one once the
+    library holds a picture, and a second import would then skip its ``.txt``."""
     srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
     srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
     set_caption_sync(
         srv.vault.db,
         sync_tags=True,
+        tags_suffix=".txt",
         tagger_adds_to_captions=tagger_adds_to_captions,
     )
 
@@ -1783,7 +1786,8 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
             return time.time() + self.offset_s
 
     clock = _LaterClock()
-    next_import = {}
+    next_import_started = threading.Event()
+    next_import = queue.Queue()
 
     class _Task(dict):
         def __setitem__(self, key, value):
@@ -1795,12 +1799,18 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
             ):
                 # The stage runs past the grace with no progress to report.
                 clock.offset_s = grace_s + 60
-            elif key == "status" and value != "in_progress" and not next_import:
+            elif (
+                key == "status"
+                and value != "in_progress"
+                and not next_import_started.is_set()
+            ):
                 # Set before posting: the next import's own end starts nothing.
-                next_import["started"] = True
-                next_import["response"] = client.post(
-                    f"{API}/pictures/import",
-                    files=[("file", ("b.png", _png_bytes((1, 2, 3)), "image/png"))],
+                next_import_started.set()
+                next_import.put(
+                    client.post(
+                        f"{API}/pictures/import",
+                        files=[("file", ("b.png", _png_bytes((1, 2, 3)), "image/png"))],
+                    )
                 )
 
     class _Tasks(dict):
@@ -1816,7 +1826,8 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
     )
     assert r.status_code == 200, r.text
     assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
-    response = next_import["response"]
+    # The first import reads as completed before the next one is answered.
+    response = next_import.get(timeout=30)
     assert response.status_code == 200, response.text
     next_task_id = response.json()["task_id"]
     assert wait_for_import_task(client, next_task_id)["status"] == "completed"
