@@ -310,6 +310,7 @@ describe("drawing the grid", () => {
         subject: "style",
         effort: "strong",
         fit: "save_memory",
+        captions: "none",
       },
       advanced_pins: { "train.steps": 1200 },
     };
@@ -353,6 +354,7 @@ describe("drawing the grid", () => {
         subject: "style",
         effort: "strong",
         fit: "save_memory",
+        captions: "none",
         pins: { "train.steps": 1200 },
       });
       // Created first, so a refused retry leaves the failed run alone.

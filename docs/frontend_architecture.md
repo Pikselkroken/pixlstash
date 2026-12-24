@@ -7487,9 +7487,10 @@ read "Failed" (the chip already says it), and every failed card's menu offers
 **Retry training**. `retryJob` in the store reads the job
 (`GET /training/jobs/{id}`), queues it again with `POST /training/jobs` from
 what it recorded (name, scope, trigger word, the recipe id from `preset`'s
-`id@version`, subject / effort / fit from `resolved_profile`, `advanced_pins`
-as `pins`) and only then deletes the failed job, so a refused retry leaves it
-in place with a notice. The new job's card is picked and focused. The run
+`id@version`, subject / effort / fit / captions from `resolved_profile`,
+`advanced_pins` as `pins`) and only then deletes the failed job, so a refused
+retry leaves it in place with a notice. The new job's card is picked and
+focused. The run
 folder of a failed job that had one is kept, as Delete keeps it, and stays a
 card of its own. `advanced_pins` is owner text in `_redact_job`, so a pinned
 prompt with " / " in it comes back, and goes out again, as written.
