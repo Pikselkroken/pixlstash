@@ -31,6 +31,7 @@ from pixlstash.utils.accelerator import (
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.service.caption_utils import merge_video_frame_tags
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -79,6 +80,10 @@ class TaggingWorkflow:
         use_pixlstash_tagger: Whether the PixlStash tagger is enabled.
         threshold_offset: Score threshold adjustment applied to the PixlStash
             tagger at inference time (positive values raise the bar).
+        tagger_settings: The tagger plugin settings.
+        undesired_tags: Tags :meth:`tag_images` and :meth:`tag_quality_crops`
+            never return, whichever tagger ran, in the form tags are stored
+            (the user's ``undesired_tags``).
     """
 
     def __init__(
@@ -88,12 +93,14 @@ class TaggingWorkflow:
         use_pixlstash_tagger: bool,
         threshold_offset: float = 0.0,
         tagger_settings: dict | None = None,
+        undesired_tags: frozenset[str] = frozenset(),
     ) -> None:
         self._engine = engine
         self._use_wd14 = use_wd14
         self._use_pixlstash_tagger = use_pixlstash_tagger
         self._threshold_offset = threshold_offset
         self._tagger_settings = tagger_settings or {}
+        self._undesired_tags = frozenset(undesired_tags)
 
     # ------------------------------------------------------------------
     # Properties
@@ -108,6 +115,11 @@ class TaggingWorkflow:
     def tagger_settings(self) -> dict:
         """The tagger settings this workflow was built with."""
         return self._tagger_settings
+
+    @property
+    def undesired_tags(self) -> frozenset[str]:
+        """The tags this workflow's results never carry."""
+        return self._undesired_tags
 
     def whole_face_crop(self) -> bool:
         """Whether the quality crop covers the whole face (the user setting)."""
@@ -271,7 +283,8 @@ class TaggingWorkflow:
                 failed on are added here. They are left out of the answer.
 
         Returns:
-            ``{path: [tag, ...]}`` mapping.
+            ``{path: [tag, ...]}`` mapping, without the undesired tags. The
+            raw scores keep them: they are the model's own calls, not tags.
 
         Raises:
             RuntimeError: The PixlStash tagger could not be loaded, or the
@@ -280,51 +293,15 @@ class TaggingWorkflow:
                 while tagging when it failed on every one of two or more
                 pictures.
         """
-        active = self.active_plugin_name(engine_override)
-
-        if not active:
-            return {}
-
-        preloaded_map = preloaded_images or {}
-
-        if active == "wd14":
-            self._engine.lifecycle.ensure_tagging_ready(
-                self._engine.wd14_service,
-                self._engine.pixlstash_tagger_service,
-                True,
-                False,
-            )
-            results = self._engine.wd14_service.tag_images(
+        return self._drop_undesired(
+            self._tag_images_with(
                 image_paths,
                 stop_event=stop_event,
-                preloaded_map=preloaded_map,
-            )
-            return merge_video_frame_tags(results)
-
-        if active == "pixlstash_tagger":
-            success = self._engine.lifecycle.ensure_tagging_ready(
-                self._engine.wd14_service,
-                self._engine.pixlstash_tagger_service,
-                False,
-                True,
-            )
-            if not success:
-                # Not an empty answer: a caller would read that as "no tags"
-                # and treat the pictures as done.
-                raise RuntimeError("The PixlStash tagger could not be loaded")
-            return self._tag_images_custom(
-                image_paths,
-                stop_event=stop_event,
-                preloaded_images=preloaded_map,
+                preloaded_images=preloaded_images,
                 out_raw_scores=out_raw_scores,
+                engine_override=engine_override,
+                out_failed_paths=out_failed_paths,
             )
-
-        return self._tag_images_single_plugin(
-            active,
-            image_paths,
-            stop_event=stop_event,
-            out_raw_scores=out_raw_scores,
-            out_failed_paths=out_failed_paths,
         )
 
     def tag_quality_crops(
@@ -353,12 +330,14 @@ class TaggingWorkflow:
         if not self._engine.pixlstash_tagger_service.is_loaded():
             logger.debug("PixlStash tagger not loaded; skipping quality crop pass.")
             return {}
-        return self._engine.pixlstash_tagger_service.tag_quality_crop_items(
-            items,
-            stop_event=stop_event,
-            threshold_offset=self._threshold_offset,
-            out_raw_scores=out_raw_scores,
-            image_size=self.pixlstash_tagger_image_size_quality_crop(),
+        return self._drop_undesired(
+            self._engine.pixlstash_tagger_service.tag_quality_crop_items(
+                items,
+                stop_event=stop_event,
+                threshold_offset=self._threshold_offset,
+                out_raw_scores=out_raw_scores,
+                image_size=self.pixlstash_tagger_image_size_quality_crop(),
+            )
         )
 
     def score_images_custom(
@@ -508,6 +487,77 @@ class TaggingWorkflow:
     # Any other plugin in the registry that supports_tags will go through
     # _tag_images_single_plugin().
     _BUILTIN_TAG_PLUGIN_NAMES = frozenset({"wd14", "pixlstash_tagger"})
+
+    def _drop_undesired(self, results: dict) -> dict:
+        """*results* (``{key: [tag, ...]}``) without the undesired tags.
+
+        A tag is compared in the form it is stored in, so the setting's
+        ``male focus`` also matches WD14's raw ``male_focus``. Both sides use
+        :func:`normalise_tag`, the form the setting is saved in.
+        """
+        if not self._undesired_tags:
+            return results
+        return {
+            key: [t for t in tags if normalise_tag(t) not in self._undesired_tags]
+            for key, tags in results.items()
+        }
+
+    def _tag_images_with(
+        self,
+        image_paths,
+        stop_event=None,
+        preloaded_images=None,
+        out_raw_scores: dict | None = None,
+        engine_override: str | None = None,
+        out_failed_paths: set[str] | None = None,
+    ) -> dict[str, list[str]]:
+        """Run :meth:`tag_images`'s plugin, undesired tags included."""
+        active = self.active_plugin_name(engine_override)
+
+        if not active:
+            return {}
+
+        preloaded_map = preloaded_images or {}
+
+        if active == "wd14":
+            self._engine.lifecycle.ensure_tagging_ready(
+                self._engine.wd14_service,
+                self._engine.pixlstash_tagger_service,
+                True,
+                False,
+            )
+            results = self._engine.wd14_service.tag_images(
+                image_paths,
+                stop_event=stop_event,
+                preloaded_map=preloaded_map,
+            )
+            return merge_video_frame_tags(results)
+
+        if active == "pixlstash_tagger":
+            success = self._engine.lifecycle.ensure_tagging_ready(
+                self._engine.wd14_service,
+                self._engine.pixlstash_tagger_service,
+                False,
+                True,
+            )
+            if not success:
+                # Not an empty answer: a caller would read that as "no tags"
+                # and treat the pictures as done.
+                raise RuntimeError("The PixlStash tagger could not be loaded")
+            return self._tag_images_custom(
+                image_paths,
+                stop_event=stop_event,
+                preloaded_images=preloaded_map,
+                out_raw_scores=out_raw_scores,
+            )
+
+        return self._tag_images_single_plugin(
+            active,
+            image_paths,
+            stop_event=stop_event,
+            out_raw_scores=out_raw_scores,
+            out_failed_paths=out_failed_paths,
+        )
 
     def _active_extra_plugin_vram_mb(self, image_count: int) -> int:
         """VRAM in MiB the active third-party tag plugin says a batch costs.
