@@ -40,6 +40,7 @@ def test_every_shipped_preset_passes_its_schema():
         "zimage-turbo",
         "chroma1-base",
         "flux2-klein-9b-base",
+        "ideogram-4-6",
         "krea2-raw",
         "minimax-h3-image",
         "minimax-h3-image-model",
@@ -61,11 +62,12 @@ def test_only_the_h3_motion_recipe_trains_on_clips():
     assert motion["locked"]["datasets[*].auto_frame_count"] is True
 
 
-def test_only_h3_recipes_caption_in_prose_and_the_rest_in_tags():
-    """MiniMax H3 is prompted in sentences, so its datasets take descriptions;
-    a recipe that names no caption form keeps the tags it always had."""
+def test_only_h3_and_ideogram_recipes_caption_in_prose_and_the_rest_in_tags():
+    """MiniMax H3 and Ideogram 4.6 are prompted in sentences, so their datasets
+    take descriptions; a recipe that names no caption form keeps its tags."""
     modes = {p["id"]: presets.caption_mode(p) for p in presets.list_presets()}
     assert {pid for pid, mode in modes.items() if mode == "description"} == {
+        "ideogram-4-6",
         "minimax-h3-image",
         "minimax-h3-image-model",
         "minimax-h3-motion",
@@ -208,6 +210,42 @@ def test_the_h3_image_recipe_needs_the_ai_toolkit_that_ships_its_class():
     assert raised.value.budget == "profile"
 
 
+def test_the_ideogram_4_6_recipe_needs_the_ai_toolkit_that_loads_its_files():
+    """Ideogram 4.6 shares the ideogram4 folder with Ideogram 4, so the folder
+    alone would offer the recipe to a checkout without it. 0.14.0 and 0.14.1
+    trees exist with and without its int8 file loading; every 0.14.2 tree has
+    it. The files load as they are only under convrot8, and previews are drawn
+    as the 12-step distill draws. Ten pictures train 750 steps by default: a
+    reported character run had the likeness at 500 and overfit after 1000."""
+    recipe = presets.get_preset("ideogram-4-6")
+    assert recipe["requires_arch"] == "ideogram4"
+    assert recipe["locked"]["model.arch"] == "ideogram4.6"
+    assert recipe["locked"]["model.name_or_path"] == (
+        "ideogram-ai/Ideogram-4.6-dev-Comfy"
+    )
+    assert recipe["locked"]["model.assistant_lora_path"] == (
+        "ostris/ideogram_4_training_adapter/ideogram46_training_adapter_v1.safetensors"
+    )
+    assert install.offered(recipe, ["ideogram4"], "0.14.2")
+    assert install.offered(recipe, ["ideogram4"], "0.15.0")
+    assert not install.offered(recipe, ["ideogram4"], "0.14.1")
+    assert not install.offered(recipe, ["z_image"], "0.14.2")
+    preview = recipe["preview"][recipe["inference_target"]]
+    assert preview["sample.sample_steps"] == 12
+    assert preview["sample.guidance_scale"] == 1
+    for profile in recipe["hardware_profiles"].values():
+        settings = profile["settings"]
+        assert (settings["model.qtype"], settings["model.qtype_te"]) == (
+            "convrot8",
+            "convrot8",
+        )
+    steps = presets.resolved_values(_resolve(recipe, picture_count=10))
+    assert steps["train.steps"] == 750
+    # A 16 GB card trains it with layers in RAM; a 24 GB card does not need to.
+    assert _resolve(recipe, vram_mb=_16GB)["profile"] == "q8_offload"
+    assert _resolve(recipe, vram_mb=_24GB)["profile"] == "q8_low_vram"
+
+
 def test_a_recipe_minimum_must_be_a_version():
     preset = copy.deepcopy(presets.get_preset("moss-image-base"))
     preset["min_ai_toolkit"] = "latest"
@@ -271,7 +309,7 @@ def test_a_broken_preset_is_refused(breakage, message):
 def test_a_24gb_card_resolves_to_8_bit_with_the_text_encoder_on_the_gpu():
     result = _resolve(vram_mb=_24GB)
     assert result["profile"] == "q8"
-    assert result["preset"] == "zimage-turbo@1"
+    assert result["preset"] == presets.preset_ref(presets.get_preset("zimage-turbo"))
     assert result["vram_mb"] == 16_000
     values = result["values"]
     assert values["model.quantize"] == {"value": True, "source": "gpu"}
@@ -343,6 +381,46 @@ def test_steps_scale_with_the_picture_count_and_are_clamped():
     assert steps(picture_count=112)["value"] == 3000  # standard's cap
     assert steps(picture_count=10, effort="strong")["value"] == 1800
     assert steps(picture_count=10, effort="gentle")["value"] == 800
+
+
+def test_moss_and_krea2_steps_for_a_small_and_a_large_set():
+    """The step ranges OmniChar's comparison moved: 10 and 41 photos."""
+
+    def steps(pid, effort, count):
+        row = presets.get_preset(pid)["effort"][effort]
+        wanted = row["steps_per_picture"] * count
+        return min(max(wanted, row["min_steps"]), row["max_steps"])
+
+    moss = [steps("moss-image-base", e, n) for n in (10, 41) for e in presets.EFFORTS]
+    assert moss == [500, 1000, 1500, 1200, 2000, 2500]
+    krea = [steps("krea2-raw", e, n) for n in (10, 41) for e in presets.EFFORTS]
+    assert krea == [600, 1000, 2000, 1800, 3000, 4000]
+
+
+def test_early_saves_are_thinned_to_every_other_one():
+    def dropped(steps, **pins):
+        values = _resolve(pins={"train.steps": steps, **pins})["values"]
+        return presets.early_saves_to_drop(values, list(range(250, steps, 250)))
+
+    assert dropped(3000) == [250, 750, 1250]
+    assert dropped(2000) == [250, 750]
+    assert dropped(1500) == [250]  # 750 is half-way, so it stays
+    assert dropped(500) == []
+    # An interval or a count the owner pinned is theirs.
+    assert dropped(3000, **{"save.save_every": 250}) == []
+    assert dropped(3000, **{"save.max_step_saves_to_keep": 16}) == []
+
+
+def test_every_picture_recipe_keeps_all_its_saves_until_the_run_ends():
+    """ai-toolkit prunes its oldest saves first, so a recipe keeps enough for
+    its longest run. The motion recipe is left at the template's four."""
+    for pid in {p["id"] for p in presets.list_presets()} - {"minimax-h3-motion"}:
+        preset = presets.get_preset(pid)
+        longest = max(row["max_steps"] for row in preset["effort"].values())
+        every = preset["defaults"]["save.save_every"]
+        assert preset["defaults"]["save.max_step_saves_to_keep"] >= longest // every
+    motion = presets.get_preset("minimax-h3-motion")["defaults"]
+    assert "save.max_step_saves_to_keep" not in motion
 
 
 def test_rank_sets_alpha_and_each_value_names_its_source():
@@ -474,6 +552,19 @@ def test_pins_refuse_locked_and_unknown_keys_by_name():
     assert presets.validate_pins(_ZIT, None) == {}
     assert presets.validate_pins(_ZIT, {}) == {}
     assert presets.validate_pins(_ZIT, {"train.steps": 10}) == {"train.steps": 10}
+
+
+def test_a_prodigy_run_drops_the_learning_rate_it_sets_itself():
+    """The request's lr is ignored beside Prodigy, not refused; the cap holds
+    for every other optimizer."""
+    pins = presets.validate_pins(_ZIT, {"train.optimizer": "prodigy", "train.lr": 0.5})
+    assert pins == {"train.optimizer": "prodigy"}
+    assert "train.lr" not in _resolve(pins=pins)["values"]
+    recipe = copy.deepcopy(_ZIT)
+    recipe["defaults"]["train.optimizer"] = "prodigy"
+    assert presets.validate_pins(recipe, {"train.lr": 0.5}) == {}
+    with pytest.raises(TunableOverrideError, match="train.lr"):
+        presets.validate_pins(_ZIT, {"train.optimizer": "adamw", "train.lr": 0.5})
 
 
 def test_to_patch_nests_flat_keys_under_process_zero():

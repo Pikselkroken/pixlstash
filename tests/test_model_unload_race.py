@@ -235,9 +235,135 @@ def test_a_sentence_transformer_load_holds_the_construction_lock(monkeypatch):
         sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=_fake)
     )
 
-    load_sentence_transformer("some/model", device="cpu")
+    load_sentence_transformer("some/model", device="cpu", local_files_only=True)
 
     assert seen == [True]
+
+
+def _fake_hub(monkeypatch, seen: list) -> list:
+    """Stand in for the Hub; record whether the lock was held at each fetch.
+
+    Returns the list of repo ids the fake ``snapshot_download`` has cached.
+    """
+    cached = []
+
+    def _list_repo_files(repo_id, revision=None, **kwargs):
+        seen.append(("list", _lock_held_by_another_thread()))
+        return ["config.json", "model.safetensors", "pytorch_model.bin"]
+
+    def _snapshot_download(repo_id, revision=None, **kwargs):
+        seen.append(("download", _lock_held_by_another_thread()))
+        cached.append(repo_id)
+        return "example-snapshot"
+
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", _list_repo_files)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _snapshot_download)
+    return cached
+
+
+def test_a_first_huggingface_download_does_not_hold_the_construction_lock(
+    monkeypatch,
+):
+    """Wrong if it does: every other model load waits for the whole download."""
+    from pixlstash.utils.model_utils import from_pretrained_local_first
+
+    seen = []
+    cached = _fake_hub(monkeypatch, seen)
+
+    class _Model:
+        @classmethod
+        def from_pretrained(cls, name, local_files_only=False, **kwargs):
+            if not local_files_only:
+                # An online load fetches whatever is missing first.
+                seen.append(("download", _lock_held_by_another_thread()))
+            elif not cached:
+                raise OSError("not cached")
+            else:
+                seen.append(("build", _lock_held_by_another_thread()))
+            return cls()
+
+    from_pretrained_local_first(_Model, "example/model", revision="example-rev")
+
+    assert seen == [("list", False), ("download", False), ("build", True)]
+    assert cached == ["example/model"]
+
+
+def test_a_first_sentence_transformer_download_does_not_hold_the_construction_lock(
+    monkeypatch,
+):
+    """Wrong if it does: a search's first query waits for the whole download."""
+    from pixlstash.utils.model_utils import load_sentence_transformer
+
+    seen = []
+    cached = _fake_hub(monkeypatch, seen)
+
+    def _fake(model_name, local_files_only=False, **kwargs):
+        stage = "build" if local_files_only else "download"
+        seen.append((stage, _lock_held_by_another_thread()))
+        return object()
+
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=_fake)
+    )
+
+    load_sentence_transformer("all-MiniLM-L6-v2", device="cpu")
+
+    assert seen == [("list", False), ("download", False), ("build", True)]
+    assert cached == ["sentence-transformers/all-MiniLM-L6-v2"]
+
+
+def test_a_studio_segformer_load_is_not_inside_the_import_lock(monkeypatch):
+    """The lock is reentrant: a load nested in ``locked_ml_import`` would keep
+    it held through the helper's download."""
+    from pixlstash.studio_figures import room
+
+    seen = []
+
+    def _load(cls, name, **kwargs):
+        seen.append(_lock_held_by_another_thread())
+        return SimpleNamespace(eval=lambda: None)
+
+    monkeypatch.setattr(room, "from_pretrained_local_first", _load)
+    monkeypatch.setattr(room, "_models", {})
+
+    room._segformer("example/segformer")
+
+    assert seen == [False, False]
+
+
+def test_a_tagger_load_does_not_wait_for_a_florence_download():
+    """Wrong if it does: tagging stalls for Florence-2's multi-GB first fetch."""
+    from pixlstash.inference.model_lifecycle import ModelLifecycleManager
+
+    lifecycle = ModelLifecycleManager(device="cpu")
+    downloading = threading.Event()
+    release = threading.Event()
+
+    def _download():
+        downloading.set()
+        assert release.wait(10), "the test never released the download"
+
+    florence = SimpleNamespace(is_loaded=lambda: False, ensure_ready=_download)
+    wd14_loaded = threading.Event()
+    wd14 = SimpleNamespace(init=wd14_loaded.set)
+    captioner = threading.Thread(
+        target=lifecycle.ensure_captioning_ready, args=(florence,), daemon=True
+    )
+    captioner.start()
+    assert downloading.wait(5), "the stand-in download never began"
+    try:
+        tagger = threading.Thread(
+            target=lifecycle.ensure_tagging_ready,
+            args=(wd14, None, True, False),
+            daemon=True,
+        )
+        tagger.start()
+        tagger.join(2)
+
+        assert wd14_loaded.is_set(), "the WD14 load waited for the download"
+    finally:
+        release.set()
+        captioner.join(5)
 
 
 def test_a_clip_load_holds_the_construction_lock(monkeypatch):
@@ -276,6 +402,36 @@ def test_a_clip_load_holds_the_construction_lock(monkeypatch):
     ClipService(device="cpu")._load()
 
     assert seen == [True]
+
+
+def test_a_clip_download_does_not_hold_the_construction_lock(monkeypatch):
+    """Wrong if it does: on a first run every other model load, a search's
+    query encoders among them, waits for the whole download."""
+    seen = []
+
+    def _hub_download(**kwargs):
+        if kwargs.get("local_files_only"):
+            raise OSError("not cached")
+        seen.append(_lock_held_by_another_thread())
+        return "example-weights"
+
+    model = SimpleNamespace(to=lambda device: model)
+    monkeypatch.setitem(
+        sys.modules,
+        "open_clip",
+        SimpleNamespace(
+            create_model_and_transforms=lambda *a, **k: (model, None, object()),
+            get_pretrained_cfg=lambda name, tag: {
+                "hf_hub": "example-org/example-clip/"
+            },
+            get_tokenizer=lambda name: object(),
+        ),
+    )
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _hub_download)
+
+    ClipService(device="cpu")._load()
+
+    assert seen == [False]
 
 
 # A stand-in torch whose body stops half-way until the test releases it.

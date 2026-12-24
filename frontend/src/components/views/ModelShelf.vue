@@ -147,12 +147,16 @@
          the picker (see its `footer-start` slot below), so the library route is
          the one that is offered first. A real <input type=file> because it is
          the platform's own chooser and keyboard-accessible for free; hidden
-         rather than styled, because the button beside it is the affordance. -->
+         rather than styled, because the button beside it is the affordance.
+         So it is no Tab stop and nothing a screen reader names: that button
+         is how the keyboard reaches it, as in WorkflowsView. -->
     <input
       ref="iconInputRef"
       class="visually-hidden"
       type="file"
       accept="image/png,image/jpeg,image/webp"
+      tabindex="-1"
+      aria-hidden="true"
       @change="onIconChosen"
     />
 
@@ -1535,7 +1539,7 @@ const { confirm } = useConfirm();
  * net, and it names what is destroyed rather than what is clicked.
  */
 async function confirmForget() {
-  const forgettable = store.selectedRows.filter(
+  const forgettable = store.selectedModels.filter(
     (row) => row.locState === "missing" || row.locState === "forgotten",
   );
   if (!forgettable.length) return;
@@ -1545,7 +1549,10 @@ async function confirmForget() {
     message: many
       ? "Their files are already gone. This also deletes the names, base models and trigger words recorded for them."
       : "Its file is already gone. This also deletes the name, base model and trigger words recorded for it.",
-    warning: "There is no undo for this.",
+    loss: {
+      count: forgettable.length,
+      label: many ? "models" : "model",
+    },
     confirmLabel: many ? "Forget them" : "Forget it",
     danger: true,
   });
@@ -1691,8 +1698,15 @@ async function askAndDelete(permanent) {
       (leftBehind ? ` ${leftBehind}` : "") +
       inSets,
     warning: permanent
-      ? "There is no undo for this."
+      ? ""
       : `A very large file may be too big for the ${trash} and be deleted outright.`,
+    // Not for the trash: that delete has an Undo.
+    loss: permanent
+      ? {
+          count: ids.length,
+          label: many ? "models and their files" : "model and its file",
+        }
+      : null,
     confirmLabel: permanent ? "Delete permanently" : `Move to ${trash}`,
     danger: true,
   });
@@ -1700,7 +1714,8 @@ async function askAndDelete(permanent) {
 }
 
 /**
- * Show the selected row's folder in the file manager of the SERVER's desktop.
+ * Show the selected row's file, selected in its folder, in the file manager of
+ * the SERVER's desktop.
  *
  * No confirmation, because it changes nothing - the one verb on the shelf that
  * only looks. The id posted is the ROW's, which for a collapsed stack is the
@@ -2791,7 +2806,7 @@ async function onIconChosen(event) {
  * will actually destroy.
  */
 async function confirmClearIcons() {
-  const withIcons = store.selectedRows.filter((row) => row.icon_sha256);
+  const withIcons = store.selectedModels.filter((row) => row.icon_sha256);
   if (!withIcons.length) return;
   if (withIcons.length > 1) {
     const ok = await confirm({
@@ -2907,15 +2922,39 @@ async function confirmUnstack() {
   });
   if (!ok) return;
   const notices = useNoticeStore();
-  const results = await Promise.allSettled(
-    stackIds.map((id) => unstackStack(id)),
-  );
+  const results = await settleInTurn(stackIds, (id) => unstackStack(id));
   const failed = results.filter((r) => r.status === "rejected");
   await store.fetchRows();
   notices.push({
     level: failed.length === results.length ? "error" : "success",
-    text: unstackReceipt(results.length - failed.length, failed.length),
+    text: unstackReceipt(
+      results.length - failed.length,
+      failed.length,
+      shelfBusyReason(failed),
+    ),
   });
+}
+
+/** The server's reason when a move or an import kept it from changing a stack. */
+function shelfBusyReason(failed) {
+  const busy = failed.find((r) => r.reason?.response?.status === 409);
+  return busy ? errorDetail(busy.reason) : "";
+}
+
+/**
+ * Send one request per item, each after the last one has answered.
+ *
+ * The server takes the shelf's one slot for each and refuses instead of
+ * waiting, so requests sent together would refuse each other.
+ *
+ * @returns {Promise<PromiseSettledResult[]>}
+ */
+async function settleInTurn(items, send) {
+  const results = [];
+  for (const item of items) {
+    results.push(...(await Promise.allSettled([send(item)])));
+  }
+  return results;
 }
 
 /**
@@ -2978,8 +3017,8 @@ async function confirmRemoveFromStack() {
   });
   if (!ok) return;
   const notices = useNoticeStore();
-  const results = await Promise.allSettled(
-    members.map((member) => removeStackMember(member.stack_id, member.id)),
+  const results = await settleInTurn(members, (member) =>
+    removeStackMember(member.stack_id, member.id),
   );
   const failed = results.filter((r) => r.status === "rejected");
   const landed = results.filter((r) => r.status === "fulfilled");
@@ -2995,7 +3034,12 @@ async function confirmRemoveFromStack() {
   await store.fetchRows();
   notices.push({
     level: failed.length === results.length ? "error" : "success",
-    text: releaseReceipt(released, dissolved, failed.length),
+    text: releaseReceipt(
+      released,
+      dissolved,
+      failed.length,
+      shelfBusyReason(failed),
+    ),
   });
 }
 

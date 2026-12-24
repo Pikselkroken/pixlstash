@@ -33,7 +33,7 @@ from pixlstash.db_models.adapter_attachment import (
 from pixlstash.db_models.studio import Scene
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring.character_likeness import select_reference_faces_for_character
-from pixlstash.services.character_sheet import PANEL_COUNT
+from pixlstash.services.character_sheet import PANEL_COUNT, _phrase
 from pixlstash.training.dataset_picker import face_room, framing_label
 
 logger = get_logger(__name__)
@@ -349,10 +349,28 @@ def _angle(pose: str, view: int) -> int:
     """Which of an outfit's or prop's angles the camera sees."""
     if view == 1:
         return 3  # the Reverse view sees the Back
-    words = (pose or "").lower()
-    if "¾" in words or "three-quarter" in words or "3/4" in words:
+    # "_" parts words as a space does, as in tags like "from_side".
+    words = (pose or "").lower().replace("_", " ")
+    # A space, a hyphen (the non-breaking U+2011 too), or an en or em dash
+    # between two words.
+    gap = r"[\s\-\u2011\u2013\u2014]"
+    # ¾ is a turn, not an amount or a length: "three quarters full", "¾
+    # eaten", "three quarters of the way", "3/4 sleeves". "Full body" and
+    # "full length" are framing: "three-quarter full-body pose" is a turn.
+    amount = (
+        rf"(?:full|empty)\b(?!{gap}*(?:body|length))"
+        r"|filled|eaten|drunk|of|length|sleeves?"
+    )
+    if re.search(
+        rf"(?:¾|(?<!\d)3\s*/\s*4(?!\d)|three{gap}*quarters?\b)"
+        rf"(?!{gap}*(?:{amount})\b)",
+        words,
+    ):
         return 1
-    if "side" in words or "profile" in words:
+    # Whole words: "inside" or "beside" is no side view, and neither is
+    # people standing side by side.
+    words = re.sub(rf"\bside{gap}+by{gap}+side\b", "", words)
+    if re.search(r"\b(side|sideways|profile)\b", words):
         return 2
     return 0
 
@@ -368,6 +386,15 @@ def _pick(ids: list[int], index: int) -> int | None:
     if not ids:
         return None
     return ids[index] if index < len(ids) else ids[0]
+
+
+def _view(scene: Scene, location: Item | None) -> int:
+    """The location's view the camera takes: the scene's, when the location
+    has a picture for it, else the first. Outfits and props turn with it."""
+    view = max(0, int((scene.camera or {}).get("view") or 0))
+    if location is None or view >= len(location.picture_ids):
+        return 0
+    return view
 
 
 def _grounded_boxes(
@@ -413,9 +440,9 @@ def compose_shot(
     With *composition*, a laid-out still (see ``_compose_shot``) also gets its
     collage: the run draws it over the place's picture, which it then stands in
     for as picture 1, the prompt gains the collage sentence, and
-    ``composition`` lists the boxed items' pictures, left to right. When no item
-    is boxed and cited, the shot is what it would be without *composition*, and
-    ``composition`` is empty.
+    ``composition`` lists the boxed items left to right: a person's grey figure
+    or a prop's picture. When no person is boxed and no boxed prop is cited, the
+    shot is what it would be without *composition*, and ``composition`` is empty.
     """
     arguments = dict(
         location=location,
@@ -514,7 +541,7 @@ def _reference_clip(
     """
     tag = PICTURE_TAGS[1]
     camera = scene.camera or {}
-    view = max(0, int(camera.get("view") or 0))
+    view = _view(scene, location)
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
@@ -594,9 +621,9 @@ def _reference_clip(
         where_words = place_words(member.get("box"))
         beat = f"{where_words[:1].upper()}{where_words[1:]}, " if where_words else ""
         beat += f"{who_says}, {spoken}" if spoken else f"{who_says} is there"
-        pose = (member.get("pose") or "").strip().rstrip(".")
+        pose = _phrase(member.get("pose") or "")
         if pose:
-            beat += f"; {pose[:1].lower()}{pose[1:]}"
+            beat += f"; {pose}"
         beats.append(f"{beat}.")
 
     for entry in scene.props or []:
@@ -620,11 +647,8 @@ def _reference_clip(
             beat = f"{label} is {where_words}" if where_words else f"{label} is there"
             beats.append(f"{beat}{f', {state}' if state else ''}.")
 
-    conditions = ", ".join(
-        setting.get(key, "").strip()
-        for key in ("weather", "time")
-        if (setting.get(key) or "").strip()
-    )
+    phrased = (_phrase(setting.get(key) or "") for key in ("weather", "time"))
+    conditions = ", ".join(part for part in phrased if part)
     task = (
         "keyframe completion + reference generation"
         if still
@@ -639,16 +663,16 @@ def _reference_clip(
     summary = f"[{task}] The target video shows {shows}" + (
         f" in {place}" if place else ""
     )
-    summary += f", {conditions.lower()}." if conditions else "."
+    summary += f", {conditions}." if conditions else "."
     if still:
         retention.append(
             f"{still} ([Shot 1] first frame): fully_preserved - the shot begins "
             "exactly from this frame."
         )
 
-    light = (setting.get("light") or "").strip().rstrip(".")
+    light = _phrase(setting.get("light") or "")
     opening = "The target video is a realistic, naturally lit live-action video"
-    opening += f": {light[:1].lower()}{light[1:]}." if light else "."
+    opening += f": {light}." if light else "."
     shot = _CLIP_SHOTS.get(camera.get("shot") or "medium", _CLIP_SHOTS["medium"])
     body = f"[Shot 1] {f'The shot begins from {still}. ' if still else ''}{shot}"
     body += f" inside {place}." if place else "."
@@ -658,7 +682,7 @@ def _reference_clip(
     beats.append("Everyone keeps their face, hair and clothes from start to end.")
     sound = (
         f"The natural ambience of {location.name}"
-        + (f", {conditions.lower()}" if conditions else "")
+        + (f", {conditions}" if conditions else "")
         + "."
         if location is not None
         else "Quiet natural ambience."
@@ -711,7 +735,7 @@ def _grounded_shot(
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
-    view = max(0, int(camera.get("view") or 0))
+    view = _view(scene, location)
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
@@ -738,13 +762,11 @@ def _grounded_shot(
         }.get(camera.get("hold"), "kept as it is")
         place = f"The place in {tag.format(n=1)}, {kept}: {where}" if cited else where
     summary[0] += "."
-    conditions = [
-        setting.get(key, "").strip()
-        for key in ("weather", "time")
-        if (setting.get(key) or "").strip()
-    ]
+    phrased = (_phrase(setting.get(key) or "") for key in ("weather", "time"))
+    conditions = [part for part in phrased if part]
     if conditions:
-        place = f"{place}{'. ' if place else ''}{', '.join(conditions).capitalize()}"
+        said = ", ".join(conditions)
+        place = f"{place}{'. ' if place else ''}{said[:1].upper()}{said[1:]}"
     happening = (setting.get("happening") or "").strip().rstrip(".")
     if happening:
         summary.append(f"{happening[:1].upper()}{happening[1:]}.")
@@ -858,14 +880,13 @@ def _compose_shot(
 
     *collage* (a laid-out still only) has picture 1 be the place with the
     collage drawn over it, adds the collage's sentence after the opening
-    paragraph, and returns in ``composition`` each boxed item's picture and box,
-    in the order the prompt lists them. Left out: held props, and items whose
-    picture is not cited (a person's own cited reference, else their outfit's
-    cited angle; a prop's cited angle).
+    paragraph, and returns in ``composition`` each boxed item with its box, in
+    the order the prompt lists them: a person as a grey figure, a prop as its
+    cited angle. Left out: held props, and props whose angle is not cited.
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
-    view = max(0, int(camera.get("view") or 0))
+    view = _view(scene, location)
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
@@ -935,13 +956,11 @@ def _compose_shot(
             lines.append(f"{opening} in {where}{cited}, {HOLDS[hold]}.")
     else:
         lines.append(f"{opening}.")
-    conditions = [
-        setting.get(key, "").strip()
-        for key in ("weather", "time")
-        if (setting.get(key) or "").strip()
-    ]
+    phrased = (_phrase(setting.get(key) or "") for key in ("weather", "time"))
+    conditions = [part for part in phrased if part]
     if conditions:
-        lines.append(f"{', '.join(conditions).capitalize()}.")
+        said = ", ".join(conditions)
+        lines.append(f"{said[:1].upper()}{said[1:]}.")
     if (setting.get("happening") or "").strip():
         lines.append(f"Around them: {setting['happening'].strip()}.")
     if (setting.get("light") or "").strip():
@@ -1269,7 +1288,7 @@ def sheet_tile(
 
 
 def sheet_tiles(
-    session: Session, people: list[Character]
+    session: Session, people: list[Character], *, stills_only: bool = False
 ) -> dict[int, tuple[list[int], list[int], int]]:
     """Each person's :func:`sheet_tile` and how many pictures they are in.
 
@@ -1296,6 +1315,7 @@ def sheet_tiles(
         .where(
             Face.character_id.in_([c.id for c in people]),
             Picture.deleted.is_(False),
+            Picture.is_video.is_(False) if stills_only else True,
         )
     ).all()
     found: dict[int, dict[int, tuple[float, TilePicture]]] = {}

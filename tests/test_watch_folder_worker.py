@@ -1,6 +1,9 @@
 import builtins
+import errno
+import io
 import logging
 import os
+import runpy
 import shutil
 import sqlite3
 import sys
@@ -13,13 +16,19 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlmodel import select
 
 from pixlstash.server import Server
 from pixlstash.task_runner import TaskRunner
 from pixlstash.work_planner import WorkPlanner
+from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import (
     TaskType,
     missing_watch_folder_import_finder,
@@ -365,7 +374,7 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
     could never become a candidate again. The fix has the task report the failed
     path back to the finder, which forgets it and re-discovers it on the next
     scan. We simulate the transient failure by making
-    ``ImageUtils.calculate_hash_from_file`` raise once for the target file,
+    ``ImageUtils.calculate_hash_from_bytes`` raise once for the target file,
     then succeed, and assert the file is eventually imported.
     """
     from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -396,27 +405,19 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
         old_ts = time.time() - (7 * 24 * 60 * 60)
         os.utime(target_dst, (old_ts, old_ts))
 
-        # realpath on both sides: the scan walks the folder's resolved path,
-        # and on Windows the temp directory's short name resolves to its
-        # long one.
-        target_normcase = os.path.normcase(os.path.realpath(target_dst))
-        real_calculate_hash = ImageUtils.calculate_hash_from_file
+        target_bytes = Path(target_dst).read_bytes()
+        real_calculate_hash = ImageUtils.calculate_hash_from_bytes
         failed_once = {"done": False}
 
-        def flaky_calculate_hash(handle, file_path):
-            if (
-                not failed_once["done"]
-                and os.path.normcase(os.path.realpath(file_path)) == target_normcase
-            ):
+        def flaky_calculate_hash(image_bytes, source_label=None):
+            if not failed_once["done"] and image_bytes == target_bytes:
                 failed_once["done"] = True
-                raise PermissionError(
-                    f"[Errno 13] Permission denied (simulated): {file_path}"
-                )
-            return real_calculate_hash(handle, file_path)
+                raise PermissionError("[Errno 13] Permission denied (simulated)")
+            return real_calculate_hash(image_bytes, source_label)
 
         monkeypatch.setattr(
             ImageUtils,
-            "calculate_hash_from_file",
+            "calculate_hash_from_bytes",
             staticmethod(flaky_calculate_hash),
         )
 
@@ -481,8 +482,8 @@ def test_watch_folder_waits_for_a_file_to_finish_being_written():
 
     The file is short by only its last few bytes, which keeps it decodable.
     That is precisely the case the duplicate check cannot catch, because a
-    truncated file that fails to decode is already handled as a transient
-    failure and retried.
+    truncated file that fails to decode is not imported, and is offered again
+    once the rest of it arrives and changes its stat signature.
 
     The finder's own quiet-window rule is pinned separately, without a server,
     by ``test_claim_if_settled_requires_a_wall_clock_quiet_window``.
@@ -736,6 +737,7 @@ def _import_watch_folder(tmp_path, monkeypatch, watch):
     """Scan *watch* twice, import what it offers and return the pictures."""
     rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
     with Server(str(tmp_path / "server-config.json")) as server:
+        _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
             server.vault.db
         )
@@ -762,15 +764,15 @@ def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkey
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
-        real_calculate_hash = ImageUtils.calculate_hash_from_file
+        real_calculate_hash = ImageUtils.calculate_hash_from_bytes
 
-        def hash_then_stop(handle, file_path):
+        def hash_then_stop(image_bytes, source_label=None):
             task.on_cancel()
-            return real_calculate_hash(handle, file_path)
+            return real_calculate_hash(image_bytes, source_label)
 
         # The stop lands while the first file is read, so it is imported.
         monkeypatch.setattr(
-            ImageUtils, "calculate_hash_from_file", staticmethod(hash_then_stop)
+            ImageUtils, "calculate_hash_from_bytes", staticmethod(hash_then_stop)
         )
         task.run()
         unreached = task.candidate_paths[1:]
@@ -896,6 +898,283 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
         assert os.path.exists(saved), "the saved picture's file was removed"
 
 
+def test_a_copy_the_library_scan_indexed_before_the_save_is_one_picture(
+    tmp_path, monkeypatch
+):
+    """A batch slower than the library scan's settle window can have a copy
+    indexed by that scan before the batch saves. Wrong if the save adds a
+    second picture for the same file."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        real_run_task = db.run_task
+        indexed = []
+
+        def the_scan_indexes_a_copy_first(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                copy = args[0][0]
+
+                # The row the library scan writes for a settled file in the root.
+                def index_as_the_scan_does(session):
+                    session.add(
+                        Picture(
+                            file_path=copy.file_path,
+                            pixel_sha=copy.pixel_sha,
+                            format=copy.format,
+                            width=copy.width,
+                            height=copy.height,
+                            size_bytes=copy.size_bytes,
+                            original_file_name=os.path.basename(copy.file_path),
+                            imported_at=datetime.now(timezone.utc),
+                        )
+                    )
+                    session.commit()
+
+                real_run_task(index_as_the_scan_does)
+                indexed.append(copy.file_path)
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_scan_indexes_a_copy_first)
+            task.run()
+        pictures = db.run_task(lambda session: Picture.find(session))
+
+    assert indexed, "the import never reached its save"
+    assert [pic.file_path for pic in pictures] == indexed
+
+
+@pytest.mark.parametrize("scan_row", ["plain", "locked", "described"])
+def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
+    tmp_path, monkeypatch, scan_row
+):
+    """The scan cannot read the watched file's name, sidecars, source folder or
+    workflow id from the library copy. Wrong if the picture that keeps the
+    scan's row does not get them from the import (its name, date, captions,
+    description and sidecars only when no locked set freezes them), if a
+    description written on that row before the save is replaced, if it loses
+    the thumbnail and crop the scan measured, or if a picture saved fresh
+    beside it does not keep its own values."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    workflow_hex = "0123456789abcdef" * 2
+    name = f"first__wf_{workflow_hex}.png"
+    stem = os.path.splitext(name)[0]
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / name)
+    (watch / f"{stem}_tags.txt").write_text("hat, sky")
+    (watch / f"{stem}_description.txt").write_text("A calm lake at dawn.")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "second.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    scan_measured = {
+        "thumbnail_width": 111,
+        "thumbnail_height": 222,
+        "square_crop_x": 1,
+        "square_crop_y": 2,
+        "square_crop_side": 3,
+    }
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        set_caption_sync(db, sync_tags=True, sync_descriptions=True)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        real_run_task = db.run_task
+        indexed = []
+        import_dates = []
+        scan_date = datetime(2020, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+        fresh_measured = {}
+
+        def the_scan_indexes_the_first_copy(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                copies = {pic.original_file_name: pic for pic in args[0]}
+                copy = copies[name]
+                fresh_measured.update(
+                    {c: getattr(copies["second.png"], c) for c in scan_measured}
+                )
+
+                # The row the library scan writes for a settled file in the root.
+                def index_as_the_scan_does(session):
+                    row = Picture(
+                        file_path=copy.file_path,
+                        pixel_sha=copy.pixel_sha,
+                        format=copy.format,
+                        width=copy.width,
+                        height=copy.height,
+                        size_bytes=copy.size_bytes,
+                        original_file_name=os.path.basename(copy.file_path),
+                        created_at=scan_date,
+                        imported_at=datetime.now(timezone.utc),
+                        **scan_measured,
+                    )
+                    session.add(row)
+                    session.flush()
+                    session.add(Tag(picture_id=row.id, tag=TAG_PENDING_SENTINEL))
+                    if scan_row == "described":
+                        # Typed on the scan's row while the import was running.
+                        row.description = "Typed by the owner."
+                    if scan_row == "locked":
+                        picture_set = PictureSet(name="frozen", locked=True)
+                        session.add(picture_set)
+                        session.flush()
+                        session.add(
+                            PictureSetMember(set_id=picture_set.id, picture_id=row.id)
+                        )
+                    session.commit()
+
+                real_run_task(index_as_the_scan_does)
+                indexed.append(copy.file_path)
+                import_dates.append(copy.created_at)
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_scan_indexes_the_first_copy)
+            task.run()
+
+        def read(session):
+            return {
+                pic.file_path: {
+                    **{c: getattr(pic, c) for c in scan_measured},
+                    "original_file_name": pic.original_file_name,
+                    "created_at": pic.created_at,
+                    "description": pic.description,
+                    "tags_file": pic.tags_file and os.path.basename(pic.tags_file),
+                    "description_file": pic.description_file
+                    and os.path.basename(pic.description_file),
+                    "import_source_folder": pic.import_source_folder,
+                    "run_workflow_id": pic.run_workflow_id,
+                    "tags": set(
+                        session.exec(select(Tag.tag).where(Tag.picture_id == pic.id))
+                    ),
+                }
+                for pic in Picture.find(session)
+            }
+
+        stored = db.run_task(read)
+
+    assert indexed, "the import never reached its save"
+    adopted = stored.pop(indexed[0])
+    [fresh] = stored.values()
+    from_the_file = {"original_file_name": name, "created_at": import_dates[0]}
+    if scan_row == "locked":
+        from_the_file = {
+            "original_file_name": os.path.basename(indexed[0]),
+            "created_at": scan_date,
+        }
+        labels = {
+            "tags": {TAG_PENDING_SENTINEL},
+            "description": None,
+            "tags_file": None,
+            "description_file": None,
+        }
+    elif scan_row == "described":
+        labels = {
+            "tags": {"hat", "sky"},
+            "description": "Typed by the owner.",
+            "tags_file": f"{stem}_tags.txt",
+            "description_file": None,
+        }
+    else:
+        labels = {
+            "tags": {"hat", "sky"},
+            "description": "A calm lake at dawn.",
+            "tags_file": f"{stem}_tags.txt",
+            "description_file": f"{stem}_description.txt",
+        }
+    assert adopted == {
+        **labels,
+        **from_the_file,
+        "import_source_folder": str(watch),
+        "run_workflow_id": f"manual:{workflow_hex}",
+        **scan_measured,
+    }
+    assert fresh["tags"] == {TAG_PENDING_SENTINEL}
+    assert fresh["original_file_name"] == "second.png"
+    assert fresh["import_source_folder"] == str(watch)
+    assert {c: fresh[c] for c in scan_measured} == fresh_measured
+
+
+def test_a_flaw_tag_the_import_adds_clears_the_scanned_rows_smart_score(
+    tmp_path, monkeypatch
+):
+    """The picture the library scan indexed first can be scored before the
+    import saves. Wrong if a flaw tag the import adds from the caption file
+    leaves that picture's stored smart score in place."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    (watch / "first_tags.txt").write_text("watermark, sky")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        set_caption_sync(db, sync_tags=True)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        real_run_task = db.run_task
+        indexed = []
+
+        def the_scan_indexes_and_scores_a_copy_first(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                copy = args[0][0]
+
+                # The scan's row, already scored, with the tagger's prediction.
+                def index_and_score_as_the_scan_does(session):
+                    row = Picture(
+                        file_path=copy.file_path,
+                        pixel_sha=copy.pixel_sha,
+                        format=copy.format,
+                        width=copy.width,
+                        height=copy.height,
+                        size_bytes=copy.size_bytes,
+                        original_file_name=os.path.basename(copy.file_path),
+                        imported_at=datetime.now(timezone.utc),
+                        smart_score=0.5,
+                    )
+                    session.add(row)
+                    session.flush()
+                    session.add(
+                        TagPrediction(
+                            picture_id=row.id,
+                            tag="watermark",
+                            confidence=0.9,
+                            model_version="test-v1",
+                            status="PENDING",
+                            predicted_at=datetime.now(timezone.utc),
+                        )
+                    )
+                    session.commit()
+
+                real_run_task(index_and_score_as_the_scan_does)
+                indexed.append(copy.file_path)
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_scan_indexes_and_scores_a_copy_first)
+            task.run()
+
+        def read(session):
+            [pic] = Picture.find(session)
+            tags = set(session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)))
+            return pic.smart_score, tags
+
+        smart_score, tags = db.run_task(read)
+
+    assert indexed, "the import never reached its save"
+    assert tags == {"watermark", "sky"}
+    assert smart_score is None
+
+
 def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeypatch):
     """A batch slower than the library scan's settle window can have its first
     copies indexed by that scan before the save fails. Wrong if the cleanup
@@ -929,6 +1208,7 @@ def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeyp
                         format=copy.format,
                         width=copy.width,
                         height=copy.height,
+                        size_bytes=copy.size_bytes,
                         original_file_name=os.path.basename(copy.file_path),
                         imported_at=datetime.now(timezone.utc),
                     )
@@ -958,6 +1238,78 @@ def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeyp
         pictures = db.run_task(lambda session: Picture.find(session))
 
     assert [pic.file_path for pic in pictures] == indexed
+
+
+def test_a_file_whose_import_fails_after_its_copy_is_written_leaves_no_copy(
+    tmp_path, monkeypatch
+):
+    """The import writes a file's library copy, then reads its sidecars before
+    it lists the copy for saving. Wrong if a failure in between leaves the copy
+    or its thumbnail behind, where each retry would add another."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        written = []
+        real_create = ImageUtils.create_picture_from_bytes
+
+        def create_and_note(*args, **kwargs):
+            picture = real_create(*args, **kwargs)
+            written.append(picture.file_path)
+            return picture
+
+        def the_sidecar_read_fails(*args, **kwargs):
+            raise OSError("test-induced sidecar read error")
+
+        monkeypatch.setattr(
+            ImageUtils, "create_picture_from_bytes", staticmethod(create_and_note)
+        )
+        monkeypatch.setattr(
+            watch_folder_import_task, "attach_sidecars", the_sidecar_read_fails
+        )
+        task.run()
+
+        assert written, "the import never wrote a library copy"
+        copy = ImageUtils.resolve_picture_path(db.image_root, written[0])
+        assert not os.path.exists(copy), "a copy with no row was left"
+        thumbnail = ImageUtils.get_thumbnail_path(db.image_root, written[0])
+        assert not os.path.exists(thumbnail), "its thumbnail was left"
+
+
+def test_a_watched_file_that_is_not_a_picture_waits_until_it_changes(
+    tmp_path, monkeypatch
+):
+    """Reading a file that is not a picture again gives the same answer, and
+    each try reads, hashes and copies the whole file. Wrong if a later scan
+    offers it again while it is unchanged, or does not once it changes."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    broken = watch / "broken.png"
+    broken.write_bytes(b"not a picture")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+
+        finder._find_task_from_db(rows)
+        assert finder._find_task_from_db(rows) is None, "the file was offered again"
+
+        Image.new("RGB", (8, 8), color=(200, 0, 0)).save(broken)
+        finder._find_task_from_db(rows)
+        changed = finder._find_task_from_db(rows)
+        assert changed is not None, "the file was not offered once it changed"
 
 
 def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
@@ -1034,6 +1386,104 @@ def test_a_watched_copy_of_a_picture_in_the_library_is_named_when_skipped(
     assert f"picture {pictures[0].id}" in said[0].getMessage()
 
 
+def _scan_with_a_new_finder(server, monkeypatch, rows):
+    """Scan *rows* with a finder that has seen nothing, as after a restart, and
+    run the import it hands out."""
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+        server.vault.db
+    )
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    finder._find_task_from_db(rows)
+    task = finder._find_task_from_db(rows)
+    assert task is not None, "the new finder offered no file"
+    task.run()
+
+
+def _bin(session, picture_ids):
+    for picture_id in picture_ids:
+        picture = session.get(Picture, picture_id)
+        picture.deleted = True
+        picture.deleted_at = datetime.now(timezone.utc)
+    session.commit()
+
+
+def test_a_watched_file_deleted_forever_is_not_imported_after_a_restart(
+    tmp_path, monkeypatch, caplog
+):
+    """With delete-after-import off the file stays in the folder, and the
+    finder forgets what it handed over when the server stops. Wrong if the next
+    server imports a file whose picture was deleted forever; or refuses a file
+    the library never had, or one whose deleted picture had no content hash to
+    record; or refuses that content in a folder that deletes after import,
+    where a file is one put in on purpose."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "deleted.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "unhashed.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        _scan_with_a_new_finder(server, monkeypatch, rows)
+
+        def bin_all(session):
+            pictures = session.exec(select(Picture)).all()
+            for picture in pictures:
+                if picture.original_file_name == "unhashed.png":
+                    picture.pixel_sha = None
+            ids = [picture.id for picture in pictures]
+            _bin(session, ids)
+            return ids
+
+        ids = server.vault.db.run_task(bin_all)
+        outcome = purge_scrapheap_pictures(server.vault, ids, include_protected=False)
+        assert outcome.deleted_count == 2
+        Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "new.png")
+        shutil.copyfile(watch / "deleted.png", drop / "again.png")
+        rows.append(
+            ImportFolder(id=2, folder=str(drop), label="drop", delete_after_import=True)
+        )
+
+        with caplog.at_level(logging.INFO, logger=WatchFolderImportTask.__module__):
+            _scan_with_a_new_finder(server, monkeypatch, rows)
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    assert sorted(pic.original_file_name for pic in pictures) == [
+        "again.png",
+        "new.png",
+        "unhashed.png",
+    ]
+    assert not (drop / "again.png").exists()
+    said = [r.getMessage() for r in caplog.records if "deleted.png" in r.getMessage()]
+    assert len(said) == 1
+    assert "sampled hash matches a picture removed from the library" in said[0]
+    assert "dropped when its file went missing" in said[0]
+
+
+def test_a_watched_file_whose_picture_is_in_the_scrapheap_is_not_imported_again(
+    tmp_path, monkeypatch
+):
+    """A picture in the Scrapheap still has its row. Wrong if a new finder
+    imports its file in the watch folder as a second picture."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "binned.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        _scan_with_a_new_finder(server, monkeypatch, rows)
+        [binned] = server.vault.db.run_task(lambda session: Picture.find(session))
+        server.vault.db.run_task(_bin, [binned.id])
+
+        _scan_with_a_new_finder(server, monkeypatch, rows)
+        pictures = server.vault.db.run_task(
+            lambda session: Picture.find(session, include_deleted=True)
+        )
+
+    assert [(pic.id, pic.deleted) for pic in pictures] == [(binned.id, True)]
+
+
 def test_two_new_files_that_share_a_sampled_hash_add_two_pictures(
     tmp_path, monkeypatch
 ):
@@ -1052,6 +1502,77 @@ def test_two_new_files_that_share_a_sampled_hash_add_two_pictures(
     assert ImageUtils.calculate_hash_from_file_path(
         str(watch / "first.png")
     ) == ImageUtils.calculate_hash_from_file_path(str(watch / "second.png"))
+
+    pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    assert sorted(pic.original_file_name for pic in pictures) == [
+        "first.png",
+        "second.png",
+    ]
+
+
+def test_a_file_edited_while_it_is_imported_is_stored_under_the_hash_of_its_copy(
+    tmp_path, monkeypatch
+):
+    """The picture hash, the full hash and the library copy are taken from one
+    read of the file. Wrong if an edit made while the file is imported leaves
+    the new picture under a hash its copy does not have, so a later scan of
+    the kept file adds it a second time."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 200, 200)).save(watch / "first.png")
+    padded = bytearray((watch / "first.png").read_bytes())
+    padded.extend(bytes(256 * 1024 - len(padded)))
+    (watch / "first.png").write_bytes(padded)
+    real_open_within = watch_folder_import_task.open_within
+
+    class EditedAfterFirstRead(io.BufferedReader):
+        edited = False
+
+        def read(self, size=-1):
+            data = super().read(size)
+            if not self.edited:
+                self.edited = True
+                with open(watch / "first.png", "r+b") as handle:
+                    # Byte 4096 lies in the first sampled chunk.
+                    handle.seek(4096)
+                    handle.write(b"\x01")
+            return data
+
+    def open_then_edit(file_path, folder):
+        return EditedAfterFirstRead(real_open_within(file_path, folder).detach())
+
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(watch_folder_import_task, "open_within", open_then_edit)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+        [picture] = db.run_task(lambda session: Picture.find(session))
+        copy_path = ImageUtils.resolve_picture_path(db.image_root, picture.file_path)
+
+        assert picture.pixel_sha == ImageUtils.calculate_hash_from_file_path(copy_path)
+
+
+def test_a_new_file_that_shares_a_sampled_hash_with_a_library_picture_is_added(
+    tmp_path, monkeypatch
+):
+    """The library lookup confirms a sampled-hash match with the full hash.
+    Wrong if a new file that differs from a picture already in the library only
+    between the sampled chunks is skipped as its copy, or if the kept original
+    is added a second time when the folder is scanned again."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "first.png")
+    padded = bytearray((watch / "first.png").read_bytes())
+    padded.extend(bytes(256 * 1024 - len(padded)))
+    (watch / "first.png").write_bytes(padded)
+    _import_watch_folder(tmp_path, monkeypatch, watch)
+    # Byte 20000 lies between the first two sampled chunks.
+    padded[20000] = 1
+    (watch / "second.png").write_bytes(padded)
 
     pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
 
@@ -1251,8 +1772,61 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     assert len(reads) == 2
 
 
+@pytest.fixture(scope="module")
+def listing_server():
+    """One logged-in server for the tests that read the import folder list. In
+    its own folder, so the data folder does not contain the tests' folders.
+
+    The watch-folder scan is taken out of the planner, which keeps running: the
+    scan keeps state by import folder id, and the tests add and remove those
+    rows."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        with Server(f"{temp_dir}/server-config.json") as server:
+            server.vault._planner_work_finders.pop(TaskType.WATCH_FOLDERS)
+            server.vault._work_planner.detach_finders([TaskType.WATCH_FOLDERS])
+            with TestClient(server.api) as client:
+                response = client.post(
+                    f"{API_PREFIX}/login",
+                    json={"username": "testuser", "password": "testpassword"},
+                )
+                assert response.status_code == 200, response.text
+                yield server, client
+
+
+def _list_import_folders(listing_server, folders: dict[str, str]) -> dict:
+    """Save ``folders`` (label to path) as import folders, read the list and
+    remove them again. Returns the listed rows of those labels, by label."""
+    server, client = listing_server
+
+    def add_rows(session):
+        rows = [
+            ImportFolder(folder=folder, label=label)
+            for label, folder in folders.items()
+        ]
+        session.add_all(rows)
+        session.commit()
+        return [row.id for row in rows]
+
+    def remove_rows(session):
+        for row_id in row_ids:
+            session.delete(session.get(ImportFolder, row_id))
+        session.commit()
+
+    row_ids = server.vault.db.run_task(add_rows)
+    try:
+        response = client.get(f"{API_PREFIX}/import-folders")
+    finally:
+        server.vault.db.run_task(remove_rows)
+    assert response.status_code == 200, response.text
+    return {
+        row["label"]: row
+        for row in response.json()["folders"]
+        if row["label"] in folders
+    }
+
+
 def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, listing_server
 ):
     """A saved watch folder the scan refuses imports nothing (#3040). Wrong if
     the list gives no reason for a folder on a blocked path, one inside the
@@ -1273,34 +1847,24 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
     # macOS keeps tmp_path under /private/var, which the aliases let through.
     monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
 
-    # In its own folder, so the data folder does not contain the others.
-    with Server(str(tmp_path / "server" / "server-config.json")) as server:
-        in_data = os.path.join(server.vault.image_root, "inbox")
-        os.mkdir(in_data)
-        rows = {
-            "blocked": str(blocked),
-            "in-data": in_data,
-            "plain": str(plain),
-            "outer": str(outer),
-            "inner": str(inner),
-        }
+    server, _ = listing_server
+    in_data = os.path.join(server.vault.image_root, "inbox")
+    os.mkdir(in_data)
+    try:
+        listed = _list_import_folders(
+            listing_server,
+            {
+                "blocked": str(blocked),
+                "in-data": in_data,
+                "plain": str(plain),
+                "outer": str(outer),
+                "inner": str(inner),
+            },
+        )
+    finally:
+        os.rmdir(in_data)
 
-        def add_rows(session):
-            for label, folder in rows.items():
-                session.add(ImportFolder(folder=folder, label=label))
-            session.commit()
-
-        server.vault.db.run_task(add_rows)
-        with TestClient(server.api) as client:
-            response = client.post(
-                f"{API_PREFIX}/login",
-                json={"username": "testuser", "password": "testpassword"},
-            )
-            assert response.status_code == 200, response.text
-            response = client.get(f"{API_PREFIX}/import-folders")
-            assert response.status_code == 200, response.text
-
-    refused = {row["label"]: row.get("refused") for row in response.json()["folders"]}
+    refused = {label: row.get("refused") for label, row in listed.items()}
     assert refused["blocked"] == (
         f"Path is in a restricted system directory: {os.path.realpath(blocked)}"
     )
@@ -1313,6 +1877,164 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
         "Two of them must not cover the same files."
     )
     assert refused["plain"] is None
+
+
+# A folder is locked with `chmod 000`. Windows does not honour it and root reads
+# through it, so the tests that need a folder the server cannot read skip there.
+_CANNOT_LOCK_A_FOLDER = os.name == "nt" or os.geteuid() == 0
+_LOCK_SKIP_REASON = "chmod 000 does not lock a folder on Windows or for root"
+_CANNOT_READ_REASON = (
+    "PixlStash cannot read this folder. Check that the account it runs as may "
+    "open this folder and every folder above it."
+)
+
+
+@pytest.mark.skipif(_CANNOT_LOCK_A_FOLDER, reason=_LOCK_SKIP_REASON)
+def test_a_watch_folder_the_server_cannot_read_is_said_once(
+    tmp_path, monkeypatch, caplog
+):
+    """A watch folder, or a folder in it, that the server may not list imports
+    nothing. Wrong if the scan says nothing about it, passes over a folder
+    behind a parent it may not enter as missing, says it again on every scan,
+    leaves out a folder in it that it could not list, or stops importing the
+    rest of the watch folder."""
+    locked = tmp_path / "locked"
+    behind = tmp_path / "gate" / "watch"
+    part = tmp_path / "part"
+    unlisted = (part / "sub", part / "other")
+    for folder in (locked, behind, *unlisted):
+        folder.mkdir(parents=True)
+    (part / "picture.png").write_bytes(b"png")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [
+        ImportFolder(id=index, folder=str(folder), label=folder.name)
+        for index, folder in enumerate((locked, behind, part), 1)
+    ]
+    locks = (locked, behind.parent, *unlisted)
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    try:
+        for folder in locks:
+            folder.chmod(0)
+        with caplog.at_level(logging.WARNING, logger=logger_name):
+            finder._find_task_from_db(rows)
+            task = finder._find_task_from_db(rows)
+            finder._find_task_from_db(rows)
+    finally:
+        for folder in locks:
+            folder.chmod(0o755)
+
+    said = {
+        folder.name: sum(str(folder) in r.getMessage() for r in caplog.records)
+        for folder in (locked, behind, part)
+    }
+    assert said == {"locked": 1, "watch": 1, "part": 1}
+    (part_said,) = [
+        r.getMessage() for r in caplog.records if str(part) in r.getMessage()
+    ]
+    for folder in unlisted:
+        assert os.path.join(os.path.realpath(part), folder.name) in part_said
+    assert [c["file_path"] for c in task._candidate_files] == [
+        os.path.join(os.path.realpath(part), "picture.png")
+    ]
+
+
+@pytest.mark.skipif(_CANNOT_LOCK_A_FOLDER, reason=_LOCK_SKIP_REASON)
+def test_the_import_folder_list_says_the_server_cannot_read_a_folder(
+    tmp_path, listing_server
+):
+    """Wrong if a folder the server may not list reads as one with nothing new
+    in it, one behind a parent the server may not enter reads as not found, or
+    one it may list but not enter (``r`` without ``x``) reads as healthy,
+    although no file in it can be opened."""
+    locked = tmp_path / "locked"
+    behind = tmp_path / "gate" / "watch"
+    unentered = tmp_path / "unentered"
+    plain = tmp_path / "plain"
+    for folder in (locked, behind, unentered, plain):
+        folder.mkdir(parents=True)
+
+    locks = (locked, behind.parent, unentered)
+    try:
+        for folder in (locked, behind.parent):
+            folder.chmod(0)
+        unentered.chmod(0o400)
+        listed = _list_import_folders(
+            listing_server,
+            {folder.name: str(folder) for folder in (locked, behind, unentered, plain)},
+        )
+    finally:
+        for folder in locks:
+            folder.chmod(0o755)
+
+    assert {
+        label: (row["missing"], row["refused"]) for label, row in listed.items()
+    } == {
+        "locked": (False, _CANNOT_READ_REASON),
+        "watch": (False, _CANNOT_READ_REASON),
+        "unentered": (False, _CANNOT_READ_REASON),
+        "plain": (False, None),
+    }
+
+
+def test_a_watch_folder_on_a_mount_that_stopped_answering_reads_as_missing(
+    tmp_path, monkeypatch, caplog
+):
+    """A dropped network share or FUSE mount fails ``stat`` with an error that
+    is not a refusal. Wrong if such a folder reads as there, which sends it on
+    to the refusal and its advice about permissions, or if the log does not
+    keep the error."""
+    folder = tmp_path / "share"
+    folder.mkdir()
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if os.fspath(path) == str(folder):
+            raise OSError(errno.ENOTCONN, os.strerror(errno.ENOTCONN), str(folder))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    logger_name = missing_watch_folder_import_finder.logger.name
+    with caplog.at_level(logging.DEBUG, logger=logger_name):
+        assert missing_watch_folder_import_finder.watch_folder_missing(str(folder))
+    assert any(os.strerror(errno.ENOTCONN) in r.getMessage() for r in caplog.records)
+
+
+def test_the_import_folder_list_says_a_folder_the_system_will_not_list_cannot_be_read(
+    tmp_path, monkeypatch, listing_server
+):
+    """On Windows ``os.access`` reads only the read-only flag, not the folder's
+    access list, and on macOS it does not see a privacy (TCC) denial, so it
+    calls such a folder readable while listing it fails. Wrong if the row of a
+    folder whose listing is refused says nothing, or if a folder that lists is
+    refused."""
+    denied = tmp_path / "denied"
+    plain = tmp_path / "plain"
+    for folder in (denied, plain):
+        folder.mkdir()
+    refused_path = os.path.realpath(denied)
+    scandir = os.scandir
+
+    def refuse_listing(path="."):
+        if os.fspath(path) == refused_path:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+        return scandir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", refuse_listing)
+        assert os.access(refused_path, os.R_OK | os.X_OK)
+        listed = _list_import_folders(
+            listing_server, {folder.name: str(folder) for folder in (denied, plain)}
+        )
+
+    assert {
+        label: (row["missing"], row["refused"]) for label, row in listed.items()
+    } == {
+        "denied": (False, _CANNOT_READ_REASON),
+        "plain": (False, None),
+    }
 
 
 def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
@@ -1357,6 +2079,7 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
         return real_open(file, *args, **kwargs)
 
     with Server(str(tmp_path / "server-config.json")) as server:
+        _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
             server.vault.db
         )
@@ -1533,9 +2256,23 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
     assert (led_to / "picture.png").exists()
 
 
+def test_the_folder_walk_asks_only_to_pass_through_where_there_is_no_o_path(
+    monkeypatch,
+):
+    """macOS has O_SEARCH and no O_PATH. Wrong if the walk there opens each
+    folder for reading, which a folder that cannot be listed refuses."""
+    search = 0x40100000  # macOS's O_SEARCH
+    monkeypatch.delattr(os, "O_PATH", raising=False)
+    monkeypatch.setattr(os, "O_SEARCH", search, raising=False)
+
+    flags = runpy.run_path(path_utils.__file__)["_WALK_FLAGS"]
+
+    assert flags & search == search
+
+
 @pytest.mark.skipif(
-    not hasattr(os, "O_PATH") or os.geteuid() == 0,
-    reason="needs O_PATH and a user that a traverse-only folder refuses",
+    not (hasattr(os, "O_PATH") or hasattr(os, "O_SEARCH")) or os.geteuid() == 0,
+    reason="needs O_PATH or O_SEARCH, and a user a traverse-only folder refuses",
 )
 def test_a_watch_folder_under_a_folder_that_cannot_be_listed_is_deleted_from(
     tmp_path, monkeypatch
@@ -1612,6 +2349,93 @@ def _swap_unless_held_open(swap, refused):
         refused.append(exc)
 
 
+def _read_captions(server):
+    """Switch both caption kinds on, unconfirmed: the opt-in a watch folder
+    import needs before it reads any file beside a picture."""
+    set_caption_sync(server.vault.db, sync_tags=True, sync_descriptions=True)
+
+
+def test_a_watch_folder_reads_no_prompt_file_while_the_caption_switch_is_off(
+    tmp_path, monkeypatch
+):
+    """A ComfyUI save node writes the prompt to a ``.txt`` beside the picture.
+    Wrong if, with the library's caption switches off, the prompt becomes the
+    picture's tags or description, or the picture does not wait for the
+    tagger. Switched on, the same file is read."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 90, 0)).save(watch / "comfy.png")
+    (watch / "comfy.txt").write_text("masterpiece, (score_9:1.2), <lora:test:0.8>")
+
+    def tags_of(read_captions):
+        rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+        config = tmp_path / f"server-{read_captions}" / "server-config.json"
+        config.parent.mkdir()
+        with Server(str(config)) as server:
+            if read_captions:
+                _read_captions(server)
+            finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+                server.vault.db
+            )
+            monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+            finder._find_task_from_db(rows)
+            finder._find_task_from_db(rows).run()
+
+            def read(session):
+                [pic] = Picture.find(session)
+                tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic.id))
+                return pic.description, set(tags.all())
+
+            return server.vault.db.run_task(read)
+
+    assert tags_of(False) == (None, {TAG_PENDING_SENTINEL})
+    description, tags = tags_of(True)
+    assert "masterpiece" in tags and TAG_PENDING_SENTINEL not in tags, tags
+
+
+@pytest.mark.parametrize(
+    ("tags_file", "expected"),
+    [(None, {TAG_PENDING_SENTINEL}), ("dog, beach", {"dog", "beach"})],
+    ids=["prompt-only", "prompt-and-tags"],
+)
+def test_a_watch_folder_reads_tags_by_the_librarys_stored_suffix(
+    tmp_path, monkeypatch, tags_file, expected
+):
+    """With ``_tags.txt`` stored as the library's tag suffix, tags come from
+    ``comfy_tags.txt`` only. Wrong if the ComfyUI prompt in ``comfy.txt``
+    becomes the tags: a watch folder probed every convention, whatever was
+    stored."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 90)).save(watch / "comfy.png")
+    (watch / "comfy.txt").write_text("masterpiece, (score_9:1.2), <lora:test:0.8>")
+    if tags_file is not None:
+        (watch / "comfy_tags.txt").write_text(tags_file)
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        server.vault._planner_work_finders.pop(TaskType.TAGGER, None)
+        server.vault._work_planner.detach_finders((TaskType.TAGGER,))
+        set_caption_sync(
+            server.vault.db,
+            sync_tags=True,
+            tags_suffix="_tags.txt",
+            sync_descriptions=False,
+        )
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+
+        def read(session):
+            [pic] = Picture.find(session)
+            tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic.id))
+            return set(tags.all())
+
+        assert server.vault.db.run_task(read) == expected
+
+
 def _run_watch_import(tmp_path, monkeypatch, watch, hook, delete_after_import=False):
     """Scan *watch*, call *hook* once the task is built, import, and return the
     pictures."""
@@ -1624,6 +2448,7 @@ def _run_watch_import(tmp_path, monkeypatch, watch, hook, delete_after_import=Fa
         )
     ]
     with Server(str(tmp_path / "server-config.json")) as server:
+        _read_captions(server)
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
             server.vault.db
         )
@@ -1868,3 +2693,66 @@ def test_delete_after_import_leaves_a_file_put_in_place_of_the_imported_one(
     assert ImageUtils.calculate_hash_from_file_path(replaced) == (
         ImageUtils.calculate_hash_from_file_path(str(root / "replacement.png"))
     )
+
+
+@pytest.mark.parametrize("flush_fails", [False, True])
+def test_delete_after_import_removes_a_file_only_once_its_copy_is_on_disk(
+    tmp_path, monkeypatch, flush_fails
+):
+    """Delete after import removes a watched file the library has just copied.
+    A copy still only in memory is lost to a power cut, and the file with it.
+    Wrong if the file is removed before its copy is flushed to disk, or if it is
+    removed when that flush fails."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "moved.png")
+    source = str(watch / "moved.png")
+    copies = []
+    events = []
+
+    def hook():
+        create = ImageUtils.create_picture_from_bytes
+        fsync = os.fsync
+        remove = watch_folder_import_task._remove_within
+
+        def create_and_note(**kwargs):
+            picture = create(**kwargs)
+            copy = ImageUtils.resolve_picture_path(
+                kwargs["image_root_path"], picture.file_path
+            )
+            with open(copy, "rb") as handle:
+                info = os.fstat(handle.fileno())
+            copies.append((info.st_dev, info.st_ino))
+            return picture
+
+        def note_fsync(fd):
+            info = os.fstat(fd)
+            events.append(("flushed", (info.st_dev, info.st_ino)))
+            if flush_fails and (info.st_dev, info.st_ino) in copies:
+                raise OSError("the disk refused the flush")
+            fsync(fd)
+
+        def note_remove(file_path, folder, imported):
+            events.append(("removed", file_path))
+            remove(file_path, folder, imported)
+
+        monkeypatch.setattr(ImageUtils, "create_picture_from_bytes", create_and_note)
+        monkeypatch.setattr(os, "fsync", note_fsync)
+        monkeypatch.setattr(watch_folder_import_task, "_remove_within", note_remove)
+
+    pictures = _run_watch_import(
+        tmp_path, monkeypatch, watch, hook, delete_after_import=True
+    )
+
+    assert [pic.original_file_name for pic in pictures] == ["moved.png"]
+    assert len(copies) == 1
+    flushed = ("flushed", copies[0])
+    if flush_fails:
+        assert flushed in events
+        assert ("removed", source) not in events
+        assert os.path.exists(source)
+    else:
+        assert ("removed", source) in events
+        assert flushed in events[: events.index(("removed", source))]
+        assert not os.path.exists(source)

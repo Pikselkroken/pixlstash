@@ -133,6 +133,8 @@ class InferenceEngine:
         self.image_root = image_root
         self._keep_models_in_memory = keep_models_in_memory
         self.insightface_model_pack = insightface_model_pack
+        # Tags no tagger's output keeps; see TaggingWorkflow.
+        self._undesired_tags: frozenset[str] = frozenset()
         # tagger_settings is the authoritative config; the per-tagger flags are
         # kept for backward compat but derived from settings when settings are set.
         if tagger_settings is not None:
@@ -258,6 +260,7 @@ class InferenceEngine:
                 )
             ),
             tagger_settings=self._tagger_settings,
+            undesired_tags=self._undesired_tags,
         )
 
     @property
@@ -299,6 +302,10 @@ class InferenceEngine:
     def set_keep_models_in_memory(self, value: bool) -> None:
         """Control whether models stay loaded between inference runs."""
         self._keep_models_in_memory = bool(value)
+
+    def set_undesired_tags(self, tags) -> None:
+        """Set the tags auto-tagging never adds, in the form tags are stored."""
+        self._undesired_tags = frozenset(tags or ())
 
     def set_tagger_settings(self, settings: dict) -> None:
         """Replace the full tagger plugin settings dict.
@@ -486,7 +493,7 @@ class InferenceEngine:
         interactive consumers (the review anomaly-region endpoint) must be able
         to bring it back without waiting for a tagging task to keep it resident.
         Downloads the model first if its files are missing, then loads it under
-        the shared init lock via the lifecycle manager.
+        the tagging init lock via the lifecycle manager.
 
         Returns:
             ``True`` if the tagger is enabled and ready for inference, ``False``

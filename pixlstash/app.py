@@ -36,6 +36,8 @@ from pixlstash.startup_permissions import (  # noqa: E402
     repair_permission_issues,
 )
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError  # noqa: E402
+from pixlstash.utils.atomic_write import write_json_atomic  # noqa: E402
+from pixlstash.utils.std_streams import force_utf8_streams  # noqa: E402
 
 logger = get_logger(__name__)
 
@@ -494,8 +496,7 @@ def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bo
     config["port"] = port
     config["require_ssl"] = require_ssl
     config["cookie_secure"] = require_ssl
-    with open(server_config_path, "w", encoding="utf-8") as handle:
-        json.dump(config, handle, indent=2)
+    write_json_atomic(server_config_path, config)
 
     print(f"\nSaved setup to: {server_config_path}")
     print("You can rerun this wizard later with --bootstrap.\n")
@@ -562,37 +563,6 @@ def _prompt_bootstrap_credentials(server) -> None:
         server.auth.set_username(username)
         server.auth.set_password_hash(bcrypt.hash(password))
         print("Bootstrap credentials saved.\n")
-
-
-def _force_utf8_streams():
-    """Force UTF-8 on stdout/stderr so non-ASCII output never crashes startup.
-
-    On Windows the standard streams default to the legacy ANSI codepage
-    (typically ``cp1252``) rather than UTF-8. Any ``print`` of non-Latin-1
-    characters - e.g. the box-drawing glyphs in the startup banner or the
-    arrows in log messages - then raises ``UnicodeEncodeError`` and takes the
-    whole backend down before the server can serve a request. Reconfiguring the
-    streams to UTF-8 (with ``backslashreplace`` as a never-crash safety net for
-    any stream that still can't encode a glyph) removes that failure class.
-
-    Best-effort: in frozen/packaged builds ``sys.stdout`` may be ``None`` or a
-    stream without ``reconfigure`` (Python < 3.7 semantics); any such case is
-    logged and skipped rather than allowed to abort startup.
-    """
-    for name in ("stdout", "stderr"):
-        stream = getattr(sys, name, None)
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is None:
-            continue
-        try:
-            reconfigure(encoding="utf-8", errors="backslashreplace")
-        except Exception as exc:
-            logger.warning(
-                "Could not reconfigure sys.%s to UTF-8 (%s); non-ASCII output "
-                "may be mangled on this platform.",
-                name,
-                exc,
-            )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -687,7 +657,7 @@ def _configure_logging(server_config: dict) -> None:
 
 def main():
     _boot_t0 = time.perf_counter()
-    _force_utf8_streams()
+    force_utf8_streams()
     args = build_parser().parse_args()
 
     # First, before the bootstrap wizard or init_server_config can write the
@@ -779,14 +749,11 @@ def main():
         vault.db.run_task(clear_embeddings, priority=1)
         return None
 
-    _t_engine = time.perf_counter()
-    server.vault.ensure_ready()
+    # In the background, so the server answers while a first start downloads
+    # its taggers; the desktop app gives up on a server that does not answer.
+    server.vault.start_engine_build()
     logger.info(
-        "[boot] inference engine ready (models loaded): %.3fs",
-        time.perf_counter() - _t_engine,
-    )
-    logger.info(
-        "[boot] total before serving (config + Server() + engine warm-up): %.3fs",
+        "[boot] total before serving (config + Server()): %.3fs",
         time.perf_counter() - _boot_t0,
     )
     server.run()

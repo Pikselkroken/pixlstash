@@ -63,7 +63,10 @@ from pixlstash.server import Server
 from pixlstash.services import operation_log_service
 from pixlstash.tasks import TaskType
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.image_processing.orientation import read_orientation
+from pixlstash.utils.image_processing.orientation import (
+    read_orientation,
+    write_orientation,
+)
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from tests.utils import (
     closure_vars,
@@ -469,6 +472,36 @@ def test_undo_restores_the_boxes_without_ever_recording_them(client, server):
     assert read_orientation(_file_path(server, picture_id)) == 1
 
 
+def test_old_segment_boxes_are_turned_with_the_first_orientation(client, server):
+    """A photo whose orientation was never read still has its Segment boxes in
+    the file's own frame. Rotate reads it first, so it turns them first too, and
+    undo goes back to the boxes as shown."""
+    picture_id = _upload(client)
+    path = _file_path(server, picture_id)
+    row = _picture_row(server, picture_id)
+    width, height = row["width"], row["height"]
+    write_orientation(path, 6)
+    detection_id = _seed_detection(server, picture_id, [0, 0, 8, 4])
+
+    def _clear(session):
+        picture = session.get(Picture, picture_id)
+        picture.orientation = None
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_clear)
+
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    assert _detection_bbox(server, detection_id) == [
+        width - 8,
+        height - 4,
+        width,
+        height,
+    ]
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _detection_bbox(server, detection_id) == [height - 4, 0, height, 8]
+
+
 def test_detail_face_reads_the_turned_box_without_detecting(
     client, server, monkeypatch
 ):
@@ -547,6 +580,29 @@ def test_rotating_a_locked_picture_is_refused(client, server):
     assert resp.status_code == 423, resp.text
     assert read_orientation(_file_path(server, picture_id)) == 1
     assert _operations(server) == []
+
+
+def test_a_rotate_refused_for_its_batch_leaves_the_file_unturned(client, server):
+    """A rotate that may not join its batch is refused before the file is turned.
+
+    A rollback restores the database row but not the file, so a refusal after
+    the turn would leave the file and its recorded orientation disagreeing.
+    """
+    first, second, other = [_upload(client) for _ in range(3)]
+    headers = {"X-Operation-Batch-Id": "cli-rotate-buried1"}
+    body = {"picture_ids": [first], "direction": "cw"}
+    assert (
+        client.post(f"{API}/pictures/rotate", json=body, headers=headers).status_code
+        == 200
+    )
+    assert _rotate(client, [other], "cw").status_code == 200
+
+    body = {"picture_ids": [second], "direction": "cw"}
+    resp = client.post(f"{API}/pictures/rotate", json=body, headers=headers)
+
+    assert resp.status_code == 409, resp.text
+    assert read_orientation(_file_path(server, second)) == 1
+    assert _picture_row(server, second)["orientation"] == 1
 
 
 # ---------------------------------------------------------------------------

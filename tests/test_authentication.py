@@ -254,6 +254,25 @@ def test_login_refuses_an_expired_token(server):
     _assert_login_refused(server, created["token"])
 
 
+def test_a_wrong_token_login_runs_no_bcrypt_check(server, monkeypatch):
+    """An unknown token is ruled out by its prefix, not by hashing every row."""
+    with TestClient(server.api) as owner:
+        _claim_owner(owner)
+        for n in range(3):
+            _create_token(owner, description=f"owner {n}", scope="ALL")
+
+    verifies = []
+    real_verify = auth_module.bcrypt.verify
+
+    def counting_verify(secret, hashed):
+        verifies.append(hashed)
+        return real_verify(secret, hashed)
+
+    monkeypatch.setattr(auth_module.bcrypt, "verify", counting_verify)
+    _assert_login_refused(server, "test-not-a-minted-token")
+    assert verifies == []
+
+
 def test_login_accepts_an_unscoped_owner_token(server):
     """An unexpired, unrestricted owner token still logs in (no over-blocking)."""
     with TestClient(server.api) as owner:

@@ -3,7 +3,7 @@
        and prompt of a destroyed picture, or the name of a model not on the
        shelf. Rendered only once the server has answered; a hubless server
        answers with null counts, so it gets the setting and no purges. -->
-  <SettingsSection v-if="ghosts" title="Ghosts">
+  <SettingsSection v-if="ghosts" title="Ghosts" data-guide="undo-recovery.ghosts">
     <SettingsRow
       label="Keep picture ghosts"
       :sub="RETENTION_SUBS[ghosts.workflow_ghost_retention] || ''"

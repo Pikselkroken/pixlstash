@@ -181,7 +181,7 @@ def create_router(server) -> APIRouter:
                 status_code=422,
                 detail=f"Picture {centre} is not one of this person's faces.",
             )
-        # ponytail: a re-centre re-runs the clustering below (about 1 s at 5k
+        # ponytail: a re-centre re-runs the clustering below (about 3 s at 5k
         # faces); cache it keyed like person_cluster_ids if that is felt.
         clusters, unclustered = face_clusters.cluster_faces(
             [(face.picture_id, face.vector) for face in faces], threshold

@@ -1,4 +1,8 @@
+import errno
+import os
 import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -6,9 +10,11 @@ from sqlalchemy import event
 from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
+from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.inference.model_lifecycle import ModelLifecycleManager
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.tagger_plugins.pixlstash_tagger import (
     CENTRE_CROP_TAG_WHITELIST,
@@ -16,7 +22,12 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
     PixlStashTaggerPlugin,
     QUALITY_CROP_TAG_WHITELIST,
 )
+from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks import missing_tag_finder
+from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
+from tests.utils import named_pipe
 
 
 def test_centre_crop_whitelist_excludes_face_tags():
@@ -140,17 +151,21 @@ class _FakeDb:
 
     def __init__(self, image_root, registry=None):
         self.image_root = image_root
-        if registry is not None:
-            self.unprocessable_images = registry
+        self.unprocessable_images = (
+            registry if registry is not None else UnprocessableImageRegistry()
+        )
 
 
 class _RecordingRegistry:
     def __init__(self):
         self.marked = []
 
-    def mark_unprocessable(self, picture_id, file_path, *, reason=""):
+    def mark_unprocessable(self, picture_id, file_path, *, reason="", error=None):
         self.marked.append((picture_id, file_path, reason))
         return True
+
+    def mark_unreachable(self, picture_id, file_path, *, reason=""):
+        return False
 
 
 def _task_for(db):
@@ -167,22 +182,24 @@ def test_a_corrupt_file_is_marked_unprocessable(tmp_path):
     task = _task_for(_FakeDb(str(tmp_path), registry))
     pic = Picture(id=1, file_path=str(bad))
 
-    file_path, img, undecodable = task._load_pic(pic)
+    file_path, img, read_error = task._load_pic(pic)
 
     assert img is None
-    assert undecodable is True, "a readable but undecodable file must be markable"
-    task._mark_unprocessable(pic, file_path)
+    assert read_error is None
+    task._mark_unprocessable(pic, file_path, read_error)
     assert registry.marked == [
         (1, str(bad), "tag source could not be decoded"),
     ]
 
 
-def test_a_transient_load_error_is_never_marked(tmp_path, monkeypatch):
+def test_a_transient_load_error_is_handed_back_without_the_fallback(
+    tmp_path, monkeypatch
+):
     """The negative direction, and the one that matters.
 
     A mark suppresses the picture for EVERY batch finder until the file changes,
-    so an EMFILE while the preload pool holds handles must not disable a good
-    picture for the rest of the server session.
+    so an EMFILE while the preload pool holds handles goes to the registry,
+    which reads a good picture again rather than marking it at once.
     """
     import errno
 
@@ -202,10 +219,10 @@ def test_a_transient_load_error_is_never_marked(tmp_path, monkeypatch):
     )
     task = _task_for(_FakeDb(str(tmp_path), _RecordingRegistry()))
 
-    _file_path, img, undecodable = task._load_pic(Picture(id=2, file_path=str(good)))
+    _file_path, img, read_error = task._load_pic(Picture(id=2, file_path=str(good)))
 
     assert img is None
-    assert undecodable is False, "EMFILE is the machine failing, not the file"
+    assert read_error.errno == errno.EMFILE
 
 
 def test_a_mislabelled_video_is_loaded_not_suppressed(tmp_path, monkeypatch):
@@ -226,29 +243,89 @@ def test_a_mislabelled_video_is_loaded_not_suppressed(tmp_path, monkeypatch):
     registry = _RecordingRegistry()
     task = _task_for(_FakeDb(str(tmp_path), registry))
 
-    _file_path, img, undecodable = task._load_pic(Picture(id=3, file_path=str(lying)))
+    _file_path, img, read_error = task._load_pic(Picture(id=3, file_path=str(lying)))
 
     assert img is not None, "the shared loader decoded it, so tagging must use it"
     assert img.size == (4, 4)
-    assert undecodable is False
+    assert read_error is None
     assert registry.marked == []
 
 
-def test_transient_error_classifier():
-    """`OSError.errno` is the discriminator; PIL's decode failures carry none."""
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_at_a_video_path_is_not_read(tmp_path):
+    """Opening a named pipe to read waits for a writer, and the tag task reads
+    on the background worker."""
+    path = str(tmp_path / "clip.mp4")
+    task = _task_for(_FakeDb(str(tmp_path), _RecordingRegistry()))
+
+    with named_pipe(path) as freed:
+        loaded = task._load_pic(Picture(id=4, file_path=path))
+
+    assert freed == [], "the tag task opened the named pipe"
+    assert loaded == (path, None, None)
+
+
+def test_a_read_that_keeps_failing_for_now_is_held_at_the_registry_limit(
+    tmp_path, monkeypatch
+):
+    """A file another program keeps open fails the same way on every read."""
     import errno
 
     from PIL import Image as PILImage
 
-    from pixlstash.tasks.tag_task import _is_transient_load_error
+    from pixlstash.utils.unprocessable_image_registry import (
+        UnprocessableImageRegistry,
+    )
 
-    assert _is_transient_load_error(OSError(errno.EMFILE, "Too many open files"))
-    assert _is_transient_load_error(OSError(errno.EIO, "I/O error"))
-    assert _is_transient_load_error(MemoryError())
-    # PIL raises both of these with errno unset: the file, not the machine.
-    assert not _is_transient_load_error(PILImage.UnidentifiedImageError("nope"))
-    assert not _is_transient_load_error(OSError("image file is truncated"))
-    assert not _is_transient_load_error(PILImage.DecompressionBombError("huge"))
+    good = tmp_path / "good.png"
+    PILImage.new("RGB", (8, 8), "red").save(good)
+
+    def _busy(*_args, **_kwargs):
+        raise OSError(errno.EBUSY, "Device or resource busy")
+
+    monkeypatch.setattr(PILImage, "open", _busy)
+    registry = UnprocessableImageRegistry()
+    task = _task_for(_FakeDb(str(tmp_path), registry))
+    pic = Picture(id=5, file_path=str(good))
+
+    for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
+        assert not registry.is_suppressed(5)
+        assert task._build_quality_crop(pic, [], 64, {}) is None
+
+    assert registry.is_suppressed(5)
+
+
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.ENFILE], ids=["EMFILE", "ENFILE"])
+def test_a_video_read_while_out_of_file_handles_is_never_held(
+    tmp_path, monkeypatch, code
+):
+    """OpenCV answers a video it cannot get a file handle for with no frames,
+    and the registry's own open then fails for the same reason."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"a good video")
+    monkeypatch.setattr(
+        "pixlstash.tasks.tag_task.VideoUtils.extract_representative_video_frames",
+        lambda *_a, **_k: [],
+    )
+    monkeypatch.setattr(
+        "pixlstash.tasks.tag_task.ImageUtils.load_image_or_video",
+        lambda *_a, **_k: None,
+    )
+
+    def _no_handles(*_args, **_kwargs):
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _no_handles, raising=False
+    )
+    registry = UnprocessableImageRegistry()
+    task = _task_for(_FakeDb(str(tmp_path), registry))
+    pic = Picture(id=6, file_path=str(clip))
+
+    for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
+        assert task._build_quality_crop(pic, [], 64, {}) is None
+
+    assert not registry.is_suppressed(6)
 
 
 # --- The per-picture crop guard (PR #750 review blocker B2) ------------------
@@ -263,6 +340,7 @@ class _PredictionDb:
     def __init__(self, image_root, picture_ids):
         self.image_root = image_root
         self._picture_ids = picture_ids
+        self.unprocessable_images = UnprocessableImageRegistry()
         self.prediction_calls = []
         self.tag_payloads = []
         self.cleared_sentinels = []
@@ -419,6 +497,182 @@ def test_a_crop_never_deletes_another_models_tags(tmp_path):
     )
 
 
+def test_a_tagger_that_cannot_load_fails_the_batch(tmp_path):
+    """Wrong if the failed load is reported as "no tags": the pictures keep
+    their pending mark, so the finder hands them out, and the tagger is loaded
+    again, on every sweep."""
+    path = _png(tmp_path, "a.png")
+    db = _PredictionDb(str(tmp_path), [1])
+    tagger = SimpleNamespace(
+        is_loaded=lambda: False,
+        files_missing=lambda: False,
+        download_due=lambda: False,
+        download_if_due=lambda: None,
+        init_or_cpu_fallback=lambda: False,
+    )
+    inference = SimpleNamespace(
+        lifecycle=ModelLifecycleManager("cpu"),
+        wd14_service=None,
+        pixlstash_tagger_service=tagger,
+        pixlstash_tagger_version=lambda: 7,
+    )
+    workflow = TaggingWorkflow(
+        engine=inference,
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+    )
+    task = _prediction_task(db, workflow, [Picture(id=1, file_path=str(path))])
+
+    with pytest.raises(RuntimeError, match="could not be loaded"):
+        task._tag_pictures_batch()
+
+
+def test_a_failed_tag_task_pauses_the_finder_but_a_stopped_one_does_not(
+    monkeypatch,
+):
+    """Retrying a tagger that cannot load on every planner sweep would load it
+    over and over; a stop to make room on the GPU, or a GPU that was full for
+    a moment, says nothing about it."""
+    picture = SimpleNamespace(id=1, width=64, height=48, tags=[])
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn, *args):
+            return [picture]
+
+    engine = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: engine)
+
+    finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
+    finder.on_task_complete(finder.find_task(), RuntimeError("CUDA out of memory"))
+    task = finder.find_task()
+    assert task is not None
+    finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
+    assert finder.find_task() is None
+
+    # Wrong if the pause never ends: tagging would wait for a restart.
+    later = time.monotonic() + missing_tag_finder.RETRY_AFTER_FAILURE_S + 1
+    monkeypatch.setattr(
+        missing_tag_finder, "time", SimpleNamespace(monotonic=lambda: later)
+    )
+    assert finder.find_task() is not None, "tried again once the pause ends"
+
+
+def test_a_paused_tagger_starts_again_when_it_is_resumed():
+    """Wrong if a download that brings the tagger's files, or turning it back
+    on, still leaves tagging waiting for the rest of the ten minutes."""
+    picture = SimpleNamespace(id=1, width=64, height=48, tags=[])
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn, *args):
+            return [picture]
+
+    engine = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: engine)
+    finder.on_task_complete(finder.find_task(), RuntimeError("no model files"))
+    assert finder.find_task() is None
+
+    finder.resume("wd14")
+    assert finder.find_task() is None, "another tagger's download changes nothing"
+    finder.resume("pixlstash_tagger")
+    task = finder.find_task()
+    assert task is not None, "the tagger whose files arrived starts at once"
+
+    finder.on_task_complete(task, RuntimeError("no model files"))
+    finder.resume()
+    assert finder.find_task() is not None, "a settings save resumes every tagger"
+
+
+def test_a_failed_tagger_does_not_hold_up_another(tmp_path):
+    """Wrong if one tagger's failure pauses all tagging: a user whose tagger
+    cannot load picks another one, and nothing is tagged for ten minutes."""
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        for picture_id, sentinel in [(1, "__tag"), (2, "__tag:wd14")]:
+            session.add(Picture(id=picture_id, file_path=f"{picture_id}.png"))
+            session.add(Face(picture_id=picture_id, face_index=-1))
+            session.add(Tag(picture_id=picture_id, tag=sentinel))
+        session.commit()
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn):
+            with Session(engine) as session:
+                return fn(session)
+
+    settings = {"active_tag_plugin": "pixlstash_tagger"}
+    inference = SimpleNamespace(
+        tagger_settings=settings,
+        tagging_workflow=SimpleNamespace(suggested_task_size=lambda: 8),
+    )
+    finder = MissingTagFinder(_Db(), engine_getter=lambda: inference)
+    task = finder.find_task()
+    assert task.params["picture_ids"] == [1]
+    finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
+
+    # A retag that names another tagger goes on; then that one fails too.
+    task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == [2]
+    finder.on_task_complete(task, RuntimeError("no such model"))
+    assert finder.find_task() is None
+
+    # The user picks another tagger in the settings.
+    settings["active_tag_plugin"] = "joycaption"
+    task = finder.find_task()
+    assert task is not None and task.params["picture_ids"] == [1]
+
+
+def test_a_tag_task_names_the_tagger_it_runs_when_the_settings_change():
+    """Wrong if a switch of tagger during the read makes the task run the new
+    tagger but name the old one: its failure then pauses the wrong tagger, and
+    the failing one is handed work again at once."""
+    picture = SimpleNamespace(id=1, width=64, height=48, tags=[])
+
+    class _Engine:
+        tagger_settings = {"active_tag_plugin": "pixlstash_tagger"}
+
+        @property
+        def tagging_workflow(self):
+            active = self.tagger_settings["active_tag_plugin"]
+            return SimpleNamespace(suggested_task_size=lambda: 8, runs=active)
+
+    engine = _Engine()
+
+    class _Db:
+        unprocessable_images = SimpleNamespace(
+            active_suppressed_ids=set, is_suppressed=lambda _pid: False
+        )
+        tag_resets = SimpleNamespace(current=lambda: 0)
+
+        def run_immediate_read_task(self, fn):
+            # The user saves another tagger while the read runs.
+            engine.tagger_settings = {"active_tag_plugin": "wd14"}
+            return [picture]
+
+    task = MissingTagFinder(_Db(), engine_getter=lambda: engine).find_task()
+    assert task._tagging_workflow.runs == task.tagger
+
+
 class _FakeFace:
     def __init__(self, face_id, bbox, face_index=0):
         self.id = face_id
@@ -549,7 +803,7 @@ def test_a_rotated_photo_is_loaded_the_way_its_faces_were_measured(tmp_path):
     path = _rotated_jpeg(tmp_path, "phone.jpg")
     task = _task_for(_FakeDb(str(tmp_path)))
 
-    _file_path, img, _undecodable = task._load_pic(Picture(id=1, file_path=str(path)))
+    _file_path, img, _read_error = task._load_pic(Picture(id=1, file_path=str(path)))
 
     assert img is not None
     assert img.size == (2592, 4608), (
@@ -1047,3 +1301,25 @@ def test_a_picture_that_will_not_reduce_costs_only_its_own_preload(tmp_path, cap
     assert list(task._preloaded_images) == [pictures[1].file_path]
     assert set(task._preloaded_crops) == {1, 2}
     assert "could not reduce" in caplog.text
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_is_left_out_of_the_batch_and_marked(tmp_path):
+    """Opening a named pipe to read waits for a writer, and the GPU worker
+    waits for the preload: no loader or plugin may open one."""
+    pipe_path = str(tmp_path / "pipe.png")
+    ok_path = str(_png(tmp_path, "ok.png"))
+    pictures = [Picture(id=1, file_path=pipe_path), Picture(id=2, file_path=ok_path)]
+    db = _PredictionDb(str(tmp_path), [2])
+    db.unprocessable_images = registry = _RecordingRegistry()
+    workflow = _PluginWorkflow()
+    workflow.ensure_active_plugin_ready = lambda engine_override=None: None
+    task = TagTask(database=db, tagging_workflow=workflow, pictures=pictures)
+
+    with named_pipe(pipe_path) as freed:
+        task.on_queued()
+        task._run_task()
+
+    assert freed == [], "the tag task opened the named pipe"
+    assert [u["pic_id"] for u in db.tag_payloads] == [2]
+    assert registry.marked == [(1, pipe_path, "tag source is not a regular file")]

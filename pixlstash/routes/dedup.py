@@ -1453,7 +1453,7 @@ class AutoStackResponse(BaseModel):
     failures: list[dict[str, Any]] = Field(
         default_factory=list,
         description=(
-            "One entry per group that was not applied: `{signature, outcome, "
+            "One entry per group the run failed to apply: `{signature, outcome, "
             "status_code, error}`, where `outcome` is `blocked` (a guard refused "
             "it - in practice a locked picture set, 423) or `failed` (it could "
             "not be resolved at all). A single unstackable group never aborts "

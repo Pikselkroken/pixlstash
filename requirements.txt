@@ -7,6 +7,10 @@ open_clip_torch==3.3.0
 # flattens lazily-included routers through fastapi.routing.iter_route_contexts,
 # which first appears in 0.138.0. On 0.135–0.137 the server does not start.
 fastapi==0.138.0
+# >=1.6.0 is a floor: RequestBodyLimitMiddleware first ships in 1.6.0.
+# Pinned above it: 1.6.0 cuts request.url.path at a decoded "?" or "#",
+# and the auth middleware's other path checks still read it.
+starlette==1.10.0
 uvicorn==0.53.0
 uvicorn[standard]==0.53.0
 setuptools==84.1.0
@@ -23,14 +27,14 @@ onnxruntime==1.24.3
 requests==2.33.0
 urllib3==2.8.0
 accelerate==1.16.0
-transformers==5.12.1
+transformers==5.25.0
 torch==2.13.0
 torchvision==0.27.1
 insightface==0.7.3
 rapidfuzz==3.14.3
 tqdm==4.67.3
 sentence_transformers==5.6.0
-pillow-heif==1.3.0
+pillow-heif==1.9.0
 sqlmodel==0.0.46
 alembic==1.18.4
 cryptography==50.0.2

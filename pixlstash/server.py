@@ -6,6 +6,7 @@ import sqlite3
 import json
 import re
 import secrets
+import signal
 import socket
 import asyncio
 import threading
@@ -39,8 +40,9 @@ from pixlstash.db_models import (
 
 from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ips
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.listeners import ListenersMixin, _get_lan_ip
+from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin, _get_lan_ip
 from pixlstash.maintenance import MaintenanceMixin
+from pixlstash.mcp_server import record_desktop_window
 from pixlstash.openapi_custom import (
     API_DESCRIPTION,
     API_OPENAPI_TAGS,
@@ -116,6 +118,7 @@ from pixlstash.routes.characters_faces import (
 )
 from pixlstash.routes.picture_sets import create_router as create_picture_sets_router
 from pixlstash.routes.projects import create_router as create_projects_router
+from pixlstash.routes.projects import max_attachment_bytes
 from pixlstash.routes.tags import create_router as create_tags_router
 from pixlstash.routes.stacks import create_router as create_stacks_router
 from pixlstash.routes.dedup import create_router as create_dedup_router
@@ -200,9 +203,10 @@ from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.library_layout import names_windows_device
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
-from pixlstash.routes._helpers import SearchUploadLengthMiddleware
+from pixlstash.routes._helpers import RequestBodyLimit, SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
+from pixlstash.utils.service.caption_utils import stored_undesired_tags
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
 from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
 from pixlstash.services.edit_copies import (
@@ -318,9 +322,9 @@ class VersionResponse(BaseModel):
     downgrade_to: str | None = Field(
         default=None,
         description=(
-            "Dev and rc builds only: the last release, which "
-            "`POST /libraries/active/downgrade` takes the open library down "
-            "to. Null on a final release."
+            "The release `POST /libraries/active/downgrade` takes the open "
+            "library down to: 2.0.4, on every build after it. Null on 2.0.4 "
+            "itself."
         ),
         examples=["2.0.4"],
     )
@@ -332,6 +336,14 @@ class SessionStatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     status: str
+    epoch: str | None = Field(
+        default=None,
+        description=(
+            "The updates socket's epoch now. A tab reads it before its first "
+            "reads and compares it with its first `connected` frame, so a "
+            "library switch in between reloads the tab."
+        ),
+    )
 
 
 class NetworkInfoResponse(BaseModel):
@@ -946,6 +958,12 @@ class Server(
         if _lan_ip and _lan_ip not in ("127.0.0.1", "localhost"):
             _cors_hosts.append(re.escape(_lan_ip))
         self.allow_origin_regex = r"^https?\://(" + "|".join(_cors_hosts) + r")(:\d+)?$"
+        # Added first, so it sits inside every BaseHTTPMiddleware: their task
+        # group wraps the limit's 413 in an ExceptionGroup, which FastAPI
+        # 0.138 answers as a 400 body-parsing error.
+        self.api.add_middleware(
+            RequestBodyLimit, attachment_bytes=lambda: max_attachment_bytes(self)
+        )
         self.api.add_middleware(
             CORSMiddleware,
             allow_origins=self.allow_origins,
@@ -953,8 +971,12 @@ class Server(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            # The skin-detail preview's counts, which the lightbox reads off the response.
-            expose_headers=["X-Skin-Detail-Drawn", "X-Skin-Detail-Skipped"],
+            # The skin-detail preview's counts and the layers already on the picture, which the lightbox reads.
+            expose_headers=[
+                "X-Skin-Detail-Drawn",
+                "X-Skin-Detail-Skipped",
+                "X-Skin-Detail-Applied",
+            ],
         )
         # Captures the originating tab's ``X-Client-Id`` header into
         # ``request.state.origin_client_id`` / ``origin_client_id_var`` so
@@ -1236,6 +1258,9 @@ class Server(
             else getattr(self._user, "max_vram_gb", None)
         )
         vault.set_max_vram_usage_gb(effective_vram_gb)
+        vault.set_undesired_tags(
+            stored_undesired_tags(getattr(self._user, "undesired_tags", None))
+        )
         # Initialise tagger_settings from the stored JSON (fills defaults for any
         # missing plugin entries so the engine always has a complete config).
         if self._user is not None:
@@ -1496,6 +1521,10 @@ class Server(
         # independent listener. This needs two bound sockets in one process,
         # which uvicorn.run() can't express, so it has its own launch path.
         if os.environ.get("PIXLSTASH_INSTALL_TYPE", "").strip().lower() == "electron":
+            # pixlstash-mcp, started by an agent on this computer, reads this
+            # to find the window; the configured port is bound only for remote
+            # access.
+            record_desktop_window(self._server_config_path, f"http://{host}:{port}")
             self._run_electron_listeners(version, host, port)
             return
 
@@ -1510,6 +1539,7 @@ class Server(
             forwarded_allow_ips=uvicorn_forwarded_allow_ips(
                 self._server_config.get("trusted_proxies") or []
             ),
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
         )
         if self._server_config.get("require_ssl", False):
             uvicorn_kwargs["ssl_keyfile"] = self._server_config.get("ssl_keyfile")
@@ -1522,6 +1552,20 @@ class Server(
         # multi-listener path. ``uvicorn.run`` hides that handle.
         listener = uvicorn.Server(uvicorn.Config(self.api, **uvicorn_kwargs))
         self._uvicorn_servers = [listener]
+        # After its own shutdown, uvicorn raises each signal it caught again
+        # under the handler it found. Under the default action SIGTERM, and
+        # SIGBREAK from Ctrl+Break on Windows, would end the process before
+        # ``finally`` runs, so they raise the same KeyboardInterrupt as Ctrl-C.
+        # Like uvicorn, only the main thread may set handlers; elsewhere
+        # uvicorn captures no signal, so there is none to raise again.
+        stop_signals = []
+        if threading.current_thread() is threading.main_thread():
+            stop_signals = [signal.SIGTERM]
+            if hasattr(signal, "SIGBREAK"):
+                stop_signals.append(signal.SIGBREAK)
+        previous_handlers = {
+            sig: signal.signal(sig, signal.default_int_handler) for sig in stop_signals
+        }
         try:
             listener.run()
         except KeyboardInterrupt:
@@ -1529,10 +1573,11 @@ class Server(
             # must not print a traceback. ``uvicorn.run()`` swallows this for
             # exactly that reason; constructing the listener above to keep its
             # handle opts out of that wrapper, so the suppression has to be
-            # repeated here. SIGTERM is unaffected either way: uvicorn captures
-            # it, sets ``should_exit`` and returns normally.
+            # repeated here. SIGTERM and SIGBREAK arrive here too (see above).
             logger.info("Interrupted; shutting down.")
         finally:
+            for sig, handler in previous_handlers.items():
+                signal.signal(sig, handler)
             if getattr(self, "vault", None) is not None:
                 self._close_active_vault()
             self._close_hub()
@@ -2052,12 +2097,18 @@ class Server(
                 favicon_path = os.path.join(os.path.dirname(index_path), "favicon.ico")
                 if os.path.isfile(favicon_path):
                     return FileResponse(
-                        favicon_path, media_type="image/vnd.microsoft.icon"
+                        favicon_path,
+                        media_type="image/vnd.microsoft.icon",
+                        headers={"X-Content-Type-Options": "nosniff"},
                     )
             favicon_path = os.path.join(
                 os.path.dirname(__file__), "..", "frontend", "public", "favicon.ico"
             )
-            return FileResponse(favicon_path, media_type="image/vnd.microsoft.icon")
+            return FileResponse(
+                favicon_path,
+                media_type="image/vnd.microsoft.icon",
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
 
         # The /ws/updates broadcaster route lives in WsBroadcasterMixin; register
         # it here so the WebSocket lifecycle stays owned by the broadcaster.
@@ -2411,7 +2462,9 @@ class Server(
             response_model=SessionStatusResponse,
         )
         async def check_session(request: Request):
-            return self.auth.check_session(request)
+            # Raises 401 for no valid session, so only a session sees the epoch.
+            self.auth.check_session(request)
+            return {"status": "success", "epoch": self._updates_epoch}
 
         @self.api.get(
             f"{API_V1_PREFIX}/network/info",

@@ -30,6 +30,7 @@ import gc
 import io
 import json
 import os
+import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -40,11 +41,14 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import event
-from sqlmodel import delete, select, update
+from sqlmodel import Session, SQLModel, create_engine, delete, select, update
 
+from pixlstash import auth
 from pixlstash.db_models import (
+    Face,
     Operation,
     Picture,
+    PictureProjectMember,
     PictureSet,
     PictureSetMember,
     PictureStack,
@@ -394,6 +398,24 @@ def _lock_picture(server, picture_id, name="frozen"):
         session.commit()
 
     server.vault.db.run_task(_lock)
+
+
+def _split_batch(server, operation_id, batch_id):
+    """Move a recorded operation into ``batch_id`` after the fact.
+
+    The recorder refuses to add to a batch another change is newer than, but a
+    History written earlier can still hold such a split batch.
+    """
+
+    def _join(session):
+        session.exec(
+            update(Operation)
+            .where(Operation.id == operation_id)
+            .values(batch_id=batch_id)
+        )
+        session.commit()
+
+    server.vault.db.run_task(_join)
 
 
 def _purge_forever(client, ids):
@@ -761,6 +783,102 @@ def test_bulk_rating_is_one_operation_over_many_targets(client, server):
     assert operations[0]["target_count"] == 3
 
 
+@contextmanager
+def _pairs_past_the_variable_limit(server):
+    """Seed 250 two-picture stacks and cap SQLite at 200 values per query.
+
+    SQLite's default limit is 32766, so the cap stands in for seeding that many
+    pictures. The planner and runner are stopped while the rows exist, because
+    the pictures have no files. Yields ``[(cover_id, member_id), ...]``.
+    """
+    vault = server.vault
+    first, pairs = 5_000_001, 250
+    covers = range(first, first + pairs)
+    seeded = [(cover, cover + pairs) for cover in covers]
+
+    def _seed(session):
+        session.add_all(PictureStack(id=cover) for cover in covers)
+        session.flush()
+        for pair in seeded:
+            for position, pid in enumerate(pair):
+                session.add(
+                    Picture(
+                        id=pid,
+                        file_path=f"missing-{pid}.png",
+                        stack_id=pair[0],
+                        stack_position=position,
+                    )
+                )
+        session.commit()
+
+    def _remove(session):
+        session.exec(delete(Operation))
+        session.exec(delete(Picture).where(Picture.id >= first))
+        session.exec(delete(PictureStack).where(PictureStack.id >= first))
+        session.commit()
+
+    def _cap(dbapi_connection, _record):
+        dbapi_connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 200)
+
+    engine = vault.db._engine
+    vault._work_planner.stop()
+    vault._task_runner.stop()
+    try:
+        vault.db.run_task(_seed)
+        event.listen(engine, "connect", _cap)
+        engine.dispose()
+        try:
+            yield seeded
+        finally:
+            event.remove(engine, "connect", _cap)
+            engine.dispose()
+            vault.db.run_task(_remove)
+    finally:
+        vault._task_runner.start()
+        vault._work_planner.start()
+
+
+def test_rating_and_hearting_reach_past_the_bound_variable_limit(client, server):
+    """More pictures than SQLite binds per query are rated and hearted."""
+    with _pairs_past_the_variable_limit(server) as pairs:
+        members = [member for _, member in pairs]
+        # Both ratings go to more pictures than one query can name.
+        scores = {cover: 2 for cover, _ in pairs} | dict.fromkeys(members, 5)
+
+        def stored():
+            return server.vault.db.run_task(
+                lambda session: {
+                    int(pid): (score, position)
+                    for pid, score, position in session.exec(
+                        select(Picture.id, Picture.score, Picture.stack_position).where(
+                            Picture.id >= pairs[0][0]
+                        )
+                    ).all()
+                }
+            )
+
+        before = stored()
+        resp = client.post(
+            f"{API}/pictures/apply-scores",
+            json={"scores": scores, "only_unscored": False},
+        )
+        assert resp.status_code == 200, resp.text
+        assert {pid: score for pid, (score, _) in stored().items()} == scores
+        assert client.post(f"{API}/operations/undo").status_code == 200
+        assert stored() == before
+
+        resp = client.post(
+            f"{API}/pictures/favourite",
+            json={"picture_ids": members, "favourite": True},
+        )
+        assert resp.status_code == 200, resp.text
+        assert sorted(resp.json()["updated_ids"]) == members
+        # A hearted picture leads its stack.
+        assert {pid for pid, (_, position) in stored().items() if position == 0} == set(
+            members
+        )
+
+
 def test_set_membership_is_recorded_and_undone(client, server):
     """The membership facet, end to end through the real endpoints."""
     picture_id = _upload(client)
@@ -784,11 +902,62 @@ def test_set_membership_is_recorded_and_undone(client, server):
     operations = _operations(server, op_type="picture_sets.members.add")
     assert len(operations) == 1
     assert operations[0]["target_ids"] == [picture_id]
+    assert operations[0]["summary"] == "Added 1 picture to trip"
 
     assert client.post(f"{API}/operations/undo").status_code == 200
     assert server.vault.db.run_task(members) == []
     assert client.post(f"{API}/operations/redo").status_code == 200
     assert server.vault.db.run_task(members) == [picture_id]
+
+
+def test_the_undo_line_of_a_set_change_names_the_set(client, server):
+    """The Set menu and the lightbox's G add in bulk; the line says which set."""
+    ids = [_upload(client), _upload(client)]
+    created = client.post(f"{API}/picture_sets", json={"name": "Calendar 2027"})
+    set_id = created.json()["picture_set"]["id"]
+
+    resp = client.post(
+        f"{API}/picture_sets/{set_id}/members", json={"picture_ids": ids}
+    )
+    assert resp.status_code == 200, resp.text
+    resp = client.delete(f"{API}/picture_sets/{set_id}/members/{ids[0]}")
+    assert resp.status_code == 200, resp.text
+
+    added = _operations(server, op_type="picture_sets.members.add")
+    removed = _operations(server, op_type="picture_sets.members.remove")
+    assert [o["summary"] for o in added] == ["Added 2 pictures to Calendar 2027"]
+    assert [o["summary"] for o in removed] == ["Removed 1 picture from Calendar 2027"]
+
+
+def test_set_membership_undo_and_redo_announce_set_ids(monkeypatch, client, server):
+    """The add, its undo and its redo each name the picture's ``set_ids``.
+
+    A card's set tabs read that listing-only value, which the per-card metadata
+    refresh does not carry, and the grid suppresses its own window's blanket echo.
+    """
+    picture_id = _upload(client)
+    created = client.post(f"{API}/picture_sets", json={"name": "tabs"})
+    set_id = created.json()["picture_set"]["id"]
+    announced: list[tuple] = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields") == ["set_ids"]:
+            announced.append((data["picture_ids"], data["origin_client_id"]))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    seen = {}
+    for path in (
+        f"{API}/picture_sets/{set_id}/members/{picture_id}",
+        f"{API}/operations/undo",
+        f"{API}/operations/redo",
+    ):
+        announced.clear()
+        resp = client.post(path, headers={"X-Client-Id": "tab-1"})
+        assert resp.status_code == 200, resp.text
+        seen[path] = list(announced)
+    assert seen == {path: [([picture_id], "tab-1")] for path in seen}
 
 
 def test_record_failure_rolls_back_set_membership(monkeypatch, client, server):
@@ -819,6 +988,270 @@ def test_record_failure_rolls_back_set_membership(monkeypatch, client, server):
     )
     assert members == []
     assert _operations(server, op_type="picture_sets.members.add") == []
+
+
+def _picture_memberships(server, picture_id):
+    """The picture's main project, its project rows and its set rows."""
+
+    def _read(session):
+        picture = session.get(Picture, picture_id)
+        projects = session.exec(
+            select(PictureProjectMember.project_id).where(
+                PictureProjectMember.picture_id == picture_id
+            )
+        ).all()
+        sets = session.exec(
+            select(PictureSetMember.set_id).where(
+                PictureSetMember.picture_id == picture_id
+            )
+        ).all()
+        return picture.project_id, sorted(projects), sorted(sets)
+
+    return server.vault.db.run_task(_read)
+
+
+def test_undo_and_redo_skip_a_project_deleted_since(client, server):
+    """A deleted project is not written back, so redo does not fail.
+
+    Its member rows went with the project. Redo used to put them back and
+    the foreign key turned the redo into a server error.
+    """
+    picture_id = _upload(client)
+    project_id = client.post(f"{API}/projects", json={"name": "Gone soon"}).json()["id"]
+    added = client.patch(
+        f"{API}/pictures/project",
+        json={"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+    )
+    assert added.status_code == 200, added.text
+    assert client.delete(f"{API}/projects/{project_id}").status_code == 200
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    redone = client.post(f"{API}/operations/redo")
+    assert redone.status_code == 200, redone.text
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+
+
+def test_undo_and_redo_skip_a_set_deleted_since(client, server):
+    """The same for a set: undo of a removal and redo of an add both skip it."""
+    picture_id = _upload(client)
+    set_id = client.post(f"{API}/picture_sets", json={"name": "Gone soon"}).json()[
+        "picture_set"
+    ]["id"]
+    added = client.post(f"{API}/picture_sets/{set_id}/members/{picture_id}")
+    assert added.status_code == 200, added.text
+    removed = client.delete(f"{API}/picture_sets/{set_id}/members/{picture_id}")
+    assert removed.status_code == 200, removed.text
+    assert client.delete(f"{API}/picture_sets/{set_id}").status_code == 200
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+    # The receipt says what was skipped, and that it left nothing to change.
+    assert undone.json()["skipped"] == [
+        {"kind": "set", "count": 1, "target_ids": [set_id]}
+    ]
+    assert undone.json()["nothing_applied"] is True
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+
+
+def test_undo_and_redo_skip_a_person_deleted_since(client, server):
+    """A face is not put back on a person who was deleted since."""
+    picture_id = _upload(client)
+
+    def _add_face(session):
+        face = Face(picture_id=picture_id, frame_index=0, face_index=0)
+        session.add(face)
+        session.commit()
+        session.refresh(face)
+        return face.id
+
+    face_id = server.vault.db.run_task(_add_face)
+    character_id = client.post(f"{API}/characters", json={"name": "Gone soon"}).json()[
+        "character"
+    ]["id"]
+    assigned = client.post(
+        f"{API}/characters/{character_id}/faces",
+        json={"face_assignments": [{"picture_id": picture_id, "face_id": face_id}]},
+    )
+    assert assigned.status_code == 200, assigned.text
+    assert client.delete(f"{API}/characters/{character_id}").status_code == 200
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["skipped"] == []
+    redone = client.post(f"{API}/operations/redo")
+    assert redone.status_code == 200, redone.text
+    face = server.vault.db.run_task(lambda session: session.get(Face, face_id))
+    assert face.character_id is None
+    assert redone.json()["skipped"] == [
+        {"kind": "person", "count": 1, "target_ids": [character_id]}
+    ]
+    assert redone.json()["nothing_applied"] is True
+
+
+def test_an_undo_with_nothing_skipped_takes_no_snapshot(monkeypatch, client, server):
+    """Working out whether an undo changed anything reads no picture state.
+
+    A bulk undo can cover many pictures, and a snapshot of them loads every tag
+    and prediction on the one database worker. The appliers already know what
+    they wrote, so the undo takes no snapshot, whether or not it skips anything.
+    """
+    pictures = [_upload(client) for _ in range(2)]
+    for picture_id in pictures:
+        added = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "kept"})
+        assert added.status_code == 200, added.text
+    captured = []
+    real_capture = operation_log_service.capture_state_in_session
+
+    def _counting_capture(session, picture_ids):
+        captured.append(list(picture_ids))
+        return real_capture(session, picture_ids)
+
+    monkeypatch.setattr(
+        operation_log_service, "capture_state_in_session", _counting_capture
+    )
+
+    undone = client.post(f"{API}/operations/undo")
+
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["skipped"] == []
+    assert undone.json()["nothing_applied"] is False
+    assert captured == []
+
+
+def test_undo_does_not_leave_a_main_project_the_picture_is_not_in(client, server):
+    """The main project falls back as a project delete does.
+
+    The picture is in P1, is added to P2 (its main project becomes P2), and P1
+    is deleted. Undoing the add takes it out of P2 and cannot put back P1, so
+    it is left in no project and must have no main project either.
+    """
+    picture_id = _upload(client)
+    first = client.post(f"{API}/projects", json={"name": "First"}).json()["id"]
+    second = client.post(f"{API}/projects", json={"name": "Second"}).json()["id"]
+    for project_id in (first, second):
+        added = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+        )
+        assert added.status_code == 200, added.text
+    assert _picture_memberships(server, picture_id) == (second, [first, second], [])
+    assert client.delete(f"{API}/projects/{first}").status_code == 200
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+    # Taking it out of P2 still applied, so the undo did change something.
+    assert undone.json()["skipped"] == [
+        {"kind": "project", "count": 1, "target_ids": [first]}
+    ]
+    assert undone.json()["nothing_applied"] is False
+    redone = client.post(f"{API}/operations/redo")
+    assert redone.status_code == 200, redone.text
+    assert _picture_memberships(server, picture_id) == (second, [second], [])
+    # The redo repeats only the add to P2, so P1 is no part of it.
+    assert redone.json()["skipped"] == []
+    assert redone.json()["nothing_applied"] is False
+
+
+def test_undo_of_a_stack_does_not_leave_a_main_project_the_picture_is_not_in(
+    client, server
+):
+    """The main project also falls back when the undone action never moved it.
+
+    Stacking a picture of P1 with one of P2 puts both in both projects, and the
+    first keeps P1 as its main project, so the step records only its
+    memberships. Deleting P1 moves its main project to P2. The undo takes it
+    out of P2 and cannot put back P1.
+    """
+    ids = [_upload(client) for _ in range(2)]
+    projects = [
+        client.post(f"{API}/projects", json={"name": name}).json()["id"]
+        for name in ("Stacked first", "Stacked second")
+    ]
+    for picture_id, project_id in zip(ids, projects):
+        added = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+        )
+        assert added.status_code == 200, added.text
+    stacked = client.post(f"{API}/stacks", json={"picture_ids": ids})
+    assert stacked.status_code == 200, stacked.text
+    assert _picture_memberships(server, ids[0]) == (projects[0], projects, [])
+    assert client.delete(f"{API}/projects/{projects[0]}").status_code == 200
+    assert _picture_memberships(server, ids[0]) == (projects[1], [projects[1]], [])
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert _picture_memberships(server, ids[0]) == (None, [], [])
+    assert _picture_memberships(server, ids[1]) == (projects[1], [projects[1]], [])
+
+
+def test_undo_of_a_face_move_leaves_it_unassigned_when_the_old_person_is_gone(
+    client, server
+):
+    """A face moved from A to B ends unassigned when A is deleted and the move undone.
+
+    Deleting A would have left the face on nobody, so that is what the undo
+    writes. Redo still puts it back on B.
+    """
+    picture_id = _upload(client)
+
+    def _add_face(session):
+        face = Face(picture_id=picture_id, frame_index=0, face_index=0)
+        session.add(face)
+        session.commit()
+        session.refresh(face)
+        return face.id
+
+    face_id = server.vault.db.run_task(_add_face)
+    old, new = (
+        client.post(f"{API}/characters", json={"name": name}).json()["character"]["id"]
+        for name in ("Old person", "New person")
+    )
+    for character_id in (old, new):
+        assigned = client.post(
+            f"{API}/characters/{character_id}/faces",
+            json={"face_assignments": [{"picture_id": picture_id, "face_id": face_id}]},
+        )
+        assert assigned.status_code == 200, assigned.text
+    assert client.delete(f"{API}/characters/{old}").status_code == 200
+
+    def _face_character(session):
+        return session.get(Face, face_id).character_id
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert server.vault.db.run_task(_face_character) is None
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert server.vault.db.run_task(_face_character) == new
+
+
+def test_restore_does_not_leave_a_picture_waiting_for_a_deleted_person(client, server):
+    """A recorded pending person who was deleted since is not written back.
+
+    Deleting a person clears every picture waiting for them, because SQLite
+    hands the id to the next person created. A restore must clear it too.
+    """
+    picture_id = _upload(client)
+    gone = client.post(f"{API}/characters", json={"name": "Gone soon"}).json()[
+        "character"
+    ]["id"]
+    assert client.delete(f"{API}/characters/{gone}").status_code == 200
+
+    def _restore_and_read(session):
+        # Read inside the session and roll back, so face extraction finishing on
+        # this upload cannot clear the field between the write and the read.
+        operation_log_service.apply_state_in_session(
+            session,
+            {str(picture_id): {operation_log_service.FACET_PENDING_CHARACTER_ID: gone}},
+        )
+        pending = session.get(Picture, picture_id).pending_character_id
+        session.rollback()
+        return pending
+
+    assert server.vault.db.run_task(_restore_and_read) is None
 
 
 def test_stacking_is_recorded_and_undone(client, server):
@@ -893,6 +1326,188 @@ def test_undo_keeps_a_stack_an_outside_picture_still_points_at(client, server):
     assert all(pointers[pid] is None for pid in ids)
     assert pointers[outsider] == stack_id
     assert row_exists, "cleanup deleted a stack that still had a member"
+
+
+def _stack_order(server, stack_id):
+    """The stack's ``(picture_id, position, deleted)`` rows in stack order."""
+
+    def _read(session):
+        return [
+            (int(pic.id), pic.stack_position, bool(pic.deleted))
+            for pic in session.exec(
+                select(Picture)
+                .where(Picture.stack_id == stack_id)
+                .order_by(Picture.stack_position, Picture.id)
+            ).all()
+        ]
+
+    return server.vault.db.run_task(_read)
+
+
+def _stack_of(client, ids):
+    resp = client.post(f"{API}/stacks", json={"picture_ids": ids})
+    assert resp.status_code == 200, resp.text
+    return int(resp.json()["id"]), resp.json()["picture_ids"]
+
+
+def test_undo_and_redo_leave_every_stack_with_a_cover(client, server):
+    """#4015: a cover change the log does not know of must not hide the stack.
+
+    An older build recorded no reorder, so its history still holds this: undo
+    takes the picture that became the cover out, and nothing is at position 0.
+    """
+    stack_id, pair = _stack_of(client, [_upload(client) for _ in range(2)])
+    added = _upload(client)
+    _stack_of(client, [pair[0], added])
+
+    def _lead_unrecorded(session):
+        for position, pid in enumerate([added, *pair]):
+            picture = session.get(Picture, pid)
+            picture.stack_position = position
+            session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_lead_unrecorded)
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _stack_order(server, stack_id) == [(pair[0], 0, False), (pair[1], 1, False)]
+    assert _visible(client, pair[0])
+
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    rows = _stack_order(server, stack_id)
+    assert {row[0] for row in rows} == {added, *pair}
+    assert [row[1] for row in rows] == [0, 1, 2]
+
+
+def test_undo_over_a_changed_order_leaves_no_duplicates(client, server):
+    """#4015: recorded positions are only right for the order they came from."""
+    stack_id, order = _stack_of(client, [_upload(client) for _ in range(4)])
+    resp = client.request(
+        "DELETE",
+        f"{API}/stacks/{stack_id}/members",
+        json={"picture_ids": [order[3]]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    # A cover at 0, and a member on the position the undo is about to restore.
+    def _move_unrecorded(session):
+        for position, pid in zip([0, 1, 3], order[:3]):
+            picture = session.get(Picture, pid)
+            picture.stack_position = position
+            session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_move_unrecorded)
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    rows = _stack_order(server, stack_id)
+    assert {row[0] for row in rows} == set(order)
+    assert [row[1] for row in rows] == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("route", ["order", "member"])
+def test_a_reorder_is_one_undoable_step(client, server, route):
+    """#4015: both reorder routes are recorded, and say so to other tabs only."""
+    stack_id, order = _stack_of(client, [_upload(client) for _ in range(3)])
+    moved = [order[2], order[0], order[1]]
+    if route == "order":
+        resp = client.patch(
+            f"{API}/stacks/{stack_id}/order", json={"picture_ids": moved}
+        )
+    else:
+        resp = client.patch(
+            f"{API}/stacks/{stack_id}/members/{order[2]}", json={"position": 0}
+        )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["picture_ids"] == moved
+    recorded = _operations(server, op_type="stacks.reorder")
+    assert [row["summary"] for row in recorded] == ["Changed the cover of a stack"]
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert [row[0] for row in _stack_order(server, stack_id)] == order
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert [row[0] for row in _stack_order(server, stack_id)] == moved
+
+
+def test_a_move_counts_only_the_members_on_screen(client, server):
+    """#4015: the position a tab sends is a place among the live members.
+
+    Older rows can hold a Scrapheap member between two live ones.
+    """
+    stack_id, (a, b, c) = _stack_of(client, [_upload(client) for _ in range(3)])
+
+    def _delete_in_place(session):
+        picture = session.get(Picture, b)
+        picture.deleted = True
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_delete_in_place)
+    resp = client.patch(f"{API}/stacks/{stack_id}/members/{a}", json={"position": 1})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["picture_ids"] == [c, a, b]
+
+
+def test_undoing_a_merge_returns_a_deleted_member_to_its_own_stack(client, server):
+    """#4015: the merge moves Scrapheap members too, so undo has to as well."""
+    stack_a, _ = _stack_of(client, [_upload(client) for _ in range(2)])
+    stack_b, members_b = _stack_of(client, [_upload(client) for _ in range(3)])
+    gone = members_b[2]
+    assert client.delete(f"{API}/pictures/{gone}").status_code == 200
+    merged, _ = _stack_of(client, [_stack_order(server, stack_a)[0][0], members_b[0]])
+    assert merged == stack_a
+    assert gone in {row[0] for row in _stack_order(server, stack_a)}
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _stack_order(server, stack_b) == [
+        (members_b[0], 0, False),
+        (members_b[1], 1, False),
+        (gone, 2, True),
+    ]
+    assert gone not in {row[0] for row in _stack_order(server, stack_a)}
+
+
+def test_stack_order_changes_are_announced(client, server, monkeypatch):
+    """#4015: the events that let a grid follow a reorder, a heart and an undo.
+
+    A reorder and a heart carry the acting tab's id, so that tab skips its own
+    echo. Undo carries none: that tab has not applied the change either.
+    """
+    emitted = []
+    original = server.vault.notify
+
+    def _record(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields"):
+            emitted.append(
+                (data["fields"], data["picture_ids"], data["origin_client_id"])
+            )
+            assert data["source"] == "ui"
+        return original(event_type, data)
+
+    stack_id, order = _stack_of(client, [_upload(client) for _ in range(3)])
+    monkeypatch.setattr(server.vault, "notify", _record)
+    tab = {"X-Client-Id": "tab-1"}
+
+    member = f"{API}/stacks/{stack_id}/members/{order[0]}"
+    assert client.patch(member, json={"position": 0}, headers=tab).status_code == 200
+    assert emitted == [], "nothing moved, so there is nothing to tell"
+    assert _operations(server, op_type="stacks.reorder") == []
+
+    assert client.patch(member, json={"position": 2}, headers=tab).status_code == 200
+    assert emitted == [(["stack_position"], sorted(order), "tab-1")]
+    emitted.clear()
+
+    resp = client.post(f"{API}/operations/undo", headers=tab)
+    assert resp.status_code == 200, resp.text
+    assert emitted == [(["stack_count", "stack_id"], sorted(order), None)]
+    emitted.clear()
+
+    resp = client.post(
+        f"{API}/pictures/favourite",
+        json={"picture_ids": [order[1]], "favourite": True},
+        headers=tab,
+    )
+    assert resp.status_code == 200, resp.text
+    assert emitted == [(["stack_position"], sorted(order[:2]), "tab-1")]
 
 
 def test_undo_of_a_dissolve_recreates_the_row_and_redo_deletes_it_again(client, server):
@@ -1159,12 +1774,108 @@ def test_named_undo_rejects_a_stale_operation_without_writes(client, server):
     response = client.post(f"{API}/operations/{older['id']}/undo")
 
     assert response.status_code == 409, response.text
-    assert "must be undone first" in response.json()["detail"]
+    detail = response.json()["detail"]
+    newer = _operations(server)[0]
+    assert detail["code"] == "undo_not_latest"
+    assert detail["operation_ids"] == [older["id"]]
+    assert detail["later_change_count"] == 1
+    assert detail["blocking_operation"]["id"] == newer["id"]
+    assert detail["scrapheap_picture_ids"] == []
+    assert "1 later change came after it" in detail["message"]
+    assert "Scrapheap" not in detail["message"]
     assert _tags(server, picture_id) == ["one", "two"]
     assert [op["status"] for op in _operations(server)[:2]] == [
         "applied",
         "applied",
     ]
+
+
+def _move_to_scrapheap_then_keep_working(client, server):
+    """Scrapheap one picture, then make two unrelated changes on another.
+
+    Returns ``(scrapheaped_id, move_operation)``: the mistake a user tries to
+    undo after carrying on.
+    """
+    gone, other = _upload(client), _upload(client)
+    assert client.delete(f"{API}/pictures/{gone}").status_code == 200
+    move = _operations(server, op_type="pictures.scrapheap.move")[0]
+    assert move["target_ids"] == [gone]
+    client.post(f"{API}/pictures/{other}/tags", json={"tag": "later-one"})
+    client.post(f"{API}/pictures/{other}/tags", json={"tag": "later-two"})
+    return gone, move
+
+
+def test_a_refused_scrapheap_undo_says_the_pictures_are_still_there(client, server):
+    """The refusal must not read as data loss when the pictures are recoverable."""
+    gone, move = _move_to_scrapheap_then_keep_working(client, server)
+
+    response = client.post(f"{API}/operations/{move['id']}/undo")
+
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "undo_not_latest"
+    assert detail["later_change_count"] == 2
+    assert detail["scrapheap_picture_ids"] == [gone]
+    assert "2 later changes came after it" in detail["message"]
+    assert "1 picture it moved to the Scrapheap is still there" in detail["message"]
+    assert _lifecycle(server, gone)[0] is True
+
+
+def test_a_refused_scrapheap_undo_names_only_pictures_still_in_the_scrapheap(
+    client, server
+):
+    """Restored or purged since: the refusal must not promise them."""
+    restored, restored_move = _move_to_scrapheap_then_keep_working(client, server)
+    assert (
+        client.post(
+            f"{API}/pictures/scrapheap/restore", json={"picture_ids": [restored]}
+        ).status_code
+        == 200
+    )
+    purged, purged_move = _move_to_scrapheap_then_keep_working(client, server)
+    _purge_forever(client, [purged])
+
+    for move in (restored_move, purged_move):
+        response = client.post(f"{API}/operations/{move['id']}/undo")
+        assert response.status_code == 409, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "undo_not_latest"
+        assert detail["scrapheap_picture_ids"] == []
+        assert "Scrapheap" not in detail["message"]
+
+
+def test_a_refused_batch_undo_counts_a_later_batch_as_one_change(client, server):
+    """Later steps are counted the way History shows them: one per bulk action."""
+    picture_id = _upload(client)
+
+    def add_tag(session, tag):
+        session.add(Tag(picture_id=picture_id, tag=tag))
+        session.flush()
+
+    def record(tag, batch):
+        operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            add_tag,
+            tag,
+            op_type="test.batch",
+            picture_ids=[picture_id],
+            batch_id=batch,
+        )
+
+    mistake = operation_log_service.new_batch_id()
+    later = operation_log_service.new_batch_id()
+    record("mistake", mistake)
+    record("later-a", later)
+    record("later-b", later)
+
+    response = client.post(f"{API}/operations/batches/{mistake}/undo")
+
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "undo_not_latest"
+    assert detail["batch_id"] == mistake
+    assert detail["later_change_count"] == 1
+    assert _tags(server, picture_id) == ["later-a", "later-b", "mistake"]
 
 
 def test_batch_undo_rejects_an_interleaved_newer_operation_without_writes(
@@ -1195,15 +1906,16 @@ def test_batch_undo_rejects_an_interleaved_newer_operation_without_writes(
         op_type="test.unrelated",
         picture_ids=[unrelated],
     )
-    operation_log_service.run_recorded_metadata_task(
+    _, last = operation_log_service.run_recorded_metadata_task(
         server.vault,
         add_tag,
         second,
         "batched",
         op_type="test.batch",
         picture_ids=[second],
-        batch_id=batch_id,
     )
+
+    _split_batch(server, last["id"], batch_id)
 
     response = client.post(f"{API}/operations/batches/{batch_id}/undo")
 
@@ -1213,6 +1925,31 @@ def test_batch_undo_rejects_an_interleaved_newer_operation_without_writes(
     assert _tags(server, second) == ["batched"]
     assert _tags(server, unrelated) == ["newer"]
     assert all(op["status"] == "applied" for op in _operations(server)[:3])
+
+
+def test_a_gesture_cannot_join_its_batch_once_another_change_is_newer(client, server):
+    """A request cannot add to a batch that another change has landed on.
+
+    A gesture sent as several requests shares one batch id. Undo takes a batch
+    only while it is whole at the top of History, so adding to it after another
+    change would leave neither the batch nor that change undoable. The request is
+    refused before it writes, and both stay one undo step each.
+    """
+    first, second, other = [_upload(client) for _ in range(3)]
+    headers = {"X-Operation-Batch-Id": "cli-gesture-buried1"}
+    client.post(f"{API}/pictures/{first}/tags", json={"tag": "a"}, headers=headers)
+    client.post(f"{API}/pictures/{other}/tags", json={"tag": "newer"})
+
+    response = client.post(
+        f"{API}/pictures/{second}/tags", json={"tag": "a"}, headers=headers
+    )
+
+    assert response.status_code == 409, response.text
+    assert _tags(server, second) == []
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _tags(server, other) == []
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _tags(server, first) == []
 
 
 @pytest.mark.parametrize("address", ["operation", "batch"])
@@ -1361,16 +2098,17 @@ def test_stale_batch_check_builds_only_the_newest_blocking_operation(client, ser
     oldest_member = record("batched-a", "test.batch", batch_id)
     record("unrelated-older", "test.unrelated")
     newest_blocker = record("unrelated-newer", "test.unrelated")
-    newest_member = record("batched-b", "test.batch", batch_id)
+    newest_member = record("batched-b", "test.batch")
+    _split_batch(server, newest_member, batch_id)
 
     with _hydrated_operation_ids() as loaded:
         response = client.post(f"{API}/operations/batches/{batch_id}/undo")
 
     assert response.status_code == 409, response.text
-    assert (
-        f"operation {newest_blocker} must be undone first"
-        in (response.json()["detail"])
-    )
+    detail = response.json()["detail"]
+    assert detail["code"] == "undo_not_latest"
+    assert detail["blocking_operation"]["id"] == newest_blocker
+    assert detail["later_change_count"] == 2
     assert sorted(loaded) == sorted([newest_member, oldest_member, newest_blocker])
 
 
@@ -1667,6 +2405,110 @@ def test_bulk_scrapheap_move_is_one_batch_and_one_undo(client, server):
     assert all(_lifecycle(server, pid)[0] is True for pid in ids)
 
 
+def test_operation_pictures_adds_up_every_request_of_one_delete(client, server):
+    """A delete sent in several requests counts in full, best pictures first."""
+    ids = [_upload(client) for _ in range(9)]
+    headers = {"X-Operation-Batch-Id": "cli-large-delete"}
+    favourite, best, good = ids[1], ids[2], ids[7]
+
+    def rate(session):
+        for picture in session.exec(select(Picture).where(Picture.id.in_(ids))).all():
+            picture.favourite = picture.id == favourite
+            picture.score = {best: 5, good: 4, favourite: 1}.get(picture.id)
+            session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(rate)
+    for chunk in (ids[:6], ids[6:]):
+        resp = client.request(
+            "DELETE", f"{API}/pictures", json={"picture_ids": chunk}, headers=headers
+        )
+        assert resp.status_code == 200, resp.text
+
+    rows = _operations(server, op_type="pictures.scrapheap.move")
+    assert [row["target_count"] for row in rows] == [3, 6]
+    expected = {"picture_count": 9, "favourite_count": 1, "high_score_count": 2}
+    for row in rows:
+        body = client.get(f"{API}/operations/{row['id']}/pictures").json()
+        assert {key: body[key] for key in expected} == expected
+        assert body["picture_ids"][:3] == [favourite, best, good]
+        assert len(body["picture_ids"]) == 7
+
+    # The step still reads the same once it has been undone.
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    body = client.get(f"{API}/operations/{rows[0]['id']}/pictures").json()
+    assert body["picture_count"] == 9
+    assert client.get(f"{API}/operations/999999/pictures").status_code == 404
+
+
+def test_operation_pictures_counts_only_what_went_to_the_scrapheap(client, server):
+    """A renumbered stack sibling is in the row but was not lost."""
+    ids = [_upload(client) for _ in range(3)]
+    assert client.post(f"{API}/stacks", json={"picture_ids": ids}).status_code == 200
+    stacked = _operations(server)[0]
+    body = client.get(f"{API}/operations/{stacked['id']}/pictures").json()
+    assert body["picture_count"] == 3
+
+    leader = server.vault.db.run_task(
+        lambda session: session.exec(
+            select(Picture.id)
+            .where(Picture.id.in_(ids))
+            .where(Picture.stack_position == 0)
+        ).one()
+    )
+    assert client.delete(f"{API}/pictures/{leader}").status_code == 200
+    moved = _operations(server, op_type="pictures.scrapheap.move")[0]
+    assert moved["target_count"] > 1, "the row should also name the siblings"
+    body = client.get(f"{API}/operations/{moved['id']}/pictures").json()
+    assert body["picture_count"] == 1
+    assert body["picture_ids"] == [leader]
+
+
+def test_operation_pictures_counts_a_picture_once_across_a_batch(client, server):
+    """Two tags added to the same pictures in one gesture are not twice as many."""
+    ids = [_upload(client) for _ in range(2)]
+    headers = {"X-Operation-Batch-Id": "cli-two-tags"}
+    for tag in ("pier", "dusk"):
+        resp = client.post(
+            f"{API}/pictures/tags/bulk_add",
+            json={"picture_ids": ids, "tag": tag},
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+    newest = _operations(server)[0]
+    body = client.get(f"{API}/operations/{newest['id']}/pictures").json()
+    assert body["picture_count"] == 2
+
+
+def test_a_read_token_cannot_read_an_operations_pictures(client, server, monkeypatch):
+    """The step's ids can name any picture, so a share token gets none.
+
+    Asked twice: the READ belt in ``auth.py`` answers first, so it is emptied
+    for the second ask and the gate has to refuse on its own.
+    """
+    picture_id = _upload(client)
+    resp = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "private"})
+    assert resp.status_code == 200, resp.text
+    operation = _operations(server)[0]
+    url = f"{API}/operations/{operation['id']}/pictures"
+    assert client.get(url).json()["picture_ids"] == [picture_id]
+    for token in (
+        mint_read_token(
+            client,
+            "operation pictures token",
+            resource_type="picture",
+            resource_id=picture_id,
+        ),
+        mint_read_token(client, "operation pictures global token"),
+    ):
+        share = bearer_client(server, token)
+        assert share.get(f"{API}/pictures").status_code == 200
+        assert share.get(url).status_code == 403
+        with monkeypatch.context() as patch:
+            patch.setattr(auth, "READ_BLOCKED_GET_PREFIXES", ())
+            assert share.get(url).status_code == 403
+
+
 def test_restore_from_the_scrapheap_is_recorded_symmetrically(client, server):
     """Undoing a restore puts the pictures back - the history stays coherent."""
     ids = [_upload(client) for _ in range(2)]
@@ -1782,34 +2624,386 @@ def test_permanent_deletes_record_no_operation(client, server):
     assert _operations(server, op_type="pictures.scrapheap.purge") == []
 
 
-def test_scrapheap_move_of_a_stack_member_snapshots_the_whole_stack(client, server):
-    """normalize_stack_positions renumbers siblings; undo must put them back."""
-    ids = [_upload(client) for _ in range(3)]
-    stacked = client.post(f"{API}/stacks", json={"picture_ids": ids})
-    assert stacked.status_code == 200, stacked.text
+def _make_stack(client, count):
+    """Upload *count* pictures, stack them, return ``(stack_id, ids by position)``."""
+    ids = [_upload(client) for _ in range(count)]
+    resp = client.post(f"{API}/stacks", json={"picture_ids": ids})
+    assert resp.status_code == 200, resp.text
+    return int(resp.json()["id"]), ids
 
-    def positions(session):
+
+def _members(server, stack_id):
+    """``{picture_id: (stack_position, deleted)}`` for every row on the stack."""
+
+    def _read(session):
         return {
-            int(row.id): row.stack_position
-            for row in session.exec(select(Picture).where(Picture.id.in_(ids))).all()
+            int(pic.id): (pic.stack_position, bool(pic.deleted))
+            for pic in session.exec(
+                select(Picture).where(Picture.stack_id == stack_id)
+            ).all()
         }
 
-    before = server.vault.db.run_task(positions)
-    leader = next(pid for pid, pos in before.items() if pos == 0)
+    return server.vault.db.run_task(_read)
 
-    assert client.delete(f"{API}/pictures/{leader}").status_code == 200
-    after = server.vault.db.run_task(positions)
-    assert after != before, "deleting the leader should promote a sibling"
+
+def _cover(members):
+    return next(pid for pid, (pos, _deleted) in members.items() if pos == 0)
+
+
+def _recorded(client, operation):
+    """The stored ``(before, after)`` payloads of *operation*."""
+    detail = client.get(f"{API}/operations/{operation['id']}").json()
+    return detail["before"], detail["after"]
+
+
+def test_scrapheap_move_of_a_stack_cover_records_only_the_cover(client, server):
+    """Siblings that were only renumbered are not stored, yet undo is exact.
+
+    ``normalize_stack_positions`` shifts every sibling down one place. Those
+    shifts are rebuilt by the restore, so the row stores the moved picture alone,
+    while ``target_ids`` still names every picture whose position changed (the
+    dedup clear-decision and the "+N" toast read it).
+    """
+    stack_id, _ids = _make_stack(client, 4)
+    before = _members(server, stack_id)
+    cover = _cover(before)
+
+    assert client.delete(f"{API}/pictures/{cover}").status_code == 200
+    after = _members(server, stack_id)
+    assert after != before, "deleting the cover should promote a sibling"
 
     operation = _operations(server, op_type="pictures.scrapheap.move")[0]
-    # Every renumbered sibling is in the snapshot, not just the deleted one.
-    assert set(operation["target_ids"]) >= {
-        pid for pid in ids if before[pid] != after[pid]
-    }
+    recorded_before, recorded_after = _recorded(client, operation)
+    assert set(recorded_before) == {str(cover)}
+    assert set(recorded_after) == {str(cover)}
+    renumbered = {pid for pid in before if before[pid] != after[pid]}
+    assert set(operation["target_ids"]) == renumbered
+    assert operation["target_count"] == len(renumbered)
 
     assert client.post(f"{API}/operations/undo").status_code == 200
-    assert server.vault.db.run_task(positions) == before
-    assert _lifecycle(server, leader) == (False, None)
+    assert _members(server, stack_id) == before
+    assert _lifecycle(server, cover) == (False, None)
+
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == after
+
+
+def test_removing_a_stack_cover_records_only_the_removed_picture(client, server):
+    """The member-removal path renumbers the survivors the same way."""
+    stack_id, _ids = _make_stack(client, 4)
+    before = _members(server, stack_id)
+    cover = _cover(before)
+
+    resp = client.request(
+        "DELETE", f"{API}/stacks/{stack_id}/members", json={"picture_ids": [cover]}
+    )
+    assert resp.status_code == 200, resp.text
+    after = _members(server, stack_id)
+    assert cover not in after
+
+    operation = _operations(server, op_type="stacks.dissolve")[0]
+    recorded_before, recorded_after = _recorded(client, operation)
+    assert set(recorded_before) == {str(cover)}
+    assert set(recorded_after) == {str(cover)}
+    assert set(operation["target_ids"]) == set(before)
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == after
+
+
+def test_bulk_move_of_several_stack_covers_undoes_and_redoes_exactly(client, server):
+    """One request over the covers of two stacks: each stack rebuilt on its own."""
+    first, _ = _make_stack(client, 3)
+    second, _ = _make_stack(client, 3)
+    before = {first: _members(server, first), second: _members(server, second)}
+    covers = [_cover(before[first]), _cover(before[second])]
+
+    resp = client.request("DELETE", f"{API}/pictures", json={"picture_ids": covers})
+    assert resp.status_code == 200, resp.text
+    after = {first: _members(server, first), second: _members(server, second)}
+
+    operation = _operations(server, op_type="pictures.scrapheap.move")[0]
+    recorded_before, _ = _recorded(client, operation)
+    assert set(recorded_before) == {str(pid) for pid in covers}
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert {sid: _members(server, sid) for sid in before} == before
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert {sid: _members(server, sid) for sid in after} == after
+
+
+def test_two_operations_on_one_stack_undo_in_their_own_order(client, server):
+    """Each operation of a batch is rebuilt from the state it left behind.
+
+    Two moves on one stack under one batch id are undone newest first in one
+    call; the same two moves without a batch are undone and redone one at a time.
+    """
+    stack_id, _ids = _make_stack(client, 5)
+    start = _members(server, stack_id)
+    order = sorted(start, key=lambda pid: start[pid][0])
+    headers = {"X-Operation-Batch-Id": "cli-stack-pair"}
+
+    for pid in (order[0], order[2]):
+        resp = client.delete(f"{API}/pictures/{pid}", headers=headers)
+        assert resp.status_code == 200, resp.text
+    end = _members(server, stack_id)
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == start
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == end
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == start
+
+    assert client.delete(f"{API}/pictures/{order[1]}").status_code == 200
+    middle = _members(server, stack_id)
+    assert client.delete(f"{API}/pictures/{order[3]}").status_code == 200
+    end = _members(server, stack_id)
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == middle
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == start
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == middle
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == end
+
+
+def test_hearting_a_stack_member_restores_the_old_cover_on_undo(client, server):
+    """The heart moves a member to the front; undo and redo keep the exact order."""
+    stack_id, _ids = _make_stack(client, 4)
+    before = _members(server, stack_id)
+    order = sorted(before, key=lambda pid: before[pid][0])
+    hearted = order[2]
+
+    resp = client.post(
+        f"{API}/pictures/favourite",
+        json={"picture_ids": [hearted], "favourite": True},
+    )
+    assert resp.status_code == 200, resp.text
+    after = _members(server, stack_id)
+    assert _cover(after) == hearted
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == after
+
+
+def test_a_reorder_the_restore_cannot_rebuild_keeps_every_entry(client, server):
+    """A change that reorders siblings among themselves is stored in full.
+
+    Moving the last member to the front (and rating it) can be rebuilt from
+    that one entry. Swapping two other members as well cannot, so the row keeps
+    the renumbered pictures' entries and the undo writes them back.
+    """
+    stack_id, _ids = _make_stack(client, 4)
+    before = _members(server, stack_id)
+    a, b, c, d = sorted(before, key=lambda pid: before[pid][0])
+    target = {d: 0, a: 1, c: 2, b: 3}
+
+    def _reorder(session):
+        for pic in session.exec(select(Picture).where(Picture.id.in_(target))).all():
+            pic.stack_position = target[int(pic.id)]
+            if pic.id == d:
+                pic.score = 5
+            session.add(pic)
+        session.flush()
+
+    operation_log_service.run_recorded_metadata_task(
+        server.vault,
+        _reorder,
+        op_type="test.stack.reorder",
+        picture_ids=[d],
+        expand_stacks=True,
+        expand_stacks_include_deleted=True,
+    )
+    after = _members(server, stack_id)
+    assert {pid: pos for pid, (pos, _deleted) in after.items()} == target
+
+    operation = _operations(server, op_type="test.stack.reorder")[0]
+    recorded_before, _ = _recorded(client, operation)
+    assert {str(a), str(b), str(d)} <= set(recorded_before)
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == after
+
+
+def test_a_row_with_every_renumbered_sibling_still_undoes_exactly(client, server):
+    """Rows written before the slimming carry an entry per renumbered sibling.
+
+    The row is rewritten by hand into that older shape. Undo and redo must
+    still restore every member's exact position.
+    """
+    stack_id, _ids = _make_stack(client, 4)
+    before = _members(server, stack_id)
+    cover = _cover(before)
+    assert client.delete(f"{API}/pictures/{cover}").status_code == 200
+    after = _members(server, stack_id)
+    operation = _operations(server, op_type="pictures.scrapheap.move")[0]
+    recorded_before, recorded_after = _recorded(client, operation)
+
+    def _facet(members, pid):
+        return {"id": stack_id, "name": None, "position": members[pid][0]}
+
+    for pid in before:
+        if pid != cover and before[pid] != after[pid]:
+            recorded_before[str(pid)] = {"stack": _facet(before, pid)}
+            recorded_after[str(pid)] = {"stack": _facet(after, pid)}
+
+    def _rewrite(session):
+        row = session.get(Operation, operation["id"])
+        row.before_state = json.dumps(recorded_before)
+        row.after_state = json.dumps(recorded_after)
+        session.add(row)
+        session.commit()
+
+    server.vault.db.run_task(_rewrite)
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == after
+
+
+def test_a_stack_with_gaps_and_unset_positions_keeps_its_order_on_undo(client, server):
+    """Legacy positions with gaps and NULLs: undo puts every member back in order."""
+    stack_id, _ids = _make_stack(client, 4)
+    start = _members(server, stack_id)
+    a, b, c, d = sorted(start, key=lambda pid: start[pid][0])
+    legacy = {a: 0, b: 3, c: 7, d: None}
+
+    def _seed(session):
+        for pic in session.exec(select(Picture).where(Picture.id.in_(legacy))).all():
+            pic.stack_position = legacy[int(pic.id)]
+            session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_seed)
+    before = _members(server, stack_id)
+
+    assert client.delete(f"{API}/pictures/{a}").status_code == 200
+    after = _members(server, stack_id)
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == after
+
+
+def _seed_positions(server, positions):
+    def _seed(session):
+        for pic in session.exec(select(Picture).where(Picture.id.in_(positions))).all():
+            pic.stack_position = positions[int(pic.id)]
+            session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_seed)
+
+
+def test_a_full_row_leaves_an_unchanged_member_and_the_gaps_as_they_were(
+    client, server
+):
+    """A stack stored in full is written back exactly, not rebuilt.
+
+    Moving the last of ``[0, 3, 7, unset]`` to the Scrapheap renumbers the
+    middle two, which the restore cannot rebuild, so the row keeps them. The
+    first member is unchanged and not in the row; undo must not renumber it
+    and close the gaps.
+    """
+    stack_id, _ids = _make_stack(client, 4)
+    start = _members(server, stack_id)
+    a, b, c, d = sorted(start, key=lambda pid: start[pid][0])
+    _seed_positions(server, {a: 0, b: 3, c: 7, d: None})
+    before = _members(server, stack_id)
+
+    assert client.delete(f"{API}/pictures/{d}").status_code == 200
+    after = _members(server, stack_id)
+    assert after[a] == before[a]
+
+    operation = _operations(server, op_type="pictures.scrapheap.move")[0]
+    recorded_before, _ = _recorded(client, operation)
+    assert set(recorded_before) == {str(b), str(c), str(d)}
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == after
+
+
+def test_a_row_recorded_before_the_slimming_restores_gaps_exactly(
+    client, server, monkeypatch
+):
+    """An older build stored every renumber and nothing else; undo writes it back.
+
+    The recorder's slimming is switched off to write a row the way older builds
+    did, over a stack with gaps and a member the move did not shift.
+    """
+    stack_id, _ids = _make_stack(client, 4)
+    start = _members(server, stack_id)
+    a, b, c, d = sorted(start, key=lambda pid: start[pid][0])
+    _seed_positions(server, {a: 0, b: 3, c: 7, d: 9})
+    before = _members(server, stack_id)
+
+    monkeypatch.setattr(
+        operation_log_service,
+        "_slim_stack_renumbers",
+        lambda _before, _after, before_delta, after_delta: (before_delta, after_delta),
+    )
+    assert client.delete(f"{API}/pictures/{c}").status_code == 200
+    monkeypatch.undo()
+    after = _members(server, stack_id)
+    assert after[a] == before[a]
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == after
+
+
+def test_undo_of_a_slimmed_removal_refuses_when_the_stack_was_locked_since(
+    client, server
+):
+    """The row leaves the renumbered siblings out, but undo still renumbers them.
+
+    A sibling locked after the removal freezes the stack, so the undo must be
+    refused with ``423`` before anything is written, as it is for a row that
+    stores every sibling. Once the set is unlocked, the undo goes through.
+    """
+    stack_id, _ids = _make_stack(client, 4)
+    before = _members(server, stack_id)
+    cover = _cover(before)
+    resp = client.request(
+        "DELETE", f"{API}/stacks/{stack_id}/members", json={"picture_ids": [cover]}
+    )
+    assert resp.status_code == 200, resp.text
+    after = _members(server, stack_id)
+    operation = _operations(server, op_type="stacks.dissolve")[0]
+    recorded_before, _ = _recorded(client, operation)
+    assert set(recorded_before) == {str(cover)}
+
+    sibling = next(pid for pid in after if pid != cover)
+    _lock_picture(server, sibling, name="locked-after-removal")
+    resp = client.post(f"{API}/operations/undo")
+    assert resp.status_code == 423, resp.text
+    assert sibling in resp.json()["detail"]["picture_ids"]
+    assert _members(server, stack_id) == after
+    assert _operations(server, op_type="stacks.dissolve")[0]["status"] == "applied"
+
+    def _unlock(session):
+        session.exec(
+            update(PictureSet)
+            .where(PictureSet.name == "locked-after-removal")
+            .values(locked=False)
+        )
+        session.commit()
+
+    server.vault.db.run_task(_unlock)
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
 
 
 def test_scrapheap_move_of_a_locked_picture_is_refused_and_records_nothing(
@@ -2384,6 +3578,166 @@ def test_a_task_that_read_the_picture_before_a_retag_writes_nothing(client, serv
 
 
 # ---------------------------------------------------------------------------
+# A restore reverses its own change, not what was written since
+# ---------------------------------------------------------------------------
+
+
+def test_undo_and_redo_of_a_tag_keep_what_a_retag_wrote_since(client, server):
+    """Retag records no operation, so the tag edit before it is still the next
+    undo. Writing the recorded list back dropped the new model tags and, before
+    the tagger got there, the marker that asks for them."""
+    picture_id = _upload(client)
+    _tagger_write(server, picture_id, ["old-model-tag"])
+    resp = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": CONTENT_TAG})
+    assert resp.status_code == 200, resp.text
+    # The route for several pictures: the one for a single picture also starts
+    # the real tagger, whose own tags could land between two asserts here.
+    resp = client.post(f"{API}/pictures/reset_tags", json={"picture_ids": [picture_id]})
+    assert resp.status_code == 200, resp.text
+    assert _raw_tags(server, picture_id) == ["__tag"]
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _raw_tags(server, picture_id) == ["__tag"]
+    _tagger_write(server, picture_id, ["new-model-tag"])
+
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _raw_tags(server, picture_id) == sorted([CONTENT_TAG, "new-model-tag"])
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _raw_tags(server, picture_id) == ["new-model-tag"]
+
+
+def test_undo_asks_for_tagging_again_only_if_nothing_tagged_the_picture(client, server):
+    """Adding a tag takes the pending marker away; its undo puts the marker
+    back, unless the tagger finished in between."""
+    untouched, tagged = _upload(client), _upload(client)
+    for picture_id in (untouched, tagged):
+        assert _raw_tags(server, picture_id) == ["__tag"]
+        resp = client.post(
+            f"{API}/pictures/{picture_id}/tags", json={"tag": CONTENT_TAG}
+        )
+        assert resp.status_code == 200, resp.text
+    _tagger_write(server, tagged, ["woman"])
+
+    for _ in range(2):
+        assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _raw_tags(server, untouched) == ["__tag"]
+    assert _raw_tags(server, tagged) == ["woman"]
+
+
+def test_undo_and_redo_keep_the_sets_and_projects_joined_since(client, server):
+    """A picture joins sets and projects without an operation when it is
+    stacked by a tool, so undoing an earlier add must leave those in place."""
+    picture_id = _upload(client)
+    sets = [
+        client.post(f"{API}/picture_sets", json={"name": name}).json()["picture_set"][
+            "id"
+        ]
+        for name in ("undo-first", "undo-later")
+    ]
+    projects = [
+        client.post(f"{API}/projects", json={"name": name}).json()["id"]
+        for name in ("undo-first", "undo-later")
+    ]
+    resp = client.post(f"{API}/picture_sets/{sets[0]}/members/{picture_id}")
+    assert resp.status_code == 200, resp.text
+    resp = client.patch(
+        f"{API}/pictures/project",
+        json={"picture_ids": [picture_id], "project_id": projects[0]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    def join_later(session):
+        session.add(PictureSetMember(set_id=sets[1], picture_id=picture_id))
+        session.add(PictureProjectMember(project_id=projects[1], picture_id=picture_id))
+        session.commit()
+
+    def memberships(session):
+        return (
+            sorted(
+                session.exec(
+                    select(PictureSetMember.set_id).where(
+                        PictureSetMember.picture_id == picture_id
+                    )
+                ).all()
+            ),
+            sorted(
+                session.exec(
+                    select(PictureProjectMember.project_id).where(
+                        PictureProjectMember.picture_id == picture_id
+                    )
+                ).all()
+            ),
+            session.get(Picture, picture_id).project_id,
+        )
+
+    server.vault.db.run_task(join_later)
+    assert server.vault.db.run_task(memberships) == (sets, projects, projects[0])
+
+    for _ in range(2):
+        assert client.post(f"{API}/operations/undo").status_code == 200
+    assert server.vault.db.run_task(memberships) == (
+        [sets[1]],
+        [projects[1]],
+        projects[1],
+    )
+    for _ in range(2):
+        assert client.post(f"{API}/operations/redo").status_code == 200
+    assert server.vault.db.run_task(memberships) == (sets, projects, projects[0])
+
+
+def test_undo_leaves_no_main_project_the_picture_has_left(client, server):
+    """Editing a set's projects moves its pictures without an operation, so an
+    undo must not point the main project at one the picture is no longer in."""
+    first, second = (
+        client.post(f"{API}/projects", json={"name": name}).json()["id"]
+        for name in ("undo-left", "undo-added")
+    )
+
+    def write(session, picture_id, project_ids, main):
+        for row in session.exec(
+            select(PictureProjectMember).where(
+                PictureProjectMember.picture_id == picture_id
+            )
+        ).all():
+            session.delete(row)
+        session.flush()
+        for project_id in project_ids:
+            session.add(
+                PictureProjectMember(project_id=project_id, picture_id=picture_id)
+            )
+        session.get(Picture, picture_id).project_id = main
+        session.commit()
+
+    def read(session, picture_id):
+        members = session.exec(
+            select(PictureProjectMember.project_id).where(
+                PictureProjectMember.picture_id == picture_id
+            )
+        ).all()
+        return sorted(members), session.get(Picture, picture_id).project_id
+
+    # (projects, main) before the edit, the edit, after the unrecorded change,
+    # and after the undo.
+    cases = (
+        (([first], first), ("add", second), ([second], second), ([], None)),
+        (([first, second], second), ("add", first), ([first], first), ([first], first)),
+        (([first, second], first), ("remove", second), ([], None), ([second], second)),
+    )
+    for before, (mode, project_id), since, undone in cases:
+        picture_id = _upload(client)
+        server.vault.db.run_task(write, picture_id, *before)
+        resp = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [picture_id], "project_id": project_id, "mode": mode},
+        )
+        assert resp.status_code == 200, resp.text
+        server.vault.db.run_task(write, picture_id, *since)
+
+        assert client.post(f"{API}/operations/undo").status_code == 200
+        assert server.vault.db.run_task(read, picture_id) == undone, mode
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
@@ -2428,6 +3782,7 @@ def test_every_operations_route_is_declared_owner_only():
         ("GET", "/api/v1/operations"),
         ("GET", "/api/v1/operations/undo-state"),
         ("GET", "/api/v1/operations/{operation_id}"),
+        ("GET", "/api/v1/operations/{operation_id}/pictures"),
         ("POST", "/api/v1/operations/undo"),
         ("POST", "/api/v1/operations/redo"),
         ("POST", "/api/v1/operations/{operation_id}/undo"),
@@ -2621,6 +3976,49 @@ def test_bulk_tag_remove_is_one_undo_step_over_the_whole_selection(client, serve
     assert refused.status_code == 400, refused.text
 
 
+def test_bulk_tag_add_is_one_undo_step_over_the_whole_selection(client, server):
+    """Adding a tag to a selection is one request and one Ctrl+Z.
+
+    Only pictures lacking the tag change; a locked one is skipped and listed;
+    one undo takes the tag off every picture that gained it.
+    """
+    lacking = [_upload(client), _upload(client)]
+    carrier = _upload(client)
+    frozen = _upload(client)
+    client.post(f"{API}/pictures/{carrier}/tags", json={"tag": "output"})
+    _lock_picture(server, frozen, name="frozen-bulk-add")
+
+    resp = client.post(
+        f"{API}/pictures/tags/bulk_add",
+        json={"picture_ids": [*lacking, carrier, frozen], "tag": "output"},
+        headers={"X-Operation-Batch-Id": "cli-bulk-add-1"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["count"] == 2
+    assert body["picture_ids"] == sorted(lacking)
+    assert body["skipped_locked"] == [frozen]
+    for pid in [*lacking, carrier]:
+        assert _tags(server, pid) == ["output"]
+    assert _tags(server, frozen) == []
+
+    recorded = _operations(server, op_type="pictures.tags.bulk_add")
+    assert len(recorded) == 1
+    assert recorded[0]["batch_id"] == "cli-bulk-add-1"
+    assert recorded[0]["summary"] == "Added tag 'output' to 2 pictures"
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    for pid in lacking:
+        assert _tags(server, pid) == []
+    assert _tags(server, carrier) == ["output"]
+
+    refused = client.post(
+        f"{API}/pictures/tags/bulk_add",
+        json={"picture_ids": lacking, "tag": "__tag"},
+    )
+    assert refused.status_code == 400, refused.text
+
+
 def test_tag_summary_counts_past_the_bulk_fetch_cap(client, server):
     """The rail's coverage over a large selection: no 200-id cap, no sentinels."""
     a, b = _upload(client), _upload(client)
@@ -2638,3 +4036,72 @@ def test_tag_summary_counts_past_the_bulk_fetch_cap(client, server):
     assert body["total"] == 252
     counts = {t["tag"]: t["count"] for t in body["tags"]}
     assert counts == {"output": 2, "night": 1}
+
+
+def test_undo_reaches_past_the_bound_variable_limit():
+    """A step over more pictures than SQLite binds per query is undone whole."""
+    limit, count = 50, 60
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    moved = list(range(1, count + 1))
+    covers = [pid + count for pid in moved]
+    with Session(engine) as session:
+        for pid, cover in zip(moved, covers):
+            session.add(PictureStack(id=pid))
+            session.flush()
+            session.add(
+                Picture(id=pid, stack_id=pid, stack_position=1, deleted=True),
+            )
+            session.add(Picture(id=cover, stack_id=pid, stack_position=0))
+            session.flush()
+
+        def _state(deleted):
+            return json.dumps(
+                {
+                    str(pid): {
+                        "deleted": {"deleted": deleted, "deleted_at": None},
+                        "stack": {
+                            "id": pid,
+                            "name": None,
+                            "position": 1,
+                            "resequence": [pid],
+                        },
+                    }
+                    for pid in moved
+                }
+            )
+
+        move = Operation(
+            op_type="scrapheap",
+            target_type="picture",
+            target_ids=json.dumps(moved),
+            before_state=_state(False),
+            after_state=_state(True),
+        )
+        later = Operation(
+            op_type="score", target_type="picture", target_ids=json.dumps([1])
+        )
+        session.add(move)
+        session.flush()
+        session.add(later)
+        session.commit()
+        # Only now: one new picture row alone binds more values than this.
+        session.connection().connection.driver_connection.setlimit(
+            sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit
+        )
+
+        refusal = operation_log_service._not_latest_error(session, [move], later)
+        assert refusal.detail["scrapheap_picture_ids"] == moved
+
+        touched, _facets, lifecycle = operation_log_service._restore(
+            session, [move], to_before=True
+        )
+        session.commit()
+        assert lifecycle["restored"] == moved
+        assert lifecycle["stack_siblings"] == covers
+        assert set(moved) <= set(touched)
+        assert (
+            session.exec(select(Picture.id).where(Picture.deleted.is_(True))).all()
+            == []
+        )
+    engine.dispose()

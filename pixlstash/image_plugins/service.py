@@ -14,15 +14,16 @@ from PIL import ExifTags, Image, PngImagePlugin
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
+    Face,
     Picture,
     PictureProjectMember,
     PictureSetMember,
-    PictureStack,
     Tag,
     TAG_PENDING_SENTINEL,
     description_caption_content,
     is_description_sentinel,
 )
+from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
 from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.services import import_dedup_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
@@ -35,7 +36,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.stacking import (
     get_or_create_stack_for_picture,
-    normalize_stack_positions,
+    place_at_stack_front,
 )
 
 logger = get_logger(__name__)
@@ -69,9 +70,7 @@ def _load_input_images(
             raise ValueError(f"Picture not found: {picture_id}")
         if not pic.file_path:
             raise ValueError(f"Picture missing file path: {picture_id}")
-        resolved_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic.file_path
-        )
+        resolved_path = server.vault.library_picture_path(pic.file_path)
         if not resolved_path or not os.path.isfile(resolved_path):
             raise ValueError(f"Picture file missing: {picture_id}")
         frame = ImageUtils.load_image_or_video(resolved_path)
@@ -84,8 +83,59 @@ def _load_input_images(
                 f"Could not convert image/video data to PIL image: {picture_id}"
             ) from exc
         source_format = str(pic.format or "").strip().upper() or "PNG"
+        if source_format not in _VIDEO_FORMATS:
+            frame_image = _with_source_alpha(frame_image, resolved_path)
         loaded.append((pic, frame_image, source_format, resolved_path))
     return loaded
+
+
+def _with_source_alpha(rgb: Image.Image, source_path: str) -> Image.Image:
+    """*rgb* with the still picture's transparency put back, or *rgb* itself.
+
+    ``ImageUtils.load_image_or_video`` flattens every picture to RGB. A picture
+    with a pixel that is not fully opaque comes back RGBA, so a plugin that
+    keeps transparency (``ImagePlugin.transparency``) has the alpha to keep.
+    """
+    try:
+        with Image.open(source_path) as src:
+            if not src.has_transparency_data:
+                return rgb
+            alpha = exif_transposed(src).convert("RGBA").getchannel("A")
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Could not read the transparency of %s, so plugins see it as opaque: %s",
+            source_path,
+            exc,
+        )
+        return rgb
+    if alpha.getextrema()[0] == 255:
+        return rgb
+    rgba = rgb.copy()
+    rgba.putalpha(alpha)
+    return rgba
+
+
+def _opaque(image: Image.Image) -> Image.Image:
+    """*image* as RGB, the input a plugin that does not keep transparency gets."""
+    return image if image.mode == "RGB" else image.convert("RGB")
+
+
+def _restore_alpha(output: Any, source: Image.Image, plugin_name: str) -> Any:
+    """Put *source*'s alpha back on one output of a ``"restore"`` plugin."""
+    if source.mode != "RGBA" or not isinstance(output, Image.Image):
+        return output
+    if output.size != source.size:
+        logger.warning(
+            "Plugin '%s' returned a %s output for a %s input, so its "
+            "transparency cannot be put back; the output is opaque",
+            plugin_name,
+            output.size,
+            source.size,
+        )
+        return output
+    restored = output.convert("RGB")
+    restored.putalpha(source.getchannel("A"))
+    return restored
 
 
 def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
@@ -242,7 +292,13 @@ def _save_output_images(
     if not isinstance(image, Image.Image):
         raise ValueError("Plugin output must be PIL image or encoded bytes")
 
-    if normalized in {"JPG", "JPEG"}:
+    # A transparent output, such as a cut-out, keeps its alpha as a PNG
+    # whatever the source's format; flattening it to RGB would lose it.
+    keeps_alpha = image.has_transparency_data
+    if keeps_alpha:
+        ext = ".png"
+        save_format = "PNG"
+    elif normalized in {"JPG", "JPEG"}:
         ext = ".jpg"
         save_format = "JPEG"
     elif normalized in {"WEBP"}:
@@ -258,7 +314,7 @@ def _save_output_images(
         ext = ".png"
         save_format = "PNG"
 
-    out = image.convert("RGB")
+    out = image.convert("RGBA" if keeps_alpha else "RGB")
     buf = BytesIO()
     save_kwargs: dict[str, Any] = {}
     if save_format == "PNG":
@@ -372,12 +428,13 @@ def _import_output_images(
     def persist(session: Session):
         if not new_pictures:
             return []
-        session.add_all(new_pictures)
-        session.flush()
-        for pic in new_pictures:
+        # An edit a reference folder's scan indexed after it was written
+        # keeps the scan's row.
+        fresh = import_dedup_service.insert_or_adopt_in_session(session, new_pictures)
+        for pic in fresh:
             session.add(Tag(tag=TAG_PENDING_SENTINEL, picture_id=pic.id))
         session.commit()
-        for pic in new_pictures:
+        for pic in fresh:
             session.refresh(pic)
         return new_pictures
 
@@ -427,34 +484,7 @@ def _assign_outputs_to_stack_top(server, stack_id: int, picture_ids: list[int]) 
         return
 
     def update_stack(session: Session):
-        stack = session.get(PictureStack, stack_id)
-        if stack is None:
-            return
-        pics = session.exec(select(Picture).where(Picture.stack_id == stack_id)).all()
-        has_positions = any(pic.stack_position is not None for pic in pics)
-        shift = len(picture_ids)
-        if has_positions and shift:
-            for pic in pics:
-                if pic.id in picture_ids:
-                    continue
-                if pic.stack_position is not None:
-                    pic.stack_position += shift
-                    session.add(pic)
-
-        for idx, pic_id in enumerate(picture_ids):
-            pic = session.get(Picture, pic_id)
-            if pic is None:
-                continue
-            pic.stack_id = stack_id
-            pic.stack_position = idx
-            session.add(pic)
-
-        # Guarantee a contiguous 0-based ordering (and a position-0 leader for
-        # the grid) regardless of any pre-existing NULL/gapped positions.
-        normalize_stack_positions(session, stack_id)
-
-        stack.updated_at = datetime.now(timezone.utc)
-        session.add(stack)
+        place_at_stack_front(session, stack_id, picture_ids)
         session.commit()
 
     server.vault.db.run_task(update_stack)
@@ -648,12 +678,129 @@ def _set_source_picture_ids_on_new_outputs(
     server.vault.db.run_task(update)
 
 
+def _mark_skin_detail_applied(
+    server,
+    layers_by_picture: dict[int, set[int]],
+    copy_from: dict[int, int] | None = None,
+) -> None:
+    """Record skin-detail layers as drawn on pictures, adding to what each already has.
+
+    Args:
+        layers_by_picture: picture id -> layer ids now drawn on it.
+        copy_from: output picture id -> source picture id; the source's layers are on the output too.
+    """
+    copy_from = {
+        o: s
+        for o, s in (copy_from or {}).items()
+        if o is not None and s is not None and o != s
+    }
+    if not any(layers_by_picture.values()) and not copy_from:
+        return
+
+    def write(session: Session):
+        wanted = {pid: set(ids) for pid, ids in layers_by_picture.items()}
+        if copy_from:
+            rows = session.exec(
+                select(SkinDetailApplied).where(
+                    SkinDetailApplied.picture_id.in_(set(copy_from.values()))
+                )
+            ).all()
+            by_source: dict[int, set[int]] = {}
+            for row in rows:
+                by_source.setdefault(row.picture_id, set()).add(row.layer_id)
+            for out_id, src_id in copy_from.items():
+                wanted.setdefault(out_id, set()).update(by_source.get(src_id, ()))
+        pairs = {(pid, lid) for pid, ids in wanted.items() for lid in ids}
+        if not pairs:
+            return
+        # A layer deleted since it was drawn has nothing left to leave out.
+        live = set(
+            session.exec(
+                select(SkinDetailLayer.id).where(
+                    SkinDetailLayer.id.in_({lid for _, lid in pairs})
+                )
+            ).all()
+        )
+        existing = {
+            (row.picture_id, row.layer_id)
+            for row in session.exec(
+                select(SkinDetailApplied).where(
+                    SkinDetailApplied.picture_id.in_({pid for pid, _ in pairs})
+                )
+            ).all()
+        }
+        new = sorted(p for p in pairs if p[1] in live and p not in existing)
+        if not new:
+            return
+        logger.info("Skin detail: recording %d drawn layer(s): %s", len(new), new)
+        session.add_all(
+            SkinDetailApplied(picture_id=pid, layer_id=lid) for pid, lid in new
+        )
+        session.commit()
+
+    server.vault.db.run_task(write)
+
+
+def _copy_source_faces(
+    server,
+    source_picture_ids: list[int],
+    ordered_output_ids: list[int],
+    new_ids: list[int],
+) -> None:
+    """Give each new output a copy of its source's face rows, people included.
+
+    Only for outputs with the source's faces where they were, at the same size.
+    An output that already has faces keeps its own.
+    """
+    new_id_set = set(new_ids)
+    pairs = [
+        (out_id, src_id)
+        for src_id, out_id in zip(source_picture_ids, ordered_output_ids)
+        if out_id in new_id_set and src_id != out_id
+    ]
+    if not pairs:
+        return
+
+    def copy(session: Session):
+        copied = 0
+        for out_id, src_id in pairs:
+            if session.exec(select(Face.id).where(Face.picture_id == out_id)).first():
+                continue
+            for face in session.exec(
+                select(Face).where(Face.picture_id == src_id)
+            ).all():
+                session.add(
+                    Face(
+                        picture_id=out_id,
+                        frame_index=face.frame_index,
+                        face_index=face.face_index,
+                        character_id=face.character_id,
+                        bbox_=face.bbox_,
+                        detail_bbox_=face.detail_bbox_,
+                        features=face.features,
+                        model_pack=face.model_pack,
+                    )
+                )
+                copied += 1
+        session.commit()
+        logger.info(
+            "Plugin outputs: copied %d face row(s) from their sources onto %d picture(s): %s",
+            copied,
+            len(pairs),
+            pairs,
+        )
+
+    server.vault.db.run_task(copy)
+
+
 def import_derived_outputs(
     server,
     sources: list[Picture],
     output_entries: list[tuple[bytes, str]],
     *,
     stack: bool = True,
+    keep_skin_detail: bool = False,
+    copy_faces: bool = False,
 ) -> tuple[list[int], list[int], list[int]]:
     """Import encoded outputs as new pictures derived from ``sources``.
 
@@ -662,6 +809,11 @@ def import_derived_outputs(
     memberships are copied from the source, ``source_picture_id`` is set on new
     outputs, and with ``stack`` each output goes to the top of its source's
     stack. Shared by the image plugins and the Open-with edit copies.
+    With ``keep_skin_detail`` (a filter or an edit of the same pixels, not a
+    newly generated picture) each new output also gets its source's record of
+    skin-detail layers already drawn. With ``copy_faces`` (every output has
+    its source's faces where they were, at the same size) each new output gets
+    a copy of its source's face rows, people included.
 
     Returns:
         ``(new_ids, duplicate_ids, ordered_output_ids)``.
@@ -713,9 +865,29 @@ def import_derived_outputs(
     # without ever looking at the output's pixels. Real detection plus a
     # similarity gate answers both questions properly, and it costs one
     # extraction pass the finder was going to be able to do anyway.
+    #
+    # ``copy_faces`` is the one exception, for a plugin that draws on the faces
+    # and never moves them (skin detail): same pixels, same size, so the
+    # source's rows are the output's. Without them a person's grid kept showing
+    # the old stack leader until detection caught up, seconds later.
     _set_source_picture_ids_on_new_outputs(
         server, source_picture_ids, ordered_output_ids, new_ids
     )
+    if copy_faces:
+        _copy_source_faces(server, source_picture_ids, ordered_output_ids, new_ids)
+    if keep_skin_detail:
+        # The source's skin detail is in a filtered or edited copy's pixels too. Only new pictures:
+        # a duplicate hit is a picture that already has its own record.
+        new_id_set = set(new_ids)
+        _mark_skin_detail_applied(
+            server,
+            {},
+            {
+                out_id: src_id
+                for out_id, src_id in zip(ordered_output_ids, source_picture_ids)
+                if out_id in new_id_set
+            },
+        )
 
     # Physical stacking is optional. Associations above (set/project/source/face)
     # always run; only the stack placement below is gated. When stack is False,
@@ -791,6 +963,22 @@ def _picture_contexts(server, picture_ids: list[int], images: list[Image.Image])
     return contexts
 
 
+def _kept_size(plugin, loaded, outputs, changed) -> bool:
+    """Whether every changed output is its input's size, as a keeps_faces plugin promises."""
+    wrong = [
+        (loaded[i][0].id, loaded[i][1].size, outputs[i].size)
+        for i in changed
+        if outputs[i].size != loaded[i][1].size
+    ]
+    if wrong:
+        logger.warning(
+            "Plugin %s keeps faces but changed the size of (picture, in, out) %s: their faces are detected again",
+            plugin.name,
+            wrong,
+        )
+    return not wrong
+
+
 def apply_plugin_to_pictures(
     server,
     plugin: ImagePlugin,
@@ -805,6 +993,7 @@ def apply_plugin_to_pictures(
 
     progress_events: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    notices: list[dict[str, Any]] = []
 
     params = parameters or {}
 
@@ -831,11 +1020,49 @@ def apply_plugin_to_pictures(
         if error_reporter is not None:
             error_reporter(payload)
 
+    def notice_kwargs(run_index):
+        """The ``notice_callback`` keyword for one call, or none for a plugin that did not opt in.
+
+        Args:
+            run_index: Maps the index the plugin reports, which counts the
+                images of that call, to its picture's place in ``picture_ids``.
+        """
+        if not plugin.reports_notices:
+            return {}
+
+        def notice_cb(payload):
+            message = payload.get("message") if isinstance(payload, dict) else None
+            if not isinstance(message, str) or not message.strip():
+                logger.warning(
+                    "Plugin %r reported a notice with no text, ignored: %r",
+                    plugin.name,
+                    payload,
+                )
+                return
+            message = message.strip()
+            # Once per run: a filter on three videos without ffmpeg says it once.
+            if any(n["message"] == message for n in notices):
+                return
+            logger.info("Plugin %r notice: %s", plugin.name, message)
+            notice: dict[str, Any] = {"plugin": plugin.name, "message": message}
+            index = run_index(payload.get("index"))
+            if index is not None:
+                notice["index"] = index
+            notices.append(notice)
+
+        return {"notice_callback": notice_cb}
+
     outputs: list[Any] = [None] * len(loaded)
+    # loaded index -> skin-detail layer ids the plugin drew on that picture (a context's ``drawn_layer_ids``).
+    drawn_layers: dict[int, set[int]] = {}
     image_indices: list[int] = []
     image_inputs: list[Image.Image] = []
 
+    # Only an "rgba" plugin is handed the alpha; the others get RGB, as before.
+    keeps_alpha = plugin.transparency == "rgba"
     for idx, (_pic, pil_image, source_format, source_path) in enumerate(loaded):
+        if not keeps_alpha:
+            pil_image = _opaque(pil_image)
         if source_format in _VIDEO_FORMATS and plugin.supports_videos:
             if type(plugin).run_video is not ImagePlugin.run_video:
                 outputs[idx] = plugin.run_video(
@@ -843,6 +1070,7 @@ def apply_plugin_to_pictures(
                     parameters=params,
                     progress_callback=progress_cb,
                     error_callback=error_cb,
+                    **notice_kwargs(lambda _index, idx=idx: idx),
                 )
             else:
                 image_indices.append(idx)
@@ -854,7 +1082,13 @@ def apply_plugin_to_pictures(
     if image_inputs:
         input_captions = [resolved_captions[i] for i in image_indices]
         # Only a plugin that opts in gets the keyword, so every other plugin's run() is called as before.
-        extra = {}
+        extra = notice_kwargs(
+            lambda index: (
+                image_indices[index]
+                if isinstance(index, int) and 0 <= index < len(image_indices)
+                else None
+            )
+        )
         if plugin.needs_picture_context:
             extra["picture_context"] = _picture_contexts(
                 server, [loaded[i][0].id for i in image_indices], image_inputs
@@ -867,12 +1101,18 @@ def apply_plugin_to_pictures(
             captions=input_captions,
             **extra,
         )
+        for out_idx, context in enumerate(extra.get("picture_context") or []):
+            if context.get("drawn_layer_ids"):
+                drawn_layers[image_indices[out_idx]] = set(context["drawn_layer_ids"])
         if len(image_outputs) != len(image_inputs):
             raise ValueError(
                 f"Plugin '{plugin.name}' returned {len(image_outputs)} images for {len(image_inputs)} inputs"
             )
         for out_idx, loaded_idx in enumerate(image_indices):
-            outputs[loaded_idx] = image_outputs[out_idx]
+            output = image_outputs[out_idx]
+            if plugin.transparency == "restore":
+                output = _restore_alpha(output, loaded[loaded_idx][1], plugin.name)
+            outputs[loaded_idx] = output
 
     if any(output is None for output in outputs):
         raise ValueError(
@@ -883,6 +1123,8 @@ def apply_plugin_to_pictures(
     changed: list[int] = []
     for idx, output in enumerate(outputs):
         pic, pil_image, source_format, source_path = loaded[idx]
+        if not plugin.transparency:
+            pil_image = _opaque(pil_image)
         # A filter that found nothing to change hands back its input. Imported,
         # the re-encoded file would never match the original's bytes and would
         # become a second, pixel-identical picture; the source is the output.
@@ -904,12 +1146,26 @@ def apply_plugin_to_pictures(
 
     new_ids, duplicate_ids, imported_ids = (
         import_derived_outputs(
-            server, [loaded[i][0] for i in changed], output_entries, stack=stack
+            server,
+            [loaded[i][0] for i in changed],
+            output_entries,
+            stack=stack,
+            keep_skin_detail=True,
+            copy_faces=plugin.keeps_faces
+            and _kept_size(plugin, loaded, outputs, changed),
         )
         if changed
         else ([], [], [])
     )
     imported = dict(zip(changed, imported_ids))
+    _mark_skin_detail_applied(
+        server,
+        {
+            imported[i]: ids
+            for i, ids in drawn_layers.items()
+            if imported.get(i) is not None
+        },
+    )
     ordered_output_ids = [
         imported[i] if i in imported else loaded[i][0].id for i in range(len(loaded))
     ]
@@ -925,4 +1181,5 @@ def apply_plugin_to_pictures(
         "output_picture_ids": ordered_output_ids,
         "progress": progress_events,
         "errors": errors,
+        "notices": notices,
     }
