@@ -59,6 +59,8 @@ export const useFilterListsStore = defineStore("filterLists", () => {
   let fetchedAt = {};
   // kind → the read that owns the kind's slot.
   const inFlight = new Map();
+  // The kinds that changed while the read in their slot was running.
+  const overtaken = new Set();
 
   /**
    * Read one list unless it was read in the last 30 s.
@@ -77,6 +79,19 @@ export const useFilterListsStore = defineStore("filterLists", () => {
     if (!force && Date.now() - (fetchedAt[kind] ?? 0) < STALE_MS) {
       return Promise.resolve();
     }
+    return read(kind);
+  }
+
+  /**
+   * Read one list from the server now, and take the kind's slot.
+   *
+   * @param {"tags"|"models"|"loras"|"workflows"|"anomalies"} kind
+   * @param {{follow?: boolean}} [options] - follow: read once more if the list
+   *   changes meanwhile.
+   * @returns {Promise<void>}
+   */
+  function read(kind, { follow = true } = {}) {
+    overtaken.delete(kind);
     const request = FETCHERS[kind]()
       .then((rows) => {
         if (inFlight.get(kind) !== request) return;
@@ -84,10 +99,18 @@ export const useFilterListsStore = defineStore("filterLists", () => {
           ...lists.value,
           [kind]: Array.isArray(rows) ? rows : [],
         };
-        fetchedAt[kind] = Date.now();
+        if (!overtaken.has(kind)) fetchedAt[kind] = Date.now();
       })
       .finally(() => {
-        if (inFlight.get(kind) === request) inFlight.delete(kind);
+        if (inFlight.get(kind) !== request) return;
+        inFlight.delete(kind);
+        if (!follow || !overtaken.has(kind)) return;
+        read(kind, { follow: false }).catch((error) =>
+          console.warn(
+            `Could not read the ${kind} list again after it changed:`,
+            error,
+          ),
+        );
       });
     inFlight.set(kind, request);
     return request;
@@ -96,21 +119,17 @@ export const useFilterListsStore = defineStore("filterLists", () => {
   /**
    * Make the next `load(kind)` read from the server.
    *
-   * A read already in flight may have been answered before the change, so it
-   * no longer owns the slot and does not write. A field open on that read
-   * would then wait for nothing, so a new read takes its place.
+   * A read already in flight finishes and writes its rows, but it may have been
+   * answered before the change. A field open on it would then wait for
+   * nothing, so one more read follows it, however many changes arrived. A
+   * change during that second read only leaves the list stale: background
+   * tagging reports every small batch, and must not keep the server reading.
    *
    * @param {"tags"|"models"|"loras"|"workflows"|"anomalies"} kind
    */
   function markStale(kind) {
     delete fetchedAt[kind];
-    if (!inFlight.delete(kind)) return;
-    load(kind).catch((error) =>
-      console.warn(
-        `Could not read the ${kind} list again after it changed:`,
-        error,
-      ),
-    );
+    if (inFlight.has(kind)) overtaken.add(kind);
   }
 
   function reset() {
