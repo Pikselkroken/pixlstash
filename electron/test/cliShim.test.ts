@@ -235,6 +235,25 @@ describe('shimScript — the Windows .cmd', () => {
     assert.ok(!/[^\r]\n/.test(script()), 'a bare LF is read inconsistently by cmd');
   });
 
+  it('switches the console to UTF-8 around a path cmd could not read otherwise', () => {
+    // cmd reads the file in the console's code page, where the UTF-8 bytes of
+    // these letters spell some other folder.
+    const lines = shimScript('C:\\Users\\Jørn\\python.exe', 'C:\\Users\\Дом\\hub.db').split('\r\n');
+    const at = lines.findIndex((line) => line.includes('python.exe'));
+    const firstLetter = lines.findIndex((line) => /[^\x20-\x7e]/.test(line));
+    assert.equal(firstLetter, at, 'nothing before the switch may need it');
+    assert.equal(lines[at - 1], 'chcp 65001 >nul');
+    // The code page outlives the batch file, and putting it back must not cost
+    // the caller the exit status.
+    assert.deepEqual(lines.slice(at + 1), [
+      'set "PIXLSTASH_EXIT=%ERRORLEVEL%"',
+      'chcp %PIXLSTASH_CODE_PAGE% >nul',
+      'exit /b %PIXLSTASH_EXIT%',
+      '',
+    ]);
+    assert.ok(!script().includes('chcp'), 'a plain path needs no switch');
+  });
+
   it('a percent in a path cannot start a batch expansion', () => {
     const s = shimScript('C:\\100%\\python.exe', 'C:\\hub.db');
     assert.match(s, /"C:\\100%%\\python\.exe"/);
@@ -315,11 +334,14 @@ describe('pathWith / pathWithout — editing the user PATH', () => {
 describe('syncUserPath — ownership of the Windows PATH entry', () => {
   const dir = 'C:\\Users\\me\\AppData\\Local\\PixlStash\\bin';
   const spawnSync = childProcess.spawnSync;
+  // reg.exe replaces letters its console's code page lacks with a plain `?`, so
+  // the read has to come from a console that was switched to UTF-8 first.
+  const query = ['/d', '/s', '/c', '"chcp 65001 >nul && reg query HKCU\\Environment"'];
 
   function withRegOutput(output: string, run: (calls: string[][]) => void): void {
     const calls: string[][] = [];
     childProcess.spawnSync = ((command, args) => {
-      assert.equal(command, 'reg');
+      assert.equal(command, calls.length === 0 ? 'cmd' : 'reg');
       calls.push(args as string[]);
       return { status: 0, stdout: calls.length === 1 ? output : '', stderr: '' } as ReturnType<typeof spawnSync>;
     }) as typeof childProcess.spawnSync;
@@ -334,7 +356,7 @@ describe('syncUserPath — ownership of the Windows PATH entry', () => {
     withRegOutput(`    PixlStashCliPath    REG_SZ    ${dir}\r\n`, (calls) => {
       assert.equal(syncUserPath(false, dir, 'win32'), false);
       assert.deepEqual(calls, [
-        ['query', 'HKCU\\Environment'],
+        query,
         ['delete', 'HKCU\\Environment', '/v', 'PixlStashCliPath', '/f'],
       ]);
     });
@@ -343,7 +365,35 @@ describe('syncUserPath — ownership of the Windows PATH entry', () => {
   it('reports a pre-existing PATH entry as reachable without claiming or removing it', () => {
     withRegOutput(`    Path    REG_SZ    C:\\Windows;${dir}\r\n`, (calls) => {
       assert.equal(syncUserPath(false, dir, 'win32'), true);
-      assert.deepEqual(calls, [['query', 'HKCU\\Environment']]);
+      assert.deepEqual(calls, [query]);
+    });
+  });
+
+  it('adds and removes our entry in a PATH with letters outside ASCII, keeping every letter', () => {
+    const theirs = '%USERPROFILE%\\bin;D:\\Программы;C:\\Łódź';
+    const ours = 'C:\\Users\\Jørn\\AppData\\Local\\PixlStash\\bin';
+    const key = 'HKCU\\Environment';
+    withRegOutput(`    Path    REG_EXPAND_SZ    ${theirs}\r\n`, (calls) => {
+      assert.equal(syncUserPath(true, ours, 'win32'), true);
+      assert.deepEqual(calls.slice(1), [
+        ['add', key, '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', `${theirs};${ours}`, '/f'],
+        ['add', key, '/v', 'PixlStashCliPath', '/t', 'REG_SZ', '/d', ours, '/f'],
+      ]);
+    });
+    const added = `    Path    REG_EXPAND_SZ    ${theirs};${ours}\r\n    PixlStashCliPath    REG_SZ    ${ours}\r\n`;
+    withRegOutput(added, (calls) => {
+      assert.equal(syncUserPath(false, ours, 'win32'), false);
+      assert.deepEqual(calls.slice(1), [
+        ['add', key, '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', theirs, '/f'],
+        ['delete', key, '/v', 'PixlStashCliPath', '/f'],
+      ]);
+    });
+  });
+
+  it('touches nothing when the PATH still did not decode', () => {
+    withRegOutput('    Path    REG_SZ    C:\\J\ufffdrn\r\n', (calls) => {
+      assert.equal(syncUserPath(true, dir, 'win32'), false);
+      assert.deepEqual(calls, [query]);
     });
   });
 });
