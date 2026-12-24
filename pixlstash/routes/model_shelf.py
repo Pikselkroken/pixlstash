@@ -101,7 +101,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.pixl_logging import get_logger
-from pixlstash.routes._helpers import content_disposition
+from pixlstash.routes._helpers import content_disposition, shelf_slot
 from pixlstash.services.comfyui_service import probe_comfyui
 from pixlstash.services.model_kind_suggestions import (
     REFILEABLE_KINDS,
@@ -2923,7 +2923,9 @@ def create_router(server) -> APIRouter:
             "the curation for a drive that is merely unplugged. Ids that fail "
             "the gate come back under `refused` with a reason rather than "
             "failing the call, because a selection is made against a list that "
-            "may be seconds old."
+            "may be seconds old.\n\n"
+            "A 409 while a move, an import or a delete is running: the import may "
+            "be filling the stack one of these models is in."
         ),
         tags=["model_shelf"],
         response_model=ModelForgetResponse,
@@ -2933,7 +2935,8 @@ def create_router(server) -> APIRouter:
         payload: ModelForgetRequest = Body(...),
     ):
         server.auth.ensure_secure_when_required(request)
-        forgotten, refused = forget_models(server.hub, payload.ids)
+        with shelf_slot():
+            forgotten, refused = forget_models(server.hub, payload.ids)
         logger.info(
             "Shelf forgot %d model(s); %d refused.", len(forgotten), len(refused)
         )

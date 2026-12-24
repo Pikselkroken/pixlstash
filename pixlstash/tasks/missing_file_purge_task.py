@@ -13,6 +13,7 @@ from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 from pixlstash.utils.sql_chunking import chunked
 
 logger = get_logger(__name__)
@@ -403,7 +404,7 @@ class MissingFilePurgeTask(BaseTask):
         Returns:
             The ids of the rows deleted.
         """
-        purged: list[int] = []
+        doomed: list[Picture] = []
         now = datetime.now(timezone.utc)
         locked = locked_picture_ids(session, [pic.id for pic in pictures])
         if locked:
@@ -457,8 +458,11 @@ class MissingFilePurgeTask(BaseTask):
                     session.add(already_logged)
 
             if db_pic is not None:
-                session.delete(db_pic)
-                purged.append(int(pic.id))
+                doomed.append(db_pic)
 
+        purged = [int(pic.id) for pic in doomed]
+        clear_links_to_source_pictures(session, purged)
+        for db_pic in doomed:
+            session.delete(db_pic)
         session.commit()
         return purged

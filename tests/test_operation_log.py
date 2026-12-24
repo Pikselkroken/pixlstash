@@ -784,6 +784,102 @@ def test_bulk_rating_is_one_operation_over_many_targets(client, server):
     assert operations[0]["target_count"] == 3
 
 
+@contextmanager
+def _pairs_past_the_variable_limit(server):
+    """Seed 250 two-picture stacks and cap SQLite at 200 values per query.
+
+    SQLite's default limit is 32766, so the cap stands in for seeding that many
+    pictures. The planner and runner are stopped while the rows exist, because
+    the pictures have no files. Yields ``[(cover_id, member_id), ...]``.
+    """
+    vault = server.vault
+    first, pairs = 5_000_001, 250
+    covers = range(first, first + pairs)
+    seeded = [(cover, cover + pairs) for cover in covers]
+
+    def _seed(session):
+        session.add_all(PictureStack(id=cover) for cover in covers)
+        session.flush()
+        for pair in seeded:
+            for position, pid in enumerate(pair):
+                session.add(
+                    Picture(
+                        id=pid,
+                        file_path=f"missing-{pid}.png",
+                        stack_id=pair[0],
+                        stack_position=position,
+                    )
+                )
+        session.commit()
+
+    def _remove(session):
+        session.exec(delete(Operation))
+        session.exec(delete(Picture).where(Picture.id >= first))
+        session.exec(delete(PictureStack).where(PictureStack.id >= first))
+        session.commit()
+
+    def _cap(dbapi_connection, _record):
+        dbapi_connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 200)
+
+    engine = vault.db._engine
+    vault._work_planner.stop()
+    vault._task_runner.stop()
+    try:
+        vault.db.run_task(_seed)
+        event.listen(engine, "connect", _cap)
+        engine.dispose()
+        try:
+            yield seeded
+        finally:
+            event.remove(engine, "connect", _cap)
+            engine.dispose()
+            vault.db.run_task(_remove)
+    finally:
+        vault._task_runner.start()
+        vault._work_planner.start()
+
+
+def test_rating_and_hearting_reach_past_the_bound_variable_limit(client, server):
+    """More pictures than SQLite binds per query are rated and hearted."""
+    with _pairs_past_the_variable_limit(server) as pairs:
+        members = [member for _, member in pairs]
+        # Both ratings go to more pictures than one query can name.
+        scores = {cover: 2 for cover, _ in pairs} | dict.fromkeys(members, 5)
+
+        def stored():
+            return server.vault.db.run_task(
+                lambda session: {
+                    int(pid): (score, position)
+                    for pid, score, position in session.exec(
+                        select(Picture.id, Picture.score, Picture.stack_position).where(
+                            Picture.id >= pairs[0][0]
+                        )
+                    ).all()
+                }
+            )
+
+        before = stored()
+        resp = client.post(
+            f"{API}/pictures/apply-scores",
+            json={"scores": scores, "only_unscored": False},
+        )
+        assert resp.status_code == 200, resp.text
+        assert {pid: score for pid, (score, _) in stored().items()} == scores
+        assert client.post(f"{API}/operations/undo").status_code == 200
+        assert stored() == before
+
+        resp = client.post(
+            f"{API}/pictures/favourite",
+            json={"picture_ids": members, "favourite": True},
+        )
+        assert resp.status_code == 200, resp.text
+        assert sorted(resp.json()["updated_ids"]) == members
+        # A hearted picture leads its stack.
+        assert {pid for pid, (_, position) in stored().items() if position == 0} == set(
+            members
+        )
+
+
 def test_set_membership_is_recorded_and_undone(client, server):
     """The membership facet, end to end through the real endpoints."""
     picture_id = _upload(client)
