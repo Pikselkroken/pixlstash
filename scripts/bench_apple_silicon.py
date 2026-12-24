@@ -391,17 +391,25 @@ def _child(args, work: Path, kind: str, **params) -> dict:
     with open(work / "child.log", "w") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
         timed_out = False
-        while process.poll() is None:
-            if time.perf_counter() - started > args.child_timeout:
-                process.kill()
-                process.wait()
-                timed_out = True
-                break
-            pressure = max(pressure, _pressure_level() or 0)
-            swap = _swap_used_mb()
-            if swap is not None and (swap_max is None or swap > swap_max):
-                swap_max = swap
-            time.sleep(0.5)
+        try:
+            while process.poll() is None:
+                if time.perf_counter() - started > args.child_timeout:
+                    process.kill()
+                    process.wait()
+                    timed_out = True
+                    break
+                pressure = max(pressure, _pressure_level() or 0)
+                swap = _swap_used_mb()
+                if swap is not None and (swap_max is None or swap > swap_max):
+                    swap_max = swap
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            # Ctrl+C reaches the child too, but a child inside CoreML's
+            # compiler only sees it when the native call returns, which can
+            # be many minutes. Kill it, so it does not keep compiling.
+            process.kill()
+            process.wait()
+            raise
     if timed_out:
         data = {"error": f"timed out after {args.child_timeout:.0f} s; stopped"}
     else:
