@@ -268,7 +268,9 @@ def test_a_redirect_from_cloud_is_not_followed_with_the_key(cloud):
 # ── A run ────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("job_id", [None, "", "../jobs", "a b", f"{KEY} "])
+@pytest.mark.parametrize(
+    "job_id", [None, "", "../jobs", "a b", f"{KEY} ", KEY, f"job-{KEY}"]
+)
 def test_a_run_or_picture_without_a_usable_id_is_refused(
     cloud, tmp_path, caplog, job_id
 ):
@@ -287,6 +289,18 @@ def test_a_run_or_picture_without_a_usable_id_is_refused(
     assert "started the run but did not name it" in run.value.detail
     assert "unusable id" in caplog.text
     assert KEY not in caplog.text + run.value.detail + picture.value.detail
+
+
+def test_a_file_or_a_state_with_the_key_in_it_is_not_repeated(cloud, caplog):
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = _job(f"new-{KEY}")
+    assert comfy_cloud.history("job-1")[0] == {}
+    assert "unknown state" in caplog.text
+    asked = len(cloud.asked)
+    with pytest.raises(HTTPException) as refused:
+        comfy_cloud.download(f"asset-{KEY}")
+    assert refused.value.status_code == 404
+    assert len(cloud.asked) == asked
+    assert KEY not in caplog.text
 
 
 def test_a_run_uploads_submits_waits_and_collects(cloud, tmp_path):

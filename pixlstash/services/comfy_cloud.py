@@ -628,6 +628,13 @@ def take_in_model(
 # ── A run ────────────────────────────────────────────────────────────────────
 
 
+def _is_id(value: str) -> bool:
+    """Whether *value* can name a job or a file: it goes into a request's path,
+    the log and the run's record, so never with the key in it."""
+    key = read_key()
+    return _ID_RE.fullmatch(value) is not None and not (key and key in value)
+
+
 def upload(file_path: str, name: str, mime_type: str) -> str:
     """Upload one picture; the name to write into a graph for it."""
     try:
@@ -650,7 +657,7 @@ def upload(file_path: str, name: str, mime_type: str) -> str:
     except CloudRefused as exc:
         raise _as_http(exc) from exc
     asset_id = str(answer.get("id") or "")
-    if not _ID_RE.fullmatch(asset_id):
+    if not _is_id(asset_id):
         logger.warning(
             "Comfy Cloud named an uploaded picture with an unusable id of %d "
             "characters",
@@ -699,7 +706,7 @@ def submit(graph: dict) -> dict:
     except CloudRefused as exc:
         raise _as_http(exc) from exc
     job_id = str(job.get("id") or "")
-    if not _ID_RE.fullmatch(job_id):
+    if not _is_id(job_id):
         # Not quoted: these are Cloud's own words and could hold the key.
         logger.warning(
             "Comfy Cloud started a run under an unusable id of %d characters, "
@@ -778,7 +785,11 @@ def history(job_id: str) -> tuple[dict, dict]:
         said, messages = _failure(job)
     else:
         # A state from a newer Cloud: neither an ending nor a run to give up on.
-        logger.warning("Comfy Cloud job %s is in an unknown state: %r", job_id, status)
+        logger.warning(
+            "Comfy Cloud job %s is in an unknown state: %r",
+            job_id,
+            _quoted(str(status), read_key()),
+        )
         return {}, job
     outputs: dict[str, dict] = {}
     for output in job.get("outputs") or []:
@@ -849,7 +860,7 @@ def download(asset_id: str) -> bytes:
     Cloud answers with a signed address on its storage host. That host is asked
     without the key, over https only, and may not send us on.
     """
-    if not _ID_RE.fullmatch(asset_id):
+    if not _is_id(asset_id):
         # A file the graph names by path, which only a ComfyUI of one's own has.
         raise HTTPException(
             status_code=404, detail="Comfy Cloud has no such file to fetch."
