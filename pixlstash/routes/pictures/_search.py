@@ -36,6 +36,7 @@ from pixlstash.utils.query.predicate_filter import (
     is_truthy_flag,
     numeric_id,
 )
+from pixlstash.utils.watermark import request_requires_metadata_strip
 
 from ._helpers import (
     MAX_LISTING_PAGINATION,
@@ -569,6 +570,7 @@ def find_pictures_by_text(
             query,
             words,
             **search_arguments,
+            match_prompts=not request_requires_metadata_strip(request),
             offset=semantic_offset,
             limit=semantic_limit,
             threshold=threshold,
