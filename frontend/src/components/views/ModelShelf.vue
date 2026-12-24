@@ -1539,7 +1539,7 @@ const { confirm } = useConfirm();
  * net, and it names what is destroyed rather than what is clicked.
  */
 async function confirmForget() {
-  const forgettable = store.selectedRows.filter(
+  const forgettable = store.selectedModels.filter(
     (row) => row.locState === "missing" || row.locState === "forgotten",
   );
   if (!forgettable.length) return;
@@ -2805,7 +2805,7 @@ async function onIconChosen(event) {
  * will actually destroy.
  */
 async function confirmClearIcons() {
-  const withIcons = store.selectedRows.filter((row) => row.icon_sha256);
+  const withIcons = store.selectedModels.filter((row) => row.icon_sha256);
   if (!withIcons.length) return;
   if (withIcons.length > 1) {
     const ok = await confirm({
