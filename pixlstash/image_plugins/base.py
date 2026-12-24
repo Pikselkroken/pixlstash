@@ -26,6 +26,7 @@ logger = get_logger(__name__)
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[dict[str, Any]], None]
+NoticeCallback = Callable[[dict[str, Any]], None]
 
 # Container/codec pairs tried in order when opening the output writer. Which of
 # these OpenCV can actually open depends on how the local build was compiled, so
@@ -47,6 +48,9 @@ _WEBM_WRITER_CANDIDATES = [
     (".mp4", "H264"),
     (".mp4", "mp4v"),
 ]
+
+# The values ``ImagePlugin.transparency`` may take; see its docstring.
+TRANSPARENCY_MODES = frozenset({"", "restore", "rgba"})
 
 
 class ImagePlugin(ABC):
@@ -88,6 +92,20 @@ class ImagePlugin(ABC):
             were, at the same size (it draws on them, never moves them). The
             service then gives a new output a copy of the input's face rows,
             people included, at once, instead of detecting them again.
+        transparency: What happens to a picture's transparency. ``""`` (the
+            default) hands ``run`` an RGB image, so the output is opaque.
+            ``"restore"`` also hands ``run`` RGB, and the service puts the
+            source's alpha back on each output of the input's size: for a
+            filter that changes colours and never moves a pixel.
+            ``"rgba"`` hands ``run`` an RGBA image when the source has
+            transparency, for a plugin that moves pixels (crop, scale,
+            rotate) and so must carry the alpha itself.
+        reports_notices: Whether ``run`` and ``run_video`` take a
+            ``notice_callback`` keyword. A notice is for a run that worked but
+            left something out, such as the sound of a video: the person is
+            told, and the output still counts as a success. Report one with
+            ``self.report_notice``. False (the default) leaves the call
+            exactly as it was.
     """
 
     name: str = ""
@@ -102,6 +120,8 @@ class ImagePlugin(ABC):
     supports_videos: bool = False
     needs_picture_context: bool = False
     keeps_faces: bool = False
+    transparency: str = ""
+    reports_notices: bool = False
 
     def plugin_schema(self) -> dict[str, Any]:
         """Return the JSON-serialisable metadata dict for this plugin.
@@ -115,8 +135,9 @@ class ImagePlugin(ABC):
             ``supports_videos``, and ``parameters``.
 
         Raises:
-            TypeError: If ``models`` is not a list of dicts. The registry
-                probes this at load, so the plugin is refused with the message
+            TypeError: If ``models`` is not a list of dicts, or
+                ``transparency`` is not one of ``TRANSPARENCY_MODES``. The
+                registry probes this at load, so the plugin is refused with the message
                 below rather than the shape reaching a caller.
         """
         models = self.models or []
@@ -127,6 +148,11 @@ class ImagePlugin(ABC):
                 f"{type(self).__name__}.models must be a list of "
                 "{'name': ..., 'license': ...} dicts - one entry per model, "
                 "a list even when there is only one"
+            )
+        if self.transparency not in TRANSPARENCY_MODES:
+            raise TypeError(
+                f"{type(self).__name__}.transparency must be one of "
+                f"{sorted(TRANSPARENCY_MODES)}, not {self.transparency!r}"
             )
         return {
             "name": self.name,
@@ -320,6 +346,35 @@ class ImagePlugin(ABC):
         if details:
             payload["details"] = details
         error_callback(payload)
+
+    def report_notice(
+        self,
+        notice_callback: NoticeCallback | None,
+        *,
+        message: str,
+        index: int | None = None,
+    ) -> None:
+        """Tell the person about something a successful run left out.
+
+        Unlike ``report_error``, a notice does not mark the output as failed:
+        the output is kept and counts as done. Write *message* as a plain
+        sentence the person reads as it is, for example "No ffmpeg on this
+        install, so the filtered video has no sound." The same message is
+        shown once per run, however many times it is reported.
+
+        Does nothing if ``notice_callback`` is ``None``.
+
+        Args:
+            notice_callback: Callback to invoke, or ``None``.
+            message: The sentence shown to the person.
+            index: Zero-based index of the image it is about, if it is about one.
+        """
+        if notice_callback is None:
+            return
+        payload: dict[str, Any] = {"plugin": self.name, "message": message}
+        if index is not None:
+            payload["index"] = index
+        notice_callback(payload)
 
     def transform_video(
         self,

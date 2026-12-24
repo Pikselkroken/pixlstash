@@ -1,17 +1,28 @@
 import threading
+import time
 from typing import Callable
 
 from sqlmodel import Session, select
 from sqlalchemy.orm import selectinload
 
 from pixlstash.db_models import Picture
+from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.scope_table import without_ids
+from pixlstash.utils.vram_utils import is_vram_oom
 
+from .base_task import TaskCancelledError
 from .base_task_finder import BaseTaskFinder
 from .device_release_task import DeviceReleaseTask
 from .face_extraction_task import FaceExtractionTask
 
+logger = get_logger(__name__)
+
 FACE_EXTRACTION_BATCH_LIMIT = 100
+
+# How long a failed face task (the face model not loading, most likely: a bad
+# picture is caught inside the task) pauses face work, so the load is not
+# tried again on every planner sweep.
+RETRY_AFTER_FAILURE_S = 600.0
 
 
 class MissingFaceExtractionFinder(BaseTaskFinder):
@@ -21,6 +32,7 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         super().__init__()
         self._db = database
         self._engine_getter = engine_getter
+        self._paused_until = 0.0
 
     def finder_name(self) -> str:
         return "MissingFaceExtractionFinder"
@@ -38,7 +50,7 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
 
     def find_task(self):
         engine = self._engine_getter()
-        if engine is None:
+        if engine is None or time.monotonic() < self._paused_until:
             return None
 
         # Fetch more than one task's worth, and exclude undecodable pictures at
@@ -82,7 +94,23 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         queued behind another stage's write. So the release rides the write
         futures: immediately when there are none or they are done, otherwise
         from the last future's completion callback on the writer thread.
+
+        A failed task pauses face work: one undecodable picture is caught
+        inside the task, so a failure means the face model did not load, and
+        handing the same batch out again would only load it again. A stop to
+        make room on the GPU, or a GPU that was full for a moment, is no pause.
         """
+        if (
+            error is not None
+            and not isinstance(error, TaskCancelledError)
+            and not is_vram_oom(error)
+        ):
+            self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
+            logger.warning(
+                "Face detection failed (%s); pausing it for %d s.",
+                error,
+                RETRY_AFTER_FAILURE_S,
+            )
         pending = [f for f in getattr(task, "pending_writes", []) if not f.done()]
         if not pending:
             super().on_task_complete(task, error)

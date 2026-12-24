@@ -17,8 +17,10 @@ classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 import codecs
 import os
 import re
-import tempfile
+import shutil
+import stat
 import threading
+import uuid
 from collections import Counter
 from collections.abc import Collection
 
@@ -789,12 +791,54 @@ def write_sidecar(path: str, content: str, folder: str) -> float | None:
             "Could not read sidecar %s for compare (will rewrite): %s", path, exc
         )
 
-    dir_path = os.path.dirname(path)
+    # Not ``mkstemp``: its file is for this user only, and the caption would keep
+    # that mode, so no other user or container could read it.
+    tmp_path = os.path.join(os.path.dirname(path), f"{uuid.uuid4().hex}.tmp")
+    # A caption that is there keeps its permissions. A new one, or one that
+    # replaces a link, gets those of any new file.
+    keep = os.name == "posix" and os.path.isfile(path) and not os.path.islink(path)
+    # Private until it has them, so nobody reads a private caption meanwhile.
+    create_mode = 0o600 if keep else 0o666
     try:
-        fd, tmp_path = tempfile.mkstemp(dir=dir_path, suffix=".tmp")
+        fh = open(
+            tmp_path,
+            "x",
+            encoding="utf-8",
+            opener=lambda name, flags: os.open(name, flags, create_mode),
+        )
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            with fh:
                 fh.write(content)
+            if keep:
+                same_group = True
+                try:
+                    # Its group first: the mode says what that group may do.
+                    os.chown(tmp_path, -1, os.stat(path).st_gid)
+                except OSError as exc:
+                    # Only a member may give a file to a group.
+                    same_group = False
+                    logger.warning(
+                        "Could not keep the group of caption file %s: %s", path, exc
+                    )
+                try:
+                    if same_group:
+                        # The mode, and on Linux the access list with it.
+                        shutil.copystat(path, tmp_path)
+                    else:
+                        # To the group it is in now, the old file gave only what
+                        # it gave everyone.
+                        mode = stat.S_IMODE(os.stat(path).st_mode)
+                        os.chmod(tmp_path, mode & ~0o070 | (mode & 0o007) << 3)
+                except OSError as exc:
+                    # Some network and FAT drives refuse it. The text matters
+                    # more than the mode, so the write goes on.
+                    logger.warning(
+                        "Could not keep the permissions of caption file %s: %s",
+                        path,
+                        exc,
+                    )
+                # ``copystat`` copies the old modification time too.
+                os.utime(tmp_path)
             replace_file(tmp_path, path)
         except Exception:
             try:

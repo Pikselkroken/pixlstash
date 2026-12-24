@@ -12,6 +12,7 @@ Scope enforcement for these mutations is handled by
 if any targeted picture falls outside a scoped token's grant (BOLA guard).
 """
 
+from functools import cache
 from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -30,6 +31,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
+from pixlstash.services.face_clusters import comparable_faces
 from pixlstash.services.project_membership_service import (
     character_project_ids,
     reconcile_entity_projects_change,
@@ -284,6 +286,20 @@ def create_router(server) -> APIRouter:
                     session, character_id
                 )
 
+                @cache
+                def references_of(pack):
+                    # Selected per pack, so that faces of another pack take no
+                    # place among the few references chosen.
+                    return comparable_faces(
+                        select_reference_faces_for_character(
+                            session, character_id, model_pack=pack
+                        ),
+                        pack,
+                    )
+
+                def bootstrap_references_of(pack):
+                    return comparable_faces(bootstrap_refs, pack)
+
                 def face_area(face):
                     try:
                         return (face.width or 0) * (face.height or 0)
@@ -292,21 +308,30 @@ def create_router(server) -> APIRouter:
                         # as zero area; 0 IS the answer, not an error.
                         return 0
 
-                def pick_best_face(faces, comparison_faces):
+                def pick_best_face(faces, comparison_faces_of):
                     """Select the face to assign from one picture's real faces.
 
                     With a comparison set, rank by likeness to it (area breaks
                     ties); without one, or when no face has features, fall back
                     to the largest face. This is the long-standing selection
                     rule, shared by the reference-faces path and the bootstrap
-                    path below.
+                    path below. ``comparison_faces_of(pack)`` gives the faces
+                    to compare a face of that model pack with (embeddings of
+                    two packs are not comparable); with none it scores 0.
                     """
-                    if comparison_faces:
+                    if comparison_faces_of:
                         faces_with_features = [f for f in faces if f.features]
                         if faces_with_features:
-                            likeness_map = compute_character_likeness_for_faces(
-                                comparison_faces, faces_with_features
-                            )
+                            likeness_map = {}
+                            for pack in {f.model_pack for f in faces_with_features}:
+                                likeness_map |= compute_character_likeness_for_faces(
+                                    comparison_faces_of(pack),
+                                    [
+                                        f
+                                        for f in faces_with_features
+                                        if f.model_pack == pack
+                                    ],
+                                )
                             return max(
                                 faces_with_features,
                                 key=lambda f: (
@@ -353,7 +378,9 @@ def create_router(server) -> APIRouter:
                         deferred_multi_face.append((pic_id, faces))
                         continue
 
-                    best_face = pick_best_face(faces, reference_faces)
+                    best_face = pick_best_face(
+                        faces, references_of if reference_faces else None
+                    )
                     record_face(best_face)
                     if not reference_faces and best_face.features:
                         bootstrap_refs.append(best_face)
@@ -380,7 +407,12 @@ def create_router(server) -> APIRouter:
                             deferred_pic_ids,
                         )
                     for pic_id, faces in deferred_multi_face:
-                        record_face(pick_best_face(faces, bootstrap_refs))
+                        record_face(
+                            pick_best_face(
+                                faces,
+                                bootstrap_references_of if bootstrap_refs else None,
+                            )
+                        )
             if face_ids:
                 for face_id in face_ids:
                     face = session.get(Face, face_id)

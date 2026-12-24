@@ -227,7 +227,12 @@ def main() -> None:
             f"\nAbout to PERMANENTLY delete {len(orphans)} file(s) "
             f"({_human_bytes(total_bytes)}). This cannot be undone."
         )
-        if input("Type 'yes' to continue: ").strip().lower() != "yes":
+        try:
+            answer = input("Type 'yes' to continue: ")
+        except EOFError:
+            print("\nNo answer could be read.")
+            answer = ""
+        if answer.strip().lower() != "yes":
             print("Aborted; nothing deleted.")
             return
         removed = 0

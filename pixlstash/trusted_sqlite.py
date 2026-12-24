@@ -1334,7 +1334,7 @@ def _build_private_acl(
 
 
 def _private_security_attributes(
-    path: str, *, is_directory: bool
+    path: str, *, is_directory: bool, strict: bool = False
 ) -> tuple[_SecurityAttributes | None, list]:
     """``SECURITY_ATTRIBUTES`` carrying the protected owner-only DACL, for *path*.
 
@@ -1343,6 +1343,10 @@ def _private_security_attributes(
     built - logged as a WARNING with the path and the Windows error, and the
     object is created with the permissions its folder hands down. The second
     element keeps the ACL and descriptor buffers alive for the create call.
+
+    Raises:
+        PermissionError: *strict* and the descriptor could not be built on a
+            volume that keeps permissions. Nothing has been created yet.
     """
     api = _win32()
     try:
@@ -1375,6 +1379,18 @@ def _private_security_attributes(
                 _win_error("SetSecurityDescriptorControl", ctypes.get_last_error())
             )
     except _UnverifiableWindowsAcl as exc:
+        if strict:
+            logger.error(
+                "Could not prepare an owner-only permission list for %s (%s); "
+                "refusing to create it with the permissions of its folder.",
+                path,
+                exc.reason,
+            )
+            raise PermissionError(
+                errno.EACCES,
+                f"Could not make the file private to this account ({exc.reason})",
+                path,
+            ) from exc
         logger.warning(
             "Could not prepare an owner-only permission list for %s (%s); "
             "creating it with the permissions inherited from its folder.",
@@ -1432,7 +1448,7 @@ def _safe_resolved_path(path: str) -> str:
     return matched.group(0)
 
 
-def create_private_file(path: str, *, mode: int = 0o600) -> int:
+def create_private_file(path: str, *, mode: int = 0o600, strict: bool = False) -> int:
     """Create *path* for this account only and return a read/write descriptor.
 
     Exclusive and never through a link: an existing entry, a dangling symlink
@@ -1441,18 +1457,26 @@ def create_private_file(path: str, *, mode: int = 0o600) -> int:
     created by ``CreateFileW`` with ``CREATE_NEW`` and
     ``FILE_FLAG_OPEN_REPARSE_POINT``, already carrying the protected owner-only
     DACL, so there is no instant at which it has its folder's permissions.
+
+    When that DACL cannot be built, the file is created with its folder's
+    permissions and a warning is logged, unless *strict*: then nothing is
+    created and ``PermissionError`` is raised. Use *strict* for a file that
+    carries credentials, such as a backup or a staged hub. A volume that keeps
+    no permissions at all (FAT32, exFAT) is not refused either way.
     """
     safe = _safe_resolved_path(path)
     if os.name != "nt":
         flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         return os.open(safe, flags, mode)
-    return _windows_create_private_file(safe)
+    return _windows_create_private_file(safe, strict=strict)
 
 
-def _windows_create_private_file(path: str) -> int:
+def _windows_create_private_file(path: str, *, strict: bool = False) -> int:
     """The Windows half of :func:`create_private_file`."""
     api = _win32()
-    attributes, _keep_alive = _private_security_attributes(path, is_directory=False)
+    attributes, _keep_alive = _private_security_attributes(
+        path, is_directory=False, strict=strict
+    )
     handle = api.CreateFileW(
         path,
         _GENERIC_READ | _GENERIC_WRITE,
@@ -1477,13 +1501,13 @@ def _windows_create_private_file(path: str) -> int:
 
 
 def create_private_temp_file(
-    directory: str, *, prefix: str, suffix: str
+    directory: str, *, prefix: str, suffix: str, strict: bool = False
 ) -> tuple[int, str]:
     """``tempfile.mkstemp`` in *directory*, created by :func:`create_private_file`."""
     for _attempt in range(100):
         path = os.path.join(directory, f"{prefix}{secrets.token_hex(8)}{suffix}")
         try:
-            return create_private_file(path), path
+            return create_private_file(path, strict=strict), path
         except FileExistsError:
             continue
     raise FileExistsError(
