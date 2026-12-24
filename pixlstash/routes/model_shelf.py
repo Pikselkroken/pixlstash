@@ -175,7 +175,7 @@ from pixlstash.utils.adapter_header import (
     FILE_UPSCALER,
     FILE_VAE,
 )
-from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.host_open import show_in_file_manager
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.known_base_models import (
     SOURCE_CIVITAI,
@@ -3468,13 +3468,12 @@ def create_router(server) -> APIRouter:
         "/models/{model_id}/open-location",
         summary="Open a model's folder in the host file manager",
         description=(
-            "Opens the folder holding a `present` copy of the model in the "
-            "file manager of the machine PixlStash runs on - the same gesture "
+            "Shows a `present` copy of the model, selected in its folder, in "
+            "the file manager of the machine PixlStash runs on - the same gesture "
             "as `POST /pictures/{id}/open-location`, and the same red line: it "
             "drives the server's own shell, so it is `LOOPBACK_OWNER_ONLY` "
             "(§16.3.1) and no configuration flag loosens it.\n\n"
-            "The folder rather than the file, because that is what every "
-            "platform can be asked for in one call. The copy is chosen exactly "
+            "The copy is chosen exactly "
             "as `GET /adapters/{sha256}/file` chooses one - the first "
             "`present` copy that is really on disk, through the same "
             "`_present_copy` - so a model whose only copies are `missing` or "
@@ -3503,7 +3502,7 @@ def create_router(server) -> APIRouter:
                     "on this machine right now."
                 ),
             )
-        if not open_in_file_manager(os.path.dirname(path)):
+        if not show_in_file_manager(path):
             # Named rather than swallowed: the usual cause is a headless or
             # containerised server, which has no file manager at all, and the
             # caller's only other clue would be a click that did nothing.

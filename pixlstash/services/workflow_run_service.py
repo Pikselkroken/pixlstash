@@ -66,7 +66,9 @@ from pixlstash.services.workflow_hash import (
     structural_document,
 )
 from pixlstash.services.workflow_identity import (
+    DECLARED_TYPE_KEY,
     UPSCALE,
+    declared_workflow_type,
     intermediate_saves,
     model_fix_kind,
     node_addresses,
@@ -753,10 +755,27 @@ class Source:
     # A document's own :data:`INPUT_HINTS`, which the sanitised graph has lost
     # too: where a shipped graph that builds its prompt takes typed words.
     hints: dict = field(default_factory=dict)
+    # The type a document declares (``declared_workflow_type``), lost with the
+    # rest: a face detailer's nodes alone read as inpainting.
+    declared_type: Optional[str] = None
     # The version of a manual workflow's document this graph is
     # (`hub/workflow_versions.py`), recorded on the pictures its run makes.
     # None for every other source.
     workflow_version: Optional[int] = None
+
+    def document_keys(self, *, retyped: bool = False) -> dict:
+        """The document's own keys, to store beside a graph edited from this one.
+
+        ``graph`` has lost them, and a workflow stored without them takes its
+        pictures and typed words elsewhere. *retyped* is a copy made for
+        another operation, which is no longer the type the document declared.
+        """
+        keys = dict(self.hints)
+        if self.bindings is not None:
+            keys[BINDINGS_KEY] = self.bindings
+        if self.declared_type and not retyped:
+            keys[DECLARED_TYPE_KEY] = self.declared_type
+        return keys
 
 
 @dataclass
@@ -886,6 +905,7 @@ def resolve_source(
             FROM_EDIT,
             bindings=bindings if isinstance(bindings, list) else None,
             hints=_input_hints(edited_document),
+            declared_type=declared_workflow_type(edited_document),
         ), None
     ui_only = False
     if file_document:
@@ -897,6 +917,7 @@ def resolve_source(
                 FROM_FILE,
                 bindings=bindings if isinstance(bindings, list) else None,
                 hints=_input_hints(file_document),
+                declared_type=declared_workflow_type(file_document),
             ), None
         ui_only = True
         logger.info(
