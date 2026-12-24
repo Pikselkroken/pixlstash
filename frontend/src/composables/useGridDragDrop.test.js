@@ -26,6 +26,8 @@ import {
   unreadableDropReporter,
 } from "../utils/media.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
+import { useProjectStore } from "../stores/useProjectStore";
+import { useSelectionStore } from "../stores/useSelectionStore";
 import { useGridDragDrop } from "./useGridDragDrop.js";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -330,6 +332,25 @@ describe("a grid drop with items that could not be read", () => {
     expect(unreadableNotices().map((n) => [n.text, n.count])).toEqual([
       ["1 item could not be read and was skipped", 1],
     ]);
+  });
+
+  it("imports into the view it was dropped on, though that view is left during the read", async () => {
+    const selection = useSelectionStore();
+    const project = useProjectStore();
+    selection.selectedSet = 5;
+    project.selectedProjectId = 3;
+    const startImport = vi.fn();
+    const importer = ref({ startImport });
+    const done = grid([1, 2], importer).handleGridDrop(folderDrop());
+    selection.selectedSet = 6;
+    project.selectedProjectId = null;
+    importer.value = null;
+    await done;
+    expect(startImport).toHaveBeenCalledTimes(1);
+    expect(startImport.mock.calls[0][1]).toMatchObject({
+      setId: 5,
+      projectId: 3,
+    });
   });
 
   it("does not say it again for a drop the window's handler already walked", async () => {
