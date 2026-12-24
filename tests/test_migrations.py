@@ -3049,7 +3049,7 @@ def test_0174_clears_what_was_read_from_a_16_bit_grey_picture_only():
                 )
                 insert_minimal_row(conn, "tag", picture_id=picture_id, tag="hill")
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0173_rescore_text_where_it_scored_zero'"
+                "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
             )
             conn.commit()
         with open(os.path.join(tmp, "damaged.png"), "wb") as handle:
@@ -3103,7 +3103,7 @@ def test_0174_does_not_open_a_picture_scored_as_having_colour():
                     conn, "quality", picture_id=picture_id, colorfulness=colour
                 )
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0173_rescore_text_where_it_scored_zero'"
+                "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
             )
             conn.commit()
 
