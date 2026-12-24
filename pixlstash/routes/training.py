@@ -2102,6 +2102,9 @@ def create_router(server) -> APIRouter:
             ) from exc
         except (TunableOverrideError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        # Kept with the run's other choices, so Retry can ask for them again.
+        caption_mode = payload.captions or presets.caption_mode(preset)
+        resolution["captions"] = caption_mode
 
         try:
             job = server.vault.training_service.enqueue(
@@ -2115,7 +2118,7 @@ def create_router(server) -> APIRouter:
                 locked=presets.to_patch(preset["locked"]),
                 resolution=resolution,
                 pins=pins,
-                caption_mode=payload.captions or presets.caption_mode(preset),
+                caption_mode=caption_mode,
                 quit_comfyui=payload.comfyui == "quit",
             )
         except ValueError as exc:
@@ -2492,7 +2495,9 @@ def create_router(server) -> APIRouter:
         os.close(fd)
         listed = []
         try:
-            with zipfile.ZipFile(zip_path, "w") as archive:
+            # A ZIP holds dates from 1980 to 2107. A file outside that range gets
+            # the nearest one instead of failing the download.
+            with zipfile.ZipFile(zip_path, "w", strict_timestamps=False) as archive:
                 for item in snapshot["items"]:
                     name = item["file_name"]
                     # The hub row may come from a restored backup, so the name

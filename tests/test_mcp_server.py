@@ -493,7 +493,7 @@ def test_the_desktop_window_address_is_used_without_remote_access(
     # The positive control: no recorded window, so the configured port.
     assert _resolved_url(monkeypatch, argv) == "http://127.0.0.1:8000"
 
-    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62811")
+    mcp_server.record_server_address(str(config), "http://127.0.0.1:62811")
     assert _resolved_url(monkeypatch, argv) == "http://127.0.0.1:62811"
 
     # An address the owner names still wins.
@@ -513,11 +513,11 @@ def test_the_desktop_window_is_followed_across_an_app_restart(tmp_path, monkeypa
     config = tmp_path / "server-config.json"
     config.write_text(json.dumps({"port": 8000}), encoding="utf-8")
     argv = ["--server-config", str(config)]
-    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62811")
+    mcp_server.record_server_address(str(config), "http://127.0.0.1:62811")
 
     used, fetch = _served_fetch(monkeypatch, argv)
     fetch("/pictures/count", {})
-    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62812")
+    mcp_server.record_server_address(str(config), "http://127.0.0.1:62812")
     fetch("/pictures/count", {})
     fetch("/pictures/count", {})
     assert used == ["http://127.0.0.1:62811", "http://127.0.0.1:62812"]
@@ -525,7 +525,7 @@ def test_the_desktop_window_is_followed_across_an_app_restart(tmp_path, monkeypa
     # An address the owner names is not swapped for the recorded one.
     monkeypatch.setenv("PIXLSTASH_URL", "http://example.test")
     used, fetch = _served_fetch(monkeypatch, argv)
-    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62813")
+    mcp_server.record_server_address(str(config), "http://127.0.0.1:62813")
     fetch("/pictures/count", {})
     assert used == ["http://example.test"]
 
@@ -537,12 +537,12 @@ def test_a_damaged_desktop_window_file_is_ignored_and_logged(
     monkeypatch.delenv("PIXLSTASH_URL", raising=False)
     config = tmp_path / "server-config.json"
     config.write_text(json.dumps({"port": 8000}), encoding="utf-8")
-    (tmp_path / mcp_server.DESKTOP_WINDOW_FILE).write_text(contents, encoding="utf-8")
+    (tmp_path / mcp_server.SERVER_ADDRESS_FILE).write_text(contents, encoding="utf-8")
 
     with caplog.at_level("WARNING"):
         url = _resolved_url(monkeypatch, ["--server-config", str(config)])
     assert url == "http://127.0.0.1:8000"
-    assert mcp_server.DESKTOP_WINDOW_FILE in caplog.text
+    assert mcp_server.SERVER_ADDRESS_FILE in caplog.text
 
 
 def test_membership_filters_reach_the_listing_as_query_params():

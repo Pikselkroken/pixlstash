@@ -555,13 +555,17 @@ export async function movePicturesToLibrary(pictureIds, libraryUuid, batchId) {
  *
  * @param {Array<number|string>} pictureIds
  * @param {string} direction - `"cw"`, `"ccw"` or `"180"`.
+ * @param {string} [batchId] - one gesture id shared across request chunks.
  * @returns {Promise<Object>} the response body.
  */
-export async function rotatePictures(pictureIds, direction) {
-  return unwrap(apiClient.post(`/pictures/rotate`, {
-    picture_ids: pictureIds,
-    direction,
-  }));
+export async function rotatePictures(pictureIds, direction, batchId) {
+  return unwrap(
+    apiClient.post(
+      `/pictures/rotate`,
+      { picture_ids: pictureIds, direction },
+      operationBatchHeaders(batchId),
+    ),
+  );
 }
 
 /**
@@ -1057,12 +1061,14 @@ export async function downloadPicture(
 ) {
   const ext = String(format || "").replace(/^\./, "").toLowerCase();
   if (!id || !ext) throw new Error("Picture id and format are required");
-  const query =
-    version === undefined || version === null
-      ? ""
-      : `?v=${encodeURIComponent(version)}`;
+  // `original=1` asks for the stored bytes. Without it the server sends a
+  // format no browser draws (HEIC, TIFF) as the JPEG or PNG it displays.
+  const params = new URLSearchParams({ original: "1" });
+  if (version !== undefined && version !== null) {
+    params.set("v", String(version));
+  }
   return unwrap(apiClient.get(
-    `/pictures/${id}.${encodeURIComponent(ext)}${query}`,
+    `/pictures/${id}.${encodeURIComponent(ext)}?${params}`,
     { responseType: "blob", timeout: 0 },
   ));
 }
