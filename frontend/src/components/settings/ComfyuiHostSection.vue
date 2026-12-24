@@ -62,6 +62,8 @@ const formError = ref("");
 
 const adding = ref(false);
 const addButton = ref(null);
+// The button that opens the Comfy Cloud dialog: one of two, never both.
+const cloudButton = ref(null);
 const connectingCloud = ref(false);
 // The Comfy Cloud row whose API key is being replaced.
 const replacingKey = ref(null);
@@ -212,7 +214,7 @@ async function closeCloud() {
   replacingKey.value = null;
   await nextTick();
   if (row) table.value?.focusMore(row.id);
-  else addButton.value?.focus();
+  else cloudButton.value?.focus();
 }
 
 async function cloudConnected(body) {
@@ -259,6 +261,7 @@ watch(
         <div class="cf-row">
           <AppButton
             v-if="!connections.some((c) => c.cloud)"
+            ref="cloudButton"
             variant="outline"
             size="sm"
             icon-left="cloud-outline"
@@ -430,6 +433,7 @@ watch(
       >
         <span class="cf-muted">No ComfyUI on your own computers?</span>
         <AppButton
+          ref="cloudButton"
           variant="ghost"
           size="sm"
           icon-left="cloud-outline"

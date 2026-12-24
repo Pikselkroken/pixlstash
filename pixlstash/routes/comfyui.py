@@ -3300,10 +3300,17 @@ def create_router(server) -> APIRouter:
                 user = comfyui_connections.save(server, user_id, change)
             except Exception:
                 # No connection, so no key is left behind for one.
-                if before is None:
-                    comfy_cloud.forget_key()
-                else:
-                    comfy_cloud.store_key(before)
+                try:
+                    if before is None:
+                        comfy_cloud.forget_key()
+                    else:
+                        comfy_cloud.store_key(before)
+                except OSError:
+                    # Logged, so what failed first is what is raised.
+                    logger.exception(
+                        "The Comfy Cloud connection could not be saved, and the "
+                        "key file could not be put back: it holds the new key."
+                    )
                 raise
             comfy_cloud_uploads.stop_uploads(key)
         return _connection_list(user)

@@ -17168,6 +17168,32 @@ def test_only_a_shelf_lora_can_be_uploaded_to_comfy_cloud(runnable, cloud_key):
     assert r.status_code == 200 and r.json() == {"cancelled": False}
 
 
+def test_a_key_that_cannot_be_put_back_does_not_hide_what_failed(
+    workflow_env, cloud_key, monkeypatch, caplog
+):
+    """The connection's own failure is raised; the key's is in the log."""
+    comfy_cloud.store_key(_CLOUD_KEY)
+    real, stored = comfy_cloud.store_key, []
+
+    def store(key):
+        if stored:
+            raise OSError("the disk is full")
+        stored.append(key)
+        real(key)
+
+    def save(*_args):
+        raise RuntimeError("the hub is gone")
+
+    # Only for the request: the fixtures' clean-up saves connections too.
+    with monkeypatch.context() as patched:
+        patched.setattr(comfy_cloud, "store_key", store)
+        patched.setattr(comfyui_module.comfyui_connections, "save", save)
+        with pytest.raises(RuntimeError, match="the hub is gone"):
+            workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+    assert "could not be put back" in caplog.text
+    assert _CLOUD_KEY not in caplog.text
+
+
 def test_replacing_or_removing_the_cloud_key_ends_its_uploads(
     workflow_env, cloud_key, monkeypatch
 ):
