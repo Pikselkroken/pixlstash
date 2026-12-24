@@ -979,6 +979,13 @@ def _session(model: dict, settings: dict, feed: dict, cache: Path):
             ),
             {},
         )
+    if settings.get("static"):
+        # ONNX Runtime names its CoreML cache after the model, not the input
+        # shapes, so each fixed shape needs its own folder. Sharing one, a
+        # batch of 4 loaded the model compiled for 1 and failed.
+        shapes = "_".join("x".join(map(str, np.shape(v))) for v in feed.values())
+        cache = cache / f"shape-{shapes}"
+        cache.mkdir(parents=True, exist_ok=True)
     coreml = {
         "ModelFormat": "MLProgram",
         "MLComputeUnits": settings["units"],
