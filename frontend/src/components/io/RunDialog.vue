@@ -6357,11 +6357,15 @@ async function load() {
     destinationSetId.value =
       loraSource.value?.entityType === "set"
         ? String(loraSource.value.entityId)
-        : readLastSet() ||
-          (props.context?.set_id ? String(props.context.set_id) : "");
+        : readLastSet() || viewedSet();
     // Both branches need the names: one to pick a set, the other to say which
     // one the output is going into.
-    void entityLists.refresh("sets");
+    const known = entityLists.pictureSets;
+    void entityLists.refresh("sets").then(() => {
+      // A read that failed leaves the old list, which says nothing about what
+      // is gone.
+      if (entityLists.pictureSets !== known) dropDeletedSet();
+    });
     await runPreflight();
   } catch (err) {
     if (mine()) {
@@ -6414,12 +6418,28 @@ function applySavedRecipe() {
   }
 }
 
+/** The set the popup was opened from, or "" for none. */
+function viewedSet() {
+  return props.context?.set_id ? String(props.context.set_id) : "";
+}
+
 function readLastSet() {
   try {
     return window.localStorage?.getItem(LAST_SET_KEY) || "";
   } catch {
     return "";
   }
+}
+
+/**
+ * The last set may have been deleted since. The menu would show nothing while
+ * the run still asked for it, so it falls back as if none was remembered.
+ */
+function dropDeletedSet() {
+  const last = readLastSet();
+  if (!last || destinationSetId.value !== last) return;
+  if (entityLists.pictureSets.some((row) => String(row.id) === last)) return;
+  destinationSetId.value = viewedSet();
 }
 
 function rememberSet(value) {
