@@ -235,6 +235,13 @@ def main() -> None:
     )
     parser.add_argument("--decode-count", type=int, default=6)
     parser.add_argument("--concurrency-seconds", type=float, default=20.0)
+    parser.add_argument(
+        "--child-timeout",
+        type=float,
+        default=900.0,
+        help="seconds one setting may take before it is stopped and recorded "
+        "as timed out (default 900); a CoreML compile can hang",
+    )
     parser.add_argument("--out", type=Path, default=Path("bench-apple-silicon.json"))
     parser.add_argument("--child", help=argparse.SUPPRESS)
     parser.add_argument("--work", type=Path, help=argparse.SUPPRESS)
@@ -383,17 +390,26 @@ def _child(args, work: Path, kind: str, **params) -> dict:
     swap_max = swap_before
     with open(work / "child.log", "w") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        timed_out = False
         while process.poll() is None:
+            if time.perf_counter() - started > args.child_timeout:
+                process.kill()
+                process.wait()
+                timed_out = True
+                break
             pressure = max(pressure, _pressure_level() or 0)
             swap = _swap_used_mb()
             if swap is not None and (swap_max is None or swap > swap_max):
                 swap_max = swap
             time.sleep(0.5)
-    try:
-        data = json.loads(result.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
-        tail = (work / "child.log").read_text().strip().splitlines()[-4:]
-        data = {"error": f"no result ({exc}): {' | '.join(tail)}"}
+    if timed_out:
+        data = {"error": f"timed out after {args.child_timeout:.0f} s; stopped"}
+    else:
+        try:
+            data = json.loads(result.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            tail = (work / "child.log").read_text().strip().splitlines()[-4:]
+            data = {"error": f"no result ({exc}): {' | '.join(tail)}"}
     data["wall_s"] = round(time.perf_counter() - started, 1)
     # 1 normal, 2 warning, 4 critical; 0 where the system does not say.
     data["max_memory_pressure"] = pressure
@@ -1303,6 +1319,9 @@ def _one_line(data: dict) -> str:
         return data.get("error") or data["skipped"]
     keys = (
         "model_mb",
+        "load_s",
+        "first_ms",
+        "second_ms",
         "load_cold_s",
         "load_cached_s",
         "mb_peak",
