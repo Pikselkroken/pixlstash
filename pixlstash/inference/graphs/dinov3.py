@@ -10,6 +10,10 @@ The rotary position embedding depends only on the patch grid, so
 :func:`rope_tables` computes it in numpy and the graph takes it as two inputs.
 One graph then serves every input size.
 
+:func:`build_int8_tagger` makes most layers int8 multiplies for the CPU, after
+folding rotations into the weights (see :mod:`.dinov3_rotation`). It is not
+the default: at 448 px it changed 21 of 1,342 tags on 97 test pictures.
+
 Grad-CAM needs no autograd here. It reads the final layer norm's patch tokens,
 and between them and the logits there is only a mean, a layer norm and a
 linear layer. So every patch token gets the same gradient, which
@@ -25,7 +29,9 @@ import numpy as np
 import onnx
 from PIL import Image
 
+from pixlstash.inference.graphs import quantize
 from pixlstash.inference.graphs.builder import GraphBuilder, Weights, session
+from pixlstash.inference.graphs.dinov3_rotation import ROTATION_SEED, rotated_weights
 from pixlstash.utils.accelerator import SHAPE_COMPILING_PROVIDERS, runs_on_cpu
 
 #: The trainer's normalisation (torchvision's ImageNet values).
@@ -54,15 +60,33 @@ class Dinov3Tagger:
     good, and prepacking keeps a second copy of every weight. Neither made the
     tagger faster on the CPU; together they cost 1.8 GB.
 
+    With ``int8`` the graph is :func:`build_int8_tagger`'s, and runs one
+    picture per call: an int8 multiply scales its input by the whole tensor's
+    range, so in a batch one picture's scores would depend on the others'.
+
     Attributes:
         config: The checkpoint's config.
         num_labels: The width of the head.
+        int8: Whether the session runs :func:`build_int8_tagger`'s graph.
     """
 
     def __init__(
-        self, config: dict, tensors: dict[str, np.ndarray], providers: list
+        self,
+        config: dict,
+        tensors: dict[str, np.ndarray],
+        providers: list,
+        int8: bool = False,
     ) -> None:
+        """Build the session.
+
+        Args:
+            config: The checkpoint's config.
+            tensors: Its ``state_dict``.
+            providers: ONNX Runtime's providers, in order.
+            int8: Build :func:`build_int8_tagger`'s graph, for the CPU.
+        """
         self.config = config
+        self.int8 = int8
         self.num_labels = int(tensors["classifier.2.weight"].shape[0])
         # Kept for Grad-CAM: about 11 MB for 1876 labels.
         self._head = {
@@ -72,9 +96,8 @@ class Dinov3Tagger:
         self._prefix = prefix_tokens(config)
         self._patch = int(config["patch_size"])
         self._rope: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
-        self._session = session(
-            build_dinov3_tagger(config, tensors), providers, _options(providers)
-        )
+        build = build_int8_tagger if self.int8 else build_dinov3_tagger
+        self._session = session(build(config, tensors), providers, _options(providers))
 
     @classmethod
     def from_files(
@@ -114,7 +137,12 @@ class Dinov3Tagger:
         if pad_to is not None and pad_to > count:
             padding = np.zeros((pad_to - count, *values.shape[1:]), values.dtype)
             values = np.concatenate([values, padding])
-        step = CPU_BATCH if runs_on_cpu(self.providers) else len(values)
+        if self.int8:
+            step = 1
+        elif runs_on_cpu(self.providers):
+            step = CPU_BATCH
+        else:
+            step = len(values)
         parts = [
             self._session.run(["logits"], self._feed(values[start : start + step]))[0]
             for start in range(0, len(values), step)
@@ -147,7 +175,9 @@ class Dinov3Tagger:
 
 
 def build_dinov3_tagger(
-    config: dict, tensors: dict[str, np.ndarray]
+    config: dict,
+    tensors: dict[str, np.ndarray],
+    stream_rotation: np.ndarray | None = None,
 ) -> onnx.ModelProto:
     """The graph for one tagger checkpoint.
 
@@ -159,6 +189,10 @@ def build_dinov3_tagger(
     Args:
         config: The checkpoint's ``dinov3_config.json``.
         tensors: Its ``state_dict``, as numpy arrays.
+        stream_rotation: For weights that write a rotated residual stream, as
+            :func:`~pixlstash.inference.graphs.dinov3_rotation.rotated_weights`
+            makes them: the rotation ``Q``. The stream is multiplied by its
+            transpose before the final layer norm.
 
     Raises:
         KeyError: A weight the network needs is missing.
@@ -216,6 +250,10 @@ def build_dinov3_tagger(
             sin=sin,
             eps=eps,
         )
+    if stream_rotation is not None:
+        tokens = g.op(
+            "MatMul", tokens, g.const(np.ascontiguousarray(stream_rotation.T))
+        )
     normed = g.layer_norm(
         tokens, weights["features.norm.weight"], weights["features.norm.bias"], eps
     )
@@ -237,12 +275,53 @@ def build_dinov3_tagger(
         HEAD_LAYER_NORM_EPS,
     )
     logits = g.linear(
-        features, weights["classifier.2.weight"], weights["classifier.2.bias"]
+        features,
+        weights["classifier.2.weight"],
+        weights["classifier.2.bias"],
+        name="classifier.2",
     )
     weights.check_all_used()
     g.output(logits, "logits", ["batch", "labels"])
     g.output(normed, "tokens", ["batch", "tokens", hidden])
     return g.model("dinov3_tagger")
+
+
+def build_int8_tagger(
+    config: dict, tensors: dict[str, np.ndarray], seed: int = ROTATION_SEED
+) -> onnx.ModelProto:
+    """The tagger's graph with int8 multiplies, for the CPU.
+
+    The weights are rotated first (:func:`.dinov3_rotation.rotated_weights`),
+    which spreads the few large activation channels over all of them. Query,
+    key, value, attention output and MLP up then become int8 multiplies, which
+    use the CPU's int8 instructions. MLP down and the head keep 8-bit weights
+    with float activations: MLP down's input has its large values in a few
+    tokens, which no rotation spreads, and the head reads two vectors per
+    picture, so int8 would gain nothing there.
+
+    Outputs and inputs are :func:`build_dinov3_tagger`'s. The weights take a
+    quarter of the space.
+
+    Args:
+        config: The checkpoint's config.
+        tensors: Its ``state_dict``; not changed.
+        seed: Seed for the rotations.
+    """
+    weights, rotation = rotated_weights(config, tensors, seed)
+    proto = build_dinov3_tagger(config, weights, stream_rotation=rotation)
+    del weights
+    int8, weight_only = [], []
+    for layer in range(int(config["num_hidden_layers"])):
+        block = f"features.model.layer.{layer}"
+        int8 += [f"{block}.attention.{n}" for n in ("q_proj", "k_proj", "v_proj")]
+        int8 += [f"{block}.attention.o_proj", f"{block}.mlp.up_proj"]
+        weight_only.append(f"{block}.mlp.down_proj")
+    weight_only.append("classifier.2")
+    quantize.dynamic_int8(proto, int8)
+    quantize.quantize_graph(
+        proto, {name: quantize.WEIGHT_ONLY_8 for name in weight_only}
+    )
+    return proto
 
 
 def rope_tables(config: dict, height: int, width: int) -> tuple[np.ndarray, np.ndarray]:
@@ -385,7 +464,9 @@ def _layer(
     def project(name: str) -> str:
         bias_name = f"{attn}.{name}.bias"
         bias = weights[bias_name] if bias_name in weights else None
-        out = g.linear(normed, weights[f"{attn}.{name}.weight"], bias)
+        out = g.linear(
+            normed, weights[f"{attn}.{name}.weight"], bias, name=f"{attn}.{name}"
+        )
         return g.op("Transpose", g.op("Reshape", out, split), perm=[0, 2, 1, 3])
 
     query = _rotate(g, project("q_proj"), cos, sin, prefix, head_dim)
@@ -406,6 +487,7 @@ def _layer(
         context,
         weights[f"{attn}.o_proj.weight"],
         weights[f"{attn}.o_proj.bias"] if f"{attn}.o_proj.bias" in weights else None,
+        name=f"{attn}.o_proj",
     )
     attended = g.op(
         "Mul", attended, g.const(weights[f"{prefix_name}.layer_scale1.lambda1"])
@@ -423,6 +505,7 @@ def _layer(
         normed,
         weights[f"{mlp}.up_proj.weight"],
         weights[f"{mlp}.up_proj.bias"] if f"{mlp}.up_proj.bias" in weights else None,
+        name=f"{mlp}.up_proj",
     )
     down = g.linear(
         g.gelu(up),
@@ -430,6 +513,7 @@ def _layer(
         weights[f"{mlp}.down_proj.bias"]
         if f"{mlp}.down_proj.bias" in weights
         else None,
+        name=f"{mlp}.down_proj",
     )
     down = g.op("Mul", down, g.const(weights[f"{prefix_name}.layer_scale2.lambda1"]))
     return g.op("Add", tokens, down)

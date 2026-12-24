@@ -151,9 +151,31 @@ class GraphBuilder:
             folded_bias = folded_bias + bias * scale
         return self.conv(x, folded_weight, folded_bias, **conv_args)
 
-    def linear(self, x: str, weight: np.ndarray, bias: np.ndarray | None) -> str:
-        """``nn.Linear`` over the last axis."""
-        out = self.op("MatMul", x, self.const(np.ascontiguousarray(weight.T)))
+    def linear(
+        self,
+        x: str,
+        weight: np.ndarray,
+        bias: np.ndarray | None,
+        name: str | None = None,
+    ) -> str:
+        """``nn.Linear`` over the last axis.
+
+        Args:
+            x: The input.
+            weight: PyTorch's ``(out, in)`` weight.
+            bias: The bias, or ``None``.
+            name: A name for the ``MatMul`` node, so a later step can find
+                the layer, such as quantization.
+        """
+        out = f"matmul{next(self._ids)}"
+        self.nodes.append(
+            helper.make_node(
+                "MatMul",
+                [x, self.const(np.ascontiguousarray(weight.T))],
+                [out],
+                name=name or "",
+            )
+        )
         if bias is not None:
             out = self.op("Add", out, self.const(bias))
         return out

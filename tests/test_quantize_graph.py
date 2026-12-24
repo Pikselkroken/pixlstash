@@ -1,8 +1,9 @@
-"""Weight-only quantization of linear layers to ``MatMulNBits``.
+"""Quantization of linear layers: weight-only ``MatMulNBits``, and int8.
 
 The packed weights must mean what :func:`quantize_rows` says they mean: ONNX
 Runtime's own operator is the judge, so a wrong nibble order or zero point
-shows as a large error rather than a small one.
+shows as a large error rather than a small one. The int8 multiply is checked
+against the arithmetic it stands for, done in numpy.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from onnx import TensorProto, helper, numpy_helper
 
 from pixlstash.inference.graphs import quantize as qz
 from pixlstash.inference.graphs.builder import GraphBuilder
+from pixlstash.inference.graphs.dinov3_rotation import orthogonal_keeping_ones
 
 CPU = ["CPUExecutionProvider"]
 
@@ -242,3 +244,117 @@ def test_an_importance_of_the_wrong_length_names_the_layer():
         qz.quantize_graph(
             proto, {layer.node: qz.LayerPlan()}, {layer.input: np.ones(10)}
         )
+
+
+# Int8 multiplies ------------------------------------------------------------
+
+
+def _int8_reference(x: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """``x @ weight.T`` as the int8 nodes compute it: the activation as uint8
+    with one scale and zero point for the whole tensor, the weight as int8
+    with one scale per output."""
+    low, high = min(0.0, float(x.min())), max(0.0, float(x.max()))
+    x_scale = (high - low) / 255.0
+    x_zero = np.clip(np.rint(-low / x_scale), 0, 255)
+    x_q = np.clip(np.rint(x / x_scale) + x_zero, 0, 255)
+    w_scale = np.abs(weight).max(axis=1) / 127.0
+    w_q = np.clip(np.rint(weight / w_scale[:, None]), -127, 127)
+    return ((x_q - x_zero) @ w_q.T) * x_scale * w_scale
+
+
+def test_an_int8_layer_computes_what_its_integers_stand_for():
+    """The weight's scale is per output: one large row must not cost the
+    others their precision."""
+    proto, weight, bias = _linear_model(96, 24, rank=3)
+    weight_rows = weight.copy()
+    rng = np.random.default_rng(8)
+    x = rng.standard_normal((2, 3, 96)).astype(np.float32)
+    (layer,) = qz.linears(proto)
+
+    qz.dynamic_int8(proto, [layer.node])
+
+    ops = [node.op_type for node in proto.graph.node]
+    assert "MatMulInteger" in ops and "MatMul" not in ops
+    got = _run(proto, x)
+    want = _int8_reference(x.reshape(-1, 96), weight_rows).reshape(2, 3, 24) + bias
+    np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
+    full = x @ weight.T + bias
+    assert np.abs(got - full).max() <= 0.03 * np.abs(full).max()
+
+
+def test_layers_that_share_an_input_quantize_it_once():
+    rng = np.random.default_rng(9)
+    first = rng.standard_normal((32, 8)).astype(np.float32)
+    second = rng.standard_normal((32, 4)).astype(np.float32)
+    proto = _graph_model(
+        [
+            helper.make_node("MatMul", ["x", "w1"], ["y"], name="first"),
+            helper.make_node("MatMul", ["x", "w2"], ["z"], name="second"),
+        ],
+        [_value("x", ["b", 32])],
+        [_value("y", ["b", 8]), _value("z", ["b", 4])],
+        [numpy_helper.from_array(first, "w1"), numpy_helper.from_array(second, "w2")],
+    )
+
+    qz.dynamic_int8(proto, ["first", "second"])
+
+    ops = [node.op_type for node in proto.graph.node]
+    assert ops.count("DynamicQuantizeLinear") == 1
+    assert {init.name for init in proto.graph.initializer}.isdisjoint({"w1", "w2"})
+    x = rng.standard_normal((4, 32)).astype(np.float32)
+    session = ort.InferenceSession(proto.SerializeToString(), providers=CPU)
+    y, z = session.run(None, {"x": x})
+    np.testing.assert_allclose(y, _int8_reference(x, first.T), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(z, _int8_reference(x, second.T), rtol=1e-4, atol=1e-4)
+
+
+def test_an_int8_weight_still_read_elsewhere_is_kept():
+    rng = np.random.default_rng(10)
+    weight = rng.standard_normal((32, 8)).astype(np.float32)
+    proto = _graph_model(
+        [helper.make_node("MatMul", ["x", "w"], ["y"], name="planned")],
+        [_value("x", ["b", 32])],
+        [_value("y", ["b", 8]), _value("w", [32, 8])],
+        [numpy_helper.from_array(weight, "w")],
+    )
+
+    qz.dynamic_int8(proto, ["planned"])
+
+    session = ort.InferenceSession(proto.SerializeToString(), providers=CPU)
+    kept = session.run(["w"], {"x": np.zeros((1, 32), np.float32)})[0]
+    np.testing.assert_array_equal(kept, weight)
+
+
+@pytest.mark.parametrize("name", ["missing", "gemm"])
+def test_int8_refuses_a_node_it_cannot_convert(name):
+    weight = np.ones((16, 8), np.float32)
+    proto = _graph_model(
+        [helper.make_node("Gemm", ["x", "w"], ["y"], name="gemm")],
+        [_value("x", ["b", 16])],
+        [_value("y", ["b", 8])],
+        [numpy_helper.from_array(weight, "w")],
+    )
+
+    with pytest.raises(ValueError, match="MatMul"):
+        qz.dynamic_int8(proto, [name])
+
+
+def test_a_rotation_lets_int8_survive_one_large_channel():
+    """Why the tagger is rotated: one channel 100 times the others makes one
+    activation scale too coarse for the rest. Rotated, the same layer gives
+    the same result in float and a small error in int8."""
+    rng = np.random.default_rng(11)
+    k, n = 256, 64
+    x = rng.standard_normal((40, k))
+    x[:, 7] *= 100.0
+    weight = rng.standard_normal((n, k)) / np.sqrt(k)
+    q = orthogonal_keeping_ones(k, rng)
+    full = x @ weight.T
+
+    plain = _int8_reference(x, weight)
+    rotated = _int8_reference(x @ q, weight @ q)
+
+    assert np.allclose((x @ q) @ (weight @ q).T, full)
+    plain_error = np.abs(plain - full).max()
+    rotated_error = np.abs(rotated - full).max()
+    assert rotated_error * 3 < plain_error

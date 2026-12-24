@@ -12,7 +12,10 @@ make its weights' error smallest, optionally weighted by how large each input
 channel's activations are on calibration pictures: an error in a channel that
 is usually near zero costs little.
 
-Only numpy and onnx are used; this runs once, after a model is downloaded.
+:func:`dynamic_int8` instead makes a layer a true int8 multiply, activations
+included, for inputs whose values are evenly spread over their channels.
+
+Only numpy and onnx are used.
 """
 
 from __future__ import annotations
@@ -50,6 +53,11 @@ class LayerPlan:
             raise ValueError(f"bits must be 4 or 8, not {self.bits}")
         if self.block < 16 or self.block & (self.block - 1):
             raise ValueError(f"block must be a power of two >= 16, not {self.block}")
+
+
+#: 8-bit weights, symmetric, blocks of 32: the plan for a layer whose input
+#: does not suit int8 activations.
+WEIGHT_ONLY_8 = LayerPlan(bits=8, block=32, symmetric=True, search=False)
 
 
 @dataclass(frozen=True)
@@ -292,6 +300,112 @@ def quantize_graph(
     graph.initializer.extend(kept + added)
     if not any(o.domain == "com.microsoft" for o in proto.opset_import):
         proto.opset_import.append(onnx.helper.make_opsetid("com.microsoft", 1))
+    return proto
+
+
+def dynamic_int8(proto: onnx.ModelProto, names) -> onnx.ModelProto:
+    """Make each named ``MatMul`` an int8 multiply, in place.
+
+    The weight becomes int8 with one scale per output column. The activation
+    is quantized to uint8 on each call, with one scale for the whole tensor,
+    so it suits inputs without a few huge channels: a rotated or smoothed
+    input, not a raw one. The nodes are the ones ONNX Runtime's own dynamic
+    quantizer writes, ``DynamicQuantizeLinear``, ``MatMulInteger``, ``Cast``
+    and ``Mul``; ONNX Runtime fuses them, with a following bias ``Add``, into
+    ``DynamicQuantizeMatMul``, which uses the CPU's int8 instructions.
+
+    Args:
+        proto: The model; the named nodes must be ``MatMul`` with a constant
+            two-dimensional weight.
+        names: The node names.
+
+    Returns:
+        *proto*, changed.
+
+    Raises:
+        ValueError: A name is not such a ``MatMul``.
+    """
+    graph = proto.graph
+    wanted = set(names)
+    weights = {init.name: init for init in graph.initializer}
+    uses = _uses(graph)
+    for value in list(graph.input) + list(graph.output):
+        uses[value.name] = uses.get(value.name, 0) + 1
+    quantized_inputs: dict[str, tuple[str, str, str]] = {}
+    nodes, dropped, added, found = [], set(), [], set()
+    for node in graph.node:
+        if node.name not in wanted:
+            nodes.append(node)
+            continue
+        weight = weights.get(node.input[1]) if len(node.input) > 1 else None
+        if (
+            node.op_type != "MatMul"
+            or weight is None
+            or len(weight.dims) != 2
+            or weight.data_type != onnx.TensorProto.FLOAT
+        ):
+            raise ValueError(f"{node.name} is not a MatMul with a constant weight")
+        found.add(node.name)
+        b = numpy_helper.to_array(weight).astype(np.float32)  # (K, N)
+        scale = np.abs(b).max(axis=0) / 127.0
+        scale[scale == 0] = 1.0
+        b_q = np.clip(np.rint(b / scale), -127, 127).astype(np.int8)
+        stem = node.name
+        added += [
+            numpy_helper.from_array(b_q, f"{stem}__i8"),
+            numpy_helper.from_array(scale.astype(np.float32), f"{stem}__i8_scale"),
+            numpy_helper.from_array(
+                np.zeros(b.shape[1], np.int8), f"{stem}__i8_zero_point"
+            ),
+        ]
+        source = node.input[0]
+        if source not in quantized_inputs:
+            outs = (f"{source}__u8", f"{source}__u8_scale", f"{source}__u8_zero")
+            nodes.append(
+                onnx.helper.make_node(
+                    "DynamicQuantizeLinear", [source], list(outs), name=outs[0]
+                )
+            )
+            quantized_inputs[source] = outs
+        x_q, x_scale, x_zero = quantized_inputs[source]
+        nodes += [
+            onnx.helper.make_node(
+                "Mul",
+                [x_scale, f"{stem}__i8_scale"],
+                [f"{stem}__i8_both_scales"],
+                name=f"{stem}__i8_scales",
+            ),
+            onnx.helper.make_node(
+                "MatMulInteger",
+                [x_q, f"{stem}__i8", x_zero, f"{stem}__i8_zero_point"],
+                [f"{stem}__i8_sum"],
+                name=f"{stem}__i8_matmul",
+            ),
+            onnx.helper.make_node(
+                "Cast",
+                [f"{stem}__i8_sum"],
+                [f"{stem}__i8_float"],
+                name=f"{stem}__i8_cast",
+                to=onnx.TensorProto.FLOAT,
+            ),
+            onnx.helper.make_node(
+                "Mul",
+                [f"{stem}__i8_float", f"{stem}__i8_both_scales"],
+                [node.output[0]],
+                name=f"{stem}__i8_rescale",
+            ),
+        ]
+        uses[weight.name] -= 1
+        if uses[weight.name] == 0:
+            dropped.add(weight.name)
+    missing = wanted - found
+    if missing:
+        raise ValueError(f"no such MatMul: {sorted(missing)[:3]}")
+    del graph.node[:]
+    graph.node.extend(nodes)
+    kept = [init for init in graph.initializer if init.name not in dropped]
+    del graph.initializer[:]
+    graph.initializer.extend(kept + added)
     return proto
 
 

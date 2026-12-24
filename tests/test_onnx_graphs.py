@@ -34,6 +34,10 @@ from PIL import Image
 from pixlstash.inference import depth
 from pixlstash.inference.graphs import float16
 from pixlstash.inference.graphs import dinov3
+from pixlstash.inference.graphs.dinov3_rotation import (
+    orthogonal_keeping_ones,
+    rotated_weights,
+)
 from pixlstash.inference.graphs.bisenet import build_bisenet
 from pixlstash.inference.graphs.builder import GraphBuilder, session
 from pixlstash.inference.graphs.segformer import build_segformer, upsample_argmax
@@ -219,7 +223,7 @@ def test_dinov3_tagger_gradcam_matches_autograd(reference):
     """The closed-form gradient gives the map PyTorch's backward pass gave."""
     case, tensors = _dinov3(reference)
     expected = case["gradcam"]
-    tagger = dinov3.Dinov3Tagger(case["config"], tensors, CPU)
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, CPU, int8=False)
     x = seeded_input(expected["input_shape"], expected["input_seed"])
 
     for label, cam in expected["maps"].items():
@@ -248,6 +252,7 @@ def test_dinov3_tagger_runs_the_cpu_in_pairs_without_the_arena_or_prepacking(
     kept it, and prepacking copied every weight. Pairs give the same logits."""
     case, tensors = _dinov3(reference)
     tagger = dinov3.Dinov3Tagger(case["config"], tensors, CPU)
+    assert not tagger.int8  # full precision stays the default
     options = tagger._session.get_session_options()
     assert options.enable_cpu_mem_arena is False
     assert options.get_session_config_entry("session.disable_prepacking") == "1"
@@ -266,6 +271,101 @@ def test_dinov3_tagger_runs_the_cpu_in_pairs_without_the_arena_or_prepacking(
 
     assert batches == [2, 2, 1]
     assert np.allclose(logits, whole, atol=1e-5)
+
+
+def test_a_rotation_keeps_the_ones_vector_and_every_length():
+    """Then a layer norm of a rotated row is the rotated layer norm."""
+    q = orthogonal_keeping_ones(48, np.random.default_rng(5))
+
+    assert np.allclose(q @ q.T, np.eye(48), atol=1e-12)
+    assert np.allclose(q @ np.ones(48), np.ones(48), atol=1e-12)
+    x = np.random.default_rng(6).standard_normal((4, 48))
+
+    def norm(v):
+        return (v - v.mean(-1, keepdims=True)) / v.std(-1, keepdims=True)
+
+    assert np.allclose(norm(x @ q), norm(x) @ q, atol=1e-12)
+
+
+def test_dinov3_tagger_with_rotated_weights_gives_the_same_logits_and_tokens(
+    reference,
+):
+    """The rotations are folded into the weights and must change nothing,
+    the tokens Grad-CAM reads included."""
+    case, tensors = _dinov3(reference)
+    weights, rotation = rotated_weights(case["config"], tensors)
+    plain = session(dinov3.build_dinov3_tagger(case["config"], tensors), CPU)
+    rotated = session(
+        dinov3.build_dinov3_tagger(case["config"], weights, stream_rotation=rotation),
+        CPU,
+    )
+    for expected in case["cases"]:
+        x = seeded_input(expected["input_shape"], expected["input_seed"])
+        cos, sin = dinov3.rope_tables(case["config"], *x.shape[-2:])
+        feed = {"pixel_values": x, "rope_cos": cos, "rope_sin": sin}
+
+        want = plain.run(["logits", "tokens"], feed)
+        got = rotated.run(["logits", "tokens"], feed)
+
+        _assert_logits_match(got[0], want[0])
+        _assert_logits_match(got[1], want[1])
+    # The weights did change: every layer that reads or writes the stream.
+    for name in (
+        "features.embeddings.cls_token",
+        "features.model.layer.0.attention.k_proj.weight",
+        "features.model.layer.0.attention.v_proj.weight",
+        "features.model.layer.1.mlp.down_proj.weight",
+    ):
+        assert not np.allclose(weights[name], tensors[name]), name
+    assert set(tensors) <= set(weights)
+
+
+def test_the_int8_tagger_multiplies_in_int8_and_stays_close(reference):
+    case, tensors = _dinov3(reference)
+    proto = dinov3.build_int8_tagger(case["config"], tensors)
+    ops = [node.op_type for node in proto.graph.node]
+    layers = int(case["config"]["num_hidden_layers"])
+
+    # q, k and v share one quantized input; o and MLP up have their own.
+    assert ops.count("MatMulInteger") == 5 * layers
+    assert ops.count("DynamicQuantizeLinear") == 3 * layers
+    assert ops.count("MatMulNBits") == layers + 1  # MLP down and the head
+    plain = session(dinov3.build_dinov3_tagger(case["config"], tensors), CPU)
+    int8 = session(proto, CPU)
+    for expected in case["cases"]:
+        x = seeded_input(expected["input_shape"], expected["input_seed"])
+        cos, sin = dinov3.rope_tables(case["config"], *x.shape[-2:])
+        feed = {"pixel_values": x, "rope_cos": cos, "rope_sin": sin}
+        want = plain.run(["logits"], feed)[0]
+
+        got = int8.run(["logits"], feed)[0]
+
+        # A 32-wide random model checks the wiring only; the tag changes on
+        # real pictures are measured by scripts/bench_quant.py.
+        assert np.abs(got - want).max() <= 0.1 * np.abs(want).max()
+
+
+def test_the_int8_tagger_scores_each_picture_alone(reference, monkeypatch):
+    """An int8 multiply scales its input by the whole batch's range, so the
+    tagger runs one picture per call: a picture's logits never depend on the
+    pictures it came with."""
+    case, tensors = _dinov3(reference)
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, CPU, int8=True)
+    x = seeded_input([3, 3, 64, 64], 23)
+    x[1] *= 40.0  # a picture with a much wider range than its neighbours
+    run = tagger._session.run
+    batches = []
+
+    def recording(names, feed):
+        batches.append(len(feed["pixel_values"]))
+        return run(names, feed)
+
+    monkeypatch.setattr(tagger._session, "run", recording)
+    together = tagger.logits(x)
+
+    assert batches == [1, 1, 1]
+    alone = tagger.logits(x[2:3])
+    assert np.array_equal(together[2], alone[0])
 
 
 def test_a_dinov3_checkpoint_with_a_weight_left_over_is_refused(reference):
