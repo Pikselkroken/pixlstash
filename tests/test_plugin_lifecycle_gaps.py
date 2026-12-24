@@ -403,6 +403,7 @@ def test_the_vault_idle_sweep_is_the_caller(install_plugins):
     # The sweep's unload is the vault's own, shared with making room on the GPU.
     # With no worker running it is unloaded inline.
     fake_vault.unload_models = lambda: Vault.unload_models(fake_vault)
+    fake_vault._release_models = lambda: Vault._release_models(fake_vault)
     fake_vault._unload_models_on_worker = lambda when=None: (
         Vault._unload_models_on_worker(fake_vault, when)
     )

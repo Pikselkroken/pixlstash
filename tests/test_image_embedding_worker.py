@@ -334,8 +334,8 @@ def test_a_photo_stored_on_its_side_is_embedded_and_hashed_upright(tmp_path):
         .convert("RGB")
         .transpose(PILImage.Transpose.ROTATE_270)
     )
-    upright_hash = ImageEmbeddingTask._compute_dhash(upright)
-    assert upright_hash != ImageEmbeddingTask._compute_dhash(
+    upright_hash = _python_dhash(upright)
+    assert upright_hash != _python_dhash(
         upright.transpose(PILImage.Transpose.ROTATE_90)
     ), "the sideways frame must hash differently, or this test proves nothing"
 
