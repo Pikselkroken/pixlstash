@@ -357,7 +357,7 @@ make ffmpeg fetch a URL or follow a playlist to other files.
 | [pixlstash/stacking.py](../pixlstash/stacking.py) | Picture stacking (duplicates / variants). |
 | [pixlstash/image_loading_dataset_prepper.py](../pixlstash/image_loading_dataset_prepper.py) | Dataset preparation utilities for offline training scripts. |
 | [pixlstash/cli.py](../pixlstash/cli.py) | CLI entry point (`pixlstash-cli`). Two verb groups: `libraries` (list/create/attach/detach/relocate/activate/backup/restore/prepare-legacy-identity/rename) and `plugins` (install/test/list/remove). Only the `libraries` group opens the hub — see §8.1. |
-| [pixlstash/mcp_server.py](../pixlstash/mcp_server.py) | MCP server (`pixlstash-mcp`, stdio). An HTTP client of a running server: every tool is a fixed request on an existing route, sent with the token in `PIXLSTASH_TOKEN`, so token scope is enforced by the auth middleware and the authz gate (§16), not here. No routes of its own. Read tools are `GET`s; `--allow-write` adds the workflow tools (list, graph export/import, preflight, run), all owner-only routes, so they need an `ALL` token. The export and import tools also write and read a JSON file on this machine: the handoff to ComfyUI's own MCP server, whose tools take workflows by path. It finds the server from `--url`, else `PIXLSTASH_URL`, else the `desktop-window.json` the desktop backend writes beside its `server-config.json` at each start (`Server.run`, naming the window's loopback address, which is served whether or not remote access binds the configured port), else the port and scheme in `server-config.json`. A discovered address is read again on each request, so it follows a desktop app that restarts on another port; an explicit one stays fixed. |
+| [pixlstash/mcp_server.py](../pixlstash/mcp_server.py) | MCP server (`pixlstash-mcp`, stdio). An HTTP client of a running server: every tool is a fixed request on an existing route, sent with the token in `PIXLSTASH_TOKEN`, so token scope is enforced by the auth middleware and the authz gate (§16), not here. No routes of its own. Read tools are `GET`s; `--allow-write` adds the workflow tools (list, graph export/import, preflight, run), all owner-only routes, so they need an `ALL` token. The export and import tools also write and read a JSON file on this machine: the handoff to ComfyUI's own MCP server, whose tools take workflows by path. It finds the server from `--url`, else `PIXLSTASH_URL`, else the `desktop-window.json` the server writes beside its `server-config.json` at each start (`Server.run`, naming the address this computer reaches it on: the desktop window's loopback address, or the `PIXLSTASH_HOST`/`PIXLSTASH_PORT` a standalone server was started with, neither of which the config names), else the port and scheme in `server-config.json`. A discovered address is read again on each request, so it follows a server that restarts on another port; an explicit one stays fixed. |
 | [pixlstash/plugin_install.py](../pixlstash/plugin_install.py) | Backs `pixlstash-cli plugins available/install/list/remove`. Classifies a plugin source with `ast` (never by importing it), resolves the destination, and copies it; also lists what the plugins repository publishes. See §8.1. |
 | [pixlstash/plugin_check.py](../pixlstash/plugin_check.py) | Backs `pixlstash-cli plugins test`. The one plugin verb that *does* import, through the server's own loader, and the only place the parameter schema is checked against what the UI renders. See §8.1. |
 
@@ -449,7 +449,7 @@ Authorization is unchanged: the route is already declared `SCOPED_LIST` in `auth
 
 **Keep the workflow when exporting.** Whether an export leaves generation data in is one user-config boolean, `keep_workflow_on_export` (`User`, the hub's `user` row, migration `0139`), false (strip) by default and coerced like the telemetry flags so a string `"false"` cannot turn it on. Copy and drag-out never strip (too expensive during a drag). The backend never reads them for a request: the client passes the answer as `keep_generation_data`, which `POST /pictures/share-copies` and the picture exports (`GET` and `POST /pictures/export`, `POST /pictures/export/folder` and `/folder/selection`) take, false by default. An export strips by wrapping its sink in `_StripGenerationDataSink` (`utils/service/export_utils.py`), so every member `_write_export_pictures` writes (the original, a resize, a trainer PNG, a face crop) goes through `strip_generation_data`, and a file it cannot walk (a truncated chunk) is left out with a warning rather than sent as it is; a caller that sets no `keep_generation_data` in its params (the training dataset) keeps its files as they are.
 
-**A stack exports its cover.** Both picture exports keep one picture per stack (`ExportUtils._deduplicate_stacks`, the lowest `stack_position`) unless `include_stack_members=true` (the Export panel's *Whole stacks* switch), which replaces each stack with all its members, cover first, live ones (deleted ones in the Scrapheap), before the token-scope filter, so a selection holding a collapsed stack's cover alone still exports the stack. A whole-view export of a set goes through the listing like any other view, so the grid's filters (min score, media type) apply; only the training builder takes the set's whole membership. A whole-view export with a `query` runs the search route's own path (`find_pictures_by_text`), so it holds what `GET /pictures/search` returns for the same set, person, project and the filters the search applies.
+**A stack exports its cover.** Both picture exports keep one picture per stack in a view (`ExportUtils._deduplicate_stacks`, the lowest `stack_position`) and every picture a selection names by `id`, since the grid names a collapsed stack by its cover and each member picked from an expanded one, unless `include_stack_members=true` (the Export panel's *Whole stacks* switch), which replaces each stack with all its members, cover first, live ones (deleted ones in the Scrapheap), before the token-scope filter, so a selection holding a collapsed stack's cover alone still exports the stack. The grid sends a selection of everything it shows as the view, or by `id` once a stack shows more than one picked picture (`selectionExportsView` in `ImageGrid.vue`). A whole-view export of a set goes through the listing like any other view, so the grid's filters (min score, media type) apply; only the training builder takes the set's whole membership. A whole-view export with a `query` runs the search route's own path (`find_pictures_by_text`), so it holds what `GET /pictures/search` returns for the same set, person, project and the filters the search applies.
 
 **`score_agreement` (stats section, `include=picture`).** Cross-tabulates the user's star rating against the smart score for the stats sidebar's agreement heatmap. Shape: `{cells: [{score, bucket, count}] (dense, all 20), rated, pairs, total, pearson, spearman, tau_b}`.
 
@@ -2861,6 +2861,8 @@ alembic upgrade head
 
 Replaying `0086_add_operation_log` through `0090` is safe because all of them are guarded (they inspect existing tables / columns / indexes before creating anything, and 0090's backfill is `WHERE public_id IS NULL`), so the second pass is a no-op. `tests/test_migrations.py::test_a_pre_splice_dev_database_is_recovered_by_stamping_back_to_0085` is the check on that claim, `::test_0090_replay_does_not_reissue_existing_public_ids` is the check for 0090 specifically, and `::test_the_migration_chain_has_exactly_one_head` pins the splice itself.
 
+**Two revisions numbered 0173, resolved the same way.** `0173_add_undesired_tags` now follows `0173_rescore_text_where_it_scored_zero`. Both keep their ids, because a build refuses a library stamped with an id it does not know. The rescore comes first because it only asks for a recompute: a development library that already took `0173_add_undesired_tags` misses that recompute, while the other order would leave a library without a column the code reads.
+
 ### 12.2 `usertoken.public_id` — why the token table was *not* rebuilt (0090, #666)
 
 `usertoken.id` is declared `id: int = Field(default=None, primary_key=True)`, which SQLite emits as a plain `INTEGER PRIMARY KEY` — a rowid alias with no `AUTOINCREMENT`. SQLite hands out the lowest free value, so **a deleted token's id is reissued to the next token created**: with tokens 1–5 present, deleting all five and creating one more yields id 1 again. Anything holding that id then names a *different* token than the one it was given, silently. That is fail-open, and it is what 0090 closes. (Since 0156 the id itself is `AUTOINCREMENT`, §12.3; `public_id` is still what the session maps use, for the restore reason below.)
@@ -3017,8 +3019,8 @@ and on the reads named in the list below:
   `path_utils.open_within` opens it, so a link swapped in after the
   check fails the open. The bytes sent come from that handle: on
   `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
-  in the zip export, which copies each picture from it into the export's
-  private folder and leaves out one it refuses. A link that stays inside those
+  in the zip export and the project export, which copy each picture from it into
+  a private folder and leave out one it refuses. A link that stays inside those
   roots is served to the recipient as its target. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
@@ -3029,10 +3031,11 @@ and on the reads named in the list below:
   unlinks only the link (`os.remove` does not follow it). Other sinks that read or derive from an original go
   through `Vault.library_picture_path(stored)`, which is the same test and
   answers `None` (a missing source) for a refusal or an unreadable folder list:
-  the thumbnail, storyboard, waveform and video-copy routes, the zip and
-  folder export, the copy into another library, the pictures an image plugin
-  runs on and the location views' reads. The original-file route keeps its
-  own 503 for an unreadable list. The routes a share link's recipient can
+  the thumbnail, storyboard, waveform and video-copy routes, the zip,
+  folder and project exports (a zip for a share link's recipient takes its
+  files from the handle above), the copy into another library, the pictures an
+  image plugin runs on and the location views' reads. The original-file route
+  keeps its own 503 for an unreadable list. The routes a share link's recipient can
   reach that build something from the file (thumbnail, storyboard, waveform,
   video copy, set card, character face crop, anomaly crop, picture metadata,
   ComfyUI workflow and recipe, and the LoRA list of `/pictures/workflows`)
@@ -4093,7 +4096,10 @@ input a typed expression goes in (`{node, input}`): `set_expression` writes the
 words there and drops the describer and whatever only it read, so its vision
 model is neither loaded nor judged missing. `resolve_source` sanitises every
 `pixlstash_` key out of the graph, so it hands both of these on as
-`Source.hints`, and `_plan` puts them back while the words are placed. Its mask is the run's `selection`:
+`Source.hints`, and `_plan` puts them back while the words are placed. A save,
+a version or a copy stores `Source.document_keys()` with the graph (the hints,
+the picture bindings and the declared type), so it stays the same kind of
+workflow. Its mask is the run's `selection`:
 the Edit tab's Detail faces tool sends a face's box from
 `POST /pictures/{id}/faces/detail-boxes` (a POST because it can queue GPU
 work and write), which answers each stored face's box widened without
@@ -6070,7 +6076,7 @@ heading, so it reads as a question rather than as one more line of start-up.
 4. A retained `uvicorn.Server` listener enters the **lifespan** (Electron retains both listeners):
    - Optional `_cleanup_missing_pictures()`.
     - Logs server readiness and serves requests.
-5. `InferenceEngine` is built by `Vault.ensure_ready()`: on the `engine-build` thread `Vault.start_engine_build()` starts just before serving, when a library switch opens another library, and on an import that brings pictures in (for a vault whose build failed). The boot build runs in the background because a first start downloads the taggers, and the desktop app restarts a server that does not answer in time on the CPU. The planner's model finders queue nothing until the engine is published; the build thread then wakes the planner. `ensure_ready()` re-applies the stored settings to the published engine (`_reapply_engine_settings`), since a setter called during the build found no engine. A failed boot build is logged and the server keeps serving. `Vault.stop()` releases the models under `_engine_build_lock`, so closing a vault during the build (a library switch, a shutdown) waits for it and releases the engine on the closing thread, before the switch brings up the next library: on Metal a device-cache flush or a model load beside another thread's model work kills the process (`docs/apple-metal-thread-safety.md`). `ensure_ready()` builds nothing for a closed vault.
+5. `InferenceEngine` is built by `Vault.ensure_ready()`: on the `engine-build` thread `Vault.start_engine_build()` starts just before serving, when a library switch opens another library, and on an import that brings pictures in (for a vault whose build failed). The boot build runs in the background because a first start downloads the taggers, and the desktop app restarts a server that does not answer in time on the CPU. The planner's model finders queue nothing until the engine is published; the build thread then wakes the planner. `ensure_ready()` re-applies the stored settings to the published engine (`_reapply_engine_settings`), since a setter called during the build found no engine. A failed boot build is logged and the server keeps serving. `Vault.stop()` releases the models under `_engine_build_lock`, so closing a vault during the build (a library switch, a shutdown) waits for it and releases the engine on the closing thread, before the switch brings up the next library: on Metal a device-cache flush or a model load beside another thread's model work kills the process (`docs/apple-metal-thread-safety.md`). `ensure_ready()` builds nothing for a closed vault, and a build already running begins no further download or model load once the vault is closed: `InferenceEngine.create(stop_requested=)` asks before the WD14 download and `_load_search_models` before each model. A download that is running cannot be stopped, so `Vault.stop()` and `TaskRunner.stop()` log what they wait for.
 6. On shutdown:
    - `Vault.close()` stops the planner and drains workers.
    - `VaultDatabase` flushes pending writes and closes connections.

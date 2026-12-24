@@ -955,7 +955,14 @@ class Picture(LibraryScoped, table=True):
         ).group_by(Tag.picture_id)
 
         if candidate_ids:
-            tag_query = tag_query.where(Tag.picture_id.in_(candidate_ids))
+            # Read from a temp table: the tag and picture queries both test
+            # the candidates, and bound inline each test would bind every id.
+            from pixlstash.utils.service.scope_table import scope_id_subquery
+
+            candidate_scope = scope_id_subquery(
+                session, candidate_ids, name="_pixlstash_search_candidate_ids"
+            )
+            tag_query = tag_query.where(Tag.picture_id.in_(candidate_scope))
 
         tag_subq = tag_query.subquery()
 
@@ -1057,7 +1064,7 @@ class Picture(LibraryScoped, table=True):
                 stmt = stmt.options(selectinload(rel_attr))
 
         if candidate_ids:
-            stmt = stmt.where(cls.id.in_(candidate_ids))
+            stmt = stmt.where(cls.id.in_(candidate_scope))
 
         # Lifecycle + intrinsic predicates via the shared compiler.  semantic_search
         # carries a subset of the vocabulary (no hidden-tags / confidence / face /
