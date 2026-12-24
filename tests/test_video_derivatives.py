@@ -32,9 +32,9 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
-from sqlmodel import Session
+from sqlmodel import Session, select
 
-from pixlstash.db_models import Picture, ReferenceFolder, VideoCopy
+from pixlstash.db_models import Character, Face, Picture, ReferenceFolder, VideoCopy
 from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
@@ -53,6 +53,7 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
 from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
+from pixlstash.vault import Vault
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import closure_vars, named_pipe, reset_owner_auth
 
@@ -372,24 +373,6 @@ def test_extract_video_frames_leaves_out_a_frame_whose_seek_is_refused(
         staticmethod(lambda path, *args: _SeekRefused(open_capture(path, *args))),
     )
     assert VideoUtils.extract_video_frames(clip, [10]) == []
-
-
-def test_a_refused_old_read_counts_as_another_frame(tmp_path, monkeypatch):
-    """When the old frame-number seek is refused, the frame the capture gives
-    instead says nothing about where faces were found, even when it looks
-    the same, so the frame counts as read elsewhere."""
-    clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
-    cap = cv2.VideoCapture(clip)
-    ok, first = cap.read()
-    cap.release()
-    assert ok
-    open_capture = VideoUtils.open_capture
-    monkeypatch.setattr(
-        VideoUtils,
-        "open_capture",
-        staticmethod(lambda path, *args: _SeekRefused(open_capture(path, *args))),
-    )
-    assert FaceModelRefreshTask._frames_read_elsewhere(clip, [(10, first)]) == {10}
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
@@ -758,13 +741,22 @@ def test_a_clip_that_does_not_say_how_long_it_is_is_searched_for_faces(tmp_path)
     path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
 
     frames, _ = FaceExtractionTask._read_video_frames(path)
-    assert [index for index, _ in frames] == [0]
+    assert [(index, ms) for index, ms, _ in frames] == [(0, 0.0)]
+    units = _refresh_of(path)
+    assert [(index, ms) for index, ms, _, _ in units] == [(0, 0.0)]
+
+
+def _refresh_of(clip, face_frames=None) -> list:
+    """The frames the face model refresh reads of *clip*, which has detected
+    faces on *face_frames* (``{frame_index: frame_ms}``)."""
     refresh = FaceModelRefreshTask(
-        database=SimpleNamespace(image_root=str(tmp_path)), engine=None, pictures=[]
+        database=SimpleNamespace(image_root=os.path.dirname(clip)),
+        engine=None,
+        pictures=[],
     )
-    picture = SimpleNamespace(id=1, file_path="recorded.mkv")
-    units = refresh._load_detection_units(picture)
-    assert [index for index, _, _ in units] == [0]
+    refresh._face_frames = {1: face_frames or {}}
+    picture = SimpleNamespace(id=1, file_path=os.path.basename(clip))
+    return refresh._load_detection_units(picture)
 
 
 def _shown_at(kind, target_ms) -> int:
@@ -788,55 +780,227 @@ def _reported_rate(clip) -> tuple:
         cap.release()
 
 
-@pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))
-def test_a_variable_rate_clip_is_searched_for_faces_at_its_frames_times(tmp_path, kind):
-    """Face extraction and the face model refresh both take frame ``n`` as
-    the frame on screen ``n / (count - 1)`` of the way through, as a phone
-    clip whose frame rate varies is played, and both find the same frames."""
-    clip = _write_variable_rate_clip(tmp_path, kind)
-    count, _ = _reported_rate(clip)
-    step = max(1, count // 3)
-    numbers = [0, *range(step, count, step)]
-    expected = [_sampled_as(kind, count, n) for n in numbers]
+def _read_by_number(clip, number) -> tuple:
+    """The frame a seek to frame *number* reads, and its time: how releases up
+    to 2.1.1 read the frame a face's ``frame_index`` stands for."""
+    cap = cv2.VideoCapture(clip)
+    try:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, number)
+        _, frame = cap.read()
+        return frame, cap.get(cv2.CAP_PROP_POS_MSEC)
+    finally:
+        cap.release()
 
+
+def _write_kind(tmp_path, kind) -> str:
+    if kind in _VARIABLE_RATES:
+        return _write_variable_rate_clip(tmp_path, kind)
+    if kind == "b-frames":
+        return _write_b_frame_avi(tmp_path)
+    return _write_clip(str(tmp_path / "even.mp4"), 30)
+
+
+@pytest.mark.parametrize("kind", ["even", "b-frames", *sorted(_VARIABLE_RATES)])
+def test_a_face_frame_is_the_one_release_2_1_1_reads_by_its_number(tmp_path, kind):
+    """Release 2.1.1 can open a library this build wrote faces to, and reads
+    a face's frame by its number, whatever the clip's frame rate does."""
+    clip = _write_kind(tmp_path, kind)
     frames, _ = FaceExtractionTask._read_video_frames(clip)
-    refresh = FaceModelRefreshTask(
-        database=SimpleNamespace(image_root=str(tmp_path)), engine=None, pictures=[]
+    assert len(frames) == 3
+    start_ms = _read_by_number(clip, 0)[1]
+    for number, ms, frame in frames:
+        old, old_ms = _read_by_number(clip, number)
+        assert np.array_equal(frame, old), number
+        assert ms == pytest.approx(old_ms - start_ms, abs=0.5), number
+
+    units = _refresh_of(clip)
+    assert [unit[:2] for unit in units] == [frame[:2] for frame in frames]
+    for (_, _, seen, _), (_, _, frame) in zip(units, frames):
+        assert np.array_equal(seen, frame)
+
+
+@pytest.mark.parametrize("kind", ["even", "b-frames", *sorted(_VARIABLE_RATES)])
+def test_faces_are_searched_for_a_third_and_two_thirds_of_the_way_in(tmp_path, kind):
+    """Each frame is within one frame of its moment in the clip, or nearer to
+    it than any other that a frame number reaches. Where the frame rate does
+    not vary, that is the number release 2.1.1 samples."""
+    clip = _write_kind(tmp_path, kind)
+    count, fps = _reported_rate(clip)
+    assert count == 30
+    frames, _ = FaceExtractionTask._read_video_frames(clip)
+    if kind not in _VARIABLE_RATES:
+        assert [(n, round(ms)) for n, ms, _ in frames] == [
+            (0, 0),
+            (10, 1000),
+            (20, 2000),
+        ]
+        return
+    last_ms = _VARIABLE_RATES[kind][1](count - 1)
+    reached = [_read_by_number(clip, n)[1] for n in range(1, count)]
+    for (_, ms, frame), wanted in zip(frames[1:], [10, 20], strict=True):
+        moment = last_ms * wanted / (count - 1)
+        nearest = min(abs(at - moment) for at in reached)
+        assert abs(ms - moment) <= max(1000 / fps, nearest) + 0.5, (ms, moment)
+        assert abs(float(frame.mean()) - _shade(_shown_at(kind, ms))) < 4, ms
+    assert frames[1][0] != 10, "a frame number is not a moment on this clip"
+
+
+def test_an_uneven_gif_is_searched_for_faces_near_its_moments(tmp_path):
+    """Its frames come eight times as slowly in the second half, so stepping by
+    the distance between two frames goes far past the moment, from both sides."""
+    path = str(tmp_path / "uneven.gif")
+    frames = [Image.new("RGB", (32, 16), (_shade(n),) * 3) for n in range(30)]
+    frames[0].save(
+        path,
+        save_all=True,
+        append_images=frames[1:],
+        duration=[50] * 20 + [400] * 10,
     )
-    picture = SimpleNamespace(id=1, file_path=os.path.basename(clip))
-    units = refresh._load_detection_units(picture)
-    for sampled in (frames, [(n, frame) for n, frame, _ in units]):
-        assert [n for n, _ in sampled] == numbers
-        for (n, frame), shown in zip(sampled, expected):
-            assert abs(float(frame.mean()) - _shade(shown)) < 4, (n, shown)
+    sampled, _ = FaceExtractionTask._read_video_frames(path)
+    # A third of the way is 1586 ms, and 1400 and 1800 have the frames there.
+    assert [(n, round(ms)) for n, ms, _ in sampled] == [(0, 0), (21, 1400), (25, 3000)]
+
+
+def test_a_last_frame_without_a_time_is_searched_for_faces(tmp_path):
+    """It reads back as 0 ms, which is the first frame's time or before it."""
+    clip = _write_b_frame_avi(tmp_path)
+    cap = VideoUtils.open_capture(clip)
+    try:
+        frames = VideoUtils.frames_near_numbers(cap, clip, [9, 28, 29], lambda f: f)
+    finally:
+        cap.release()
+    assert [(n, round(ms)) for n, ms, _ in frames] == [
+        (0, 0),
+        (9, 900),
+        (28, 2800),
+        (29, 2900),
+    ]
+    for n, _, frame in frames:
+        assert abs(float(frame.mean()) - _shade(n)) < 4, n
 
 
 @pytest.mark.parametrize("kind", ["even", *sorted(_VARIABLE_RATES)])
-def test_a_refresh_knows_which_frames_were_read_as_another_frame(tmp_path, kind):
-    """Faces stored before frames were read by time were found on the frame
-    an OpenCV frame-number seek gave. On a clip with a fixed rate that is the
-    same frame; on a phone clip frame 10 is another moment. The old read
-    runs only for a clip that still has such a named face."""
-    if kind == "even":
-        clip = _write_clip(str(tmp_path / "even.mp4"), 30)
-    else:
-        clip = _write_variable_rate_clip(tmp_path, kind)
-    refresh = FaceModelRefreshTask(
-        database=SimpleNamespace(image_root=str(tmp_path)), engine=None, pictures=[]
+def test_a_refresh_also_reads_the_other_frames_with_a_face(tmp_path, kind):
+    """A face is found again on its own frame. Release 2.1.1 stored faces on
+    frames 10 and 20 with no time, so those are read by number. A face with a
+    time is read at it, also when the number now reads another frame."""
+    clip = _write_kind(tmp_path, kind)
+    at_ms = _VARIABLE_RATES[kind][1] if kind in _VARIABLE_RATES else lambda n: n * 100
+    sampled = [n for n, _, _, _ in _refresh_of(clip)]
+    assert 0 in sampled and 3 not in sampled
+    start_ms = _read_by_number(clip, 0)[1]
+
+    units = _refresh_of(clip, {10: None, 20: None, 3: float(at_ms(8))})
+
+    read = {n: (ms, frame) for n, ms, frame, _ in units}
+    assert sorted(read) == sorted({*sampled, 3, 10, 20})
+    assert len(units) == len(read), "no frame twice"
+    for number in (10, 20):
+        old, old_ms = _read_by_number(clip, number)
+        ms, frame = read[number]
+        assert np.array_equal(frame, old), number
+        assert ms == pytest.approx(old_ms - start_ms, abs=0.5), number
+    ms, frame = read[3]
+    assert ms == pytest.approx(at_ms(8), abs=0.5)
+    assert abs(float(frame.mean()) - _shade(8)) < 4
+
+
+def test_a_refresh_leaves_out_a_face_frame_whose_seek_is_refused(
+    tmp_path, monkeypatch, caplog
+):
+    """The capture then gives the frame it was on, which is not the face's."""
+    clip = _write_clip(str(tmp_path / "even.mp4"), 30)
+    monkeypatch.setattr(
+        FaceExtractionTask,
+        "_sampled_video_frames",
+        staticmethod(lambda path, transform: [(0, 0.0, _read_by_number(path, 0)[0])]),
     )
-    picture = SimpleNamespace(id=1, file_path=os.path.basename(clip))
+    open_capture = VideoUtils.open_capture
+    monkeypatch.setattr(
+        VideoUtils,
+        "open_capture",
+        staticmethod(lambda path, *args: _SeekRefused(open_capture(path, *args))),
+    )
+    units = _refresh_of(clip, {10: None, 20: 2000.0})
+    assert [n for n, _, _, _ in units] == [0]
+    for number in (10, 20):
+        assert f"could not read frame {number} (at" in caplog.text
 
-    assert [n for n, _, _ in refresh._load_detection_units(picture)] == [0, 10, 20]
-    assert refresh._time_sampled == {1}
-    assert 1 not in refresh._moved_frames
 
-    refresh._legacy_named = {1}
-    assert [n for n, _, _ in refresh._load_detection_units(picture)] == [0, 10, 20]
-    moved = refresh._moved_frames[1]
-    if kind == "even":
-        assert moved == set()
-    else:
-        assert 10 in moved and 0 not in moved
+def test_a_refresh_keeps_the_person_on_a_face_release_2_1_1_stored(
+    tmp_path, monkeypatch
+):
+    """Two faces on a phone clip, one stored by release 2.1.1 and one by this
+    build. A new model pack finds both again on their own frames, and the
+    first gets its frame's time."""
+    kind = "fast-then-slow"
+    clip = _write_variable_rate_clip(tmp_path, kind)
+    (_, _, _), (number, ms, _), _ = FaceExtractionTask._read_video_frames(clip)[0]
+    assert number != 10
+    old_frame, old_ms = _read_by_number(clip, 10)
+    box = [4, 4, 12, 12]
+
+    def found_everywhere(app, images, det_thresh=None):
+        # Which frame a face was found on is in its embedding.
+        return [
+            [
+                SimpleNamespace(
+                    bbox=np.array(box, dtype="float32"),
+                    embedding=np.full(512, image.mean(), dtype="float32"),
+                )
+            ]
+            for image in images
+        ]
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "detect_faces_in_images", staticmethod(found_everywhere)
+    )
+    with Vault(image_root=str(tmp_path / "library")) as vault:
+
+        def seed(session):
+            people = [Character(name=name) for name in ("Ada", "Grace")]
+            picture = Picture(file_path=clip)
+            session.add_all([*people, picture])
+            session.flush()
+            for person, frame_index, frame_ms in zip(people, (10, number), (None, ms)):
+                session.add(
+                    Face(
+                        picture_id=picture.id,
+                        frame_index=frame_index,
+                        frame_ms=frame_ms,
+                        face_index=0,
+                        bbox=box,
+                        features=np.ones(512, dtype="float32").tobytes(),
+                        model_pack="buffalo_l",
+                        character_id=person.id,
+                    )
+                )
+            session.commit()
+            return picture.id, [person.id for person in people]
+
+        picture_id, (ada, grace) = vault.db.run_task(seed)
+        task = FaceModelRefreshTask(
+            vault.db,
+            SimpleNamespace(insightface_model_pack="auraface"),
+            [SimpleNamespace(id=picture_id, file_path=clip)],
+        )
+        monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
+        task._run_task()
+        faces = vault.db.run_immediate_read_task(
+            lambda session: session.exec(
+                select(Face).where(Face.picture_id == picture_id)
+            ).all()
+        )
+
+    named = {face.character_id: face for face in faces if face.character_id}
+    assert set(named) == {ada, grace}
+    assert named[ada].frame_index == 10
+    assert named[ada].frame_ms == pytest.approx(old_ms, abs=0.5)
+    assert (named[grace].frame_index, named[grace].frame_ms) == (number, ms)
+    for person, frame in ((ada, old_frame), (grace, _read_by_number(clip, number)[0])):
+        features = np.frombuffer(named[person].features, dtype="float32")
+        assert features[0] == pytest.approx(float(frame.mean()), abs=0.01)
+        assert named[person].model_pack == "auraface"
 
 
 class _Tracked(np.ndarray):
@@ -853,28 +1017,42 @@ def test_face_extraction_shrinks_each_sampled_frame_before_reading_the_next(
     full_size: list = []
     held_at_read: list = []
 
-    def tracking(read):
+    class RetrievesTracked:
+        def __init__(self, cap):
+            self._cap = cap
+
+        def __getattr__(self, name):
+            return getattr(self._cap, name)
+
+        def retrieve(self):
+            ok, frame = self._cap.retrieve()
+            frame = frame.view(_Tracked)
+            full_size.append(weakref.ref(frame))
+            return ok, frame
+
+    def counting(read):
         def wrapper(*args):
             held_at_read.append(sum(ref() is not None for ref in full_size))
-            found = read(*args)
-            if found is None:
-                return None
-            frame = found[0].view(_Tracked)
-            full_size.append(weakref.ref(frame))
-            return (frame, *found[1:])
+            return read(*args)
 
         return staticmethod(wrapper)
 
-    for name in ("first_frame_and_time", "frame_at"):
-        monkeypatch.setattr(VideoUtils, name, tracking(getattr(VideoUtils, name)))
+    open_capture = VideoUtils.open_capture
+    monkeypatch.setattr(
+        VideoUtils,
+        "open_capture",
+        staticmethod(lambda path, *args: RetrievesTracked(open_capture(path, *args))),
+    )
+    for name in ("first_frame_and_time", "frame_at", "_seek_near"):
+        monkeypatch.setattr(VideoUtils, name, counting(getattr(VideoUtils, name)))
 
     frames, inv_scale = FaceExtractionTask._read_video_frames(clip)
 
-    assert [n for n, _ in frames] == [0, 10, 20]
-    assert [frame.shape[:2] for _, frame in frames] == [(32, 512)] * 3
+    assert [n for n, _, _ in frames] == [0, 10, 20]
+    assert [frame.shape[:2] for _, _, frame in frames] == [(32, 512)] * 3
     assert inv_scale == 2.0
-    assert len(held_at_read) >= 4, "the last frame and every sample are read"
-    assert held_at_read == [0] * len(held_at_read)
+    assert len(full_size) >= 4, "the last frame and every sample are read"
+    assert held_at_read == [0] * 4
 
 
 @pytest.mark.parametrize("kind", sorted(_VARIABLE_RATES))

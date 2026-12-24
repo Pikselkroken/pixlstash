@@ -35,12 +35,9 @@ import json
 from datetime import datetime, timezone
 from typing import Iterable, Optional
 
-# The newest migration a build older than it cannot follow. 0164 changed what a
-# stored Segment box means. 0173 reads a video face's frame by time, so on a
-# clip whose frame rate varies its ``frame_index`` is another frame for a build
-# that seeks by frame number, and that build's face refresh would pair a named
-# face with another face's box and embedding.
-SCHEMA_FLOOR = "0173_add_face_frame_sampler"
+# The newest migration a build older than it cannot follow: 0164 changed what a
+# stored Segment box means. Every build that reads the floor knows it.
+SCHEMA_FLOOR = "0164_turn_segment_boxes_upright"
 
 _TABLE = "schema_compat"
 _FLOOR_KEY = "floor"

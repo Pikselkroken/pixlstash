@@ -45,6 +45,11 @@ _FRAME_AT_MARGIN_MS = 1000.0
 # One measured step usually lands before the target. The other two cover a
 # landing in a stretch at another rate, where the measured rate is wrong.
 _FRAME_AT_LATE_CORRECTIONS = 3
+# How many frame numbers ``VideoUtils._seek_near`` tries for one moment. Each is
+# a seek and up to a keyframe interval of decoding. Clips whose rate changes up
+# to eightfold took at most six; the rest is for one that ends before its
+# header says it does.
+_SEEK_NEAR_TRIES = 10
 # Frame times are float ms; a frame this close to a moment counts as at it.
 _FRAME_TIME_EPSILON_MS = 0.5
 # Frames closer in time than this are one moment, as a browser treats them.
@@ -709,6 +714,37 @@ class VideoUtils:
         return frame, first
 
     @staticmethod
+    def _last_frame(
+        cap: cv2.VideoCapture, file_path: str, first_ms: float
+    ) -> Optional[tuple]:
+        """The clip's last frame and its time, as ``frame_at`` gives them.
+
+        It is the frame on screen at the clip's reported length, its frame
+        count over its frame rate, which is at or after the last frame's
+        start. ``None``, with a warning, when the clip reports no length or
+        that frame cannot be read.
+        """
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if total <= 1 or not fps > 0:
+            logger.warning(
+                "%s reports %d frame(s) at %s fps; only its first frame can be placed",
+                file_path,
+                total,
+                fps,
+            )
+            return None
+        end = VideoUtils.frame_at(cap, file_path, first_ms + total * 1000.0 / fps)
+        if end is None:
+            logger.warning(
+                "Could not read the last frame of %s (near %.0f ms); only its "
+                "first frame can be placed",
+                file_path,
+                total * 1000.0 / fps,
+            )
+        return end
+
+    @staticmethod
     def frames_by_number(
         cap: cv2.VideoCapture,
         file_path: str,
@@ -731,13 +767,10 @@ class VideoUtils:
         last frame. A number that gives the same frame as an earlier one is
         left out, so no frame is read twice.
 
-        The last frame is the one on screen at the clip's reported length,
-        its frame count over its frame rate, which is at or after the last
-        frame's start. Frame 0 is the first frame. Without usable frame
-        times (``first_frame_and_time``), a frame count and rate, or a
-        readable last frame, no other frame can be placed, so only frame 0
-        is given, with a warning. A frame that cannot be read is left out
-        with a warning.
+        Frame 0 is the first frame. Without usable frame times
+        (``first_frame_and_time``) or a last frame (``_last_frame``), no
+        other frame can be placed, so only frame 0 is given, with a warning.
+        A frame that cannot be read is left out with a warning.
 
         *transform*, when given, is applied to each frame as soon as it is
         read, before the next one is, and its result is the frame given. A
@@ -759,25 +792,8 @@ class VideoUtils:
         if not later or first_ms is None:
             return frames
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        if total <= 1 or not fps > 0:
-            logger.warning(
-                "%s reports %d frame(s) at %s fps; only its first frame can be placed",
-                file_path,
-                total,
-                fps,
-            )
-            return frames
-        end = transformed(
-            VideoUtils.frame_at(cap, file_path, first_ms + total * 1000.0 / fps)
-        )
+        end = transformed(VideoUtils._last_frame(cap, file_path, first_ms))
         if end is None:
-            logger.warning(
-                "Could not read the last frame of %s (near %.0f ms); only its "
-                "first frame can be placed",
-                file_path,
-                total * 1000.0 / fps,
-            )
             return frames
         span = end[1] - first_ms
         seen = [first_ms] if frames else []
@@ -804,6 +820,144 @@ class VideoUtils:
                 continue
             seen.append(landed)
             frames.append((n, frame))
+        return frames
+
+    @staticmethod
+    def seek_to_frame(
+        cap: cv2.VideoCapture, file_path: str, number: int, first_ms: float
+    ) -> Optional[float]:
+        """Go to the frame OpenCV's seek to frame *number* (above 0) lands on.
+
+        That is what ``Face.frame_index`` counts by. On a variable frame rate
+        it is not the ``number``-th frame, but it is always the same one.
+        Returns the frame's time in ms after the first frame's, *first_ms*,
+        and leaves the capture on it, so ``cap.retrieve()`` gives its
+        picture. ``None`` when the decoder refuses the seek, as the capture
+        has not moved then, or when there is no frame there.
+        """
+        if not cap.set(cv2.CAP_PROP_POS_FRAMES, number):
+            logger.debug(
+                "%s: the decoder refused a seek to frame %d", file_path, number
+            )
+            return None
+        if not cap.grab():
+            return None
+        moment = cap.get(cv2.CAP_PROP_POS_MSEC)
+        if moment == 0.0:
+            # A last frame without a time (``_next_frame_time``). Such a file
+            # has one rate, and this seek does not reach the first frame.
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            return number * 1000.0 / fps if fps > 0 else 0.0
+        return moment - first_ms
+
+    @staticmethod
+    def _seek_near(
+        cap: cv2.VideoCapture,
+        file_path: str,
+        number: int,
+        first_ms: float,
+        offset_ms: float,
+    ) -> Optional[tuple]:
+        """Go to the frame nearest *offset_ms* after the first frame that a
+        frame-number seek reaches, trying *number* first.
+
+        ``(frame number, ms after the first frame)`` with the capture on that
+        frame, or ``None`` when no number tried gives a frame. *number* itself
+        is the answer when it lands within one average frame interval, as it
+        does on any clip with an even rate. Otherwise the search goes on
+        between the numbers known to be too early and too late: it moves by
+        the number of frames to the moment, at the interval between the two
+        frames there, or to the middle when that leaves the range.
+        """
+        average = 1000.0 / cap.get(cv2.CAP_PROP_FPS)
+        low, high = 0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        nearest = None
+        for _ in range(_SEEK_NEAR_TRIES):
+            landed = VideoUtils.seek_to_frame(cap, file_path, number, first_ms)
+            if landed is None:
+                high = number  # Past the last frame a seek reaches.
+            else:
+                off = offset_ms - landed
+                if abs(off) <= average:
+                    return number, landed
+                if nearest is None or abs(off) < abs(offset_ms - nearest[1]):
+                    nearest = number, landed
+                low, high = (number, high) if off > 0 else (low, number)
+                here = first_ms + landed
+                interval = (
+                    VideoUtils._next_frame_time(cap, here) - here if cap.grab() else 0.0
+                )
+                number += round(off / (interval if interval > 0 else average))
+            if high - low <= 1:
+                break
+            if not low < number < high:
+                number = (low + high) // 2
+        if nearest is None:
+            return None
+        landed = VideoUtils.seek_to_frame(cap, file_path, nearest[0], first_ms)
+        return None if landed is None else (nearest[0], landed)
+
+    @staticmethod
+    def frames_near_numbers(
+        cap: cv2.VideoCapture,
+        file_path: str,
+        frame_numbers,
+        transform: Callable[[np.ndarray], np.ndarray],
+    ) -> List[tuple]:
+        """The first frame, then for each of *frame_numbers* (above 0) the
+        frame ``frames_by_number`` would give or the nearest one to it that a
+        frame-number seek reaches: ``(number, ms after the first frame,
+        transform(BGR array))``.
+
+        *number* is the one that reaches the frame (``seek_to_frame``), so a
+        reader that knows nothing but the number reads the same picture. It
+        is the number asked for unless the clip's frame rate varies. On such
+        a clip some frames have no number: OpenCV turns one into a time at
+        the average rate, and no such time falls on them.
+
+        The first frame is the only one when no other can be placed. A frame
+        that cannot be read is left out with a warning, and one given already
+        is left out. As in ``frames_by_number``, *transform* is applied to a
+        frame before the next one is read.
+        """
+
+        def transformed(found: Optional[tuple]) -> Optional[tuple]:
+            return found and (transform(found[0]), found[1])
+
+        def picture():
+            ok, frame = cap.retrieve()
+            return transform(frame) if ok and frame is not None else None
+
+        start = transformed(VideoUtils.first_frame_and_time(cap, file_path))
+        if start is None:
+            return []
+        first_frame, first_ms = start
+        frames = [(0, 0.0, first_frame)]
+        if not frame_numbers or first_ms is None:
+            return frames
+        end = transformed(VideoUtils._last_frame(cap, file_path, first_ms))
+        if end is None:
+            return frames
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        for n in frame_numbers:
+            offset = (end[1] - first_ms) * min(n, total - 1) / (total - 1)
+            found = VideoUtils._seek_near(cap, file_path, n, first_ms, offset)
+            frame = picture() if found else None
+            if frame is None:
+                logger.warning(
+                    "Could not read frame %d (%.0f ms) of %s", n, offset, file_path
+                )
+                continue
+            number, moment = found
+            if any(abs(moment - ms) < _FRAME_TIME_DEDUP_MS for _, ms, _ in frames):
+                logger.debug(
+                    "Frame %d of %s is the frame at %.0f ms, already read",
+                    n,
+                    file_path,
+                    moment,
+                )
+                continue
+            frames.append((number, moment, frame))
         return frames
 
     @staticmethod

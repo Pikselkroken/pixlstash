@@ -16,7 +16,7 @@ from sqlalchemy.orm.attributes import NO_VALUE
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models.face import FRAME_SAMPLER_BY_TIME, Face
+from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.inference.engine import InferenceEngine
@@ -153,11 +153,11 @@ class FaceExtractionTask(BaseTask):
         """Load every picture in the batch from disk into memory (background thread).
 
         Stills are stored as ``(bgr_image, inv_scale)``; videos as
-        ``(frames, 1.0)`` where ``frames`` is the ``(frame_index, bgr_frame)``
-        list :meth:`_read_video_frames` selects. Each call opens its own
-        ``cv2.VideoCapture`` - the thread-safety concern is sharing one capture,
-        not decoding in parallel. A video that fails to decode here gets no
-        entry, so the batch loop reads it synchronously instead.
+        ``(frames, inv_scale)`` as :meth:`_read_video_frames` returns them. Each
+        call opens its own ``cv2.VideoCapture`` - the thread-safety concern is
+        sharing one capture, not decoding in parallel. A video that fails to
+        decode here gets no entry, so the batch loop reads it synchronously
+        instead.
         """
 
         def _load_one(pic):
@@ -652,21 +652,21 @@ class FaceExtractionTask(BaseTask):
 
     @staticmethod
     def _sampled_video_frames(
-        file_path: str,
-        transform: Callable[[np.ndarray], np.ndarray] | None = None,
-    ) -> list[tuple[int, np.ndarray]]:
-        """The frames faces are searched for in, as ``(frame_index, bgr)``
-        pairs at the clip's own size, or as *transform* returns each one
-        (``VideoUtils.frames_by_number``).
+        file_path: str, transform: Callable[[np.ndarray], np.ndarray]
+    ) -> list[tuple[int, float, np.ndarray]]:
+        """The frames faces are searched for in, as ``(frame_index, frame_ms,
+        transform(bgr))``: ``Face.frame_index`` and ``Face.frame_ms`` for the
+        faces on each.
 
         Frame 0 plus every ``max(1, frame_count // 3)``-th frame after it.
-        Frame ``n`` is the frame on screen ``n / (frame_count - 1)`` of the
-        way through the clip (``VideoUtils.frames_by_number``), so a phone
-        clip whose frame rate varies is sampled across its whole length, as
-        one with a fixed rate is, and no sample is lost to a seek that cannot
-        reach it. Extraction and
-        the face model refresh both read these, so a refresh finds each face
-        at the ``frame_index`` extraction stored it at.
+        Frame ``n`` is the one nearest ``n / (frame_count - 1)`` of the way
+        through the clip, so a phone clip whose frame rate varies is sampled
+        across its whole length, as one with a fixed rate is. Of the frames
+        there it is one that a frame-number seek reaches, and
+        ``frame_index`` is that number: releases up to 2.1.1 read a sample
+        by its number, so they read the frame the face is on
+        (``VideoUtils.frames_near_numbers``). Extraction and the face model
+        refresh both read these.
 
         Frames are sought rather than decoded in order. Sequential decode was
         measured against seeking on real HEVC clips: ~25 % faster on clips
@@ -677,8 +677,8 @@ class FaceExtractionTask(BaseTask):
         try:
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
             step = max(1, frame_count // 3)
-            frames = VideoUtils.frames_by_number(
-                cap, file_path, [0, *range(step, frame_count, step)], transform
+            frames = VideoUtils.frames_near_numbers(
+                cap, file_path, range(step, frame_count, step), transform
             )
         finally:
             cap.release()
@@ -689,10 +689,10 @@ class FaceExtractionTask(BaseTask):
     @staticmethod
     def _read_video_frames(
         file_path: str,
-    ) -> tuple[list[tuple[int, np.ndarray]], float]:
+    ) -> tuple[list[tuple[int, float, np.ndarray]], float]:
         """Return ``(frames, inv_scale)`` - the frames face detection samples.
 
-        ``frames`` is the ``_sampled_video_frames`` pairs, each reduced so its
+        ``frames`` is what ``_sampled_video_frames`` gives, each reduced so its
         longest side is at most ``INFERENCE_MAX_SIDE`` (as stills are) as
         soon as it is read, so an 8K clip's samples are not all held at full
         size at once; ``inv_scale`` maps a reduced-frame coordinate
@@ -929,13 +929,13 @@ class FaceExtractionTask(BaseTask):
                         # A clip is exactly as able to be tiny, or to arrive
                         # while the card is full, as a still is.
                         per_frame_faces = FaceExtractionTask.detect_faces_in_images(
-                            self._insightface_app, [f for _, f in frames]
+                            self._insightface_app, [f for _, _, f in frames]
                         )
                         inference_s += time.time() - _infer_start
                     else:
                         per_frame_faces = []
                     face_expand_fraction = max(0.0, CROP_EXPAND_SCALE - 1.0)
-                    for (frame_index, frame), frame_faces in zip(
+                    for (frame_index, frame_ms, frame), frame_faces in zip(
                         frames, per_frame_faces
                     ):
                         if frame_index == 0:
@@ -985,7 +985,7 @@ class FaceExtractionTask(BaseTask):
                                     frame_index=frame_index,
                                     features=features_bytes,
                                     model_pack=model_pack,
-                                    frame_sampler=FRAME_SAMPLER_BY_TIME,
+                                    frame_ms=frame_ms,
                                 )
                             )
                     if first_frame is not None and first_bboxes:

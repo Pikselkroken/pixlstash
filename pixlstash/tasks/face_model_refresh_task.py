@@ -33,32 +33,10 @@ than removed, so a re-detection never takes a person off a picture. The cost
 of that last rule is a stale box beside the new unnamed one when the turned
 face did not match; the owner reassigns it.
 
-A pack refresh treats a video's later frames (``frame_index > 0``) the same
-way for the first two rules when their faces were stored before frames were
-read by time: the index match needs the boxes to overlap, and a face that
-names a person and matches nothing is kept. Those frames were read by OpenCV
-frame-number seeks, which on a clip whose frame rate varies land on another
-frame than the time-based read of today, so a stored ``frame_index`` may name
-a different picture of the scene. The kept face's old embedding belongs to
-the old pack and cannot sit beside the new pack's, so it is dropped: the face
-stays as a box with its person, like a hand-drawn one, and the stale-pack
-finder does not select the picture again. Frame 0 is the first frame under
-both reads, so a still and a clip's first frame are matched as before.
-
-Overlapping boxes do not prove the frame is the same, though: another person
-can sit where the named one sat. So each later frame is also read the old
-way, and on a frame where the two reads differ a face that names a person is
-not matched by index or box at all, by a pack refresh or a redetect. It is
-kept apart as above, and only a redetect's embedding match, which finds the
-same person, can still move it.
-
-All of this concerns only faces stored before frames were read by time. A
-face read by time carries ``Face.frame_sampler`` and is matched as a still's
-faces are. The old read runs only for a clip that still holds a named,
-unstamped face with an embedding on a later frame. A face the refresh matches
-or adds is stamped. After a pack refresh a clip no longer needs the check. A
-named face a redetect could not place stays unstamped on its old frame, so its
-clip keeps the check until that face is placed.
+A video is searched on the frames extraction samples today, and also on every
+other frame it already holds a detected face on. Releases up to 2.1.1 sampled a
+clip whose frame rate varies at other frames, and a face is only matched on its
+own frame.
 """
 
 from __future__ import annotations
@@ -66,13 +44,12 @@ from __future__ import annotations
 import os
 import threading
 
-import cv2
 import numpy as np
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models.face import FRAME_SAMPLER_BY_TIME, Face
+from pixlstash.db_models.face import Face
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
@@ -94,12 +71,6 @@ _EMBEDDING_MATCH_THRESHOLD = 0.5
 # face. The extractor and every other run use 0.25 (FaceExtractionTask); lower
 # finds smaller, turned or partly hidden faces, and more that are not faces.
 SENSITIVE_DET_THRESH = 0.1
-# Two reads of a video frame are the same frame when no block of a
-# _SAME_FRAME_GRID-square grid of block means differs by more than
-# _SAME_FRAME_MAX_DIFF levels. Two reads of one frame differ far less; another
-# face in a box changes its blocks by tens of levels.
-_SAME_FRAME_GRID = 32
-_SAME_FRAME_MAX_DIFF = 4
 
 
 def _bbox_iou(a, b) -> float:
@@ -132,13 +103,6 @@ def _embedding_similarity(a, b) -> float:
     if denom <= 0.0:
         return 0.0
     return float(np.dot(va, vb)) / denom
-
-
-def _read_by_frame_number(face: Face) -> bool:
-    """True for a face on a video's later frame stored before frames were read
-    by time, whose ``frame_index`` may name another frame than the one read now.
-    """
-    return face.frame_index > 0 and face.frame_sampler != FRAME_SAMPLER_BY_TIME
 
 
 class FaceModelRefreshTask(BaseTask):
@@ -187,14 +151,9 @@ class FaceModelRefreshTask(BaseTask):
         self._db = database
         self._engine = engine
         self._pictures = pictures or []
-        # Per picture, the later video frames whose old frame-number read is
-        # another frame than today's (``_frames_read_elsewhere``).
-        self._moved_frames: dict[int, set[int]] = {}
-        # Pictures with a named face found before frames were read by time
-        # (``_pictures_with_legacy_named_faces``): only these need that check.
-        self._legacy_named: set[int] = set()
-        # Pictures whose frames were read by time, so their faces are stamped.
-        self._time_sampled: set[int] = set()
+        # Per picture, the later video frames with a detected face
+        # (``_later_face_frames``).
+        self._face_frames: dict[int, dict[int, float | None]] = {}
         self._insightface_app = None
         self._cpu_spillover_enabled = False
         self._stop_event = threading.Event()
@@ -228,11 +187,13 @@ class FaceModelRefreshTask(BaseTask):
     def _load_detection_units(self, pic) -> list:
         """Load the frames to run detection on for one picture (no inference).
 
-        Returns a list of ``(frame_index, image, inv_scale)`` tuples - one per
-        image, or one per sampled frame for a video. The image is a BGR
-        ``np.ndarray`` already scaled down to ``INFERENCE_MAX_SIDE``; ``inv_scale``
-        maps detected bboxes back to original-pixel space. Returns an empty list
-        when the picture cannot be loaded or is an unsupported type.
+        Returns a list of ``(frame_index, frame_ms, image, inv_scale)`` tuples -
+        one per image, or for a video one per sampled frame and per other frame
+        with a detected face. ``frame_ms`` is ``Face.frame_ms``. The image is a
+        BGR ``np.ndarray`` already scaled down to ``INFERENCE_MAX_SIDE``;
+        ``inv_scale`` maps detected bboxes back to original-pixel space. Returns
+        an empty list when the picture cannot be loaded or is an unsupported
+        type.
 
         Decoupling load from inference lets the caller batch the (expensive)
         recognition pass across every frame in the picture batch in a single
@@ -242,7 +203,7 @@ class FaceModelRefreshTask(BaseTask):
             ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
         )
         ext = os.path.splitext(file_path)[1].lower()
-        units: list[tuple[int, object, float]] = []
+        units: list[tuple[int, float | None, object, float]] = []
         # Same routing as the extractor, so both sample an animated GIF across
         # the same frames.
         is_multiframe = FaceExtractionTask._is_multiframe(file_path)
@@ -259,20 +220,23 @@ class FaceModelRefreshTask(BaseTask):
                     pic.id,
                 )
                 return []
-            units.append((0, img, inv_scale))
+            units.append((0, None, img, inv_scale))
         elif is_multiframe:
-            # The frames extraction sampled, so each face is found at the
-            # frame_index it was stored at. They are at native resolution (no
-            # reduction), so bboxes are already in original-pixel space:
-            # inv_scale == 1.0.
-            frames = FaceExtractionTask._sampled_video_frames(file_path)
-            self._time_sampled.add(pic.id)
-            if pic.id in self._legacy_named:
-                self._moved_frames[pic.id] = self._frames_read_elsewhere(
-                    file_path, frames
-                )
-            for frame_index, frame in frames:
-                units.append((frame_index, frame, 1.0))
+            frames = FaceExtractionTask._sampled_video_frames(
+                file_path, lambda frame: frame
+            )
+            sampled = {frame_index for frame_index, _, _ in frames}
+            face_frames = {
+                frame_index: frame_ms
+                for frame_index, frame_ms in self._face_frames.get(pic.id, {}).items()
+                if frame_index not in sampled
+            }
+            if frames and face_frames:
+                frames += self._read_face_frames(file_path, face_frames)
+            for frame_index, frame_ms, frame in frames:
+                # Video frames are read at native resolution (no reduction), so
+                # bboxes are already in original-pixel space: inv_scale == 1.0.
+                units.append((frame_index, frame_ms, frame, 1.0))
             if not units:
                 logger.warning(
                     "FaceModelRefreshTask: no frames in video %s (picture %s).",
@@ -290,59 +254,53 @@ class FaceModelRefreshTask(BaseTask):
         return units
 
     @staticmethod
-    def _frames_read_elsewhere(file_path: str, frames: list) -> set[int]:
-        """The later frames among *frames* (``(frame_index, bgr)`` pairs) that
-        the old frame-number read gives as another frame.
+    def _read_face_frames(
+        file_path: str, face_frames: dict[int, float | None]
+    ) -> list[tuple[int, float | None, np.ndarray]]:
+        """The frames of a clip its stored faces are on, as ``(frame_index,
+        frame_ms, bgr)``, from ``{frame_index: frame_ms}``.
 
-        Extraction used to read frame ``n`` with an OpenCV frame-number seek,
-        which on a clip whose frame rate varies lands on another moment than
-        today's time-based read, so a face stored then may have been found on
-        another frame. Each later frame is read that way again and compared on
-        a coarse grid (``_SAME_FRAME_MAX_DIFF``). A frame the old read cannot
-        give, or whose seek the decoder refuses, counts as another frame.
+        Each is read at its ``frame_ms``. A face stored before that column has
+        none, and is on the frame a seek to its ``frame_index`` gives. A frame
+        that cannot be read is left out with a warning, so its faces go
+        unmatched.
         """
-        moved: set[int] = set()
-        later = [(n, frame) for n, frame in frames if n > 0]
-        if not later:
-            return moved
+        found = []
         cap = VideoUtils.open_capture(file_path)
         try:
-            for frame_index, frame in later:
-                if not cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index):
+            start = VideoUtils.first_frame_and_time(cap, file_path)
+            first_ms = start[1] if start else None
+            for frame_index, frame_ms in sorted(face_frames.items()):
+                frame = None
+                if frame_ms is not None and first_ms is not None:
+                    read = VideoUtils.frame_at(cap, file_path, first_ms + frame_ms)
+                    if read is not None:
+                        frame, moment = read[0], read[1] - first_ms
+                else:
+                    moment = VideoUtils.seek_to_frame(
+                        cap, file_path, frame_index, first_ms or 0.0
+                    )
+                    if moment is not None:
+                        frame = cap.retrieve()[1]
+                    if first_ms is None:
+                        moment = None  # Its frames have no usable times.
+                if frame is None:
                     logger.warning(
-                        "FaceModelRefreshTask: the decoder refused a seek to "
-                        "frame %s (CAP_PROP_POS_FRAMES) of %s; the frame counts "
-                        "as read elsewhere, so its named faces are not matched "
-                        "by position.",
+                        "FaceModelRefreshTask: could not read frame %d (at %s ms) "
+                        "of %s, which holds a stored face",
                         frame_index,
+                        frame_ms,
                         file_path,
                     )
-                    moved.add(frame_index)
                     continue
-                ok, old = cap.read()
-                if ok and old is not None and old.shape == frame.shape:
-                    grid = (_SAME_FRAME_GRID, _SAME_FRAME_GRID)
-                    a = cv2.resize(old, grid, interpolation=cv2.INTER_AREA)
-                    b = cv2.resize(frame, grid, interpolation=cv2.INTER_AREA)
-                    diff = int(np.abs(a.astype(np.int16) - b.astype(np.int16)).max())
-                    if diff <= _SAME_FRAME_MAX_DIFF:
-                        continue
-                else:
-                    diff = None
-                logger.info(
-                    "FaceModelRefreshTask: frame %s of %s was read as another "
-                    "frame before (difference %s); its named faces are not "
-                    "matched by position.",
-                    frame_index,
-                    file_path,
-                    diff,
-                )
-                moved.add(frame_index)
+                found.append((frame_index, moment, frame))
         finally:
             cap.release()
-        return moved
+        return found
 
-    def _faces_from_detections(self, pic, frame_index, image, inv_scale, detections):
+    def _faces_from_detections(
+        self, pic, frame_index, frame_ms, image, inv_scale, detections
+    ):
         """Build (unindexed) Face objects for one frame's detections.
 
         ``face_index`` is left at the ``-1`` sentinel here; the caller assigns it
@@ -373,11 +331,9 @@ class FaceModelRefreshTask(BaseTask):
                     detail_bbox=detail,
                     character_id=None,
                     frame_index=frame_index,
+                    frame_ms=frame_ms,
                     features=features_bytes,
                     model_pack=model_pack,
-                    frame_sampler=(
-                        FRAME_SAMPLER_BY_TIME if pic.id in self._time_sampled else None
-                    ),
                 )
             )
         return faces
@@ -430,8 +386,8 @@ class FaceModelRefreshTask(BaseTask):
         # Flat work list: one entry per frame, tagged with its picture so results
         # can be regrouped after the batched detect.
         units: list[
-            tuple[object, int, object, float]
-        ] = []  # (pic, frame_idx, img, inv)
+            tuple[object, int, float | None, object, float]
+        ] = []  # (pic, frame_idx, frame_ms, img, inv)
         loaded_picture_ids: set[int] = set()
         for pic in pictures:
             if self._stop_event.is_set():
@@ -472,8 +428,8 @@ class FaceModelRefreshTask(BaseTask):
                     continue
             self._db.unprocessable_images.read_succeeded(pic.id)
             loaded_picture_ids.add(pic.id)
-            for frame_index, img, inv_scale in pic_units:
-                units.append((pic, frame_index, img, inv_scale))
+            for unit in pic_units:
+                units.append((pic, *unit))
 
         # Every successfully loaded picture starts with an empty face list, so a
         # picture with zero detections still maps to [] (a real no-faces signal),
@@ -486,11 +442,11 @@ class FaceModelRefreshTask(BaseTask):
             if self._stop_event.is_set():
                 # A picture with a frame left undetected would read as "no
                 # faces" and lose its rows, so it stays stale like a failed chunk.
-                for pic, _fi, _img, _inv in units[start:]:
+                for pic, *_ in units[start:]:
                     faces_by_picture.pop(pic.id, None)
                 break
             chunk = units[start : start + self._DETECT_BATCH_IMAGES]
-            images = [img for (_pic, _fi, img, _inv) in chunk]
+            images = [img for (_pic, _fi, _ms, img, _inv) in chunk]
             try:
                 detections = FaceExtractionTask.detect_faces_in_images(
                     self._insightface_app, images, det_thresh=self._det_thresh
@@ -507,15 +463,19 @@ class FaceModelRefreshTask(BaseTask):
                     exc,
                     exc_info=True,
                 )
-                for pic, _fi, _img, _inv in chunk:
+                for pic, *_ in chunk:
                     faces_by_picture.pop(pic.id, None)
                 continue
-            for (pic, frame_index, img, inv_scale), dets in zip(chunk, detections):
+            for (pic, frame_index, frame_ms, img, inv_scale), dets in zip(
+                chunk, detections
+            ):
                 if pic.id not in faces_by_picture:
                     # Removed by a sibling chunk's failure above.
                     continue
                 faces_by_picture[pic.id].extend(
-                    self._faces_from_detections(pic, frame_index, img, inv_scale, dets)
+                    self._faces_from_detections(
+                        pic, frame_index, frame_ms, img, inv_scale, dets
+                    )
                 )
 
         # Assign face_index per picture (per frame) now that all frames are in.
@@ -529,6 +489,10 @@ class FaceModelRefreshTask(BaseTask):
 
         model_pack = getattr(self._engine, "insightface_model_pack", DEFAULT_MODEL_PACK)
         self._init_insightface_app()
+        self._face_frames = self._db.run_immediate_read_task(
+            self._later_face_frames,
+            [pic.id for pic in self._pictures if pic.id is not None],
+        )
 
         # Detect across the whole batch with batched recognition rather than one
         # detect_faces_in_images call per image. BatchedFaceRunner runs detection
@@ -539,10 +503,6 @@ class FaceModelRefreshTask(BaseTask):
         # re-embedding sweep (CLAUDE.md throughput/batching practice). The crops
         # are normalised to a fixed recogniser input size, so mixed source-image
         # sizes batch cleanly.
-        self._legacy_named = self._db.run_immediate_read_task(
-            self._pictures_with_legacy_named_faces,
-            [pic.id for pic in self._pictures if pic.id is not None],
-        )
         new_faces_by_picture = self._detect_batch(self._pictures)
 
         # Collect (picture_id, Future) for each dispatched write so we can block
@@ -568,7 +528,6 @@ class FaceModelRefreshTask(BaseTask):
                 new_faces,
                 model_pack,
                 self._redetect,
-                self._moved_frames.get(pic.id, set()),
                 priority=DBPriority.HIGH,
             )
             pending.append((pic.id, future))
@@ -604,61 +563,38 @@ class FaceModelRefreshTask(BaseTask):
         }
 
     @staticmethod
-    def _pictures_with_legacy_named_faces(session, picture_ids: list[int]) -> set[int]:
-        """The pictures among *picture_ids* holding a face that names a person,
-        carries an embedding and sits on a later video frame read before frames
-        were read by time (``Face.frame_sampler`` NULL).
-
-        Only such a face can have been found on another frame than the one read
-        now (``_frames_read_elsewhere``). A face without an embedding is never
-        matched, so it needs no check.
+    def _later_face_frames(
+        session, picture_ids: list[int]
+    ) -> dict[int, dict[int, float | None]]:
+        """The video frames after the first that hold a detected face, as
+        ``{picture_id: {frame_index: frame_ms}}``. A hand-drawn face has no
+        embedding, is never matched, and does not count.
         """
-        found: set[int] = set()
+        found: dict[int, dict[int, float | None]] = {}
         for chunk in chunked(picture_ids):
-            found.update(
-                session.exec(
-                    select(Face.picture_id)
-                    .where(
-                        col(Face.picture_id).in_(chunk),
-                        Face.frame_index > 0,
-                        col(Face.character_id).is_not(None),
-                        col(Face.features).is_not(None),
-                        col(Face.frame_sampler).is_(None),
-                    )
-                    .distinct()
-                ).all()
-            )
+            for picture_id, frame_index, frame_ms in session.exec(
+                select(Face.picture_id, Face.frame_index, Face.frame_ms).where(
+                    col(Face.picture_id).in_(chunk),
+                    Face.frame_index > 0,
+                    col(Face.features).is_not(None),
+                )
+            ).all():
+                found.setdefault(picture_id, {})[frame_index] = frame_ms
         return found
 
     @staticmethod
     def _match_existing(
-        existing: list[Face],
-        new_faces: list[Face],
-        redetect: bool = False,
-        moved_frames: set[int] | frozenset[int] = frozenset(),
+        existing: list[Face], new_faces: list[Face], redetect: bool = False
     ):
         """Pair existing rows with new detections.
 
         Returns ``(pairs, unmatched_new, unmatched_existing)`` where ``pairs`` is a
         list of ``(existing_face, new_face)``. Matching is by
         ``(frame_index, face_index)`` first, then by bbox IoU for the leftovers.
-        With ``redetect``, or on a video's later frame stored before frames were
-        read by time, the index match also needs the boxes to overlap. With
-        ``redetect`` the last leftovers are matched by embedding similarity
-        within the same frame and pack. A face
-        that names a person on one of *moved_frames*, read as another frame
-        before, is matched by embedding only: an overlapping box there may be
-        another person's. A face read by time (``Face.frame_sampler``) was
-        found on the frame read now, so *moved_frames* do not concern it.
+        With ``redetect`` the index match also needs the boxes to overlap, and
+        the last leftovers are matched by embedding similarity within the same
+        frame and pack.
         """
-
-        def placed(ef: Face) -> bool:
-            return (
-                ef.character_id is None
-                or ef.frame_sampler == FRAME_SAMPLER_BY_TIME
-                or ef.frame_index not in moved_frames
-            )
-
         existing_by_key = {(f.frame_index, f.face_index): f for f in existing}
         pairs: list[tuple[Face, Face]] = []
         unmatched_new: list[Face] = []
@@ -670,10 +606,8 @@ class FaceModelRefreshTask(BaseTask):
             if (
                 ef is not None
                 and id(ef) not in matched_existing
-                and placed(ef)
                 and (
-                    not (redetect or _read_by_frame_number(ef))
-                    or _bbox_iou(ef.bbox, nf.bbox) >= _IOU_MATCH_THRESHOLD
+                    not redetect or _bbox_iou(ef.bbox, nf.bbox) >= _IOU_MATCH_THRESHOLD
                 )
             ):
                 pairs.append((ef, nf))
@@ -689,11 +623,7 @@ class FaceModelRefreshTask(BaseTask):
             best_ef = None
             best_iou = _IOU_MATCH_THRESHOLD
             for ef in leftover_existing:
-                if (
-                    ef.frame_index != nf.frame_index
-                    or id(ef) in matched_existing
-                    or not placed(ef)
-                ):
+                if ef.frame_index != nf.frame_index or id(ef) in matched_existing:
                     continue
                 iou = _bbox_iou(ef.bbox, nf.bbox)
                 if iou >= best_iou:
@@ -775,7 +705,6 @@ class FaceModelRefreshTask(BaseTask):
         new_faces: list[Face],
         model_pack: str,
         redetect: bool = False,
-        moved_frames: set[int] | frozenset[int] = frozenset(),
     ) -> int:
         """Update one picture's face rows in place, preserving character_id.
 
@@ -784,13 +713,6 @@ class FaceModelRefreshTask(BaseTask):
 
         With ``redetect`` a detected face that names a person and matches nothing
         is kept as it is, slot reserved like a manual one, instead of removed.
-        A pack refresh keeps such a face too when it is on a video's later
-        frame, without its old pack's embedding (``_faces_to_keep``).
-        *moved_frames* are the video frames read as another frame before
-        (``_frames_read_elsewhere``): a face there that names a person and was
-        stored before frames were read by time is not matched by position
-        (``_match_existing``). A matched row takes the detection's
-        ``frame_sampler``, so it is matched as usual next time.
 
         Manual annotations - a human-drawn bbox with no embedding
         (``features IS NULL``) - are NOT managed by this pack-refresh sweep: there
@@ -822,9 +744,7 @@ class FaceModelRefreshTask(BaseTask):
             # No faces detected now. Remove the detected rows (their embeddings are
             # stale and the current pack no longer finds them) but KEEP manual
             # annotations - they were never detector output.
-            kept = cls._faces_to_keep(
-                session, real_existing, picture_id, model_pack, redetect
-            )
+            kept = cls._keep_assigned(real_existing, picture_id) if redetect else []
             if real_existing:
                 kept_ids = {id(f) for f in kept}
                 for f in real_existing:
@@ -867,16 +787,17 @@ class FaceModelRefreshTask(BaseTask):
         # Match only against detected faces; manual rows are never matched, moved,
         # or deleted by the refresh.
         pairs, unmatched_new, unmatched_existing = cls._match_existing(
-            real_existing, new_faces, redetect=redetect, moved_frames=moved_frames
+            real_existing, new_faces, redetect=redetect
         )
 
-        kept = cls._faces_to_keep(
-            session, unmatched_existing, picture_id, model_pack, redetect
-        )
-        kept_ids = {id(f) for f in kept}
-        unmatched_existing = [f for f in unmatched_existing if id(f) not in kept_ids]
-        for f in kept:
-            reserved.setdefault(f.frame_index, set()).add(f.face_index)
+        if redetect:
+            kept = cls._keep_assigned(unmatched_existing, picture_id)
+            kept_ids = {id(f) for f in kept}
+            unmatched_existing = [
+                f for f in unmatched_existing if id(f) not in kept_ids
+            ]
+            for f in kept:
+                reserved.setdefault(f.frame_index, set()).add(f.face_index)
 
         for f in unmatched_existing:
             logger.info(
@@ -909,8 +830,8 @@ class FaceModelRefreshTask(BaseTask):
             ef.bbox = nf.bbox
             ef.detail_bbox = nf.detail_bbox
             ef.frame_index = nf.frame_index
+            ef.frame_ms = nf.frame_ms
             ef.face_index = nf.face_index
-            ef.frame_sampler = nf.frame_sampler
             session.add(ef)
 
         # Flush deletes/updates before inserting new rows so the unique
@@ -922,48 +843,6 @@ class FaceModelRefreshTask(BaseTask):
             session.add(nf)
 
         return len(unmatched_new) if cls._commit(session, picture_id) else 0
-
-    @classmethod
-    def _faces_to_keep(
-        cls,
-        session,
-        faces: list[Face],
-        picture_id: int,
-        model_pack: str,
-        redetect: bool,
-    ) -> list[Face]:
-        """The unmatched detected faces among *faces* that stay, so a refresh
-        never takes a person off a picture only because frames are read
-        differently.
-
-        A redetect keeps every face that names a person, as it is. A pack
-        refresh keeps one only on a video's later frame stored before frames
-        were read by time (``_read_by_frame_number``), where the old
-        frame-number seeks may have read another frame than today's
-        time-based read, and drops its embedding: it came from the old
-        pack, and left in place it would keep the picture stale for the
-        finder forever.
-        """
-        if redetect:
-            return cls._keep_assigned(faces, picture_id)
-        kept = cls._keep_assigned(
-            [f for f in faces if _read_by_frame_number(f)], picture_id
-        )
-        for f in kept:
-            logger.info(
-                "FaceModelRefreshTask: face %s on frame %s of picture %s keeps "
-                "its person (char=%s) without an embedding; pack %s did not "
-                "find it on the frame read now.",
-                f.face_index,
-                f.frame_index,
-                picture_id,
-                f.character_id,
-                model_pack,
-            )
-            f.features = None
-            f.model_pack = None
-            session.add(f)
-        return kept
 
     @staticmethod
     def _keep_assigned(faces: list[Face], picture_id: int) -> list[Face]:

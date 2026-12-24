@@ -165,6 +165,15 @@ def test_a_newer_vault_with_a_known_floor_opens_as_it_is(vault):
     assert _revision_and_floor(vault) == ([NEWER_REVISION], schema_compat.SCHEMA_FLOOR)
 
 
+def test_a_build_without_the_face_frame_time_still_opens_the_vault(vault):
+    """A face's frame number means what it did, so release 2.1.1 can use a
+    vault that also has the frame's time."""
+    known = set(_alembic_known_revisions()) - {"0174_add_face_frame_ms"}
+    with contextlib.closing(sqlite3.connect(vault)) as conn:
+        assert schema_compat.unknown_revisions(conn, known)
+        assert schema_compat.blocking_revisions(conn, known) == []
+
+
 def test_an_older_build_opening_a_newer_vault_leaves_a_trace(vault):
     _stamp(vault, NEWER_REVISION)
 
@@ -173,16 +182,6 @@ def test_an_older_build_opening_a_newer_vault_leaves_a_trace(vault):
     rows = _compat_rows(vault)
     for head in _alembic_head_revisions():
         assert f"older_open:{head}" in rows
-
-
-def test_a_build_without_the_face_frame_sampler_refuses_the_library(vault):
-    """0173 reads a video face's frame by time, so an older build's refresh,
-    reading by frame number, would put a person's name on another face."""
-    known = set(_alembic_known_revisions()) - {"0173_add_face_frame_sampler"}
-    with contextlib.closing(sqlite3.connect(vault)) as conn:
-        assert schema_compat.blocking_revisions(conn, known) == [
-            "0173_add_face_frame_sampler"
-        ]
 
 
 @pytest.mark.parametrize("case", REFUSED)

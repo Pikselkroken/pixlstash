@@ -2769,7 +2769,7 @@ def _schema_and_rows(conn, known=None):
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
 _COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
-_COLUMNS_ADDED_AFTER_0156 |= {("face", "frame_sampler")}
+_COLUMNS_ADDED_AFTER_0156 |= {("face", "frame_ms")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
@@ -3263,3 +3263,35 @@ def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
     assert layer["draw"]["nose_scatter"]["parts"] == parts
     assert layer["draw"]["measured"]["density"] == today["measured"]["density"]
     assert rows == {name: text for name, (_, text) in kept.items()}
+
+
+def test_0174_adds_the_frame_time_empty_and_keeps_every_face():
+    """A library from before the column gets it empty, and each face keeps its
+    frame number."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("ALTER TABLE face DROP COLUMN frame_ms")
+            conn.execute(
+                "UPDATE alembic_version "
+                "SET version_num = '0173_rescore_text_where_it_scored_zero'"
+            )
+            insert_minimal_row(conn, "picture", id=1, file_path="clip.mp4")
+            for frame in (0, 10, 20):
+                insert_minimal_row(
+                    conn, "face", picture_id=1, frame_index=frame, face_index=0
+                )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = conn.execute(
+                "SELECT frame_index, frame_ms FROM face ORDER BY frame_index"
+            ).fetchall()
+        assert rows == [(0, None), (10, None), (20, None)]
