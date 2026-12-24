@@ -24,6 +24,7 @@ from PIL import Image
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
 from pixlstash.utils.accelerator import (
     coreml_cache_dir,
+    coreml_session_arguments,
     is_accelerated,
     onnx_execution_providers,
 )
@@ -173,8 +174,9 @@ def _load_sessions(device: str):
         ),
         coreml_cache=_coreml_cache() if is_accelerated(device) else None,
     )
-    visual = ort.InferenceSession(visual_path, providers=providers)
-    textual = ort.InferenceSession(textual_path, providers=providers)
+    extra = coreml_session_arguments(providers)
+    visual = ort.InferenceSession(visual_path, providers=providers, **extra)
+    textual = ort.InferenceSession(textual_path, providers=providers, **extra)
     if is_accelerated(device) and visual.get_providers()[0] == "CPUExecutionProvider":
         logger.warning(
             "CLIP asked for %s but ONNX Runtime gave it only the CPU (providers %s).",

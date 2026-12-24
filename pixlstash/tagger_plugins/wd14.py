@@ -19,6 +19,7 @@ from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import (
     CUDA,
     coreml_cache_dir,
+    coreml_session_arguments,
     is_amd_gpu_host,
     is_accelerated,
     normalise_device,
@@ -290,7 +291,9 @@ class WD14Service:
             coreml_cache=self._coreml_cache(),
         )
         logger.debug("WD14 execution providers: %s", providers)
-        self._ort_sess = ort.InferenceSession(onnx_path, providers=providers)
+        self._ort_sess = ort.InferenceSession(
+            onnx_path, providers=providers, **coreml_session_arguments(providers)
+        )
         self._warn_if_the_session_fell_back_to_cpu()
         self._input_name = self._ort_sess.get_inputs()[0].name
         self._onnx_batch_capacity = self._resolve_batch_capacity()

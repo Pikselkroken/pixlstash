@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image
 
-from pixlstash.utils.accelerator import runs_on_cpu
+from pixlstash.utils.accelerator import coreml_session_arguments, runs_on_cpu
 
 logger = logging.getLogger(__name__)
 
@@ -365,23 +365,29 @@ class Florence2Onnx:
             self._scale_values.append(value)
             vision_options.add_initializer(name, value)
         self._vision = ort.InferenceSession(
-            vision, sess_options=vision_options, providers=providers
+            vision,
+            sess_options=vision_options,
+            providers=providers,
+            **coreml_session_arguments(providers),
         )
         text_providers = text_providers or providers
         self._embed = ort.InferenceSession(
             embed,
             sess_options=_session_options(ort, text_providers),
             providers=text_providers,
+            **coreml_session_arguments(text_providers),
         )
         self._encoder = ort.InferenceSession(
             encoder,
             sess_options=_session_options(ort, text_providers),
             providers=text_providers,
+            **coreml_session_arguments(text_providers),
         )
         self._decoder = ort.InferenceSession(
             decoder,
             sess_options=_session_options(ort, text_providers),
             providers=text_providers,
+            **coreml_session_arguments(text_providers),
         )
         self._tokenizer = Tokenizer.from_file(tokenizer)
         names = [i.name for i in self._decoder.get_inputs()]

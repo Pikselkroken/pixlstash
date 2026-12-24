@@ -17,6 +17,8 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
+from pixlstash.utils.accelerator import coreml_session_arguments
+
 #: Every graph is written for this opset; LayerNormalization needs 17.
 OPSET = 17
 
@@ -324,5 +326,8 @@ def session(model: onnx.ModelProto, providers: list, options=None):
     import onnxruntime as ort
 
     return ort.InferenceSession(
-        model.SerializeToString(), sess_options=options, providers=providers
+        model.SerializeToString(),
+        sess_options=options,
+        providers=providers,
+        **coreml_session_arguments(providers),
     )

@@ -26,6 +26,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import onnx
+import onnxruntime as ort
 import pytest
 from onnx import TensorProto, helper, numpy_helper
 from PIL import Image
@@ -36,6 +37,7 @@ from pixlstash.inference.graphs import dinov3
 from pixlstash.inference.graphs.bisenet import build_bisenet
 from pixlstash.inference.graphs.builder import GraphBuilder, session
 from pixlstash.inference.graphs.segformer import build_segformer, upsample_argmax
+from pixlstash.utils.accelerator import COREML_DISABLED_OPTIMIZERS
 
 REFERENCE = Path(__file__).parent / "regression" / "onnx_graphs_reference.json"
 CPU = ["CPUExecutionProvider"]
@@ -185,6 +187,32 @@ def test_dinov3_tagger_has_no_node_coreml_leaves_on_the_cpu(reference):
     model = dinov3.build_dinov3_tagger(case["config"], tensors)
 
     assert "Neg" not in {node.op_type for node in model.graph.node}
+
+
+def test_coreml_s_disabled_optimizers_keep_a_layer_a_matmul(tmp_path):
+    """With a fixed batch, ONNX Runtime merges MatMul and Add into a Gemm,
+    whose weight CoreML then stores as text. The disabled list must stop it."""
+    rng = np.random.default_rng(0)
+    g = GraphBuilder()
+    x = g.input("x", ["batch", 12, 16])
+    weight = rng.standard_normal((8, 16)).astype(np.float32)
+    bias = rng.standard_normal(8).astype(np.float32)
+    g.output(g.linear(x, weight, bias), "y", ["batch", 12, 8])
+    source = tmp_path / "linear.onnx"
+    onnx.save(g.model("linear"), source)
+
+    def optimized(**arguments) -> set[str]:
+        options = ort.SessionOptions()
+        options.add_free_dimension_override_by_name("batch", 1)
+        options.optimized_model_filepath = str(tmp_path / "optimized.onnx")
+        ort.InferenceSession(str(source), options, providers=CPU, **arguments)
+        return {
+            n.op_type for n in onnx.load(options.optimized_model_filepath).graph.node
+        }
+
+    assert "Gemm" in optimized()  # the merge this guards against still happens
+    kept = optimized(disabled_optimizers=list(COREML_DISABLED_OPTIMIZERS))
+    assert "Gemm" not in kept and "MatMul" in kept
 
 
 def test_dinov3_tagger_gradcam_matches_autograd(reference):

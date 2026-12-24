@@ -18,6 +18,7 @@ import numpy as np
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
 from pixlstash.utils.accelerator import (
     MPS,
+    coreml_session_arguments,
     is_accelerated,
     normalise_device,
     onnx_execution_providers,
@@ -75,7 +76,9 @@ def _load_encoder(device: str):
             ORT_ARENA_SHARE["sbert"]
         ),
     )
-    session = ort.InferenceSession(onnx_path, providers=providers)
+    session = ort.InferenceSession(
+        onnx_path, providers=providers, **coreml_session_arguments(providers)
+    )
     if is_accelerated(device) and session.get_providers()[0] == "CPUExecutionProvider":
         logger.warning(
             "SBERT asked for %s but ONNX Runtime gave it only the CPU (providers %s).",

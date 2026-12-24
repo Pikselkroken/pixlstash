@@ -838,6 +838,33 @@ def onnx_execution_providers(
     return ["CPUExecutionProvider"]
 
 
+#: ONNX Runtime optimizers to switch off for a session with CoreML; see
+#: :func:`coreml_session_arguments`.
+COREML_DISABLED_OPTIMIZERS = ("MatMulAddFusion",)
+
+
+def coreml_session_arguments(providers: list) -> dict:
+    """Extra ``InferenceSession`` arguments for *providers*.
+
+    With a known batch size, or a two-dimensional input, ONNX Runtime merges
+    each MatMul and its bias Add into a Gemm. Its CoreML converter then turns
+    each Gemm's weight around and writes the copy into the Core ML program as
+    text. For the tagger that was 1.2 GB of text, which Core ML parsed for
+    35-40 s on every start. A plain MatMul keeps its weight in the binary
+    weight file, and Core ML merges the two itself.
+
+    Args:
+        providers: A list from :func:`onnx_execution_providers`.
+
+    Returns:
+        ``disabled_optimizers`` when CoreML is in *providers*, else nothing.
+    """
+    names = {p[0] if isinstance(p, tuple) else p for p in providers}
+    if "CoreMLExecutionProvider" in names:
+        return {"disabled_optimizers": list(COREML_DISABLED_OPTIMIZERS)}
+    return {}
+
+
 #: Providers that compile the graph for each input shape: Apple's CoreML and
 #: AMD's MIGraphX. A graph whose input shape changes from call to call would
 #: recompile on every call under them.

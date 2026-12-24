@@ -57,6 +57,7 @@ from pixlstash.utils.accelerator import (
     Gpu,
     Host,
     available_accelerator,
+    coreml_session_arguments,
     normalise_device,
     onnx_execution_providers,
     resolve_device,
@@ -340,6 +341,20 @@ def test_coreml_without_a_cache_directory_omits_the_key():
         MPS, ["CoreMLExecutionProvider", "CPUExecutionProvider"], coreml_cache=None
     )
     assert "ModelCacheDirectory" not in providers[0][1]
+
+
+def test_a_coreml_session_keeps_matmul_and_add_apart():
+    """Merged into a Gemm, a layer's weight lands in the Core ML program as
+    text: 1.2 GB for the tagger, parsed for 35-40 s on every start."""
+    coreml = onnx_execution_providers(
+        MPS, ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+    )
+
+    assert coreml_session_arguments(coreml) == {
+        "disabled_optimizers": ["MatMulAddFusion"]
+    }
+    assert coreml_session_arguments(["CPUExecutionProvider"]) == {}
+    assert coreml_session_arguments([("CUDAExecutionProvider", {})]) == {}
 
 
 def test_an_mps_host_without_coreml_gets_the_cpu_rather_than_nothing():

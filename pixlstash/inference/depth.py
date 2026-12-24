@@ -24,6 +24,7 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.accelerator import coreml_session_arguments
 from pixlstash.utils.model_utils import hub_files_local_first
 
 logger = get_logger(__name__)
@@ -55,7 +56,9 @@ class DepthAnything:
         # Local import: see backend_architecture §3, "ML import discipline".
         import onnxruntime as ort
 
-        self._session = ort.InferenceSession(model_path, providers=providers)
+        self._session = ort.InferenceSession(
+            model_path, providers=providers, **coreml_session_arguments(providers)
+        )
         self._input = self._session.get_inputs()[0].name
 
     @classmethod
@@ -120,7 +123,10 @@ class DepthPro:
         options.enable_cpu_mem_arena = False
         options.enable_mem_pattern = False
         self._session = ort.InferenceSession(
-            model_path, sess_options=options, providers=providers
+            model_path,
+            sess_options=options,
+            providers=providers,
+            **coreml_session_arguments(providers),
         )
         self._input = self._session.get_inputs()[0].name
 

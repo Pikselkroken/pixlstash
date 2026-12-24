@@ -68,6 +68,7 @@ from onnxruntime.quantization import QuantType, quantize_dynamic
 from onnxruntime.transformers.float16 import convert_float_to_float16
 from PIL import Image, features
 
+from pixlstash.utils.accelerator import coreml_session_arguments
 from pixlstash.inference.graphs.dinov3 import (
     build_dinov3_tagger,
     pixel_values,
@@ -1141,10 +1142,12 @@ def _session(
     # each node it refuses at VERBOSE.
     options.log_severity_level = 0 if verbose else 1
     with _captured_stderr() as captured:
+        providers = [("CoreMLExecutionProvider", coreml), "CPUExecutionProvider"]
         session = ort.InferenceSession(
             model["source"],
             options,
-            providers=[("CoreMLExecutionProvider", coreml), "CPUExecutionProvider"],
+            providers=providers,
+            **coreml_session_arguments(providers),
         )
     return session, _coreml_coverage(captured.read())
 
