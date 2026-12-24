@@ -92,6 +92,17 @@ _REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 PLUGINS_REPO = "Pikselkroken/PixlStash-plugins"
 DEFAULT_REF = "main"
 
+#: Cap on the total size a zip's entries declare, checked before anything is
+#: extracted: a zip is unpacked before the install plan is shown, so past this
+#: it is refused before the user has agreed to anything. zipfile stops reading
+#: a member at the size the central directory declares, so the files left on
+#: disk hold no more than the declared total.
+_ZIP_MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+
+#: Cap on the plugins repository download, counted on the bytes received
+#: rather than on any declared length.
+_REPOSITORY_MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+
 #: Hosts that mean "this came from the ordinary Python package index".  An
 #: artefact resolved from anywhere else is named in the dependency listing; see
 #: :attr:`DependencyChange.url`.
@@ -535,7 +546,15 @@ def _extract_zip(archive: Path, target: Path) -> Path:
     root = target.resolve()
     try:
         with zipfile.ZipFile(archive) as bundle:
-            for member in bundle.infolist():
+            members = bundle.infolist()
+            declared = sum(member.file_size for member in members)
+            if declared > _ZIP_MAX_UNCOMPRESSED_BYTES:
+                raise PluginError(
+                    f"{archive.name} unpacks to {declared:,} bytes; a plugin "
+                    f"zip is capped at {_ZIP_MAX_UNCOMPRESSED_BYTES:,} bytes. "
+                    "Refusing the whole archive."
+                )
+            for member in members:
                 destination = (root / member.filename).resolve()
                 if destination != root and not destination.is_relative_to(root):
                     raise PluginError(
@@ -576,16 +595,27 @@ def _download_repository(ref: str, workdir: Path) -> Path:
         )
 
     url = f"https://codeload.github.com/{PLUGINS_REPO}/zip/{ref}"
+    archive = workdir / "repository.zip"
     try:
-        response = requests.get(url, timeout=60)
-        response.raise_for_status()
+        with requests.get(url, timeout=60, stream=True) as response:
+            response.raise_for_status()
+            received = 0
+            with archive.open("wb") as fh:
+                for chunk in response.iter_content(1 << 20):
+                    received += len(chunk)
+                    if received > _REPOSITORY_MAX_DOWNLOAD_BYTES:
+                        raise PluginError(
+                            f"{PLUGINS_REPO} at ref {ref!r} is larger than "
+                            f"{_REPOSITORY_MAX_DOWNLOAD_BYTES:,} bytes, the cap on "
+                            "a plugins repository download. Refusing the whole "
+                            "archive."
+                        )
+                    fh.write(chunk)
     except requests.RequestException as exc:
         raise PluginError(
             f"could not download {PLUGINS_REPO} at ref {ref!r}: {exc}"
         ) from exc
 
-    archive = workdir / "repository.zip"
-    archive.write_bytes(response.content)
     return _extract_zip(archive, workdir / "repository")
 
 

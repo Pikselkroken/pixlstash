@@ -2,6 +2,7 @@
 
 import gc
 import json
+import logging
 import os
 import tempfile
 from types import SimpleNamespace
@@ -591,6 +592,24 @@ def test_patch_picture_with_tags_key_does_not_500():
 
         tags = client.get(f"/pictures/{pic_id}/tags").json().get("tags", [])
         assert {t["tag"] for t in tags} == {"alpha", "beta"}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_saved_description_is_not_written_to_the_log(caplog):
+    temp_dir, client, server = _setup()
+    try:
+        pic_id = _upload_picture(client)
+        with caplog.at_level(logging.DEBUG, logger="pixlstash.routes.pictures._crud"):
+            resp = client.patch(
+                f"/pictures/{pic_id}", json={"description": "a very private note"}
+            )
+        assert resp.status_code == 200, resp.text
+
+        assert "fields: ['description']" in caplog.text
+        assert "a very private note" not in caplog.text
     finally:
         server.close()
         temp_dir.cleanup()

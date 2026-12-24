@@ -901,6 +901,7 @@ class TrainingService:
             self._update_job(info["uuid"], finished_unwatched=1)
         progress = backend.reconcile(handle)
         self._finalize(backend, handle, info, progress)
+        self._drop_pending_spec(info["uuid"])
 
     def _poll_and_finalize_reattached(
         self, backend: TrainerBackend, handle, info: dict, lease: Lease
@@ -958,6 +959,7 @@ class TrainingService:
                     self._active_job_uuid = None
             self._check_released(info["uuid"], lease, watch)
             lease.release()
+            self._drop_pending_spec(info["uuid"])
 
     # ------------------------------------------------------------------
     # Worker loop
@@ -1142,12 +1144,7 @@ class TrainingService:
                 self._waiting = None
             self._check_released(job_uuid, lease, watch)
             lease.release()
-            # A job still queued at shutdown runs on the next start, and needs
-            # its spec then, so only drop it once the job has left the queue.
-            if self._job_status(job_uuid) != "queued":
-                with self._pending_specs_lock:
-                    self._pending_specs.pop(job_uuid, None)
-                self._remove_pending_sidecar(job_uuid)
+            self._drop_pending_spec(job_uuid)
 
     def _train_under_lease(
         self,
@@ -1811,8 +1808,9 @@ class TrainingService:
     ) -> bool:
         """What a finished run leaves before it is imported.
 
-        Its measurement is recorded for the next run of the same setup, and
-        a run whose previews were deferred has each kept checkpoint sampled.
+        Its measurement is recorded for the next run of the same setup, the
+        early saves its recipe does not keep are dropped, and a run whose
+        previews were deferred has each kept checkpoint sampled.
 
         Returns:
             False when a shutdown stopped the previews: the run is left
@@ -1826,6 +1824,7 @@ class TrainingService:
         self._record_run(info["uuid"], handle, progress, lease, watch, resolution)
         if self._stop.is_set():
             return True
+        self._drop_early_saves(info, progress, resolution)
         if resolution.get("previews_deferred") and progress.final_checkpoint:
             try:
                 return self._sample_after_training(
@@ -1834,6 +1833,49 @@ class TrainingService:
             finally:
                 self._skip_previews.discard(info["uuid"])
         return True
+
+    def _drop_early_saves(
+        self, info: dict, progress: TrainingProgress, resolution: dict
+    ) -> None:
+        """Delete the early checkpoints the recipe does not keep.
+
+        Done once the trainer has exited: ai-toolkit lists and stats its saves
+        after each one, so a file removed under it could end the run. Nothing
+        is on the shelf yet, as the import copies from this folder afterwards.
+        A run without its final, or trained longer, keeps every save, and so
+        does the step chosen as the cover. *progress* is updated to match.
+        """
+        if not progress.final_checkpoint or info.get("continued_from_step") is not None:
+            return
+        by_step = {}
+        for path in progress.checkpoints:
+            match = _CHECKPOINT_STEP_RE.search(os.path.basename(path))
+            if match:
+                by_step[int(match.group(1))] = path
+        drop = presets.early_saves_to_drop(
+            resolution.get("values") or {}, sorted(by_step)
+        )
+        if not drop:
+            return
+        run = training_runs.get_run_by_uuid(self._hub, info["uuid"]) or {}
+        dropped = []
+        for step in drop:
+            if step == run.get("cover_step"):
+                continue
+            try:
+                os.remove(by_step[step])
+            except OSError as exc:
+                logger.warning(
+                    "Job %s: could not delete the early save %s, so it is "
+                    "imported with the rest: %s",
+                    info["uuid"],
+                    by_step[step],
+                    exc,
+                )
+                continue
+            progress.checkpoints.remove(by_step[step])
+            dropped.append(step)
+        logger.info("Job %s: dropped its early saves at %s.", info["uuid"], dropped)
 
     def _record_run(
         self,
@@ -1914,9 +1956,18 @@ class TrainingService:
             return "cancelled" if job_uuid in self._skip_previews else None
 
         checkpoints = [*progress.checkpoints, progress.final_checkpoint]
-        drawn: set[int] = set()
-        # A run trained longer drew the steps it had before then.
+        # A run trained longer already has the previews it drew before then. One
+        # stopped before it drew them has none, so those steps are drawn now.
         done = info.get("continued_from_step")
+        drawn: set[int] = (
+            set()
+            if done is None
+            else {
+                sample.step
+                for sample in read_run(handle.save_root).samples
+                if sample.step <= done
+            }
+        )
         for path in checkpoints:
             # The final is ``<job_name>.safetensors``, with no step to read: a
             # job name ending in digits would otherwise read as one.
@@ -1926,7 +1977,7 @@ class TrainingService:
                 else _CHECKPOINT_STEP_RE.search(os.path.basename(path))
             )
             step = int(match.group(1)) if match else int(progress.step)
-            if step in drawn or (done is not None and step <= done):
+            if step in drawn:
                 continue  # the final can share its step with the last save
             drawn.add(step)
             if stop() is not None:
@@ -2670,6 +2721,22 @@ class TrainingService:
                 exc,
             )
             return {}
+
+    def _drop_pending_spec(self, job_uuid: str) -> None:
+        """Forget the pending spec of a job that has ended.
+
+        A job still queued at shutdown runs on the next start, and one still
+        training is re-attached then and draws its deferred previews from the
+        spec, so both keep it.
+        """
+        if self._job_status(job_uuid) in (
+            "queued",
+            *training_runs.UNFINISHED_STATUSES,
+        ):
+            return
+        with self._pending_specs_lock:
+            self._pending_specs.pop(job_uuid, None)
+        self._remove_pending_sidecar(job_uuid)
 
     def _remove_pending_sidecar(self, job_uuid: str) -> None:
         """Delete the pending-spec sidecar once the job is done with it."""

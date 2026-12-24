@@ -91,8 +91,18 @@ class _FakeResponse:
     def __init__(self, content: bytes) -> None:
         self.content = content
 
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        pass
+
     def raise_for_status(self) -> None:
         pass
+
+    def iter_content(self, chunk_size: int):
+        for start in range(0, len(self.content), chunk_size):
+            yield self.content[start : start + chunk_size]
 
 
 def _repository() -> bytes:
@@ -143,7 +153,7 @@ def sandbox(monkeypatch, tmp_path):
     monkeypatch.setattr(
         plugin_install.requests,
         "get",
-        lambda url, timeout=None: _FakeResponse(archive),
+        lambda url, timeout=None, stream=False: _FakeResponse(archive),
     )
     pip = {"report": [], "installed": {}, "calls": []}
 
