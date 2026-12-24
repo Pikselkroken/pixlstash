@@ -39,11 +39,11 @@ function rememberedStrip() {
   }
 }
 // Formats the server can clean without touching the pixels. An MPO is a JPEG
-// that holds several pictures. A HEIC/HEIF goes out as a JPEG and a TIFF as a
-// PNG, which it can clean. Anything else (a video, a GIF, an AVIF) goes as
+// that holds several pictures. A HEIC/HEIF goes out as a JPEG, and a TIFF or an
+// AVIF as a PNG, which it can clean. Anything else (a video, a GIF) goes as
 // stored.
 const STRIPPABLE_FORMATS = new Set([
-  'jpg', 'jpeg', 'mpo', 'png', 'webp', 'heic', 'heif', 'tif', 'tiff',
+  'jpg', 'jpeg', 'mpo', 'png', 'webp', 'heic', 'heif', 'tif', 'tiff', 'avif',
 ])
 const canStrip = computed(
   () => !props.resourceFormat || STRIPPABLE_FORMATS.has(props.resourceFormat.toLowerCase()),
@@ -219,7 +219,7 @@ async function copyUrl() {
         up.
         <!-- The server cannot clean these formats yet. -->
         <template v-if="isGalleryMode()">
-          Videos, GIFs and AVIF pictures in it are shared as stored.
+          Videos and GIFs in it are shared as stored.
         </template>
         <template v-if="resourceType === 'project' && includeAttachments">
           Project attachments are also shared as stored.

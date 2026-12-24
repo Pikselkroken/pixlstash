@@ -205,7 +205,8 @@ describe("Lightbox local media commands", () => {
     expect(document.querySelector("a")?.download).toBe("holiday.jpg");
   });
 
-  // A HEIC, or a TIFF through a link that removes metadata, comes as a render.
+  // A HEIC comes as a render, and so does a TIFF or an AVIF through a link that
+  // removes metadata.
   it("Save names a picture after the format the server sent it in", async () => {
     const wrapper = await openLightbox();
     const scan = { id: 7, format: "tif", original_file_name: "scan.v2.tif" };
@@ -341,7 +342,11 @@ describe("Lightbox local media commands", () => {
       ["image/tiff", "tif"],
     ];
 
-    it.each(cases)("offers the desktop dialog the name for %s", async (type, ending) => {
+    it.each([
+      ["tif", ...cases[0]],
+      ["tif", ...cases[1]],
+      ["avif", ...cases[0]],
+    ])("offers the desktop dialog the name for a %s sent as %s", async (format, type, ending) => {
       const beginMediaSaveAs = vi.fn(async () => ({ canceled: false, saveId: "save-1" }));
       window.pixlstashDesktop = {
         beginMediaSaveAs,
@@ -349,7 +354,8 @@ describe("Lightbox local media commands", () => {
       };
       const wrapper = await openLightbox();
       serve(type);
-      expect(await wrapper.vm.saveMediaAs(scan)).toBe(true);
+      const stored = { ...scan, format, original_file_name: `scan.${format}` };
+      expect(await wrapper.vm.saveMediaAs(stored)).toBe(true);
       expect(beginMediaSaveAs).toHaveBeenCalledWith(`scan.${ending}`);
       expect(await lastNotice()).toBe(`Saved scan.${ending}.`);
     });

@@ -49,8 +49,8 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _EXIF_PREFIX = b"Exif\x00\x00"
 
 #: The stills a link that removes metadata sends as stored, by Pillow's name.
-#: The share dialog says so for AVIF and GIF. A BMP has no place for metadata.
-SENT_AS_STORED_FORMATS = frozenset({"AVIF", "BMP", "GIF"})
+#: The share dialog says so for a GIF. A BMP has no place for metadata.
+SENT_AS_STORED_FORMATS = frozenset({"BMP", "GIF"})
 
 # Ancillary PNG chunks that change how the picture renders. Every other
 # ancillary chunk (tEXt/zTXt/iTXt - the ComfyUI and A1111 text, XMP - tIME,
@@ -128,9 +128,8 @@ def strip_or_convert(source: BinaryIO, name: str) -> tuple[bytes | None, str | N
     """The picture open as *source* without its metadata, for a link that removes it.
 
     Judged by its content, not by *name*. A format :func:`strip_generation_data`
-    handles stays what it is. A HEIC becomes a JPEG and any other still (a TIFF)
-    a PNG, as the picture route sends them: upright, and the first picture of
-    several.
+    handles stays what it is. A HEIC becomes a JPEG and any other still (a TIFF,
+    an AVIF) a PNG: upright, and the first picture of several.
 
     Args:
         source: The file, open to read at its start. Not a path: Pillow maps an
@@ -335,6 +334,8 @@ def _strip_webp(data: bytes) -> bytes:
         raise ValueError("WebP ended before its image data")
 
     vp8x = next((c for c in chunks if c[0] == b"VP8X"), None)
+    if vp8x is not None and not vp8x[1]:
+        raise ValueError("WebP ended inside its VP8X header")
     # A simple WebP cannot carry EXIF, so the orientation is lost with it: no
     # VP8X chunk means no EXIF chunk is written.
     if vp8x is not None:

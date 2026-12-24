@@ -72,8 +72,8 @@ describe("the remove-metadata box", () => {
     expect(stripBox(next).attributes("aria-checked")).toBe("false");
   });
 
-  it("is offered for a TIFF, which is sent as a PNG without metadata", async () => {
-    const wrapper = await dialog({ resourceFormat: "TIF" });
+  it.each(["TIF", "avif"])("is offered for %s, which is sent as a PNG", async (format) => {
+    const wrapper = await dialog({ resourceFormat: format });
     expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");
     expect(wrapper.text()).not.toMatch(/exactly as stored/);
     expect((await create(wrapper)).strip_metadata).toBe(true);
@@ -85,7 +85,7 @@ describe("the remove-metadata box", () => {
     expect((await create(wrapper)).strip_metadata).toBe(true);
   });
 
-  it.each(["mp4", "avif"])("is greyed and off for %s, which is sent as stored", async (format) => {
+  it.each(["mp4", "gif"])("is greyed and off for %s, which is sent as stored", async (format) => {
     const wrapper = await dialog({ resourceFormat: format });
     expect(stripBox(wrapper).attributes("disabled")).toBeDefined();
     expect(stripBox(wrapper).attributes("aria-checked")).toBe("false");
@@ -95,7 +95,7 @@ describe("the remove-metadata box", () => {
 
   it("names what a gallery still shares as stored", async () => {
     const wrapper = await dialog({ resourceType: "project" });
-    const kept = "Videos, GIFs and AVIF pictures in it are shared as stored.";
+    const kept = "Videos and GIFs in it are shared as stored.";
     expect(wrapper.text()).toContain(kept);
     expect(wrapper.text()).not.toContain("Project attachments are also shared as stored.");
 

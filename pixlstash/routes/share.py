@@ -166,7 +166,9 @@ def create_router(server) -> APIRouter:
                     # A ValueError (a file that cannot be read) falls to
                     # this block's ``except Exception``: logged with the
                     # picture id and answered 500, never sent unstripped.
-                    content = strip_shared_metadata(content, what, pic.file_path)
+                    content, out_mime = strip_shared_metadata(
+                        content, out_mime, what, pic.file_path
+                    )
                 return Response(
                     content=content,
                     media_type=out_mime,
@@ -191,7 +193,7 @@ def create_router(server) -> APIRouter:
                 handle,
                 media_type,
                 request,
-                (lambda data: strip_shared_metadata(data, what, pic.file_path))
+                (lambda *sent: strip_shared_metadata(*sent, what, pic.file_path))
                 if strip
                 else None,
             )

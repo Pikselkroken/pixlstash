@@ -8823,12 +8823,12 @@ async function fetchOriginalMedia(info) {
 }
 
 /** The formats the server can send as a JPEG or a PNG; see `savedMediaInfo`. */
-const RE_ENCODED_FORMATS = new Set(["heic", "heif", "tif", "tiff"]);
+const RE_ENCODED_FORMATS = new Set(["heic", "heif", "tif", "tiff", "avif"]);
 
 /**
  * *info* with the format and file name to save *blob* under. The server can
- * send a HEIC as a JPEG and a TIFF as a PNG (a share link that removes
- * metadata does), so both follow what came.
+ * send a HEIC as a JPEG, and a TIFF or an AVIF as a PNG (a share link that
+ * removes metadata does), so both follow what came.
  */
 function savedMediaInfo(info, blob) {
   const format = { "image/jpeg": "jpg", "image/png": "png" }[blob.type];

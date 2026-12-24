@@ -81,25 +81,28 @@ DOWNLOAD_KEEPS_FORMAT = {"tiff", "tif"}
 STRIPPED_ETAG_SUFFIX = "-stripped"
 
 
-def strip_shared_metadata(data: bytes, what: str, name: str) -> bytes:
-    """*data* without its metadata, for a token that must not receive it.
+def strip_shared_metadata(
+    data: bytes, media_type: str, what: str, name: str
+) -> tuple[bytes, str]:
+    """*data* without its metadata, for a token that must not receive it, and
+    its media type, which is *media_type* unless the format had to change.
 
     The last step of every path that serves a picture to such a token, after
     any watermark or turn, so a cached render and the stored file go through
     the same rule, :func:`strip_or_convert`, judged by the content and not by
-    the format the library has on record. A video, a GIF and an AVIF are sent
-    as stored: the share dialog says so and greys the option for them (#3143).
+    the format the library has on record. A video and a GIF are sent as
+    stored: the share dialog says so and greys the option for them (#3143).
     *name* is the picture's stored path.
 
     Raises:
         ValueError: The file cannot be read, so it cannot be promised clean.
             The caller refuses it.
     """
-    stripped, _ext = strip_or_convert(BytesIO(data), name)
+    stripped, ext = strip_or_convert(BytesIO(data), name)
     if stripped is None:
         logger.info("Sent %s as stored: its format has no metadata strip", what)
-        return data
-    return stripped
+        return data, media_type
+    return stripped, (MEDIA_TYPE_BY_FORMAT[ext[1:]] if ext else media_type)
 
 
 def derived_render(
@@ -235,15 +238,16 @@ def shared_file_response(
     handle: BinaryIO,
     media_type: str,
     request: Request,
-    strip: Callable[[bytes], bytes] | None,
+    strip: Callable[[bytes, str], tuple[bytes, str]] | None,
 ) -> Response:
     """The picture open as *handle*, sent to a share link's recipient.
 
     *handle* is from ``Vault.open_contained_picture``, and the response is read
     from it, not from the path opened again, so the file sent is the file that
     was checked. With *strip* the bytes are read whole and passed through it
-    first; without, they are streamed, one byte range at most, which is what a
-    video player seeks with. Takes the handle over and closes it.
+    first, with their media type; without, they are streamed, one byte range at
+    most, which is what a video player seeks with. Takes the handle over and
+    closes it.
     """
     with ExitStack() as cleanup:
         cleanup.enter_context(handle)
@@ -259,7 +263,7 @@ def shared_file_response(
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers=headers)
         if strip is not None:
-            data = strip(handle.read())
+            data, media_type = strip(handle.read(), media_type)
             return Response(content=data, media_type=media_type, headers=headers)
         headers["Accept-Ranges"] = "bytes"
         span = _requested_span(request, size)
@@ -386,10 +390,10 @@ def register_routes(router, server):
                 getattr(user, "watermark_image", None) if user else None
             )
 
-        def _stripped(data: bytes) -> bytes:
+        def _stripped(data: bytes, media_type: str) -> tuple[bytes, str]:
             try:
                 return strip_shared_metadata(
-                    data, f"picture id={pic.id}", pic.file_path
+                    data, media_type, f"picture id={pic.id}", pic.file_path
                 )
             except ValueError as exc:
                 # Fail closed: a file that cannot be read is not sent at all.
@@ -419,7 +423,7 @@ def register_routes(router, server):
                         },
                     )
                 with open(path, "rb") as fh:
-                    data = _stripped(fh.read())
+                    data, media_type = _stripped(fh.read(), media_type)
             except OSError as exc:
                 logger.error(
                     "Could not read picture id=%s from %s to remove its metadata: %s",
@@ -583,7 +587,7 @@ def register_routes(router, server):
             # After the cache write, so the cache holds one render for every
             # token and the strip is the same last step as on a cache hit.
             if strip:
-                encoded_bytes = _stripped(encoded_bytes)
+                encoded_bytes, out_mime = _stripped(encoded_bytes, out_mime)
             response = Response(
                 content=encoded_bytes,
                 media_type=out_mime,
@@ -616,7 +620,9 @@ def register_routes(router, server):
             except OSError:
                 response.headers["Cache-Control"] = "no-cache, must-revalidate"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        if pic.original_file_name:
+        # Not for a format that changed on the way out: the name has the ending
+        # of the stored one.
+        if pic.original_file_name and response.media_type == media_type:
             # Suggest the original filename when using "Save image as" in the browser.
             # Using 'inline' keeps the image rendering in-page while still providing
             # the filename hint - no URL change needed.

@@ -10,6 +10,7 @@ included.
 
 import json
 import os
+import re
 import tempfile
 import time
 import zipfile
@@ -42,6 +43,7 @@ from tests.utils import (
 )
 
 ORIENTATION = 0x0112
+DESCRIPTION = 0x010E
 MODEL = 0x0110
 GPS_IFD = 0x8825
 GPS_LATITUDE_REF = 1
@@ -55,6 +57,7 @@ register_heif_opener()
 def _exif(orientation: int = 1) -> Image.Exif:
     exif = Image.Exif()
     exif[MODEL] = "PixlCam 9000"
+    exif[DESCRIPTION] = "example-description"
     if orientation != 1:
         exif[ORIENTATION] = orientation
     exif.get_ifd(GPS_IFD)[GPS_LATITUDE_REF] = "N"
@@ -143,13 +146,20 @@ def _metadata(data: bytes) -> dict:
         return {
             "size": img.size,
             "model": exif.get(MODEL),
+            "description": exif.get(DESCRIPTION),
             "gps": dict(exif.get_ifd(GPS_IFD)) or None,
             "orientation": exif.get(ORIENTATION),
             "text": sorted(getattr(img, "text", {}) or {}),
         }
 
 
-CLEAN = {"model": None, "gps": None, "orientation": None, "text": []}
+CLEAN = {
+    "model": None,
+    "description": None,
+    "gps": None,
+    "orientation": None,
+    "text": [],
+}
 
 
 @pytest.fixture(scope="module")
@@ -174,6 +184,7 @@ def env():
                 "tiff": _sideways_cmyk_tiff(),
                 "heic": _heic(),
                 "mpo": _mpo(),
+                "avif": _photo("AVIF"),
             }
             ids = {
                 "text_exif_png": _upload(
@@ -189,6 +200,7 @@ def env():
                 "tiff": _upload(client, "scan.tif", files["tiff"], "image/tiff"),
                 "heic": _upload(client, "phone.heic", files["heic"], "image/heic"),
                 "mpo": _upload(client, "phone.jpg", files["mpo"], "image/jpeg"),
+                "avif": _upload(client, "phone.avif", files["avif"], "image/avif"),
             }
 
             # What the import reads out of a real ComfyUI graph, set directly:
@@ -205,7 +217,18 @@ def env():
 
 
 def _ext(key: str) -> str:
-    return "jpeg" if key == "jpeg" else "png"
+    return key if key in ("jpeg", "avif") else "png"
+
+
+def _sent(r) -> bytes:
+    """The picture in *r*, whose media type and suggested name have to fit it."""
+    assert r.status_code == 200, r.text
+    with Image.open(BytesIO(r.content)) as img:
+        assert r.headers["content-type"] == img.get_format_mimetype()
+    named = re.search(r'filename=".*([.].*)"', r.headers.get("content-disposition", ""))
+    if named:
+        assert Image.registered_extensions()[named[1]] == img.format
+    return r.content
 
 
 def _via_picture_route(env, key: str, **token) -> bytes:
@@ -213,9 +236,9 @@ def _via_picture_route(env, key: str, **token) -> bytes:
     tok = mint_read_token(
         env.client, "picture route", resource_type="picture", resource_id=pid, **token
     )
-    r = bearer_client(env.server, tok).get(f"{API_PREFIX}/pictures/{pid}.{_ext(key)}")
-    assert r.status_code == 200, r.text
-    return r.content
+    return _sent(
+        bearer_client(env.server, tok).get(f"{API_PREFIX}/pictures/{pid}.{_ext(key)}")
+    )
 
 
 def _via_share_link(env, key: str, **token) -> bytes:
@@ -223,9 +246,9 @@ def _via_share_link(env, key: str, **token) -> bytes:
     tok = mint_read_token(
         env.client, "share link", resource_type="picture", resource_id=pid, **token
     )
-    r = TestClient(env.server.api).get(f"http://testserver/share/{tok}.{_ext(key)}")
-    assert r.status_code == 200, r.text
-    return r.content
+    return _sent(
+        TestClient(env.server.api).get(f"http://testserver/share/{tok}.{_ext(key)}")
+    )
 
 
 ROUTES = {"picture": _via_picture_route, "share": _via_share_link}
@@ -233,12 +256,13 @@ ROUTES = {"picture": _via_picture_route, "share": _via_share_link}
 
 @pytest.mark.parametrize("route", sorted(ROUTES))
 @pytest.mark.parametrize("watermark", [False, True])
-@pytest.mark.parametrize("key", ["text_exif_png", "real_exif_png", "jpeg"])
+@pytest.mark.parametrize("key", ["text_exif_png", "real_exif_png", "jpeg", "avif"])
 def test_a_stripping_link_sends_no_location_and_no_generation_data(
     env, route, watermark, key
 ):
     served = _metadata(ROUTES[route](env, key, watermark=watermark))
-    assert (served["model"], served["gps"], served["text"]) == (None, None, [])
+    kept = {name: served[name] for name in CLEAN if name != "orientation"}
+    assert kept == {name: CLEAN[name] for name in kept}
     if key == "jpeg" and not watermark:
         # As stored, the browser turns a JPEG; the orientation has to survive.
         assert (served["size"], served["orientation"]) == ((40, 20), 6)
@@ -248,7 +272,7 @@ def test_a_stripping_link_sends_no_location_and_no_generation_data(
 
 
 @pytest.mark.parametrize("route", sorted(ROUTES))
-@pytest.mark.parametrize("key", ["text_exif_png", "real_exif_png", "jpeg"])
+@pytest.mark.parametrize("key", ["text_exif_png", "real_exif_png", "jpeg", "avif"])
 def test_a_link_that_keeps_metadata_sends_the_file_as_stored(env, route, key):
     served = ROUTES[route](env, key, strip_metadata=False, watermark=False)
     assert served == env.files[key]
@@ -266,6 +290,7 @@ def test_a_share_link_sends_a_turned_png_upright_with_its_metadata(env):
     assert _metadata(served) == {
         "size": (100, 200),
         "model": "PixlCam 9000",
+        "description": "example-description",
         "gps": {GPS_LATITUDE_REF: "N"},
         "orientation": None,
         "text": ["workflow"],
@@ -392,13 +417,7 @@ def test_a_plain_share_link_sends_a_turned_png_from_the_render_cache(
         == env.files["real_exif_png"]
     )
     stripped = _via_share_link(env, "turned_png", strip_metadata=True, watermark=False)
-    assert _metadata(stripped) == {
-        "size": (40, 20),
-        "model": None,
-        "gps": None,
-        "orientation": None,
-        "text": [],
-    }
+    assert _metadata(stripped) == {"size": (40, 20), **CLEAN}
 
     # Older than the picture, as after a rotate: rendered again.
     stale = os.path.getmtime(turned_png_files.source) - 60
@@ -653,6 +672,7 @@ def _the_picture(members: dict[str, bytes]) -> tuple[str, bytes]:
         ("tiff", ".tif", ".png", (20, 40)),
         ("heic", ".heic", ".jpg", (40, 20)),
         ("mpo", ".jpg", ".jpg", (40, 20)),
+        ("avif", ".avif", ".png", (40, 20)),
     ],
 )
 @pytest.mark.parametrize("strip", [True, False])
@@ -672,7 +692,7 @@ def test_a_link_export_follows_the_links_choice_in_every_format(
         assert (ext, data) == (stored_ext, env.files[key])
 
 
-@pytest.mark.parametrize("key", ["tiff", "heic"])
+@pytest.mark.parametrize("key", ["tiff", "heic", "avif"])
 def test_a_watermarked_link_export_removes_metadata_in_every_format(env, key):
     ext, data = _the_picture(_export_set(env, _set_with(env, key), watermark=True))
     served = _metadata(data)
@@ -695,6 +715,7 @@ def test_a_link_to_one_picture_exports_it_without_metadata(env):
 
 VIDEO = b"\0\0\0\x18ftypmp42" + bytes(64)
 TIFF = _photo("TIFF")
+WEBP = _photo("WEBP")
 
 
 @pytest.mark.parametrize(
@@ -702,7 +723,8 @@ TIFF = _photo("TIFF")
     [
         ("phone.mpo", _mpo(), "phone.mpo"),
         ("a-jpeg.heic", _photo("JPEG"), "a-jpeg.heic"),
-        ("a-webp.tif", _photo("WEBP"), "a-webp.tif"),
+        ("a-webp.tif", WEBP, "a-webp.tif"),
+        ("photo.avif", _photo("AVIF"), "photo.png"),
         ("phone.heic", _heic(), "phone.jpg"),
         ("a-heic.mov", _heic(), "a-heic.jpg"),
         ("scan.tif", TIFF, "scan.png"),
@@ -713,6 +735,8 @@ TIFF = _photo("TIFF")
         ("other-order.tif", b"II\0*" + TIFF[4:], "other-order.png"),
         ("cut-short.tif", TIFF[:200], None),
         ("cut-short.jpg", _photo("JPEG")[:200], None),
+        # Its first chunk, VP8X, says that it is empty.
+        ("no-header.webp", WEBP[:12] + b"VP8X" + bytes(4) + WEBP[30:], None),
         ("unknown.heic", b"not a picture", None),
     ],
 )
@@ -738,7 +762,6 @@ def test_a_link_export_judges_a_picture_by_its_content(tmp_path, name, data, sen
     [
         ("clip.mp4", VIDEO),
         ("moving.gif", _photo("GIF")),
-        ("photo.avif", _photo("AVIF")),
         ("caption.txt", "a caption\n"),
     ],
 )
