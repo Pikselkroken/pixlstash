@@ -195,6 +195,25 @@ describe("ImageGrid - plugin run whose output already exists", () => {
     wrapper.unmount();
   });
 
+  it("shows what a successful run left out, as information, once", async () => {
+    const sentence = "No ffmpeg on this install, so the filtered video has no sound.";
+    pluginResponses.blur = {
+      status: "success",
+      created_picture_ids: [9],
+      duplicate_picture_ids: [],
+      output_picture_ids: [9],
+      notices: [{ plugin: "blur", message: sentence }],
+    };
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "blur");
+    await runPlugin(wrapper, "blur");
+
+    const shown = notices().filter((n) => n.text === sentence);
+    expect(shown).toHaveLength(1);
+    expect(shown[0].level).toBe("info");
+    wrapper.unmount();
+  });
+
   it("says nothing when every output was new", async () => {
     pluginResponses.auto_crop = {
       status: "success",

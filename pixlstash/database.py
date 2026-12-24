@@ -784,9 +784,9 @@ def levenshtein_with_id(concatenated_tags, query, picture_id):
 
 
 # The most a text-in-picture match, or a match of the words in a picture's
-# description, adds to a search score (#1197). A match is worth about as much
-# as a good caption match, never enough on its own to lift a picture over one
-# that matches in both.
+# description or prompt, adds to a search score (#1197). A match is worth about
+# as much as a good caption match, never enough on its own to lift a picture
+# over one that matches in both.
 OCR_TEXT_MATCH_WEIGHT = 0.35
 
 # The least each search signal reaches when a picture answers the query: the
@@ -887,8 +887,31 @@ def ocr_text_match(ocr_text, query) -> float:
 
 
 def _folded(text) -> str:
-    """*text* without case, and with each accented letter as one character."""
-    return unicodedata.normalize("NFC", str(text or "")).casefold()
+    """*text* without case, with each accented letter as one character, and
+    with a space for "_", which joins the words of a tag ("long_hair")."""
+    return unicodedata.normalize("NFC", str(text or "")).casefold().replace("_", " ")
+
+
+def _holds_query_words(text, query) -> bool:
+    """Whether every significant word of *query* is a whole word of *text*.
+
+    "the" is in nearly every text, so a query without a significant word is
+    held by none. Each word is looked up in place: an ordinary prompt word is
+    in most prompts, so splitting every text that holds it is slow.
+    """
+    text = _folded(text)
+    terms = _query_words(_folded(query))[1]
+    return bool(terms) and all(_has_word(text, term) for term in terms)
+
+
+def _has_word(text: str, word: str) -> bool:
+    """Whether *word* is in *text* with no letter or digit next to it."""
+    end = 0
+    while (start := text.find(word, end)) >= 0:
+        end = start + len(word)
+        if not (text[start - 1 : start].isalnum() or text[end : end + 1].isalnum()):
+            return True
+    return False
 
 
 def description_text_match(description, query) -> float:
@@ -898,8 +921,6 @@ def description_text_match(description, query) -> float:
     single word that does not carry it ("savanna" in a caption about a lion).
     Words must match exactly here: a captioner writes a description, so there
     are no misread letters to forgive, and "bench" must not answer "beach".
-    Only significant words count. "the" is in nearly every caption, so a query
-    without a significant word matches no description.
 
     Args:
         description: ``Picture.description``; NULL, empty or a pending-caption
@@ -909,12 +930,33 @@ def description_text_match(description, query) -> float:
     Returns:
         1.0 on a match, else 0.0.
     """
-    text = _folded(description_caption_content(description))
-    terms = _query_words(_folded(query))[1]
-    if not text or not terms or not all(term in text for term in terms):
-        return 0.0
-    tokens = set(re.findall(r"\w+", text))
-    return 1.0 if all(term in tokens for term in terms) else 0.0
+    return float(_holds_query_words(description_caption_content(description), query))
+
+
+# The parts of a prompt that name a file: an extra network, "<lora:name:0.8>",
+# and a ComfyUI embedding, "embedding:name".
+_PROMPT_NETWORK_RE = re.compile(r"<\w+:[^<>]*>")
+_PROMPT_EMBEDDING_RE = re.compile(r"\bembedding:[^\s,()\[\]]+", re.IGNORECASE)
+
+
+def prompt_text_match(prompt, query) -> float:
+    """SQLite scalar: 1.0 when every query term is a word of the prompt.
+
+    The text embedding reads the prompt after the description, and stops at
+    256 tokens, so it holds nothing of the prompt of a picture with a long
+    description. The names of LoRA and embedding files are not words of the
+    prompt and do not match.
+
+    Args:
+        prompt: ``Picture.comfyui_positive_prompt``; NULL or empty never matches.
+        query: The search text.
+
+    Returns:
+        1.0 on a match, else 0.0.
+    """
+    text = _PROMPT_NETWORK_RE.sub(" ", str(prompt or ""))
+    text = _PROMPT_EMBEDDING_RE.sub(" ", text)
+    return float(_holds_query_words(text, query))
 
 
 def character_face_likeness(candidate_blob: bytes, refs_blob: bytes) -> float:
@@ -1034,6 +1076,7 @@ def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None
     dbapi_conn.create_function("ocr_text_match", 2, ocr_text_match)
     dbapi_conn.create_function("description_text_match", 2, description_text_match)
     dbapi_conn.create_function("unicode_lower", 1, unicode_lower, deterministic=True)
+    dbapi_conn.create_function("prompt_text_match", 2, prompt_text_match)
 
     cursor = dbapi_conn.cursor()
     if wal:

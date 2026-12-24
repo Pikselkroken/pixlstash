@@ -1714,6 +1714,38 @@ def test_0161_adds_stack_cover_order_to_a_populated_vault():
         assert again.returncode == 0, again.stderr
 
 
+def test_0173_adds_undesired_tags_to_a_populated_vault():
+    """The column arrives on an existing user as NULL (no tags), the downgrade
+    drops it, and a re-run is a no-op."""
+    previous = "0172_update_saved_freckle_rules"
+
+    def present_columns(conn):
+        return {row[1] for row in conn.execute("PRAGMA table_info(user)")}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert "undesired_tags" not in present_columns(conn)
+            insert_minimal_row(conn, "user", username="owner")
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute(
+                "SELECT username, undesired_tags FROM user"
+            ).fetchall() == [("owner", None)]
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr
+
+
 def test_0145_adds_control_state_to_a_populated_vault():
     """The column arrives, an existing suggestion reads as not a control, and a
     re-run is a no-op."""
@@ -2751,7 +2783,11 @@ def _schema_and_rows(conn, known=None):
             t: repr(
                 conn.execute(
                     "SELECT rowid, "
-                    + ", ".join(f'"{col[1]}"' for col in columns[t])
+                    + ", ".join(
+                        f'"{col[1]}"'
+                        for col in columns[t]
+                        if (t, col[1]) not in _VALUES_RESET_AFTER_0156
+                    )
                     + f' FROM "{t}" ORDER BY rowid'
                 ).fetchall()
             )
@@ -2765,10 +2801,17 @@ def _schema_and_rows(conn, known=None):
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
 _COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
+_COLUMNS_ADDED_AFTER_0156 |= {("user", "undesired_tags")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
 _DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
+
+# Columns whose values a data-only migration after 0156 clears, so that a
+# finder computes them again. The 0156 test leaves their values out of its row
+# comparison; their schema is still compared. Each migration adds its columns
+# on a line of its own, beside its own test.
+_VALUES_RESET_AFTER_0156: set[tuple[str, str]] = set()
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
@@ -3092,6 +3135,49 @@ def test_0164_deletes_the_segment_boxes_of_a_rotated_picture():
         up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         assert _segment_boxes(db_path) == {"kept.jpg": box}
+
+
+# 0173 clears the text score of every fixture picture that scored 0.
+_VALUES_RESET_AFTER_0156 |= {("picture", "text_score")}
+
+
+def test_0173_scores_text_again_only_where_it_scored_zero():
+    """A text score of exactly 0 goes back to NULL, which the text score finder
+    selects; a failed score, a positive one and an unscored picture keep theirs.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        seeded = {
+            "page.png": 0.0,
+            "failed.png": -1.0,
+            "sign.jpg": 0.4,
+            "faint.jpg": 0.0001,
+            "unscored.jpg": None,
+        }
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, score in seeded.items():
+                insert_minimal_row(conn, "picture", file_path=path, text_score=score)
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0172_update_saved_freckle_rules'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            scores = dict(conn.execute("SELECT file_path, text_score FROM picture"))
+        assert scores == {
+            "page.png": None,
+            "failed.png": -1.0,
+            "sign.jpg": 0.4,
+            "faint.jpg": 0.0001,
+            "unscored.jpg": None,
+        }
 
 
 def test_0165_clears_every_stored_metadata_hash():
