@@ -372,7 +372,11 @@ class ImageUtils:
         """
         if img.mode in PNG_WRITABLE_MODES:
             return img
-        return img.convert("RGBA" if "A" in img.getbands() else "RGB")
+        rgb = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+        if img.mode == "CMYK":
+            # An ink profile does not describe RGB pixels.
+            rgb.info.pop("icc_profile", None)
+        return rgb
 
     @staticmethod
     def _hashed_thumbnail_name(file_path: str) -> str:

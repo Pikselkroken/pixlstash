@@ -760,6 +760,26 @@ def test_a_heic_keeps_its_colours_when_a_link_export_makes_a_jpeg_of_it():
         assert (ext, sent.format, sent.info["icc_profile"]) == (".jpg", "JPEG", SRGB)
 
 
+# A stand-in for a print profile: the colour space in its header says CMYK.
+INK = SRGB[:16] + b"CMYK" + SRGB[20:]
+
+
+@pytest.mark.parametrize(
+    "mode, profile, kept",
+    [("CMYK", INK, None), ("RGB", SRGB, SRGB), ("YCbCr", SRGB, SRGB)],
+)
+def test_a_tiff_sent_as_a_png_keeps_a_profile_that_fits_its_colours(
+    mode, profile, kept
+):
+    scan = BytesIO()
+    Image.new(mode, (40, 20)).save(scan, format="TIFF", icc_profile=profile)
+    scan.seek(0)
+    clean, _ext = strip_or_convert(scan, "scan.tif")
+    with Image.open(BytesIO(clean)) as sent:
+        assert (sent.format, sent.mode) == ("PNG", "RGB")
+        assert sent.info.get("icc_profile") == kept
+
+
 def test_an_mpo_is_sent_as_its_first_picture():
     clean, _ext = strip_or_convert(BytesIO(_mpo()), "phone.mpo")
     with Image.open(BytesIO(_mpo())) as stored, Image.open(BytesIO(clean)) as sent:

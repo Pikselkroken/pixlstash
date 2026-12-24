@@ -7883,9 +7883,9 @@ worth knowing:
   TIFF nor a HEIC, so for a token that strips, a TIFF download is the PNG
   render, without its metadata. A turned, watermarked or stripped HEIC download
   is the JPEG render, as it was before. PNG keeps a TIFF's alpha and 16-bit grey; a
-  mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA. These renders
-  are not disk-cached, because a cache hit takes its media type from the
-  stored file's extension.
+  mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA, a CMYK one
+  without its ink profile. These renders are not disk-cached, because a cache
+  hit takes its media type from the stored file's extension.
 
 `tests/test_inline_rotate.py` asserts this on the **response bytes**, not on the
 file or the column: both of those were correct throughout, which is precisely
