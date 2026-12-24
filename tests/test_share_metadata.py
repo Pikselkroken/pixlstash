@@ -162,6 +162,7 @@ def env():
                 pic.workflow_instance_hash = "example-instance"
                 pic.run_workflow_id = "manual:example"
                 pic.run_workflow_version = 3
+                pic.prompt_match = 0.875
                 pic.text_embedding = np.ones(4, np.float32).tobytes()
                 session.add(pic)
                 session.commit()
@@ -695,7 +696,8 @@ def test_an_unrestricted_read_token_that_strips_gets_no_names_either(env):
 
 @pytest.mark.parametrize("strip", [True, False])
 def test_a_stripping_link_gets_no_value_made_from_the_generation_data(env, strip):
-    """The workflow keys and the text embedding, by name and in the rows."""
+    """The workflow keys, the prompt score, the text embedding and the hash of
+    the whole row, by name and in the rows."""
     pid = env.ids["text_exif_png"]
     guest = _set_guest(env, _set_with(env, "text_exif_png"), strip)
     in_rows = {
@@ -704,23 +706,27 @@ def test_a_stripping_link_gets_no_value_made_from_the_generation_data(env, strip
         "workflow_instance_hash": "example-instance",
         "run_workflow_id": "manual:example",
         "run_workflow_version": 3,
+        "prompt_match": 0.875,
     }
+    fields = (*in_rows, "text_embedding", "metadata_hash")
 
     def by_name(client) -> dict[str, int]:
         return {
             field: client.get(f"{API_PREFIX}/pictures/{pid}/{field}").status_code
-            for field in (*in_rows, "text_embedding")
+            for field in fields
         }
+
+    # The verdict is worked out from the score, for this answer only.
+    in_metadata = {**in_rows, "looks_like_prompt": True}
 
     def metadata(client) -> dict:
         meta = client.get(f"{API_PREFIX}/pictures/{pid}/metadata").json()
-        return {field: meta[field] for field in in_rows}
+        return {field: meta[field] for field in in_metadata}
 
-    fields = (*in_rows, "text_embedding")
     assert by_name(env.client) == dict.fromkeys(fields, 200)
-    assert metadata(env.client) == in_rows
+    assert metadata(env.client) == in_metadata
     assert by_name(guest) == dict.fromkeys(fields, 403 if strip else 200)
-    assert metadata(guest) == (dict.fromkeys(in_rows) if strip else in_rows)
+    assert metadata(guest) == (dict.fromkeys(in_metadata) if strip else in_metadata)
 
 
 @pytest.fixture(scope="module")
@@ -767,3 +773,91 @@ def test_a_likeness_sort_sends_a_stripping_link_no_generation_data(
     named = '["example-model.safetensors"]'
     assert models(env.client) == named
     assert models(guest) == (None if strip else named)
+
+
+@pytest.mark.parametrize("strip", [True, False])
+def test_a_text_search_does_not_confirm_generation_text_to_a_stripping_link(
+    env, monkeypatch, strip
+):
+    """The picture's text embedding holds the prompt, the models and the LoRAs,
+    so the half of a search that reads it is left out for such a link: whether
+    the picture is found at all would confirm a guess. A search for what the
+    link does show still finds it."""
+    pid = env.ids["text_exif_png"]
+    r = env.client.post(f"{API_PREFIX}/pictures/{pid}/tags", json={"tag": "lighthouse"})
+    assert r.status_code == 200, r.text
+    guest = _set_guest(env, _set_with(env, "text_exif_png"), strip)
+
+    # The one stored text embedding answers every query; nothing looks like it.
+    monkeypatch.setattr(
+        env.server.vault, "generate_text_embedding", lambda _q: np.ones(4, np.float32)
+    )
+    monkeypatch.setattr(
+        env.server.vault, "generate_clip_text_embedding", lambda _q: None
+    )
+
+    def found(client, query: str) -> list[int]:
+        r = client.get(f"{API_PREFIX}/pictures/search", params={"query": query})
+        assert r.status_code == 200, r.text
+        return [row["id"] for row in r.json()]
+
+    assert found(env.client, "zzqx") == [pid]
+    assert found(guest, "zzqx") == ([] if strip else [pid])
+    assert found(guest, "lighthouse") == [pid]
+
+
+@pytest.mark.parametrize("strip", [True, False])
+def test_a_smart_sets_rule_is_not_given_to_a_reader_that_strips(env, sitter, strip):
+    """The rule can name a model, a LoRA or a workflow. A link tied to an object
+    never gets it; a token for the whole library gets it unless it strips."""
+    r = env.client.post(f"{API_PREFIX}/projects", json={"name": f"rules {strip}"})
+    assert r.status_code == 200, r.text
+    project_id = r.json()["id"]
+    name = f"smart {strip}"
+    r = env.client.post(
+        f"{API_PREFIX}/picture_sets",
+        json={
+            "name": name,
+            "project_id": project_id,
+            "smart_filter": "comfyui_model=example-model.safetensors",
+            "smart_summary": "Model: example-model",
+        },
+    )
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    pid = env.ids["text_exif_png"]
+    one = f"/picture_sets/{set_id}"
+    r = env.client.post(f"{API_PREFIX}{one}/members/{pid}")
+    assert r.status_code == 200, r.text
+    likeness = {"sort": "CHARACTER_LIKENESS", "reference_character_id": sitter}
+
+    def rules(client) -> dict[str, str | None]:
+        def answer(path, **params):
+            r = client.get(f"{API_PREFIX}{path}", params=params)
+            assert r.status_code == 200, (path, params, r.text)
+            return r.json()
+
+        listed = next(row for row in answer("/picture_sets") if row["id"] == set_id)
+        payloads = {
+            "list": listed,
+            "by name": answer(f"/projects/rules {strip}/picture_sets/{name}"),
+            "info": answer(one, info=True),
+            "read": answer(one)["set"],
+            "smart score": answer(one, sort="SMART_SCORE")["set"],
+            "likeness": answer(one, **likeness)["set"],
+        }
+        # The set itself stays readable, whatever it was made with.
+        assert {row["name"] for row in payloads.values()} == {name}
+        return {
+            route: row["smart"] and row["smart"]["filter"]
+            for route, row in payloads.items()
+        }
+
+    owner = rules(env.client)
+    assert set(owner.values()) == {"comfyui_model=example-model.safetensors"}
+    reader = bearer_client(
+        env.server, mint_read_token(env.client, "whole library", strip_metadata=strip)
+    )
+    assert rules(reader) == (dict.fromkeys(owner) if strip else owner)
+    members = reader.get(f"{API_PREFIX}{one}").json()["pictures"]
+    assert [row["id"] for row in members] == [pid]

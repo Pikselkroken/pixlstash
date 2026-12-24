@@ -444,7 +444,7 @@ def find_pictures_by_text(
     # Encoded here, never inside the database task: the DB writer is one
     # thread, and an encode there holds every write for a model call.
     try:
-        search_arguments = text_search_arguments(server.vault, query)
+        search_arguments = text_search_arguments(server.vault, request, query)
     except CpuQueryEncodersNotReadyError as exc:
         # 503 rather than a 500: nothing is wrong with the request; the
         # CPU query encoders failed to load at start-up.

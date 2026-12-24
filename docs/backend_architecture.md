@@ -485,7 +485,7 @@ Standard CRUD; set/stack membership management; stack reordering.
 - **One refresh at a time**, whoever starts it: a module lock in `refresh_smart_sets` makes the create and `PATCH` routes' refresh wait for a background pass (the routes are sync, so it waits in a worker thread). A refresh of named sets none of which is an unlocked smart set returns before the lock, so editing an ordinary set never waits.
 - **Refreshing.** On create, after every `PATCH` of the set and after `DELETE /projects/{id}` of a project it was in, synchronously; otherwise `SmartSetRefresher` (built in `Server.__init__`, fed from `handle_vault_event`, so it follows a library switch) runs `refresh_smart_sets` after picture, tag, face, character, quality, restore and switch events, at most once per `REFRESH_WINDOW_S` (2 s, a fixed window so steady background work still refreshes). A refresh that changed anything sends `CHANGED_PICTURES` with `source: "smart_set"` (and, when a route ran it, the request's `origin_client_id`, passed explicitly because the refresh runs off the request thread), which the refresher ignores, so it cannot wake itself; instead one refresh re-runs every set while a pass still changes something, up to `MAX_PASSES` (3), so a rule naming another smart set (`set_id`) follows it, and sets naming each other cannot loop. Each pass re-evaluates every unlocked smart set with an unbounded ids-only listing; that cost is unmeasured on a large library with many smart sets. One set's failure is logged and the rest still run. Undo of a membership change on a smart set is honoured as an owner row; a rule refresh is not itself an operation-log entry.
 - **A stored rule the listing now refuses** (saved before a check in `normalise_filter` was added) fails every refresh, so the set stops changing. The refresher logs it once per library and set and keeps the listing's reason in memory (`refusal_reason`) while the set holds that rule. The set list reports it as `smart.refused`, and the set's sidebar tooltip and editor line show it. Before this process's first refresh of the set, `refusal_reason` checks the rule with `normalise_filter`, so a refused rule shows from the first read after a start.
-- `narrow_project_fields` nulls `smart` for a scoped caller: the rule names other sets, people and tags.
+- `narrow_project_fields` nulls `smart` for a scoped caller: the rule names other sets, people and tags. `narrow_set_fields`, which every set route calls, also nulls it for a token whose `strip_metadata` is on, whatever its scope: the rule can name a model, a LoRA or a workflow.
 
 Tests: `tests/test_smart_sets.py`.
 
@@ -15369,7 +15369,8 @@ not re-run every cycle and a restart retries it.
 
 **Served** as `prompt_match` in every payload built from
 `Picture.metadata_fields()`, and with the derived `looks_like_prompt` on
-`GET /pictures/{id}/metadata`.
+`GET /pictures/{id}/metadata`. Both are null for a token whose `strip_metadata`
+is on (`GENERATION_DATA_FIELDS`).
 
 **Evidence and limits.** Validated 2026-10-07 on the 151 fixture images in
 `pictures/` and `test-data/` (CLIP ViT-B-32 laion2b_s34b_b79k, local GPU): at

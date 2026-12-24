@@ -1185,7 +1185,9 @@ def register_routes(router, server):
 
         if smart_score:
             pic_dict["smartScore"] = pic.smart_score  # already stored in DB
-        pic_dict["looks_like_prompt"] = looks_like_prompt(pic.prompt_match)
+        # From the narrowed row, so a reader that does not get the prompt score
+        # does not get the verdict made from it either.
+        pic_dict["looks_like_prompt"] = looks_like_prompt(pic_dict["prompt_match"])
         pic_dict["colour_shares"] = shares_from_column(pic.colour_shares, pic.id)
 
         embedded_metadata = {}
