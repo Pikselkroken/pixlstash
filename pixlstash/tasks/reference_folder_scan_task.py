@@ -75,6 +75,7 @@ from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 
 logger = get_logger(__name__)
 
@@ -998,7 +999,7 @@ class ReferenceFolderScanTask(BaseTask):
                         len(locked),
                         sorted(locked),
                     )
-                deleted: list[int] = []
+                doomed: list[Picture] = []
                 for pic_id, seen_path in decisions:
                     if pic_id in locked:
                         continue
@@ -1015,8 +1016,11 @@ class ReferenceFolderScanTask(BaseTask):
                             pic.file_path,
                         )
                         continue
+                    doomed.append(pic)
+                deleted = [pic.id for pic in doomed]
+                clear_links_to_source_pictures(session, deleted)
+                for pic in doomed:
                     session.delete(pic)
-                    deleted.append(pic_id)
                 session.commit()
                 return deleted
 

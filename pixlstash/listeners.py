@@ -249,11 +249,6 @@ class ListenersMixin:
 
         servers = [uvicorn.Server(config) for config in configs]
         self._uvicorn_servers = servers
-        for server in servers:
-            # We install one combined signal handler below so a single
-            # SIGTERM/SIGINT stops *both* listeners; uvicorn's per-server
-            # handlers would only stop the server that registered last.
-            server.install_signal_handlers = False
 
         # ``banner`` rows are produced in the same order as ``configs`` by
         # ``_build_electron_configs`` (loopback first, optional external second),
@@ -271,6 +266,9 @@ class ListenersMixin:
                 for server in servers:
                     server.should_exit = True
 
+            # Each uvicorn server also installs its own handler while it serves,
+            # but the last one installed stops only its own server. This handler
+            # still runs beside it, so one signal stops them all.
             for sig in (signal.SIGINT, signal.SIGTERM):
                 try:
                     running_loop.add_signal_handler(sig, _stop)
