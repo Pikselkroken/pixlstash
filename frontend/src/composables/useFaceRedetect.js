@@ -9,6 +9,7 @@ import { useNoticeStore } from "../stores/useNoticeStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useWsStore } from "../stores/useWsStore";
 import { errorDetail } from "../utils/apiError";
+import { DETECT_MAX_IDS, requestChunks } from "../utils/requestChunks";
 
 const NOTICE_KEY = "detect-faces";
 
@@ -16,24 +17,37 @@ export function useFaceRedetect() {
   const wsStore = useWsStore();
   const noticeStore = useNoticeStore();
   const tasksStore = useTasksStore();
-  // The run this tab is waiting on: { ids: Set<number>, sensitive }. One at a
-  // time; a newer click replaces it.
+  // The run this tab is waiting on: { ids, sensitive, waiting }. `waiting`
+  // holds one Set of ids per request that has not landed yet, since a large
+  // selection is several requests and each lands on its own event. One run at
+  // a time; a newer click replaces it.
   let pending = null;
 
   async function detectFacesAgain(ids, { sensitive = false } = {}) {
     if (!ids.length) return;
+    const chunks = requestChunks(ids, DETECT_MAX_IDS);
     // Set before the request: a tiny run can finish before the POST answers.
-    pending = { ids: new Set(ids), sensitive };
+    const run = { ids, sensitive, waiting: chunks.map((c) => new Set(c)) };
+    pending = run;
+    let queued = 0;
     try {
-      await detectFaces(ids, { sensitive });
-      tasksStore.nudge();
+      for (const chunk of chunks) {
+        await detectFaces(chunk, { sensitive });
+        queued += chunk.length;
+      }
     } catch (err) {
-      pending = null;
-      console.error("Face detection request failed:", err);
-      noticeStore.error(`Couldn't start face detection. ${errorDetail(err)}`, {
-        key: NOTICE_KEY,
-      });
+      if (pending === run) pending = null;
+      console.error(
+        `Face detection request failed after ${queued} of ${ids.length} pictures:`,
+        err,
+      );
+      const what = queued
+        ? `Face detection started for only ${queued.toLocaleString()} of ` +
+          `${ids.length.toLocaleString()} pictures.`
+        : "Couldn't start face detection.";
+      noticeStore.error(`${what} ${errorDetail(err)}`, { key: NOTICE_KEY });
     }
+    if (queued) tasksStore.nudge();
   }
 
   watch(
@@ -41,12 +55,23 @@ export function useFaceRedetect() {
     (update) => {
       if (!pending || !update || update.newFaces === null) return;
       if (update.originClientId !== wsStore.clientId) return;
-      if (!update.pictureIds.some((id) => pending.ids.has(id))) return;
+      const landed = pending.waiting.findIndex((chunk) =>
+        update.pictureIds.some((id) => chunk.has(id)),
+      );
+      if (landed < 0) return;
+      if (update.newFaces > 0) {
+        pending = null;
+        return;
+      }
+      pending.waiting.splice(landed, 1);
+      if (pending.waiting.length) return;
       const { ids, sensitive } = pending;
       pending = null;
-      if (update.newFaces > 0) return;
-      const count = ids.size;
-      const where = count === 1 ? "this picture" : `these ${count} pictures`;
+      const count = ids.length;
+      const where =
+        count === 1
+          ? "this picture"
+          : `these ${count.toLocaleString()} pictures`;
       if (sensitive) {
         noticeStore.info(
           `No new faces in ${where}, even on the more sensitive setting.`,
@@ -59,7 +84,7 @@ export function useFaceRedetect() {
         action: {
           label: "Try more sensitive",
           handler: () => {
-            void detectFacesAgain([...ids], { sensitive: true });
+            void detectFacesAgain(ids, { sensitive: true });
           },
         },
       });
