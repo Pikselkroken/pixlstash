@@ -18,11 +18,13 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageCms
 from PIL.PngImagePlugin import PngInfo
+from pillow_heif import register_heif_opener
 
 from pixlstash.db_models import Picture
 from pixlstash.server import Server
+from pixlstash.utils.image_processing.generation_data import strip_or_convert
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
@@ -44,6 +46,10 @@ MODEL = 0x0110
 GPS_IFD = 0x8825
 GPS_LATITUDE_REF = 1
 TURNED_COLOUR = (90, 120, 150)
+SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+# The server does this as well; the tests below that need no server do not start one.
+register_heif_opener()
 
 
 def _exif(orientation: int = 1) -> Image.Exif:
@@ -105,6 +111,25 @@ def _sideways_cmyk_tiff() -> bytes:
     return buf.getvalue()
 
 
+def _photo(fmt: str, **fields) -> bytes:
+    """A photo with a camera and a GPS position, in the format Pillow calls *fmt*."""
+    buf = BytesIO()
+    Image.new("RGB", (40, 20), (30, 10, 200)).save(
+        buf, format=fmt, exif=_exif(), **fields
+    )
+    return buf.getvalue()
+
+
+def _heic() -> bytes:
+    return _photo("HEIF", icc_profile=SRGB)
+
+
+def _mpo() -> bytes:
+    """A JPEG that holds a second picture, as several phones and cameras write."""
+    second = Image.new("RGB", (40, 20), (9, 9, 9))
+    return _photo("MPO", save_all=True, append_images=[second])
+
+
 def _upload(client, name: str, data: bytes, mime: str) -> int:
     result = upload_pictures_and_wait(client, [("file", (name, data, mime))])
     assert result["status"] == "completed", result
@@ -122,6 +147,9 @@ def _metadata(data: bytes) -> dict:
             "orientation": exif.get(ORIENTATION),
             "text": sorted(getattr(img, "text", {}) or {}),
         }
+
+
+CLEAN = {"model": None, "gps": None, "orientation": None, "text": []}
 
 
 @pytest.fixture(scope="module")
@@ -144,6 +172,8 @@ def env():
                 "jpeg": _sideways_jpeg(),
                 "turned_png": _turned_png(),
                 "tiff": _sideways_cmyk_tiff(),
+                "heic": _heic(),
+                "mpo": _mpo(),
             }
             ids = {
                 "text_exif_png": _upload(
@@ -157,6 +187,8 @@ def env():
                     client, "turned.png", files["turned_png"], "image/png"
                 ),
                 "tiff": _upload(client, "scan.tif", files["tiff"], "image/tiff"),
+                "heic": _upload(client, "phone.heic", files["heic"], "image/heic"),
+                "mpo": _upload(client, "phone.jpg", files["mpo"], "image/jpeg"),
             }
 
             # What the import reads out of a real ComfyUI graph, set directly:
@@ -534,10 +566,13 @@ def _export_set(env, set_id: int, **token) -> dict[str, bytes]:
     tok = mint_read_token(
         env.client, "set link", resource_type="picture_set", resource_id=set_id, **token
     )
-    guest = bearer_client(env.server, tok)
+    return _export(bearer_client(env.server, tok), {"set_id": set_id})
+
+
+def _export(guest, params: dict) -> dict[str, bytes]:
     r = guest.get(
         f"{API_PREFIX}/pictures/export",
-        params={"set_id": set_id, "keep_generation_data": "true"},
+        params={"keep_generation_data": "true", **params},
     )
     assert r.status_code == 200, r.text
     task_id = r.json()["task_id"]
@@ -601,50 +636,207 @@ def test_a_project_link_export_follows_the_links_choice(env, strip):
     assert models == ({None} if strip else {"PixlCam 9000"})
 
 
-@pytest.mark.parametrize("strip", [True, False])
-@pytest.mark.parametrize("export", ["pictures", "project"])
-def test_a_tiff_in_a_link_export_follows_the_links_choice(env, export, strip):
-    """No strip handles a TIFF, so an export that strips holds it as a PNG."""
-    if export == "pictures":
-        set_id = _set_with(env, "tiff")
-        members = _export_set(env, set_id, strip_metadata=strip, watermark=False)
-    else:
-        members = _export_project(env, "tiff", strip)
+def _the_picture(members: dict[str, bytes]) -> tuple[str, bytes]:
+    """The extension and the bytes of the one picture in an export."""
     pictures = [
         (os.path.splitext(name)[1], data)
         for name, data in members.items()
-        if name.endswith((".png", ".tif", ".tiff"))
+        if not name.endswith((".json", ".txt"))
     ]
     assert len(pictures) == 1, list(members)
-    ext, data = pictures[0]
-    if not strip:
-        assert (ext, data) == (".tif", env.files["tiff"])
-        return
-    assert ext == ".png"
-    assert _metadata(data) == {
-        "size": (20, 40),
-        "model": None,
-        "gps": None,
-        "orientation": None,
-        "text": [],
-    }
+    return pictures[0]
 
 
-def test_a_stripped_export_leaves_out_a_tiff_it_cannot_read(tmp_path):
-    """Whatever the file is called, and whether it is on disk or in memory."""
-    whole, broken = tmp_path / "whole.jpg", tmp_path / "broken.tif"
-    whole.write_bytes(_sideways_cmyk_tiff())
-    broken.write_bytes(_sideways_cmyk_tiff()[:200])
+@pytest.mark.parametrize(
+    "key, stored_ext, sent_ext, size",
+    [
+        ("tiff", ".tif", ".png", (20, 40)),
+        ("heic", ".heic", ".jpg", (40, 20)),
+        ("mpo", ".jpg", ".jpg", (40, 20)),
+    ],
+)
+@pytest.mark.parametrize("strip", [True, False])
+@pytest.mark.parametrize("export", ["pictures", "project"])
+def test_a_link_export_follows_the_links_choice_in_every_format(
+    env, export, strip, key, stored_ext, sent_ext, size
+):
+    if export == "pictures":
+        set_id = _set_with(env, key)
+        members = _export_set(env, set_id, strip_metadata=strip, watermark=False)
+    else:
+        members = _export_project(env, key, strip)
+    ext, data = _the_picture(members)
+    if strip:
+        assert (ext, _metadata(data)) == (sent_ext, {"size": size, **CLEAN})
+    else:
+        assert (ext, data) == (stored_ext, env.files[key])
+
+
+@pytest.mark.parametrize("key", ["tiff", "heic"])
+def test_a_watermarked_link_export_removes_metadata_in_every_format(env, key):
+    ext, data = _the_picture(_export_set(env, _set_with(env, key), watermark=True))
+    served = _metadata(data)
+    assert {name: served[name] for name in CLEAN} == CLEAN, ext
+
+
+def test_a_link_to_one_picture_exports_it_without_metadata(env):
+    pid = env.ids["heic"]
+    tok = mint_read_token(
+        env.client,
+        "one picture",
+        resource_type="picture",
+        resource_id=pid,
+        watermark=False,
+    )
+    members = _export(bearer_client(env.server, tok), {"id": pid})
+    ext, data = _the_picture(members)
+    assert (ext, _metadata(data)) == (".jpg", {"size": (40, 20), **CLEAN})
+
+
+VIDEO = b"\0\0\0\x18ftypmp42" + bytes(64)
+TIFF = _photo("TIFF")
+
+
+@pytest.mark.parametrize(
+    "name, data, sent_as",
+    [
+        ("phone.mpo", _mpo(), "phone.mpo"),
+        ("a-jpeg.heic", _photo("JPEG"), "a-jpeg.heic"),
+        ("a-webp.tif", _photo("WEBP"), "a-webp.tif"),
+        ("phone.heic", _heic(), "phone.jpg"),
+        ("a-heic.mov", _heic(), "a-heic.jpg"),
+        ("scan.tif", TIFF, "scan.png"),
+        ("a-tiff.jpg", TIFF, "a-tiff.png"),
+        ("a-tiff.mp4", TIFF, "a-tiff.png"),
+        # The byte order of the file with its version number in the other one,
+        # which Pillow reads as well.
+        ("other-order.tif", b"II\0*" + TIFF[4:], "other-order.png"),
+        ("cut-short.tif", TIFF[:200], None),
+        ("cut-short.jpg", _photo("JPEG")[:200], None),
+        ("unknown.heic", b"not a picture", None),
+    ],
+)
+def test_a_link_export_judges_a_picture_by_its_content(tmp_path, name, data, sent_as):
+    """Whatever it is called, on disk or in memory. One it cannot read is left out."""
+    (tmp_path / name).write_bytes(data)
+    for put in ("write", "writestr"):
+        buffer = BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            sink = _StripGenerationDataSink(zf, convert=True)
+            if put == "write":
+                sink.write(str(tmp_path / name), arcname=name)
+            else:
+                sink.writestr(name, data)
+        members = _members(buffer.getvalue())
+        assert list(members) == ([sent_as] if sent_as else []), put
+        for sent in members.values():
+            assert _metadata(sent) == {"size": (40, 20), **CLEAN}, put
+
+
+@pytest.mark.parametrize(
+    "name, data",
+    [
+        ("clip.mp4", VIDEO),
+        ("moving.gif", _photo("GIF")),
+        ("photo.avif", _photo("AVIF")),
+        ("caption.txt", "a caption\n"),
+    ],
+)
+def test_a_link_export_sends_what_the_dialog_names_as_stored(tmp_path, name, data):
+    stored = data.encode() if isinstance(data, str) else data
+    (tmp_path / name).write_bytes(stored)
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
-        sink = _StripGenerationDataSink(zf, tiff_as_png=True)
-        sink.write(str(whole), arcname="whole.jpg")
-        sink.write(str(broken), arcname="broken.tif")
-        sink.writestr("memory.tif", whole.read_bytes())
-        sink.writestr("broken-memory.tif", broken.read_bytes())
+        sink = _StripGenerationDataSink(zf, convert=True)
+        if isinstance(data, bytes):
+            sink.write(str(tmp_path / name), arcname=f"disk/{name}")
+        sink.writestr(name, data)
+    assert set(_members(buffer.getvalue()).values()) == {stored}
+
+
+def test_a_heic_keeps_its_colours_when_a_link_export_makes_a_jpeg_of_it():
+    clean, ext = strip_or_convert(BytesIO(_heic()), "phone.heic")
+    with Image.open(BytesIO(clean)) as sent:
+        assert (ext, sent.format, sent.info["icc_profile"]) == (".jpg", "JPEG", SRGB)
+
+
+def test_an_mpo_is_sent_as_its_first_picture():
+    clean, _ext = strip_or_convert(BytesIO(_mpo()), "phone.mpo")
+    with Image.open(BytesIO(_mpo())) as stored, Image.open(BytesIO(clean)) as sent:
+        assert (stored.n_frames, getattr(sent, "n_frames", 1)) == (2, 1)
+        assert sent.tobytes() == stored.tobytes()
+    assert clean.count(b"\xff\xd8\xff") == 1
+
+
+def test_an_owners_export_cleans_only_what_it_can_clean_as_it_is(tmp_path):
+    """It converts nothing: a HEIC and a TIFF stay the files the owner has."""
+    files = {"phone.heic": _heic(), "scan.tif": TIFF, "a-jpeg.heic": _photo("JPEG")}
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        sink = _StripGenerationDataSink(zf)
+        for name, data in files.items():
+            (tmp_path / name).write_bytes(data)
+            sink.write(str(tmp_path / name), arcname=name)
     members = _members(buffer.getvalue())
-    assert sorted(members) == ["memory.png", "whole.png"]
-    assert {_metadata(data)["model"] for data in members.values()} == {None}
+    cleaned = _metadata(members.pop("a-jpeg.heic"))
+    assert cleaned == {"size": (40, 20), **CLEAN}
+    assert members == {name: files[name] for name in ("phone.heic", "scan.tif")}
+
+
+@pytest.fixture
+def replace_stored_file(env):
+    """Save a file over a picture's own, whose format on record stays; undone."""
+    kept = {}
+
+    def _replace(key: str, data: bytes) -> None:
+        stored = env.server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, env.ids[key]).file_path
+        )
+        path = env.server.vault.library_picture_path(stored)
+        with open(path, "rb") as f:
+            kept.setdefault(path, f.read())
+        with open(path, "wb") as f:
+            f.write(data)
+
+    yield _replace
+    for path, data in kept.items():
+        with open(path, "wb") as f:
+            f.write(data)
+
+
+@pytest.mark.parametrize("route", sorted(ROUTES))
+@pytest.mark.parametrize("data", [TIFF, _heic()], ids=["tiff", "heic"])
+def test_a_stripping_link_goes_by_the_content_of_the_stored_file(
+    env, replace_stored_file, route, data
+):
+    replace_stored_file("jpeg", data)
+    served = ROUTES[route](env, "jpeg", watermark=False)
+    assert _metadata(served) == {"size": (40, 20), **CLEAN}
+
+
+@pytest.mark.parametrize("route", sorted(ROUTES))
+def test_a_stripping_link_refuses_a_file_it_cannot_read(
+    env, replace_stored_file, route
+):
+    replace_stored_file("jpeg", TIFF[:200])
+    tok = mint_read_token(
+        env.client,
+        "unreadable",
+        resource_type="picture",
+        resource_id=env.ids["jpeg"],
+        watermark=False,
+    )
+    client, url = {
+        "picture": (
+            bearer_client(env.server, tok),
+            f"{API_PREFIX}/pictures/{env.ids['jpeg']}.jpeg",
+        ),
+        "share": (
+            TestClient(env.server.api),
+            f"http://testserver/share/{tok}.jpeg",
+        ),
+    }[route]
+    assert client.get(url).status_code == 500
 
 
 def _watermark() -> bytes:
@@ -658,7 +850,7 @@ def _watermark() -> bytes:
     [
         ({}, "image_00001.tif", "image_00002.tif"),
         (
-            {"keep_generation_data": False, "tiff_as_png": True},
+            {"keep_generation_data": False, "convert_to_strip": True},
             "image_00001.png",
             None,
         ),
@@ -667,7 +859,8 @@ def _watermark() -> bytes:
     ids=["as stored", "stripped", "watermarked"],
 )
 def test_a_detection_sidecar_names_the_file_in_the_zip(tmp_path, params, whole, broken):
-    """Under the name it went out with. A picture left out has no sidecar."""
+    """Under the name it went out with. A picture left out has no sidecar and no
+    caption."""
     (tmp_path / "whole.tif").write_bytes(_sideways_cmyk_tiff())
     (tmp_path / "broken.tif").write_bytes(_sideways_cmyk_tiff()[:200])
     server = SimpleNamespace(
@@ -681,12 +874,12 @@ def test_a_detection_sidecar_names_the_file_in_the_zip(tmp_path, params, whole, 
             "t",
             {"t": {"processed": 0}},
             [
-                SimpleNamespace(id=1, file_path="whole.tif"),
-                SimpleNamespace(id=2, file_path="broken.tif"),
+                SimpleNamespace(id=1, file_path="whole.tif", description="one"),
+                SimpleNamespace(id=2, file_path="broken.tif", description="two"),
             ],
             {
                 "export_type_d": Picture.ExportType.FULL,
-                "caption_mode_d": "none",
+                "caption_mode_d": "description",
                 "include_character_name_enabled": False,
                 "scale_factor": 1.0,
                 "bbox_mode_d": "coco-json",
@@ -704,7 +897,8 @@ def test_a_detection_sidecar_names_the_file_in_the_zip(tmp_path, params, whole, 
     }
     expected = {"image_00001.json": whole, "image_00002.json": broken}
     assert named == {name: image for name, image in expected.items() if image}
-    assert set(members) == {*named, *named.values()}
+    captions = {name.replace(".json", ".txt") for name in named}
+    assert set(members) == {*named, *named.values(), *captions}
 
 
 def test_links_made_before_the_option_keep_sending_full_metadata(env):

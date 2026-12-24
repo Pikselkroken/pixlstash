@@ -27,7 +27,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
-from pixlstash.utils.image_processing.generation_data import strip_generation_data
+from pixlstash.utils.image_processing.generation_data import strip_or_convert
 from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
     ORIENTED_CACHE_SUFFIX,
@@ -81,20 +81,21 @@ DOWNLOAD_KEEPS_FORMAT = {"tiff", "tif"}
 STRIPPED_ETAG_SUFFIX = "-stripped"
 
 
-def strip_shared_metadata(data: bytes, what: str) -> bytes:
+def strip_shared_metadata(data: bytes, what: str, name: str) -> bytes:
     """*data* without its metadata, for a token that must not receive it.
 
     The last step of every path that serves a picture to such a token, after
     any watermark or turn, so a cached render and the stored file go through
-    the same rule. A format :func:`strip_generation_data` does not handle (a
-    video, a GIF) is sent as stored: the share dialog says so and greys the
-    option for it (#3143). A TIFF reaches this step as the PNG it is sent as.
+    the same rule, :func:`strip_or_convert`, judged by the content and not by
+    the format the library has on record. A video, a GIF and an AVIF are sent
+    as stored: the share dialog says so and greys the option for them (#3143).
+    *name* is the picture's stored path.
 
     Raises:
-        ValueError: The file claims a handled format but cannot be walked, so
-            it cannot be promised clean. The caller refuses it.
+        ValueError: The file cannot be read, so it cannot be promised clean.
+            The caller refuses it.
     """
-    stripped = strip_generation_data(data)
+    stripped, _ext = strip_or_convert(BytesIO(data), name)
     if stripped is None:
         logger.info("Sent %s as stored: its format has no metadata strip", what)
         return data
@@ -387,9 +388,11 @@ def register_routes(router, server):
 
         def _stripped(data: bytes) -> bytes:
             try:
-                return strip_shared_metadata(data, f"picture id={pic.id}")
+                return strip_shared_metadata(
+                    data, f"picture id={pic.id}", pic.file_path
+                )
             except ValueError as exc:
-                # Fail closed: a file that cannot be walked is not sent at all.
+                # Fail closed: a file that cannot be read is not sent at all.
                 logger.error(
                     "Refused picture id=%s to token %s: its metadata could not "
                     "be removed: %s",

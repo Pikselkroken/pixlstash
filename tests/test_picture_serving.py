@@ -123,8 +123,8 @@ def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
 def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_path):
     """The original is sent with the type its format maps to, and a format
     the map does not name is sent as ``application/octet-stream``, not a type
-    guessed from the path; neither may be sniffed, and a share link serves the
-    unnamed one unsniffed too."""
+    guessed from the path; neither may be sniffed, and a share link that keeps
+    metadata serves the unnamed one unsniffed too."""
     folder = tmp_path / "refs"
     folder.mkdir()
     bmp = folder / "scan.bmp"
@@ -149,6 +149,7 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
             resource_type="picture",
             resource_id=unknown_id,
             watermark=False,
+            strip_metadata=False,
         )
     finally:
         owner.close()

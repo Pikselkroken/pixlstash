@@ -20,7 +20,9 @@ would undo the owner's rotation in every shared copy. Everything else EXIF holds
 (camera, GPS, timestamps, the A1111 ``UserComment``) goes with it.
 
 JPEG, PNG and WebP are handled. :func:`strip_generation_data` returns ``None``
-for anything else, and the caller says so rather than pretending.
+for anything else, and the caller says so rather than pretending. A link that
+removes metadata uses :func:`strip_or_convert`, which makes a JPEG or a PNG of
+a still in another format first.
 """
 
 from __future__ import annotations
@@ -28,19 +30,27 @@ from __future__ import annotations
 import struct
 import zlib
 from io import BytesIO
+from typing import BinaryIO
 
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_NORMAL,
     ORIENTATION_TAG,
+    exif_transposed,
 )
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 logger = get_logger(__name__)
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _EXIF_PREFIX = b"Exif\x00\x00"
+
+#: The stills a link that removes metadata sends as stored, by Pillow's name.
+#: The share dialog says so for AVIF and GIF. A BMP has no place for metadata.
+SENT_AS_STORED_FORMATS = frozenset({"AVIF", "BMP", "GIF"})
 
 # Ancillary PNG chunks that change how the picture renders. Every other
 # ancillary chunk (tEXt/zTXt/iTXt - the ComfyUI and A1111 text, XMP - tIME,
@@ -84,6 +94,13 @@ _VP8X_EXIF = 0x08
 _VP8X_XMP = 0x04
 
 
+def can_strip(head: bytes) -> bool:
+    """Whether *head*, a file's first 12 bytes or more, is a format handled here."""
+    return head.startswith((_PNG_SIGNATURE, b"\xff\xd8")) or (
+        head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    )
+
+
 def strip_generation_data(data: bytes) -> bytes | None:
     """Return *data* with its generation data removed, pixels untouched.
 
@@ -98,13 +115,67 @@ def strip_generation_data(data: bytes) -> bytes | None:
         ValueError: The file claims a handled format but its structure is
             broken (a truncated chunk or segment).
     """
+    if not can_strip(data):
+        return None
     if data.startswith(_PNG_SIGNATURE):
         return _strip_png(data)
-    if data.startswith(b"\xff\xd8"):
-        return _strip_jpeg(data)
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+    if data.startswith(b"RIFF"):
         return _strip_webp(data)
-    return None
+    return _strip_jpeg(data)
+
+
+def strip_or_convert(source: BinaryIO, name: str) -> tuple[bytes | None, str | None]:
+    """The picture open as *source* without its metadata, for a link that removes it.
+
+    Judged by its content, not by *name*. A format :func:`strip_generation_data`
+    handles stays what it is. A HEIC becomes a JPEG and any other still (a TIFF)
+    a PNG, as the picture route sends them: upright, and the first picture of
+    several.
+
+    Args:
+        source: The file, open to read at its start. Not a path: Pillow maps an
+            uncompressed TIFF it opens by path into memory, and scrambles one
+            that is stored turned.
+        name: Its name or path. A file that Pillow does not know and that has a
+            video's extension is a video.
+
+    Returns:
+        The clean file, or ``None`` for one that goes out as stored (a video or
+        one of ``SENT_AS_STORED_FORMATS``), and the extension of its new
+        format, or ``None`` when it keeps its own.
+
+    Raises:
+        ValueError: No clean copy could be made. The caller sends nothing.
+    """
+    head = source.read(12)
+    source.seek(0)
+    if can_strip(head):
+        return strip_generation_data(source.read()), None
+    buffer = BytesIO()
+    try:
+        with Image.open(source) as img:
+            if img.format in SENT_AS_STORED_FORMATS:
+                return None, None
+            upright = exif_transposed(img)
+            if img.format == "HEIF":
+                ext = ".jpg"
+                # A colour profile fits its own mode only, so grey stays grey.
+                grey = upright.mode in ("L", "LA")
+                upright.convert("L" if grey else "RGB").save(
+                    buffer,
+                    format="JPEG",
+                    quality=92,
+                    icc_profile=img.info.get("icc_profile"),
+                )
+            else:
+                ext = ".png"
+                ImageUtils.png_writable(upright).save(buffer, format="PNG")
+    except Exception as exc:
+        if isinstance(exc, UnidentifiedImageError) and VideoUtils.is_video_file(name):
+            return None, None
+        # Broad: what a decoder raises for a file it cannot read is its own.
+        raise ValueError(f"no copy of it could be made: {exc!r}") from exc
+    return strip_generation_data(buffer.getvalue()), ext
 
 
 def _orientation(data: bytes) -> int:

@@ -38,11 +38,12 @@ function rememberedStrip() {
     return true
   }
 }
-// Formats the server can clean without touching the pixels. A HEIC/HEIF goes
-// out as a JPEG and a TIFF as a PNG, which it can. Anything else (a video, a
-// GIF) goes as stored.
+// Formats the server can clean without touching the pixels. An MPO is a JPEG
+// that holds several pictures. A HEIC/HEIF goes out as a JPEG and a TIFF as a
+// PNG, which it can clean. Anything else (a video, a GIF, an AVIF) goes as
+// stored.
 const STRIPPABLE_FORMATS = new Set([
-  'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'tif', 'tiff',
+  'jpg', 'jpeg', 'mpo', 'png', 'webp', 'heic', 'heif', 'tif', 'tiff',
 ])
 const canStrip = computed(
   () => !props.resourceFormat || STRIPPABLE_FORMATS.has(props.resourceFormat.toLowerCase()),
@@ -216,10 +217,12 @@ async function copyUrl() {
         Camera details, GPS position, the ComfyUI workflow, the prompt and
         A1111 parameters are left out. The picture still shows the right way
         up.
-        <!-- A gallery's downloads keep the original files, and the server
-             cannot clean these formats in them yet. -->
+        <!-- The server cannot clean these formats yet. -->
         <template v-if="isGalleryMode()">
-          Videos, GIFs and HEIC photos in it are shared as stored.
+          Videos, GIFs and AVIF pictures in it are shared as stored.
+        </template>
+        <template v-if="resourceType === 'project' && includeAttachments">
+          Project attachments are also shared as stored.
         </template>
       </p>
 

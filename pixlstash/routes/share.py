@@ -163,10 +163,10 @@ def create_router(server) -> APIRouter:
                         cache_path=cache_path,
                     )
                 if strip:
-                    # A ValueError (a file that cannot be walked) falls to
+                    # A ValueError (a file that cannot be read) falls to
                     # this block's ``except Exception``: logged with the
                     # picture id and answered 500, never sent unstripped.
-                    content = strip_shared_metadata(content, what)
+                    content = strip_shared_metadata(content, what, pic.file_path)
                 return Response(
                     content=content,
                     media_type=out_mime,
@@ -191,7 +191,9 @@ def create_router(server) -> APIRouter:
                 handle,
                 media_type,
                 request,
-                (lambda data: strip_shared_metadata(data, what)) if strip else None,
+                (lambda data: strip_shared_metadata(data, what, pic.file_path))
+                if strip
+                else None,
             )
         except (OSError, ValueError) as exc:
             logger.error("Refused shared picture id=%s: %s", pic_id, exc)
