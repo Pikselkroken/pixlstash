@@ -1201,7 +1201,7 @@ stay, holding the entity's **primary** project (lowest member project id, or
 
 ```text
 User: id, username, password_hash, plus full settings block
-      (sort, columns, theme, similarity_character, hidden_tags,
+      (sort, columns, theme, similarity_character, hidden_tags, undesired_tags,
        smart_score_penalised_tags, tagger_settings (JSON),
        keep_models_in_memory, max_vram_gb, watermark_image (BLOB), …)
 
@@ -2338,6 +2338,8 @@ All taggers and captioners are implemented as `TaggerPlugin` subclasses ([pixlst
 | `pixlstash_tagger` | `PixlStashTaggerPlugin` | `tagger_plugins/pixlstash_tagger.py` | Tags | `PersonalJeebus/pixlvault-anomaly-tagger` (HF, pinned) |
 | `florence2` | `Florence2Plugin` | `tagger_plugins/florence2.py` | Descriptions | Florence-2 captions **and** the Segment action's detector — see the variant note below |
 | `joycaption` | `JoyCaptionPlugin` | `tagger_plugins/joycaption.py` | Tags + Descriptions | LLaVA-style LLM; `bitsandbytes` optional dep |
+
+**Undesired tags are the owner's, not a plugin's (#4269).** `User.undesired_tags` (a JSON list, NULL reads as none) names tags auto-tagging never adds. `TaggingWorkflow.tag_images` and `tag_quality_crops` drop them from every tagger's result, comparing each tag in its stored form (`normalise_tag`, so `male focus` matches WD14's `male_focus` and a typed `male  focus` is saved as `male focus`). The raw scores keep them: they are the model's calls, and `_resolve_pending_predictions` resolves such a prediction REJECTED because the tag was not applied. Anything that reads prediction rows still sees them: a blocked anomaly tag still lowers the smart score, and the tag scan can propose a blocked tag as missing. A stored value that does not parse reads as none and is logged (`stored_undesired_tags`). The list reaches the engine like the other tagger settings: `Server.apply_user_settings_to_vault` and the config PATCH call `Vault.set_undesired_tags`, `_reapply_engine_settings` hands it to a new engine, and a tag task hands it to the CPU spillover engine. The PATCH takes at most 500 tags of up to 100 characters. Pictures already tagged keep their tags until a re-tag, which deletes a picture's tags first. WD14 used to drop a built-in list (`solo`, `male_focus`, `meme`, and two rating names it never emits) itself; it drops nothing now.
 
 **A tag task's preload holds no decoded original (#2745).** It decodes each picture once, cuts the quality crop from the full-resolution image and resizes it to the crop size, reduces the image to what the full pass reads (`TaggingWorkflow.full_pass_input`: the PixlStash tagger's 576 px bilinear square, or WD14's padded 448 px area resize), and drops the original. Each reduction is the model's own first resize, so the tensors are bit-identical to those the preloaded originals produced. The crop is cut for the faces read at queue time, stored with their signature, and cut again from disk when the batch reads different faces. Holding the originals, three tasks of 64 at a time, filled 30 GB on a photo library: 64 × 24 MP held 5.9 GB per task, now 0.1 GB of images. A third-party plugin reads its own files and gets no preloaded image. A batch whose workflow differs from the one the preload was made for (the settings changed while it was queued) preloads again rather than loading originals. Image embeddings are reduced the same way (§7, *An image-embedding preload holds no decoded original*).
 
