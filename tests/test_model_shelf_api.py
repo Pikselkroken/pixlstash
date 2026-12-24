@@ -90,6 +90,7 @@ from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import JUNCTION_TAG
 from pixlstash.services.model_mover import SHELF_IO_LOCK
+from pixlstash.services.run_importer import RunImporter
 from pixlstash.services import workflow_set_verdicts as verdicts
 from pixlstash.services import workflow_templates
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
@@ -9004,6 +9005,92 @@ def test_taking_a_member_out_of_a_bigger_run_keeps_the_rest(shelf_env):
     ]
 
 
+def test_removing_a_file_from_the_stack_an_import_is_filling_waits(
+    shelf_env, import_folders, monkeypatch
+):
+    """#3990: the first file of a run was taken out of its stack while the rest
+    were still being imported. That deleted the stack and the rest failed."""
+    import_one = RunImporter._import_one
+    during = []
+
+    def remove_the_first(self, *args, **kwargs):
+        outcome = import_one(self, *args, **kwargs)
+        if not during:
+            url = f"{API}/model-stacks/{kwargs['stack_id']}"
+            member = f"{url}/members/{outcome.model_id}"
+            during.extend(shelf_env.owner.delete(u) for u in (member, url))
+        return outcome
+
+    monkeypatch.setattr(RunImporter, "_import_one", remove_the_first)
+    ids, files = _import_clementine(shelf_env, import_folders)
+
+    assert [r.status_code for r in during] == [409, 409]
+    assert "already running" in during[0].json()["detail"]
+    assert [f["status"] for f in files] == ["imported", "imported"]
+    stacks = {
+        row["id"]: row["stack_id"]
+        for row in shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        if row["id"] in ids.values()
+    }
+    assert len(stacks) == 2
+    (stack_id,) = set(stacks.values())
+    assert stack_id is not None
+
+    # Once the import is over, the same request goes through.
+    member = ids["Clementine.safetensors"]
+    r = shelf_env.owner.delete(f"{API}/model-stacks/{stack_id}/members/{member}")
+    assert r.json() == {"released": 2, "dissolved": True}
+
+
+def test_forgetting_a_model_in_the_stack_an_import_is_filling_waits(
+    shelf_env, import_folders, monkeypatch
+):
+    """A stack an import is filling can hold a model whose file is gone.
+    Forgetting that model deleted the stack and the rest of the run failed."""
+    import_one = RunImporter._import_one
+    during = []
+
+    def forget_the_first(self, *args, **kwargs):
+        outcome = import_one(self, *args, **kwargs)
+        if not during:
+            _set_states(shelf_env, outcome.model_id, "missing")
+            body = {"ids": [outcome.model_id]}
+            during.append(shelf_env.owner.post(f"{API}/models/forget", json=body))
+        return outcome
+
+    monkeypatch.setattr(RunImporter, "_import_one", forget_the_first)
+    ids, files = _import_clementine(shelf_env, import_folders)
+
+    assert [f["status"] for f in files] == ["imported", "imported"], files
+    assert [r.status_code for r in during] == [409]
+    assert "already running" in during[0].json()["detail"]
+
+    # Once the import is over, the same request goes through.
+    gone = ids["Clementine.safetensors"]
+    r = shelf_env.owner.post(f"{API}/models/forget", json={"ids": [gone]})
+    assert r.json() == {"forgotten": [gone], "refused": []}
+
+
+def test_fusing_is_refused_while_the_shelf_is_busy_but_stacking_is_not(shelf_env):
+    """A fuse deletes the stacks it absorbs; stacking loose files deletes none."""
+    alice = shelf_env.model_ids["alice.safetensors"]
+    bob = shelf_env.model_ids["bob.safetensors"]
+    noname = shelf_env.model_ids["sd_xl_noname.safetensors"]
+    url = f"{API}/model-stacks"
+
+    with SHELF_IO_LOCK:
+        fused = shelf_env.owner.post(
+            url, json={"model_ids": [alice, bob], "fuse": True}
+        )
+        stacked = shelf_env.owner.post(url, json={"model_ids": [bob, noname]})
+
+    assert fused.status_code == 409, fused.text
+    assert "already running" in fused.json()["detail"]
+    assert stacked.status_code == 200, stacked.text
+    undone = shelf_env.owner.delete(f"{url}/{stacked.json()['stack_id']}")
+    assert undone.status_code == 200, undone.text
+
+
 def test_the_two_curating_routes_are_owner_only_in_both_directions(shelf_env):
     """A READ token is refused and the owner is not, on the same two calls.
 
@@ -10901,14 +10988,14 @@ _OPEN_ROUTE = ("POST", "/api/v1/models/{model_id}/open-location")
 
 @pytest.fixture
 def opener(monkeypatch):
-    """The host spawn, replaced by a list of the paths it was asked to open."""
+    """The host spawn, replaced by a list of the paths it was asked to show."""
     opened: list[str] = []
 
     def fake(path):
         opened.append(path)
         return True
 
-    monkeypatch.setattr(model_shelf_routes, "open_in_file_manager", fake)
+    monkeypatch.setattr(model_shelf_routes, "show_in_file_manager", fake)
     return opened
 
 
@@ -10916,17 +11003,15 @@ def _open_location(shelf_env, model_id):
     return shelf_env.owner.post(f"{API}/models/{model_id}/open-location")
 
 
-def test_open_location_hands_the_containing_folder_to_the_file_manager(
-    shelf_env, real_files, opener
-):
-    """The folder holding a present copy, and not the file itself: opening the
-    directory is the one gesture every platform answers in a single call."""
+def test_open_location_shows_the_model_file_selected(shelf_env, real_files, opener):
+    """The present copy's file, not its folder: the file manager selects it,
+    and a model folder can hold hundreds of files (#4383)."""
     alice = shelf_env.model_ids["alice.safetensors"]
 
     r = _open_location(shelf_env, alice)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "ok"
-    assert opener == [str(real_files)], opener
+    assert opener == [str(real_files / "alice.safetensors")], opener
 
 
 def test_open_location_refuses_a_model_with_no_readable_copy(
@@ -10959,7 +11044,7 @@ def test_a_host_with_no_file_manager_says_so_rather_than_answering_ok(
     """A headless or containerised server has nothing to open. The click has no
     visible result either way, so a 200 there would be indistinguishable from
     success and the reader would press it again."""
-    monkeypatch.setattr(model_shelf_routes, "open_in_file_manager", lambda path: False)
+    monkeypatch.setattr(model_shelf_routes, "show_in_file_manager", lambda path: False)
     alice = shelf_env.model_ids["alice.safetensors"]
 
     r = _open_location(shelf_env, alice)
