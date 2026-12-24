@@ -25,6 +25,7 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase, default_hub_path
 from pixlstash.hub.engine import HubEngine
 from pixlstash.utils.media_files import has_media_files
+from pixlstash.utils.path_utils import plain_path
 from pixlstash.hub.registry import (
     Library,
     LibraryError,
@@ -37,6 +38,7 @@ from pixlstash.hub.registry import (
     resolve_path,
     validate_vault_folder,
 )
+from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import (
@@ -809,8 +811,13 @@ def _vault_gone_from_a_populated_folder(library: Library) -> bool:
     """
     if library.is_reachable or not os.path.isdir(library.path):
         return False
-    with os.scandir(library.path) as entries:
-        return any(True for _ in entries)
+    try:
+        with os.scandir(library.path) as entries:
+            return any(True for _ in entries)
+    except OSError as exc:
+        # Nothing shows the vault is gone, so never start a fresh one here.
+        logger.warning("Could not list library folder %s: %s", library.path, exc)
+        return False
 
 
 def _alternatives_note(alternatives: list[Library]) -> str:
@@ -846,7 +853,8 @@ def _same_folder_key(path: str) -> str:
     missing ``Photos/Lib`` and a typed ``photos/lib`` must still read as one
     folder on Windows and macOS.
     """
-    path = os.path.normcase(os.path.normpath(path))
+    # Plain first: \\?\C:\Lib and C:\Lib are one folder on Windows.
+    path = os.path.normcase(os.path.normpath(plain_path(path)))
     return path.casefold() if sys.platform == "darwin" else path
 
 
@@ -1201,6 +1209,16 @@ def prevalidate_opened_library(connection, library: Library) -> None:
     known = known_vault_revisions()
     unknown = [rev for rev in _opened_revision_rows(connection) if rev not in known]
     if unknown:
+        # A newer build's vault is still usable here when that build knew all
+        # of this one's revisions and left a floor this one knows (schema_compat).
+        try:
+            blocking = schema_compat.blocking_revisions(connection, known)
+        except Exception as exc:
+            raise HubBootstrapError(
+                f"Could not read the library's schema floor: {exc}"
+            ) from exc
+        if not blocking:
+            return
         raise HubBootstrapError(
             newer_library_message(
                 unknown, library=f'The library "{library.name}" ({library.path})'

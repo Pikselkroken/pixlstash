@@ -10,9 +10,13 @@ from typing import TYPE_CHECKING
 from sqlmodel import select
 
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import plain_path, strip_windows_namespace
 
 if TYPE_CHECKING:
     from sqlmodel import Session
+
+logger = get_logger(__name__)
 
 # Paths that must never be used as reference folder roots.
 # Applied on both Linux and macOS; extended lists handle platform differences.
@@ -122,7 +126,9 @@ def validate_reference_folder_path(path: str) -> str | None:
     # of them came to be missing it. `realpath` never raises: an unmounted or
     # not-yet-created path resolves as far as it exists, which keeps the Docker
     # pending-mount callers working.
-    norm = os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    # Plain too: Windows' `realpath` keeps a `\\?\` prefix the caller wrote,
+    # and `\\?\C:\Windows` must meet the `C:\Windows` entry.
+    norm = os.path.normcase(plain_path(os.path.realpath(os.path.normpath(path))))
 
     for allowed in (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA):
         allowed_norm = os.path.normcase(os.path.normpath(allowed))
@@ -197,11 +203,7 @@ def whole_disk_refusal(
         if norm in {pathmod.normcase(c) for c in _CONTAINER_ROOTS}:
             return _CONTAINER_REFUSAL
         return None
-    # `normcase` has lowered the prefix too.
-    if norm.startswith("\\\\?\\unc\\"):
-        norm = "\\\\" + norm[len("\\\\?\\unc\\") :]
-    elif norm.startswith(("\\\\?\\", "\\\\.\\")):
-        norm = norm[len("\\\\?\\") :]
+    norm = strip_windows_namespace(norm)
     # Windows drops trailing dots and spaces from a name: `Users.` is `Users`.
     norm = "\\".join(part.rstrip(". ") or part for part in norm.split("\\"))
     drive, tail = ntpath.splitdrive(norm)
@@ -275,13 +277,14 @@ def canonical_path(path: str) -> str:
     registered root - the overlap this function exists to catch, reached by
     spelling instead of by symlink. It is identity on POSIX, so the gate cannot
     see the difference, which is exactly why it is applied unconditionally
-    rather than per-platform.
+    rather than per-platform. A Windows ``\\\\?\\`` prefix is dropped for the
+    same reason: ``\\\\?\\C:\\Photos`` is ``C:\\Photos`` spelled another way.
 
     Comparison only. The value is never stored or shown: a row keeps the real
     case so the scan walks the directory the owner named, and every refusal
     message quotes the caller's own spelling.
     """
-    return os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    return os.path.normcase(plain_path(os.path.realpath(os.path.normpath(path))))
 
 
 def data_folder_conflict_detail(
@@ -377,6 +380,24 @@ def validate_reference_folder_conflicts(
     return None
 
 
+def folder_unreadable(path: str) -> bool:
+    """Whether the server may not list or enter the folder at *path*.
+
+    The folder is opened for listing rather than asked about with
+    ``os.access``: on Windows that reads only the read-only flag, not the
+    folder's access list, and on macOS it does not see a privacy (TCC) denial.
+    ``os.X_OK`` still applies: a folder that lists but cannot be entered
+    (POSIX ``r`` without ``x``) opens none of its files.
+    """
+    try:
+        with os.scandir(path):
+            pass
+    except OSError as exc:
+        logger.debug("Folder %s cannot be listed: %s", path, exc)
+        return True
+    return not os.access(path, os.X_OK)
+
+
 def validate_reference_folder_accessible(path: str) -> str | None:
     """Check that a reference folder path is readable at scan time.
 
@@ -399,6 +420,6 @@ def validate_reference_folder_accessible(path: str) -> str | None:
 
     if not os.path.isdir(secured_path):
         return f"Path is not a directory or does not exist: {secured_path}"
-    if not os.access(secured_path, os.R_OK | os.X_OK):
+    if folder_unreadable(secured_path):
         return f"Path is not readable: {secured_path}"
     return None

@@ -12,11 +12,19 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
 # MP4/MOV timestamps count seconds since midnight, 1 January 1904 (UTC).
 _MP4_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
+# 1 January 1970 in those seconds. Some encoders count from there, the Unix
+# epoch, instead; a time below it is read as such, as ffmpeg and ExifTool do.
+_UNIX_EPOCH_MP4_SECONDS = 2_082_844_800
+# How far past the present a movie date may lie and still be kept. Many
+# cameras write local time where the format wants UTC, and clocks run as far
+# as UTC+14; a day covers that and a clock set a little fast.
+_MOVIE_DATE_LEEWAY = timedelta(days=1)
 
 # Supported video file extensions (lowercase).
 VIDEO_EXTENSIONS = (".mp4", ".webm", ".avi", ".mov", ".mkv")
@@ -229,6 +237,7 @@ class VideoUtils:
         if os.path.splitext(file_path)[1].lower() != ".gif":
             return False
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 # is_animated only looks for a second frame; n_frames walks
                 # the whole file.
@@ -260,6 +269,7 @@ class VideoUtils:
         container, and a file that cannot be parsed, answers ``{}``.
         """
         try:
+            require_regular_file(file_path)
             with open(file_path, "rb") as handle:
                 file_size = os.fstat(handle.fileno()).st_size
                 if handle.read(4) == _EBML_MAGIC:
@@ -291,49 +301,54 @@ class VideoUtils:
     def extract_created_at_from_bytes(data: bytes) -> Optional[datetime]:
         """Extract the recording creation time from MP4/MOV container bytes.
 
-        Scans for the ``mvhd`` (movie header) ISOM box and reads its
-        ``creation_time`` field, converting from the MP4 epoch (1904-01-01
-        UTC) to a timezone-aware UTC datetime.
+        Reads the ``creation_time`` field of the ``mvhd`` (movie header) box
+        inside the top-level ``moov`` box, converting from the MP4 epoch
+        (1904-01-01 UTC) to a timezone-aware UTC datetime. Top-level boxes are
+        stepped over by their size, so the media data is never read as a
+        header, and a file that is not a movie has no ``moov`` box to find.
+        The first ``moov`` is the one read, as ffmpeg does and as the tags are.
+        A time before 1970 is read as counting from 1970, as ffmpeg and
+        ExifTool read it. A time more than a day ahead of now is refused.
 
         Args:
-            data: Raw video file bytes.
+            data: Raw file bytes.
 
         Returns:
             UTC datetime if found, or None if no valid timestamp is present.
         """
-        pos = 0
-        while pos < len(data) - 8:
-            idx = data.find(b"mvhd", pos)
-            if idx < 4:
-                # Need at least 4 bytes before 'mvhd' for the box size field.
-                break
-            version_pos = idx + 4  # byte immediately after the 4-byte box type
-            if version_pos >= len(data):
-                break
-            version = data[version_pos]
-            # Layout after box type: [version:1][flags:3][creation_time:4 or 8]
-            ct_pos = version_pos + 4  # skip version (1) + flags (3)
-            try:
-                if version == 0:
-                    if ct_pos + 4 > len(data):
-                        break
-                    ct_val = struct.unpack(">I", data[ct_pos : ct_pos + 4])[0]
-                elif version == 1:
-                    if ct_pos + 8 > len(data):
-                        break
-                    ct_val = struct.unpack(">Q", data[ct_pos : ct_pos + 8])[0]
-                else:
-                    pos = idx + 4
-                    continue
-            except struct.error:
-                pos = idx + 4
-                continue
-            if ct_val == 0:
-                # Unset / epoch-0 means not recorded.
-                pos = idx + 4
-                continue
-            return _MP4_EPOCH + timedelta(seconds=ct_val)
-        return None
+        moov = next(
+            (box for kind, box in _boxes(memoryview(data)) if kind == b"moov"), b""
+        )
+        header = dict(_boxes(moov)).get(b"mvhd")
+        if header is None:
+            return None
+        # [version:1][flags:3][creation_time:4, or 8 in version 1]
+        width = {0: 4, 1: 8}.get(header[0]) if header else None
+        if width is None or len(header) < 4 + width:
+            logger.warning(
+                "Not dating a movie from its damaged header: %d bytes, version %s",
+                len(header),
+                header[0] if header else None,
+            )
+            return None
+        seconds = int.from_bytes(header[4 : 4 + width], "big")
+        if seconds == 0:
+            return None  # Not recorded.
+        if seconds < _UNIX_EPOCH_MP4_SECONDS:
+            logger.info(
+                "A movie header records %d, before 1970; reading it as Unix time",
+                seconds,
+            )
+            seconds += _UNIX_EPOCH_MP4_SECONDS
+        latest = datetime.now(timezone.utc) + _MOVIE_DATE_LEEWAY - _MP4_EPOCH
+        if seconds > latest.total_seconds():
+            logger.warning(
+                "Not dating a movie from its header: %d seconds since 1904 is "
+                "in the future",
+                seconds,
+            )
+            return None
+        return _MP4_EPOCH + timedelta(seconds=seconds)
 
     @staticmethod
     def describe(file_path: str) -> Optional[dict]:
@@ -381,7 +396,20 @@ class VideoUtils:
         A released capture reads as one that did not open, which callers
         already handle. Opening decodes one frame to probe the stream; the
         check spares every read after it.
+
+        Anything but a regular file, such as a named pipe, is not opened at
+        all: opening a pipe waits for a writer.
         """
+        try:
+            require_regular_file(file_path)
+        except FileNotFoundError as exc:
+            # A file gone since it was listed is routine; callers already
+            # handle the capture that did not open.
+            logger.debug("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
+        except OSError as exc:
+            logger.warning("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
         cap = cv2.VideoCapture(file_path, *args)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -583,7 +611,7 @@ class VideoUtils:
         Returns:
             List of PIL.Image objects.
         """
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         if not cap.isOpened():
             return []
 
@@ -591,7 +619,13 @@ class VideoUtils:
         cap.release()
 
         if total_frames <= 0:
-            total_frames = 1
+            # A WebM or MKV written without a duration, as a browser's
+            # recorder writes one, reports no frame count or a negative one.
+            # There is nothing to space frames over, so the first is read.
+            frame = VideoUtils.read_first_video_frame_bgr(file_path)
+            if frame is None:
+                return []
+            return [Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))]
 
         if count == 1:
             indices = [0]

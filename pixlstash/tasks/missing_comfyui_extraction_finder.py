@@ -3,7 +3,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import SimpleMissingFinder
 from .comfyui_extraction_task import ComfyUIExtractionTask
@@ -64,10 +64,7 @@ class MissingComfyUIExtractionFinder(SimpleMissingFinder):
         # A held picture (an unplugged drive) is scanned once it is back, and
         # must not fill the window ahead of ones that can be scanned now.
         suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(stmt.order_by(Picture.id).limit(limit)).all()
 
     def _create_task(self, pictures: list):

@@ -21,6 +21,8 @@ import subprocess
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -28,13 +30,17 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlmodel import Session
 
 from pixlstash.db_models import Picture, ReferenceFolder, VideoCopy
+from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
 from pixlstash.server import Server
 from pixlstash.services import layout_move_service, library_backup_service
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing import ffmpeg_utils, video_utils
 from pixlstash.utils.image_processing.image_utils import (
@@ -45,6 +51,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
+from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import closure_vars, reset_owner_auth
 
@@ -76,14 +83,14 @@ def _shade(n: int) -> int:
 
 def _rotate_90(path: str) -> str:
     """Write a 90-degree display matrix into the clip's track header."""
-    data = bytearray(open(path, "rb").read())
+    data = bytearray(Path(path).read_bytes())
     at = data.find(b"tkhd")
     version = data[at + 4]
     header = (8 + 8 + 4 + 4 + 8) if version == 1 else (4 + 4 + 4 + 4 + 4)
     matrix_at = at + 4 + 4 + header + 8 + 2 + 2 + 2 + 2
     matrix = [0, 0x10000, 0, -0x10000 & 0xFFFFFFFF, 0, 0, 0, 0, 0x40000000]
     data[matrix_at : matrix_at + 36] = struct.pack(">9I", *matrix)
-    open(path, "wb").write(data)
+    Path(path).write_bytes(data)
     return path
 
 
@@ -232,7 +239,7 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     if movflags:
         cmd += ["-movflags", movflags]
     subprocess.run([*cmd, source], check=True)
-    data = open(source, "rb").read()
+    data = Path(source).read_bytes()
     assert (data.find(b"moov") < data.find(b"mdat")) == bool(movflags)
 
     cap = cv2.VideoCapture(source)
@@ -257,7 +264,89 @@ def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
     assert (picture.width, picture.height) == (64, 32)
     assert picture.created_at.isoformat() == "2021-02-03T04:05:06+00:00"
     thumb = ImageUtils.get_thumbnail_path(str(root), picture.file_path)
-    assert open(thumb, "rb").read() == expected_thumb
+    assert Path(thumb).read_bytes() == expected_thumb
+
+
+def _box(kind: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+
+_WHEN = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+_FTYP = _box(b"ftyp", b"isom" + bytes(4))
+
+
+def _since(epoch_year: int, when: datetime = _WHEN) -> int:
+    return int((when - datetime(epoch_year, 1, 1, tzinfo=timezone.utc)).total_seconds())
+
+
+def _moov(seconds: int, version: int = 0) -> bytes:
+    """A ``moov`` box whose movie header records *seconds* as its creation time.
+
+    Version 0: version and flags, then 32-bit creation and modification times,
+    then 88 more bytes. Version 1 widens both times to 64 bits.
+    """
+    times = struct.pack(">QQ" if version else ">II", seconds, seconds)
+    header = bytes([version, 0, 0, 0]) + times + bytes(88)
+    return _box(b"moov", _box(b"mvhd", header))
+
+
+def test_only_the_movie_header_in_moov_dates_a_file():
+    """The letters ``mvhd`` met outside the ``moov`` box, in a video's media
+    data or in a picture without an EXIF date, are not a movie header."""
+    date = ImageUtils.extract_created_at_from_metadata
+    stray = b"mvhd" + bytes(4) + struct.pack(">I", 1_000_000_000)
+
+    mdat = _box(b"mdat", stray)
+    assert date(_FTYP + mdat + _moov(_since(1904))) == _WHEN
+    assert date(_FTYP + _moov(0) + mdat) is None
+
+    info = PngInfo()
+    info.add_text("note", stray)
+    still = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(still, format="PNG", pnginfo=info)
+    assert date(still.getvalue()) is None
+
+
+def test_a_64_bit_movie_header_dates_a_file():
+    date = ImageUtils.extract_created_at_from_metadata
+    assert date(_FTYP + _moov(_since(1904), version=1)) == _WHEN
+
+
+def test_the_first_moov_box_dates_a_file():
+    """A file holds one ``moov``; with two, ffmpeg skips the second, and so do
+    the date and the tags."""
+    date = ImageUtils.extract_created_at_from_metadata
+    other = _since(1904, datetime(2020, 2, 4, 4, 5, 6, tzinfo=timezone.utc))
+    assert date(_FTYP + _moov(_since(1904)) + _moov(other)) == _WHEN
+
+
+def test_a_damaged_movie_header_dates_nothing_and_says_so(caplog):
+    date = ImageUtils.extract_created_at_from_metadata
+    cut = _box(b"moov", _box(b"mvhd", bytes(4) + b"\x00\x01"))
+    empty = _box(b"moov", _box(b"mvhd", b""))
+    unknown = _box(b"moov", _box(b"mvhd", bytes([2]) + bytes(99)))
+    for movie in (cut, empty, unknown):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert date(_FTYP + movie) is None
+        assert "Not dating a movie from its damaged header" in caplog.text
+
+
+def test_a_movie_date_counted_from_1970_or_in_the_future(caplog):
+    """An encoder that counts from 1970 is read as ffmpeg and ExifTool read
+    it; a date more than a day ahead is refused and logged."""
+    date = ImageUtils.extract_created_at_from_metadata
+    assert date(_FTYP + _moov(_since(1970))) == _WHEN
+    assert date(_FTYP + _moov(_since(1970), version=1)) == _WHEN
+
+    soon = datetime.now(timezone.utc) + timedelta(hours=12)
+    assert date(_FTYP + _moov(_since(1904, soon))) is not None
+    later = datetime.now(timezone.utc) + timedelta(days=2)
+    for movie in (_moov(_since(1904, later)), _moov(2**64 - 1, version=1)):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert date(_FTYP + movie) is None
+        assert "in the future" in caplog.text
 
 
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
@@ -267,6 +356,58 @@ def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
             str(root), b"neither an image nor a video", picture_uuid="bad.mp4"
         )
     assert not (root / "bad.mp4").exists()
+
+
+def _write_mkv_without_duration(path) -> str:
+    """A Matroska clip with no Duration element, as a browser's recorder
+    writes one. The Duration (element 0x4489, an 8-byte float) is overwritten
+    with a Void element of the same length, so no other offset moves."""
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    for i in range(20):
+        writer.write(np.full((48, 64, 3), i * 10, dtype=np.uint8))
+    writer.release()
+    data = bytearray(path.read_bytes())
+    at = data.index(b"\x44\x89\x88")
+    data[at : at + 11] = b"\xec\x89" + bytes(9)
+    path.write_bytes(bytes(data))
+    return str(path)
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_samples_its_first_frame(tmp_path):
+    """OpenCV gives a clip with no duration no frame count, so there is
+    nothing to space the samples over; the first frame stands for the clip."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+    capture = cv2.VideoCapture(path)
+    assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) <= 0, "the case under test"
+    capture.release()
+
+    frames = VideoUtils.extract_representative_video_frames(path, count=3)
+    assert [frame.size for frame in frames] == [(64, 48)]
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_is_searched_for_faces(tmp_path):
+    """Face extraction and the face model refresh read its first frame."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+
+    frames, _ = FaceExtractionTask._read_video_frames(path)
+    assert [index for index, _ in frames] == [0]
+    refresh = FaceModelRefreshTask(
+        database=SimpleNamespace(image_root=str(tmp_path)), engine=None, pictures=[]
+    )
+    picture = SimpleNamespace(id=1, file_path="recorded.mkv")
+    units = refresh._load_detection_units(picture)
+    assert [index for index, _, _ in units] == [0]
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_is_prepared_for_tagging(tmp_path):
+    """The taggers' dataset prepper reads its first frame."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+    capture = cv2.VideoCapture(path)
+    assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) <= 0, "the case under test"
+    capture.release()
+
+    prepared = ImageLoadingDatasetPrepper([path])[0]
+    assert prepared is not None and [name for _, name in prepared] == [f"{path}#frame0"]
 
 
 def test_render_storyboard_lays_equal_tiles_left_to_right(tmp_path):
@@ -380,7 +521,7 @@ def _insert(server, picture: Picture) -> int:
 
 def _library_clip(server, tmp_path, frames=30) -> int:
     path = _write_clip(str(tmp_path / "src.mp4"), frames)
-    data = open(path, "rb").read()
+    data = Path(path).read_bytes()
     picture = ImageUtils.create_picture_from_bytes(server.vault.image_root, data)
     assert picture.is_video
     return _insert(server, picture)
@@ -717,7 +858,7 @@ def test_backups_leave_the_video_copies_out(tmp_path):
     root = str(tmp_path)
     copy = ImageUtils.video_copy_path(root, 3)
     os.makedirs(os.path.dirname(copy))
-    open(copy, "wb").write(b"copy")
+    Path(copy).write_bytes(b"copy")
     thumb = ImageUtils.write_thumbnail_bytes(root, "clip.mp4", b"thumb")
     payload = [path for path, _ in library_backup_service._library_files(root)]
     assert thumb in payload
@@ -725,7 +866,7 @@ def test_backups_leave_the_video_copies_out(tmp_path):
 
 
 def _sound_clip(server, tmp_path, name="s.mp4", sound=True) -> int:
-    data = open(_ffmpeg_clip(str(tmp_path / name), sound=sound), "rb").read()
+    data = Path(_ffmpeg_clip(str(tmp_path / name), sound=sound)).read_bytes()
     picture = ImageUtils.create_picture_from_bytes(server.vault.image_root, data)
     assert picture.is_video
     return _insert(server, picture)
@@ -908,7 +1049,7 @@ def test_settings_count_and_delete_the_copies(copier, server, tmp_path):
     pic = _sound_clip(server, tmp_path)
     size = os.path.getsize(_make_copy(copier, pic))
     stranger = os.path.join(server.vault.image_root, VIDEO_COPY_DIR, "abc.mp4")
-    open(stranger, "wb").write(b"not ours")
+    Path(stranger).write_bytes(b"not ours")
     try:
         assert copier.get(COPIES).json() == {"count": 1, "bytes": size}
         assert copier.delete(COPIES).json() == {"deleted": 1, "bytes": size}
@@ -929,7 +1070,7 @@ def test_startup_sweeps_temp_and_orphaned_copy_files(copier, server, tmp_path):
     ]
     strangers = [os.path.join(folder, name) for name in ("notes.txt", "mine.mp4")]
     for path in leftovers + strangers:
-        open(path, "wb").write(b"x")
+        Path(path).write_bytes(b"x")
     server._sweep_video_copies()
     assert os.path.isfile(kept)
     assert not any(os.path.exists(path) for path in leftovers)
@@ -1091,6 +1232,37 @@ def test_a_watermark_token_gets_no_unmarked_video(copier, server, tmp_path):
         assert client_get(COPY_STATUS.format(id=pic)).json()["state"] == "ready"
 
 
+def test_a_watermarked_share_link_refuses_a_video_as_the_picture_route_does(
+    owner, server, tmp_path
+):
+    """A share link that must show the watermark answers a video with the
+    picture route's 403 and reason. An unmarked link to the same video and a
+    marked link to a still are the positive controls on the same route.
+    """
+    clip = _library_clip(server, tmp_path)
+    still = _still(server)
+    assert_real_route(server.api, "GET", "/share/x.mp4", template="/share/{token_slug}")
+    anon = TestClient(server.api)
+
+    def share(pic, ext, watermark):
+        token = _mint(
+            owner,
+            scope="READ",
+            resource_type="picture",
+            resource_id=pic,
+            watermark=watermark,
+        )
+        # Absolute, so the conftest leaves the path without the API prefix.
+        return anon.get(f"http://testserver/share/{token}.{ext}")
+
+    r = share(clip, "mp4", watermark=True)
+    assert (r.status_code, r.text) == (403, VIDEO_WATERMARK_REFUSAL)
+    r = share(clip, "mp4", watermark=False)
+    assert (r.status_code, r.headers["content-type"]) == (200, "video/mp4")
+    r = share(still, "png", watermark=True)
+    assert (r.status_code, r.headers["content-type"]) == (200, "image/png")
+
+
 def test_the_copies_settings_are_owner_only(copier, server, tmp_path):
     pic = _sound_clip(server, tmp_path)
     assert_real_route(server.api, "GET", COPIES)
@@ -1243,7 +1415,7 @@ def test_a_corrupt_waveform_cache_is_read_again(copier, server, tmp_path):
         server.vault.image_root, _file_path(server, pic), "waveform"
     )
     os.makedirs(os.path.dirname(cached), exist_ok=True)
-    open(cached, "w").write('{"duration": 1.0, "pea')
+    Path(cached).write_text('{"duration": 1.0, "pea')
     r = copier.get(WAVEFORM.format(id=pic))
     assert r.status_code == 200 and len(r.json()["peaks"]) == 512
 

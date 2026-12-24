@@ -73,6 +73,8 @@ import piexif
 from PIL import Image, ImageOps, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.atomic_write import replace_file
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -185,6 +187,7 @@ def read_orientation(file_path: str) -> int:
     :data:`ORIENTATION_NORMAL`, which is what the decoders assume anyway.
     """
     try:
+        require_regular_file(file_path)
         with Image.open(file_path) as img:
             value = (img.getexif() or {}).get(ORIENTATION_TAG, ORIENTATION_NORMAL)
     except Exception as exc:
@@ -254,10 +257,20 @@ def exif_transposed(img: Image.Image) -> Image.Image:
     """``ImageOps.exif_transpose(img)``, or a copy of *img* as stored and
     without its EXIF block when that does not parse, as for an image without
     one. A block that parses but does not write back gives a turned copy whose
-    block holds no tags. Pillow raises on the first ``getexif()`` of an image
-    only, so call this before anything else reads the EXIF of *img*."""
+    block holds no tags."""
     try:
         exif = img.getexif()
+        # Pillow parses the block once per image and answers every later
+        # getexif() from that parse, so only the first read raises, and its
+        # JPEG reader may have made that read on open. A fresh parse of the
+        # bytes getexif() reads raises whatever read them first.
+        raw = img.info.get("exif")
+        if raw is None and "Raw profile type exif" in img.info:
+            raw = bytes.fromhex(
+                "".join(img.info["Raw profile type exif"].split("\n")[3:])
+            )
+        if raw is not None:
+            Image.Exif().load(raw)
     except EXIF_PARSE_ERRORS as exc:
         _warn_exif_does_not_parse(img, exc)
         copy = img.copy()
@@ -297,6 +310,34 @@ def opens_upright(image_format: str | None) -> bool:
     file's extension.
     """
     return (image_format or "").upper() in ("TIFF", "TIF")
+
+
+def shown_box(box: list, orientation: int, width: int, height: int) -> list[int]:
+    """Return *box*, in the frame of a file's pixels, as the picture is shown.
+
+    The moves ``ImageOps.exif_transpose`` makes on the pixels, clamped to the
+    size the picture is shown at.
+
+    Args:
+        box: ``[x1, y1, x2, y2]`` in the file's own frame.
+        orientation: The file's EXIF orientation, 1-8.
+        width: Width of the file's pixels, before the orientation is applied.
+        height: Height of the file's pixels, before the orientation is applied.
+    """
+    x1, y1, x2, y2 = (int(value) for value in box)
+    if orientation in (5, 6, 7, 8):
+        x1, y1, x2, y2 = y1, x1, y2, x2
+        width, height = height, width
+    if orientation in (2, 3, 6, 7):
+        x1, x2 = width - x2, width - x1
+    if orientation in (3, 4, 7, 8):
+        y1, y2 = height - y2, height - y1
+    return [
+        min(max(x1, 0), width),
+        min(max(y1, 0), height),
+        min(max(x2, 0), width),
+        min(max(y2, 0), height),
+    ]
 
 
 def write_orientation(file_path: str, orientation: int) -> None:
@@ -356,7 +397,7 @@ def write_orientation(file_path: str, orientation: int) -> None:
     if original.startswith(_PNG_SIGNATURE):
         updated = _png_with_orientation(original, orientation)
     else:
-        updated = _jpeg_with_orientation(original, orientation)
+        updated = _jpeg_with_orientation(original, orientation, file_path)
 
     # A predictable sibling name opened with plain open(..., "wb") follows a
     # symlink: anyone able to write to the pictures directory could pre-plant
@@ -376,7 +417,7 @@ def write_orientation(file_path: str, orientation: int) -> None:
             # descriptor rather than the name. Nothing can be substituted for a
             # descriptor we already hold.
             _carry_file_identity(file_path, temp_path, handle.fileno())
-        os.replace(temp_path, file_path)
+        replace_file(temp_path, file_path)
     except Exception:
         # Leaving a stray temp beside a user's photo would show up in their
         # folder and in the next scan, so clean up before re-raising.
@@ -481,25 +522,27 @@ def _exif_payload(orientation: int) -> bytes:
     return exif.tobytes()
 
 
-def _jpeg_with_orientation(data: bytes, orientation: int) -> bytes:
+def _jpeg_with_orientation(data: bytes, orientation: int, file_path: str) -> bytes:
     """Return *data* with its APP1 EXIF segment carrying *orientation*.
 
     Every other EXIF field the photo already carries is preserved - camera,
     lens, timestamps, GPS - because the existing block is loaded and edited
     rather than replaced. That matters beyond politeness:
     ``ImageUtils.extract_created_at_from_metadata`` reads ``DateTimeOriginal``
-    out of it to date the picture.
+    out of it to date the picture. A block piexif cannot parse goes to
+    :func:`_jpeg_with_pillow_exif`.
     """
     try:
         exif_dict = piexif.load(data)
     except Exception as exc:
-        # A JPEG with no or corrupt EXIF still gets an orientation; starting
-        # from an empty block is correct here rather than a silent failure.
-        logger.debug(
-            "Could not parse existing EXIF while rotating (%s); writing a fresh block",
+        logger.warning(
+            "EXIF in %s does not parse in piexif (%s: %s); rotated keeping the "
+            "tags Pillow reads",
+            file_path,
+            type(exc).__name__,
             exc,
         )
-        exif_dict = {"0th": {}, "Exif": {}, "GPS": {}, "1st": {}, "thumbnail": None}
+        return _jpeg_with_pillow_exif(data, orientation, file_path)
 
     exif_dict.setdefault("0th", {})[piexif.ImageIFD.Orientation] = orientation
     # A thumbnail embedded in the EXIF is a second, stale copy of the image that
@@ -507,11 +550,46 @@ def _jpeg_with_orientation(data: bytes, orientation: int) -> bytes:
     # dropping it is what keeps the file self-consistent after a rotate.
     exif_dict["thumbnail"] = None
     exif_dict.pop("1st", None)
+    return _jpeg_with_exif(data, piexif.dump(exif_dict))
 
+
+def _jpeg_with_pillow_exif(data: bytes, orientation: int, file_path: str) -> bytes:
+    """Return *data* with the EXIF block Pillow reads from it, carrying
+    *orientation*.
+
+    Pillow leaves out the tags it cannot read and writes no thumbnail. When it
+    cannot carry the block through, the block holds the orientation alone.
+    """
+    try:
+        with Image.open(BytesIO(data)) as img:
+            raw = img.info["exif"]
+        # Parsed afresh: getexif() can answer from a failed parse made on open
+        # (see exif_transposed).
+        exif = Image.Exif()
+        exif.load(raw)
+        exif[ORIENTATION_TAG] = orientation
+        return _jpeg_with_exif(data, exif.tobytes())
+    except Exception as exc:
+        # Broad: a malformed block fails here in several ways, such as
+        # SyntaxError for a header that is not TIFF, OverflowError for an
+        # out-of-range IFD pointer, and struct.error when the block Pillow
+        # writes outgrows an APP1 segment.
+        logger.warning(
+            "EXIF in %s does not carry through a rotate in Pillow either "
+            "(%s: %s); rotated with the orientation alone",
+            file_path,
+            type(exc).__name__,
+            exc,
+        )
+        return _jpeg_with_exif(data, _exif_payload(orientation))
+
+
+def _jpeg_with_exif(data: bytes, block: bytes) -> bytes:
+    """Return *data* with *block* as its APP1 EXIF segment."""
     # piexif.insert writes to its third argument and returns nothing; handed
     # bytes with no sink it raises instead of returning the new data.
     sink = BytesIO()
-    piexif.insert(piexif.dump(exif_dict), data, sink)
+    piexif.insert(block, data, sink)
     return sink.getvalue()
 
 
@@ -541,7 +619,7 @@ def _png_with_orientation(data: bytes, orientation: int) -> bytes:
     and everything else. Only the ``eXIf`` chunk is replaced, and it is placed
     before the first ``IDAT`` as the spec requires.
     """
-    payload = _exif_payload(orientation)
+    payload = _png_exif_body(data, orientation)
     out = bytearray(data[: len(_PNG_SIGNATURE)])
     written = False
 
@@ -562,3 +640,34 @@ def _png_with_orientation(data: bytes, orientation: int) -> bytes:
     if not written:
         raise ValueError("Not a usable PNG: no IDAT chunk to place an eXIf before")
     return bytes(out)
+
+
+def _png_exif_body(data: bytes, orientation: int) -> bytes:
+    """The body of the ``eXIf`` chunk that gives the PNG *data* *orientation*.
+
+    The PNG's own block is edited, so every other tag is kept, as in a JPEG.
+    A PNG without one, or whose block does not parse or write back, gets the
+    orientation alone. The body is the TIFF block without the ``Exif`` prefix
+    that opens a JPEG's block: an ``eXIf`` chunk does not carry it, and piexif,
+    which dates the picture, cannot read a chunk that does.
+    """
+    existing = next(
+        (body for chunk_type, body in _iter_png_chunks(data) if chunk_type == b"eXIf"),
+        None,
+    )
+    exif = Image.Exif()
+    try:
+        if existing is not None:
+            exif.load(existing)
+        exif[ORIENTATION_TAG] = orientation
+        block = exif.tobytes()
+    # OverflowError: tobytes() follows a sub-IFD offset too large to seek to.
+    except EXIF_PARSE_ERRORS + EXIF_WRITE_ERRORS + (OverflowError,) as exc:
+        logger.warning(
+            "EXIF in a rotated PNG does not parse or write back (%s: %s); "
+            "it keeps the orientation alone",
+            type(exc).__name__,
+            exc,
+        )
+        block = _exif_payload(orientation)
+    return block.removeprefix(b"Exif\x00\x00")

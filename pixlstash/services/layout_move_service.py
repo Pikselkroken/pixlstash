@@ -58,7 +58,7 @@ from pixlstash.db_models.picture_move import (
 from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.library_layout import (
@@ -843,13 +843,15 @@ def pictures_at_renders(
 ) -> set[str]:
     """Which renders cached beside *old_paths* are pictures; casefolded stored names.
 
-    A file at a render's name is a picture when one of this pass lands there
-    (*landing*, stored paths), when a row names it (ASCII letters compared
-    caselessly, as SQLite's ``lower`` does), or when it holds an indexed
-    picture's bytes: the owner renamed a picture there and no scan has followed
-    it, or the scan could not because the picture has a copy. The route
-    re-encodes what it caches, so a render never holds a picture's bytes. A
-    file that cannot be read is kept.
+    The legacy thumbnail beside a library picture (``<stem>_thumb.webp``) is
+    asked about too, since ``ImageUtils.remove_thumbnail`` removes it with the
+    renders. A file at one of these names is a picture when one of this pass
+    lands there (*landing*, stored paths), when a row names it (ASCII letters
+    compared caselessly, as SQLite's ``lower`` does), or when it holds an
+    indexed picture's bytes: the owner renamed a picture there and no scan has
+    followed it, or the scan could not because the picture has a copy or the
+    scan never indexes the name. A render or a thumbnail is re-encoded, so it
+    never holds a picture's bytes. A file that cannot be read is kept.
 
     A caller passes a whole batch of old paths: ``lower(file_path)`` has no
     index, so each query reads the whole table, and there is one query per
@@ -859,7 +861,15 @@ def pictures_at_renders(
     pictures: set[str] = set()
     candidates: list[tuple[str, str, int]] = []
     for old_path in old_paths:
-        for stored, path in ImageUtils.cached_renders(image_root, old_path):
+        cached = ImageUtils.cached_renders(image_root, old_path)
+        if old_path and not os.path.isabs(old_path):
+            stem, _ = os.path.splitext(old_path)
+            cached += [
+                (f"{stem}_thumb{THUMBNAIL_EXTENSION}", path)
+                for path in ImageUtils.legacy_thumbnail_paths(image_root, old_path)
+                if os.path.isfile(path)
+            ]
+        for stored, path in cached:
             if stored.casefold() in landing_names:
                 pictures.add(stored.casefold())
                 continue
@@ -1060,10 +1070,7 @@ def _prepare_move(
         return None, "source_file_missing"
     if os.path.islink(source):
         # A symlink standing inside the library is not a file the library owns.
-        # ``publish_no_clobber`` links the TARGET, so moving one would pull
-        # whatever it points at - anywhere on the machine - into the tree under
-        # the link's name. Same read-escape-in-a-write-sink shape #1024 closed
-        # for the rotate sink, and the same answer: decline the picture and
+        # Same answer as #1024 gave for the rotate sink: decline the picture and
         # change nothing about it.
         return None, "source_is_symlink"
     destination_path = os.path.join(
@@ -1178,6 +1185,35 @@ def picture_exists(vault, picture_id: int) -> bool:
     )
 
 
+def _filed_folders(session: Session, root_path: str):
+    """Each library picture filed in a folder of *root_path*, as ``(id, parts)``.
+
+    ``parts`` are the folder's names from the root down. Read from the stored
+    paths, never the disk. Deleted and reference-folder pictures are left out,
+    and so is a picture at the root itself or one that reaches the root only
+    through a symlink.
+    """
+    for picture_id, stored in session.exec(
+        select(Picture.id, Picture.file_path).where(
+            Picture.reference_folder_id.is_(None), Picture.deleted.is_(False)
+        )
+    ).all():
+        if not stored:
+            continue
+        absolute = os.path.abspath(
+            stored if os.path.isabs(stored) else os.path.join(root_path, stored)
+        )
+        if not path_is_within(absolute, root_path):
+            continue
+        relative = os.path.relpath(os.path.dirname(absolute), root_path)
+        parts = relative.replace(os.sep, "/").split("/")
+        # The root itself, or a path that reached the root only through a
+        # symlink and so climbs out of it relatively: neither is a folder.
+        if relative in (".", os.curdir) or ".." in parts:
+            continue
+        yield picture_id, parts
+
+
 def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     """The folders of the library root that pictures are filed in (#2458).
 
@@ -1210,24 +1246,7 @@ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     vocabulary = library_vocabulary(session, [layout])
 
     counts: dict = {}
-    for stored in session.exec(
-        select(Picture.file_path).where(
-            Picture.reference_folder_id.is_(None), Picture.deleted.is_(False)
-        )
-    ).all():
-        if not stored:
-            continue
-        absolute = os.path.abspath(
-            stored if os.path.isabs(stored) else os.path.join(root_path, stored)
-        )
-        if not path_is_within(absolute, root_path):
-            continue
-        relative = os.path.relpath(os.path.dirname(absolute), root_path)
-        parts = relative.replace(os.sep, "/").split("/")
-        # The root itself, or a path that reached the root only through a
-        # symlink and so climbs out of it relatively: neither is a folder.
-        if relative in (".", os.curdir) or ".." in parts:
-            continue
+    for _, parts in _filed_folders(session, root_path):
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
             counts[path] = counts.get(path, 0) + 1
@@ -1288,6 +1307,35 @@ def library_folders(vault) -> list:
     return vault.db.run_immediate_read_task(library_folder_tree, vault.image_root)
 
 
+def library_folder_picture_ids(
+    session: Session, image_root: Optional[str], path: str
+) -> list:
+    """The pictures filed in the Folders-tree folder *path* and below it (#3831).
+
+    The same pictures the folder's count in :func:`library_folder_tree` counts.
+    *path* is a ``path`` from that tree, ``/``-joined and relative to the
+    library root.
+
+    Returns:
+        The picture ids, sorted. Empty when nothing is filed there.
+    """
+    if not image_root or not path:
+        return []
+    wanted = path.split("/")
+    return sorted(
+        picture_id
+        for picture_id, parts in _filed_folders(session, os.path.abspath(image_root))
+        if parts[: len(wanted)] == wanted
+    )
+
+
+def library_folder_pictures(vault, path: str) -> list:
+    """:func:`library_folder_picture_ids` for the open library."""
+    return vault.db.run_immediate_read_task(
+        library_folder_picture_ids, vault.image_root, path
+    )
+
+
 def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tuple:
     """Take the **Move to match** offer for *picture_ids*.
 
@@ -1305,6 +1353,7 @@ def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tup
     # module load. Nothing else in here needs the log.
     from pixlstash.services.operation_log_service import (
         capture_state_in_session,
+        enforce_batch_is_latest,
         record_operation_in_session,
     )
 
@@ -1315,6 +1364,7 @@ def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tup
         plan, skipped = plan_match_moves(session, ids, image_root)
         if not plan:
             return [], skipped, None
+        enforce_batch_is_latest(session, operation_context.get("batch_id"))
         # Counted before it happens, in the log as well as in the response.
         logger.info(
             "Move to match: moving %d file(s) at the owner's request.", len(plan)
@@ -1480,6 +1530,9 @@ def rename_entity_folders(
                             source,
                         )
                         continue
+                    # Read before the rename: afterwards the disk can no longer
+                    # say which spellings were this folder.
+                    under = _pictures_under(session, root, source)
                     try:
                         os.rename(source, destination)
                     except OSError as exc:
@@ -1492,7 +1545,7 @@ def rename_entity_folders(
                         )
                         continue
                     renamed.append((source, destination))
-                    _repoint_under(session, root, source, destination, image_root)
+                    _repoint_under(session, root, under, destination, image_root)
         if renamed:
             session.commit()
     except BaseException:
@@ -1572,10 +1625,10 @@ def _entry_matching(
     difference destroys pictures. On a case-insensitive filesystem it answers
     yes for a directory really spelled ``summer`` when the layout spells it
     ``Summer`` - ``is_true`` attributes it, so the rename is right to claim it -
-    and ``os.rename`` then renames that real directory. But the rows underneath
-    carry the real spelling, so :func:`_repoint_under` matches none of them and
-    every one of those pictures is left naming a path with no file at it, which
-    ``MissingFilePurgeFinder`` purges within the hour along with its metadata.
+    and ``os.rename`` then renames that real directory. A rename that went on
+    under the layout's spelling would match none of the rows that carry the real
+    one, and leave those pictures naming a path with no file at it, which
+    ``MissingFilePurgeFinder`` purges within the hour along with their metadata.
 
     So resolve the entry the way the truth check compares, and hand back the
     name as it is actually written.
@@ -1646,66 +1699,128 @@ def _directories_at_depth(root: str, depth: int) -> list:
     return level
 
 
+def _tail_under(path: str, directory: str, same: dict) -> Optional[str]:
+    """Return *path* relative to *directory*, or ``None`` if it is not inside.
+
+    Compared the way the disk compares. A row written by a move carries the
+    entity's spelling, and on a case-insensitive filesystem that move may have
+    landed in a folder already there under another one: the row says ``Summer``
+    and the folder is ``summer``. Both paths must be absolute and normalised.
+
+    Args:
+        same: Cache of the spellings already looked up on disk.
+    """
+    if path.startswith(directory + os.sep):
+        return path[len(directory) + 1 :]
+    parts = path.split(os.sep)
+    depth = len(directory.split(os.sep))
+    if len(parts) <= depth:
+        return None
+    spelled = os.sep.join(parts[:depth])
+    if spelled not in same:
+        same[spelled] = _match_key(spelled) == _match_key(
+            directory
+        ) and _is_same_directory(spelled, directory)
+    return os.sep.join(parts[depth:]) if same[spelled] else None
+
+
+def _is_same_directory(left: str, right: str) -> bool:
+    """Whether two spellings reach one directory on this filesystem."""
+    try:
+        return os.path.samefile(left, right)
+    except FileNotFoundError:
+        # The ordinary answer on a case-sensitive filesystem.
+        return False
+    except OSError as exc:
+        logger.warning(
+            "Layout rename: cannot tell whether %s and %s are one folder (%s); "
+            "pictures stored under the first are not repointed.",
+            left,
+            right,
+            exc,
+        )
+        return False
+
+
+def _pictures_under(session: Session, root: LayoutRoot, directory: str) -> list:
+    """Return ``(picture, tail, sidecar_tails)`` for every picture in *directory*.
+
+    Each tail is relative to *directory*. Asked before the directory is
+    renamed, because :func:`_tail_under` needs it on disk under its old name.
+    """
+    # Narrowed on the paths alone: for the library's own root "every picture in
+    # this root" is the whole table, and loading all of it would touch 28,000
+    # rows for the handful under one folder. Compared here and not with LIKE,
+    # because SQLite folds case for ASCII only and knows nothing of composed
+    # accents, so a pattern leaves out rows the disk would find. Both
+    # separators count as one, since an older row may carry the other.
+    # ``_tail_under`` decides.
+    key = _match_key(stored_form(directory, root).replace("\\", "/")) + "/"
+    picture_ids = [
+        picture_id
+        for picture_id, stored in session.exec(
+            select(Picture.id, Picture.file_path).where(
+                Picture.reference_folder_id == root.reference_folder_id
+            )
+        )
+        if stored and _match_key(stored.replace("\\", "/")).startswith(key)
+    ]
+    pictures = [
+        picture
+        for chunk in chunked(picture_ids)
+        for picture in session.exec(
+            select(Picture).where(Picture.id.in_(list(chunk)))
+        ).all()
+    ]
+    same: dict = {}
+    under = []
+    for picture in pictures:
+        source = absolute_path(picture, root)
+        tail = _tail_under(source, directory, same) if source else None
+        if tail is None:
+            continue
+        sidecars = {}
+        for attribute in ("tags_file", "description_file"):
+            sidecar = getattr(picture, attribute, None)
+            if not sidecar:
+                continue
+            sidecar_tail = _tail_under(os.path.abspath(sidecar), directory, same)
+            if sidecar_tail is not None:
+                sidecars[attribute] = sidecar_tail
+        under.append((picture, tail, sidecars))
+    return under
+
+
 def _repoint_under(
     session: Session,
     root: LayoutRoot,
-    old_dir: str,
+    under: list,
     new_dir: str,
     image_root: Optional[str],
 ) -> None:
-    """Rewrite every ``file_path`` under a renamed directory, and journal it.
+    """Rewrite the ``file_path`` of every picture in a renamed directory.
 
     The rows are journalled for the same reason a move is: the scan sees every
     one of these files at a new path and would otherwise read a rename as the
     owner reorganising their library by hand.
+
+    Args:
+        under: What :func:`_pictures_under` returned before the rename.
+        new_dir: Where the directory is now.
     """
-    # Narrowed in SQL rather than walked in Python: for the library's own root
-    # "every picture in this root" is the whole table, and a project rename
-    # would load 28,000 rows to touch the handful under one folder. The LIKE is
-    # a PRE-filter and is allowed to be loose - ``_`` and ``%`` inside a folder
-    # name only widen it - because the containment check below is what actually
-    # decides. Both separators are matched: this module normalises what it
-    # writes, but a row written by something older may carry the other one.
-    stored_prefix = stored_form(old_dir, root)
-    pictures = session.exec(
-        select(Picture)
-        .where(Picture.reference_folder_id == root.reference_folder_id)
-        .where(
-            or_(
-                Picture.file_path.like(f"{stored_prefix}/%"),
-                Picture.file_path.like(f"{stored_prefix}\\%"),
-            )
-        )
-    ).all()
-    # A plain prefix test, not ``path_is_within``: what is being asked here is
-    # "was this file under the directory that was just renamed", and the answer
-    # has to be the same string comparison ``os.path.relpath`` below relies on.
-    prefix = old_dir + os.sep
-    for picture in pictures:
-        source = absolute_path(picture, root)
-        if source is None or not source.startswith(prefix):
-            continue
-        destination = os.path.join(new_dir, os.path.relpath(source, old_dir))
+    for picture, tail, sidecars in under:
         old_stored = picture.file_path
-        picture.file_path = stored_form(destination, root)
-        if not _carry_thumbnail(image_root, old_stored or source, picture.file_path):
+        picture.file_path = stored_form(os.path.join(new_dir, tail), root)
+        if not _carry_thumbnail(image_root, old_stored, picture.file_path):
             picture.thumbnail_width = None
             picture.thumbnail_height = None
-        for attribute in ("tags_file", "description_file"):
-            sidecar = getattr(picture, attribute, None)
-            if sidecar and os.path.abspath(sidecar).startswith(prefix):
-                setattr(
-                    picture,
-                    attribute,
-                    os.path.join(
-                        new_dir, os.path.relpath(os.path.abspath(sidecar), old_dir)
-                    ),
-                )
+        for attribute, sidecar_tail in sidecars.items():
+            setattr(picture, attribute, os.path.join(new_dir, sidecar_tail))
         session.add(picture)
         session.add(
             PictureMove(
                 picture_id=picture.id,
-                old_path=old_stored or source,
+                old_path=old_stored,
                 new_path=picture.file_path,
                 reason=REASON_RENAME,
             )

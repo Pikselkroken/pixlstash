@@ -59,6 +59,28 @@ class UndoStateResponse(BaseModel):
     next_redo: Optional[OperationResponse] = None
 
 
+class OperationPicturesResponse(BaseModel):
+    """How many pictures one undo step touched, and the ones to show for it."""
+
+    picture_count: int
+    favourite_count: int
+    high_score_count: int
+    # Favourites first, then the highest score. At most NOTICE_PREVIEW_LIMIT.
+    picture_ids: list[int]
+
+
+class UndoSkippedPart(BaseModel):
+    """One kind of part an undo or redo had nothing left to write to."""
+
+    # ``picture`` (deleted for good), ``face`` (no longer exists), or ``set``,
+    # ``project``, ``person`` or ``pending`` (the target was deleted since).
+    kind: str
+    # How many pictures or faces of this kind were skipped.
+    count: int
+    # The deleted sets, projects or people they named; empty for the first two.
+    target_ids: list[int] = []
+
+
 class UndoResultResponse(BaseModel):
     """Which operations were reverted (or replayed) and what they touched."""
 
@@ -72,6 +94,12 @@ class UndoResultResponse(BaseModel):
     # OUT of it. Both are empty for a pure metadata undo.
     scrapheaped_picture_ids: list[int] = []
     restored_picture_ids: list[int] = []
+    # One entry per kind of part with nothing left to write to: a set,
+    # project or person deleted since, or a picture deleted for good. The
+    # restore applies the rest. ``nothing_applied`` is true when that left no
+    # picture changed.
+    skipped: list[UndoSkippedPart] = []
+    nothing_applied: bool = False
 
 
 class UndoRequest(BaseModel):
@@ -156,6 +184,24 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="Operation not found")
         return operation
 
+    @router.get(
+        "/operations/{operation_id}/pictures",
+        summary="Count and preview the pictures one undo step touched",
+        description=(
+            "Adds up the whole undo step: every operation sharing this one's "
+            "``batch_id``, each picture counted once. For a move to the "
+            "Scrapheap only the pictures that went there are counted. Returns "
+            "how many are favourites, how many are scored 4 or 5, and up to "
+            "seven picture ids, favourites first and then the highest score."
+        ),
+        response_model=OperationPicturesResponse,
+    )
+    def get_operation_pictures(request: Request, operation_id: int):
+        pictures = operation_log_service.operation_pictures(server.vault, operation_id)
+        if pictures is None:
+            raise HTTPException(status_code=404, detail="Operation not found")
+        return pictures
+
     @router.post(
         "/operations/undo",
         summary="Undo the newest reversible operation",
@@ -165,7 +211,12 @@ def create_router(server) -> APIRouter:
             "one. If the operation belongs to a batch (one bulk action), the "
             "**whole batch** is reverted, so a partially-undone bulk action "
             "cannot exist. 409 when there is nothing to undo or the named "
-            "operation is not reversible; 423 when a locked picture set freezes "
+            "operation is not reversible. Undo is last-in-first-out: naming an "
+            "operation that is not the newest step is a 409 whose ``detail`` is "
+            'an object with ``code: "undo_not_latest"``, a readable '
+            "``message``, ``later_change_count``, ``blocking_operation`` and "
+            "``scrapheap_picture_ids`` (pictures the step moved to the Scrapheap "
+            "that are still there); 423 when a locked picture set freezes "
             "one of the targets; 410 when undoing a move to the Scrapheap whose "
             "picture has since been permanently purged (retention sweep or Empty "
             "Scrapheap) - the whole request is refused, the operation stays "
@@ -181,7 +232,7 @@ def create_router(server) -> APIRouter:
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=exc.detail)
 
     # Registered before /operations/{operation_id}/undo: "batches" would
     # otherwise be matched against the int id template and 422.
@@ -192,7 +243,9 @@ def create_router(server) -> APIRouter:
             "The single-call revert behind a bulk action's report ('Collapsed "
             "2,700 groups - Undo'). Reverts every still-applied, reversible "
             "operation carrying this ``batch_id``, newest first. 409 when the "
-            "batch has nothing left to undo."
+            "batch has nothing left to undo, or with ``code: "
+            '"undo_not_latest"`` when a newer step must be undone first '
+            "(see ``POST /operations/undo``)."
         ),
         response_model=UndoResultResponse,
     )
@@ -204,7 +257,7 @@ def create_router(server) -> APIRouter:
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=exc.detail)
 
     @router.post(
         "/operations/{operation_id}/undo",
@@ -224,7 +277,7 @@ def create_router(server) -> APIRouter:
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=exc.detail)
 
     @router.post(
         "/operations/redo",
@@ -243,6 +296,6 @@ def create_router(server) -> APIRouter:
                 server.vault, origin_client_id=_origin(request)
             )
         except OperationLogError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=exc.detail)
 
     return router

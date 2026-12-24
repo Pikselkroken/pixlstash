@@ -1,9 +1,12 @@
 """Reference folders CRUD API and server restart endpoint."""
 
+import errno
 import os
 import pathlib
 import shutil
+import stat
 import sys
+import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -20,6 +23,19 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.folder_structure_commit_service import (
+    withdraw_deferred_claims,
+)
+from pixlstash.services.model_mover import (
+    discard_partial,
+    file_signature,
+    publish_no_clobber,
+    unlink_source,
+)
+from pixlstash.services.portable_identity import (
+    _fsync_directory,
+    _fsync_file_and_parent,
+)
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_picture_ids,
@@ -57,7 +73,11 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_root,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import path_is_within, resolve_path_within
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 from sqlmodel import Session, delete, select
 
 logger = get_logger(__name__)
@@ -101,6 +121,71 @@ def _validate_sidecar_suffix(suffix: str) -> None:
         )
 
 
+def _flush_copy(path: str) -> None:
+    """Flush the copy at *path* and its folder to disk, as a move between
+    drives must before it removes the source. The flush opens the copy for
+    reading and writing, so the copy is made readable and writable by its
+    owner for it."""
+    if hasattr(os, "O_NOFOLLOW"):
+        # Through a descriptor, so a link swapped in at the name never gets it.
+        # O_NONBLOCK: a read-only open waits forever on a named pipe there.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            mode = os.fstat(fd).st_mode
+            os.fchmod(fd, mode | stat.S_IREAD | stat.S_IWRITE)
+            try:
+                _fsync_file_and_parent(path)
+            finally:
+                os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+        return
+    # Windows has no O_NOFOLLOW; its chmod only sets the read-only attribute.
+    mode = os.stat(path).st_mode
+    os.chmod(path, mode | stat.S_IREAD | stat.S_IWRITE)
+    try:
+        _fsync_file_and_parent(path)
+    finally:
+        os.chmod(path, mode)
+
+
+def _copy_and_flush(source: str, destination: str) -> None:
+    """``shutil.move``'s copy between drives, after which it deletes the source,
+    so the copy is flushed to disk first. ``copy2``, not ``copyfile``: on
+    Windows it also copies the file's alternate data streams."""
+    shutil.copy2(source, destination)
+    _flush_copy(destination)
+
+
+def _move_and_flush(source: str, destination: str) -> None:
+    """``shutil.move``, with a folder's copy on another drive on disk before
+    the folder goes. ``shutil.move`` removes the folder as soon as it is
+    copied, and ``_copy_and_flush`` flushes each file and the folder holding
+    it, but not the names of the folders themselves."""
+    if os.path.islink(source) or not os.path.isdir(source):
+        shutil.move(source, destination, copy_function=_copy_and_flush)
+        return
+    try:
+        os.rename(source, destination)
+        return
+    except OSError as exc:
+        logger.debug(
+            "Could not rename %s to %s (%s); copying it instead.",
+            source,
+            destination,
+            exc,
+        )
+    if path_is_within(destination, source):
+        raise shutil.Error(
+            "Cannot move a directory '%s' into itself '%s'." % (source, destination)
+        )
+    shutil.copytree(source, destination, symlinks=True, copy_function=_copy_and_flush)
+    for folder, _subfolders, _files in os.walk(destination):
+        _fsync_directory(folder)
+    _fsync_directory(os.path.dirname(destination))
+    shutil.rmtree(source)
+
+
 def _rollback_relocation(
     rollback_moves: list[tuple[str, str]],
     destination_existed: bool,
@@ -123,7 +208,7 @@ def _rollback_relocation(
     for destination, source in reversed(rollback_moves):
         if os.path.exists(destination):
             try:
-                shutil.move(destination, source)
+                _move_and_flush(destination, source)
             except Exception as exc:
                 logger.warning(
                     "Failed to roll back relocation move %s: %s",
@@ -458,30 +543,207 @@ def create_router(server) -> APIRouter:
                 detail="Sidecar path would escape the destination folder.",
             )
 
-    def _unique_destination_file(
+    def _copy_beside(source: str, destination: str) -> tuple[str, tuple | None]:
+        """Copy *source*, or make a symlink again, at an unused name beside
+        *destination*, and flush the copy to disk. That name leaves out the
+        picture's, so a long one still fits.
+
+        Returns:
+            The copy's path, and the file signature *source* had before the
+            copy.
+        """
+        copied = file_signature(source)
+        staged = os.path.join(
+            os.path.dirname(destination),
+            f".pixlstash-{uuid.uuid4().hex}.part",
+        )
+        try:
+            if os.name == "nt" and sys.version_info >= (3, 12):
+                # From Python 3.12, copy2 on Windows copies with CopyFile2,
+                # which keeps the file's other streams, such as
+                # Zone.Identifier; copyfile copies only the main one. Before
+                # 3.12, copy2 is the two steps below.
+                shutil.copy2(source, staged, follow_symlinks=False)
+            else:
+                # copy2's two steps apart: a source removed once the copy has
+                # opened it is found gone only by copystat, and its copied
+                # bytes are then the only ones left. The source's removal
+                # once the copy is published reports it.
+                shutil.copyfile(source, staged, follow_symlinks=False)
+                try:
+                    shutil.copystat(source, staged, follow_symlinks=False)
+                except FileNotFoundError:
+                    logger.info(
+                        "%s was gone before its times could be copied; the copy"
+                        " keeps its bytes without them.",
+                        source,
+                    )
+        except Exception:
+            discard_partial(staged)
+            raise
+        # A symlink is copied as the link, which cannot be opened to flush.
+        if not os.path.islink(staged):
+            try:
+                _flush_copy(staged)
+            except OSError:
+                _discard_copy(source, staged, copied)
+                raise
+        return staged, copied
+
+    def _discard_copy(source: str, staged: str, copied: tuple | None) -> None:
+        """Remove *staged*, the copy of *source*, while *source* is still the
+        file that was copied. Otherwise the copy holds the only bytes left of
+        that file, so it stays."""
+        if file_signature(source) == copied:
+            discard_partial(staged)
+            return
+        logger.warning(
+            "Kept %s, the only copy left of %s: that file was gone or replaced"
+            " once it was copied.",
+            staged,
+            source,
+        )
+
+    def _move_file(
+        source: str, destination: str, unpublished: list | None = None
+    ) -> None:
+        """Move *source* to *destination* without replacing anything there.
+
+        Across devices the file is copied beside *destination* and published
+        from there. The source goes last, once the copy holds the name and is
+        on disk, and only while it is still the file that was copied; one that
+        cannot be removed takes its copy away again, if the copy is still the
+        file at that name. A source removed, or replaced by another file, once
+        the copy has opened it counts as moved: the copy has all its bytes.
+
+        A caller that tries another name when this one is taken passes
+        *unpublished*: a copy the taken name refused then waits there, and the
+        next call publishes that copy instead of copying *source* again, which
+        may be gone or replaced by then. The caller removes a copy still
+        waiting when it gives up, unless *source* is gone or replaced.
+
+        Raises:
+            FileExistsError: If *destination* is taken; nothing was moved.
+        """
+        if unpublished:
+            staged, copied = unpublished.pop()
+        else:
+            try:
+                publish_no_clobber(source, destination)
+                return
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+                logger.debug(
+                    "Could not move %s to %s (%s); copying it instead.",
+                    source,
+                    destination,
+                    exc,
+                )
+            staged, copied = _copy_beside(source, destination)
+        # Read before publishing: once published, another program can save
+        # over the copy, and the cleanup below must not take its file.
+        published = file_signature(staged)
+        try:
+            publish_no_clobber(staged, destination)
+        except FileExistsError:
+            if unpublished is None:
+                _discard_copy(source, staged, copied)
+            else:
+                unpublished.append((staged, copied))
+            raise
+        except Exception:
+            _discard_copy(source, staged, copied)
+            raise
+        try:
+            # The copy's name has to be on disk before the source goes: no
+            # journal orders the writes of two drives.
+            _fsync_directory(os.path.dirname(destination))
+        except OSError:
+            if file_signature(source) == copied:
+                unlink_source(destination, published)
+            else:
+                logger.warning(
+                    "Kept %s, the only copy left of %s: that file was gone or"
+                    " replaced once it was copied.",
+                    destination,
+                    source,
+                )
+            raise
+        if unlink_source(source, copied):
+            return
+        if file_signature(source) != copied:
+            # Another program removed or replaced the source during the copy,
+            # so the copy is the only one left of the picture.
+            logger.warning(
+                "%s was gone or replaced once it was copied to %s; the copy stays.",
+                source,
+                destination,
+            )
+            return
+        if not unlink_source(destination, published):
+            logger.warning(
+                "Kept %s after a failed move of %s onto it: it no longer read as"
+                " the copy (another file took its name, or on FAT or exFAT the"
+                " rename that published it gave it a new file id), or it could"
+                " not be removed.",
+                destination,
+                source,
+            )
+        raise OSError(f"Could not remove {source} once it was copied.")
+
+    def _move_to_free_name(
         source_path: str,
         destination_dir: str,
         sidecar_suffixes: list[str],
+        unpublished: list | None = None,
     ) -> str:
+        """Move *source_path* to the first free name in *destination_dir*.
+
+        A name counts as free only when no file named after it with one of
+        *sidecar_suffixes* is there either. The next name is tried when
+        another writer took one between the check and the move. A copy that
+        a taken name refused, here or in the caller's *unpublished*, goes to
+        the next name, and is removed if none takes it while *source_path* is
+        still the file that was copied.
+
+        Returns:
+            The path the file now has.
+        """
+        if unpublished is None:
+            unpublished = []
         base_name = os.path.basename(source_path)
         stem, ext = os.path.splitext(base_name)
         counter = 0
-        while True:
-            candidate_name = base_name if counter == 0 else f"{stem}_{counter}{ext}"
-            try:
-                candidate = resolve_path_within(destination_dir, candidate_name)
-            except ValueError:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Destination path would escape the reference folder.",
+        try:
+            while True:
+                candidate_name = base_name if counter == 0 else f"{stem}_{counter}{ext}"
+                try:
+                    candidate = resolve_path_within(destination_dir, candidate_name)
+                except ValueError:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Destination path would escape the reference folder.",
+                    )
+                collisions = [candidate]
+                collisions.extend(
+                    _sidecar_sibling_path(candidate, suffix)
+                    for suffix in sidecar_suffixes
                 )
-            collisions = [candidate]
-            collisions.extend(
-                _sidecar_sibling_path(candidate, suffix) for suffix in sidecar_suffixes
-            )
-            if not any(os.path.exists(path) for path in collisions):
-                return candidate
-            counter += 1
+                if not any(os.path.exists(path) for path in collisions):
+                    os.makedirs(os.path.dirname(candidate), exist_ok=True)
+                    try:
+                        _move_file(source_path, candidate, unpublished)
+                        return candidate
+                    except FileExistsError:
+                        logger.info(
+                            "%s was taken after it was checked; trying the next name.",
+                            candidate,
+                        )
+                counter += 1
+        finally:
+            for staged, copied in unpublished:
+                _discard_copy(source_path, staged, copied)
 
     def _carry_cached_files(pairs) -> None:
         """Carry each moved picture's thumbnail and derived files to its new
@@ -628,7 +890,7 @@ def create_router(server) -> APIRouter:
                 select(ReferenceFolder).order_by(ReferenceFolder.id)
             ).all()
 
-        folders = server.vault.db.run_task(fetch, priority=DBPriority.IMMEDIATE)
+        folders = server.vault.db.run_immediate_read_task(fetch)
         has_pending = any(
             f.status == ReferenceFolderStatus.PENDING_MOUNT for f in folders
         )
@@ -914,6 +1176,7 @@ def create_router(server) -> APIRouter:
                         if path_rewritten or tags_rewritten or description_rewritten:
                             session.add(pic)
 
+                    withdraw_deferred_claims(session, rf.folder)
                     rf.folder = new_folder
                     access_error = (
                         None
@@ -1134,6 +1397,8 @@ def create_router(server) -> APIRouter:
         else:
             try:
                 os.makedirs(new_root, exist_ok=False)
+                # Its name has to be on disk before any source goes.
+                _fsync_directory(os.path.dirname(new_root))
             except Exception as exc:
                 raise HTTPException(
                     status_code=500,
@@ -1157,7 +1422,7 @@ def create_router(server) -> APIRouter:
                         status_code=409,
                         detail=f"Destination already contains: {name}",
                     )
-                shutil.move(source, destination)
+                _move_and_flush(source, destination)
                 rollback_moves.append((destination, source))
                 moved_entry_count += 1
 
@@ -1175,6 +1440,7 @@ def create_router(server) -> APIRouter:
                         new_root,
                     )
                 )
+                withdraw_deferred_claims(session, rf.folder)
                 rf.folder = new_root
                 rf.status = ReferenceFolderStatus.ACTIVE
                 rf.last_scanned = None
@@ -1359,11 +1625,9 @@ def create_router(server) -> APIRouter:
                     source_sidecars.append((key, sidecar, suffix))
                     sidecar_suffixes.append(suffix)
 
-                destination_path = _unique_destination_file(
+                destination_path = _move_to_free_name(
                     source_path, destination_dir, sidecar_suffixes
                 )
-                os.makedirs(os.path.dirname(destination_path), exist_ok=True)
-                shutil.move(source_path, destination_path)
                 rollback_moves.append((destination_path, source_path))
 
                 moved_sidecars = {}
@@ -1371,13 +1635,20 @@ def create_router(server) -> APIRouter:
                     destination_sidecar = _sidecar_sibling_path(
                         destination_path, suffix
                     )
-                    if os.path.exists(destination_sidecar):
-                        destination_sidecar = _unique_destination_file(
+                    unpublished = []
+                    try:
+                        _move_file(sidecar, destination_sidecar, unpublished)
+                    except FileExistsError:
+                        logger.info(
+                            "%s is taken; the sidecar takes the next free name.",
+                            destination_sidecar,
+                        )
+                        destination_sidecar = _move_to_free_name(
                             sidecar,
                             os.path.dirname(destination_path),
                             [],
+                            unpublished,
                         )
-                    shutil.move(sidecar, destination_sidecar)
                     rollback_moves.append((destination_sidecar, sidecar))
                     moved_sidecars[key] = destination_sidecar
 
@@ -1458,7 +1729,7 @@ def create_router(server) -> APIRouter:
             for destination, source in reversed(rollback_moves):
                 if os.path.exists(destination):
                     try:
-                        shutil.move(destination, source)
+                        _move_file(destination, source)
                     except Exception as exc:
                         logger.warning(
                             "Failed to roll back move %s: %s",
@@ -1470,7 +1741,7 @@ def create_router(server) -> APIRouter:
             for destination, source in reversed(rollback_moves):
                 if os.path.exists(destination):
                     try:
-                        shutil.move(destination, source)
+                        _move_file(destination, source)
                     except Exception as rollback_exc:
                         logger.warning(
                             "Failed to roll back move %s: %s",
@@ -1551,7 +1822,7 @@ def create_router(server) -> APIRouter:
                             pic.tags_file,
                         )
                         mtime = (
-                            write_sidecar(target, ", ".join(tags))
+                            write_sidecar(target, ", ".join(tags), root)
                             if target is not None
                             else None
                         )
@@ -1570,7 +1841,7 @@ def create_router(server) -> APIRouter:
                             pic.description_file,
                         )
                         mtime = (
-                            write_sidecar(target, description)
+                            write_sidecar(target, description, root)
                             if target is not None
                             else None
                         )
@@ -1620,7 +1891,7 @@ def create_router(server) -> APIRouter:
             scope = _resolve_scope_path(root, payload.scope_path)
             pictures = _pictures_for_metadata_scope(session, folder_id, root, scope)
             tags_count = 0
-            descriptions_count = 0
+            described: list[int] = []
             skipped_count = 0
             retagged: list[int] = []
             # A sidecar import deletes+rewrites confirmed Tag rows and overwrites
@@ -1636,57 +1907,71 @@ def create_router(server) -> APIRouter:
                     len(locked),
                     sorted(locked),
                 )
-            for pic in pictures:
-                if pic.id in locked:
-                    skipped_count += 1
-                    continue
-                if not pic.file_path or not os.path.isfile(pic.file_path):
-                    skipped_count += 1
-                    continue
-                dirty = False
-                if SIDECAR_TYPE_TAGS in requested_types:
-                    tags_path = resolve_typed_sidecar(
-                        pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix, root
-                    )
-                    raw_tags = read_caption_text(tags_path, root) if tags_path else None
-                    # Only after a successful read: the `[]` an unreadable file
-                    # would parse to deletes the picture's tags.
-                    if raw_tags is not None:
-                        tags = parse_caption_tags(raw_tags)
-                        session.exec(delete(Tag).where(Tag.picture_id == pic.id))
-                        if tags:
-                            session.add_all(
-                                [Tag(picture_id=pic.id, tag=tag) for tag in tags]
+            with invalidate_on_anomaly_change(
+                session,
+                [pic.id for pic in pictures if pic.id is not None],
+                context="reference folder metadata import",
+            ):
+                for pic in pictures:
+                    if pic.id in locked:
+                        skipped_count += 1
+                        continue
+                    if not pic.file_path or not os.path.isfile(pic.file_path):
+                        skipped_count += 1
+                        continue
+                    dirty = False
+                    if SIDECAR_TYPE_TAGS in requested_types:
+                        tags_path = resolve_typed_sidecar(
+                            pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix, root
+                        )
+                        raw_tags = (
+                            read_caption_text(tags_path, root) if tags_path else None
+                        )
+                        # Only after a successful read: the `[]` an unreadable file
+                        # would parse to deletes the picture's tags.
+                        if raw_tags is not None:
+                            tags = parse_caption_tags(raw_tags)
+                            session.exec(delete(Tag).where(Tag.picture_id == pic.id))
+                            if tags:
+                                session.add_all(
+                                    [Tag(picture_id=pic.id, tag=tag) for tag in tags]
+                                )
+                            else:
+                                session.add(
+                                    Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL)
+                                )
+                            pic.tags_file = tags_path
+                            pic.tags_file_mtime = get_sidecar_mtime(tags_path)
+                            tags_count += 1
+                            retagged.append(pic.id)
+                            dirty = True
+                    if SIDECAR_TYPE_DESCRIPTION in requested_types:
+                        description_path = resolve_typed_sidecar(
+                            pic.file_path,
+                            SIDECAR_TYPE_DESCRIPTION,
+                            rf.description_suffix,
+                            root,
+                        )
+                        raw_description = (
+                            read_caption_text(description_path, root)
+                            if description_path
+                            else None
+                        )
+                        if raw_description is not None:
+                            content = raw_description.strip()
+                            # An empty file the picture tracks is a cleared
+                            # description (a clear writes one), so it stays
+                            # cleared rather than NULL, "caption it again".
+                            tracked = pic.description_file == description_path
+                            pic.description = content or ("" if tracked else None)
+                            pic.description_file = description_path
+                            pic.description_file_mtime = get_sidecar_mtime(
+                                description_path
                             )
-                        else:
-                            session.add(
-                                Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL)
-                            )
-                        pic.tags_file = tags_path
-                        pic.tags_file_mtime = get_sidecar_mtime(tags_path)
-                        tags_count += 1
-                        retagged.append(pic.id)
-                        dirty = True
-                if SIDECAR_TYPE_DESCRIPTION in requested_types:
-                    description_path = resolve_typed_sidecar(
-                        pic.file_path,
-                        SIDECAR_TYPE_DESCRIPTION,
-                        rf.description_suffix,
-                        root,
-                    )
-                    raw_description = (
-                        read_caption_text(description_path, root)
-                        if description_path
-                        else None
-                    )
-                    if raw_description is not None:
-                        pic.description = raw_description.strip() or None
-                        pic.description_file = description_path
-                        pic.description_file_mtime = get_sidecar_mtime(description_path)
-                        descriptions_count += 1
-                        dirty = True
-                if dirty:
-                    session.add(pic)
+                            described.append(pic.id)
+                            dirty = True
+                    if dirty:
+                        session.add(pic)
             try:
                 session.commit()
             except IntegrityError as exc:
@@ -1696,27 +1981,39 @@ def create_router(server) -> APIRouter:
                     detail=f"Could not import metadata: {exc}",
                 )
             server.vault.db.tag_resets.mark_reset(retagged)
-            return scope, tags_count, descriptions_count, skipped_count
+            return scope, tags_count, described, skipped_count
 
-        scope, tags_count, descriptions_count, skipped_count = server.vault.db.run_task(
+        scope, tags_count, described, skipped_count = server.vault.db.run_task(
             import_metadata, priority=DBPriority.IMMEDIATE
         )
         from pixlstash.event_types import EventType
 
+        origin_client_id = getattr(request.state, "origin_client_id", None)
         server.vault.notify(
             EventType.CHANGED_PICTURES,
             {
                 "source": "ui",
-                "origin_client_id": getattr(request.state, "origin_client_id", None),
+                "origin_client_id": origin_client_id,
                 "change_kind": "updated",
             },
         )
+        if described:
+            # The grid's rail and an open lightbox re-read a picture's
+            # description on this event, not on the id-less one above.
+            server.vault.notify(
+                EventType.CHANGED_DESCRIPTIONS,
+                {
+                    "picture_ids": described,
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "updated",
+                },
+            )
         return ReferenceFolderMetadataResponse(
             status="success",
             scope_path=scope,
             types=sorted(requested_types),
             tags_count=tags_count,
-            descriptions_count=descriptions_count,
+            descriptions_count=len(described),
             skipped_count=skipped_count,
         )
 
@@ -1754,8 +2051,10 @@ def create_router(server) -> APIRouter:
             enforce_pictures_not_locked(
                 session, picture_ids, "remove a reference folder"
             )
+            clear_links_to_source_pictures(session, picture_ids)
             for pic in pictures:
                 session.delete(pic)
+            withdraw_deferred_claims(session, rf.folder)
             session.delete(rf)
             session.commit()
             logger.info(

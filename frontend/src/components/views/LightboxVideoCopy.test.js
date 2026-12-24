@@ -294,6 +294,110 @@ describe("a playable copy of a clip the browser refuses", () => {
   });
 });
 
+// A mouse click on the clip's own controls leaves focus on that control, where
+// the browser keeps every key from the page. The press itself never reaches the
+// page, only the pointer's movement over the clip and the media event the press
+// fires. The lightbox moves focus back to the <video> on that pair, and never on
+// focus alone: a screen reader moves focus with no key the page sees.
+describe("keys after a click on the clip's controls", () => {
+  async function focusedClip() {
+    const w = await openOn(9, { attachTo: document.body });
+    const video = w.find("video").element;
+    // jsdom has no controls to click: focus the <video> as the browser does,
+    // then watch for the lightbox focusing it again.
+    video.tabIndex = 0;
+    video.focus();
+    const refocus = vi.spyOn(video, "focus");
+    return { w, video, refocus };
+  }
+
+  const pointerOn = (video, buttons = 0) =>
+    video.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons }));
+  const dragStart = (video) => {
+    const drag = new Event("dragstart", { bubbles: true, cancelable: true });
+    video.dispatchEvent(drag);
+    return drag;
+  };
+
+  it("takes focus back after a press on a control under the pointer", async () => {
+    const { video, refocus } = await focusedClip();
+    pointerOn(video);
+    for (const type of ["play", "pause", "seeking", "volumechange", "ratechange"]) {
+      refocus.mockClear();
+      video.dispatchEvent(new Event(type));
+      expect(refocus, type).toHaveBeenCalledWith({ preventScroll: true });
+    }
+  });
+
+  it("never moves focus that arrived on its own, as a screen reader moves it", async () => {
+    const { video, refocus } = await focusedClip();
+    video.dispatchEvent(new Event("focusin", { bubbles: true }));
+    video.dispatchEvent(new Event("seeking"));
+    pointerOn(video);
+    video.dispatchEvent(new Event("focusin", { bubbles: true }));
+    expect(refocus).not.toHaveBeenCalled();
+  });
+
+  it("leaves a control reached by Tab alone until the pointer is back on the clip", async () => {
+    const { video, refocus } = await focusedClip();
+    pointerOn(video);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+    video.dispatchEvent(new Event("seeking"));
+    expect(refocus).not.toHaveBeenCalled();
+
+    pointerOn(video);
+    video.dispatchEvent(new Event("seeking"));
+    expect(refocus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("does not act once the pointer has left the clip", async () => {
+    const { video, refocus } = await focusedClip();
+    pointerOn(video);
+    video.dispatchEvent(new Event("pointerleave"));
+    video.dispatchEvent(new Event("pause"));
+    expect(refocus).not.toHaveBeenCalled();
+  });
+
+  it("leaves Space on the clip to the clip, so a press after Play pauses it", async () => {
+    const { w, video } = await focusedClip();
+    pointerOn(video);
+    video.dispatchEvent(new Event("play"));
+    const press = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
+    video.dispatchEvent(press);
+    await settle();
+    expect(press.defaultPrevented).toBe(false);
+    expect(w.find(".lightbox-shell").classes()).not.toContain("chrome-hidden");
+  });
+
+  it("lets a drag that starts on a control move the control, not the clip", async () => {
+    const { video } = await focusedClip();
+    pointerOn(video);
+    video.dispatchEvent(new Event("seeking"));
+    pointerOn(video, 1);
+    expect(dragStart(video).defaultPrevented).toBe(true);
+  });
+
+  it("still lets a drag on the picture carry the clip out", async () => {
+    const { video } = await focusedClip();
+    pointerOn(video);
+    pointerOn(video, 1);
+    expect(dragStart(video).defaultPrevented).toBe(false);
+
+    video.dispatchEvent(new Event("seeking"));
+    pointerOn(video);
+    pointerOn(video, 1);
+    expect(dragStart(video).defaultPrevented).toBe(false);
+  });
+
+  it("does not pull focus to a clip that does not have it", async () => {
+    const { video, refocus } = await focusedClip();
+    pointerOn(video);
+    video.blur();
+    video.dispatchEvent(new Event("play"));
+    expect(refocus).not.toHaveBeenCalled();
+  });
+});
+
 describe("the waveform under the frames", () => {
   it("hands the strip the clip's peaks", async () => {
     const wave = { duration: 5, peaks: [0.1, 0.9] };

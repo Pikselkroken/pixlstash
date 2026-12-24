@@ -8,8 +8,10 @@
   against a reference character without persisting anything.
 
 Object scope: the single-id GET is a per-object data endpoint declared
-``PICTURE_SCOPED`` in ``pixlstash/authz/registry.py`` (gated centrally). The batch
-and upload endpoints filter inline via ``fetch_scope_allowed_picture_ids`` /
+``PICTURE_SCOPED`` in ``pixlstash/authz/registry.py`` (gated centrally), and the
+gate checks its ``reference_character_id`` and ``character_id`` against the
+token's characters (``character_query_params``). The batch and upload endpoints
+filter inline via ``fetch_scope_allowed_picture_ids`` /
 ``fetch_scope_allowed_character_ids``.
 """
 
@@ -22,6 +24,7 @@ import numpy as np
 from PIL import Image
 from fastapi import Body, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -33,8 +36,11 @@ from pixlstash.scoring import (
     pack_reference_blobs,
     select_reference_faces_for_character,
 )
+from pixlstash.services.face_clusters import comparable_faces, model_pack_of
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT, numeric_id
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
+    fetch_assignment_scope,
     fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
 )
@@ -102,8 +108,11 @@ class BatchCharacterLikenessRequest(BaseModel):
         },
     )
 
+    # Bounded to what a SQLite rowid can hold.
     reference_character_id: int = Field(
         ...,
+        ge=1,
+        le=_SQLITE_MAX_INT,
         description=(
             "Id of the character whose reference faces define the likeness "
             "target. Each picture's faces are scored against this character's "
@@ -231,7 +240,7 @@ def register_routes(router, server):
     def get_picture_character_likeness(
         request: Request,
         id: str,
-        reference_character_id: int = Query(...),
+        reference_character_id: int = Query(..., ge=1, le=_SQLITE_MAX_INT),
         character_id: str = Query(None),
     ):
         try:
@@ -251,48 +260,54 @@ def register_routes(router, server):
             char_ids = [c.id for c in pic.characters] if pic.characters else []
             return {"character_ids": char_ids}
 
-        context = server.vault.db.run_task(fetch_picture_characters)
+        context = server.vault.db.run_immediate_read_task(fetch_picture_characters)
         if not context:
             raise HTTPException(status_code=404, detail="Picture not found")
 
-        def has_assigned_faces(session):
-            face = session.exec(
-                select(Face.id).where(
+        def fetch_assignments(session):
+            named = session.exec(
+                select(Face.character_id).where(
                     Face.picture_id == pic_id,
                     Face.character_id.is_not(None),
                 )
-            ).first()
-            return face is not None
-
-        def is_in_picture_set(session):
-            member = session.exec(
-                select(PictureSetMember.picture_id).where(
+            ).all()
+            filed = session.exec(
+                select(PictureSetMember.set_id).where(
                     PictureSetMember.picture_id == pic_id
                 )
-            ).first()
-            return member is not None
+            ).all()
+            return set(named), set(filed)
 
-        if character_id == "UNASSIGNED" and (
-            server.vault.db.run_task(has_assigned_faces)
-            or server.vault.db.run_task(is_in_picture_set)
-        ):
-            # Eligibility-ineligible: a final answer, nothing more to compute.
-            return {
-                "picture_id": pic_id,
-                "character_likeness": None,
-                "eligible": False,
-                "ready": True,
-            }
+        if character_id == "UNASSIGNED":
+            named, filed = server.vault.db.run_immediate_read_task(fetch_assignments)
+            # A scoped token counts only the people and sets it can see
+            # (``AssignmentScope``).
+            scope = fetch_assignment_scope(server, request)
+            if scope is not None:
+                named &= scope.character_ids
+                filed &= scope.set_ids
+            if named or filed:
+                # Eligibility-ineligible: a final answer, nothing more to compute.
+                return {
+                    "picture_id": pic_id,
+                    "character_likeness": None,
+                    "eligible": False,
+                    "ready": True,
+                }
 
         def fetch_face_ids(session):
             query = select(Face.id).where(Face.picture_id == pic_id)
-            if character_id == "UNASSIGNED":
-                query = query.where(Face.character_id.is_(None))
-            elif character_id and character_id != "ALL":
-                query = query.where(Face.character_id == int(character_id))
+            # UNASSIGNED keeps every face: one named as a person the token can
+            # see has returned above, so every face left is unassigned in its
+            # view.
+            if character_id and character_id not in ("ALL", "UNASSIGNED"):
+                person_id = numeric_id(character_id)
+                if person_id is None:
+                    return []
+                query = query.where(Face.character_id == person_id)
             return session.exec(query).all()
 
-        face_ids = server.vault.db.run_task(fetch_face_ids)
+        face_ids = server.vault.db.run_immediate_read_task(fetch_face_ids)
         if not face_ids:
             if character_id and character_id not in ("ALL", "UNASSIGNED"):
                 # Ineligible: the requested character has no faces here. Final.
@@ -319,7 +334,7 @@ def register_routes(router, server):
                     is not None
                 )
 
-            extraction_done = server.vault.db.run_task(has_any_face)
+            extraction_done = server.vault.db.run_immediate_read_task(has_any_face)
             return {
                 "picture_id": pic_id,
                 "character_likeness": 0.0,
@@ -331,15 +346,25 @@ def register_routes(router, server):
             return session.exec(select(Face).where(Face.id.in_(ids))).all()
 
         candidate_faces = server.vault.db.run_task(fetch_faces, face_ids)
-        reference_faces = server.vault.db.run_task(
-            select_reference_faces_for_character,
-            int(reference_character_id),
-            10,
-            priority=DBPriority.IMMEDIATE,
+        active_pack = model_pack_of(server.vault)
+        reference_faces = comparable_faces(
+            server.vault.db.run_task(
+                select_reference_faces_for_character,
+                int(reference_character_id),
+                10,
+                model_pack=active_pack,
+                priority=DBPriority.IMMEDIATE,
+            ),
+            active_pack,
         )
+        pack = reference_faces[0].model_pack if reference_faces else None
         likeness_map = compute_character_likeness_for_faces(
             reference_faces,
-            candidate_faces,
+            [
+                face
+                for face in candidate_faces
+                if face.model_pack in (pack, active_pack)
+            ],
         )
         if not likeness_map:
             # No reference faces for the reference character: a real 0.0. The
@@ -407,19 +432,20 @@ def register_routes(router, server):
 
         # `character_id` accepts the keywords ALL/UNASSIGNED (and null) or a
         # numeric character id as a string, matching the single-id endpoint.
-        # Reject any other string with a 422 instead of letting int() 500 deep
-        # in a query (the single-id endpoint's unguarded int() would 500 here).
+        # Reject any other string with a 422 instead of letting it reach a
+        # query. The queries below int() the id, which refuses a run of
+        # leading zeros past 4,300 digits, so they get its plain form.
         if character_id is not None and character_id not in ("ALL", "UNASSIGNED", ""):
-            try:
-                int(character_id)
-            except (TypeError, ValueError):
+            person_id = numeric_id(character_id)
+            if person_id is None:
                 raise HTTPException(
                     status_code=422,
                     detail=(
                         "character_id must be 'ALL', 'UNASSIGNED', or a numeric "
                         "character id"
                     ),
-                ) from None
+                )
+            character_id = str(person_id)
 
         requested_ids = list(payload.picture_ids)
         unique_ids = list(dict.fromkeys(requested_ids))
@@ -437,6 +463,27 @@ def register_routes(router, server):
             scoped_ids = [pid for pid in unique_ids if pid in allowed_ids]
         else:
             scoped_ids = unique_ids
+
+        # Determine whether the reference character has any usable reference
+        # faces at all. When it does not, the single-id endpoint reports an
+        # eligible picture's faces as ready with a real 0.0 score, and reports
+        # `eligible: false` only once a score "would have" been computed (its
+        # likeness_map is empty). We mirror that below.
+        active_pack = model_pack_of(server.vault)
+        reference_faces = comparable_faces(
+            server.vault.db.run_task(
+                select_reference_faces_for_character,
+                int(reference_character_id),
+                10,
+                model_pack=active_pack,
+                priority=DBPriority.IMMEDIATE,
+            ),
+            active_pack,
+        )
+        has_reference = bool(reference_faces) and (
+            pack_reference_blobs(reference_faces) is not None
+        )
+        pack = reference_faces[0].model_pack if reference_faces else None
 
         def deny_result(picture_id: int) -> dict:
             # Deny-by-default: indistinguishable from an out-of-scope/ineligible
@@ -520,7 +567,10 @@ def register_routes(router, server):
                 row
                 for row in session.exec(
                     _match_query()
-                    .where(Face.features.is_not(None))
+                    .where(
+                        Face.features.is_not(None),
+                        or_(Face.model_pack == pack, Face.model_pack == active_pack),
+                    )
                     .group_by(Face.picture_id)
                 ).all()
                 if row is not None
@@ -542,21 +592,6 @@ def register_routes(router, server):
             matched_ids,
             scorable_match_ids,
         ) = server.vault.db.run_task(gather_signals, scoped_ids)
-
-        # Determine whether the reference character has any usable reference
-        # faces at all. When it does not, the single-id endpoint reports an
-        # eligible picture's faces as ready with a real 0.0 score, and reports
-        # `eligible: false` only once a score "would have" been computed (its
-        # likeness_map is empty). We mirror that below.
-        reference_faces = server.vault.db.run_task(
-            select_reference_faces_for_character,
-            int(reference_character_id),
-            10,
-            priority=DBPriority.IMMEDIATE,
-        )
-        has_reference = bool(reference_faces) and (
-            pack_reference_blobs(reference_faces) is not None
-        )
 
         # Single SQL scoring pass over the live candidate ids that have a
         # matching face with usable features. Reuses the registered
@@ -687,6 +722,8 @@ def register_routes(router, server):
         ),
         reference_character_id: int = Form(
             ...,
+            ge=1,
+            le=_SQLITE_MAX_INT,
             description="Character to score each uploaded image's face(s) against.",
         ),
         combine: str = Form(
@@ -750,11 +787,16 @@ def register_routes(router, server):
             bgr_images.append(cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR))
 
         # ── Reference faces for the character ─────────────────────────────
-        reference_faces = server.vault.db.run_task(
-            select_reference_faces_for_character,
-            int(reference_character_id),
-            10,
-            priority=DBPriority.IMMEDIATE,
+        active_pack = model_pack_of(server.vault)
+        reference_faces = comparable_faces(
+            server.vault.db.run_task(
+                select_reference_faces_for_character,
+                int(reference_character_id),
+                10,
+                model_pack=active_pack,
+                priority=DBPriority.IMMEDIATE,
+            ),
+            active_pack,
         )
 
         # No reference faces → nothing is scorable regardless of what the

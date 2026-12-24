@@ -14,9 +14,9 @@ import tempfile
 from contextlib import closing
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, create_engine, delete, select
 
 from pixlstash.database import DBPriority
@@ -38,13 +38,16 @@ from pixlstash.db_models.picture_likeness import (
     PictureLikenessQueue,
 )
 from pixlstash.db_models.picture_project import PictureProjectMember
+from pixlstash.db_models.picture_stack import PictureStack
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
 from pixlstash.services.restore import full_restore as full_restore_module
+from pixlstash.services.snapshot_service import GFS_KEEP_OPPORTUNISTIC
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.utils.snapshot_compression import (
@@ -450,7 +453,9 @@ class _DescribingTask(BaseTask):
 
     def _run_task(self):
         self.started.set()
-        self.asked_to_stop = self._cancel_event.wait(5)
+        # The restore writes its safety snapshot before it asks, which takes
+        # more than 5 s on a slow Windows runner.
+        self.asked_to_stop = self._cancel_event.wait(60)
 
         def describe(session):
             pic = session.get(Picture, self._picture_id)
@@ -556,7 +561,7 @@ class _QueueingTask(BaseTask):
 
     def _run_task(self):
         self.started.set()
-        self._cancel_event.wait(5)
+        self._cancel_event.wait(60)
         holding = threading.Event()
 
         def hold(_session):
@@ -721,6 +726,27 @@ def test_full_restore_drops_row_for_missing_file(server):
     assert remaining is None, (
         "Row for missing-file picture must be removed after restore"
     )
+
+
+def test_full_restore_drops_a_missing_source_picture(server):
+    """The picture made from it still names it, which must not undo the cleanup."""
+    _create_file(server, "made.jpg")
+    source = _add_picture(server, filename="ghost_source.jpg")
+    made = _add_picture(server, filename="made.jpg")
+
+    def _link(session):
+        session.get(Picture, made.id).source_picture_id = source.id
+        session.commit()
+
+    server.vault.db.run_task(_link)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert not report.errors, report.errors
+    assert _get_picture(server, source.id) is None
+    kept = _get_picture(server, made.id)
+    assert kept is not None and kept.source_picture_id is None
 
 
 def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
@@ -1549,6 +1575,261 @@ def test_restore_batch_mixed_types(server):
     assert name == "Eve"
 
 
+def test_restore_picture_whose_stack_or_source_was_removed_since(server):
+    """The snapshot's picture still names its old stack and source picture.
+    With those gone the write broke its foreign key and nothing came back."""
+    pics = []
+    for name in ("stacked_a.jpg", "stacked_b.jpg", "stacked_c.jpg"):
+        _create_file(server, name)
+        pics.append(_add_picture(server, filename=name, description="orig"))
+    unstacked, restacked, kept = (pic.id for pic in pics)
+
+    def _stack(session):
+        gone, live = PictureStack(), PictureStack()
+        session.add_all([gone, live])
+        session.flush()
+        for position, pic_id in enumerate((unstacked, restacked)):
+            picture = session.get(Picture, pic_id)
+            picture.stack_id, picture.stack_position = gone.id, position
+        picture = session.get(Picture, kept)
+        picture.stack_id, picture.stack_position = live.id, 4
+        session.commit()
+        return live.id
+
+    live_stack = server.vault.db.run_task(_stack)
+    source = _add_picture(server, filename="stacked_source.jpg")
+
+    def _set_source(session):
+        session.get(Picture, kept).source_picture_id = source.id
+        session.commit()
+
+    server.vault.db.run_task(_set_source)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _remove_stack(session):
+        gone = session.get(PictureStack, session.get(Picture, unstacked).stack_id)
+        picture = session.get(Picture, unstacked)
+        picture.stack_id = picture.stack_position = None
+        picture = session.get(Picture, restacked)
+        picture.stack_id, picture.stack_position = live_stack, 7
+        picture = session.get(Picture, kept)
+        picture.stack_id = picture.stack_position = picture.source_picture_id = None
+        for pic_id in (unstacked, restacked, kept):
+            session.get(Picture, pic_id).description = "after"
+        session.flush()
+        session.delete(gone)
+        session.delete(session.get(Picture, source.id))
+        session.commit()
+
+    server.vault.db.run_task(_remove_stack)
+
+    report = server.vault.restore_service.restore_batch(
+        cp.id, [{"type": "picture", "id": pic.id} for pic in pics]
+    )
+
+    assert not report.errors, f"errors: {report.errors}"
+    restored = [_get_picture(server, pic.id) for pic in pics]
+    assert [p.description for p in restored] == ["orig"] * 3
+    # A live stack is restored; a removed one leaves the picture where it is.
+    assert [(p.stack_id, p.stack_position) for p in restored] == [
+        (None, None),
+        (live_stack, 7),
+        (live_stack, 4),
+    ]
+    assert restored[2].source_picture_id is None
+
+
+@pytest.mark.parametrize("restored_as", ["person", "parent", "batch_parent"])
+def test_restore_deleted_person_with_their_reference_set(server, restored_as):
+    """Every person has a reference set, deleted along with them. The restored
+    person still names it, so without the set the write broke its foreign key."""
+    _create_file(server, "of_person.jpg")
+    pic = _add_picture(server, filename="of_person.jpg")
+
+    def _add(session):
+        reference_set = PictureSet(name="reference_pictures", description="Ada")
+        session.add(reference_set)
+        session.flush()
+        person = Character(name="Ada", reference_picture_set_id=reference_set.id)
+        session.add(person)
+        session.flush()
+        session.add(Face(picture_id=pic.id, face_index=0, character_id=person.id))
+        session.commit()
+        return person.id, reference_set.id
+
+    person_id, set_id = server.vault.db.run_task(_add)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(delete_characters, [person_id])
+
+    def _delete_set(session):
+        session.delete(session.get(PictureSet, set_id))
+        session.commit()
+
+    server.vault.db.run_task(_delete_set)
+
+    restore = server.vault.restore_service
+    if restored_as == "person":
+        restore.restore_resource(cp.id, "character", person_id)
+    elif restored_as == "parent":
+        restore.restore_resource(
+            cp.id, "picture", pic.id, confirm_restore_dependencies=True
+        )
+    else:
+        report = restore.restore_batch(
+            cp.id,
+            [{"type": "picture", "id": pic.id}],
+            confirm_restore_dependencies=True,
+        )
+        assert not report.errors, f"errors: {report.errors}"
+
+    person, reference_set = server.vault.db.run_immediate_read_task(
+        lambda s: (s.get(Character, person_id), s.get(PictureSet, set_id))
+    )
+    assert person.name == "Ada"
+    assert person.reference_picture_set_id == set_id
+    assert reference_set.description == "Ada"
+
+
+def _add_person_with_reference_set(server, name, set_id=None, **fields) -> tuple:
+    """Add a person the way the app does; returns the person and set ids."""
+
+    def _do(session):
+        reference_set = PictureSet(
+            id=set_id, name="reference_pictures", description=name
+        )
+        session.add(reference_set)
+        session.flush()
+        person = Character(
+            name=name, reference_picture_set_id=reference_set.id, **fields
+        )
+        session.add(person)
+        session.commit()
+        return person.id, reference_set.id
+
+    return server.vault.db.run_task(_do)
+
+
+def _delete_person_with_reference_set(server, person_id, set_id):
+    server.vault.db.run_task(delete_characters, [person_id])
+
+    def _do(session):
+        session.delete(session.get(PictureSet, set_id))
+        session.commit()
+
+    server.vault.db.run_task(_do)
+
+
+@pytest.mark.parametrize("other", ["Bob", "Ada"])
+@pytest.mark.parametrize("restored_as", ["person", "parent"])
+def test_restored_person_does_not_take_over_another_reference_set(
+    server, restored_as, other
+):
+    """Libraries used to give the id of a deleted set to the next one, so the
+    set that holds the old id can be somebody else's, even of the same name."""
+    _create_file(server, "of_ada.jpg")
+    pic = _add_picture(server, filename="of_ada.jpg")
+    ada, set_id = _add_person_with_reference_set(server, "Ada")
+
+    def _add_face(session):
+        session.add(Face(picture_id=pic.id, face_index=0, character_id=ada))
+        session.commit()
+
+    server.vault.db.run_task(_add_face)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _delete_person_with_reference_set(server, ada, set_id)
+    stranger, _ = _add_person_with_reference_set(server, other, set_id=set_id)
+    assert stranger != ada
+
+    def _restore():
+        if restored_as == "person":
+            server.vault.restore_service.restore_resource(cp.id, "character", ada)
+        else:
+            server.vault.restore_service.restore_resource(
+                cp.id, "picture", pic.id, confirm_restore_dependencies=True
+            )
+        return server.vault.db.run_immediate_read_task(
+            lambda s: (
+                s.get(Character, ada).reference_picture_set_id,
+                s.get(Character, stranger).reference_picture_set_id,
+                {row.id: row.description for row in s.exec(select(PictureSet)).all()},
+            )
+        )
+
+    new_id, others_id, sets = _restore()
+    assert others_id == set_id
+    assert new_id != set_id
+    assert sets == {set_id: other, new_id: "Ada"}
+    # Restoring once more finds the set made the first time.
+    assert _restore() == (new_id, others_id, sets)
+
+
+def test_restored_person_renamed_since_keeps_their_reference_set(server):
+    """A rename leaves the set as it is, so the person still gets their own."""
+    person_id, set_id = _add_person_with_reference_set(server, "Ada")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _rename(session):
+        session.get(Character, person_id).name = "Ada L."
+        session.commit()
+
+    server.vault.db.run_task(_rename)
+    server.vault.restore_service.restore_resource(cp.id, "character", person_id)
+
+    person, sets = server.vault.db.run_immediate_read_task(
+        lambda s: (s.get(Character, person_id), s.exec(select(PictureSet.id)).all())
+    )
+    assert (person.name, person.reference_picture_set_id) == ("Ada", set_id)
+    assert sets == [set_id]
+
+
+def test_restore_two_deleted_people_of_a_deleted_project(server):
+    """Adding the second reference set writes the first person as well, so the
+    project they name has to be there by then."""
+    _create_file(server, "both.jpg")
+    pic = _add_picture(server, filename="both.jpg")
+
+    def _add_project(session):
+        project = Project(name="Trip")
+        session.add(project)
+        session.commit()
+        return project.id
+
+    project_id = server.vault.db.run_task(_add_project)
+    people = [
+        _add_person_with_reference_set(server, name, project_id=project_id)
+        for name in ("Ada", "Bob")
+    ]
+
+    def _add_faces(session):
+        for index, (person_id, _) in enumerate(people):
+            session.add(
+                Face(picture_id=pic.id, face_index=index, character_id=person_id)
+            )
+        session.add(PictureProjectMember(project_id=project_id, picture_id=pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_add_faces)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    for person_id, set_id in people:
+        _delete_person_with_reference_set(server, person_id, set_id)
+    server.vault.db.run_task(delete_projects, [project_id])
+
+    server.vault.restore_service.restore_resource(
+        cp.id, "picture", pic.id, confirm_restore_dependencies=True
+    )
+
+    restored = server.vault.db.run_immediate_read_task(
+        lambda s: [
+            (row.name, row.project_id, row.reference_picture_set_id)
+            for row in s.exec(select(Character).order_by(Character.id)).all()
+        ]
+    )
+    assert restored == [
+        ("Ada", project_id, people[0][1]),
+        ("Bob", project_id, people[1][1]),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Concurrent restore is rejected with RestoreInProgressError (C2 guardrail)
 # ---------------------------------------------------------------------------
@@ -1619,8 +1900,6 @@ def test_upgrade_snapshot_schema_runs_alembic_on_old_snapshot(server):
     a current snapshot, dropping the ``metadata_hash`` column and the
     ``alembic_version`` row that records its migration, then asserting that
     the upgraded temp copy has the column back."""
-    import sqlite3
-
     from sqlalchemy import inspect as sa_inspect
     from sqlmodel import create_engine
 
@@ -1854,6 +2133,40 @@ def test_compare_hashes_detects_mutation(server):
         f"Mutated picture must be reported as changed; got {result}"
     )
     assert result["identical_ids"] == []
+
+
+def test_a_likeness_recalculation_leaves_the_picture_identical_to_its_snapshot(
+    server,
+):
+    """The likeness pass writes its derived data with a bulk UPDATE that leaves
+    the stored hash alone; the next ORM write of the picture rehashes the row."""
+    _create_file(server, "cmp_likeness.jpg")
+    pic = _add_picture(server, filename="cmp_likeness.jpg", description="same")
+
+    def _write_aesthetic_score(score):
+        def _write(session):
+            session.get(Picture, pic.id).aesthetic_score = score
+            session.commit()
+
+        server.vault.db.run_task(_write)
+
+    def _recalculate_likeness(session):
+        LikenessParameterUtils.write_blob_updates(
+            session,
+            [{"id": pic.id, "likeness_parameters": b"recalc", "size_bin_index": 7}],
+        )
+        session.commit()
+
+    # Hash the stored row before the snapshot, as any earlier write would.
+    _write_aesthetic_score(5.0)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(_recalculate_likeness)
+    _write_aesthetic_score(7.5)
+
+    result = server.vault.restore_service.compare_hashes(cp.id, [pic.id])
+    assert result["identical_ids"] == [pic.id]
+    preview = server.vault.restore_service.preview_resource(cp.id, "picture", pic.id)
+    assert preview.resources[0].changed_fields == []
 
 
 # ---------------------------------------------------------------------------
@@ -2368,6 +2681,48 @@ def test_full_restore_preserves_newer_snapshots_in_index(server):
     assert _get_picture(server, pic.id).description == "state_c", (
         "Restoring the surviving newer snapshot must roll the state forward"
     )
+
+
+def test_full_restore_of_the_oldest_safety_snapshot_keeps_it(server):
+    """The restore takes a safety snapshot first, which is one more than
+    retention keeps. Pruning then removed the snapshot being restored, so the
+    restore failed and its restore point was gone."""
+    service = server.vault.snapshot_service
+    _create_file(server, "oldest.jpg")
+    pic = _add_picture(server, filename="oldest.jpg", description="wanted")
+    oldest = service.create_snapshot("OPPORTUNISTIC")
+
+    def _mutate(session):
+        session.get(Picture, pic.id).description = "unwanted"
+        session.commit()
+
+    server.vault.db.run_task(_mutate)
+    for _ in range(GFS_KEEP_OPPORTUNISTIC - 1):
+        service.create_snapshot("OPPORTUNISTIC")
+
+    server.vault.restore_service.restore_full(oldest.id)
+
+    assert _get_picture(server, pic.id).description == "wanted"
+    assert oldest.relative_path in {s.relative_path for s in service.list_snapshots()}
+    assert os.path.exists(os.path.join(server.vault.image_root, oldest.relative_path))
+
+
+def test_full_restore_lists_no_snapshot_deleted_since(server):
+    """The restored database still lists the snapshots of its own time. One
+    deleted since has no files left, and a rename since must stay."""
+    service = server.vault.snapshot_service
+    deleted = service.create_snapshot("MANUAL", label="deleted later")
+    renamed = service.create_snapshot("MANUAL", label="old name")
+    target = service.create_snapshot("MANUAL", label="target")
+    service.delete_snapshot(deleted.id)
+    service.rename_snapshot(renamed.id, "new name")
+
+    server.vault.restore_service.restore_full(target.id)
+
+    labels = {s.relative_path: s.label for s in service.list_snapshots()}
+    assert deleted.relative_path not in labels
+    assert labels[renamed.relative_path] == "new name"
+    assert labels[target.relative_path] == "target"
 
 
 # ---------------------------------------------------------------------------
@@ -2948,6 +3303,25 @@ def test_preview_full_detects_set_membership_change(server):
     assert pic.id in {r.id for r in preview.resources}
 
 
+def test_preview_full_hashes_a_picture_with_no_stored_hash(server):
+    """A migration that changes the hash resets every stored hash to NULL, and
+    a live row stays NULL until the next snapshot or write. The preview must
+    hash such a row, so an unchanged picture shows as unchanged."""
+    _create_file(server, "nohash.jpg")
+    _add_picture(server, filename="nohash.jpg", description="same")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _null_live(session):
+        session.execute(sa_update(Picture).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_null_live)
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    assert preview.summary["pictures_to_revert"] == 0, preview.summary
+    assert preview.summary["pictures_unchanged"] == 1, preview.summary
+
+
 # ---------------------------------------------------------------------------
 # Permanent-deletion ledger (deleted_file_log) cross-check
 # ---------------------------------------------------------------------------
@@ -3325,6 +3699,9 @@ def _make_ref_image(folder_dir, file_name):
     os.makedirs(folder_dir, exist_ok=True)
     path = os.path.join(folder_dir, file_name)
     Image.new("RGB", (8, 8), color=(10, 20, 30)).save(path, format="PNG")
+    # Past the scan's settle window, so the scan indexes it.
+    old = os.stat(path).st_mtime - 600
+    os.utime(path, (old, old))
     return path
 
 
@@ -3416,6 +3793,30 @@ def test_reference_folder_explicit_reimport_overrides_ledger(server):
         )
 
 
+def test_reference_folder_explicit_reimport_covers_a_file_still_settling(server):
+    """A file still being written when the explicit re-import scans is left for
+    a later, routine scan. Wrong if that scan still finds the file's ledger
+    entry and skips it, losing the re-import the owner asked for."""
+    from pixlstash.utils.image_processing.image_utils import ImageUtils
+
+    with tempfile.TemporaryDirectory() as ref_dir:
+        abs_path = _make_ref_image(ref_dir, "settling.png")
+        os.utime(abs_path)
+        pixel_sha = ImageUtils.calculate_hash_from_file_path(abs_path)
+        _add_deleted_log(server, abs_path, pixel_sha=pixel_sha, file_removed=False)
+
+        # Scanned before: a folder's first scan waits for nothing.
+        folder_id = _add_ref_folder(
+            server, ref_dir, pending_reimport=True, last_scanned=1.0
+        )
+        assert _run_ref_scan(server, folder_id, ref_dir)["new_count"] == 0
+
+        old = os.stat(abs_path).st_mtime - 600
+        os.utime(abs_path, (old, old))
+        result = _run_ref_scan(server, folder_id, ref_dir)
+        assert (result["new_count"], _ref_ledger_flags(server, abs_path)) == (1, [])
+
+
 def test_reference_folder_reimport_flag_is_one_shot(server):
     """Once a scan consumes pending_reimport, a subsequent scan is a routine scan
     and does NOT override the ledger - the override cannot recur without a fresh
@@ -3446,6 +3847,38 @@ def test_reference_folder_reimport_flag_is_one_shot(server):
         assert _ref_ledger_flags(server, abs_path) == [False], (
             "A routine second scan must leave the ledger entry intact."
         )
+
+
+def test_reference_folder_reimport_flag_waits_for_a_scan_that_can_list(
+    server, monkeypatch
+):
+    """A scan that cannot list the folder is a mount_error exit and leaves the
+    explicit re-add's flag for the scan that can, even where ``os.access`` calls
+    the folder readable (a Windows access list, a macOS privacy denial)."""
+    from pixlstash.db_models.reference_folder import ReferenceFolderStatus
+
+    with tempfile.TemporaryDirectory() as ref_dir:
+        _make_ref_image(ref_dir, "waiting.png")
+        folder_id = _add_ref_folder(server, ref_dir, pending_reimport=True)
+        scandir = os.scandir
+
+        def refuse_listing(path="."):
+            if path == ref_dir:
+                raise PermissionError(f"listing refused: {path}")
+            return scandir(path)
+
+        # Undone before the block ends: the folder's cleanup lists it too.
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", refuse_listing)
+            assert os.access(ref_dir, os.R_OK | os.X_OK)
+            result = _run_ref_scan(server, folder_id, ref_dir)
+
+        assert result["status"] == "mount_error", result
+        status = server.vault.db.run_immediate_read_task(
+            lambda s: s.get(ReferenceFolder, folder_id).status
+        )
+        assert status == ReferenceFolderStatus.MOUNT_ERROR
+        assert _ref_pending_reimport(server, folder_id) is True
 
 
 def test_reference_folder_routine_rescan_does_not_reimport(server):
@@ -3748,8 +4181,6 @@ def _downgrade_snapshot_to_intermediate_schema(abs_snapshot: str):
     read path is forced through the full-entity hash computation - the exact
     combination that produced ``no such column: picture.tags_file``.
     """
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(picture)").fetchall()}
         assert "metadata_hash" in cols, "Pre-test invariant: snapshot has metadata_hash"
@@ -3764,15 +4195,11 @@ def _downgrade_snapshot_to_intermediate_schema(abs_snapshot: str):
 
 
 def _snapshot_columns(abs_snapshot: str) -> set:
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         return {r[1] for r in conn.execute("PRAGMA table_info(picture)").fetchall()}
 
 
 def _snapshot_revision(abs_snapshot: str) -> str:
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         return conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
 
@@ -5012,6 +5439,134 @@ def test_restoring_a_snapshot_clears_guest_sessions_and_scores(server):
     assert restored.description == "keep"
 
 
+def test_a_stop_right_after_the_swap_leaves_no_tokens(server, monkeypatch):
+    """The swap job itself revokes the hub's tokens.
+
+    A server stop between two writer jobs used to leave the restored library
+    with every token that was live before it, and nothing revoked them at the
+    next boot. The restore is cut short here at the first step after the swap
+    job, as a stop would cut it. Only the hub count fails without the fix:
+    ``sanitize_vault_file`` already scrubs the snapshot's own token and guest
+    rows before the swap, so the vault counts guard that scrub.
+    """
+    from fastapi.testclient import TestClient
+
+    owner = TestClient(server.api, raise_server_exceptions=True)
+    login = owner.post(
+        "/api/v1/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
+    minted = owner.post(
+        "/api/v1/users/me/token",
+        json={"description": "pre-restore", "scope": "READ"},
+    )
+    assert minted.status_code == 200, minted.text
+
+    def _hub_token_count():
+        return server.auth._db.run_immediate_read_task(
+            lambda s: len(s.exec(select(UserToken)).all())
+        )
+
+    assert _hub_token_count() >= 1
+
+    _create_file(server, "token_snapshot_stop.jpg")
+    _add_picture(server, filename="token_snapshot_stop.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _add_tokens_and_guests(conn):
+        _add_tokens_stamped_before_the_reset(conn)
+        _add_guest_rows(conn)
+        _stamp_snapshot_at_head(conn)
+
+    _rewrite_snapshot(server, cp, _add_tokens_and_guests)
+
+    def _stopped(*_args, **_kwargs):
+        raise RuntimeError("server stopped after the swap job")
+
+    monkeypatch.setattr(full_restore_module, "restore_skin_detail_maps", _stopped)
+    with pytest.raises(RuntimeError, match="server stopped"):
+        server.vault.restore_service.restore_full(cp.id)
+
+    assert _live_token_count(server) == 0
+    assert _live_guest_row_counts(server) == (0, 0)
+    assert _hub_token_count() == 0
+
+
+def _library_token_header(server) -> dict:
+    """Mint a library-wide READ token as the owner and return its header."""
+    minted = _owner(server).post(
+        "/api/v1/users/me/token",
+        json={"description": "pre-restore", "scope": "READ"},
+    )
+    assert minted.status_code == 200, minted.text
+    return {"Authorization": f"Bearer {minted.json()['token']}"}
+
+
+def _session_status(server, headers: dict) -> int:
+    from fastapi.testclient import TestClient
+
+    return (
+        TestClient(server.api)
+        .get("/api/v1/session/context", headers=headers)
+        .status_code
+    )
+
+
+def test_a_stop_during_the_swap_still_ends_every_token(server, monkeypatch):
+    """A server stop that lands on the swap leaves no token working.
+
+    ``VaultDatabase.close()`` lets the writer's running job finish and
+    refuses every job submitted after it, so anything the restore leaves to
+    a later job never runs. The next start resets the in-memory auth state
+    and runs the open-time sweep, which does not end library-wide tokens.
+    """
+    bearer = _library_token_header(server)
+    _create_file(server, "stop_during_swap.jpg")
+    _add_picture(server, filename="stop_during_swap.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    db = server.vault.db
+    service = server.vault.restore_service
+    swap = service._swap_database
+
+    def _swap_while_the_server_stops(live_db_path, new_db_path):
+        monkeypatch.setattr(db, "_closed", True)
+        swap(live_db_path, new_db_path)
+
+    monkeypatch.setattr(service, "_swap_database", _swap_while_the_server_stops)
+    with pytest.raises(RuntimeError, match="VaultDatabase is closed"):
+        service.restore_full(cp.id)
+    monkeypatch.undo()
+
+    server.auth.reset_after_restore()
+    server.auth.reopen_auth_after_restore()
+    server.auth.revoke_stale_resource_tokens(db, server.vault.library_uuid)
+
+    assert _session_status(server, bearer) == 401, (
+        "a token from before the restore opens the restored library"
+    )
+
+
+def test_a_refused_swap_leaves_every_token_working(server, monkeypatch):
+    """Tokens end with the swap, so a swap that refuses ends none."""
+    bearer = _library_token_header(server)
+    _create_file(server, "refused_swap_tokens.jpg")
+    _add_picture(server, filename="refused_swap_tokens.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _refuse(db, live_db_path):
+        raise RuntimeError("the live database is still held open")
+
+    monkeypatch.setattr(server.vault.restore_service, "_close_live_engine", _refuse)
+    with pytest.raises(RuntimeError, match="still held open"):
+        server.vault.restore_service.restore_full(cp.id)
+    server.auth.reset_after_restore()
+    server.auth.reopen_auth_after_restore()
+
+    assert _session_status(server, bearer) == 200
+
+
 def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monkeypatch):
     """Old cookies/tokens receive 503 between the DB swap and token deletion."""
     from fastapi.testclient import TestClient
@@ -5035,9 +5590,9 @@ def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monke
 
     service = server.vault.restore_service
     original_swap = service._swap_database
-    # The hub owns the token rows now, so the vault-side task that runs in the
-    # queue gap is the guest-state clear. It is the same position in the restore
-    # sequence the token clear used to occupy.
+    # The guest-state clear runs inside the swap job, after the swap and the
+    # hub revoke; blocking it holds the restore with the new library in place
+    # and the old session not yet reset.
     original_clear = service._clear_guest_state
     entered_queue_gap = threading.Event()
     release_token_clear = threading.Event()
@@ -5725,3 +6280,276 @@ def test_restoring_a_picture_filed_under_a_project_id_a_newer_project_holds_is_r
     assert [row["id"] for row in r.json()] == [], (
         "the newer project's link sees a picture the restore filed into it"
     )
+
+
+# ---------------------------------------------------------------------------
+# What a failed snapshot request tells the client
+# ---------------------------------------------------------------------------
+
+
+def test_a_snapshot_the_database_refuses_is_answered_without_its_sql(server):
+    """SQLAlchemy's text quotes the statement and its values, the label
+    among them; the client gets a fixed sentence instead."""
+    owner = _owner(server)
+    engine = server.vault.db._engine
+
+    def read_only(dbapi_conn, _record):
+        dbapi_conn.execute("PRAGMA query_only = 1")
+
+    event.listen(engine, "connect", read_only)
+    try:
+        engine.dispose()
+        r = owner.post("/api/v1/snapshots", json={"label": "Kept private"})
+    finally:
+        event.remove(engine, "connect", read_only)
+        # The pooled connections keep the pragma.
+        engine.dispose()
+
+    assert r.status_code == 500
+    assert r.json() == {
+        "detail": "The library database failed this request. The server log says why."
+    }
+
+
+def test_a_preview_the_database_refuses_warns_without_its_sql(server):
+    """A preview that cannot read the live pictures still answers, with a
+    warning that does not quote the statement."""
+    owner = _owner(server)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    engine = server.vault.db._engine
+
+    def no_picture_reads(dbapi_conn, _record):
+        def authorize(action, table, *_rest):
+            if action == sqlite3.SQLITE_READ and table == "picture":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        dbapi_conn.set_authorizer(authorize)
+
+    event.listen(engine, "connect", no_picture_reads)
+    try:
+        engine.dispose()
+        r = owner.get(f"/api/v1/snapshots/{cp.id}/restore/preview")
+    finally:
+        event.remove(engine, "connect", no_picture_reads)
+        engine.dispose()
+
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == [
+        "Preview computation error. The server log says why."
+    ]
+
+
+def test_a_restore_refusal_still_reaches_the_client(server):
+    """The restore's own refusals are written for the person reading them,
+    so they keep their text."""
+    owner = _owner(server)
+    for i in range(10):
+        name = f"refused_{i}.jpg"
+        if i < 3:
+            _create_file(server, name)
+        _add_picture(server, filename=name)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore", json={})
+
+    assert r.status_code == 500
+    assert "network mount" in r.json()["detail"]
+
+
+def _restore_failure_texts(server):
+    """Register a listener and return a list that accrues the text of each
+    RESTORE_FAILED event, which the snapshots page shows in a banner."""
+    from pixlstash.event_types import EventType
+
+    texts: list = []
+
+    def _listener(event_type, data):
+        if event_type == EventType.RESTORE_FAILED:
+            texts.append(data["error"])
+
+    server.vault.add_event_listener(_listener)
+    return texts
+
+
+def test_a_safety_snapshot_the_database_refuses_is_answered_without_its_sql(
+    server,
+):
+    owner = _owner(server)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    engine = server.vault.db._engine
+
+    def read_only(dbapi_conn, _record):
+        dbapi_conn.execute("PRAGMA query_only = 1")
+
+    event.listen(engine, "connect", read_only)
+    try:
+        engine.dispose()
+        r = owner.post(f"/api/v1/snapshots/{cp.id}/restore", json={})
+    finally:
+        event.remove(engine, "connect", read_only)
+        engine.dispose()
+
+    assert r.status_code == 412
+    assert r.json() == {
+        "detail": "Safety snapshot failed and allow_without_safety=False; "
+        "refusing to proceed without a rollback point: "
+        "The library database failed this request. The server log says why."
+    }
+
+
+def test_a_restore_the_database_refuses_fails_without_its_sql(server):
+    _create_file(server, "refused_write.jpg")
+    pic = _add_picture(server, filename="refused_write.jpg", description="v1")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    engine = server.vault.db._engine
+
+    def no_picture_writes(dbapi_conn, _record):
+        def authorize(action, table, *_rest):
+            if table == "picture" and action in (
+                sqlite3.SQLITE_INSERT,
+                sqlite3.SQLITE_UPDATE,
+                sqlite3.SQLITE_DELETE,
+            ):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        dbapi_conn.set_authorizer(authorize)
+
+    failures = _restore_failure_texts(server)
+    event.listen(engine, "connect", no_picture_writes)
+    try:
+        engine.dispose()
+        with pytest.raises(SQLAlchemyError):
+            server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+    finally:
+        event.remove(engine, "connect", no_picture_writes)
+        engine.dispose()
+
+    assert failures == [
+        "The library database failed this request. The server log says why."
+    ]
+
+
+def test_a_restore_that_fails_otherwise_keeps_its_text(server):
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    with open(os.path.join(server.vault.image_root, cp.relative_path), "wb") as fh:
+        fh.write(b"not a snapshot")
+
+    failures = _restore_failure_texts(server)
+    with pytest.raises(RuntimeError):
+        server.vault.restore_service.restore_resource(cp.id, "picture", 1)
+
+    assert failures == ["Schema upgrade failed; aborting restore."]
+
+
+# ---------------------------------------------------------------------------
+# A resource restore does not change what a locked set freezes
+# ---------------------------------------------------------------------------
+
+
+def _new_set(owner, name: str) -> int:
+    r = owner.post("/api/v1/picture_sets", json={"name": name})
+    assert r.status_code == 200, r.text
+    return r.json()["picture_set"]["id"]
+
+
+def _file_in_set(owner, set_id: int, pic_id: int) -> None:
+    r = owner.post(f"/api/v1/picture_sets/{set_id}/members/{pic_id}")
+    assert r.status_code == 200, r.text
+
+
+def _set_locked(owner, set_id: int, locked: bool) -> None:
+    r = owner.patch(f"/api/v1/picture_sets/{set_id}", json={"locked": locked})
+    assert r.status_code == 200, r.text
+
+
+def _members(server, set_id: int) -> set[int]:
+    return set(
+        server.vault.db.run_immediate_read_task(
+            lambda s: s.exec(
+                select(PictureSetMember.picture_id).where(
+                    PictureSetMember.set_id == set_id
+                )
+            ).all()
+        )
+    )
+
+
+def test_restoring_a_picture_into_a_set_locked_since_is_refused(server):
+    """The picture left the set after the snapshot and the set was then locked:
+    filing it back would change the locked set's members."""
+    owner = _owner(server)
+    set_id = _new_set(owner, "Locked after the picture left")
+    pic = _imported_picture(server, "lock_left.jpg")
+    _file_in_set(owner, set_id, pic)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    r = owner.delete(f"/api/v1/picture_sets/{set_id}/members/{pic}")
+    assert r.status_code == 200, r.text
+    _set_locked(owner, set_id, True)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture/{pic}", json={})
+    assert r.status_code == 423, r.text
+    assert r.json()["detail"]["code"] == "set_locked"
+    assert _members(server, set_id) == set()
+
+
+def test_restoring_a_picture_a_locked_set_holds_is_refused(server):
+    """A locked set freezes its pictures' descriptions, so a restore may not
+    write the snapshot's description back over the live one."""
+    owner = _owner(server)
+    set_id = _new_set(owner, "Locked holder")
+    pic = _imported_picture(server, "lock_held.jpg")
+    _file_in_set(owner, set_id, pic)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _describe(session):
+        session.get(Picture, pic).description = "written after the snapshot"
+        session.commit()
+
+    server.vault.db.run_task(_describe)
+    _set_locked(owner, set_id, True)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture/{pic}", json={})
+    assert r.status_code == 423, r.text
+    assert r.json()["detail"]["code"] == "pictures_locked"
+    assert _get_picture(server, pic).description == "written after the snapshot"
+
+
+def test_restoring_a_set_over_its_locked_live_row_is_refused(server):
+    """A locked set's own fields are frozen: restoring the set may not rename it."""
+    owner = _owner(server)
+    set_id = _new_set(owner, "Name in the snapshot")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    r = owner.patch(f"/api/v1/picture_sets/{set_id}", json={"name": "Live name"})
+    assert r.status_code == 200, r.text
+    _set_locked(owner, set_id, True)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture_set/{set_id}", json={})
+    assert r.status_code == 423, r.text
+    assert r.json()["detail"]["code"] == "set_locked"
+    name = server.vault.db.run_immediate_read_task(
+        lambda s: s.get(PictureSet, set_id).name
+    )
+    assert name == "Live name"
+
+
+def test_a_batch_restores_pictures_into_a_locked_set_it_brought_back(server):
+    """The set was locked in the snapshot and deleted since. The batch brings it
+    back as the snapshot had it, locked, and its picture is then filed into it:
+    that is the snapshot's own state, not a change to a set locked live."""
+    owner = _owner(server)
+    set_id = _new_set(owner, "Locked then deleted")
+    pic = _imported_picture(server, "lock_brought_back.jpg")
+    _file_in_set(owner, set_id, pic)
+    _set_locked(owner, set_id, True)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _set_locked(owner, set_id, False)
+    r = owner.delete(f"/api/v1/picture_sets/{set_id}")
+    assert r.status_code == 200, r.text
+
+    report = server.vault.restore_service.restore_batch(
+        cp.id, [{"type": "picture", "id": pic}], confirm_restore_dependencies=True
+    )
+    assert not report.errors, report.errors
+    assert _members(server, set_id) == {pic}

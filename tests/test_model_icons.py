@@ -14,6 +14,7 @@ import os
 
 import pytest
 
+from pixlstash.services import model_icons
 from pixlstash.services.model_icons import (
     MAX_ICON_BYTES,
     IconRefused,
@@ -75,6 +76,18 @@ def test_an_svg_is_refused(hub_path):
     though it is an image format a browser would render."""
     with pytest.raises(IconRefused):
         store_icon(hub_path, b'<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+
+
+def test_an_icon_that_cannot_be_saved_leaves_no_partial_file(hub_path, monkeypatch):
+    """A failed save leaves nothing in the store, not a .partial file."""
+
+    def refuse(source, target):
+        raise PermissionError(13, "Permission denied", target)
+
+    monkeypatch.setattr(model_icons.os, "replace", refuse)
+    with pytest.raises(PermissionError):
+        store_icon(hub_path, PNG)
+    assert os.listdir(icon_dir(hub_path)) == []
 
 
 def test_an_empty_or_oversized_payload_is_refused(hub_path):

@@ -52,6 +52,7 @@ import {
 } from "../../api/pictureSets";
 import {
   inspectLibraryPath,
+  listLibraryFolderPictures,
   listLibraryFolders,
   openLibraryFolder,
 } from "../../api/libraries";
@@ -103,6 +104,7 @@ import {
 } from "../../utils/setTree.js";
 import {
   findMatch,
+  folderSubtreePrefix,
   folderTreeRows,
   inProjectBranch,
 } from "../../utils/libraryTree.js";
@@ -118,6 +120,7 @@ import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useConfirm } from "../../composables/useConfirm";
 import { useSetTreeExpansion } from "../../composables/useSetTreeExpansion";
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { useSidebarWidth } from "../../composables/useSidebarWidth";
@@ -159,6 +162,7 @@ const lockedSetsStore = useLockedSetsStore();
 // Failures and outcomes report through the notice surface rather than a
 // blocking native alert() (docs/design/notice-surface.md §1).
 const noticeStore = useNoticeStore();
+const { confirm } = useConfirm();
 
 /**
  * Human-readable reason from an axios/HTTP error, for a one-sentence notice.
@@ -406,6 +410,11 @@ let sidebarCtxHeaderEl = null;
 // Right-click on empty/uncovered sidebar space: offers the view toggles
 // (auto-hide, dock mode).
 const sidebarCtxEmpty = ref(false);
+// Where the menu hands focus back when it closes, best first: the row it was
+// opened on, a header's toggle, then whatever had focus before. Its items leave
+// the page with it, and a dialog one of them opens (Share, New project) reads
+// the focused element as its opener, to return to when it closes.
+let sidebarCtxReturnTo = [];
 
 // The rendered menu's height. It depends on the target (a set's menu is
 // several rows taller than a folder's), so a fixed estimate flipped the taller
@@ -858,9 +867,10 @@ async function folderMappingWizardCommitted(result) {
 // Watched rather than checked once on mount: the library list that says
 // which root is active loads after this component does.
 let autoOpenedPendingMapping = false;
-// commit task id -> in-flight Promise<completed?>; see `pendingEntryIsLive`.
+// commit task id -> in-flight Promise<status?>; see `pendingEntryIsLive`.
 // Above the watch, which runs immediately.
 const commitChecks = new Map();
+let deferredCommitId = "";
 watch(
   () => pendingForThisLibrary.value,
   async (entry) => {
@@ -869,6 +879,9 @@ watch(
     // "Finish organising…" row renders from the same entry.
     if (!(await pendingEntryIsLive(entry))) return;
     if (autoOpenedPendingMapping || entry.mode !== "local_import") return;
+    // "Organise later" was the answer, and finishing the library reloaded the
+    // page onto it. The row still offers it.
+    if (entry.commitTaskId && entry.commitTaskId === deferredCommitId) return;
     autoOpenedPendingMapping = true;
     openFolderMappingWizard(entry);
   },
@@ -928,23 +941,23 @@ async function pendingEntryIsLive(entry) {
       id,
       getFolderStructureCommitStatus(id)
         .then((body) => {
-          if (body?.status !== "completed") return false;
-          warnLockedSetsSkipped(body.result);
-          return true;
+          if (body?.status === "completed") warnLockedSetsSkipped(body.result);
+          return body?.status;
         })
         .catch((error) => {
           console.warn("Could not check whether the saved import finished", {
             commitTaskId: id,
             error,
           });
-          return false;
+          return undefined;
         }),
     );
   }
-  const completed = await commitChecks.get(id);
+  const status = await commitChecks.get(id);
   // Only a finished commit is final. One still running (or unreachable) may
   // finish later in this session, so the next opener asks again.
-  if (!completed) {
+  if (status !== "completed") {
+    if (status === "deferred") deferredCommitId = id;
     commitChecks.delete(id);
     return true;
   }
@@ -1027,10 +1040,12 @@ async function _offerLoosePictures() {
   // On desktop the startup screen may have read this very folder already,
   // alongside the runtime download. Resuming that read is the whole point of
   // doing it there: the wizard opens on its questions instead of on a second
-  // progress bar over an empty grid.
+  // progress bar over an empty grid. A read that found no pictures (a new,
+  // empty folder, or a read stopped early) falls through to the inspect, which
+  // decides the same way it does when nothing was parked.
   const parked = await takeParkedFolderRead();
-  if (parked?.result && _samePath(parked.path, path)) {
-    mappingStore.setRootPictureCount(parked.result.picture_count ?? 0);
+  if (parked?.result?.picture_count > 0 && _samePath(parked.path, path)) {
+    mappingStore.setRootPictureCount(parked.result.picture_count);
     autoOpenedPendingMapping = true;
     openFolderMappingWizard({
       path,
@@ -1381,6 +1396,10 @@ async function projectSaved(newProjectId) {
 
 async function projectDeleted(deletedId) {
   closeProjectEditor();
+  // The server refreshed the smart sets the project scoped. The set list can
+  // already have been read again without the project by the time the delete
+  // returns, so it cannot say which sets those were: read the grid always.
+  reloadGridForSmartMembers();
   if (Number(selectedProjectId.value) === Number(deletedId)) chooseScope("any");
   await fetchProjects();
   await fetchCharacters();
@@ -1388,12 +1407,14 @@ async function projectDeleted(deletedId) {
 }
 
 async function deleteProjectById(project) {
-  if (
-    !window.confirm(
-      `Delete project "${project.name}"? Its people, sets and pictures stay in the library; its attachments are deleted.`,
-    )
-  )
-    return;
+  const ok = await confirm({
+    title: "Delete this project?",
+    message: `“${project.name}” goes, with its attachments. Its people, sets and pictures stay in the library.`,
+    loss: { count: 1, label: "project" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await deleteProject(project.id);
     await projectDeleted(project.id);
@@ -1788,12 +1809,17 @@ function openSetEditor(set = null) {
 function closeSetEditor() {
   setEditorOpen.value = false;
   setEditorSet.value = null;
+  setFromFolderRow = null;
 }
 
 // A new set opens, as a new project does. After the list has it: selectSet
 // reads the set's project off the list, and inside a project a set read as in
 // none filters the grid to UNASSIGNED.
 async function openCreatedSet(created) {
+  // Read before the first await: the editor's `close` follows `saved`.
+  const folderRow = setFromFolderRow;
+  setFromFolderRow = null;
+  if (folderRow) await fillFromFolder(folderRow, "set", created);
   await fetchPictureSets();
   selectSet(created.id, created.name);
 }
@@ -2025,10 +2051,16 @@ async function deleteCharactersByIds(ids) {
   const charName = single
     ? characters.value.find((c) => Number(c.id) === ids[0])?.name
     : null;
-  const msg = single
-    ? `Delete character "${charName}"?`
-    : `Delete ${ids.length} characters?`;
-  if (!window.confirm(msg)) return;
+  const ok = await confirm({
+    title: single ? "Delete this person?" : "Delete these people?",
+    message: single
+      ? `“${charName}” goes. Their pictures stay in the library, no longer theirs.`
+      : "Their pictures stay in the library, no longer theirs.",
+    loss: { count: ids.length, label: single ? "person" : "people" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
   const viewed = new Set(selectedCharacterIdSet.value);
   viewed.add(Number(selectionStore.selectedCharacter));
   const { deleted, failure } = await settleDeletes(ids, apiDeleteCharacter);
@@ -2109,10 +2141,17 @@ async function deleteSetsByIds(ids) {
   const stops = runs
     ? ` This stops ${runs} sheet ${runs === 1 ? "run" : "runs"}; the sheets drawn so far stay in the Scrapheap.`
     : "";
-  const msg = single
-    ? `Delete picture set "${setName}"? This will unassign all their images.${stops}`
-    : `Delete ${normalizedIds.length} picture sets? This will unassign all their images.${stops}`;
-  if (!window.confirm(msg)) return;
+  const ok = await confirm({
+    title: single ? "Delete this set?" : "Delete these sets?",
+    message:
+      (single
+        ? `“${setName}” goes. Its pictures stay in the library.`
+        : "Their pictures stay in the library.") + stops,
+    loss: { count: normalizedIds.length, label: single ? "set" : "sets" },
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
 
   const { deleted, failure } = await settleDeletes(
     normalizedIds,
@@ -2284,6 +2323,12 @@ function findDuplicatesIn(type, item) {
 }
 
 function openSidebarCtxMenu(type, item, event) {
+  const target = event?.currentTarget;
+  sidebarCtxReturnTo = [
+    target,
+    target?.querySelector?.(":scope > button"),
+    document.activeElement,
+  ].filter((el) => el instanceof HTMLElement && el !== document.body);
   // Warm the duplicate count for the object under the cursor, so the menu's
   // "Find duplicates in..." row can carry a number rather than open a queue
   // that turns out to be empty. A scoped count reuses cached hashes and is
@@ -2384,9 +2429,24 @@ function openSidebarCtxMenu(type, item, event) {
 }
 
 function closeSidebarCtxMenu() {
+  const returnTo = sidebarCtxReturnTo;
+  sidebarCtxReturnTo = [];
+  const active = document.activeElement;
+  // Focus an item moved elsewhere on purpose (an inline rename) stays there.
+  const focusInMenu =
+    !active ||
+    active === document.body ||
+    !!sidebarCtxMenuEl.value?.contains(active) ||
+    !!active.closest(".sidebar-ctx-appearance-panel");
   sidebarCtxVisible.value = false;
   setCtxIconMenuOpen.value = false;
   setCtxColorMenuOpen.value = false;
+  if (!focusInMenu) return;
+  for (const el of returnTo) {
+    if (!el.isConnected) continue;
+    el.focus({ preventScroll: true });
+    if (document.activeElement === el) return;
+  }
 }
 
 // The Menu key and Shift+F10 on a focused review row: its menu, anchored to
@@ -2556,11 +2616,21 @@ async function toggleSetLock(set) {
   if (!set?.id) return;
   try {
     await patchPictureSet(set.id, { locked: !set.locked });
+    // An unlocked smart set follows its filter again.
+    if (set.smart && set.locked) reloadGridForSmartMembers();
     refreshSidebar();
     lockedSetsStore.fetch();
   } catch (e) {
     console.error("Failed to toggle set lock", e);
   }
+}
+
+// A smart set's members change on the server when this tab resets it, unlocks
+// it or changes its projects (#2148). The change events name this tab, so the
+// grid takes them for the echo of an edit it already made and keeps its cards.
+// It made none, so it reads the view again.
+function reloadGridForSmartMembers() {
+  gridStore.refreshGridVersion();
 }
 
 // Reset to automatic (#2148): a smart set drops the owner's own additions and
@@ -2570,6 +2640,7 @@ async function resetSmartSet(set) {
   if (!set?.id) return;
   try {
     await patchPictureSet(set.id, { smart_reset: true });
+    reloadGridForSmartMembers();
     refreshSidebar();
   } catch (e) {
     console.error("Failed to reset smart set", set.id, e);
@@ -3201,7 +3272,12 @@ function folderRowCount(row) {
 }
 
 function folderRowActive(row) {
-  if (row.kind === "folder" || !selectionOwnsHighlight.value) return false;
+  if (row.kind === "folder")
+    return (
+      selectionStore.selectedFolderFilter?.pathPrefix ===
+      folderSubtreePrefix(row.path)
+    );
+  if (!selectionOwnsHighlight.value) return false;
   const placed = row.kind === "project" || row.kind === "global" ? null : row.entity;
   if (!branchIsScope(row.projectId, placed)) return false;
   if (row.kind === "project" || row.kind === "global")
@@ -3215,7 +3291,8 @@ function folderRowActive(row) {
 
 // A row opens what the folder names, not the folder: a project or Global its
 // branch, a person inside the nearest project, a set whole. The owner's own
-// folder names nothing, so it only opens and closes.
+// folder names nothing, so it opens its pictures, sub-folders included, the
+// way a set would (#3830); its chevron opens and closes it.
 function openFolderRow(row, event = null) {
   if (row.kind === "project" || row.kind === "global") {
     openProjectBranch(row.projectId);
@@ -3229,8 +3306,12 @@ function openFolderRow(row, event = null) {
     );
   } else if (row.kind === "set") {
     openSetRow(row.entity, event);
-  } else if (row.childCount) {
-    toggleTreeKey(row.key);
+  } else {
+    clearFolderSelection();
+    emit("select-folder", {
+      pathPrefix: folderSubtreePrefix(row.path),
+      label: row.name,
+    });
   }
 }
 
@@ -3267,6 +3348,52 @@ async function openFolderInFileManager(row) {
           ? `Nothing is filed in “${row.name}” any more.`
           : "Couldn't open that folder - the machine running PixlStash has no desktop file manager.",
       { key: "sidebar-open-folder" },
+    );
+  }
+}
+
+// A plain folder's menu (#3831): a new set or person named after the folder,
+// filled with every picture filed in it and below it, the row's count.
+let setFromFolderRow = null;
+
+function createSetFromFolder(row) {
+  createSet(row.projectId ?? undefined);
+  setEditorSet.value = { ...setEditorSet.value, name: row.name };
+  setFromFolderRow = row;
+}
+
+function createCharacterFromFolder(row) {
+  createCharacter(row.projectId ?? undefined, async (saved) => {
+    await fillFromFolder(row, "character", saved);
+    selectCharacter(saved.id, saved.name);
+  });
+  characterEditorCharacter.value = {
+    ...characterEditorCharacter.value,
+    name: row.name,
+  };
+}
+
+async function fillFromFolder(row, kind, entity) {
+  try {
+    const { picture_ids: ids = [] } = await listLibraryFolderPictures(row.path);
+    if (ids.length && kind === "set") await bulkAddPicturesToSet(entity.id, ids);
+    else if (ids.length) await addCharacterFaces(entity.id, ids);
+    noticeStore.success(
+      `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”.`,
+      { key: "sidebar-folder-fill" },
+    );
+    if (kind === "character") {
+      await fetchSidebarData();
+      await fetchCharacterThumbnail(entity.id);
+    }
+  } catch (err) {
+    console.error(
+      `Failed to fill ${kind} ${entity.id} from the folder ${row.path}`,
+      err,
+    );
+    noticeStore.error(
+      `Created ${entity.name}, but couldn't add the pictures from “${row.name}”. ${errorDetail(err)}`,
+      { key: "sidebar-folder-fill" },
     );
   }
 }
@@ -3313,7 +3440,9 @@ function matchCountLabel(n) {
 
 function onFindKeydown(event) {
   if (event.key === "Escape") {
-    if (!findQuery.value) return;
+    // An input method's Escape cancels its composition, which `findQuery`
+    // does not hold yet, so it stops here even when the field reads empty.
+    if (!findQuery.value && !isImeKey(event)) return;
     event.preventDefault();
     event.stopPropagation();
     if (isImeKey(event)) return;
@@ -3409,19 +3538,22 @@ function folderNodeItems(node) {
       row.path.startsWith(below) && (row.kind === "character" || row.kind === "set"),
   );
   return [
-    node.row.kind !== "folder"
-      ? {
-          key: "all",
-          label: `All of ${node.label}`,
-          icon: "mdi-image-multiple-outline",
-          run: () => openFolderRow(node.row),
-        }
-      : {
-          key: "open",
-          label: "Open in file manager",
-          icon: "mdi-folder-open-outline",
-          run: () => openFolderInFileManager(node.row),
-        },
+    {
+      key: "all",
+      label: `All of ${node.label}`,
+      icon: "mdi-image-multiple-outline",
+      run: () => openFolderRow(node.row),
+    },
+    ...(node.row.kind === "folder"
+      ? [
+          {
+            key: "open",
+            label: "Open in file manager",
+            icon: "mdi-folder-open-outline",
+            run: () => openFolderInFileManager(node.row),
+          },
+        ]
+      : []),
     ...(kids.length ? [{ key: "sep", sep: true }] : []),
     ...kids.map((row) => ({
       key: row.key,
@@ -4313,6 +4445,12 @@ async function onCharacterDrop(characterId, event) {
   ) {
     // Our own drag-out dropped back: the window-level handler says so.
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
+    // Thread the drop target into the staging session so the backend associates
+    // every imported picture with this character on commit (no client results[]).
+    // Read before the walk, which another project can be opened during.
+    const options = { characterId };
+    if (selectedProjectId.value != null)
+      options.projectId = selectedProjectId.value;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
       {
@@ -4327,11 +4465,6 @@ async function onCharacterDrop(characterId, event) {
     // The window's handler puts the model files on the shelf.
     const pictures = files.filter((file) => !isModelFile(file));
     if (!pictures.length) return;
-    // Thread the drop target into the staging session so the backend associates
-    // every imported picture with this character on commit (no client results[]).
-    const options = { characterId };
-    if (selectedProjectId.value != null)
-      options.projectId = selectedProjectId.value;
     imageImporterRef.value?.startImport(pictures, options);
     return;
   }
@@ -4784,6 +4917,8 @@ async function toggleSetProjectMembership(setId) {
   const membershipPatch = toggleEntityProjectPatch(set, menuProjectId.value);
   try {
     await patchPictureSet(setId, membershipPatch);
+    // A set's projects scope a smart set's filter.
+    if (set.smart) reloadGridForSmartMembers();
     const idx = pictureSets.value.findIndex((s) => s.id === setId);
     if (idx !== -1) {
       pictureSets.value[idx] = withEntityProjectIds(
@@ -5824,7 +5959,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(char.name.charAt(0).toUpperCase() + char.name.slice(1))]" :key="0"
+                              ><template v-for="(part, i) in [findParts(char.name.charAt(0).toUpperCase() + char.name.slice(1))]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -5998,7 +6133,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(row.set.name)]" :key="0"
+                              ><template v-for="(part, i) in [findParts(row.set.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6287,7 +6422,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(row.set.name)]" :key="0"
+                              ><template v-for="(part, i) in [findParts(row.set.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6496,7 +6631,7 @@ defineExpose({
               </span>
               <span class="sidebar-list-label">
                 <span class="sidebar-list-label-text"
-                  ><template v-for="part in [findParts(row.name)]" :key="0"
+                  ><template v-for="(part, i) in [findParts(row.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6792,7 +6927,31 @@ defineExpose({
           <v-icon class="ctx-icon">mdi-folder-open-outline</v-icon>
           Open in file manager
         </button>
-        <div v-if="sidebarCtxFolderRow.depth > 0 || sidebarCtxFolderRow.kind === 'project'" class="ctx-sep"></div>
+        <template v-if="sidebarCtxFolderRow.kind === 'folder'">
+          <button
+            class="ctx-item"
+            data-testid="ctx-folder-create-set"
+            @click="
+              createSetFromFolder(sidebarCtxFolderRow);
+              closeSidebarCtxMenu();
+            "
+          >
+            <v-icon class="ctx-icon">mdi-image-album</v-icon>
+            Create set from folder…
+          </button>
+          <button
+            class="ctx-item"
+            data-testid="ctx-folder-create-person"
+            @click="
+              createCharacterFromFolder(sidebarCtxFolderRow);
+              closeSidebarCtxMenu();
+            "
+          >
+            <v-icon class="ctx-icon">mdi-account-plus-outline</v-icon>
+            Create person from folder…
+          </button>
+        </template>
+        <div v-if="sidebarCtxFolderRow.kind !== 'folder' && (sidebarCtxFolderRow.depth > 0 || sidebarCtxFolderRow.kind === 'project')" class="ctx-sep"></div>
       </template>
       <div v-if="isReadOnly && !sidebarCtxEmpty" class="ctx-readonly-header">
         <span class="ctx-readonly-pill">
@@ -7613,7 +7772,7 @@ defineExpose({
           "
         >
           <v-icon class="ctx-icon">mdi-map-marker-outline</v-icon>
-          <span data-guide="studio.location-sheets">Draw location sheets…</span>
+          <span data-guide="studio.location-sheets">Create location…</span>
         </button>
         <button
           class="ctx-item"

@@ -1,6 +1,6 @@
 [project]
 name = "pixlstash"
-version = "2.1.0.dev.4"
+version = "2.1.1"
 description = "Image library for photographers and creators, with local AI tagging, search, ComfyUI workflows, editing and LoRA training"
 readme = "README.md"
 license = "GPL-3.0-only AND MIT"
@@ -36,6 +36,10 @@ dependencies = [
     # Hard floor: route_inventory.py needs fastapi.routing.iter_route_contexts,
     # added in 0.138.0. Below that the server fails to import at startup.
     "fastapi>=0.138.0",
+    # Floor: RequestBodyLimitMiddleware, which holds every request body to the
+    # server-wide limit (routes/_helpers.py), first ships in 1.6.0. FastAPI's
+    # own range still allows older.
+    "starlette>=1.6.0",
     # Ceiling: opentelemetry-api 1.46.0 made get_logger's arguments after the
     # name keyword-only, and FastAPI 0.165.1 still passes them by position, so
     # every request fails. Lift it once a FastAPI release calls it by keyword.
@@ -60,9 +64,14 @@ dependencies = [
     "send2trash>=2.1.0",
     "tomli>=2.4.0",
     "colorlog>=6.10.1",
-    "python-multipart>=0.0.22",
+    # Starlette parses every form body with python-multipart. Releases before
+    # 0.0.31 have published advisories, among them GHSA-pp6c-gr5w-3c5g
+    # (unbounded part headers) and GHSA-5rvq-cxj2-64vf (quadratic parsing of
+    # urlencoded bodies).
+    "python-multipart>=0.0.31",
     "onnxruntime>=1.24.3",
-    "requests>=2.32.5",
+    # 2.33.0 is the first release outside GHSA-gc5v-m9x4-r6x2.
+    "requests>=2.33.0",
     # requests accepts urllib3 releases older than 2.8.0. Body reads
     # (`iter_content`) go through urllib3's chunked reader, and 2.8.0 is the
     # first release outside GHSA-vxq7-64xx-v4gw (an unbounded chunk-size line)
@@ -70,18 +79,28 @@ dependencies = [
     "urllib3>=2.8.0,<3",
     "accelerate~=1.15",
     "transformers~=5.12",
+    # Ceiling: 1.16.3 needs click 8.4, and click is held at 8.1 below. Without
+    # this line pip has to find that out by trying releases one by one, and the
+    # pip that Python 3.11 and 3.12 ship (24.0, 25.0.1) gives up with
+    # ResolutionImpossible. Lift it together with the click limit.
+    "huggingface_hub>=1.5.0,<1.16.3",
     "bitsandbytes>=0.44.0",
     "torch~=2.12",
     "torchvision~=0.27",
     "insightface>=0.7.3",
     "rapidfuzz>=3.14.3",
     "tqdm>=4.67.3",
-    "sentence_transformers~=5.2",
-    "pillow-heif>=1.3.0",
+    # Before 5.6.0 a model loaded from a local folder could run Python code
+    # from that folder with trust_remote_code off (GHSA-jhr6-gm9c-rqjv).
+    "sentence_transformers~=5.6",
+    # Releases before 1.4.0 bundle libheif 1.21.2, whose decoder has a heap
+    # overflow (CVE-2026-32741); 1.9.0 also fixes later crashes on open.
+    "pillow-heif>=1.9.0",
     "sqlmodel>=0.0.45",  # UTCDateTime: every datetime column reads and writes aware UTC
     "alembic>=1.18.4",
     "cryptography>=50.0.0",
-    "passlib>=1.7.4",
+    # Ceiling: password hashing is tested with passlib 1.7.4 and bcrypt 3.2.2.
+    "passlib>=1.7.4,<1.8",
     "bcrypt>=3.2.2,<4.0.0",
     "nvidia-ml-py>=13.590.48",
     "piexif>=1.1.3",

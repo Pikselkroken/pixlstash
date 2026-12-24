@@ -13,9 +13,10 @@ except ImportError:  # POSIX
     msvcrt = None
 
 from pixlstash.database import DBPriority
+from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import Tag
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -33,14 +34,20 @@ from pixlstash.utils.path_utils import (
 )
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.stacking import (
-    assign_picture_to_stack,
     get_or_create_stack_for_picture,
     parse_stack_tags_from_filename,
     parse_workflow_tag_from_filename,
+    place_at_stack_front,
 )
+from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
+from pixlstash.services.library_settings_service import (
+    CaptionReadPlan,
+    caption_read_plan,
+)
+from pixlstash.services.portable_identity import _fsync_file_and_parent
 from pixlstash.tasks.base_task import BaseTask
-from pixlstash.trusted_sqlite import _win32
+from pixlstash.utils.win32_api import win32
 
 
 logger = get_logger(__name__)
@@ -99,7 +106,7 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
     where a link there leads, and the path it resolves to and the file it is
     are checked before the delete goes through that same handle.
     """
-    api = _win32()
+    api = win32()
     handle = api.CreateFileW(
         file_path,
         _DELETE | _FILE_READ_ATTRIBUTES,
@@ -202,19 +209,19 @@ class WatchFolderImportTask(BaseTask):
         except BaseException:
             # The finder offers the batch again, and each retry would write
             # another copy, which the library scan then indexes as a picture.
-            self._remove_unsaved_copies()
+            unsaved, self._unsaved = self._unsaved, []
+            self._remove_unsaved_copies(unsaved)
             raise
 
-    def _remove_unsaved_copies(self) -> None:
-        """Remove the library files and thumbnails of the pictures not saved.
+    def _remove_unsaved_copies(self, unsaved: list[Picture]) -> None:
+        """Remove the library files and thumbnails of *unsaved*, pictures not saved.
 
-        A batch slower than the library scan's settle window can have a copy
-        indexed by that scan before the save fails. That copy is the scan's
+        An import slower than the library scan's settle window can have a copy
+        indexed by that scan before the import fails. That copy is the scan's
         picture now, and the retry finds it by its hash, so it stays. A file
         that will not go is logged, so the error that stopped the import is
         the one raised.
         """
-        unsaved, self._unsaved = self._unsaved, []
         if not unsaved:
             return
 
@@ -246,7 +253,7 @@ class WatchFolderImportTask(BaseTask):
             if pic.file_path in indexed:
                 logger.warning(
                     "Keeping %s, written for watched file %s: the library scan "
-                    "indexed it before the save failed",
+                    "indexed it before its import failed",
                     copy,
                     pic.original_file_name,
                 )
@@ -280,6 +287,18 @@ class WatchFolderImportTask(BaseTask):
         # They are saved after the loop, so the library lookup below cannot
         # see them.
         pass_full_shas: dict[str, str] = {}
+        # Library-file full hashes the lookup below had to read, stored after
+        # the loop so the next scan of a kept file need not read them again.
+        learned: import_dedup_service.LearnedShas = {}
+        # The library's caption switches decide whether a sidecar beside a
+        # watched file is read at all (`CaptionReadPlan`). Read once a pass,
+        # at the first picture that gets that far.
+        plans: list[CaptionReadPlan] = []
+
+        def caption_plan() -> CaptionReadPlan:
+            if not plans:
+                plans.append(caption_read_plan(self._db))
+            return plans[0]
 
         for index, candidate in enumerate(self._candidate_files):
             if self._stop_event.is_set():
@@ -348,7 +367,14 @@ class WatchFolderImportTask(BaseTask):
                 continue
             with source:
                 try:
-                    pixel_sha = ImageUtils.calculate_hash_from_file(source, file_path)
+                    image_bytes = source.read()
+                    pixel_sha = ImageUtils.calculate_hash_from_bytes(
+                        image_bytes, file_path
+                    )
+                    # The sampled hash leaves most of a large file unread, so a
+                    # file is a copy of another only when their full hashes agree.
+                    size_bytes = len(image_bytes)
+                    full_sha = ImageUtils.calculate_full_hash_from_bytes(image_bytes)
                 except Exception as exc:
                     logger.warning(
                         "Failed to hash watched file %s: %s (will retry on next scan)",
@@ -359,13 +385,17 @@ class WatchFolderImportTask(BaseTask):
                     self._processed_count += 1
                     continue
 
-                def find_existing(session: Session, hash_value: str):
-                    return session.exec(
-                        select(Picture).where(Picture.pixel_sha == hash_value)
-                    ).first()
-
-                existing = self._db.run_task(find_existing, pixel_sha)
-                if existing:
+                candidates = self._db.run_task(
+                    import_dedup_service.load_match_candidates_in_session,
+                    [(pixel_sha, size_bytes)],
+                )
+                existing = import_dedup_service.confirmed_match(
+                    candidates,
+                    (pixel_sha, size_bytes, full_sha),
+                    self._db.image_root,
+                    learned,
+                )
+                if existing is not None:
                     logger.info(
                         "Not importing watched file %s: the library already has it "
                         "as picture %s",
@@ -375,13 +405,37 @@ class WatchFolderImportTask(BaseTask):
                     self._processed_count += 1
                     continue
 
+                def in_deleted_file_log(session: Session, hash_value: str) -> bool:
+                    # The finder remembers the files it handed over only while the
+                    # server runs, so the ledger is what keeps a kept source of a
+                    # picture deleted forever out after a restart. The missing-file
+                    # purge writes the ledger too, for a picture whose file went
+                    # missing.
+                    deleted = session.exec(
+                        select(DeletedFileLog.id).where(
+                            DeletedFileLog.pixel_sha == hash_value
+                        )
+                    ).first()
+                    return deleted is not None
+
+                # A folder that deletes after import removes each file it takes,
+                # so a file there is one put in on purpose, and it is imported.
+                if not bool(
+                    candidate.get("delete_after_import", False)
+                ) and self._db.run_task(in_deleted_file_log, pixel_sha):
+                    logger.info(
+                        "Not importing watched file %s: its sampled hash matches "
+                        "a picture removed from the library, either deleted "
+                        "forever or dropped when its file went missing",
+                        file_path,
+                    )
+                    self._processed_count += 1
+                    continue
+
+                # A copy written but not yet in self._unsaved, which nothing else
+                # removes if this file's import fails.
+                unlisted = None
                 try:
-                    # The sampled hash leaves most of a large file unread, so two
-                    # new files are the same picture only when their full hashes
-                    # agree.
-                    source.seek(0)
-                    image_bytes = source.read()
-                    full_sha = ImageUtils.calculate_full_hash_from_bytes(image_bytes)
                     if full_sha in pass_full_shas:
                         logger.info(
                             "Not importing watched file %s: it is a copy of %s, "
@@ -395,7 +449,7 @@ class WatchFolderImportTask(BaseTask):
                     ) or datetime.fromtimestamp(
                         os.fstat(source.fileno()).st_mtime, tz=timezone.utc
                     )
-                    pic = ImageUtils.create_picture_from_bytes(
+                    pic = unlisted = ImageUtils.create_picture_from_bytes(
                         image_root_path=self._db.image_root,
                         image_bytes=image_bytes,
                         pixel_sha=pixel_sha,
@@ -413,13 +467,24 @@ class WatchFolderImportTask(BaseTask):
                     if isinstance(import_source_folder, str) and import_source_folder:
                         pic.import_source_folder = import_source_folder
 
-                    # Detect tags + description sidecars next to the source image.
-                    # Import folders have no per-folder suffix config, so probe the
-                    # known conventions; any tags are stashed on the row for the
-                    # inserter below.
-                    attach_sidecars(pic, file_path, folder, resolved=True)
+                    # Detect tags + description sidecars next to the source image,
+                    # the kinds the library reads; any tags are stashed on the row
+                    # for the inserter below. A watch folder has no suffix config
+                    # of its own, so it reads by the library's: with a suffix
+                    # stored (``_tags.txt``) a ComfyUI prompt ``img.txt`` is not
+                    # read as tags; with none, the known conventions are probed.
+                    plan = caption_plan()
+                    attach_sidecars(
+                        pic,
+                        file_path,
+                        folder,
+                        plan.tags_suffixes,
+                        plan.description_suffixes,
+                        resolved=True,
+                    )
 
                     self._unsaved.append(pic)
+                    unlisted = None
                     pass_full_shas[full_sha] = file_path
 
                     # A manual workflow's run tags its output's name (#1688).
@@ -431,8 +496,26 @@ class WatchFolderImportTask(BaseTask):
                     if bool(candidate.get("delete_after_import", False)):
                         opened = os.fstat(source.fileno())
                         delete_paths.append(
-                            (file_path, folder, (opened.st_dev, opened.st_ino))
+                            (
+                                file_path,
+                                folder,
+                                (opened.st_dev, opened.st_ino),
+                                ImageUtils.resolve_picture_path(
+                                    self._db.image_root, pic.file_path
+                                ),
+                            )
                         )
+                except ValueError as exc:
+                    # The file's content: not a picture, past the pixel limit or
+                    # a video with no readable frame. Reading it again gives the
+                    # same answer, so the finder keeps its signature and offers
+                    # it again only once the file changes or the server restarts.
+                    logger.warning(
+                        "Not importing watched file %s: %s (tried again when the "
+                        "file changes)",
+                        file_path,
+                        exc,
+                    )
                 except Exception as exc:
                     logger.warning(
                         "Failed to import watched file %s: %s (will retry on next scan)",
@@ -440,27 +523,46 @@ class WatchFolderImportTask(BaseTask):
                         exc,
                     )
                     failed_paths.append(file_path)
+                    if unlisted is not None:
+                        self._remove_unsaved_copies([unlisted])
                 finally:
                     self._processed_count += 1
+
+        import_dedup_service.save_full_shas(self._db, learned)
 
         changed = []
         imported_ids = []
         if self._unsaved:
+            # Read before the write: the inserter runs on the writer thread.
+            plan = caption_plan()
 
             def insert_pictures(session: Session, pictures: list[Picture]):
-                session.add_all(pictures)
-                session.flush()
+                # A file the library scan indexed while this batch was still
+                # copying keeps the scan's row.
+                fresh = import_dedup_service.insert_or_adopt_in_session(
+                    session, pictures
+                )
+                for pic in fresh:
+                    for tag_str in plan.tags_to_write(
+                        getattr(pic, "_sidecar_tags", None)
+                    ):
+                        session.add(Tag(picture_id=pic.id, tag=tag_str))
+                fresh_ids = {id(pic) for pic in fresh}
                 for pic in pictures:
                     sidecar_tags = getattr(pic, "_sidecar_tags", None)
-                    if sidecar_tags and pic.id is not None:
-                        for tag_str in sidecar_tags:
-                            session.add(Tag(picture_id=pic.id, tag=tag_str))
-                    else:
-                        session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
+                    if sidecar_tags and id(pic) not in fresh_ids:
+                        # Adopted: the scan's row could not see the sidecar,
+                        # which stays in the watch folder.
+                        import_dedup_service.add_caption_tags(
+                            session,
+                            pic.id,
+                            sidecar_tags,
+                            keep_pending=plan.tagger_adds_to_captions,
+                        )
                 session.commit()
                 # Saved: a failure from here on must not remove their files.
                 self._unsaved = []
-                for pic in pictures:
+                for pic in fresh:
                     session.refresh(pic)
                 return pictures
 
@@ -473,22 +575,21 @@ class WatchFolderImportTask(BaseTask):
             if stack_assignments:
 
                 def apply_stack_assignments(session: Session, assignments: list[tuple]):
+                    # Tagged files are a run's edits: they lead their stack, in
+                    # the order they were found, as the run's own import does.
+                    by_stack: dict[int, list[int]] = {}
                     for pic, stack_id, source_id in assignments:
                         if pic.id is None:
                             continue
-                        if stack_id:
-                            assign_picture_to_stack(session, pic.id, stack_id)
-                            continue
-                        if source_id:
-                            resolved_stack_id = get_or_create_stack_for_picture(
+                        if not stack_id and source_id:
+                            stack_id = get_or_create_stack_for_picture(
                                 session, source_id
                             )
-                            if resolved_stack_id:
-                                assign_picture_to_stack(
-                                    session,
-                                    pic.id,
-                                    resolved_stack_id,
-                                )
+                        if stack_id:
+                            by_stack.setdefault(stack_id, []).append(pic.id)
+                    for stack_id, picture_ids in by_stack.items():
+                        place_at_stack_front(session, stack_id, picture_ids)
+                    session.commit()
 
                 self._db.run_task(
                     apply_stack_assignments,
@@ -505,7 +606,7 @@ class WatchFolderImportTask(BaseTask):
             logger.info("Added %d new pictures from watch folders.", len(imported_ids))
 
             if delete_paths:
-                for file_path, folder, imported in delete_paths:
+                for file_path, folder, imported, copy in delete_paths:
                     # The batch's files are removed once all of it is in, and
                     # by then the watch folder or a folder in it can be a link.
                     file_folder = os.path.dirname(file_path)
@@ -519,6 +620,9 @@ class WatchFolderImportTask(BaseTask):
                         )
                         continue
                     try:
+                        # The library copy may still be only in the page
+                        # cache, and a power cut then would lose both copies.
+                        _fsync_file_and_parent(copy)
                         _remove_within(file_path, folder, imported)
                     except Exception as exc:
                         logger.warning(
