@@ -447,7 +447,11 @@ def _rotate(
     half = head_dim // 2
     first_half = g.op("Slice", patches, g.ints(0), g.ints(half), last)
     second_half = g.op("Slice", patches, g.ints(half), g.ints(head_dim), last)
-    rotated = g.op("Concat", g.op("Neg", second_half), first_half, axis=-1)
+    # A multiply by -1, not Neg: CoreML has no Neg, so each one went back to
+    # the CPU and split the graph into 13 Core ML models. For floats the two
+    # give the same bits.
+    flipped = g.op("Mul", second_half, g.const(np.float32(-1.0)))
+    rotated = g.op("Concat", flipped, first_half, axis=-1)
     turned = g.op("Add", g.op("Mul", patches, cos), g.op("Mul", rotated, sin))
     return g.op("Concat", head, turned, axis=2)
 

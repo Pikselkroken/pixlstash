@@ -177,6 +177,16 @@ def test_dinov3_tagger_logits_and_tokens_match_pytorch(reference):
         )
 
 
+def test_dinov3_tagger_has_no_node_coreml_leaves_on_the_cpu(reference):
+    """CoreML has no Neg. Each one in the rotary step went back to the CPU and
+    split the tagger into 13 Core ML models, which a Mac loads on every start.
+    """
+    case, tensors = _dinov3(reference)
+    model = dinov3.build_dinov3_tagger(case["config"], tensors)
+
+    assert "Neg" not in {node.op_type for node in model.graph.node}
+
+
 def test_dinov3_tagger_gradcam_matches_autograd(reference):
     """The closed-form gradient gives the map PyTorch's backward pass gave."""
     case, tensors = _dinov3(reference)
