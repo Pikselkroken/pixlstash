@@ -16,6 +16,7 @@ from starlette.routing import compile_path
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.db_models import (
     Character,
@@ -157,11 +158,14 @@ def check_search_upload_count(files: Sequence) -> None:
 def open_search_image(
     raw_bytes: bytes, idx: int, pixels_used: int
 ) -> tuple[Image.Image, int]:
-    """Decode one uploaded search image to RGB, after its pixel count is checked.
+    """Decode one uploaded search image to upright RGB, after its pixel count is
+    checked.
 
     The size is read from the header before any pixel is decoded, so an image
-    over budget is refused without being inflated. Returns the RGB image and the
-    request's running pixel total including this image.
+    over budget is refused without being inflated. The image is turned by its
+    EXIF orientation, as the library's pictures are when they are embedded.
+    Returns the RGB image and the request's running pixel total including this
+    image.
     """
     try:
         probe = Image.open(BytesIO(raw_bytes))
@@ -211,7 +215,8 @@ def open_search_image(
             status_code=400,
             detail=f"File {idx + 1}: could not decode uploaded image.",
         ) from exc
-    return rgb, pixels_used + pixels
+    # convert keeps the EXIF block, and Pillow turns a TIFF as it loads it.
+    return exif_transposed(rgb), pixels_used + pixels
 
 
 # The three search routes, by their path under the API prefix.
