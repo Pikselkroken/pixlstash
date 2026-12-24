@@ -1086,6 +1086,18 @@ def test_a_gif_whose_frames_last_different_times_is_tagged_from_all_three(
     assert [round(_mean(frame)) for frame in picked] == shades
 
 
+def test_a_gif_whose_frames_declare_no_time_is_tagged_from_all_three(tmp_path):
+    """A frame that declares no time is shown for 100 ms, so the last of the
+    three starts at 200 ms, while the frame count over the reported rate says
+    the GIF is over after 180 ms."""
+    path = str(tmp_path / "undeclared.gif")
+    shades = [0, 100, 200]
+    frames = [Image.new("RGB", (32, 16), (s, s, s)) for s in shades]
+    frames[0].save(path, save_all=True, append_images=frames[1:], duration=0)
+    picked = VideoUtils.extract_representative_video_frames(path, count=3)
+    assert [round(_mean(frame)) for frame in picked] == shades
+
+
 class _Untimed:
     """A capture whose three frames all read back as 0 ms, as a stream
     without timestamps does."""

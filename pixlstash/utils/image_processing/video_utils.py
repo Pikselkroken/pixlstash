@@ -592,7 +592,11 @@ class VideoUtils:
 
     @staticmethod
     def frame_at(
-        cap: cv2.VideoCapture, file_path: str, target_ms: float
+        cap: cv2.VideoCapture,
+        file_path: str,
+        target_ms: float,
+        *,
+        to_the_end: bool = False,
     ) -> Optional[tuple]:
         """The frame on screen at *target_ms* into the clip, and its own time.
 
@@ -603,7 +607,8 @@ class VideoUtils:
         refuses a seek (logged with *file_path*): the capture then stays where
         it was, and the frame there is not the one asked for. A target past
         the last frame gives the last frame, and one before the first gives
-        the first, as a player clamps a seek to the clip.
+        the first, as a player clamps a seek to the clip. With *to_the_end*
+        the frames after the target are read too, and the last one is given.
 
         OpenCV's own seeks do not land there on a variable frame rate.
         ``CAP_PROP_POS_MSEC`` and ``CAP_PROP_POS_FRAMES`` both become a frame
@@ -669,7 +674,7 @@ class VideoUtils:
             return None
         while cap.grab():
             moment = VideoUtils._next_frame_time(cap, landed)
-            if moment > target_ms + _FRAME_TIME_EPSILON_MS:
+            if not to_the_end and moment > target_ms + _FRAME_TIME_EPSILON_MS:
                 break
             ok, later = cap.retrieve()
             if not ok or later is None:
@@ -719,10 +724,11 @@ class VideoUtils:
     ) -> Optional[tuple]:
         """The clip's last frame and its time, as ``frame_at`` gives them.
 
-        It is the frame on screen at the clip's reported length, its frame
-        count over its frame rate, which is at or after the last frame's
-        start. ``None``, with a warning, when the clip reports no length or
-        that frame cannot be read.
+        It is the last frame read from the clip's reported length on, its
+        frame count over its frame rate. The last frame can start later than
+        that: a GIF whose frames declare no time shows each for 100 ms, but
+        reports three of them as 180 ms. ``None``, with a warning, when the
+        clip reports no length or that frame cannot be read.
         """
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         fps = cap.get(cv2.CAP_PROP_FPS)
@@ -734,7 +740,9 @@ class VideoUtils:
                 fps,
             )
             return None
-        end = VideoUtils.frame_at(cap, file_path, first_ms + total * 1000.0 / fps)
+        end = VideoUtils.frame_at(
+            cap, file_path, first_ms + total * 1000.0 / fps, to_the_end=True
+        )
         if end is None:
             logger.warning(
                 "Could not read the last frame of %s (near %.0f ms); only its "
