@@ -43,9 +43,11 @@ export const MISSING_MODELS = "missing_models";
 /**
  * Where a missing model is not, from its `on_shelf` (sent only when true):
  * without it, in neither PixlStash nor ComfyUI; with it, on the shelf, but
- * this ComfyUI cannot load it from there.
+ * this ComfyUI cannot load it from there. `on_cloud` is sent, as false, only
+ * when the run goes to Comfy Cloud, which loads none of the owner's files.
  */
 export function missingModelWhere(model) {
+  if (model?.on_cloud === false) return "not on Comfy Cloud";
   return model?.on_shelf
     ? "on your model shelf, but this ComfyUI cannot load it from there"
     : "not in PixlStash or in ComfyUI";

@@ -429,8 +429,12 @@ def _failure(job: dict) -> tuple[str, list]:
         else "Comfy Cloud did not say why the run failed."
     )
     key = read_key()
-    if key and key in str(message):
+    if key and any(
+        key in str(said)
+        for said in (message, error.get("node_id"), error.get("class_type"))
+    ):
         message = "Comfy Cloud's reason is not shown: it has your API key in it."
+        error = {}
     return "error", [
         [
             "execution_error",

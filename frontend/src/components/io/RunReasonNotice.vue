@@ -23,7 +23,7 @@
             }}</template
           >
           <template v-if="file.reason"> — {{ file.reason }}</template>
-          <template v-if="file.folder">
+          <template v-if="file.folder && file.on_cloud !== false">
             , expected in <span class="rrn-mono">models/{{ file.folder }}</span>
           </template>
           <ModelDownloadButton v-if="file.downloadable" :file="file.file" />

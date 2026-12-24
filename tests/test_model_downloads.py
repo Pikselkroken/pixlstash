@@ -1,5 +1,6 @@
 """Model downloads: where they land, what is refused, and how they end."""
 
+import copy
 import gzip
 import hashlib
 import importlib.util
@@ -38,6 +39,7 @@ from pixlstash.services.workflow_run_service import (
     blocks_batch,
     bypass_missing_loras,
     judge,
+    repair,
     missing_digest_models,
 )
 from pixlstash.utils import reference_folder_validator
@@ -881,6 +883,16 @@ def test_a_lora_still_downloading_is_not_bypassed():
         "4": {"class_type": "KSampler", "inputs": {"model": ["3", 0]}},
     }
     _running("coming.safetensors", slot="lora")
+    # On Comfy Cloud the download lands where the run cannot load it, so that
+    # LoRA is left out like any other and nothing is waited for.
+    on_cloud = copy.deepcopy(graph)
+    reasons, _ = judge(on_cloud, object_info, None, downloads_help=False)
+    assert MODELS_DOWNLOADING not in [r.code for r in reasons]
+    repaired = repair(on_cloud, object_info, reasons, downloads_help=False)
+    assert [entry["file"] for entry in repaired["bypassed_loras"]] == [
+        "Coming.safetensors",
+        "gone.safetensors",
+    ]
     bypassed = bypass_missing_loras(graph, object_info)
     assert [entry["file"] for entry in bypassed] == ["gone.safetensors"]
     assert graph["4"]["inputs"]["model"] == ["2", 0]

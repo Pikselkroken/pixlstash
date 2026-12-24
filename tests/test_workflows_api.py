@@ -28615,6 +28615,16 @@ def test_a_run_loads_a_shelf_model_comfyui_lacks_off_the_shelf(shelf_loaders):
     if kind.downloadable:
         expected["downloadable"] = True
     assert missing() == [expected]
+
+    # Comfy Cloud has no use for a file on this computer: no download is
+    # offered, and one under way is not waited for.
+    with env.monkeypatch.context() as patched:
+        patched.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+        patched.setattr(
+            run_service, "running_download", lambda *_a, **_k: {"percent": 5}
+        )
+        on_cloud = {k: v for k, v in expected.items() if k != "downloadable"}
+        assert missing() == [{**on_cloud, "on_cloud": False}]
     env.info[kind.pack] = pack_loader
 
     # A ComfyUI that has the file loads it with its own loader.

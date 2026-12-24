@@ -983,7 +983,7 @@ Seven rules the client must not re-derive:
    already lists the pack or does not finish; `GET
    /api/v1/comfyui/node-packs/{id}` answers `{loaded}` for the wait while
    ComfyUI restarts, #2054),
-   `missing_models: {models: [{file, folder, sha256?, downloadable?, on_shelf?}]}` (read off the graph with
+   `missing_models: {models: [{file, folder, sha256?, downloadable?, on_shelf?, on_cloud?}]}` (read off the graph with
    the owner's model fixes applied; where a fix's replacement is missing too,
    `file` is the replacement and never the original it stands in for; `sha256`
    marks a model a ComfyUI-PixlStash loader names by digest alone and the shelf
@@ -995,6 +995,10 @@ Seven rules the client must not re-derive:
    this run cannot load from there; without it the model is in neither
    PixlStash nor ComfyUI, which the Run popup and the Workflow tab say in
    those words;
+   `on_cloud: false`, present only when the run goes to Comfy Cloud, means
+   Comfy Cloud does not have it, and the notice says that and names no folder.
+   No model is `downloadable` there and `models_downloading` is not answered,
+   because a download lands on the owner's computer;
    `downloadable: true`, present only when true, means `POST
    /api/v1/model-downloads {file}` can fetch it, which the Workflow tab and the
    Run popup offer as a download icon beside the name. The download's row is

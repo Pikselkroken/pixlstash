@@ -203,9 +203,11 @@ def test_a_key_spelled_with_escapes_is_not_quoted(cloud, caplog):
     assert KEY not in str(refused.value) + caplog.text
 
 
-def test_a_failed_runs_reason_never_repeats_the_key(cloud):
+@pytest.mark.parametrize("field", ["message", "class_type", "node_id"])
+def test_a_failed_runs_reason_never_repeats_the_key(cloud, field):
+    error = {"message": "auth", "class_type": "KSampler", "node_id": "3"}
     cloud.answers[("GET", "/api/v2/jobs/job-1")] = _job(
-        "failed", error={"message": f"auth {KEY}"}
+        "failed", error={**error, field: f"auth {KEY}"}
     )
     history, _ = comfy_cloud.history("job-1")
     assert history["job-1"]["status"]["status_str"] == "error"

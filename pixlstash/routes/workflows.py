@@ -201,6 +201,7 @@ from pixlstash.services.comfyui_service import (
     unfed_picture_loaders,
 )
 from pixlstash.services import (
+    comfy_cloud,
     comfyui_pack_service,
     face_passes,
     run_log,
@@ -2993,6 +2994,21 @@ def _mark_live_downloads(
         name = os.path.basename(str(entry["file"]).replace("\\", "/")).casefold()
         if name in sources:
             entry["downloadable"] = True
+
+
+def _mark_not_on_cloud(groups: list[RunGroup]) -> None:
+    """Mark ``on_cloud: false`` each model Comfy Cloud does not have.
+
+    Present only on Comfy Cloud: there the notice names it, and no folder of
+    the owner's to put the file in.
+    """
+    for group in groups:
+        for reason in group.reasons:
+            if reason.get("code") != run_service.MISSING_MODELS:
+                continue
+            for model in reason.get("models") or []:
+                if isinstance(model, dict):
+                    model["on_cloud"] = False
 
 
 # ComfyUI's model folder, as `missing_models` names it -> the shelf's kind of
@@ -8347,6 +8363,7 @@ def create_router(server) -> APIRouter:
                 recipe_loras = default_loras
         configured = bool(getattr(user, "comfyui_url", None))
         comfyui_url = _comfyui_url(user)
+        downloads_help = not comfy_cloud.is_cloud(comfyui_url)
         if extract:
             object_info, object_info_error = (
                 None,
@@ -8963,6 +8980,8 @@ def create_router(server) -> APIRouter:
                 "shelf_uuid": shelf_uuid(hub)
                 if _holds_class(graph, PIXLSTASH_CHECKPOINT_LOADER)
                 else None,
+                # Comfy Cloud cannot load what lands on this computer.
+                "downloads_help": downloads_help,
             }
             judged, preflight = run_service.judge(
                 graph,
@@ -8985,7 +9004,9 @@ def create_router(server) -> APIRouter:
                 # Held in a local and NOT put on the group here. What it says
                 # is "the run goes ahead with this changed", which is a lie on
                 # a group about to be refused for some other reason.
-                repaired = run_service.repair(graph, object_info, judged)
+                repaired = run_service.repair(
+                    graph, object_info, judged, downloads_help=downloads_help
+                )
                 if any(repaired.values()):
                     # Both halves: `_fill_inputs` reads this preflight, and it
                     # must describe the graph that will be submitted.
@@ -9191,7 +9212,10 @@ def create_router(server) -> APIRouter:
                     f"{MAX_RUNS_PER_REQUEST}."
                 ),
             )
-        _mark_live_downloads(planned, comfyui_url, object_info)
+        if downloads_help:
+            _mark_live_downloads(planned, comfyui_url, object_info)
+        else:
+            _mark_not_on_cloud(planned)
         # Every group, not only a blocked batch: the notice's wording without
         # the mark is "in neither PixlStash nor ComfyUI".
         _mark_shelf_copies(planned, _hub())

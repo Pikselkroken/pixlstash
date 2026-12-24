@@ -57,6 +57,16 @@ describe("a refusal", () => {
     expect(wrapper.text()).toContain("models/checkpoints");
   });
 
+  it("names no folder to put a file in when the run goes to Comfy Cloud", () => {
+    const wrapper = mountNotice({
+      ...reason,
+      models: [{ ...reason.models[0], on_shelf: true, on_cloud: false }],
+    });
+    expect(wrapper.text()).toContain("not on Comfy Cloud");
+    expect(wrapper.text()).not.toContain("models/checkpoints");
+    expect(wrapper.text()).not.toContain("model shelf");
+  });
+
   it("keeps the error rail and its glyph", () => {
     expect(rail(mountNotice(reason))).not.toContain("rrn--notice");
     expect(mountNotice(reason).text()).toContain("mdi-alert-circle-outline");

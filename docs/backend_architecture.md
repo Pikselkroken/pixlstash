@@ -13398,6 +13398,11 @@ the ComfyUI folder it belongs in. `POST /model-downloads {file}` fetches it;
 **the request names a file, never a URL**, so no client can point the server at
 an address of its choosing.
 
+On Comfy Cloud nothing is marked `downloadable` and no running download is
+waited for (`judge` and `bypass_missing_loras` with `downloads_help=False`):
+the file would land on the owner's computer, where Cloud cannot load it. Each
+missing model carries `on_cloud: false` instead.
+
 - **A model named by digest alone.** ComfyUI-PixlStash's VAE, CLIP, adapter,
   ControlNet and upscale loaders hold a SHA-256 and no file name, so the
   pre-flight's name check never sees them. `judge` is handed the shelf's

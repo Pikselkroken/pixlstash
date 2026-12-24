@@ -970,6 +970,7 @@ def judge(
     from_file: bool = False,
     shelf_uuid: Optional[str] = None,
     digest_present: Optional[Callable[[str], bool]] = None,
+    downloads_help: bool = True,
 ) -> tuple[list[Reason], dict]:
     """Every reason this graph would not run, and the pre-flight behind them.
 
@@ -992,6 +993,9 @@ def judge(
     a model a ComfyUI-PixlStash loader names by digest alone and the shelf
     lacks is a missing model too (:func:`missing_digest_models`), which the
     loader would otherwise only fail on inside ComfyUI.
+
+    ``downloads_help`` is False for Comfy Cloud: a download lands on this
+    computer, where Cloud cannot load it, so none is offered or waited for.
 
     Returns:
         ``(reasons, preflight)``. ``reasons`` empty means it would run.
@@ -1034,7 +1038,7 @@ def judge(
     if digest_present is not None:
         models += missing_digest_models(graph, digest_present)
     downloading = []
-    for model in models:
+    for model in models if downloads_help else []:
         live = running_download(
             model["file"], model.get("sha256"), folder=model.get("folder")
         )
@@ -1045,7 +1049,7 @@ def judge(
         # Ahead of the missing ones: it is not missing, only not here yet.
         reasons.append(Reason(MODELS_DOWNLOADING, {"models": downloading}))
         models = [model for model in models if model not in downloading]
-    for model in models:
+    for model in models if downloads_help else []:
         # Only where it is true: `POST /model-downloads` can fetch it, because
         # the template list links a file of this name. For a digest, only
         # where that name's link is the one listed under the digest: a fetch
@@ -1242,7 +1246,9 @@ def with_pixlstash_refusals(reasons: list[Reason], nodes: list[dict]) -> list[Re
     return [*reasons, Reason(PIXLSTASH_NODES, {"nodes": nodes})]
 
 
-def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
+def bypass_missing_loras(
+    graph: dict, object_info: dict, downloads_help: bool = True
+) -> list[dict]:
     """Take every LoRA loader whose file this ComfyUI lacks out of *graph*.
 
     **A LoRA is optional and a checkpoint is not** (#1463). Installing a
@@ -1276,6 +1282,8 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
         graph: The API-format graph, mutated in place.
         object_info: The map this ComfyUI published. Required - with no list of
             what it holds there is no missing file to find.
+        downloads_help: As for :func:`judge`: when False, a LoRA on its way to
+            this computer is as missing as any other.
 
     Returns:
         ``[{file, folder, node_id, class_type, field}, …]``, one per missing
@@ -1296,7 +1304,8 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
         on_its_way = [
             str(entry.get("value"))
             for entry in missing
-            if running_download(str(entry.get("value")), folder="loras") is not None
+            if downloads_help
+            and running_download(str(entry.get("value")), folder="loras") is not None
         ]
         if on_its_way:
             # The owner put it in and PixlStash is fetching it: a run without
@@ -1386,7 +1395,8 @@ def bypass_missing_loras(graph: dict, object_info: dict) -> list[dict]:
                 # ahead without it, but it can still be fetched for the next.
                 **(
                     {"downloadable": True}
-                    if download_source(str(item.get("value"))) is not None
+                    if downloads_help
+                    and download_source(str(item.get("value"))) is not None
                     else {}
                 ),
             }
@@ -1696,11 +1706,13 @@ class Repair:
     ``code`` is the reason it answers, ``report`` the ``RunGroup`` field that
     names what it changed, and ``apply`` the change itself: it mutates the graph
     and returns one entry per thing it did, empty when it did nothing.
+    ``about_files`` is one that also takes :func:`judge`'s ``downloads_help``.
     """
 
     code: str
     report: str
-    apply: Callable[[dict, dict], list[dict]]
+    apply: Callable[..., list[dict]]
+    about_files: bool = False
 
 
 # The repair registry: the one place that decides what "repairable" means. Keyed
@@ -1711,6 +1723,7 @@ REPAIRS: tuple[Repair, ...] = (
         MISSING_MODELS,
         "bypassed_loras",
         bypass_missing_loras,
+        about_files=True,
     ),
     # Text before seed, and the order is load-bearing: the seed repair's
     # rollback restores the graph it was handed, which must already hold the
@@ -1721,7 +1734,11 @@ REPAIRS: tuple[Repair, ...] = (
 
 
 def repair(
-    graph: dict, object_info: dict, reasons: list[Reason]
+    graph: dict,
+    object_info: dict,
+    reasons: list[Reason],
+    *,
+    downloads_help: bool = True,
 ) -> dict[str, list[dict]]:
     """Apply every registered repair whose refusal *reasons* contains.
 
@@ -1738,9 +1755,11 @@ def repair(
     codes = {reason.code for reason in reasons}
     done: dict[str, list[dict]] = {}
     for entry in REPAIRS:
-        done.setdefault(entry.report, []).extend(
-            entry.apply(graph, object_info) if entry.code in codes else []
-        )
+        report = done.setdefault(entry.report, [])
+        if entry.code not in codes:
+            continue
+        extra = {"downloads_help": downloads_help} if entry.about_files else {}
+        report.extend(entry.apply(graph, object_info, **extra))
     return done
 
 
