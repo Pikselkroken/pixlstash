@@ -5842,9 +5842,13 @@ const selectedDeleteCount = computed(() => {
 });
 
 // What Export will write for the selection, both ways (countExportPictures):
-// the pill names it before the Export panel opens.
+// the pill names it before the Export panel opens. By id or by the view's query,
+// as `exportPictureParams` sends them.
 const selectedExportCount = computed(() =>
-  countExportPictures(selectedPictures.value),
+  countExportPictures(
+    selectedPictures.value,
+    searchStore.textMatchesOnly || !selectionExportsView(),
+  ),
 );
 // How many distinct picture ids the grid holds, cached with the grid.
 const gridPictureIdCount = computed(() => {
@@ -8555,11 +8559,11 @@ watch(
 watch(
   () => gridStore.showStacks,
   async (expandAllStacksEnabled) => {
-    if (expandAllStacksEnabled) {
-      syncExpandAllStacksFromFetchedImages();
-    } else {
-      expandedStackIds.value = new Set();
+    if (!expandAllStacksEnabled) {
+      await collapseAllStacks();
+      return;
     }
+    syncExpandAllStacksFromFetchedImages();
     rebuildGridImagesFromLastFetch();
     await refreshExpandedStacksAfterFetch();
   },
@@ -10299,12 +10303,14 @@ function removeImagesById(imageIds, { leftLibrary = false } = {}) {
 }
 
 /**
- * How many pictures an export of *images* writes: `covers` counts a stack once,
- * as the server exports it by default; `all` counts every picture in it, by
- * its badge or by the members drawn, whichever is more. The server folds only
- * live stacks, so in the Scrapheap every binned picture counts on its own.
+ * How many pictures an export of *images* writes: `covers` without whole
+ * stacks, which is every picture when the export *named* them by id and a
+ * stack once when it sends the view's query; `all` counts every picture in a
+ * stack, by its badge or by the members drawn, whichever is more. The server
+ * folds only live stacks, so in the Scrapheap every binned picture counts on
+ * its own.
  */
-function countExportPictures(images) {
+function countExportPictures(images, named) {
   const stacks = new Map();
   let singles = 0;
   for (const img of images) {
@@ -10320,14 +10326,21 @@ function countExportPictures(images) {
     stacks.set(stackId, entry);
   }
   let all = singles;
-  for (const { drawn, badge } of stacks.values()) all += Math.max(drawn, badge);
-  return { covers: singles + stacks.size, all };
+  let pictures = singles;
+  for (const { drawn, badge } of stacks.values()) {
+    all += Math.max(drawn, badge);
+    pictures += drawn;
+  }
+  return { covers: named ? pictures : singles + stacks.size, all };
 }
 
 function getExportCount() {
   return {
     selectedCount: selectedExportCount.value,
-    totalCount: countExportPictures(allGridImages.value),
+    totalCount: countExportPictures(
+      allGridImages.value,
+      searchStore.textMatchesOnly,
+    ),
   };
 }
 
@@ -10360,20 +10373,37 @@ function selectionCoversView() {
 }
 
 /**
+ * Whether exporting the selection sends the view's query instead of its ids.
+ *
+ * The query takes a stack's cover alone, so a selection holding more than one
+ * picture of a stack, picked from an expanded one, goes by id. Not while cells
+ * still wait for their picture: only the query reaches those.
+ */
+function selectionExportsView() {
+  if (!selectionCoversView()) return false;
+  if (allGridImages.value.some((img) => getPictureId(img?.id) == null)) {
+    return true;
+  }
+  const picked = selectedPictures.value;
+  return countExportPictures(picked, false).covers === picked.length;
+}
+
+/**
  * The pictures an export sends: the selected ids, or the view's own query when
- * nothing is selected or the selection is the whole view - which is what the
- * toolbar's whole-grid export sent, collapsed stack members and the unloaded
- * tail included. A search narrowed to "In text" sends the ids of the pictures
- * the grid holds, ghosts left out: the server's search has no such filter, so
- * the query would export every result. Returned as `{ query, ids }`, with
- * `ids` null when the query names the pictures.
+ * nothing is selected or the selection stands for the whole view
+ * (`selectionExportsView`) - which is what the toolbar's whole-grid export
+ * sent, collapsed stack members and the unloaded tail included. A search
+ * narrowed to "In text" sends the ids of the pictures the grid holds, ghosts
+ * left out: the server's search has no such filter, so the query would export
+ * every result. Returned as `{ query, ids }`, with `ids` null when the query
+ * names the pictures.
  *
  * Null, after a notice, when that narrowed list is empty: an export naming no
  * picture and no query is read by the server as the whole library.
  */
 function exportPictureParams() {
   let ids = selectedImageIds.value;
-  if (!ids?.length || selectionCoversView()) {
+  if (!ids?.length || selectionExportsView()) {
     if (!searchStore.textMatchesOnly) {
       return { query: buildPictureIdsQueryParams(), ids: null };
     }

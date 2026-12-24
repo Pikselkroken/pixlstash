@@ -343,8 +343,9 @@ def register_routes(router, server):
         include_stack_members: bool = Query(
             False,
             description=(
-                "Export every member of each stack. By default a stack "
-                "exports its cover alone."
+                "Export every member of each stack. By default a stack in "
+                "the view exports its cover alone, and pictures named by "
+                "`id` export as named."
             ),
         ),
     ):
@@ -433,8 +434,9 @@ def register_routes(router, server):
         include_stack_members: bool = Query(
             False,
             description=(
-                "Export every member of each stack. By default a stack "
-                "exports its cover alone."
+                "Export every member of each stack. By default a stack in "
+                "the view exports its cover alone, and pictures named by "
+                "`id` export as named."
             ),
         ),
     ):
