@@ -136,6 +136,7 @@ from pixlstash.services.workflow_ghost_service import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, path_is_within
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 
 logger = get_logger(__name__)
 
@@ -814,6 +815,7 @@ def purge_rows_in_session(
             CharacterReferenceMember.picture_id.in_(purge_scope)
         )
     )
+    clear_links_to_source_pictures(session, purgeable_ids)
     session.exec(
         delete(Picture).where(Picture.id.in_(purge_scope), Picture.deleted.is_(True))
     )

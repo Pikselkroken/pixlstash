@@ -40,9 +40,15 @@ from pixlstash.db_models import (
 
 from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ips
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin, _get_lan_ip
+from pixlstash.listeners import (
+    GRACEFUL_SHUTDOWN_TIMEOUT_S,
+    ListenersMixin,
+    _get_lan_ip,
+    listen_address,
+    local_url,
+)
 from pixlstash.maintenance import MaintenanceMixin
-from pixlstash.mcp_server import record_desktop_window
+from pixlstash.mcp_server import record_server_address
 from pixlstash.openapi_custom import (
     API_DESCRIPTION,
     API_OPENAPI_TAGS,
@@ -206,6 +212,7 @@ from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.routes._helpers import RequestBodyLimit, SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
+from pixlstash.utils.service.caption_utils import stored_undesired_tags
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
 from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
 from pixlstash.services.edit_copies import (
@@ -1257,6 +1264,9 @@ class Server(
             else getattr(self._user, "max_vram_gb", None)
         )
         vault.set_max_vram_usage_gb(effective_vram_gb)
+        vault.set_undesired_tags(
+            stored_undesired_tags(getattr(self._user, "undesired_tags", None))
+        )
         # Initialise tagger_settings from the stored JSON (fills defaults for any
         # missing plugin entries so the engine always has a complete config).
         if self._user is not None:
@@ -1497,21 +1507,7 @@ class Server(
     def run(self):
         self._shutdown_on_lifespan = True
         version = self._get_version()
-        host = self._server_config.get("host", "127.0.0.1")
-        port = self._server_config.get("port", 9537)
-        # Env overrides (honoured by the Docker entrypoint and the Electron
-        # desktop shell, which binds the backend to a free loopback port).
-        # An unset/blank value leaves the config-derived value untouched.
-        host = os.environ.get("PIXLSTASH_HOST", "").strip() or host
-        _port_override = os.environ.get("PIXLSTASH_PORT", "").strip()
-        if _port_override:
-            try:
-                port = int(_port_override)
-            except ValueError:
-                logger.warning(
-                    "Ignoring invalid PIXLSTASH_PORT=%r (not an integer).",
-                    _port_override,
-                )
+        host, port = listen_address(self._server_config)
         # Desktop shell: the window reaches the backend over an ephemeral
         # loopback HTTP port, and remote access (if enabled) is a *second*,
         # independent listener. This needs two bound sockets in one process,
@@ -1520,12 +1516,17 @@ class Server(
             # pixlstash-mcp, started by an agent on this computer, reads this
             # to find the window; the configured port is bound only for remote
             # access.
-            record_desktop_window(self._server_config_path, f"http://{host}:{port}")
+            record_server_address(
+                self._server_config_path, local_url("http", host, port)
+            )
             self._run_electron_listeners(version, host, port)
             return
 
         scheme = "https" if self._server_config.get("require_ssl", False) else "http"
         server_url = f"{scheme}://{host}:{port}"
+        # The config does not name an address set by PIXLSTASH_HOST or
+        # PIXLSTASH_PORT, so pixlstash-mcp could not find this server from it.
+        record_server_address(self._server_config_path, local_url(scheme, host, port))
         self._print_banner(version, [("Server", server_url)])
         uvicorn_kwargs = dict(
             host=host,
@@ -1621,14 +1622,9 @@ class Server(
             # listener and only apply when it is enabled. Report what is actually
             # serving rather than the config, which previously logged a phantom
             # https://0.0.0.0:<port> URL even with remote access off.
-            loop_host = os.environ.get("PIXLSTASH_HOST", "").strip() or "127.0.0.1"
-            loop_port = os.environ.get(
-                "PIXLSTASH_PORT", ""
-            ).strip() or self._server_config.get("port", 9537)
             logger.info(
-                "PixlStash is ready (desktop window): http://%s:%s/",
-                loop_host,
-                loop_port,
+                "PixlStash is ready (desktop window): %s/",
+                local_url("http", *listen_address(self._server_config)),
             )
             if self._server_config.get("external_server_enabled", False):
                 # Only report remote access as active when the external listener
@@ -1655,16 +1651,12 @@ class Server(
                         "Account), then restart, to expose it on the network."
                     )
         else:
-            host = self._server_config.get("host", "127.0.0.1")
-            port = self._server_config.get("port", 9537)
             scheme = (
                 "https" if self._server_config.get("require_ssl", False) else "http"
             )
             logger.info(
-                "PixlStash is ready. Open in your browser: %s://%s:%s/",
-                scheme,
-                host,
-                port,
+                "PixlStash is ready. Open in your browser: %s/",
+                local_url(scheme, *listen_address(self._server_config)),
             )
         yield
         # Shutdown logic - only clear _ws_loop if this lifespan instance set it
