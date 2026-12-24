@@ -5,3 +5,6 @@
   refused to run.
 - After a full restore, pictures on an unplugged drive below a reference folder
   are no longer taken for deleted.
+- A reference folder whose original files are protected from deletion keeps that
+  protection after a full restore, also when the snapshot is older than the
+  protection.

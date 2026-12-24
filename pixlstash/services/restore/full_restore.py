@@ -301,9 +301,8 @@ class FullRestoreMixin:
 
         # 2a. The copy becomes the library: its pictures are looked for where
         # their files are now, no directory may have two folders, and no folder
-        # may lose a mount point.
-        self._follow_live_files(upgraded_snapshot)
-        self._merge_readded_folders(upgraded_snapshot)
+        # may lose a mount point or the protection of its originals.
+        self._follow_live_files(upgraded_snapshot, installs_folders=True)
 
         # 3. Find missing-file Picture IDs from the snapshot.
         # Raises if vault_root is unreachable (transient mount failure).

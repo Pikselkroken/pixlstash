@@ -362,7 +362,9 @@ class SchemaUpgradeMixin:
             raise ValueError(f"Snapshot id={snapshot_id} not found.")
         return cp
 
-    def _follow_live_files(self, snapshot_path: str) -> None:
+    def _follow_live_files(
+        self, snapshot_path: str, *, installs_folders: bool = False
+    ) -> None:
         """Give the scratch copy's pictures the place their files are in now.
 
         A file moved since the snapshot (a renamed project, another folder
@@ -373,7 +375,18 @@ class SchemaUpgradeMixin:
 
         A live place that cannot be looked at now, on an unplugged drive, may be
         out of date as well: a file moved back by hand is where the snapshot has
-        it. There its content decides, since another file may have that name.
+        it. There its content decides, since another file may have that name, and
+        its folder must still be there: one row names one directory, so beside a
+        folder that stays on the drive the picture would be in no folder.
+
+        No picture protected in the live library may come out of this in a folder
+        that allows deleting originals.
+
+        Args:
+            snapshot_path: The upgraded scratch copy.
+            installs_folders: True for a full restore and its preview, where the
+                copy's folder rows become the library's. Any other restore writes
+                into the live library, so there the live rows count.
         """
         live_pictures, live_folders = self._vault.db.run_immediate_read_task(
             _read_locations
@@ -381,7 +394,7 @@ class SchemaUpgradeMixin:
         image_root = self._vault.image_root
         roots = self._vault.library_picture_roots()
         mounts = self._vault.reference_folder_mount_points()
-        picture = Picture.__table__
+        folder, picture = ReferenceFolder.__table__, Picture.__table__
         followed = 0
         engine = snapshot_engine(snapshot_path)
         try:
@@ -398,9 +411,18 @@ class SchemaUpgradeMixin:
                     if live["reference_folder_id"]
                     == pictures[pid]["reference_folder_id"]
                 }
+                homes = {row["id"]: row["folder"] for row in folders.values()}
+                folders_after = folders if installs_folders else live_folders
+                moved: set[int] = set()
+                moved_back: set[int] = set()
                 for pid, live in same.items():
                     snap = pictures[pid]
-                    if live["file_path"] in (None, snap["file_path"]):
+                    # The folder can differ alone, after a full restore that left
+                    # one row of two.
+                    if live["file_path"] is None or all(
+                        live[name] == snap[name]
+                        for name in ("file_path", "reference_folder_id")
+                    ):
                         continue
                     path = os.path.normpath(
                         ImageUtils.resolve_picture_path(image_root, live["file_path"])
@@ -412,37 +434,72 @@ class SchemaUpgradeMixin:
                     old_path = ImageUtils.resolve_picture_path(
                         image_root, snap["file_path"]
                     )
-                    if (
+                    is_back = (
                         not os.path.isfile(path)
                         and old_path
                         and os.path.isfile(old_path)
                         and file_is_the_row_picture(old_path, live["pixel_sha"])
-                    ):
-                        continue
-                    folder = live_folders.get(live["reference_folder_id"])
-                    if folder is not None and not _bring_folder(
-                        connection, folder, folders, kept_folder_ids
-                    ):
-                        continue
-                    changed = {
-                        name: live[name]
-                        for name in _LOCATION_COLUMNS
-                        if live[name] != snap[name]
-                    }
-                    if changed.keys() - _HASH_SKIP_COLS:
-                        changed["metadata_hash"] = None
-                    connection.execute(
-                        sa_update(picture).where(picture.c.id == pid).values(changed)
                     )
-                    followed += 1
+                    (moved_back if is_back else moved).add(pid)
+                while True:
+                    for pid in moved:
+                        snap, live = pictures[pid], same[pid]
+                        live_folder = live_folders.get(live["reference_folder_id"])
+                        if (
+                            live_folder is not None
+                            and not _bring_folder(
+                                connection, live_folder, folders, kept_folder_ids
+                            )
+                            and installs_folders
+                        ):
+                            continue
+                        changed = {
+                            name: live[name]
+                            for name in _LOCATION_COLUMNS
+                            if live[name] != snap[name]
+                        }
+                        snap.update(changed)
+                        if changed.keys() - _HASH_SKIP_COLS:
+                            changed["metadata_hash"] = None
+                        connection.execute(
+                            sa_update(picture)
+                            .where(picture.c.id == pid)
+                            .values(changed)
+                        )
+                        followed += 1
+                    # A file moved back needs its folder at that place. Following
+                    # another picture can take the folder away from it.
+                    moved = {
+                        pid
+                        for pid in moved_back
+                        if (home := pictures[pid]["reference_folder_id"]) is not None
+                        and folders_after.get(home, {}).get("folder") != homes.get(home)
+                    }
+                    if not moved:
+                        break
+                    moved_back -= moved
+                protected = {
+                    pictures[pid]["reference_folder_id"]
+                    for pid, live in same.items()
+                    if not live_folders.get(live["reference_folder_id"], {}).get(
+                        "allow_delete_file", True
+                    )
+                }
+                connection.execute(
+                    sa_update(folder)
+                    .where(folder.c.id.in_(protected - {None}))
+                    .values(allow_delete_file=False)
+                )
         finally:
             engine.dispose()
         if followed:
             logger.info(
-                "RestoreService: %d picture file(s) moved since the snapshot; "
+                "RestoreService: %d picture(s) moved since the snapshot; "
                 "their rows keep the current place.",
                 followed,
             )
+        if installs_folders:
+            self._merge_readded_folders(snapshot_path)
 
     def _merge_readded_folders(self, snapshot_path: str) -> None:
         """Leave one reference folder per directory in a full restore's copy.
@@ -459,23 +516,35 @@ class SchemaUpgradeMixin:
 
         Each folder left also gets the mount points at or below it that any row
         of either library recorded. A scan that does not know one takes the
-        pictures on an unplugged drive for deleted.
+        pictures on an unplugged drive for deleted. And it keeps its originals
+        protected if a row of either library protects its directory, or one
+        inside or around it: a purge asks only the row a picture is filed under.
         """
         folder, picture = ReferenceFolder.__table__, Picture.__table__
-        query = sa_select(folder.c.id, folder.c.folder)
-        mounts = set(self._vault.reference_folder_mount_points())
-        live = self._vault.db.run_immediate_read_task(
-            lambda session: set(session.execute(query).tuples().all())
+        query = sa_select(
+            folder.c.id,
+            folder.c.folder,
+            folder.c.mount_points,
+            folder.c.allow_delete_file,
         )
+        mounts = set(self._vault.reference_folder_mount_points())
+        live_rows = self._vault.db.run_immediate_read_task(
+            lambda session: session.execute(query).all()
+        )
+        live = {(row.id, row.folder) for row in live_rows}
         engine = snapshot_engine(snapshot_path)
         try:
             with engine.begin() as connection:
-                rows = set(connection.execute(query).tuples().all())
+                copy_rows = connection.execute(query).all()
+                rows = {(row.id, row.folder) for row in copy_rows}
                 recorded = {
-                    folder_id: parse_mount_points(value)
-                    for folder_id, value in connection.execute(
-                        sa_select(folder.c.id, folder.c.mount_points)
-                    )
+                    row.id: parse_mount_points(row.mount_points) for row in copy_rows
+                }
+                deletable = {row.id for row in copy_rows if row.allow_delete_file}
+                protected = {
+                    canonical_path(row.folder)
+                    for row in (*live_rows, *copy_rows)
+                    if not row.allow_delete_file
                 }
                 mounts.update(
                     os.path.join(path, mount)
@@ -513,11 +582,21 @@ class SchemaUpgradeMixin:
                         for mount in mounts
                         if lexically_within(mount, [path])
                     }
+                    changed = {}
                     if known != recorded[folder_id]:
+                        changed["mount_points"] = json.dumps(sorted(known))
+                    here = canonical_path(path)
+                    if folder_id in deletable and any(
+                        lexically_within(here, [other])
+                        or lexically_within(other, [here])
+                        for other in protected
+                    ):
+                        changed["allow_delete_file"] = False
+                    if changed:
                         connection.execute(
                             sa_update(folder)
                             .where(folder.c.id == folder_id)
-                            .values(mount_points=json.dumps(sorted(known)))
+                            .values(changed)
                         )
         finally:
             engine.dispose()
