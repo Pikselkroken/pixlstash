@@ -128,6 +128,12 @@ VARIANTS: dict[str, dict] = {
         "units": "CPUAndGPU",
         "precision": "fp16",
     },
+    "coreml_gpu_static_fp16": {
+        "provider": "coreml",
+        "units": "CPUAndGPU",
+        "static": True,
+        "precision": "fp16",
+    },
     "coreml_ane_fp16": {
         "provider": "coreml",
         "units": "CPUAndNeuralEngine",
@@ -221,7 +227,14 @@ def main() -> None:
     parser.add_argument("--stages", nargs="+", default=list(STAGES), choices=STAGES)
     parser.add_argument("--models", nargs="+", default=list(MODELS), choices=MODELS)
     parser.add_argument(
-        "--variants", nargs="+", default=list(VARIANTS), choices=list(VARIANTS)
+        "--variants",
+        nargs="+",
+        # Not the Neural Engine by default: its compile runs in Apple's own
+        # service, which the time limit cannot stop, and took over 30 minutes.
+        default=[
+            v for v in VARIANTS if VARIANTS[v].get("units") != "CPUAndNeuralEngine"
+        ],
+        choices=list(VARIANTS),
     )
     parser.add_argument("--repeats", type=int, default=5, help="timed calls")
     parser.add_argument(
@@ -617,6 +630,17 @@ def _measure_direct(args, model_name: str, variant: str) -> dict:
     data["slowest_part_load_s"] = round(max(loads), 2)
     largest = max(group, key=size)
     data["largest_part_mb"] = round(size(largest) / 2**20, 1)
+    # What makes the compiled model big. The names are Core ML's own
+    # (weights/weight.bin, model.mil, ...), relative to the model folder.
+    files = sorted(
+        (f for f in largest.rglob("*") if f.is_file()),
+        key=lambda f: f.stat().st_size,
+        reverse=True,
+    )
+    data["largest_files"] = {
+        str(f.relative_to(largest)): round(f.stat().st_size / 2**20, 1)
+        for f in files[:5]
+    }
     # The inputs are in the signature of the compiled program's main
     # function: "func main<ios15>(tensor<fp32, [1, 3, 576, 576]> x, ...)".
     program = largest / "model.mil"
@@ -1523,6 +1547,10 @@ def _report(run: dict) -> str:
                     f"{data['slowest_part_load_s']} s, largest "
                     f"{data['largest_part_mb']} MB"
                 )
+                if data.get("largest_files"):
+                    kinds += ": " + ", ".join(
+                        f"{name} {mb} MB" for name, mb in data["largest_files"].items()
+                    )
             size = data.get("cache_mb", data.get("mlmodelc_mb", ""))
             lines.append(
                 f"| {label} | {data['load_s']} "
