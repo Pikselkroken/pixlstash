@@ -20,7 +20,7 @@ from PIL import Image
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Picture, PictureSetMember
+from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.db_models.studio import Scene
 from pixlstash.routes import workflows as workflow_routes
 from pixlstash.server import Server
@@ -39,6 +39,7 @@ from pixlstash.services.studio import (
 )
 from pixlstash.studio_figures import extra as figure_extra
 from pixlstash.studio_figures import shoot as figure_shoot
+from pixlstash.studio_figures import swap as figure_swap
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -351,6 +352,30 @@ def test_the_reverse_view_takes_the_location_s_reverse_and_the_outfits_backs():
     )
     assert "(picture 1), seen from the same camera viewpoint" in plain["prompt"]
     assert plain["prompt"].startswith("A wide shot")
+
+
+def test_a_reverse_view_the_location_has_no_picture_for_takes_the_fronts():
+    people, outfits, cast = _three_people()
+    umbrella = {31: Item("Red umbrella", "a red stick umbrella", [71, 72, 73, 74])}
+    # Juno: no pose, a LoRA rather than a reference, boxed; the umbrella unheld.
+    scene = _scene(
+        cast=cast[1:2],
+        props=[{"set_id": 31, "state": "open", "box": [0.6, 0.2, 0.2, 0.5]}],
+        camera={"shot": "wide", "view": 1},
+    )
+    one_view = Item(STREET.name, STREET.description, [10])
+    forms = ({}, {"grounded": True}, {"kind": "clip", "picture_tag": "<Picture {n}>"})
+    for location, place in ((one_view, [10]), (None, [])):
+        for form in forms:
+            shot = compose_shot(
+                scene,
+                location=location,
+                people=people,
+                outfits=outfits,
+                props=umbrella,
+                **form,
+            )
+            assert shot["references"] == [*place, 51, 71], (location, form)
 
 
 @pytest.mark.parametrize(
@@ -1105,6 +1130,7 @@ def test_only_stills_are_references_and_views_count_them_first(env, monkeypatch)
     listed = env.client.get(f"{API_PREFIX}/studio/overview").json()
     [location] = [loc for loc in listed["locations"] if loc["id"] == set_id]
     assert location["picture_ids"] == [*stills, ids["video"]]
+    assert location["video_ids"] == [ids["video"]]
     filtered = env.client.get(
         f"{API_PREFIX}/studio/overview", params={"stills_only": True}
     ).json()
@@ -2243,6 +2269,38 @@ def test_the_figure_install_runs_for_the_owner_and_never_for_a_read_token(
     assert started == [1]
 
 
+def test_a_figure_shoot_finds_a_small_face_at_the_picture_s_edge(env, monkeypatch):
+    """The stored box of a small face at the edge is rounded up over the person
+    beside them, whose face is then the nearer one to its centre."""
+    scene_id, picture_id = _figure_scene(env, monkeypatch)
+    vault = env.server.vault
+    own, beside = [2, 12, 54, 78], [62, 8, 118, 82]
+
+    def add_face(session):
+        person = session.get(Scene, scene_id).cast[0]["character_id"]
+        session.add(
+            Face(
+                picture_id=picture_id,
+                # The module's figure scenes share one picture; 0 to 2 are taken.
+                face_index=3,
+                character_id=person,
+                bbox=Face.expand_face_bbox(own, 160, 90, 0.25),
+                detail_bbox=Face.widen_face_bbox(own, 160, 90, 0.25),
+            )
+        )
+        session.commit()
+
+    vault.db.run_task(add_face, priority=DBPriority.IMMEDIATE)
+    plan = vault.db.run_immediate_read_task(
+        lambda session: figure_shoot.plan_scene(
+            session, vault, session.get(Scene, scene_id)
+        )
+    )
+    [boxes] = plan.cast[0].face_boxes.values()
+    found = [SimpleNamespace(bbox=beside), SimpleNamespace(bbox=own)]
+    assert figure_swap.own_face(found, boxes).bbox == own
+
+
 def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
     client = env.client
     scene_id, _picture = _figure_scene(env, monkeypatch, boxed=False)
@@ -2259,6 +2317,22 @@ def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
 
 def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatch):
     scene_id, picture_id = _figure_scene(env, monkeypatch)
+    # The person's face in their reference picture, beside someone else's,
+    # and once more (a second view of them).
+    box, again = [96, 8, 128, 40], [96, 80, 128, 112]
+
+    def faces(session):
+        person = session.get(Scene, scene_id).cast[0]["character_id"]
+        session.add(Face(picture_id=picture_id, face_index=0, bbox=[8, 8, 72, 72]))
+        session.add(
+            Face(picture_id=picture_id, face_index=1, character_id=person, bbox=box)
+        )
+        session.add(
+            Face(picture_id=picture_id, face_index=2, character_id=person, bbox=again)
+        )
+        session.commit()
+
+    env.server.vault.db.run_task(faces, priority=DBPriority.IMMEDIATE)
     monkeypatch.setattr(
         workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
     )
@@ -2280,5 +2354,6 @@ def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatc
     assert member.doing == "reading a letter"
     assert member.reference_paths and all(p.is_file() for p in member.reference_paths)
     assert plan.location_path == member.reference_paths[0]
+    assert member.face_boxes == {member.reference_paths[0]: [box, again]}
     assert started["render"]["cn_apply"]["class_type"] == "QwenImageDiffsynthControlnet"
     assert "q_lora" not in started["face"] and "enc" in started["face"]

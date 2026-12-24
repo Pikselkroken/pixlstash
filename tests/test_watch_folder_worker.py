@@ -24,8 +24,10 @@ from pixlstash.work_planner import WorkPlanner
 from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import (
     TaskType,
@@ -894,6 +896,283 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
         assert [pic.original_file_name for pic in pictures] == ["first.png"]
         saved = ImageUtils.resolve_picture_path(db.image_root, pictures[0].file_path)
         assert os.path.exists(saved), "the saved picture's file was removed"
+
+
+def test_a_copy_the_library_scan_indexed_before_the_save_is_one_picture(
+    tmp_path, monkeypatch
+):
+    """A batch slower than the library scan's settle window can have a copy
+    indexed by that scan before the batch saves. Wrong if the save adds a
+    second picture for the same file."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        real_run_task = db.run_task
+        indexed = []
+
+        def the_scan_indexes_a_copy_first(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                copy = args[0][0]
+
+                # The row the library scan writes for a settled file in the root.
+                def index_as_the_scan_does(session):
+                    session.add(
+                        Picture(
+                            file_path=copy.file_path,
+                            pixel_sha=copy.pixel_sha,
+                            format=copy.format,
+                            width=copy.width,
+                            height=copy.height,
+                            size_bytes=copy.size_bytes,
+                            original_file_name=os.path.basename(copy.file_path),
+                            imported_at=datetime.now(timezone.utc),
+                        )
+                    )
+                    session.commit()
+
+                real_run_task(index_as_the_scan_does)
+                indexed.append(copy.file_path)
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_scan_indexes_a_copy_first)
+            task.run()
+        pictures = db.run_task(lambda session: Picture.find(session))
+
+    assert indexed, "the import never reached its save"
+    assert [pic.file_path for pic in pictures] == indexed
+
+
+@pytest.mark.parametrize("scan_row", ["plain", "locked", "described"])
+def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
+    tmp_path, monkeypatch, scan_row
+):
+    """The scan cannot read the watched file's name, sidecars, source folder or
+    workflow id from the library copy. Wrong if the picture that keeps the
+    scan's row does not get them from the import (its name, date, captions,
+    description and sidecars only when no locked set freezes them), if a
+    description written on that row before the save is replaced, if it loses
+    the thumbnail and crop the scan measured, or if a picture saved fresh
+    beside it does not keep its own values."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    workflow_hex = "0123456789abcdef" * 2
+    name = f"first__wf_{workflow_hex}.png"
+    stem = os.path.splitext(name)[0]
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / name)
+    (watch / f"{stem}_tags.txt").write_text("hat, sky")
+    (watch / f"{stem}_description.txt").write_text("A calm lake at dawn.")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "second.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    scan_measured = {
+        "thumbnail_width": 111,
+        "thumbnail_height": 222,
+        "square_crop_x": 1,
+        "square_crop_y": 2,
+        "square_crop_side": 3,
+    }
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        set_caption_sync(db, sync_tags=True, sync_descriptions=True)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        real_run_task = db.run_task
+        indexed = []
+        import_dates = []
+        scan_date = datetime(2020, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+        fresh_measured = {}
+
+        def the_scan_indexes_the_first_copy(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                copies = {pic.original_file_name: pic for pic in args[0]}
+                copy = copies[name]
+                fresh_measured.update(
+                    {c: getattr(copies["second.png"], c) for c in scan_measured}
+                )
+
+                # The row the library scan writes for a settled file in the root.
+                def index_as_the_scan_does(session):
+                    row = Picture(
+                        file_path=copy.file_path,
+                        pixel_sha=copy.pixel_sha,
+                        format=copy.format,
+                        width=copy.width,
+                        height=copy.height,
+                        size_bytes=copy.size_bytes,
+                        original_file_name=os.path.basename(copy.file_path),
+                        created_at=scan_date,
+                        imported_at=datetime.now(timezone.utc),
+                        **scan_measured,
+                    )
+                    session.add(row)
+                    session.flush()
+                    session.add(Tag(picture_id=row.id, tag=TAG_PENDING_SENTINEL))
+                    if scan_row == "described":
+                        # Typed on the scan's row while the import was running.
+                        row.description = "Typed by the owner."
+                    if scan_row == "locked":
+                        picture_set = PictureSet(name="frozen", locked=True)
+                        session.add(picture_set)
+                        session.flush()
+                        session.add(
+                            PictureSetMember(set_id=picture_set.id, picture_id=row.id)
+                        )
+                    session.commit()
+
+                real_run_task(index_as_the_scan_does)
+                indexed.append(copy.file_path)
+                import_dates.append(copy.created_at)
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_scan_indexes_the_first_copy)
+            task.run()
+
+        def read(session):
+            return {
+                pic.file_path: {
+                    **{c: getattr(pic, c) for c in scan_measured},
+                    "original_file_name": pic.original_file_name,
+                    "created_at": pic.created_at,
+                    "description": pic.description,
+                    "tags_file": pic.tags_file and os.path.basename(pic.tags_file),
+                    "description_file": pic.description_file
+                    and os.path.basename(pic.description_file),
+                    "import_source_folder": pic.import_source_folder,
+                    "run_workflow_id": pic.run_workflow_id,
+                    "tags": set(
+                        session.exec(select(Tag.tag).where(Tag.picture_id == pic.id))
+                    ),
+                }
+                for pic in Picture.find(session)
+            }
+
+        stored = db.run_task(read)
+
+    assert indexed, "the import never reached its save"
+    adopted = stored.pop(indexed[0])
+    [fresh] = stored.values()
+    from_the_file = {"original_file_name": name, "created_at": import_dates[0]}
+    if scan_row == "locked":
+        from_the_file = {
+            "original_file_name": os.path.basename(indexed[0]),
+            "created_at": scan_date,
+        }
+        labels = {
+            "tags": {TAG_PENDING_SENTINEL},
+            "description": None,
+            "tags_file": None,
+            "description_file": None,
+        }
+    elif scan_row == "described":
+        labels = {
+            "tags": {"hat", "sky"},
+            "description": "Typed by the owner.",
+            "tags_file": f"{stem}_tags.txt",
+            "description_file": None,
+        }
+    else:
+        labels = {
+            "tags": {"hat", "sky"},
+            "description": "A calm lake at dawn.",
+            "tags_file": f"{stem}_tags.txt",
+            "description_file": f"{stem}_description.txt",
+        }
+    assert adopted == {
+        **labels,
+        **from_the_file,
+        "import_source_folder": str(watch),
+        "run_workflow_id": f"manual:{workflow_hex}",
+        **scan_measured,
+    }
+    assert fresh["tags"] == {TAG_PENDING_SENTINEL}
+    assert fresh["original_file_name"] == "second.png"
+    assert fresh["import_source_folder"] == str(watch)
+    assert {c: fresh[c] for c in scan_measured} == fresh_measured
+
+
+def test_a_flaw_tag_the_import_adds_clears_the_scanned_rows_smart_score(
+    tmp_path, monkeypatch
+):
+    """The picture the library scan indexed first can be scored before the
+    import saves. Wrong if a flaw tag the import adds from the caption file
+    leaves that picture's stored smart score in place."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    (watch / "first_tags.txt").write_text("watermark, sky")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        set_caption_sync(db, sync_tags=True)
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        real_run_task = db.run_task
+        indexed = []
+
+        def the_scan_indexes_and_scores_a_copy_first(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                copy = args[0][0]
+
+                # The scan's row, already scored, with the tagger's prediction.
+                def index_and_score_as_the_scan_does(session):
+                    row = Picture(
+                        file_path=copy.file_path,
+                        pixel_sha=copy.pixel_sha,
+                        format=copy.format,
+                        width=copy.width,
+                        height=copy.height,
+                        size_bytes=copy.size_bytes,
+                        original_file_name=os.path.basename(copy.file_path),
+                        imported_at=datetime.now(timezone.utc),
+                        smart_score=0.5,
+                    )
+                    session.add(row)
+                    session.flush()
+                    session.add(
+                        TagPrediction(
+                            picture_id=row.id,
+                            tag="watermark",
+                            confidence=0.9,
+                            model_version="test-v1",
+                            status="PENDING",
+                            predicted_at=datetime.now(timezone.utc),
+                        )
+                    )
+                    session.commit()
+
+                real_run_task(index_and_score_as_the_scan_does)
+                indexed.append(copy.file_path)
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_scan_indexes_and_scores_a_copy_first)
+            task.run()
+
+        def read(session):
+            [pic] = Picture.find(session)
+            tags = set(session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)))
+            return pic.smart_score, tags
+
+        smart_score, tags = db.run_task(read)
+
+    assert indexed, "the import never reached its save"
+    assert tags == {"watermark", "sky"}
+    assert smart_score is None
 
 
 def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeypatch):
@@ -2414,3 +2693,66 @@ def test_delete_after_import_leaves_a_file_put_in_place_of_the_imported_one(
     assert ImageUtils.calculate_hash_from_file_path(replaced) == (
         ImageUtils.calculate_hash_from_file_path(str(root / "replacement.png"))
     )
+
+
+@pytest.mark.parametrize("flush_fails", [False, True])
+def test_delete_after_import_removes_a_file_only_once_its_copy_is_on_disk(
+    tmp_path, monkeypatch, flush_fails
+):
+    """Delete after import removes a watched file the library has just copied.
+    A copy still only in memory is lost to a power cut, and the file with it.
+    Wrong if the file is removed before its copy is flushed to disk, or if it is
+    removed when that flush fails."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "moved.png")
+    source = str(watch / "moved.png")
+    copies = []
+    events = []
+
+    def hook():
+        create = ImageUtils.create_picture_from_bytes
+        fsync = os.fsync
+        remove = watch_folder_import_task._remove_within
+
+        def create_and_note(**kwargs):
+            picture = create(**kwargs)
+            copy = ImageUtils.resolve_picture_path(
+                kwargs["image_root_path"], picture.file_path
+            )
+            with open(copy, "rb") as handle:
+                info = os.fstat(handle.fileno())
+            copies.append((info.st_dev, info.st_ino))
+            return picture
+
+        def note_fsync(fd):
+            info = os.fstat(fd)
+            events.append(("flushed", (info.st_dev, info.st_ino)))
+            if flush_fails and (info.st_dev, info.st_ino) in copies:
+                raise OSError("the disk refused the flush")
+            fsync(fd)
+
+        def note_remove(file_path, folder, imported):
+            events.append(("removed", file_path))
+            remove(file_path, folder, imported)
+
+        monkeypatch.setattr(ImageUtils, "create_picture_from_bytes", create_and_note)
+        monkeypatch.setattr(os, "fsync", note_fsync)
+        monkeypatch.setattr(watch_folder_import_task, "_remove_within", note_remove)
+
+    pictures = _run_watch_import(
+        tmp_path, monkeypatch, watch, hook, delete_after_import=True
+    )
+
+    assert [pic.original_file_name for pic in pictures] == ["moved.png"]
+    assert len(copies) == 1
+    flushed = ("flushed", copies[0])
+    if flush_fails:
+        assert flushed in events
+        assert ("removed", source) not in events
+        assert os.path.exists(source)
+    else:
+        assert ("removed", source) in events
+        assert flushed in events[: events.index(("removed", source))]
+        assert not os.path.exists(source)

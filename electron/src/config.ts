@@ -1,5 +1,13 @@
 import { app } from 'electron';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, posix as pathPosix, resolve, win32 as pathWin32 } from 'node:path';
 import { pathKey } from './urlPolicy';
 
@@ -25,6 +33,48 @@ export const ACCEL_VALUES: readonly Accel[] = ['cpu', 'cu132', 'cu128', 'rocm', 
 export const RETIRED_ACCELS: Partial<Record<Accel, Accel>> = {
   cu128: 'cu132',
 };
+
+/** A staging path beside `target` that nobody can guess ahead of the save. */
+function randomStagingPath(target: string): string {
+  return `${target}.${randomBytes(8).toString('hex')}.tmp`;
+}
+
+/**
+ * Replace `target` in one rename, so a crash cannot leave half a file. The new
+ * text is on disk before the rename, so a power cut cannot either.
+ *
+ * The staging file is new for each save: a random name beside the target,
+ * created exclusively (`wx`, so an existing file or symlink there is never
+ * written through) and owner-only (0600) from its first byte, as the backend
+ * writes the server config. Windows keeps only the write bit, which 0600
+ * leaves on. On failure only the file this save created is removed, and the
+ * old target stays as it was.
+ *
+ * @param staging Where to stage; tests pass a fixed path, callers omit it.
+ */
+export function writePrivateFileAtomically(
+  target: string,
+  text: string,
+  staging: string = randomStagingPath(target),
+): void {
+  let created = false;
+  try {
+    writeFileSync(staging, text, { flag: 'wx', flush: true, mode: 0o600 });
+    created = true;
+    renameSync(staging, target);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    // EEXIST: the open refused a path that is somebody else's; leave it be.
+    if (created || code !== 'EEXIST') {
+      try {
+        rmSync(staging, { force: true });
+      } catch (cleanupErr) {
+        console.warn(`[config] could not remove staging file ${staging}: ${String(cleanupErr)}`);
+      }
+    }
+    throw err;
+  }
+}
 
 /** True only when `value` is one of the known {@link Accel} members. */
 export function isAccel(value: unknown): value is Accel {
@@ -320,7 +370,7 @@ export const ONNX_PACKAGE: Record<Accel, string> = {
  * CUDAExecutionProvider. From 1.28 a missing CUDA library degrades to the CPU
  * provider with a warning instead of failing the import; the CUDA libraries
  * themselves come from torch's nvidia wheels, which torch loads before any
- * session is created.
+ * session is created, plus the ones only ORT needs, from its `[cuda]` extra.
  * cu128 (retired): 1.26.0, the last CUDA-12 release; kept for the record, as a
  * retired accel is never installed.
  *

@@ -755,6 +755,26 @@ export function useStackOrdering(
     );
   }
 
+  /**
+   * Read again the held member lists of the stacks these rows belong to. A
+   * cover that an undo brings back is missing from the list its stack was left
+   * with, and the rebuild would lay it out behind the others.
+   *
+   * @param {Array<Object>} rows - the rows about to join the grid.
+   */
+  async function rereadHeldStacks(rows) {
+    const held = new Set(
+      rows
+        .map(getPictureStackId)
+        .filter((stackId) => expandedStackMembers.value.has(stackId)),
+    );
+    await Promise.all(
+      [...held].map((stackId) =>
+        ensureStackMembersLoaded(stackId, null, { freshRows: [] }),
+      ),
+    );
+  }
+
   async function refreshExpandedStacksAfterFetch() {
     // Every mutation of expandedStackIds assigns a fresh Set, so identity is
     // enough to tell whether an expand/collapse landed during the await below.
@@ -1814,6 +1834,7 @@ export function useStackOrdering(
     // Stack expand / collapse
     rebuildGridImagesFromLastFetch,
     reloadStackMembers,
+    rereadHeldStacks,
     refreshExpandedStacksAfterFetch,
     loadExpandedStacksInView,
     expandAllStacks,
