@@ -3609,6 +3609,34 @@ def test_an_ipv6_comfyui_is_routed_over_ipv6_on_the_scheme_port(tmp_path, monkey
     assert url == "https://[fd00::5]:9537"
 
 
+def test_a_network_link_uses_the_address_set_in_the_environment(tmp_path, monkeypatch):
+    """PIXLSTASH_HOST and PIXLSTASH_PORT decide where the server listens, so
+    the config's own address says neither whether another computer can reach it
+    nor on which port."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.setenv("PIXLSTASH_HOST", "0.0.0.0")
+    monkeypatch.setenv("PIXLSTASH_PORT", "61234")
+    monkeypatch.setattr(comfyui_link_service, "_address_toward", lambda h, p: LAN_IPV4)
+    certfile = _self_signed(tmp_path / "cert.pem", LAN_IPV4)
+    config = {
+        "host": "localhost",
+        "port": 9537,
+        "require_ssl": True,
+        "ssl_certfile": certfile,
+    }
+    server = SimpleNamespace(_server_config=config)
+    comfyui = f"http://{LAN_IPV4}:8188/"
+
+    url, _ = comfyui_link_service.link_target(server, "local_network", comfyui)
+    assert url == f"https://{LAN_IPV4}:61234"
+
+    config["host"] = "0.0.0.0"
+    monkeypatch.setenv("PIXLSTASH_HOST", "127.0.0.1")
+    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
+        comfyui_link_service.link_target(server, "local_network", comfyui)
+    assert refused.value.reason == "remote_access_off"
+
+
 def test_the_desktop_needs_remote_access_and_a_password_for_a_network_link(
     tmp_path,
     monkeypatch,
