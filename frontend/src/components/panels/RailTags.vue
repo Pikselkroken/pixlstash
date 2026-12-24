@@ -967,7 +967,9 @@ const isDragSource = (from, name) =>
  */
 async function removeAndReject(...tags) {
   const batchId = newOperationBatchId();
-  for (const t of tags) await removeTagFromAll(t, { batchId });
+  // All at once: each reads the pictures on screen as it starts, so one that
+  // waited for the last would act on the picture stepped to meanwhile.
+  await Promise.all(tags.map((t) => removeTagFromAll(t, { batchId })));
 }
 
 /**
