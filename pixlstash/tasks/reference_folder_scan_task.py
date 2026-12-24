@@ -60,6 +60,7 @@ from pixlstash.utils.media_files import (
     is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
+    walk_storable,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
@@ -451,7 +452,7 @@ class ReferenceFolderScanTask(BaseTask):
         if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
             found_mounts.add(".")
 
-        for root, dirs, files in os.walk(resolved, topdown=True, onerror=_walk_error):
+        for root, dirs, files in walk_storable(resolved, onerror=_walk_error):
             # Prune subdirectories that are roots of other reference folders so
             # their files are only indexed by their own scan task; dot-folders,
             # which are nobody's pictures - a vault's own caches or something

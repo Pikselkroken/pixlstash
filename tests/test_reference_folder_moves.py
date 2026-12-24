@@ -12,6 +12,7 @@ work onto another picture's file.
 """
 
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -797,6 +798,48 @@ def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
     assert [os.path.basename(p.file_path) for p in _pictures(server, folder_dir)] == [
         "new.png"
     ]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a non-UTF-8 file name")
+def test_a_name_that_cannot_be_stored_is_left_out_of_the_scan(server, tmp_path, caplog):
+    """One such name used to stop the scan of the whole folder.
+
+    The renamed pictures ride along: their old paths are gone, and only the
+    left-out entries say that the files are still there.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    renamed = _make_image(os.path.join(folder_dir, "renamed.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "sub", "deep", "moved.png"), (90, 5, 60), 9)
+    _make_image(os.path.join(folder_dir, "sub", "both.png"), (30, 90, 220), 17)
+    gone = _make_image(
+        os.path.join(folder_dir, "plain", "gone.png"), (200, 100, 50), 30
+    )
+    _run_scan(server, folder_id, folder_dir)
+    before = {os.path.basename(p.file_path): p for p in _pictures(server, folder_dir)}
+
+    raw = os.fsencode(folder_dir)
+    os.rename(os.fsencode(renamed), os.path.join(raw, b"caf\xe9.png"))
+    os.rename(os.path.join(raw, b"sub"), os.path.join(raw, b"\xe9t\xe9"))
+    os.rename(
+        os.path.join(raw, b"\xe9t\xe9", b"both.png"),
+        os.path.join(raw, b"\xe9t\xe9", b"b\xe9.png"),
+    )
+    os.remove(gone)
+    _make_image(os.path.join(folder_dir, "new.png"), (7, 200, 90))
+    caplog.clear()
+    _run_scan(server, folder_id, folder_dir)
+    MissingFilePurgeTask(
+        database=server.vault.db,
+        pictures=[before[n] for n in ("renamed.png", "moved.png", "both.png")],
+        reference_folder_roots=lambda: (folder_dir,),
+    )._run_task()
+
+    assert sorted(
+        os.path.basename(p.file_path) for p in _pictures(server, folder_dir)
+    ) == ["both.png", "moved.png", "new.png", "renamed.png"]
+    left_out = [m for m in caplog.messages if "cannot be stored; rename" in m]
+    assert len(left_out) == 1 and r"caf\xe9.png" in left_out[0], left_out
 
 
 def test_a_sampled_hash_collision_of_a_different_size_is_not_a_move(server, tmp_path):

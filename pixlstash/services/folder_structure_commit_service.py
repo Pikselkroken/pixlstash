@@ -107,6 +107,7 @@ from pixlstash.utils.media_files import (
     is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
+    walk_storable,
 )
 from pixlstash.utils.library_roots import (
     holding_folder_overlap_lock,
@@ -934,7 +935,7 @@ def local_import_pictures(
     # (`.webp` is a supported extension).
     own = library_own_folders(image_root)
     file_paths: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(root_path):
+    for dirpath, dirnames, filenames in walk_storable(root_path):
         dirnames[:] = [
             name
             for name in dirnames

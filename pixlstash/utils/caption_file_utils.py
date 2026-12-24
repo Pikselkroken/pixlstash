@@ -28,7 +28,11 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
-from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
+from pixlstash.utils.media_files import (
+    SUPPORTED_IMAGE_EXTS,
+    is_hidden_entry,
+    walk_storable,
+)
 from pixlstash.utils.path_utils import (
     is_within,
     open_within,
@@ -878,7 +882,7 @@ def detect_folder_suffixes(
     image_stems: set[str] = set()
     sidecar_files: list[str] = []
     seen_images = 0
-    for root, dirs, files in os.walk(folder):
+    for root, dirs, files in walk_storable(folder):
         dirs[:] = [
             name
             for name in dirs

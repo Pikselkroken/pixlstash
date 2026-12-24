@@ -13,6 +13,7 @@ from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.media_files import is_storable_name
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
 from pixlstash.utils.sql_chunking import chunked
 
@@ -249,7 +250,7 @@ class MissingFilePurgeTask(BaseTask):
 
         rows = self._db.run_immediate_read_task(self._load_move_journal, list(by_id))
         if not rows:
-            return [], 0, candidates
+            return [], 0, self._without_unstorable_renames(candidates)
 
         # The far end of the newest move recorded for each picture. Matched on
         # the picture id *and* the path: rows outlive their move by
@@ -317,7 +318,38 @@ class MissingFilePurgeTask(BaseTask):
                 pic.file_path,
                 landed_path,
             )
-        return repairs, deferred, still_missing
+        return repairs, deferred, self._without_unstorable_renames(still_missing)
+
+    def _without_unstorable_renames(self, missing: list) -> list:
+        """Drop the pictures whose file may still be there under an unstorable name.
+
+        No scan lists such a file (``walk_storable``), so nothing else can tell
+        that it, or a folder above it, was renamed and not deleted. A row is kept
+        for as long as the nearest folder left of its path holds such a name.
+        """
+        undecided: dict[str, bool] = {}
+        gone: list = []
+        for pic in missing:
+            path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
+            folder = os.path.dirname(path)
+            while not os.path.isdir(folder) and folder != os.path.dirname(folder):
+                folder = os.path.dirname(folder)
+            if folder not in undecided:
+                try:
+                    names = os.listdir(folder)
+                    undecided[folder] = not all(map(is_storable_name, names))
+                except OSError as exc:
+                    logger.warning("Could not list %s: %s", folder, exc)
+                    undecided[folder] = True
+                if undecided[folder]:
+                    logger.warning(
+                        "Keeping the pictures missing from %s: one of them may be "
+                        "a file or folder there with a name that cannot be stored.",
+                        folder,
+                    )
+            if not undecided[folder]:
+                gone.append(pic)
+        return gone
 
     @staticmethod
     def _load_move_journal(session: Session, picture_ids: list) -> list:
