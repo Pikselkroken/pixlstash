@@ -17819,14 +17819,17 @@ def test_a_seed_node_feeding_two_samplers_keeps_its_refusal():
 def test_a_later_replacement_cannot_strand_an_earlier_ones_seed():
     """Checked on the final graph, not one node at a time.
 
-    KSampler here declares no `control_after_generate` (an older ComfyUI), so
+    KSampler here declares `control_after_generate` off, so
     its seed is only found by the fallback finder - which stops being used the
     moment the second replacement gives `detect_seed_targets` a target of its
     own. Checked alone, each looks safe; together the sampler's seed would
     never be written.
     """
     info = json.loads(json.dumps(SEED_INFO))
-    info["KSampler"]["input"]["required"]["seed"] = ["INT", {"default": 0}]
+    info["KSampler"]["input"]["required"]["seed"] = [
+        "INT",
+        {"default": 0, "control_after_generate": False},
+    ]
     info["Custom Sampler"] = {
         "input": {
             "required": {
@@ -18134,6 +18137,45 @@ def test_a_saved_recipes_own_loras_are_placed_in_the_graphs_slots(runnable):
     inputs = runnable.submitted[0]["graph"]["2"]["inputs"]
     assert inputs["lora_name"] == RUN_ADAPTER_FILENAME, inputs
     assert inputs["strength_model"] == 0.6, inputs
+
+
+@pytest.mark.parametrize(
+    ("stored", "sent"),
+    [((1.0, 1.0), (0.6, 0.6)), ((0.8, 0.3), (0.6, 0.3))],
+    ids=["one-number", "set-apart"],
+)
+def test_a_recipes_lora_strength_reaches_clip_where_the_two_were_one(
+    runnable, stored, sent
+):
+    """A recipe saves one strength, and a stock loader takes two."""
+    graph = json.loads(json.dumps(RUN_DOCUMENT))
+    graph["2"]["inputs"].update(strength_model=stored[0], strength_clip=stored[1])
+    source = run_service.Source(graph=graph, origin=run_service.FROM_FILE)
+    runnable.monkeypatch.setattr(
+        run_service, "resolve_source", lambda *args, **kwargs: (source, None)
+    )
+    r = runnable.owner.post(
+        f"{API}/recipes",
+        json={
+            "name": "a softer lora",
+            "workflow_id": RUN_WF,
+            "prompt": "a cat",
+            "loras": [
+                {
+                    "filename": RUN_ADAPTER_FILENAME,
+                    "sha256": RUN_ADAPTER_DIGEST,
+                    "strength": 0.6,
+                }
+            ],
+        },
+    )
+    assert r.status_code in {200, 201}, r.text
+    run = runnable.owner.post(
+        f"{API}/workflows/run", json={"saved_recipe_id": r.json()["id"]}
+    )
+    assert run.status_code == 200, run.text
+    inputs = runnable.submitted[0]["graph"]["2"]["inputs"]
+    assert (inputs["strength_model"], inputs["strength_clip"]) == sent
 
 
 def test_a_saved_recipes_lora_never_lands_in_a_loader_wired_into_nothing(runnable):
@@ -23055,6 +23097,55 @@ def test_a_run_adds_a_lora_in_a_loader_of_its_own(loaderless):
     assert inputs["model"] == ["1", 0]
     # The sampler reads the LoRA, or the run would go through without it.
     assert graph["2"]["inputs"]["model"] == [added[0], 0]
+
+
+def test_an_added_loras_strength_reaches_clip_in_its_new_loader(loaderless):
+    """The stock loader's own CLIP default of 1 is not what was asked for."""
+    document = json.loads(json.dumps(LOADERLESS_DOCUMENT))
+    document["5"] = {
+        "class_type": "CLIPTextEncode",
+        "inputs": {"text": "a cat", "clip": ["1", 1]},
+    }
+    document["2"]["inputs"]["positive"] = ["5", 0]
+    info = json.loads(json.dumps(LOADERLESS_OBJECT_INFO))
+    info["CLIPTextEncode"] = {
+        "input": {"required": {"text": ["STRING", {}], "clip": ["CLIP", {}]}},
+        "output": ["CONDITIONING"],
+    }
+    info["LoraLoader"] = {
+        "input": {
+            "required": {
+                "model": ["MODEL", {}],
+                "clip": ["CLIP", {}],
+                "lora_name": [[RUN_ADAPTER_FILENAME], {}],
+                "strength_model": ["FLOAT", {"default": 1.0}],
+                "strength_clip": ["FLOAT", {"default": 1.0}],
+            }
+        },
+        "output": ["MODEL", "CLIP"],
+    }
+    loaderless.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (info, None)
+    )
+    loaderless.monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, pid, object_info=None: (document, []),
+    )
+    r = loaderless.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "add_loras": [{"sha256": RUN_ADAPTER_DIGEST, "strength_model": 0.6}],
+        },
+    )
+    assert r.status_code == 200, r.text
+    added = [
+        node["inputs"]
+        for node in loaderless.submitted[0]["graph"].values()
+        if node["class_type"] == "LoraLoader"
+    ]
+    assert [(i["strength_model"], i["strength_clip"]) for i in added] == [(0.6, 0.6)]
 
 
 def _two_copies() -> dict:

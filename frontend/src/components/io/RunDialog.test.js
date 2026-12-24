@@ -1215,6 +1215,29 @@ describe("the LoRAs a graph already loads", () => {
     ]);
   });
 
+  it.each([
+    ["follows where the picture had the two as one number", 0.85, 0.4],
+    ["stays where the picture had them apart", 0.3, 0.3],
+  ])("a picture's CLIP strength %s", async (_name, clip, sent) => {
+    const slot = filenameSlot("mira_v2.safetensors");
+    getPictureRecipe.mockResolvedValue({
+      available: true,
+      workflow_id: KEY,
+      settings: {},
+      lora_slots: [{ ...slot, strengths: { model: 0.85, clip } }],
+    });
+    const wrapper = await mountRun();
+    wrapper.vm.loras[0].strength = 0.4;
+    await wrapper.vm.$nextTick();
+
+    await wrapper.vm.submit();
+    await flushPromises();
+    expect(runWorkflowCard.mock.calls[0][0].loras[0]).toMatchObject({
+      strength_model: 0.4,
+      strength_clip: sent,
+    });
+  });
+
   it("sends a strength the owner changed on an otherwise untouched row", async () => {
     getPictureRecipe.mockResolvedValue({
       available: true,

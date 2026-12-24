@@ -1671,7 +1671,10 @@ class RunLora(BaseModel):
 
     A slot is a **node and a field**, never just a node: a stacker holds
     ``lora_name_1`` and ``lora_name_2`` on one node and they are two slots. The
-    strengths are this run's, applied over whatever the graph carried.
+    strengths are this run's, applied over whatever the graph carried. With no
+    ``strength_clip``, the CLIP strength follows ``strength_model`` where the
+    graph had the two as one number, and stays as it was where they were set
+    apart.
     """
 
     node_id: str = Field(min_length=1, max_length=MAX_LABEL_LENGTH)
@@ -1688,7 +1691,8 @@ class RunAddedLora(BaseModel):
     on the run's own copy (``plan_lora_insertion`` / ``insert_adapter``), so the
     workflow keeps every LoRA it already loads and a graph with no loader at
     all can still take one. A LoRA the graph already loads is not added a
-    second time; its strengths are set on the loader that has it.
+    second time; its strengths are set on the loader that has it. With no
+    ``strength_clip``, a new loader takes ``strength_model`` for both.
     """
 
     sha256: str = Field(min_length=1, max_length=64)
@@ -7123,17 +7127,21 @@ def create_router(server) -> APIRouter:
             # has its own widgets, numbered the same.
             row = re.search(r"_\d+$", item.field)
             suffix = row.group(0) if row else ""
+            clip = f"strength_clip{suffix}"
+            clip_strength = item.strength_clip
+            if clip_strength is None and inputs.get(clip) == inputs.get(
+                f"strength_model{suffix}"
+            ):
+                # One number for both stays one; two set apart were meant so.
+                clip_strength = item.strength_model
             if item.strength_model is not None:
                 for name in (f"strength_model{suffix}", f"strength{suffix}"):
                     if name in inputs and not isinstance(inputs[name], list):
                         inputs[name] = item.strength_model
                         break
-            clip = f"strength_clip{suffix}"
-            if item.strength_clip is not None and not isinstance(
-                inputs.get(clip), list
-            ):
+            if clip_strength is not None and not isinstance(inputs.get(clip), list):
                 if clip in inputs:
-                    inputs[clip] = item.strength_clip
+                    inputs[clip] = clip_strength
         return []
 
     def _add_loras(
@@ -7237,8 +7245,11 @@ def create_router(server) -> APIRouter:
                         if name in inputs:
                             inputs[name] = item.strength_model
                             break
-                if item.strength_clip is not None and "strength_clip" in inputs:
-                    inputs["strength_clip"] = item.strength_clip
+                clip_strength = item.strength_clip
+                if clip_strength is None:
+                    clip_strength = item.strength_model
+                if clip_strength is not None and "strength_clip" in inputs:
+                    inputs["strength_clip"] = clip_strength
         return refused
 
     def _leave_out_character_loras(

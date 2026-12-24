@@ -51,6 +51,8 @@ _CONFLICTING_FINDERS = (
     TaskType.REFERENCE_FOLDER_SCAN,
     TaskType.MISSING_FILE_PURGE,
     TaskType.TAGGER,
+    # Moves a file at a picture's legacy thumbnail name into the cache.
+    TaskType.COLOUR_SHARES,
 )
 
 
