@@ -101,6 +101,7 @@ from pixlstash.db_models import (
     PictureSetProjectMember,
     PictureStack,
     Project,
+    ReferenceFolder,
     Tag,
     UserToken,
 )
@@ -2251,6 +2252,160 @@ class TestResourceScopedReadTokenIsolation:
                 }
         finally:
             _store(None, **before)
+
+    @staticmethod
+    def _every_link_to_pic_a(env) -> dict[str, TestClient]:
+        """A client for each kind of link that shares ``pic_a``, by name.
+
+        The four kinds that are tied to an object, each with and without
+        generation data.
+        """
+
+        def _seed(session: Session):
+            person = Character(name="Ref")
+            session.add(person)
+            session.flush()
+            session.add(Face(picture_id=env.pic_a, character_id=person.id))
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.commit()
+            return int(person.id)
+
+        objects = {
+            "picture": env.pic_a,
+            "picture_set": env.set_a,
+            "character": env.server.vault.db.run_task(_seed),
+            "project": env.project,
+        }
+        return {
+            f"{kind}, strip_metadata={strip}": bearer_client(
+                env.server,
+                mint_read_token(
+                    env.owner_client,
+                    "every kind of link",
+                    resource_type=kind,
+                    resource_id=resource_id,
+                    strip_metadata=strip,
+                ),
+            )
+            for kind, resource_id in objects.items()
+            for strip in (True, False)
+        }
+
+    @staticmethod
+    def _set_picture_columns(env, picture_id: int, **values) -> dict:
+        """Write columns of a picture as they are given; returns the old values."""
+
+        def _write(session: Session):
+            row = session.get(Picture, picture_id)
+            before = {name: getattr(row, name) for name in values}
+            session.exec(
+                update(Picture).where(Picture.id == picture_id).values(**values)
+            )
+            session.commit()
+            return before
+
+        return env.server.vault.db.run_task(_write)
+
+    def test_a_link_does_not_filter_by_a_folder(self, env):
+        """Which pictures a folder filter keeps would confirm a guessed folder.
+
+        A token tied to one object gets the same 403 for the right folder and
+        for a wrong one. The owner and a read token for the whole library still
+        filter, and the link still lists its picture without the filter.
+        """
+        right, wrong = "/srv/Other Client", "/srv/Nobody"
+
+        def _add_folder(session: Session):
+            folder = ReferenceFolder(folder=right, label="Other Client")
+            session.add(folder)
+            session.commit()
+            return int(folder.id)
+
+        def _drop_folder(session: Session):
+            session.exec(delete(ReferenceFolder).where(ReferenceFolder.id == folder_id))
+            session.commit()
+
+        def _keeps(client, path: str, params: dict) -> bool:
+            clear_stats_cache()
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, f"{path} {params}: {r.text}"
+            body = r.json()
+            if path in ("/pictures/count", "/pictures/stats"):
+                return bool(body["count" if path.endswith("count") else "total"])
+            rows = body["pictures"] if isinstance(body, dict) else body
+            return env.pic_a in {row["id"] for row in rows}
+
+        folder_id = env.server.vault.db.run_task(_add_folder)
+        before = self._set_picture_columns(
+            env,
+            env.pic_a,
+            file_path=f"{right}/shoot.png",
+            import_source_folder=right,
+            reference_folder_id=folder_id,
+        )
+        guesses = {
+            "file_path_prefix": (right, wrong),
+            "import_source_folder": (right, wrong),
+            "reference_folder_id": (folder_id, folder_id + 1),
+        }
+        listings = ("/pictures", "/pictures/count", "/pictures/stream")
+        statistics = ("/pictures/stats",)
+        try:
+            everything = bearer_client(
+                env.server, mint_read_token(env.owner_client, "whole library")
+            )
+            for client in (env.owner_client, everything):
+                for param, (hit, miss) in guesses.items():
+                    # The statistics do not take the reference folder.
+                    stats = () if param == "reference_folder_id" else statistics
+                    for path in (*listings, *stats):
+                        assert _keeps(client, path, {param: hit}), (path, param)
+                        assert not _keeps(client, path, {param: miss}), (path, param)
+            for kind, link in self._every_link_to_pic_a(env).items():
+                for path in (*listings, *statistics):
+                    assert _keeps(link, path, {}), (kind, path)
+                    for param, values in guesses.items():
+                        for value in values:
+                            r = link.get(f"{API}{path}", params={param: value})
+                            assert r.status_code == 403, (
+                                f"a {kind} link filtered {path} by {param}={value}: "
+                                f"{r.status_code} {r.text}"
+                            )
+        finally:
+            self._set_picture_columns(env, env.pic_a, **before)
+            env.server.vault.db.run_task(_drop_folder)
+            clear_stats_cache()
+
+    def test_a_link_reads_no_digest_of_the_folder(self, env):
+        """``metadata_hash`` covers the import folder and ids a link cannot read."""
+        digest = "d" * 64
+        picture = f"{API}/pictures/{env.pic_a}"
+        everything = bearer_client(
+            env.server, mint_read_token(env.owner_client, "whole library")
+        )
+        # Before the digest is written: sharing the picture with a person and a
+        # project computes it anew.
+        links = self._every_link_to_pic_a(env)
+        before = self._set_picture_columns(env, env.pic_a, metadata_hash=digest)
+
+        def _reads(client) -> list:
+            field = client.get(f"{picture}/metadata_hash")
+            whole = client.get(f"{picture}/metadata")
+            # By name it is an empty value or a refusal: neither is a digest.
+            assert field.status_code in (200, 403), field.text
+            assert whole.status_code == 200, whole.text
+            assert whole.json()["id"] == env.pic_a
+            return [field.json().get("metadata_hash"), whole.json()["metadata_hash"]]
+
+        try:
+            for client in (env.owner_client, everything):
+                assert _reads(client) == [digest, digest]
+            for kind, link in links.items():
+                assert _reads(link) == [None, None], kind
+        finally:
+            self._set_picture_columns(env, env.pic_a, **before)
 
     def test_scoped_token_cannot_read_other_picture_tags(self, env):
         """Set-A token must not read tags/predictions of a set-B picture, but

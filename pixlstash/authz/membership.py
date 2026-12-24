@@ -50,6 +50,7 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_set_ids,
+    is_resource_scoped_request,
     visible_project_ids,
 )
 
@@ -661,6 +662,49 @@ def enforce_similarity_source_scope(server, request: Request) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Folder filters: query parameters that keep the pictures of one folder
+# ---------------------------------------------------------------------------
+
+# Every folder of the server's disk a picture can be filtered by: where it is
+# stored, the watch folder it came from, and the reference folder it is in.
+FOLDER_FILTER_QUERY_PARAMS: tuple[str, ...] = (
+    "file_path_prefix",
+    "import_source_folder",
+    "reference_folder_id",
+)
+
+
+def enforce_folder_filter_allowed(request: Request) -> None:
+    """Raise 403 when a resource-scoped token filters by a folder.
+
+    Such a token reads no folder of a picture (``PICTURE_CROSS_OBJECT_FIELDS``).
+    Which pictures a folder filter keeps would confirm a guessed folder, one
+    level at a time. The owner and an unscoped token read the folders and may
+    filter by them.
+
+    Args:
+        request: The current FastAPI request.
+    """
+    if not is_resource_scoped_request(request):
+        return
+    sent = [
+        param for param in FOLDER_FILTER_QUERY_PARAMS if param in request.query_params
+    ]
+    if sent:
+        logger.warning(
+            "enforce_folder_filter_allowed: scoped token filtered by %s on %s %s; "
+            "refusing",
+            ", ".join(sent),
+            request.method,
+            request.url.path,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Token is not authorised to filter by a folder",
+        )
+
+
+# ---------------------------------------------------------------------------
 # Id resolvers: map a non-picture route id to the picture id it authorises on
 # ---------------------------------------------------------------------------
 
@@ -713,9 +757,11 @@ __all__ = [
     "enforce_project_filter_scope",
     "enforce_set_filter_scope",
     "enforce_similarity_source_scope",
+    "enforce_folder_filter_allowed",
     "resolve_tag_suggestion_picture_id",
     "ID_RESOLVERS",
     "PROJECT_FILTER_QUERY_PARAMS",
     "SET_FILTER_QUERY_PARAMS",
     "SIMILARITY_SOURCE_QUERY_PARAMS",
+    "FOLDER_FILTER_QUERY_PARAMS",
 ]

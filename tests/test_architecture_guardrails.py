@@ -1429,6 +1429,20 @@ _NON_SET_FILTER_QUERY_PARAMS: dict[str, str] = {
     "set_mode": "how the named sets combine (union, intersection, ...); no id",
 }
 
+# A query parameter that names a folder of the server's disk: ``folder`` or
+# ``path`` as a whole word (``reference_folder_id``, ``file_path_prefix``), never
+# inside one (``subpath``).
+_FOLDER_PARAM_RE = re.compile(r"(?:^|_)(?:folder|path)s?(?:_|$)", re.IGNORECASE)
+
+# Query parameters that name a folder but do NOT filter pictures by it
+# (``authz.membership.FOLDER_FILTER_QUERY_PARAMS``). Every entry needs a reason.
+_NON_FOLDER_FILTER_QUERY_PARAMS: dict[str, str] = {
+    "path": (
+        "the folder an owner-only route acts on (folder picker, libraries, "
+        "library layout, model folders); no picture listing takes it"
+    ),
+}
+
 # Routes that take a project in a request BODY or FORM field **and declare it in
 # the annotation**, so introspection can see it. `_iter_body_project_refs` reads
 # each body parameter's declared type: it enumerates a *typed* body (a Pydantic
@@ -1732,6 +1746,60 @@ def test_project_filter_params_are_declared(built_app):
         "Entr(y/ies) in _NON_PROJECT_FILTER_QUERY_PARAMS no longer match any "
         "mounted route's query parameters. Prune them so the exemption list "
         "cannot rot into cover for a future parameter of the same name:\n"
+        + "\n".join(f"  {name}" for name in sorted(stale))
+    )
+
+
+def test_folder_filter_params_are_declared(built_app):
+    """Every folder-ish QUERY parameter is known to the folder-filter check.
+
+    The folder counterpart of ``test_project_filter_params_are_declared``, with
+    the same limits (read that docstring). ``enforce_folder_filter_allowed``
+    refuses only the names in ``FOLDER_FILTER_QUERY_PARAMS``. A route that took
+    the same filter under another name would tell a scoped token whether a
+    guessed folder is right (§16.8).
+    """
+    from pixlstash.authz.membership import FOLDER_FILTER_QUERY_PARAMS
+    from pixlstash.route_inventory import iter_api_query_params
+
+    declared = set(FOLDER_FILTER_QUERY_PARAMS)
+
+    found: dict[str, set[str]] = {}
+    for method, path, name in iter_api_query_params(built_app):
+        if _FOLDER_PARAM_RE.search(name):
+            found.setdefault(name, set()).add(f"{method} {path}")
+
+    # Anti-vacuity, and the reason this one is not one-directional: a listing
+    # filter that was renamed would leave its old name here checking nothing.
+    assert declared <= set(found), (
+        "No route takes "
+        f"{sorted(declared - set(found))}. Either the filter was renamed, and "
+        "authz.membership.FOLDER_FILTER_QUERY_PARAMS must follow, or "
+        "pixlstash/route_inventory.py::iter_api_query_params has stopped seeing "
+        "route parameters."
+    )
+
+    undeclared = {
+        name: routes
+        for name, routes in found.items()
+        if name not in declared and name not in _NON_FOLDER_FILTER_QUERY_PARAMS
+    }
+    assert not undeclared, (
+        "Query parameter(s) name a folder but are NOT in "
+        "authz.membership.FOLDER_FILTER_QUERY_PARAMS, so the authz gate will not "
+        "refuse them for a token that reads no folder (§16.8).\n"
+        "Fix: add the spelling to FOLDER_FILTER_QUERY_PARAMS; only if it does not "
+        "filter pictures by a folder, add it to _NON_FOLDER_FILTER_QUERY_PARAMS "
+        "in this file WITH a reason.\n"
+        + "\n".join(
+            f"  {name}: {sorted(routes)}" for name, routes in sorted(undeclared.items())
+        )
+    )
+
+    stale = set(_NON_FOLDER_FILTER_QUERY_PARAMS) - set(found)
+    assert not stale, (
+        "Entr(y/ies) in _NON_FOLDER_FILTER_QUERY_PARAMS no longer match any "
+        "mounted route's query parameters. Prune them:\n"
         + "\n".join(f"  {name}" for name in sorted(stale))
     )
 

@@ -181,7 +181,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
 |---|---|---|---|---|
-| GET | `/api/v1/pictures` | scoped_list |  |  |
+| GET | `/api/v1/pictures` | scoped_list |  | A resource-scoped token that filters by a folder (`file_path_prefix`, `import_source_folder`, `reference_folder_id`) gets 403 (`enforce_folder_filter_allowed`) |
 | DELETE | `/api/v1/pictures` | picture_scoped | body=picture_ids |  |
 | POST | `/api/v1/pictures/apply-scores` | scoped_list |  |  |
 | POST | `/api/v1/pictures/favourite` | owner_only |  | Marks or unmarks `picture.favourite`, the owner's own heart beside the score, on the pictures named in the body. One recorded operation, so one undo reverts it. |
@@ -189,7 +189,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | GET | `/api/v1/pictures/comfyui_loras` | scoped_list |  |  |
 | GET | `/api/v1/pictures/comfyui_models` | scoped_list |  |  |
 | GET | `/api/v1/pictures/workflows` | scoped_list |  | The workflows behind the in-scope pictures, with counts and each variant's LoRAs read off one in-scope picture's own file (#1616). Never asks ComfyUI; carries no card name, note, model fix or cover. |
-| GET | `/api/v1/pictures/count` | scoped_list |  |  |
+| GET | `/api/v1/pictures/count` | scoped_list |  | Folder filters as on `GET /pictures` |
 | POST | `/api/v1/pictures/detect` | scoped_list |  |  |
 | GET | `/api/v1/pictures/export` | scoped_list |  |  |
 | POST | `/api/v1/pictures/export/cancel/{task_id}` | owner_only |  | Stops a running export (Abort) or drops a finished one; POST not in READ_SAFE, so READ tokens are blocked; owner only. The handler still answers only the export's starter (`owned_export`), so the owner cannot stop a share token's export; any other starter gets the unknown-id 404. Returns the task's status only. Backend §16.1 |
@@ -225,8 +225,8 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | POST | `/api/v1/pictures/scrapheap/delete-preview` | owner_only |  | (v1.8.0) Authoritative delete-forever preview. Returns absolute on-disk paths of protected reference-folder originals; per-object data → owner_only, not any_token (POST not in READ_SAFE; gate-enforced). Rows constrained to `Picture.deleted.is_(True)`, so it cannot leak paths of live/non-scrapheap ids |
 | POST | `/api/v1/pictures/scrapheap/restore` | owner_only |  | require_unscoped_owner |
 | GET | `/api/v1/pictures/search` | scoped_list |  |  |
-| GET | `/api/v1/pictures/stats` | scoped_list |  |  |
-| GET | `/api/v1/pictures/stream` | scoped_list |  |  |
+| GET | `/api/v1/pictures/stats` | scoped_list |  | Folder filters as on `GET /pictures` |
+| GET | `/api/v1/pictures/stream` | scoped_list |  | Folder filters as on `GET /pictures` |
 | POST | `/api/v1/pictures/thumbnails` | scoped_list |  |  |
 | GET | `/api/v1/pictures/thumbnails/{id}.webp` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/storyboards/{id}.webp` | picture_scoped | id=id | A video's frame strip; same scope as its thumbnail. Not a ComfyUI-pack route |
@@ -244,7 +244,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | DELETE | `/api/v1/pictures/{id}/face/{index}` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}/faces` | picture_scoped | id=id | Projected face list (`id`, `picture_id`, `character_id`, `frame_index`, `face_index`, `bbox`); replaced serving the `faces` relationship through `/{id}/{field}` (#721). `source_face_id` adds each face's `likeness` to that face; the gate checks the source as a similarity source |
 | POST | `/api/v1/pictures/{id}/faces/detail-boxes` | picture_scoped | id=id | Each stored face's box without the 64 px round-up, from a fresh detection; nothing written, but it queues GPU work, hence POST (no READ token) |
-| GET | `/api/v1/pictures/{id}/metadata` | picture_scoped | id=id | A resource-scoped token reads the file name in `file_path` and `null` in `import_source_folder`, `tags_file` and `description_file` (`narrow_cross_object_ids`) |
+| GET | `/api/v1/pictures/{id}/metadata` | picture_scoped | id=id | A resource-scoped token reads the file name in `file_path` and `null` in `import_source_folder`, `tags_file`, `description_file` and `metadata_hash` (`narrow_cross_object_ids`) |
 | GET | `/api/v1/pictures/{id}/text` | picture_scoped | id=id | Words read out of the picture with their boxes (#1197) |
 | POST | `/api/v1/pictures/{id}/text/read` | picture_scoped | id=id | Re-reads the picture's text; derived data only (#1197) |
 | POST | `/api/v1/pictures/{id}/mask` | picture_scoped | id=id | Renders a selection's mask on the picture; derived data only, nothing written |
