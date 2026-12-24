@@ -27,7 +27,7 @@ onnxruntime==1.24.3
 requests==2.33.0
 urllib3==2.8.0
 accelerate==1.16.0
-transformers==5.12.1
+transformers==5.25.0
 torch==2.13.0
 torchvision==0.27.1
 insightface==0.7.3

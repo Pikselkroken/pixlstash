@@ -986,6 +986,7 @@ export function useUpdatesSocket({
       () => selectionStore.selectedSet,
       () => selectionStore.selectedSetIds,
       () => searchStore.searchQuery,
+      () => wsStore.clientId,
     ],
     () => {
       sendUpdatesFilters();

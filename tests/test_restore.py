@@ -16,7 +16,7 @@ from contextlib import closing
 import pytest
 from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, create_engine, delete, select
 
 from pixlstash.database import DBPriority
@@ -46,6 +46,7 @@ from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterU
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
 from pixlstash.services.restore import full_restore as full_restore_module
+from pixlstash.services.snapshot_service import GFS_KEEP_OPPORTUNISTIC
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.utils.snapshot_compression import (
@@ -724,6 +725,27 @@ def test_full_restore_drops_row_for_missing_file(server):
     assert remaining is None, (
         "Row for missing-file picture must be removed after restore"
     )
+
+
+def test_full_restore_drops_a_missing_source_picture(server):
+    """The picture made from it still names it, which must not undo the cleanup."""
+    _create_file(server, "made.jpg")
+    source = _add_picture(server, filename="ghost_source.jpg")
+    made = _add_picture(server, filename="made.jpg")
+
+    def _link(session):
+        session.get(Picture, made.id).source_picture_id = source.id
+        session.commit()
+
+    server.vault.db.run_task(_link)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert not report.errors, report.errors
+    assert _get_picture(server, source.id) is None
+    kept = _get_picture(server, made.id)
+    assert kept is not None and kept.source_picture_id is None
 
 
 def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
@@ -2405,6 +2427,48 @@ def test_full_restore_preserves_newer_snapshots_in_index(server):
     )
 
 
+def test_full_restore_of_the_oldest_safety_snapshot_keeps_it(server):
+    """The restore takes a safety snapshot first, which is one more than
+    retention keeps. Pruning then removed the snapshot being restored, so the
+    restore failed and its restore point was gone."""
+    service = server.vault.snapshot_service
+    _create_file(server, "oldest.jpg")
+    pic = _add_picture(server, filename="oldest.jpg", description="wanted")
+    oldest = service.create_snapshot("OPPORTUNISTIC")
+
+    def _mutate(session):
+        session.get(Picture, pic.id).description = "unwanted"
+        session.commit()
+
+    server.vault.db.run_task(_mutate)
+    for _ in range(GFS_KEEP_OPPORTUNISTIC - 1):
+        service.create_snapshot("OPPORTUNISTIC")
+
+    server.vault.restore_service.restore_full(oldest.id)
+
+    assert _get_picture(server, pic.id).description == "wanted"
+    assert oldest.relative_path in {s.relative_path for s in service.list_snapshots()}
+    assert os.path.exists(os.path.join(server.vault.image_root, oldest.relative_path))
+
+
+def test_full_restore_lists_no_snapshot_deleted_since(server):
+    """The restored database still lists the snapshots of its own time. One
+    deleted since has no files left, and a rename since must stay."""
+    service = server.vault.snapshot_service
+    deleted = service.create_snapshot("MANUAL", label="deleted later")
+    renamed = service.create_snapshot("MANUAL", label="old name")
+    target = service.create_snapshot("MANUAL", label="target")
+    service.delete_snapshot(deleted.id)
+    service.rename_snapshot(renamed.id, "new name")
+
+    server.vault.restore_service.restore_full(target.id)
+
+    labels = {s.relative_path: s.label for s in service.list_snapshots()}
+    assert deleted.relative_path not in labels
+    assert labels[renamed.relative_path] == "new name"
+    assert labels[target.relative_path] == "target"
+
+
 # ---------------------------------------------------------------------------
 # Missing-dependency restore - picture_set and project parents (issue #1)
 # ---------------------------------------------------------------------------
@@ -3379,6 +3443,9 @@ def _make_ref_image(folder_dir, file_name):
     os.makedirs(folder_dir, exist_ok=True)
     path = os.path.join(folder_dir, file_name)
     Image.new("RGB", (8, 8), color=(10, 20, 30)).save(path, format="PNG")
+    # Past the scan's settle window, so the scan indexes it.
+    old = os.stat(path).st_mtime - 600
+    os.utime(path, (old, old))
     return path
 
 
@@ -3468,6 +3535,30 @@ def test_reference_folder_explicit_reimport_overrides_ledger(server):
         assert _ref_pending_reimport(server, folder_id) is False, (
             "The one-shot pending_reimport flag must be cleared after the scan."
         )
+
+
+def test_reference_folder_explicit_reimport_covers_a_file_still_settling(server):
+    """A file still being written when the explicit re-import scans is left for
+    a later, routine scan. Wrong if that scan still finds the file's ledger
+    entry and skips it, losing the re-import the owner asked for."""
+    from pixlstash.utils.image_processing.image_utils import ImageUtils
+
+    with tempfile.TemporaryDirectory() as ref_dir:
+        abs_path = _make_ref_image(ref_dir, "settling.png")
+        os.utime(abs_path)
+        pixel_sha = ImageUtils.calculate_hash_from_file_path(abs_path)
+        _add_deleted_log(server, abs_path, pixel_sha=pixel_sha, file_removed=False)
+
+        # Scanned before: a folder's first scan waits for nothing.
+        folder_id = _add_ref_folder(
+            server, ref_dir, pending_reimport=True, last_scanned=1.0
+        )
+        assert _run_ref_scan(server, folder_id, ref_dir)["new_count"] == 0
+
+        old = os.stat(abs_path).st_mtime - 600
+        os.utime(abs_path, (old, old))
+        result = _run_ref_scan(server, folder_id, ref_dir)
+        assert (result["new_count"], _ref_ledger_flags(server, abs_path)) == (1, [])
 
 
 def test_reference_folder_reimport_flag_is_one_shot(server):
@@ -5933,6 +6024,167 @@ def test_restoring_a_picture_filed_under_a_project_id_a_newer_project_holds_is_r
     assert [row["id"] for row in r.json()] == [], (
         "the newer project's link sees a picture the restore filed into it"
     )
+
+
+# ---------------------------------------------------------------------------
+# What a failed snapshot request tells the client
+# ---------------------------------------------------------------------------
+
+
+def test_a_snapshot_the_database_refuses_is_answered_without_its_sql(server):
+    """SQLAlchemy's text quotes the statement and its values, the label
+    among them; the client gets a fixed sentence instead."""
+    owner = _owner(server)
+    engine = server.vault.db._engine
+
+    def read_only(dbapi_conn, _record):
+        dbapi_conn.execute("PRAGMA query_only = 1")
+
+    event.listen(engine, "connect", read_only)
+    try:
+        engine.dispose()
+        r = owner.post("/api/v1/snapshots", json={"label": "Kept private"})
+    finally:
+        event.remove(engine, "connect", read_only)
+        # The pooled connections keep the pragma.
+        engine.dispose()
+
+    assert r.status_code == 500
+    assert r.json() == {
+        "detail": "The library database failed this request. The server log says why."
+    }
+
+
+def test_a_preview_the_database_refuses_warns_without_its_sql(server):
+    """A preview that cannot read the live pictures still answers, with a
+    warning that does not quote the statement."""
+    owner = _owner(server)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    engine = server.vault.db._engine
+
+    def no_picture_reads(dbapi_conn, _record):
+        def authorize(action, table, *_rest):
+            if action == sqlite3.SQLITE_READ and table == "picture":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        dbapi_conn.set_authorizer(authorize)
+
+    event.listen(engine, "connect", no_picture_reads)
+    try:
+        engine.dispose()
+        r = owner.get(f"/api/v1/snapshots/{cp.id}/restore/preview")
+    finally:
+        event.remove(engine, "connect", no_picture_reads)
+        engine.dispose()
+
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == [
+        "Preview computation error. The server log says why."
+    ]
+
+
+def test_a_restore_refusal_still_reaches_the_client(server):
+    """The restore's own refusals are written for the person reading them,
+    so they keep their text."""
+    owner = _owner(server)
+    for i in range(10):
+        name = f"refused_{i}.jpg"
+        if i < 3:
+            _create_file(server, name)
+        _add_picture(server, filename=name)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore", json={})
+
+    assert r.status_code == 500
+    assert "network mount" in r.json()["detail"]
+
+
+def _restore_failure_texts(server):
+    """Register a listener and return a list that accrues the text of each
+    RESTORE_FAILED event, which the snapshots page shows in a banner."""
+    from pixlstash.event_types import EventType
+
+    texts: list = []
+
+    def _listener(event_type, data):
+        if event_type == EventType.RESTORE_FAILED:
+            texts.append(data["error"])
+
+    server.vault.add_event_listener(_listener)
+    return texts
+
+
+def test_a_safety_snapshot_the_database_refuses_is_answered_without_its_sql(
+    server,
+):
+    owner = _owner(server)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    engine = server.vault.db._engine
+
+    def read_only(dbapi_conn, _record):
+        dbapi_conn.execute("PRAGMA query_only = 1")
+
+    event.listen(engine, "connect", read_only)
+    try:
+        engine.dispose()
+        r = owner.post(f"/api/v1/snapshots/{cp.id}/restore", json={})
+    finally:
+        event.remove(engine, "connect", read_only)
+        engine.dispose()
+
+    assert r.status_code == 412
+    assert r.json() == {
+        "detail": "Safety snapshot failed and allow_without_safety=False; "
+        "refusing to proceed without a rollback point: "
+        "The library database failed this request. The server log says why."
+    }
+
+
+def test_a_restore_the_database_refuses_fails_without_its_sql(server):
+    _create_file(server, "refused_write.jpg")
+    pic = _add_picture(server, filename="refused_write.jpg", description="v1")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    engine = server.vault.db._engine
+
+    def no_picture_writes(dbapi_conn, _record):
+        def authorize(action, table, *_rest):
+            if table == "picture" and action in (
+                sqlite3.SQLITE_INSERT,
+                sqlite3.SQLITE_UPDATE,
+                sqlite3.SQLITE_DELETE,
+            ):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        dbapi_conn.set_authorizer(authorize)
+
+    failures = _restore_failure_texts(server)
+    event.listen(engine, "connect", no_picture_writes)
+    try:
+        engine.dispose()
+        with pytest.raises(SQLAlchemyError):
+            server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+    finally:
+        event.remove(engine, "connect", no_picture_writes)
+        engine.dispose()
+
+    assert failures == [
+        "The library database failed this request. The server log says why."
+    ]
+
+
+def test_a_restore_that_fails_otherwise_keeps_its_text(server):
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    with open(os.path.join(server.vault.image_root, cp.relative_path), "wb") as fh:
+        fh.write(b"not a snapshot")
+
+    failures = _restore_failure_texts(server)
+    with pytest.raises(RuntimeError):
+        server.vault.restore_service.restore_resource(cp.id, "picture", 1)
+
+    assert failures == ["Schema upgrade failed; aborting restore."]
 
 
 # ---------------------------------------------------------------------------

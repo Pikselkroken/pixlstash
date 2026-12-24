@@ -16,7 +16,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
+from pixlstash.db_models.tag import Tag
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -41,6 +41,11 @@ from pixlstash.stacking import (
 )
 from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
+from pixlstash.services.library_settings_service import (
+    CaptionReadPlan,
+    caption_read_plan,
+)
+from pixlstash.services.portable_identity import _fsync_file_and_parent
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.utils.win32_api import win32
 
@@ -285,6 +290,15 @@ class WatchFolderImportTask(BaseTask):
         # Library-file full hashes the lookup below had to read, stored after
         # the loop so the next scan of a kept file need not read them again.
         learned: import_dedup_service.LearnedShas = {}
+        # The library's caption switches decide whether a sidecar beside a
+        # watched file is read at all (`CaptionReadPlan`). Read once a pass,
+        # at the first picture that gets that far.
+        plans: list[CaptionReadPlan] = []
+
+        def caption_plan() -> CaptionReadPlan:
+            if not plans:
+                plans.append(caption_read_plan(self._db))
+            return plans[0]
 
         for index, candidate in enumerate(self._candidate_files):
             if self._stop_event.is_set():
@@ -453,11 +467,21 @@ class WatchFolderImportTask(BaseTask):
                     if isinstance(import_source_folder, str) and import_source_folder:
                         pic.import_source_folder = import_source_folder
 
-                    # Detect tags + description sidecars next to the source image.
-                    # Import folders have no per-folder suffix config, so probe the
-                    # known conventions; any tags are stashed on the row for the
-                    # inserter below.
-                    attach_sidecars(pic, file_path, folder, resolved=True)
+                    # Detect tags + description sidecars next to the source image,
+                    # the kinds the library reads; any tags are stashed on the row
+                    # for the inserter below. A watch folder has no suffix config
+                    # of its own, so it reads by the library's: with a suffix
+                    # stored (``_tags.txt``) a ComfyUI prompt ``img.txt`` is not
+                    # read as tags; with none, the known conventions are probed.
+                    plan = caption_plan()
+                    attach_sidecars(
+                        pic,
+                        file_path,
+                        folder,
+                        plan.tags_suffixes,
+                        plan.description_suffixes,
+                        resolved=True,
+                    )
 
                     self._unsaved.append(pic)
                     unlisted = None
@@ -472,7 +496,14 @@ class WatchFolderImportTask(BaseTask):
                     if bool(candidate.get("delete_after_import", False)):
                         opened = os.fstat(source.fileno())
                         delete_paths.append(
-                            (file_path, folder, (opened.st_dev, opened.st_ino))
+                            (
+                                file_path,
+                                folder,
+                                (opened.st_dev, opened.st_ino),
+                                ImageUtils.resolve_picture_path(
+                                    self._db.image_root, pic.file_path
+                                ),
+                            )
                         )
                 except ValueError as exc:
                     # The file's content: not a picture, past the pixel limit or
@@ -502,17 +533,17 @@ class WatchFolderImportTask(BaseTask):
         changed = []
         imported_ids = []
         if self._unsaved:
+            # Read before the write: the inserter runs on the writer thread.
+            plan = caption_plan()
 
             def insert_pictures(session: Session, pictures: list[Picture]):
                 session.add_all(pictures)
                 session.flush()
                 for pic in pictures:
-                    sidecar_tags = getattr(pic, "_sidecar_tags", None)
-                    if sidecar_tags and pic.id is not None:
-                        for tag_str in sidecar_tags:
-                            session.add(Tag(picture_id=pic.id, tag=tag_str))
-                    else:
-                        session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
+                    for tag_str in plan.tags_to_write(
+                        getattr(pic, "_sidecar_tags", None)
+                    ):
+                        session.add(Tag(picture_id=pic.id, tag=tag_str))
                 session.commit()
                 # Saved: a failure from here on must not remove their files.
                 self._unsaved = []
@@ -560,7 +591,7 @@ class WatchFolderImportTask(BaseTask):
             logger.info("Added %d new pictures from watch folders.", len(imported_ids))
 
             if delete_paths:
-                for file_path, folder, imported in delete_paths:
+                for file_path, folder, imported, copy in delete_paths:
                     # The batch's files are removed once all of it is in, and
                     # by then the watch folder or a folder in it can be a link.
                     file_folder = os.path.dirname(file_path)
@@ -574,6 +605,9 @@ class WatchFolderImportTask(BaseTask):
                         )
                         continue
                     try:
+                        # The library copy may still be only in the page
+                        # cache, and a power cut then would lose both copies.
+                        _fsync_file_and_parent(copy)
                         _remove_within(file_path, folder, imported)
                     except Exception as exc:
                         logger.warning(
