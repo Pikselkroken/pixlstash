@@ -1295,7 +1295,7 @@ class ImageUtils:
         thumbnail_height: Optional[int],
         orientation: Optional[int] = None,
         *,
-        file_path: Optional[str],
+        imported_at: Optional[datetime | str],
     ) -> str:
         """The ``?v=`` cache-buster for a picture's thumbnail URL.
 
@@ -1310,12 +1310,14 @@ class ImageUtils:
         On dimensions alone the URL would be identical and the browser would go
         on painting the pre-rotate bitmap for up to an hour.
 
-        **So is the file.** SQLite hands a deleted picture's id to the next
-        import, and a new picture the size of the one deleted gets exactly the
-        URL it had: the browser then paints the deleted picture's bitmap in its
-        place for up to an hour. Every picture has a file of its own, so a
-        digest of its path tells two holders of one id apart. Required, so no
-        caller can leave it out.
+        **So is the import time.** SQLite hands a deleted picture's id to the
+        next import, and a new picture the size of the one deleted gets exactly
+        the URL it had: the browser then paints the deleted picture's bitmap in
+        its place for up to an hour. The next holder of an id is imported later,
+        so a digest of ``imported_at`` tells the two apart. Not the file's path:
+        a share link gets this URL too, and a digest of a path it may not read
+        would confirm a guess at that path. Every link that gets the URL reads
+        ``imported_at`` as it is. Required, so no caller can leave it out.
 
         Single source of truth on purpose: the batch-thumbnail endpoint and the
         duplicate queue both hand this version to the same frontend cache, and two
@@ -1330,8 +1332,12 @@ class ImageUtils:
                 same version: an unrotated picture keeps the URL it has always had,
                 so backfilling the mirror does not invalidate every thumbnail in
                 the library at once.
-            file_path: The picture's stored ``file_path``; ``None`` only for a
-                row with no file, which has no thumbnail to serve either.
+            imported_at: The picture's stored ``imported_at``, as a datetime or
+                as its ISO string. A value without an offset is UTC. One moment
+                gives one digest, however the caller spells it. ``None`` for a
+                picture that is still being imported: its version has no digest,
+                so it is stable, differs from the version of any imported
+                picture, and changes once when the import is done.
 
         The orientation is kept while the dimensions are missing too. A rotate
         NULLs them until the thumbnail sweep regenerates the bitmap, so a second
@@ -1342,7 +1348,7 @@ class ImageUtils:
             ``"<width>x<height>"`` for an unrotated picture,
             ``"<width>x<height>o<orientation>"`` for a rotated one, ``"0"`` (or
             ``"0o<orientation>"``) when either dimension is missing, then
-            ``-<file digest>``.
+            ``-<import time digest>`` when *imported_at* is set.
         """
         if not (thumbnail_width and thumbnail_height):
             version = "0"
@@ -1350,9 +1356,14 @@ class ImageUtils:
             version = f"{thumbnail_width}x{thumbnail_height}"
         if orientation and int(orientation) != 1:
             version = f"{version}o{int(orientation)}"
-        if not file_path:
+        if not imported_at:
             return version
-        digest = hashlib.blake2s(file_path.encode("utf-8"), digest_size=4).hexdigest()
+        if isinstance(imported_at, str):
+            imported_at = datetime.fromisoformat(imported_at)
+        if imported_at.tzinfo is None:
+            imported_at = imported_at.replace(tzinfo=timezone.utc)
+        moment = imported_at.astimezone(timezone.utc).isoformat()
+        digest = hashlib.blake2s(moment.encode("ascii"), digest_size=4).hexdigest()
         return f"{version}-{digest}"
 
     @staticmethod

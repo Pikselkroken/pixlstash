@@ -109,6 +109,7 @@ from pixlstash.hub.workflow_group_writes import create_manual_workflow
 from pixlstash.hub.workflows import record_api_graph
 from pixlstash.server import Server
 from pixlstash.services.workflow_hash import asset_reference, normalized_filename
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
@@ -2404,6 +2405,70 @@ class TestResourceScopedReadTokenIsolation:
                 assert _reads(client) == [digest, digest]
             for kind, link in links.items():
                 assert _reads(link) == [None, None], kind
+        finally:
+            self._set_picture_columns(env, env.pic_a, **before)
+
+    def test_a_thumbnail_address_tells_a_link_nothing_it_cannot_read(self, env):
+        """The ``?v=`` of a thumbnail is a digest a link could check a guess with.
+
+        So it is made of a value the same link reads as it is, the import time,
+        and not of the stored path. A new import time still gives a new address:
+        that is what tells two pictures that had the same id apart.
+        """
+        picture = f"{API}/pictures/{env.pic_a}"
+
+        def _version(client) -> str:
+            r = client.post(f"{API}/pictures/thumbnails", json={"ids": [env.pic_a]})
+            assert r.status_code == 200, r.text
+            return r.json()[str(env.pic_a)]["thumbnail"].split("?v=")[1]
+
+        def _import_times(client) -> list[str]:
+            """The import time as this client reads it, on three routes."""
+            field = client.get(f"{picture}/imported_at").json()
+            whole = client.get(f"{picture}/metadata").json()
+            rows = client.get(f"{API}/pictures", params={"fields": "grid"}).json()
+            grid = next(row for row in rows if row["id"] == env.pic_a)
+            return [answer["imported_at"] for answer in (field, whole, grid)]
+
+        stored = env.server.vault.db.run_task(
+            lambda session: session.get(Picture, env.pic_a).imported_at
+        )
+        clients = {
+            "owner": env.owner_client,
+            **{
+                f"whole library, strip_metadata={strip}": bearer_client(
+                    env.server,
+                    mint_read_token(
+                        env.owner_client, "whole library", strip_metadata=strip
+                    ),
+                )
+                for strip in (True, False)
+            },
+            **self._every_link_to_pic_a(env),
+        }
+        before = self._set_picture_columns(
+            env, env.pic_a, thumbnail_width=384, thumbnail_height=577, orientation=1
+        )
+        try:
+            versions = {kind: _version(client) for kind, client in clients.items()}
+            before |= self._set_picture_columns(
+                env, env.pic_a, file_path="moved/elsewhere.png"
+            )
+            for kind, client in clients.items():
+                assert _version(client) == versions[kind], (
+                    f"{kind}: the address of a thumbnail follows the stored path"
+                )
+                assert versions[kind].startswith("384x577-"), kind
+                for readable in _import_times(client):
+                    assert datetime.fromisoformat(readable) == stored, kind
+                    assert versions[kind] == ImageUtils.thumbnail_cache_version(
+                        384, 577, 1, imported_at=readable
+                    ), kind
+            before |= self._set_picture_columns(
+                env, env.pic_a, imported_at=stored + timedelta(seconds=1)
+            )
+            for kind, client in clients.items():
+                assert _version(client) != versions[kind], kind
         finally:
             self._set_picture_columns(env, env.pic_a, **before)
 

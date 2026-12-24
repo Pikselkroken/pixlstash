@@ -899,6 +899,7 @@ def _seed_pictures(server) -> None:
                     file_path=path,
                     deleted=deleted,
                     created_at=_stamp(created),
+                    imported_at=_stamp(created),
                     score=score,
                     smart_score=_SMART_SCORES.get(path),
                     workflow_topology_hash=topology,
@@ -7631,9 +7632,13 @@ def test_the_cover_strip_is_the_cards_best_three_across_its_variants(workflow_en
     """
     card = _by_key(_cards(workflow_env.owner))[BUSY_WF]
     ids = _picture_ids_by_path(workflow_env.server)
+    imported = {path: _stamp(created) for path, _, _, _, created, *_ in _SEED_PICTURES}
+    versions = {
+        name: ImageUtils.thumbnail_cache_version(None, None, imported_at=when)
+        for name, when in imported.items()
+    }
     assert _cover_urls(card) == [
-        f"/pictures/thumbnails/{ids[name]}.webp"
-        f"?v={ImageUtils.thumbnail_cache_version(None, None, file_path=name)}"
+        f"/pictures/thumbnails/{ids[name]}.webp?v={versions[name]}"
         for name in ("busy_one.png", "busy_two.png", "busy_three.png")
     ]
 
@@ -7693,17 +7698,17 @@ def test_a_cover_carries_the_stored_crop_rectangle_or_nothing(workflow_env):
             setattr(picture, field, value)
         session.add(picture)
         session.commit()
+        return picture.imported_at
 
-    workflow_env.server.vault.db.run_task(
+    imported_at = workflow_env.server.vault.db.run_task(
         lambda session: write(session, rectangle), priority=DBPriority.IMMEDIATE
     )
+    version = ImageUtils.thumbnail_cache_version(384, 561, imported_at=imported_at)
+    assert version.startswith("384x561-")
     try:
         covers = _by_key(_cards(workflow_env.owner))[BUSY_WF]["covers"]
         assert covers[0] == {
-            "url": (
-                f"/pictures/thumbnails/{ids['busy_one.png']}.webp"
-                f"?v={ImageUtils.thumbnail_cache_version(384, 561, None, file_path='busy_one.png')}"
-            ),
+            "url": (f"/pictures/thumbnails/{ids['busy_one.png']}.webp?v={version}"),
             # The picture the cover draws, so a client can open it (#1455).
             "picture_id": ids["busy_one.png"],
             **rectangle,

@@ -7921,14 +7921,20 @@ on painting the pre-rotate image for up to an hour. The token is now
 `"<W>x<H>o<orientation>"` for a rotated picture and unchanged for an unrotated
 one, so backfilling the mirror does not invalidate every thumbnail at once.
 
-**It also ends in a digest of the picture's file: `"<W>x<H>[o<n>]-<digest>"`.**
-SQLite hands a deleted picture's id to the next import, so a new picture the
-size of the one just deleted got that picture's exact URL and the browser
-painted the deleted bitmap in its place. `file_path` is required by the
-function, so every caller (the batch-thumbnail endpoint, the dedup queue, the
-workflow and workflow-set covers via `CoverCandidate.file_path`) passes it.
-Adding it invalidated each browser's thumbnail cache once, which a one-hour
-`max-age` would have done anyway.
+**It also ends in a digest of the picture's import time:
+`"<W>x<H>[o<n>]-<digest>"`.** SQLite hands a deleted picture's id to the next
+import, so a new picture the size of the one just deleted got that picture's
+exact URL and the browser painted the deleted bitmap in its place. The next
+holder of an id is imported later, so `imported_at` tells the two apart. The
+digest is not one of the file's path, because a share link gets this URL too and
+could check a guessed path against it. Every link that gets the URL reads
+`imported_at` itself, so its digest tells the link nothing new. `imported_at` is
+required by the function, so every caller (the batch-thumbnail endpoint, the
+dedup queue, the workflow and workflow-set covers via
+`CoverCandidate.imported_at`) passes it, and the function brings a datetime or an
+ISO string to one spelling. A picture that is still being imported has none and
+gets no digest. A change to the formula invalidates each browser's thumbnail
+cache once, which the one-hour `max-age` would do anyway.
 
 **The event names the field: `fields: ["pixels"]`.** The forward rotate and the
 undo/redo restore both stamp it (`_crud.rotate_pictures` and
