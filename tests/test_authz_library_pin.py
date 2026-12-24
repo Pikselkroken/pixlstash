@@ -798,6 +798,30 @@ class TestATokenThatCoversEveryLibrary:
             assert answer.status_code == 200, answer.text
         assert _token_row(server).all_libraries is not by_token
 
+    def test_the_desktop_window_may_set_the_library_limit(self, server, monkeypatch):
+        """The desktop app's own session is the owner in person, not a token."""
+        owner = _owner_client(server)
+        _mint(owner)
+        token_id = _token_row(server).id
+        monkeypatch.setenv(
+            server.auth.DESKTOP_SESSION_ENV,
+            "test-desktop-session-" + "0" * server.auth.DESKTOP_SESSION_MIN_LEN,
+        )
+        try:
+            window = TestClient(server.api, client=("127.0.0.1", 50000))
+            window.cookies.set("session_id", server.auth.seed_desktop_session())
+            allowed = _cover(window, token_id, True)
+            assert allowed.status_code == 200, allowed.text
+            assert _token_row(server).all_libraries is True
+
+            # The same session from another machine is not let in at all.
+            elsewhere = TestClient(server.api, client=("8.8.8.8", 50000))
+            elsewhere.cookies.set("session_id", window.cookies["session_id"])
+            assert _cover(elsewhere, token_id, False).status_code == 401
+            assert _token_row(server).all_libraries is True
+        finally:
+            server.auth._desktop_session_token = None
+
     def test_the_library_limit_check_refuses_a_request_without_a_record(self, server):
         """Nothing recorded about the caller is not the owner in person."""
         owner = _owner_client(server)
