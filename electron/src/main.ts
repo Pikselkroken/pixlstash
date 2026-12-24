@@ -14,7 +14,7 @@ import {
   Tray,
 } from 'electron';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
@@ -22,7 +22,12 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetector';
-import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
+import {
+  BackendManager,
+  OVERLAY_ACCELS,
+  launchWithOverlayFallback,
+  requireSafeBackendsRoot,
+} from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
 import { linuxTrayAvailable } from './linuxTray';
@@ -1004,21 +1009,7 @@ async function changeBackendsLocation(rawDir: string): Promise<void> {
   const oldRoot = backendsRoot();
   const targetRoot = resolve(newDir);
   if (targetRoot === resolve(oldRoot)) return; // unchanged
-  // moveDir empties <new>/<pack> before moving <old>/<pack> there. That folder can
-  // be the pack under another spelling (letter case the file system ignores, a
-  // link), hold it or lie inside it, and emptying it would delete pack files.
-  for (const accel of await manager.listInstalled()) {
-    const to = join(targetRoot, accel);
-    if (!existsSync(to)) continue;
-    const from = realpathSync(join(oldRoot, accel));
-    const dest = realpathSync(to);
-    if (isSameOrInside(from, dest) || isSameOrInside(dest, from)) {
-      throw new Error(
-        `That folder is, holds or lies inside the current GPU install location (${oldRoot}). ` +
-          'Moving the GPU files there would delete them, so choose a different folder.',
-      );
-    }
-  }
+  requireSafeBackendsRoot(targetRoot, oldRoot, defaultBackendsRoot(), await manager.listInstalled());
 
   const active = await activeOverlayAccel();
   if (active) {
@@ -2008,8 +1999,11 @@ function registerIpc(): void {
         gpu: gpuUpgrade() ?? null,
         legacyIdentitySource: detectedLegacyIdentitySource,
         resolvePath: (path) => resolve(path),
-        setBackendsRoot: (location) =>
-          setBackendsRoot(normalizeBackendsRoot(location, defaultBackendsRoot())),
+        setBackendsRoot: (location) => {
+          // Setup moves no pack, but the install that follows empties `<location>/<pack>`.
+          requireSafeBackendsRoot(location, backendsRoot(), defaultBackendsRoot(), []);
+          setBackendsRoot(normalizeBackendsRoot(location, defaultBackendsRoot()));
+        },
         prepareLegacyIdentity: (source) =>
           prepareLegacyIdentity(backendInterpreter(), hubPath(), source, (file, args, options) =>
             // pixlstash is not installed into the dev env; import it from the checkout.

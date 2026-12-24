@@ -1,33 +1,111 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { describe, it } from 'node:test';
-import { join, posix, resolve, sep, win32 } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { describe, it, type TestContext } from 'node:test';
+import { dirname, join, posix, resolve, sep, win32 } from 'node:path';
+import { requireSafeBackendsRoot } from '../src/backend/BackendManager';
 import { computeDefaultBackendsRoot, normalizeBackendsRoot } from '../src/config';
+
+describe('requireSafeBackendsRoot refuses a location where files would be deleted', () => {
+  /** A temporary folder with an installed cu132 pack under `current`. */
+  function setUp(t: TestContext) {
+    const base = mkdtempSync(join(tmpdir(), 'pixlstash-location-'));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    const root = (name: string, files: string[]) => {
+      for (const file of files) {
+        mkdirSync(dirname(join(base, name, file)), { recursive: true });
+        writeFileSync(join(base, name, file), 'x');
+      }
+      mkdirSync(join(base, name), { recursive: true });
+      return join(base, name);
+    };
+    const current = root('current', ['cu132/OVERLAY.json', 'cu132/torch/rocm/a.py']);
+    const def = root('default', []);
+    return { root, current, def };
+  }
+
+  it('a folder named like a pack that PixlStash did not make, and its files stay', async (t) => {
+    const { root, current, def } = setUp(t);
+    // cu132 is installed and would move there; rocm is not, but could be installed there later.
+    for (const pack of ['cu132', 'cu128', 'rocm']) {
+      const target = root(`own-${pack}`, [`${pack}/thesis/notes.txt`]);
+      const choose = async () => {
+        requireSafeBackendsRoot(target, current, def, ['cu132']);
+        await rm(join(target, pack), { recursive: true, force: true }); // what a move or install does next
+      };
+      await assert.rejects(choose, (e: Error) => e.message.startsWith(`${join(target, pack)} already exists`));
+      assert.ok(existsSync(join(target, pack, 'thesis', 'notes.txt')), 'the files must stay');
+    }
+    const file = root('own-file', ['cu132']);
+    assert.throws(() => requireSafeBackendsRoot(file, current, def, []), /already exists/);
+  });
+
+  it('the pack itself under another name, a folder that holds it, or one inside it', (t) => {
+    const { root, current, def } = setUp(t);
+    const link = join(root('links', []), 'link');
+    symlinkSync(current, link, 'junction');
+    assert.throws(() => requireSafeBackendsRoot(link, current, def, ['cu132']), /is, holds or lies inside/);
+
+    const nested = root('cu132', ['cu132/OVERLAY.json']);
+    assert.throws(() => requireSafeBackendsRoot(dirname(nested), nested, def, ['cu132']), /is, holds or lies inside/);
+
+    const rocm = root('amd', ['rocm/OVERLAY.json', 'rocm/torch/rocm/a.py']);
+    assert.throws(
+      () => requireSafeBackendsRoot(join(rocm, 'rocm', 'torch'), rocm, def, ['rocm']),
+      /is, holds or lies inside/,
+    );
+  });
+
+  it('but takes a new folder, an empty one, an older pack, and its own unfinished install', (t) => {
+    const { root, current, def } = setUp(t);
+    const accepts = (target: string, inUse = current) =>
+      assert.doesNotThrow(() => requireSafeBackendsRoot(target, inUse, def, ['cu132']));
+
+    accepts(join(def, '..', 'not-there-yet'));
+    accepts(root('other-files', ['thesis/notes.txt']));
+    const empty = root('empty', []);
+    mkdirSync(join(empty, 'cu132'));
+    accepts(empty);
+    accepts(root('older', ['cu132/OVERLAY.json', 'cu132/torch/a.py']));
+
+    // pip was stopped: constraints.txt and some packages, no marker.
+    root('default', ['cu132/constraints.txt', 'cu132/torch/a.py']);
+    accepts(def);
+    const retry = root('retry', ['rocm/constraints.txt']);
+    assert.doesNotThrow(() => requireSafeBackendsRoot(retry, retry, def, []));
+  });
+});
 
 /**
  * Source text: `main.ts` registers its handlers as a side effect of an Electron
  * app boot and exposes no module boundary to import.
  */
-describe('changeBackendsLocation refuses a folder the move would delete', () => {
+describe('both places that choose a location check it first', () => {
   const main = readFileSync(join(__dirname, '..', '..', 'src', 'main.ts'), 'utf8');
-  const start = main.indexOf('async function changeBackendsLocation(');
-  const body = main.slice(start, main.indexOf('\n}\n', start));
 
-  it('refuses, before stopping the backend, a folder whose <pack> folder is, holds or lies in the pack', () => {
+  it('Settings checks before it stops the backend', () => {
+    const start = main.indexOf('async function changeBackendsLocation(');
     assert.match(
-      body,
-      /const from = realpathSync\(join\(oldRoot, accel\)\);\s*const dest = realpathSync\(to\);\s*if \(isSameOrInside\(from, dest\)/,
-      'moveDir empties <new>/<pack> before moving <old>/<pack> there, deleting it when it is that folder',
-    );
-    assert.match(
-      body,
-      /isSameOrInside\(dest, from\)\) \{\s*throw new Error\(/,
-      'emptying a <new>/<pack> inside the pack deletes part of it before the move into itself fails',
-    );
-    assert.match(
-      body,
-      /isSameOrInside\([\s\S]*await activeOverlayAccel\(\)/,
+      main.slice(start, main.indexOf('\n}\n', start)),
+      /requireSafeBackendsRoot\([\s\S]*await activeOverlayAccel\(\)/,
       'a refusal after the stop leaves the app restarting for nothing',
+    );
+  });
+
+  it('first-run setup checks before it records the location', () => {
+    assert.match(
+      main,
+      /setBackendsRoot: \(location\) => \{[^}]*requireSafeBackendsRoot\([^}]*setBackendsRoot\(/,
+      'the install that follows empties <location>/<pack>',
     );
   });
 });

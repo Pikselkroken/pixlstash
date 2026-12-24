@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process';
-import { createWriteStream, mkdirSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readdir, rm, rmdir, readFile, writeFile, access } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
+import { isSameOrInside } from './LibraryRecovery';
 import { SAFE_PATH } from './pythonFlags';
 import {
   Accel,
   ACCEL_LABELS,
   ONNX_PACKAGE,
   ORT_GPU_PIN,
+  OVERLAY_MARKER,
   RETIRED_ACCELS,
   RuntimeInfo,
   TORCH_INDEX,
@@ -15,6 +17,7 @@ import {
   bundledInterpreter,
   installLogPath,
   isAccel,
+  normalizeBackendsRoot,
   overlayDir,
   overlayMarkerPath,
   pipIndexUrl,
@@ -90,6 +93,50 @@ export interface DistInfo {
 
 /** GPU accelerators that can be layered on top of the bundled CPU/Metal env. */
 export const OVERLAY_ACCELS: Accel[] = ['cu132', 'cu128', 'rocm'];
+
+/**
+ * Refuse a new overlay location where a move or an install would delete files.
+ * Both empty `<target>/<pack>` before they fill it.
+ *
+ * @param target  the folder the user chose
+ * @param current the overlay root in use
+ * @param def     the per-platform default root
+ * @param moving  the installed packs that move from `current` to `target`
+ */
+export function requireSafeBackendsRoot(
+  target: string,
+  current: string,
+  def: string,
+  moving: readonly Accel[],
+): void {
+  // `<target>/<pack>` can be the pack itself under another spelling (letter case
+  // the file system ignores, a link), hold it or lie inside it.
+  for (const accel of moving) {
+    const to = join(target, accel);
+    if (!existsSync(to)) continue;
+    const from = realpathSync(join(current, accel));
+    const dest = realpathSync(to);
+    if (isSameOrInside(from, dest) || isSameOrInside(dest, from)) {
+      throw new Error(
+        `That folder is, holds or lies inside the current GPU install location (${current}). ` +
+          'Moving the GPU files there would delete them, so choose a different folder.',
+      );
+    }
+  }
+  // Only PixlStash writes to the default root and the one in use, and a stopped
+  // install leaves a folder without a marker there.
+  if ([current, def].some((own) => normalizeBackendsRoot(target, own) === null)) return;
+  // Every pack name, not only the installed ones: a later install empties its folder too.
+  for (const accel of OVERLAY_ACCELS) {
+    const dir = join(target, accel);
+    if (!existsSync(dir) || existsSync(join(dir, OVERLAY_MARKER))) continue;
+    if (statSync(dir).isDirectory() && readdirSync(dir).length === 0) continue;
+    throw new Error(
+      `${dir} already exists and is not a finished GPU install. Using this location would delete ` +
+        'it with everything in it. Choose a different folder, or move that one away first.',
+    );
+  }
+}
 
 /**
  * Build the `pip install` argument list for a GPU overlay. Pure (no I/O) so the
