@@ -54,6 +54,24 @@ def _wait_for_image_embeddings(server, picture_ids, timeout_s=120):
     poll_until_zero(server, _count_missing, "image embeddings", timeout_s=timeout_s)
 
 
+def _photo_stored_on_its_side() -> bytes:
+    """A JPEG stored on its side with EXIF orientation 6: sky over grass, with
+    a sun at the top left, once it is turned to show."""
+    upright = np.zeros((512, 384, 3), dtype=np.uint8)
+    upright[:256] = (90, 150, 235)
+    upright[256:] = (40, 140, 50)
+    yy, xx = np.ogrid[:512, :384]
+    upright[(yy - 90) ** 2 + (xx - 90) ** 2 < 50**2] = (255, 220, 60)
+    # Orientation 6 is "turn 90 degrees clockwise to show", so the stored
+    # frame is the upright one turned 90 degrees anticlockwise.
+    stored = Image.fromarray(upright).transpose(Image.Transpose.ROTATE_90)
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buf = BytesIO()
+    stored.save(buf, format="JPEG", exif=exif, quality=95)
+    return buf.getvalue()
+
+
 def test_likeness_search_basic():
     with tempfile.TemporaryDirectory() as temp_dir:
         server_config_path = os.path.join(temp_dir, "server_config.json")
@@ -64,9 +82,11 @@ def test_likeness_search_basic():
             )
             assert response.status_code == 200
 
+            sideways = _photo_stored_on_its_side()
             images = [
                 ("file", ("img1.png", random_png(0), "image/png")),
                 ("file", ("img2.png", random_png(1), "image/png")),
+                ("file", ("side.jpg", sideways, "image/jpeg")),
             ]
             import_status = upload_pictures_and_wait(client, images)
             assert import_status["status"] == "completed"
@@ -86,6 +106,18 @@ def test_likeness_search_basic():
             # Should include the source image itself
             ids = [r["picture_id"] for r in data]
             assert picture_ids[0] in ids
+
+            # The same photo uploaded as the query is read upright, as the
+            # library read it, so it finds itself.
+            resp = client.post(
+                f"{API_PREFIX}/pictures/likeness-search",
+                params={"top_n": 10, "threshold": 0.01},
+                files=[("files", ("side.jpg", sideways, "image/jpeg"))],
+            )
+            assert resp.status_code == 200, resp.text
+            top = resp.json()[0]
+            assert top["picture_id"] == picture_ids[2], resp.json()
+            assert top["likeness"] > 0.99, top
 
 
 def test_score_character_likeness_basic():

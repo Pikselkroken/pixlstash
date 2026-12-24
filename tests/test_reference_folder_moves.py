@@ -1506,6 +1506,50 @@ def test_removing_a_folder_deletes_its_pictures_and_keeps_its_files(server, tmp_
     assert server.vault.db.run_task(lambda s: s.get(Picture, kept_id)) is not None
 
 
+@pytest.mark.parametrize("removal", ["folder", "scan", "purge", "startup"])
+def test_removing_a_picture_keeps_the_one_made_from_it(server, tmp_path, removal):
+    """A generated picture names the picture it was made from until a face is
+    matched, so for good when it has no face. Every way a vanished picture's row
+    is deleted must let go of that link instead of failing on it."""
+    source_dir = str(tmp_path / "refs-source")
+    made_dir = str(tmp_path / "refs-made")
+    source_folder = _make_folder(server, source_dir)
+    made_folder = _make_folder(server, made_dir)
+    source_file = _make_image(os.path.join(source_dir, "source.png"), (11, 22, 33))
+    _make_image(os.path.join(source_dir, "other.png"), (90, 10, 70))
+    _make_image(os.path.join(made_dir, "made.png"), (44, 55, 66))
+    _run_scan(server, source_folder, source_dir)
+    _run_scan(server, made_folder, made_dir)
+    [source] = [
+        p for p in _pictures(server, source_dir) if p.file_path.endswith("source.png")
+    ]
+    [made] = _pictures(server, made_dir)
+
+    def _link(session: Session):
+        session.get(Picture, made.id).source_picture_id = source.id
+        session.commit()
+
+    server.vault.db.run_task(_link)
+
+    if removal == "folder":
+        removed = _owner(server).delete(f"/api/v1/reference-folders/{source_folder}")
+        assert removed.status_code == 200, removed.text
+    else:
+        os.remove(source_file)
+        if removal == "scan":
+            _run_scan(server, source_folder, source_dir)
+        elif removal == "purge":
+            task = MissingFilePurgeTask(server.vault.db, [source])
+            assert task._run_task()["purged"] == 1
+        else:
+            server._cleanup_missing_pictures()
+
+    assert server.vault.db.run_task(lambda s: s.get(Picture, source.id)) is None
+    kept = server.vault.db.run_task(lambda s: s.get(Picture, made.id))
+    assert kept is not None
+    assert kept.source_picture_id is None
+
+
 def test_removing_a_folder_refuses_while_a_locked_set_freezes_its_pictures(
     server, tmp_path
 ):

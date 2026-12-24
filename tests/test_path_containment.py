@@ -38,7 +38,17 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from sqlmodel import delete, select
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import (
+    Character,
+    CharacterProjectMember,
+    Face,
+    Picture,
+    PictureProjectMember,
+    PictureSet,
+    PictureSetMember,
+    PictureSetProjectMember,
+)
+from pixlstash.db_models.project import Project
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.hub import bootstrap as hub_bootstrap
@@ -1671,6 +1681,93 @@ def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
     assert outside_file.read_bytes() not in contents
 
 
+def test_the_project_export_holds_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """The project ZIP takes a person's and a set's pictures from a reference
+    folder too, and still leaves out a file outside the library's folders.
+    Two people, sets or attachments whose names are one path on Windows or macOS
+    stay apart."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    rf_id = _add_reference_folder(server, str(folder))
+    picture_ids = [
+        _add_picture(server, str(ok), rf_id),
+        _add_picture(server, str(outside_file)),
+    ]
+
+    def _file_under_project(session):
+        project = Project(name="Export refs")
+        session.add(project)
+        session.flush()
+        for face_index, (person_name, set_name) in enumerate(
+            [("Ada/B", "Trip/a"), ("ada:b", "trip:A")]
+        ):
+            person = Character(name=person_name)
+            picture_set = PictureSet(name=set_name)
+            session.add_all([person, picture_set])
+            session.flush()
+            session.add_all(
+                [
+                    CharacterProjectMember(
+                        character_id=person.id, project_id=project.id
+                    ),
+                    PictureSetProjectMember(
+                        set_id=picture_set.id, project_id=project.id
+                    ),
+                ]
+            )
+            for picture_id in picture_ids:
+                session.add_all(
+                    [
+                        Face(
+                            picture_id=picture_id,
+                            face_index=face_index,
+                            character_id=person.id,
+                        ),
+                        PictureSetMember(set_id=picture_set.id, picture_id=picture_id),
+                    ]
+                )
+        session.commit()
+        return project.id
+
+    project_id = server.vault.db.run_task(_file_under_project)
+    owner = _log_in(server)
+    try:
+        for name in ("Notes.txt", "notes.txt"):
+            added = owner.post(
+                f"/projects/{project_id}/attachments",
+                files={"file": (name, name.encode(), "text/plain")},
+            )
+            assert added.status_code in (200, 201), added.text
+        resp = owner.get(f"/projects/{project_id}/export")
+    finally:
+        owner.close()
+
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        members = {n: zf.read(n) for n in zf.namelist()}
+    attachments = {n: data for n, data in members.items() if "/attachments/" in n}
+    assert attachments == {
+        "Export refs/attachments/Notes.txt": b"Notes.txt",
+        "Export refs/attachments/notes (1).txt": b"notes.txt",
+    }
+    pictures = [(n, data) for n, data in members.items() if "/pictures/" in n]
+    assert sorted(pictures) == [
+        (f"Export refs/{member}", ok.read_bytes())
+        for member in (
+            "characters/Ada_B/pictures/Ada_B_001.png",
+            "characters/ada_b (1)/pictures/ada_b_001.png",
+            "picture_sets/Trip_a/pictures/Trip_a_001.png",
+            "picture_sets/trip_A (1)/pictures/trip_A_001.png",
+        )
+    ]
+
+
 def test_the_location_view_check_reads_a_reference_picture_and_not_an_outside_one(
     server, tmp_path
 ):
@@ -2341,6 +2438,110 @@ def test_a_share_recipients_export_leaves_out_a_file_a_link_leads_to_outside(
     assert targets["out"] in exported["owner"]
     assert exported["out"] == []
     assert exported["in"] == [targets["in"]]
+
+
+def _file_in_a_project(server, name: str, picture_ids) -> int:
+    """A project holding the pictures, directly and through one set."""
+
+    def _add(session):
+        project = Project(name=name)
+        picture_set = PictureSet(name="Trip")
+        session.add_all([project, picture_set])
+        session.flush()
+        session.add(
+            PictureSetProjectMember(set_id=picture_set.id, project_id=project.id)
+        )
+        for picture_id in picture_ids:
+            session.add_all(
+                [
+                    PictureProjectMember(picture_id=picture_id, project_id=project.id),
+                    PictureSetMember(set_id=picture_set.id, picture_id=picture_id),
+                ]
+            )
+        session.commit()
+        return project.id
+
+    return server.vault.db.run_task(_add)
+
+
+def _project_export_pictures(client, project_id) -> list[bytes]:
+    """The bytes of every picture in the project's exported ZIP."""
+    resp = client.get(f"/projects/{project_id}/export")
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        return sorted(zf.read(n) for n in zf.namelist() if "/pictures/" in n)
+
+
+def test_a_share_recipients_project_export_leaves_out_a_file_a_link_leads_to_outside(
+    server, tmp_path
+):
+    """§13, the project export. A project share link's ZIP holds the project's
+    reference pictures, also through a link that stays in the folder, and not the
+    file outside the library a link leads to. The owner's ZIP holds all three."""
+    ids, targets = _reference_links(server, tmp_path)
+    plain = tmp_path / "refs" / "plain.png"
+    Image.new("RGB", (8, 8), (12, 34, 56)).save(plain)
+    rf_id = server.vault.db.run_task(
+        lambda session: session.get(Picture, ids["in"]).reference_folder_id
+    )
+    ids["plain"] = _add_picture(server, str(plain), rf_id)
+    project_id = _file_in_a_project(server, "Shared links", ids.values())
+    owner = _log_in(server)
+    try:
+        token = mint_read_token(
+            owner,
+            "project link",
+            resource_type="project",
+            resource_id=project_id,
+            watermark=False,
+            strip_metadata=False,
+        )
+        recipient = bearer_client(server, token)
+        try:
+            shared = _project_export_pictures(recipient, project_id)
+            picture = recipient.get(f"/pictures/{ids['out']}.png")
+        finally:
+            recipient.close()
+        owned = _project_export_pictures(owner, project_id)
+    finally:
+        owner.close()
+
+    # Refused by the picture route too, so the two routes agree.
+    assert picture.status_code == 404
+    assert shared == sorted([targets["in"], plain.read_bytes()])
+    assert owned == sorted([*targets.values(), plain.read_bytes()])
+
+
+def test_a_project_export_logs_missing_files_in_one_line(server, tmp_path, caplog):
+    """An unplugged reference drive is one line per export, and a picture outside
+    the library is logged once, with the reason."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    rf_id = _add_reference_folder(server, str(folder))
+    outside = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside)
+    project_id = _file_in_a_project(
+        server,
+        "Unplugged",
+        [
+            _add_picture(server, str(folder / "gone_1.png"), rf_id),
+            _add_picture(server, str(folder / "gone_2.png"), rf_id),
+            _add_picture(server, str(outside)),
+        ],
+    )
+    owner = _log_in(server)
+    caplog.clear()
+    try:
+        assert _project_export_pictures(owner, project_id) == []
+    finally:
+        owner.close()
+
+    lines = [record.getMessage() for record in caplog.records]
+    assert [line for line in lines if "gone_" in line] == [
+        f"Project {project_id} export: left out 2 picture file(s) that are not on "
+        f"disk, the first {folder / 'gone_1.png'}"
+    ]
+    assert len([line for line in lines if "elsewhere.png" in line]) == 1
 
 
 def test_lexical_containment_refuses_a_path_that_climbs_out_of_its_root(tmp_path):
