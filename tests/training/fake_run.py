@@ -358,7 +358,9 @@ def main(argv: list[str]) -> int:
         if not (process.get("train") or {}).get("disable_sampling"):
             samples_dir = os.path.join(save_root, "samples")
             os.makedirs(samples_dir, exist_ok=True)
-            sample_path = os.path.join(samples_dir, f"sample_{total_steps:09d}_0.jpg")
+            # ai-toolkit's own name: <milliseconds>__<step>_<prompt index>.
+            stamp = int(time.time() * 1000)
+            sample_path = os.path.join(samples_dir, f"{stamp}__{total_steps:09d}_0.jpg")
             with open(sample_path, "wb") as sample_handle:
                 sample_handle.write(b"FAKE_SAMPLE_JPEG")
 
