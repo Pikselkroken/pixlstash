@@ -3609,6 +3609,34 @@ def test_an_ipv6_comfyui_is_routed_over_ipv6_on_the_scheme_port(tmp_path, monkey
     assert url == "https://[fd00::5]:9537"
 
 
+def test_a_network_link_uses_the_address_set_in_the_environment(tmp_path, monkeypatch):
+    """PIXLSTASH_HOST and PIXLSTASH_PORT decide where the server listens, so
+    the config's own address says neither whether another computer can reach it
+    nor on which port."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.setenv("PIXLSTASH_HOST", "0.0.0.0")
+    monkeypatch.setenv("PIXLSTASH_PORT", "61234")
+    monkeypatch.setattr(comfyui_link_service, "_address_toward", lambda h, p: LAN_IPV4)
+    certfile = _self_signed(tmp_path / "cert.pem", LAN_IPV4)
+    config = {
+        "host": "localhost",
+        "port": 9537,
+        "require_ssl": True,
+        "ssl_certfile": certfile,
+    }
+    server = SimpleNamespace(_server_config=config)
+    comfyui = f"http://{LAN_IPV4}:8188/"
+
+    url, _ = comfyui_link_service.link_target(server, "local_network", comfyui)
+    assert url == f"https://{LAN_IPV4}:61234"
+
+    config["host"] = "0.0.0.0"
+    monkeypatch.setenv("PIXLSTASH_HOST", "127.0.0.1")
+    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
+        comfyui_link_service.link_target(server, "local_network", comfyui)
+    assert refused.value.reason == "remote_access_off"
+
+
 def test_the_desktop_needs_remote_access_and_a_password_for_a_network_link(
     tmp_path,
     monkeypatch,
@@ -17398,14 +17426,17 @@ def test_a_seed_node_feeding_two_samplers_keeps_its_refusal():
 def test_a_later_replacement_cannot_strand_an_earlier_ones_seed():
     """Checked on the final graph, not one node at a time.
 
-    KSampler here declares no `control_after_generate` (an older ComfyUI), so
+    KSampler here declares `control_after_generate` off, so
     its seed is only found by the fallback finder - which stops being used the
     moment the second replacement gives `detect_seed_targets` a target of its
     own. Checked alone, each looks safe; together the sampler's seed would
     never be written.
     """
     info = json.loads(json.dumps(SEED_INFO))
-    info["KSampler"]["input"]["required"]["seed"] = ["INT", {"default": 0}]
+    info["KSampler"]["input"]["required"]["seed"] = [
+        "INT",
+        {"default": 0, "control_after_generate": False},
+    ]
     info["Custom Sampler"] = {
         "input": {
             "required": {
@@ -17713,6 +17744,45 @@ def test_a_saved_recipes_own_loras_are_placed_in_the_graphs_slots(runnable):
     inputs = runnable.submitted[0]["graph"]["2"]["inputs"]
     assert inputs["lora_name"] == RUN_ADAPTER_FILENAME, inputs
     assert inputs["strength_model"] == 0.6, inputs
+
+
+@pytest.mark.parametrize(
+    ("stored", "sent"),
+    [((1.0, 1.0), (0.6, 0.6)), ((0.8, 0.3), (0.6, 0.3))],
+    ids=["one-number", "set-apart"],
+)
+def test_a_recipes_lora_strength_reaches_clip_where_the_two_were_one(
+    runnable, stored, sent
+):
+    """A recipe saves one strength, and a stock loader takes two."""
+    graph = json.loads(json.dumps(RUN_DOCUMENT))
+    graph["2"]["inputs"].update(strength_model=stored[0], strength_clip=stored[1])
+    source = run_service.Source(graph=graph, origin=run_service.FROM_FILE)
+    runnable.monkeypatch.setattr(
+        run_service, "resolve_source", lambda *args, **kwargs: (source, None)
+    )
+    r = runnable.owner.post(
+        f"{API}/recipes",
+        json={
+            "name": "a softer lora",
+            "workflow_id": RUN_WF,
+            "prompt": "a cat",
+            "loras": [
+                {
+                    "filename": RUN_ADAPTER_FILENAME,
+                    "sha256": RUN_ADAPTER_DIGEST,
+                    "strength": 0.6,
+                }
+            ],
+        },
+    )
+    assert r.status_code in {200, 201}, r.text
+    run = runnable.owner.post(
+        f"{API}/workflows/run", json={"saved_recipe_id": r.json()["id"]}
+    )
+    assert run.status_code == 200, run.text
+    inputs = runnable.submitted[0]["graph"]["2"]["inputs"]
+    assert (inputs["strength_model"], inputs["strength_clip"]) == sent
 
 
 def test_a_saved_recipes_lora_never_lands_in_a_loader_wired_into_nothing(runnable):
@@ -20215,6 +20285,7 @@ def test_a_copy_keeps_the_picture_inputs_its_file_opted_out_of(cloneable, verb):
         graph=json.loads(json.dumps(cloneable.graph)),
         origin=run_service.FROM_FILE,
         bindings=[],
+        hints={"pixlstash_prompt_input": {"node": "5", "input": "text"}},
     )
     cloneable.monkeypatch.setattr(
         run_service, "resolve_source", lambda *args, **kwargs: (source, None)
@@ -20227,6 +20298,7 @@ def test_a_copy_keeps_the_picture_inputs_its_file_opted_out_of(cloneable, verb):
     assert r.status_code == 201, r.text
     written = _written(cloneable, r.json())
     assert written["pixlstash_bindings"] == []
+    assert written["pixlstash_prompt_input"] == {"node": "5", "input": "text"}
 
 
 def test_the_base_slot_is_offered_only_what_its_loader_could_load(cloneable):
@@ -22576,6 +22648,55 @@ def test_a_run_adds_a_lora_in_a_loader_of_its_own(loaderless):
     assert inputs["model"] == ["1", 0]
     # The sampler reads the LoRA, or the run would go through without it.
     assert graph["2"]["inputs"]["model"] == [added[0], 0]
+
+
+def test_an_added_loras_strength_reaches_clip_in_its_new_loader(loaderless):
+    """The stock loader's own CLIP default of 1 is not what was asked for."""
+    document = json.loads(json.dumps(LOADERLESS_DOCUMENT))
+    document["5"] = {
+        "class_type": "CLIPTextEncode",
+        "inputs": {"text": "a cat", "clip": ["1", 1]},
+    }
+    document["2"]["inputs"]["positive"] = ["5", 0]
+    info = json.loads(json.dumps(LOADERLESS_OBJECT_INFO))
+    info["CLIPTextEncode"] = {
+        "input": {"required": {"text": ["STRING", {}], "clip": ["CLIP", {}]}},
+        "output": ["CONDITIONING"],
+    }
+    info["LoraLoader"] = {
+        "input": {
+            "required": {
+                "model": ["MODEL", {}],
+                "clip": ["CLIP", {}],
+                "lora_name": [[RUN_ADAPTER_FILENAME], {}],
+                "strength_model": ["FLOAT", {"default": 1.0}],
+                "strength_clip": ["FLOAT", {"default": 1.0}],
+            }
+        },
+        "output": ["MODEL", "CLIP"],
+    }
+    loaderless.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (info, None)
+    )
+    loaderless.monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, pid, object_info=None: (document, []),
+    )
+    r = loaderless.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "add_loras": [{"sha256": RUN_ADAPTER_DIGEST, "strength_model": 0.6}],
+        },
+    )
+    assert r.status_code == 200, r.text
+    added = [
+        node["inputs"]
+        for node in loaderless.submitted[0]["graph"].values()
+        if node["class_type"] == "LoraLoader"
+    ]
+    assert [(i["strength_model"], i["strength_clip"]) for i in added] == [(0.6, 0.6)]
 
 
 def _two_copies() -> dict:
@@ -25876,6 +25997,74 @@ def test_a_run_of_a_workflow_with_twin_loaders_keeps_each_ones_checkpoint(saving
         "realvisxl.safetensors",
         "krea.safetensors",
     )
+
+
+@pytest.mark.parametrize(
+    "verb",
+    [
+        "save",
+        "save-as-new",
+        "duplicate",
+        "duplicate-version",
+        "edit-loras",
+        "edit-loras-over",
+        "graph",
+        "graph-as-new",
+        "extract",
+    ],
+)
+def test_a_face_detailer_is_still_one_after_every_way_to_store_it(saving, verb):
+    """A face detailer's file says what it is and where typed words go.
+
+    Wrong if any of those keys is gone from what was stored: the workflow then
+    lists as an inpaint one, and a typed prompt cuts its describer out."""
+    owner, hub = saving.owner, saving.server.hub
+    said = {
+        "pixlstash_bindings": [],
+        "pixlstash_prompt_input": {"node": "3", "input": "text"},
+        "pixlstash_expression_input": {"node": "3", "input": "text"},
+        "pixlstash_workflow_type": "detailer",
+    }
+    detailer = workflows_routes.store_manual_workflow(
+        hub, "Detailer", {**json.loads(json.dumps(CHAIN_DOCUMENT)), **said}, "import"
+    )
+    url = f"{API}/workflows/{detailer}"
+    weaker = {"entries": [{"node_id": "2", "strength": 0.4}]}
+    edited = json.loads(json.dumps(CHAIN_DOCUMENT))
+    edited["2"]["inputs"]["strength_model"] = 0.4
+    if verb == "extract":
+        recipe = owner.post(
+            f"{API}/recipes", json={"workflow_id": detailer, "name": "A look"}
+        )
+        assert recipe.status_code == 201, recipe.text
+        r = owner.post(f"{API}/recipes/{recipe.json()['id']}/extract-workflow")
+    else:
+        r = {
+            "save": lambda: _save(saving, detailer, changes=SKIP_FIVE),
+            "save-as-new": lambda: _save(
+                saving, detailer, as_new=True, name="Mine", changes=SKIP_FIVE
+            ),
+            "duplicate": lambda: owner.post(f"{url}/duplicate"),
+            "duplicate-version": lambda: owner.post(f"{url}/duplicate?version=1"),
+            "edit-loras": lambda: owner.put(f"{url}/lora-chain", json=weaker),
+            "edit-loras-over": lambda: owner.put(
+                f"{url}/lora-chain", json={**weaker, "overwrite": True}
+            ),
+            "graph": lambda: owner.put(
+                f"{url}/graph", json={"workflow": edited, "source": "comfyui"}
+            ),
+            "graph-as-new": lambda: owner.put(
+                f"{url}/graph",
+                json={"workflow": edited, "source": "comfyui", "as_new": True},
+            ),
+        }[verb]()
+    assert r.status_code in (200, 201), r.text
+    landed = r.json()["workflow_id"]
+    assert (landed == detailer) == (verb in ("save", "edit-loras-over", "graph"))
+    stored = manual_document(hub, landed)
+    if landed == detailer:
+        assert workflow_versions.current_version(hub, detailer) == 2
+    assert {key: stored.get(key) for key in said} == said
 
 
 def test_a_save_refuses_a_change_it_could_not_make(saving):

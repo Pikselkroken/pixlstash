@@ -1714,7 +1714,8 @@ async function askAndDelete(permanent) {
 }
 
 /**
- * Show the selected row's folder in the file manager of the SERVER's desktop.
+ * Show the selected row's file, selected in its folder, in the file manager of
+ * the SERVER's desktop.
  *
  * No confirmation, because it changes nothing - the one verb on the shelf that
  * only looks. The id posted is the ROW's, which for a collapsed stack is the
@@ -2921,15 +2922,39 @@ async function confirmUnstack() {
   });
   if (!ok) return;
   const notices = useNoticeStore();
-  const results = await Promise.allSettled(
-    stackIds.map((id) => unstackStack(id)),
-  );
+  const results = await settleInTurn(stackIds, (id) => unstackStack(id));
   const failed = results.filter((r) => r.status === "rejected");
   await store.fetchRows();
   notices.push({
     level: failed.length === results.length ? "error" : "success",
-    text: unstackReceipt(results.length - failed.length, failed.length),
+    text: unstackReceipt(
+      results.length - failed.length,
+      failed.length,
+      shelfBusyReason(failed),
+    ),
   });
+}
+
+/** The server's reason when a move or an import kept it from changing a stack. */
+function shelfBusyReason(failed) {
+  const busy = failed.find((r) => r.reason?.response?.status === 409);
+  return busy ? errorDetail(busy.reason) : "";
+}
+
+/**
+ * Send one request per item, each after the last one has answered.
+ *
+ * The server takes the shelf's one slot for each and refuses instead of
+ * waiting, so requests sent together would refuse each other.
+ *
+ * @returns {Promise<PromiseSettledResult[]>}
+ */
+async function settleInTurn(items, send) {
+  const results = [];
+  for (const item of items) {
+    results.push(...(await Promise.allSettled([send(item)])));
+  }
+  return results;
 }
 
 /**
@@ -2992,8 +3017,8 @@ async function confirmRemoveFromStack() {
   });
   if (!ok) return;
   const notices = useNoticeStore();
-  const results = await Promise.allSettled(
-    members.map((member) => removeStackMember(member.stack_id, member.id)),
+  const results = await settleInTurn(members, (member) =>
+    removeStackMember(member.stack_id, member.id),
   );
   const failed = results.filter((r) => r.status === "rejected");
   const landed = results.filter((r) => r.status === "fulfilled");
@@ -3009,7 +3034,12 @@ async function confirmRemoveFromStack() {
   await store.fetchRows();
   notices.push({
     level: failed.length === results.length ? "error" : "success",
-    text: releaseReceipt(released, dissolved, failed.length),
+    text: releaseReceipt(
+      released,
+      dissolved,
+      failed.length,
+      shelfBusyReason(failed),
+    ),
   });
 }
 
