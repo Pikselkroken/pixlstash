@@ -745,10 +745,12 @@ class JoyCaptionPlugin(TaggerPlugin):
         try:
             from huggingface_hub import try_to_load_from_cache  # type: ignore[import]
 
-            def cached(filename: str):
-                return try_to_load_from_cache(
+            def cached(filename: str) -> str | None:
+                path = try_to_load_from_cache(
                     _MODEL_NAME, filename, revision=_MODEL_REVISION
                 )
+                # A file recorded as missing from the repo answers a marker, not None.
+                return path if isinstance(path, str) else None
 
             index_path = cached("model.safetensors.index.json")
             if cached("config.json") is None or index_path is None:

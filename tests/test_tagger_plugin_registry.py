@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from huggingface_hub import _CACHED_NO_EXIST
 from PIL import Image
 
 from pixlstash.db_models.tag_prediction import feeds_anomaly_score
@@ -236,6 +237,10 @@ def test_joycaption_needs_download_until_every_weight_shard_is_cached(
     assert plugin.needs_download() is False
 
     del cached["model-2.safetensors"]
+    assert plugin.needs_download() is True
+
+    # What the cache answers for a file it recorded as missing from the repo.
+    cached["model-2.safetensors"] = _CACHED_NO_EXIST
     assert plugin.needs_download() is True
 
 
