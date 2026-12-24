@@ -8,6 +8,7 @@ unchanged, and a watermarked PNG keeps its EXIF, a real ``eXIf`` chunk
 included.
 """
 
+import base64
 import json
 import os
 import tempfile
@@ -803,18 +804,51 @@ def test_a_likeness_sort_sends_a_stripping_link_no_generation_data(
     assert models(guest) == (None if strip else named)
 
 
-@pytest.mark.parametrize("strip", [True, False])
-def test_a_text_search_does_not_confirm_generation_text_to_a_stripping_link(
-    env, monkeypatch, strip
+def _tied_guest(env, sitter: int, kind: str | None, strip: bool) -> TestClient:
+    """A reader tied to one object of *kind* that holds the picture with the
+    prompt, or to none."""
+    pid = env.ids["text_exif_png"]
+    grant = {}
+    if kind == "project":
+        r = env.client.post(f"{API_PREFIX}/projects", json={"name": f"tied {strip}"})
+        assert r.status_code == 200, r.text
+        grant["resource_id"] = r.json()["id"]
+        _set_with(env, "text_exif_png", project_id=grant["resource_id"])
+    elif kind == "picture_set":
+        grant["resource_id"] = _set_with(env, "text_exif_png")
+    elif kind:
+        grant["resource_id"] = {"picture": pid, "character": sitter}[kind]
+    if kind:
+        grant["resource_type"] = kind
+    return bearer_client(
+        env.server, mint_read_token(env.client, "tied", strip_metadata=strip, **grant)
+    )
+
+
+@pytest.mark.parametrize(
+    "kind, strip",
+    [
+        (None, True),
+        ("picture_set", True),
+        ("picture", False),
+        ("picture_set", False),
+        ("character", False),
+        ("project", False),
+        (None, False),
+    ],
+)
+def test_a_text_search_confirms_no_hidden_name_to_a_link(
+    env, sitter, monkeypatch, kind, strip
 ):
     """The picture's text embedding holds the prompt, the models and the LoRAs,
-    so the half of a search that reads it is left out for such a link: whether
-    the picture is found at all would confirm a guess. A search for what the
-    link does show still finds it."""
+    and the names of the people on it, of whom a link tied to one object may
+    see only some. So such a link, or one that strips, is not answered from it:
+    whether the picture is found at all would confirm a guess. A search for
+    what the link does show still finds it."""
     pid = env.ids["text_exif_png"]
     r = env.client.post(f"{API_PREFIX}/pictures/{pid}/tags", json={"tag": "lighthouse"})
     assert r.status_code == 200, r.text
-    guest = _set_guest(env, _set_with(env, "text_exif_png"), strip)
+    guest = _tied_guest(env, sitter, kind, strip)
 
     # The one stored text embedding answers every query; nothing looks like it.
     monkeypatch.setattr(
@@ -829,9 +863,22 @@ def test_a_text_search_does_not_confirm_generation_text_to_a_stripping_link(
         assert r.status_code == 200, r.text
         return [row["id"] for row in r.json()]
 
+    whole_library = kind is None and not strip
     assert found(env.client, "zzqx") == [pid]
-    assert found(guest, "zzqx") == ([] if strip else [pid])
+    assert found(guest, "zzqx") == ([pid] if whole_library else [])
     assert found(guest, "lighthouse") == [pid]
+
+    # Read by name, the embedding could be compared with a guess at home.
+    def embedding(client):
+        r = client.get(f"{API_PREFIX}/pictures/{pid}/text_embedding")
+        return (r.status_code, r.json().get("text_embedding"))
+
+    stored = (200, base64.b64encode(np.ones(4, np.float32).tobytes()).decode())
+    assert embedding(env.client) == stored
+    if strip:
+        assert embedding(guest) == (403, None)
+    else:
+        assert embedding(guest) == (stored if whole_library else (200, None))
 
 
 @pytest.mark.parametrize("strip", [True, False])

@@ -224,7 +224,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | DELETE | `/api/v1/pictures/scrapheap` | owner_only |  | require_unscoped_owner |
 | POST | `/api/v1/pictures/scrapheap/delete-preview` | owner_only |  | (v1.8.0) Authoritative delete-forever preview. Returns absolute on-disk paths of protected reference-folder originals; per-object data → owner_only, not any_token (POST not in READ_SAFE; gate-enforced). Rows constrained to `Picture.deleted.is_(True)`, so it cannot leak paths of live/non-scrapheap ids |
 | POST | `/api/v1/pictures/scrapheap/restore` | owner_only |  | require_unscoped_owner |
-| GET | `/api/v1/pictures/search` | scoped_list |  |  |
+| GET | `/api/v1/pictures/search` | scoped_list |  | A resource-scoped token searches without the text embedding, which holds the names of people it may not see (`text_search_arguments`, backend §16.8) |
 | GET | `/api/v1/pictures/stats` | scoped_list |  |  |
 | GET | `/api/v1/pictures/stream` | scoped_list |  |  |
 | POST | `/api/v1/pictures/thumbnails` | scoped_list |  |  |

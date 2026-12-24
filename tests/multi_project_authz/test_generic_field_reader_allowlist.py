@@ -231,6 +231,8 @@ def _backfilled_env(env):
         pic = session.exec(select(Picture).where(Picture.id == pic_a)).one()
         pic.text_embedding = b"\x01\x02\x03\x04"
         session.add(pic)
+        # Not the text embedding, whose finder still runs here and would fill it.
+        session.get(Picture, env["pic_b"]).likeness_parameters = None
         session.commit()
 
     env["server"].vault.db.run_task(_seed_embedding)
@@ -460,6 +462,9 @@ def test_servable_picture_fields_still_work(env):
     r = owner.get(f"{API}/pictures/{pic_a}/text_embedding")
     assert r.status_code == 200, r.text
     assert r.json()["text_embedding"] == "AQIDBA==", r.text
+    # A large column that is not filled in yet has no bytes to encode.
+    r = owner.get(f"{API}/pictures/{env['pic_b']}/likeness_parameters")
+    assert (r.status_code, r.json()) == (200, {"likeness_parameters": None}), r.text
 
     # #719's narrowing branch is untouched: the owner keeps the stored primary.
     r = owner.get(f"{API}/pictures/{pic_a}/project_id")
