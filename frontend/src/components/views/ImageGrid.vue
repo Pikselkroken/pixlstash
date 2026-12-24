@@ -1408,6 +1408,11 @@ import {
 } from "../../utils/squareCrop.js";
 import { errorMessage, noServerAnswer } from "../../utils/apiError.js";
 import {
+  DETECT_MAX_IDS,
+  ROTATE_MAX_IDS,
+  requestChunks,
+} from "../../utils/requestChunks.js";
+import {
   isSupportedImageFile,
   isSupportedVideoFile,
   isVideo,
@@ -5074,25 +5079,58 @@ async function applyRotatedCards(pictureIds) {
  */
 async function runRotate(pictureIds, direction) {
   markRotating(pictureIds, direction);
-  try {
-    const result = await rotatePictures(pictureIds, direction);
+  const outcome = {
+    rotated_picture_ids: [],
+    unsupported_picture_ids: [],
+    skipped_picture_ids: [],
+  };
+  // The cards land one request at a time, behind the requests themselves: a
+  // card is a metadata read, and thousands at once would exhaust the sockets.
+  let landing = Promise.resolve();
+  let failure = null;
+  // One selection remains one undo batch across request chunks.
+  const batchId = newOperationBatchId();
+  for (const chunk of requestChunks(pictureIds, ROTATE_MAX_IDS)) {
+    try {
+      const result = await rotatePictures(chunk, direction, batchId);
+      for (const key of Object.keys(outcome)) {
+        if (Array.isArray(result?.[key])) outcome[key].push(...result[key]);
+      }
+      const rotated = result?.rotated_picture_ids;
+      landing = landing
+        .then(() => applyRotatedCards(rotated))
+        .finally(() => clearRotating(chunk));
+    } catch (e) {
+      console.error(
+        `Rotate ${direction} failed for pictures [${chunk.join(", ")}]`,
+        e,
+      );
+      failure = e;
+      break;
+    }
+  }
+  const turned = outcome.rotated_picture_ids.length;
+  if (!failure || turned) {
     // The note is armed immediately before the refresh that narrates the
     // action, so the two arrive together.
-    operationStore.noteNextReceipt(ROTATE_OP_TYPE, rotateSkipNote(result));
-    operationStore.refresh();
-    const rotated = Array.isArray(result?.rotated_picture_ids)
-      ? result.rotated_picture_ids
-      : [];
-    if (!rotated.length) return;
-    await applyRotatedCards(rotated);
-  } catch (e) {
-    console.error(
-      `Rotate ${direction} failed for pictures [${pictureIds.join(", ")}]`,
-      e,
+    operationStore.noteNextReceipt(
+      ROTATE_OP_TYPE,
+      rotateSkipNote(outcome),
+      batchId,
     );
-    noticeStore.error(`Couldn't rotate those pictures. ${errorDetail(e)}`, {
+    operationStore.refresh();
+  }
+  if (failure) {
+    const what = turned
+      ? `Rotated only ${turned.toLocaleString()} of ` +
+        `${pictureIds.length.toLocaleString()} pictures.`
+      : "Couldn't rotate those pictures.";
+    noticeStore.error(`${what} ${errorDetail(failure)}`, {
       key: "rotate-pictures",
     });
+  }
+  try {
+    await landing;
   } finally {
     clearRotating(pictureIds);
   }
@@ -9697,15 +9735,29 @@ async function confirmSegment() {
   // Detection runs as a background GPU task. The grid card refreshes in place
   // on the resulting CHANGED_PICTURES event (detections is a card-content
   // field), and the lightbox reconciles too if open.
+  const prompt = segmentPrompt.value.trim();
+  let queued = 0;
   try {
-    await detectPictures(ids, segmentPrompt.value.trim());
-    lightboxRef.value?.showSegmentation();
-    // Nudge the tasks poller so the activity light / Tasks-tab pulse appear
-    // within one poll RTT instead of up to the 5 s idle interval later.
-    tasksStore.nudge();
+    for (const chunk of requestChunks(ids, DETECT_MAX_IDS)) {
+      await detectPictures(chunk, prompt);
+      queued += chunk.length;
+    }
   } catch (err) {
-    console.error("Object detection request failed:", err);
+    console.error(
+      `Object detection request failed after ${queued} of ${ids.length} pictures:`,
+      err,
+    );
+    const what = queued
+      ? `Object detection started for only ${queued.toLocaleString()} of ` +
+        `${ids.length.toLocaleString()} pictures.`
+      : "Couldn't start object detection.";
+    noticeStore.error(`${what} ${errorDetail(err)}`, { key: "detect-objects" });
   }
+  if (!queued) return;
+  lightboxRef.value?.showSegmentation();
+  // Nudge the tasks poller so the activity light / Tasks-tab pulse appear
+  // within one poll RTT instead of up to the 5 s idle interval later.
+  tasksStore.nudge();
 }
 
 const { detectFacesAgain } = useFaceRedetect();
