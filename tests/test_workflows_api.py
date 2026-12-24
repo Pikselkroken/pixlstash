@@ -20241,6 +20241,7 @@ def test_a_copy_keeps_the_picture_inputs_its_file_opted_out_of(cloneable, verb):
         graph=json.loads(json.dumps(cloneable.graph)),
         origin=run_service.FROM_FILE,
         bindings=[],
+        hints={"pixlstash_prompt_input": {"node": "5", "input": "text"}},
     )
     cloneable.monkeypatch.setattr(
         run_service, "resolve_source", lambda *args, **kwargs: (source, None)
@@ -20253,6 +20254,7 @@ def test_a_copy_keeps_the_picture_inputs_its_file_opted_out_of(cloneable, verb):
     assert r.status_code == 201, r.text
     written = _written(cloneable, r.json())
     assert written["pixlstash_bindings"] == []
+    assert written["pixlstash_prompt_input"] == {"node": "5", "input": "text"}
 
 
 def test_the_base_slot_is_offered_only_what_its_loader_could_load(cloneable):
@@ -25902,6 +25904,74 @@ def test_a_run_of_a_workflow_with_twin_loaders_keeps_each_ones_checkpoint(saving
         "realvisxl.safetensors",
         "krea.safetensors",
     )
+
+
+@pytest.mark.parametrize(
+    "verb",
+    [
+        "save",
+        "save-as-new",
+        "duplicate",
+        "duplicate-version",
+        "edit-loras",
+        "edit-loras-over",
+        "graph",
+        "graph-as-new",
+        "extract",
+    ],
+)
+def test_a_face_detailer_is_still_one_after_every_way_to_store_it(saving, verb):
+    """A face detailer's file says what it is and where typed words go.
+
+    Wrong if any of those keys is gone from what was stored: the workflow then
+    lists as an inpaint one, and a typed prompt cuts its describer out."""
+    owner, hub = saving.owner, saving.server.hub
+    said = {
+        "pixlstash_bindings": [],
+        "pixlstash_prompt_input": {"node": "3", "input": "text"},
+        "pixlstash_expression_input": {"node": "3", "input": "text"},
+        "pixlstash_workflow_type": "detailer",
+    }
+    detailer = workflows_routes.store_manual_workflow(
+        hub, "Detailer", {**json.loads(json.dumps(CHAIN_DOCUMENT)), **said}, "import"
+    )
+    url = f"{API}/workflows/{detailer}"
+    weaker = {"entries": [{"node_id": "2", "strength": 0.4}]}
+    edited = json.loads(json.dumps(CHAIN_DOCUMENT))
+    edited["2"]["inputs"]["strength_model"] = 0.4
+    if verb == "extract":
+        recipe = owner.post(
+            f"{API}/recipes", json={"workflow_id": detailer, "name": "A look"}
+        )
+        assert recipe.status_code == 201, recipe.text
+        r = owner.post(f"{API}/recipes/{recipe.json()['id']}/extract-workflow")
+    else:
+        r = {
+            "save": lambda: _save(saving, detailer, changes=SKIP_FIVE),
+            "save-as-new": lambda: _save(
+                saving, detailer, as_new=True, name="Mine", changes=SKIP_FIVE
+            ),
+            "duplicate": lambda: owner.post(f"{url}/duplicate"),
+            "duplicate-version": lambda: owner.post(f"{url}/duplicate?version=1"),
+            "edit-loras": lambda: owner.put(f"{url}/lora-chain", json=weaker),
+            "edit-loras-over": lambda: owner.put(
+                f"{url}/lora-chain", json={**weaker, "overwrite": True}
+            ),
+            "graph": lambda: owner.put(
+                f"{url}/graph", json={"workflow": edited, "source": "comfyui"}
+            ),
+            "graph-as-new": lambda: owner.put(
+                f"{url}/graph",
+                json={"workflow": edited, "source": "comfyui", "as_new": True},
+            ),
+        }[verb]()
+    assert r.status_code in (200, 201), r.text
+    landed = r.json()["workflow_id"]
+    assert (landed == detailer) == (verb in ("save", "edit-loras-over", "graph"))
+    stored = manual_document(hub, landed)
+    if landed == detailer:
+        assert workflow_versions.current_version(hub, detailer) == 2
+    assert {key: stored.get(key) for key in said} == said
 
 
 def test_a_save_refuses_a_change_it_could_not_make(saving):
