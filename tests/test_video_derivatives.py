@@ -1185,9 +1185,9 @@ def test_face_extraction_shrinks_each_sampled_frame_before_reading_the_next(
             return ok, frame
 
     def counting(read):
-        def wrapper(*args):
+        def wrapper(*args, **kwargs):
             held_at_read.append(sum(ref() is not None for ref in full_size))
-            return read(*args)
+            return read(*args, **kwargs)
 
         return staticmethod(wrapper)
 
