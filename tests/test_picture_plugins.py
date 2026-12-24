@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import cv2
 import numpy as np
 import pytest
 from types import SimpleNamespace
@@ -470,6 +471,44 @@ def test_a_filtered_video_keeps_its_sound_in_step_with_the_picture(
     assert abs(length - 1.0) < 0.1, f"audio runs {length:.3f} s"
 
 
+@pytest.mark.parametrize("sound", [30.0, 0.4])
+def test_sound_of_another_length_leaves_the_filtered_video_as_long_as_its_picture(
+    sound, tmp_path
+):
+    """Sound longer than the 1 s picture is cut with it, and sound that ends
+    first does not cut the picture (#4237 review)."""
+    source = str(tmp_path / "uneven.mp4")
+    _ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=12"),
+        *("-f", "lavfi", "-i", f"sine=f=440:d={sound}"),
+        *("-c:v", "mpeg4", "-c:a", "aac", source),
+    )
+    out = _filtered("rotate", {}, source)
+    _onset, length = _tone_onset_and_length(out)
+    assert abs(length - min(sound, 1.0)) < 0.1, f"audio runs {length:.3f} s"
+    cap = cv2.VideoCapture(out)
+    frames = 0
+    while cap.read()[0]:
+        frames += 1
+    cap.release()
+    assert frames == 12
+
+
+def test_a_source_ffmpeg_cannot_open_fails_the_run_and_says_why(tmp_path, caplog):
+    """OpenCV reads an MPEG-TS recording named .mp4 and ffmpeg may not, so its
+    sound is unknown: no silent copy is made without a word (#4237 review)."""
+    clip = _tone_clip(str(tmp_path / "tone.mp4"))
+    source = str(tmp_path / "recording.mp4")
+    _ffmpeg(
+        *("-i", clip, "-c:v", "mpeg2video", "-r", "25", "-c:a", "copy"),
+        *("-f", "mpegts", source),
+    )
+    with caplog.at_level(logging.WARNING, logger=ffmpeg_utils.__name__):
+        with pytest.raises(RuntimeError, match="could not open"):
+            _filtered("rotate", {}, source)
+    assert any(source in record.getMessage() for record in caplog.records)
+
+
 def test_a_filtered_silent_video_stays_silent(tmp_path):
     out = _filtered(
         "colour_filter",
@@ -496,8 +535,6 @@ def test_with_no_ffmpeg_a_filtered_video_is_silent_and_says_so(
 
 def test_a_track_the_webm_cannot_hold_is_encoded_as_opus(tmp_path):
     """A WebM output gets an AAC source's tone as Opus, the WebM audio codec."""
-    import cv2
-
     frames_only = str(tmp_path / "frames.webm")
     writer = cv2.VideoWriter(
         frames_only, cv2.VideoWriter_fourcc(*"VP80"), 12.0, (64, 48)
@@ -509,7 +546,7 @@ def test_a_track_the_webm_cannot_hold_is_encoded_as_opus(tmp_path):
     writer.release()
 
     out = ffmpeg_utils.add_source_audio(
-        frames_only, _tone_clip(str(tmp_path / "t.mp4"))
+        frames_only, _tone_clip(str(tmp_path / "t.mp4")), 1.0
     )
     try:
         assert out.endswith(".webm")
@@ -533,7 +570,7 @@ def test_a_low_rate_mp3_track_fits_an_mp4_output(tmp_path):
         *("-c:v", "mpeg4", "-c:a", "libmp3lame", source),
     )
     frames_only = _tone_clip(str(tmp_path / "frames.mp4"), sound=False)
-    out = ffmpeg_utils.add_source_audio(frames_only, source)
+    out = ffmpeg_utils.add_source_audio(frames_only, source, 1.0)
     duration, _peaks = ffmpeg_utils.audio_peaks(out)
     # An ffmpeg older than 7 keeps the MP3 and AAC padding, 0.2 s at this rate.
     assert 0.9 < duration < 1.25

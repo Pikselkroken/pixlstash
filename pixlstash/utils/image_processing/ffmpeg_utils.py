@@ -283,23 +283,25 @@ def make_playable_copy(
             os.remove(tmp)
 
 
-def add_source_audio(video: str, source: str) -> Optional[str]:
+def add_source_audio(video: str, source: str, seconds: float) -> Optional[str]:
     """Write *video* with *source*'s first audio track to a new file beside it.
 
     *video* is a re-encode of *source*'s frames, one for one at the same frame
     rate, but its first frame is at 0 s. So the track is read from *source*'s
     first frame on: each frame keeps the sound it had in *source*, and sound
-    from before that frame is dropped. The frames are copied, not encoded
-    again; the track is copied too when *video*'s container takes its codec,
-    and encoded again otherwise (``_AUDIO_ENCODER``).
+    from before that frame is dropped. Sound from after the last frame is
+    dropped too: the track is read for *seconds*, the length of *video*. The
+    frames are copied, not encoded again; the track is copied too when
+    *video*'s container takes its codec, and encoded again otherwise
+    (``_AUDIO_ENCODER``).
 
     Returns:
         The new file's path, which the caller removes, or ``None`` when
         *source* has no audio track.
 
     Raises:
-        RuntimeError: ffmpeg is missing, failed, or ran past the timeout. No
-            new file is left and the reason is logged.
+        RuntimeError: ffmpeg is missing, cannot open *source*, failed, or ran
+            past the timeout. No new file is left and the reason is logged.
     """
     if not ffmpeg_executable():
         raise RuntimeError("no ffmpeg")
@@ -313,6 +315,15 @@ def add_source_audio(video: str, source: str) -> Optional[str]:
         logger.warning("ffmpeg could not read the streams of %s: %s", source, exc)
         raise RuntimeError(f"ffmpeg could not run: {exc}") from exc
     listing = probe.stderr.decode("utf-8", "replace")
+    if "Stream #" not in listing:
+        # Not the same as a source without sound, which has a stream list.
+        logger.warning(
+            "ffmpeg could not open %s, so its audio is unknown (exit %s): %s",
+            source,
+            probe.returncode,
+            listing[-2048:],
+        )
+        raise RuntimeError("ffmpeg could not open the source video")
     found = _AUDIO_STREAM.search(listing)
     if not found:
         return None
@@ -326,9 +337,11 @@ def add_source_audio(video: str, source: str) -> Optional[str]:
         )
         raise RuntimeError("ffmpeg could not read the first frame")
     # The audio input is read from the first frame on (-ss), so it starts
-    # with the frames, which start at 0 s in *video*.
+    # with the frames, which start at 0 s in *video*, and for their length
+    # (-t). Not -shortest: that cuts the frames too when the sound ends first.
     start = float(frame_time.group(1))
-    skip = ["-ss", f"{start:.6f}"] if start > 0 else []
+    span = ["-ss", f"{start:.6f}"] if start > 0 else []
+    span += ["-t", f"{seconds:.6f}"]
     ext = os.path.splitext(video)[1].lower()
     if found.group(1) in _COPYABLE_AUDIO[ext]:
         audio_codec = ["-c:a", "copy"]
@@ -341,7 +354,7 @@ def add_source_audio(video: str, source: str) -> Optional[str]:
         "-loglevel",
         "error",
         *_input(video),
-        *skip,
+        *span,
         *_input(source),
         "-map",
         "0:v:0",

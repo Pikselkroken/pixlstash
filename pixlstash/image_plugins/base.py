@@ -363,7 +363,8 @@ class ImagePlugin(ABC):
         Raises:
             ValueError: The source cannot be opened, reports invalid dimensions,
                 yields no frames, or no output writer could be opened.
-            RuntimeError: ffmpeg could not put the source's audio back.
+            RuntimeError: ffmpeg could not open the source, or could not put
+                its audio back.
         """
         cap = VideoUtils.open_capture(source_path)
         if not cap.isOpened():
@@ -421,7 +422,9 @@ class ImagePlugin(ABC):
             cap.release()
 
             if ffmpeg_utils.ffmpeg_executable():
-                audio_path = ffmpeg_utils.add_source_audio(temp_path, source_path)
+                audio_path = ffmpeg_utils.add_source_audio(
+                    temp_path, source_path, processed / fps
+                )
             else:
                 logger.warning(
                     "No ffmpeg, so the %s output of %s has no audio, even where "
