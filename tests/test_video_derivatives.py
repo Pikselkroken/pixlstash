@@ -54,7 +54,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
 from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
-from tests.utils import closure_vars, reset_owner_auth
+from tests.utils import closure_vars, named_pipe, reset_owner_auth
 
 API = "/api/v1"
 STORYBOARD = API + "/pictures/storyboards/{id}.webp"
@@ -390,6 +390,41 @@ def test_a_refused_old_read_counts_as_another_frame(tmp_path, monkeypatch):
         staticmethod(lambda path, *args: _SeekRefused(open_capture(path, *args))),
     )
     assert FaceModelRefreshTask._frames_read_elsewhere(clip, [(10, first)]) == {10}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_frame_at_does_not_reopen_a_clip_that_became_a_pipe(tmp_path):
+    """frame_at opens the file again to go back to its start. By then another
+    file can have the name, and opening a named pipe waits for a writer."""
+    clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
+    cap = VideoUtils.open_capture(clip)
+    try:
+        assert VideoUtils.frame_at(cap, clip, 400.0) is not None
+        os.remove(clip)
+        with named_pipe(clip) as freed:
+            assert VideoUtils.frame_at(cap, clip, 400.0) is None
+        assert freed == [], "the pipe was opened"
+    finally:
+        cap.release()
+
+
+def test_frame_at_does_not_reopen_a_clip_over_the_pixel_limit(
+    tmp_path, monkeypatch, caplog
+):
+    """The file that took the clip's name can also have frames larger than
+    Pillow decodes a still, which open_capture refuses."""
+    clip = _write_clip(str(tmp_path / "thirty.mp4"), 30)
+    large = _write_clip(str(tmp_path / "large.mp4"), 30, size=(64, 48))
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 500)
+    cap = VideoUtils.open_capture(clip)
+    try:
+        assert VideoUtils.frame_at(cap, clip, 400.0) is not None
+        os.replace(large, clip)
+        assert VideoUtils.frame_at(cap, clip, 400.0) is None
+        assert not cap.isOpened()
+    finally:
+        cap.release()
+    assert "64x48 frames are over the 1000-pixel limit" in caplog.text
 
 
 @pytest.mark.parametrize("read_through", [True, False], ids=["short", "long"])

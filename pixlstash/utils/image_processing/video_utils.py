@@ -430,31 +430,57 @@ class VideoUtils:
         Anything but a regular file, such as a named pipe, is not opened at
         all: opening a pipe waits for a writer.
         """
+        if not VideoUtils._is_readable_file(file_path):
+            return cv2.VideoCapture()
+        cap = cv2.VideoCapture(file_path, *args)
+        VideoUtils._release_if_oversized(cap, file_path)
+        return cap
+
+    @staticmethod
+    def reopen_capture(cap: cv2.VideoCapture, file_path: str) -> bool:
+        """Open *file_path* again in *cap*, to read it from its start, with
+        the checks ``open_capture`` makes: the file may have been replaced
+        since. ``False`` when it does not open or is refused."""
+        return (
+            VideoUtils._is_readable_file(file_path)
+            and cap.open(file_path)
+            and not VideoUtils._release_if_oversized(cap, file_path)
+        )
+
+    @staticmethod
+    def _is_readable_file(file_path: str) -> bool:
+        """Whether *file_path* is a regular file, logged when it is not."""
         try:
             require_regular_file(file_path)
         except FileNotFoundError as exc:
             # A file gone since it was listed is routine; callers already
             # handle the capture that did not open.
             logger.debug("Not reading %s: %s", file_path, exc)
-            return cv2.VideoCapture()
+            return False
         except OSError as exc:
             logger.warning("Not reading %s: %s", file_path, exc)
-            return cv2.VideoCapture()
-        cap = cv2.VideoCapture(file_path, *args)
+            return False
+        return True
+
+    @staticmethod
+    def _release_if_oversized(cap: cv2.VideoCapture, file_path: str) -> bool:
+        """Release *cap* and return ``True`` when its frames are over the
+        pixel limit."""
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         limit = VideoUtils.frame_pixel_limit()
-        if width * height > limit:
-            logger.warning(
-                "Not reading %s: its %dx%d frames are over the %d-pixel limit "
-                "for a picture",
-                file_path,
-                width,
-                height,
-                limit,
-            )
-            cap.release()
-        return cap
+        if width * height <= limit:
+            return False
+        logger.warning(
+            "Not reading %s: its %dx%d frames are over the %d-pixel limit "
+            "for a picture",
+            file_path,
+            width,
+            height,
+            limit,
+        )
+        cap.release()
+        return True
 
     @staticmethod
     def read_first_video_frame_bgr(file_path: str) -> Optional[np.ndarray]:
@@ -603,7 +629,8 @@ class VideoUtils:
             # decoding, once frames have been read. A seek that fails or
             # lands past its target backs off to here and reads forward.
             if start == 0.0:
-                moved, how = cap.open(file_path), "reopening the file"
+                moved = VideoUtils.reopen_capture(cap, file_path)
+                how = "reopening the file"
             else:
                 moved, how = cap.set(cv2.CAP_PROP_POS_MSEC, start), "CAP_PROP_POS_MSEC"
             if not moved:
