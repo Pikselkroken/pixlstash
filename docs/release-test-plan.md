@@ -110,8 +110,8 @@ macOS, `%LOCALAPPDATA%\pixlstash\pixlstash` on Windows.
 
 ### 1.1 pip + venv (PyPI)
 
-Requires Python 3.11+. Upgrade pip before installing: the pip 24.0 that a new
-venv gets on Ubuntu 24.04 stops with `ResolutionImpossible` on PixlStash's
+Requires Python 3.11 to 3.14. Upgrade pip before installing: the pip 24.0 that a
+new venv gets on Ubuntu 24.04 stops with `ResolutionImpossible` on PixlStash's
 dependencies.
 
 ```bash
@@ -229,7 +229,7 @@ venv\Scripts\pixlstash-server
 The standalone server installer built by `windows-installer.yml` (distinct
 from the Electron desktop installer, covered in section 3).
 
-Requires Python 3.11 or newer from python.org, installed with **Add Python to
+Requires Python 3.11 to 3.14 from python.org, installed with **Add Python to
 PATH** checked. Without it the `.exe` shows an error before the wizard and
 installs nothing.
 

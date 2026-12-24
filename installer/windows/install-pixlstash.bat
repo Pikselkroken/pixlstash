@@ -8,35 +8,39 @@ if "%APP_DIR%"=="" (
 )
 
 :: ---- Locate Python -------------------------------------------------------
-:: The first candidate that is Python 3.11 or newer wins (pyproject.toml's
-:: requires-python). A 3.10 on PATH must not be picked: pip refuses the wheel.
-set "PY_FLOOR_CHECK=import sys; sys.exit(sys.version_info < (3, 11))"
+:: The first candidate that runs Python 3.11 (pyproject.toml's requires-python)
+:: to 3.14 wins. pip refuses the wheel on 3.10. onnxruntime has no wheel for 3.15,
+:: and pip then fails without naming Python; raise the limit here and in
+:: PixlStash.iss once it has one.
+set "PY_VERSION_CHECK=import sys; sys.exit(not (3, 11) <= sys.version_info < (3, 15))"
 set "PYTHON_CMD="
-for %%C in ("py -3.12" "py -3.11" "py -3" "python") do (
+for %%C in ("py -3.12" "py -3.11" "py -3.13" "py -3.14" "py -3" "python") do (
     if not defined PYTHON_CMD (
-        %%~C -c "%PY_FLOOR_CHECK%" >nul 2>&1
+        %%~C -c "%PY_VERSION_CHECK%" >nul 2>&1
         if not errorlevel 1 set "PYTHON_CMD=%%~C"
     )
 )
 
 if not defined PYTHON_CMD (
-    echo Error: Python 3.11 or newer is required but was not found.
+    echo Error: PixlStash needs Python 3.11, 3.12, 3.13 or 3.14, but none was found.
+    echo Python 3.15 does not work yet.
     python --version 2>nul
-    echo Please install Python from https://www.python.org/ and run the installer again.
+    echo Please install Python 3.13 from https://www.python.org/downloads/windows/
+    echo and run the installer again. A newer Python can stay installed.
     exit /b 1
 )
 
 echo Using Python: %PYTHON_CMD%
 
 :: ---- Create virtual environment ------------------------------------------
-:: A venv left on an older Python (or whose base Python is gone) cannot take the
+:: A venv on an unsupported Python (or whose base Python is gone) cannot take the
 :: wheel, so rebuild it. The library lives elsewhere; packages built for the old
 :: Python, plugin dependencies included, could not load on the new one anyway.
 set "VENV_DIR=%APP_DIR%\venv"
 if exist "%VENV_DIR%\" (
-    "%VENV_DIR%\Scripts\python.exe" -c "%PY_FLOOR_CHECK%" >nul 2>&1
+    "%VENV_DIR%\Scripts\python.exe" -c "%PY_VERSION_CHECK%" >nul 2>&1
     if errorlevel 1 (
-        echo Existing virtual environment does not run Python 3.11+; recreating it.
+        echo Existing virtual environment does not run a supported Python; recreating it.
         rmdir /s /q "%VENV_DIR%"
         if exist "%VENV_DIR%\" (
             echo Error: Could not remove %VENV_DIR%. Close PixlStash and try again.

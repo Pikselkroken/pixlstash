@@ -106,20 +106,22 @@ begin
 end;
 
 { True when Cmd runs a Python at or above pyproject.toml's requires-python. Keep
-  the candidates in step with install-pixlstash.bat, which makes the real pick. }
-function PythonMeetsFloor(const Cmd: String): Boolean;
+  the candidates and the versions in step with install-pixlstash.bat, which makes
+  the real pick and says why 3.15 is refused. }
+function PythonIsSupported(const Cmd: String): Boolean;
 var
   ResultCode: Integer;
 begin
   Result := Exec('cmd.exe',
-    '/c ' + Cmd + ' -c "import sys; sys.exit(sys.version_info < (3, 11))"',
+    '/c ' + Cmd + ' -c "import sys; sys.exit(not (3, 11) <= sys.version_info < (3, 15))"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
 end;
 
 function IsPythonAvailable(): Boolean;
 begin
-  Result := PythonMeetsFloor('py -3.12') or PythonMeetsFloor('py -3.11') or
-    PythonMeetsFloor('py -3') or PythonMeetsFloor('python');
+  Result := PythonIsSupported('py -3.12') or PythonIsSupported('py -3.11') or
+    PythonIsSupported('py -3.13') or PythonIsSupported('py -3.14') or
+    PythonIsSupported('py -3') or PythonIsSupported('python');
 end;
 
 function PackagesInstalled(): Boolean;
@@ -158,8 +160,10 @@ begin
   if not IsPythonAvailable() then
   begin
     MsgBox(
-      'Python 3.11 or newer is required to install PixlStash.' + #13#10#13#10 +
-      'Please install Python from https://www.python.org/ and run this installer again.' + #13#10 +
+      'PixlStash needs Python 3.11, 3.12, 3.13 or 3.14, but none was found.' + #13#10 +
+      'Python 3.15 does not work yet.' + #13#10#13#10 +
+      'Please install Python 3.13 from https://www.python.org/downloads/windows/ ' +
+      'and run this installer again. A newer Python can stay installed.' + #13#10 +
       'Make sure to check "Add Python to PATH" during installation.',
       mbCriticalError, MB_OK);
     Result := False;
