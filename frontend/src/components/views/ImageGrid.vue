@@ -1408,6 +1408,11 @@ import {
 } from "../../utils/squareCrop.js";
 import { errorMessage, noServerAnswer } from "../../utils/apiError.js";
 import {
+  DETECT_MAX_IDS,
+  ROTATE_MAX_IDS,
+  requestChunks,
+} from "../../utils/requestChunks.js";
+import {
   isSupportedImageFile,
   isSupportedVideoFile,
   isVideo,
@@ -5074,25 +5079,58 @@ async function applyRotatedCards(pictureIds) {
  */
 async function runRotate(pictureIds, direction) {
   markRotating(pictureIds, direction);
-  try {
-    const result = await rotatePictures(pictureIds, direction);
+  const outcome = {
+    rotated_picture_ids: [],
+    unsupported_picture_ids: [],
+    skipped_picture_ids: [],
+  };
+  // The cards land one request at a time, behind the requests themselves: a
+  // card is a metadata read, and thousands at once would exhaust the sockets.
+  let landing = Promise.resolve();
+  let failure = null;
+  // One selection remains one undo batch across request chunks.
+  const batchId = newOperationBatchId();
+  for (const chunk of requestChunks(pictureIds, ROTATE_MAX_IDS)) {
+    try {
+      const result = await rotatePictures(chunk, direction, batchId);
+      for (const key of Object.keys(outcome)) {
+        if (Array.isArray(result?.[key])) outcome[key].push(...result[key]);
+      }
+      const rotated = result?.rotated_picture_ids;
+      landing = landing
+        .then(() => applyRotatedCards(rotated))
+        .finally(() => clearRotating(chunk));
+    } catch (e) {
+      console.error(
+        `Rotate ${direction} failed for pictures [${chunk.join(", ")}]`,
+        e,
+      );
+      failure = e;
+      break;
+    }
+  }
+  const turned = outcome.rotated_picture_ids.length;
+  if (!failure || turned) {
     // The note is armed immediately before the refresh that narrates the
     // action, so the two arrive together.
-    operationStore.noteNextReceipt(ROTATE_OP_TYPE, rotateSkipNote(result));
-    operationStore.refresh();
-    const rotated = Array.isArray(result?.rotated_picture_ids)
-      ? result.rotated_picture_ids
-      : [];
-    if (!rotated.length) return;
-    await applyRotatedCards(rotated);
-  } catch (e) {
-    console.error(
-      `Rotate ${direction} failed for pictures [${pictureIds.join(", ")}]`,
-      e,
+    operationStore.noteNextReceipt(
+      ROTATE_OP_TYPE,
+      rotateSkipNote(outcome),
+      batchId,
     );
-    noticeStore.error(`Couldn't rotate those pictures. ${errorDetail(e)}`, {
+    operationStore.refresh();
+  }
+  if (failure) {
+    const what = turned
+      ? `Rotated only ${turned.toLocaleString()} of ` +
+        `${pictureIds.length.toLocaleString()} pictures.`
+      : "Couldn't rotate those pictures.";
+    noticeStore.error(`${what} ${errorDetail(failure)}`, {
       key: "rotate-pictures",
     });
+  }
+  try {
+    await landing;
   } finally {
     clearRotating(pictureIds);
   }
@@ -5804,9 +5842,13 @@ const selectedDeleteCount = computed(() => {
 });
 
 // What Export will write for the selection, both ways (countExportPictures):
-// the pill names it before the Export panel opens.
+// the pill names it before the Export panel opens. By id or by the view's query,
+// as `exportPictureParams` sends them.
 const selectedExportCount = computed(() =>
-  countExportPictures(selectedPictures.value),
+  countExportPictures(
+    selectedPictures.value,
+    searchStore.textMatchesOnly || !selectionExportsView(),
+  ),
 );
 // How many distinct picture ids the grid holds, cached with the grid.
 const gridPictureIdCount = computed(() => {
@@ -8517,11 +8559,11 @@ watch(
 watch(
   () => gridStore.showStacks,
   async (expandAllStacksEnabled) => {
-    if (expandAllStacksEnabled) {
-      syncExpandAllStacksFromFetchedImages();
-    } else {
-      expandedStackIds.value = new Set();
+    if (!expandAllStacksEnabled) {
+      await collapseAllStacks();
+      return;
     }
+    syncExpandAllStacksFromFetchedImages();
     rebuildGridImagesFromLastFetch();
     await refreshExpandedStacksAfterFetch();
   },
@@ -9697,15 +9739,29 @@ async function confirmSegment() {
   // Detection runs as a background GPU task. The grid card refreshes in place
   // on the resulting CHANGED_PICTURES event (detections is a card-content
   // field), and the lightbox reconciles too if open.
+  const prompt = segmentPrompt.value.trim();
+  let queued = 0;
   try {
-    await detectPictures(ids, segmentPrompt.value.trim());
-    lightboxRef.value?.showSegmentation();
-    // Nudge the tasks poller so the activity light / Tasks-tab pulse appear
-    // within one poll RTT instead of up to the 5 s idle interval later.
-    tasksStore.nudge();
+    for (const chunk of requestChunks(ids, DETECT_MAX_IDS)) {
+      await detectPictures(chunk, prompt);
+      queued += chunk.length;
+    }
   } catch (err) {
-    console.error("Object detection request failed:", err);
+    console.error(
+      `Object detection request failed after ${queued} of ${ids.length} pictures:`,
+      err,
+    );
+    const what = queued
+      ? `Object detection started for only ${queued.toLocaleString()} of ` +
+        `${ids.length.toLocaleString()} pictures.`
+      : "Couldn't start object detection.";
+    noticeStore.error(`${what} ${errorDetail(err)}`, { key: "detect-objects" });
   }
+  if (!queued) return;
+  lightboxRef.value?.showSegmentation();
+  // Nudge the tasks poller so the activity light / Tasks-tab pulse appear
+  // within one poll RTT instead of up to the 5 s idle interval later.
+  tasksStore.nudge();
 }
 
 const { detectFacesAgain } = useFaceRedetect();
@@ -10247,12 +10303,14 @@ function removeImagesById(imageIds, { leftLibrary = false } = {}) {
 }
 
 /**
- * How many pictures an export of *images* writes: `covers` counts a stack once,
- * as the server exports it by default; `all` counts every picture in it, by
- * its badge or by the members drawn, whichever is more. The server folds only
- * live stacks, so in the Scrapheap every binned picture counts on its own.
+ * How many pictures an export of *images* writes: `covers` without whole
+ * stacks, which is every picture when the export *named* them by id and a
+ * stack once when it sends the view's query; `all` counts every picture in a
+ * stack, by its badge or by the members drawn, whichever is more. The server
+ * folds only live stacks, so in the Scrapheap every binned picture counts on
+ * its own.
  */
-function countExportPictures(images) {
+function countExportPictures(images, named) {
   const stacks = new Map();
   let singles = 0;
   for (const img of images) {
@@ -10268,14 +10326,21 @@ function countExportPictures(images) {
     stacks.set(stackId, entry);
   }
   let all = singles;
-  for (const { drawn, badge } of stacks.values()) all += Math.max(drawn, badge);
-  return { covers: singles + stacks.size, all };
+  let pictures = singles;
+  for (const { drawn, badge } of stacks.values()) {
+    all += Math.max(drawn, badge);
+    pictures += drawn;
+  }
+  return { covers: named ? pictures : singles + stacks.size, all };
 }
 
 function getExportCount() {
   return {
     selectedCount: selectedExportCount.value,
-    totalCount: countExportPictures(allGridImages.value),
+    totalCount: countExportPictures(
+      allGridImages.value,
+      searchStore.textMatchesOnly,
+    ),
   };
 }
 
@@ -10308,20 +10373,37 @@ function selectionCoversView() {
 }
 
 /**
+ * Whether exporting the selection sends the view's query instead of its ids.
+ *
+ * The query takes a stack's cover alone, so a selection holding more than one
+ * picture of a stack, picked from an expanded one, goes by id. Not while cells
+ * still wait for their picture: only the query reaches those.
+ */
+function selectionExportsView() {
+  if (!selectionCoversView()) return false;
+  if (allGridImages.value.some((img) => getPictureId(img?.id) == null)) {
+    return true;
+  }
+  const picked = selectedPictures.value;
+  return countExportPictures(picked, false).covers === picked.length;
+}
+
+/**
  * The pictures an export sends: the selected ids, or the view's own query when
- * nothing is selected or the selection is the whole view - which is what the
- * toolbar's whole-grid export sent, collapsed stack members and the unloaded
- * tail included. A search narrowed to "In text" sends the ids of the pictures
- * the grid holds, ghosts left out: the server's search has no such filter, so
- * the query would export every result. Returned as `{ query, ids }`, with
- * `ids` null when the query names the pictures.
+ * nothing is selected or the selection stands for the whole view
+ * (`selectionExportsView`) - which is what the toolbar's whole-grid export
+ * sent, collapsed stack members and the unloaded tail included. A search
+ * narrowed to "In text" sends the ids of the pictures the grid holds, ghosts
+ * left out: the server's search has no such filter, so the query would export
+ * every result. Returned as `{ query, ids }`, with `ids` null when the query
+ * names the pictures.
  *
  * Null, after a notice, when that narrowed list is empty: an export naming no
  * picture and no query is read by the server as the whole library.
  */
 function exportPictureParams() {
   let ids = selectedImageIds.value;
-  if (!ids?.length || selectionCoversView()) {
+  if (!ids?.length || selectionExportsView()) {
     if (!searchStore.textMatchesOnly) {
       return { query: buildPictureIdsQueryParams(), ids: null };
     }

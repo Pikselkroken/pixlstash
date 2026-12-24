@@ -18,6 +18,7 @@ from pixlstash.database import (
     ocr_query_terms,
     ocr_text_match,
     ocr_word_matches,
+    prompt_text_match,
 )
 from pixlstash.db_models import Picture, Tag
 from pixlstash.db_models.quality import Quality
@@ -132,6 +133,39 @@ def test_a_description_word_matches_in_either_unicode_form():
     assert description_text_match(f"A small {decomposed}.", composed) == 1.0
     assert description_text_match(f"A small {composed}.", decomposed) == 1.0
     assert description_text_match("A sign that says STRASSE.", "stra\u00dfe") == 1.0
+
+
+PROMPT = (
+    "masterpiece, 1girl, long_hair, (red umbrella:1.2), [harbour|old town] BREAK "
+    "embedding:easynegative Embedding:badhands <lora:add_detail:0.8> rain"
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["umbrella", "Masterpiece", "town", "rain", "hair", "long hair", "red_umbrella"],
+)
+def test_a_prompt_matches_on_its_words(query):
+    assert prompt_text_match(PROMPT, query) == 1.0
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "lora",
+        "detail",
+        "embedding",
+        "easynegative",
+        "badhands",
+        "the",
+        "blue umbrella",
+        "umbrellas",
+        "brella",
+    ],
+)
+def test_a_prompt_does_not_match_on_file_names_or_other_words(query):
+    assert prompt_text_match(PROMPT, query) == 0.0
+    assert prompt_text_match(None, query) == 0.0
 
 
 @pytest.mark.parametrize("query", MUST_NOT_MATCH)
@@ -583,6 +617,36 @@ def test_search_returns_the_pictures_that_answer_the_query(
     names = {id_: name for name, id_ in {**pictures, **described}.items()}
     found = {names[row["id"]] for row in response.json() if row["id"] in names}
     assert found == expected
+
+
+@pytest.mark.parametrize(
+    ("query", "found"),
+    [
+        # The last word of a caption longer than the text embedding reads.
+        ("heron", True),
+        # Only in the prompt, which the embedding reads after the caption.
+        ("breathtaking", True),
+        # Only in the negative prompt: what the picture should not show.
+        ("blurry", False),
+    ],
+)
+def test_search_finds_a_word_however_long_the_description_is(
+    server, client, pictures, query, found
+):
+    path = Path(__file__).parent.parent / "pictures" / "TaggerTestMulti1.png"
+    info = extract_comfy_workflow_info(ImageUtils.extract_embedded_metadata(path))
+    assert "breathtaking" in info["positive_prompt"]
+    assert "blurry" in info["negative_prompt"]
+
+    def describe(session: Session):
+        photo = session.get(Picture, pictures["photo"])
+        photo.description = "A cat sleeps on a chair. " * 60 + "Behind it is a heron."
+        photo.comfyui_positive_prompt = info["positive_prompt"]
+        session.commit()
+
+    server.vault.db.run_task(describe)
+
+    assert set(_search(client, query)) == ({pictures["photo"]} if found else set())
 
 
 def test_the_match_floors_belong_to_the_search_models():

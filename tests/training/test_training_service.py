@@ -1927,7 +1927,7 @@ def _record_big_previews(hub, profile, previews_mb=30000):
     )
 
 
-def _enqueue_resolved(service, resolution, template, name="probed"):
+def _enqueue_resolved(service, resolution, template, name="probed", caption_mode=None):
     return service.enqueue(
         set_id=_SET_ID,
         name=name,
@@ -1938,6 +1938,7 @@ def _enqueue_resolved(service, resolution, template, name="probed"):
         locked=presets.to_patch(_ZIT["locked"]),
         resolution=resolution,
         pins=dict(_SMALL),
+        caption_mode=caption_mode,
     )
 
 
@@ -1994,7 +1995,10 @@ def test_an_unmeasured_setup_is_checked_then_learned_from(
     resolution = _resolve_small(hub, prompts=prompts)
     assert resolution["probe"] is True and resolution["profile"] == "q8"
     job = _enqueue_resolved(
-        service, resolution, _write_template(repo_dir, steps=4, save_every=2)
+        service,
+        resolution,
+        _write_template(repo_dir, steps=4, save_every=2),
+        caption_mode="none",
     )
     # A newer recipe arrives from pixlstash.dev while the job waits (#2122):
     # the re-resolved run uses it and its row says so.
@@ -2013,6 +2017,7 @@ def test_an_unmeasured_setup_is_checked_then_learned_from(
     settled = json.loads(row.resolved_profile)
     assert (settled["profile"], settled["probe"]) == ("q8", False)
     assert (settled["evidence"], settled["vram_mb"]) == ("measured", 9900)
+    assert settled["captions"] == "none"
     measured = measurements.read(hub, settled["fingerprint"])
     assert measured["source"] == "run"
     assert measured["phase_peaks"]["training"]["vram_mb"] == _HOLDS_MB
