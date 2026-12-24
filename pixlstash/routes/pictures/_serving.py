@@ -77,8 +77,9 @@ DOWNLOAD_KEEPS_FORMAT = {"tiff", "tif"}
 
 #: Added to the ETag of a response sent without its metadata, so a browser that
 #: holds the same file as stored cannot be told 304 when the owner changes the
-#: link's setting.
-STRIPPED_ETAG_SUFFIX = "-stripped"
+#: link's setting. Choose a new one whenever more is removed than before, so a
+#: copy kept from an older version is replaced as well.
+STRIPPED_ETAG_SUFFIX = "-clean"
 
 
 def strip_shared_metadata(

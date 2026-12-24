@@ -569,6 +569,27 @@ def test_turning_stripping_on_takes_effect_on_the_next_request(env):
         assert third.headers["ETag"] == etag
 
 
+@pytest.mark.parametrize("route", ["picture", "share"])
+def test_a_copy_kept_from_an_older_version_is_replaced_by_a_clean_one(env, route):
+    """Its ETag is not confirmed with a 304."""
+    pid = env.ids["avif"]
+    tok = mint_read_token(
+        env.client,
+        "older copy",
+        resource_type="picture",
+        resource_id=pid,
+        watermark=False,
+    )
+    client, url = {
+        "picture": (bearer_client(env.server, tok), f"{API_PREFIX}/pictures/{pid}"),
+        "share": (TestClient(env.server.api), f"http://testserver/share/{tok}"),
+    }[route]
+    etag = client.get(f"{url}.avif").headers["ETag"]
+    older = re.sub(r'-[a-z]+"$', '-stripped"', etag)
+    answer = client.get(f"{url}.avif", headers={"If-None-Match": older})
+    assert _metadata(_sent(answer)) == {"size": (40, 20), **CLEAN}
+
+
 def _set_with(env, key: str, **fields) -> int:
     r = env.client.post(
         f"{API_PREFIX}/picture_sets", json={"name": f"set {key}", **fields}
