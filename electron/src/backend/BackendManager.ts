@@ -153,7 +153,10 @@ export function buildOverlayPipArgs(
       // the incident above, so fail loudly at install time instead.
       throw new Error(`No onnxruntime-gpu pin recorded for ${accel} - add it to ORT_GPU_PIN`);
     }
-    args.push(`onnxruntime-gpu==${ortPin}`);
+    // [cuda] because ORT needs CUDA libraries torch does not always bring: the
+    // Linux torch 2.16 wheel has no nvidia-curand, and without it ORT's CUDA
+    // provider cannot load and every ONNX model runs on the CPU.
+    args.push(`onnxruntime-gpu[cuda]==${ortPin}`);
   }
   return { args, usedFallback };
 }

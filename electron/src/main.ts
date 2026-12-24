@@ -14,7 +14,7 @@ import {
   Tray,
 } from 'electron';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
@@ -90,6 +90,7 @@ import {
   serverLogPath,
   setBackendsRoot,
   shareCopiesRoot,
+  writePrivateFileAtomically,
 } from './config';
 import { inspectFolder } from './setup/InspectFolder';
 import { readLibraryFolder } from './setup/ReadLibraryFolder';
@@ -899,7 +900,7 @@ async function writeServerSettings(settings: ServerSettings): Promise<void> {
   // into a fresh server config, not a new one invented here.
   cfg.host = settings.enabled ? '0.0.0.0' : LOOPBACK_HOST;
   mkdirSync(dirname(configPath), { recursive: true });
-  writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  writeServerConfigAtomically(JSON.stringify(cfg, null, 2));
   // Keep the tray's "Enable server" checkbox in sync with the new config.
   refreshTrayMenu();
   await startWithOverlayFallback(await activeOverlayAccel());
@@ -1286,12 +1287,9 @@ type LibraryRecoveryChoice =
       previousConfig?: string;
     };
 
-/** Replace the server config in one rename, so a crash cannot leave half a file. */
+/** Replace the server config in one rename; see {@link writePrivateFileAtomically}. */
 function writeServerConfigAtomically(text: string): void {
-  const target = serverConfigPath();
-  const staging = `${target}.recovery-${process.pid}.tmp`;
-  writeFileSync(staging, text);
-  renameSync(staging, target);
+  writePrivateFileAtomically(serverConfigPath(), text);
 }
 
 const LIBRARY_RECOVERY_CHANNELS = [
@@ -1983,8 +1981,7 @@ function registerIpc(): void {
         // Loopback HTTP; the active runtime drives the device (default_device
         // left as auto).
         writeConfig: (imageRoot) =>
-          writeFileSync(
-            serverConfigPath(),
+          writeServerConfigAtomically(
             JSON.stringify(
               {
                 host: '127.0.0.1',

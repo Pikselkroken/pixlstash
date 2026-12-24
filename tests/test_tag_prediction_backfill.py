@@ -28,6 +28,7 @@ from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks import missing_tag_prediction_finder
 from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.tasks.task_type import TaskType
 from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
 from pixlstash.tasks.tag_prediction_backfill_task import (
     TAGGER_FAILURE_LIMIT,
@@ -712,9 +713,24 @@ def test_a_picture_that_is_not_handed_out_again_leaves_the_failure_count(tmp_pat
         assert (counted, failures) == ({ids["bad.png"]: 1}, {})
 
 
+def test_saving_the_tagger_settings_ends_a_tagging_pause(tmp_path):
+    """Wrong if turning a tagger back on in the settings leaves tagging and
+    the backfill waiting out the rest of a pause a failed load put on them."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        tagging = vault._planner_work_finders[TaskType.TAGGER]
+        backfill = vault._planner_work_finders[TaskType.TAG_PREDICTION_BACKFILL]
+        tagging._paused_until = {"pixlstash_tagger": float("inf")}
+        backfill._paused_until = float("inf")
+
+        vault.set_tagger_settings({"active_tag_plugin": "pixlstash_tagger"})
+
+        assert (tagging._paused_until, backfill._paused_until) == ({}, 0.0)
+
+
 def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     """Retrying a tagger that cannot load on every planner sweep would load it
-    over and over; a stop to make room on the GPU says nothing about it."""
+    over and over; a stop to make room on the GPU, or a GPU that was full for
+    a moment, says nothing about it."""
     picture = SimpleNamespace(id=1, file_path="a.jpg")
 
     class _Db:
@@ -733,7 +749,14 @@ def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     finder = MissingTagPredictionFinder(_Db(), engine_getter=lambda: engine)
 
     finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
+    finder.on_task_complete(finder.find_task(), RuntimeError("CUDA out of memory"))
     task = finder.find_task()
-    assert task is not None
+    assert task is not None, "a GPU that was full for a moment is no pause"
     finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
     assert finder.find_task() is None
+
+    # Wrong if another tagger's download, or nothing at all, ends the pause.
+    finder.resume("wd14")
+    assert finder.find_task() is None
+    finder.resume("pixlstash_tagger")
+    assert finder.find_task() is not None, "the tagger's files arrived"

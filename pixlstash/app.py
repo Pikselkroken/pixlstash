@@ -36,6 +36,7 @@ from pixlstash.startup_permissions import (  # noqa: E402
     repair_permission_issues,
 )
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError  # noqa: E402
+from pixlstash.utils.atomic_write import write_json_atomic  # noqa: E402
 from pixlstash.utils.std_streams import force_utf8_streams  # noqa: E402
 
 logger = get_logger(__name__)
@@ -450,10 +451,23 @@ def _should_prompt_bootstrap(server_config_path: str, force: bool) -> bool:
         return True
 
 
+def _ask_or_default(prompt: str) -> str:
+    """Ask on the terminal, reading the end of the input as a bare Enter.
+
+    ``isatty()`` does not mean somebody can answer: on Windows ``NUL`` says it
+    is a terminal, and there the input ends at once.
+    """
+    try:
+        return input(prompt).strip()
+    except EOFError:
+        print("\nNo answer could be read. Keeping the default.")
+        return ""
+
+
 def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bool:
     if not _should_prompt_bootstrap(server_config_path, force):
         return False
-    if not sys.stdin.isatty():
+    if not getattr(sys.stdin, "isatty", lambda: False)():
         return False
 
     config = Server.init_server_config(server_config_path)
@@ -462,7 +476,7 @@ def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bo
     print("Press Enter to keep defaults.\n")
 
     image_root_default = str(config.get("image_root") or "")
-    image_root_input = input(f"Image storage path [{image_root_default}]: ").strip()
+    image_root_input = _ask_or_default(f"Image storage path [{image_root_default}]: ")
     image_root = (
         os.path.abspath(os.path.expanduser(image_root_input))
         if image_root_input
@@ -472,7 +486,7 @@ def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bo
     port_default = int(config.get("port", 9537))
     port = port_default
     while True:
-        port_input = input(f"Server port [{port_default}]: ").strip()
+        port_input = _ask_or_default(f"Server port [{port_default}]: ")
         if not port_input:
             break
         try:
@@ -488,15 +502,14 @@ def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bo
 
     ssl_default = bool(config.get("require_ssl", False))
     ssl_hint = "Y/n" if ssl_default else "y/N"
-    ssl_input = input(f"Use HTTPS? [{ssl_hint}]: ").strip()
+    ssl_input = _ask_or_default(f"Use HTTPS? [{ssl_hint}]: ")
     require_ssl = _parse_yes_no(ssl_input, ssl_default)
 
     config["image_root"] = image_root
     config["port"] = port
     config["require_ssl"] = require_ssl
     config["cookie_secure"] = require_ssl
-    with open(server_config_path, "w", encoding="utf-8") as handle:
-        json.dump(config, handle, indent=2)
+    write_json_atomic(server_config_path, config)
 
     print(f"\nSaved setup to: {server_config_path}")
     print("You can rerun this wizard later with --bootstrap.\n")
@@ -504,15 +517,27 @@ def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bo
 
 
 def _prompt_bootstrap_credentials(server) -> None:
-    """Ask for the owner's credentials, on a screen the boot log is not writing to.
+    """Ask for the owner's credentials, and start without them if nobody answers."""
+    if not getattr(sys.stdin, "isatty", lambda: False)():
+        return
+    try:
+        _ask_for_credentials(server)
+    except EOFError:
+        print()
+        logger.info(
+            "No answer could be read from the terminal, so the username and "
+            "password were not changed. Without a password, PixlStash asks for "
+            "one in the browser."
+        )
+
+
+def _ask_for_credentials(server) -> None:
+    """Ask on a screen the boot log is not writing to.
 
     This runs after ``Server.__init__``, so the whole boot log and the first
     background tasks are already going past. Held output and a heading of its
     own are what make it a question rather than another line of start-up.
     """
-    if not sys.stdin.isatty():
-        return
-
     user = server.auth.user or server.auth.ensure_user()
     has_existing_credentials = bool(user and user.username and user.password_hash)
 

@@ -2,7 +2,9 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import tempfile
+import unicodedata
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -13,7 +15,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Body, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
-from sqlalchemy import delete, exists, func
+from sqlalchemy import delete, exists, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from starlette.background import BackgroundTask
@@ -38,19 +40,21 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.project import Project, ProjectAttachment
 from pixlstash.pixl_logging import get_logger
-from pixlstash.routes._helpers import content_disposition
+from pixlstash.routes._helpers import content_disposition, picture_path_for
 from pixlstash.routes.pictures._helpers import _get_hidden_tags_from_request
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.utils.library_layout import Facet
 from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.services.project_membership_service import (
     character_project_ids,
+    picture_fallback_project_id,
     picture_set_project_ids,
 )
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    is_resource_scoped_request,
     narrow_project_assignments,
     narrow_project_fields,
     visible_project_ids,
@@ -658,6 +662,17 @@ def create_router(server) -> APIRouter:
                 session.add(picture_set)
 
             session.exec(
+                update(Picture)
+                .where(
+                    Picture.id.in_(
+                        select(PictureProjectMember.picture_id).where(
+                            PictureProjectMember.project_id == pid
+                        )
+                    )
+                )
+                .values(metadata_hash=None)
+            )
+            session.exec(
                 delete(PictureProjectMember).where(
                     PictureProjectMember.project_id == pid
                 )
@@ -670,12 +685,9 @@ def create_router(server) -> APIRouter:
                 # The picture's own memberships are gone for this project; fall
                 # back to any project it still belongs to, mirroring the
                 # reconciliation service's repoint rule.
-                picture.project_id = session.exec(
-                    select(PictureProjectMember.project_id)
-                    .where(PictureProjectMember.picture_id == picture.id)
-                    .order_by(PictureProjectMember.project_id.asc())
-                    .limit(1)
-                ).first()
+                picture.project_id = picture_fallback_project_id(
+                    session, int(picture.id)
+                )
                 session.add(picture)
 
             # Read before the commit, which expires every loaded set.
@@ -855,9 +867,17 @@ def create_router(server) -> APIRouter:
             return safe_archive_stem(slug, "unnamed")
 
         def _unique_name(used: set, name: str) -> str:
-            """Return a deduplicated variant of name, updating used in-place."""
-            if name not in used:
-                used.add(name)
+            """Return a deduplicated variant of name, updating used in-place.
+
+            Names that differ only in letter case or Unicode form count as the
+            same: Windows and macOS extract them to one path.
+            """
+
+            def _key(value: str) -> str:
+                return unicodedata.normalize("NFC", value).casefold()
+
+            if _key(name) not in used:
+                used.add(_key(name))
                 return name
             stem, _, ext = name.rpartition(".")
             if not stem:
@@ -868,10 +888,46 @@ def create_router(server) -> APIRouter:
             i = 1
             while True:
                 candidate = f"{stem} ({i}){ext_dot}"
-                if candidate not in used:
-                    used.add(candidate)
+                if _key(candidate) not in used:
+                    used.add(_key(candidate))
                     return candidate
                 i += 1
+
+        shared = is_resource_scoped_request(request)
+        missing: list[str] = []
+
+        def _write_picture(sink, file_path: str, member_stem: str) -> None:
+            """Add one picture's file to the archive, or note why it is left out.
+
+            A share link's recipient is sent a copy made from the handle
+            ``Vault.open_contained_picture`` checked (§13).
+            """
+            full = picture_path_for(server.vault, request, file_path)
+            if full is None:
+                return  # Refused, and the vault has logged the reason.
+            if not os.path.isfile(full):
+                missing.append(file_path)
+                return
+            ext = os.path.splitext(file_path)[1].lower()
+            try:
+                if not shared:
+                    sink.write(full, f"{member_stem}{ext}")
+                    return
+                with tempfile.TemporaryDirectory() as folder:
+                    copy = os.path.join(folder, f"original{ext}")
+                    with (
+                        server.vault.open_contained_picture(file_path) as source,
+                        open(copy, "wb") as target,
+                    ):
+                        shutil.copyfileobj(source, target)
+                    sink.write(copy, f"{member_stem}{ext}")
+            except OSError as exc:
+                logger.warning(
+                    "Project %s export: could not add %s: %s",
+                    project_id,
+                    file_path,
+                    exc,
+                )
 
         def gather(session: Session, pid: int):
             project = session.get(Project, pid)
@@ -965,7 +1021,11 @@ def create_router(server) -> APIRouter:
         # reaches. Closing a TemporaryFile deletes it, and it has no name to
         # leave behind if the export fails.
         buf = tempfile.TemporaryFile()
-        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        # A ZIP holds dates from 1980 to 2107. A file outside that range gets the
+        # nearest one instead of failing the export.
+        with zipfile.ZipFile(
+            buf, mode="w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False
+        ) as zf:
             pictures_sink = zf
             # A share link that removes metadata (#3143) holds its export to
             # the same. Wrapped first, so a watermarked render is stripped too.
@@ -985,9 +1045,14 @@ def create_router(server) -> APIRouter:
                 ),
             )
 
-            # Characters
+            # Characters. Two names can come out of _safe alike ("A/B", "A:B"),
+            # and one folder for both loses pictures when the ZIP is extracted.
+            used_char_dirs: set = set()
             for char in characters_data:
-                char_dir = f"{root}/characters/{_safe(char['name'])}"
+                char_dir = (
+                    f"{root}/characters/"
+                    f"{_unique_name(used_char_dirs, _safe(char['name']))}"
+                )
                 zf.writestr(
                     f"{char_dir}/character.json",
                     json.dumps(char, indent=2),
@@ -997,26 +1062,19 @@ def create_router(server) -> APIRouter:
                     for i, file_path in enumerate(
                         char_pictures.get(char["id"], []), start=1
                     ):
-                        try:
-                            full = resolve_path_within(
-                                server.vault.image_root, file_path
-                            )
-                        except ValueError:
-                            continue
-                        if not os.path.isfile(full):
-                            continue
-                        ext = os.path.splitext(file_path)[1].lower()
-                        fname = f"{char_slug}_{i:03d}{ext}"
-                        try:
-                            pictures_sink.write(full, f"{char_dir}/pictures/{fname}")
-                        except OSError as exc:
-                            logger.debug(
-                                "Failed to add character picture to export ZIP: %s", exc
-                            )
+                        _write_picture(
+                            pictures_sink,
+                            file_path,
+                            f"{char_dir}/pictures/{char_slug}_{i:03d}",
+                        )
 
             # Picture sets
+            used_set_dirs: set = set()
             for pset in picture_sets_data:
-                set_dir = f"{root}/picture_sets/{_safe(pset['name'])}"
+                set_dir = (
+                    f"{root}/picture_sets/"
+                    f"{_unique_name(used_set_dirs, _safe(pset['name']))}"
+                )
                 zf.writestr(
                     f"{set_dir}/pictureset.json",
                     json.dumps(pset, indent=2),
@@ -1026,22 +1084,11 @@ def create_router(server) -> APIRouter:
                     for i, file_path in enumerate(
                         set_pictures.get(pset["id"], []), start=1
                     ):
-                        try:
-                            full = resolve_path_within(
-                                server.vault.image_root, file_path
-                            )
-                        except ValueError:
-                            continue
-                        if not os.path.isfile(full):
-                            continue
-                        ext = os.path.splitext(file_path)[1].lower()
-                        fname = f"{set_slug}_{i:03d}{ext}"
-                        try:
-                            pictures_sink.write(full, f"{set_dir}/pictures/{fname}")
-                        except OSError as exc:
-                            logger.debug(
-                                "Failed to add picture set image to export ZIP: %s", exc
-                            )
+                        _write_picture(
+                            pictures_sink,
+                            file_path,
+                            f"{set_dir}/pictures/{set_slug}_{i:03d}",
+                        )
 
             # Attachments
             if include_attachments:
@@ -1062,6 +1109,14 @@ def create_router(server) -> APIRouter:
                     except OSError as exc:
                         logger.debug("Failed to add attachment to export ZIP: %s", exc)
 
+        if missing:
+            logger.warning(
+                "Project %s export: left out %d picture file(s) that are not on "
+                "disk, the first %s",
+                project_id,
+                len(missing),
+                missing[0],
+            )
         buf.seek(0)
         safe_filename = re.sub(r"[^\w\-.]", "_", project_data["name"] or "project")
         # A file iterates by lines, about one per 256 bytes of compressed data,
