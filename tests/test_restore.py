@@ -1249,8 +1249,7 @@ def test_restore_gives_a_video_face_its_frame_back(server, tmp_path):
     with closing(sqlite3.connect(plain)) as conn:
         conn.execute("ALTER TABLE face DROP COLUMN frame_ms")
         conn.execute(
-            "UPDATE alembic_version SET version_num = "
-            "'0173_rescore_text_where_it_scored_zero'"
+            "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
         )
         conn.commit()
     compress_snapshot(plain, archive)

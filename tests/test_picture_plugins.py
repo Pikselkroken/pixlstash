@@ -1047,6 +1047,79 @@ def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
     assert seen == [["", "a red square"], ["", "a blue square"]]
 
 
+def test_a_run_that_leaves_something_out_returns_each_notice_once(monkeypatch):
+    """A notice is for a run that worked: it comes back in ``notices``, once
+    per run however often it is reported, and never as an error. A plugin
+    that does not opt in is called without the keyword."""
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    still = Image.new("RGB", (8, 8), (10, 20, 30))
+    loaded = [
+        (SimpleNamespace(id=1, description=""), still, "MP4", "/home/me/clip-a.mp4"),
+        (SimpleNamespace(id=2, description=""), still, "MP4", "/home/me/clip-b.mp4"),
+        (SimpleNamespace(id=3, description=""), still, "PNG", "/home/me/still.png"),
+    ]
+    monkeypatch.setattr(service, "_load_input_images", lambda _server, _ids: loaded)
+    no_sound = "No ffmpeg on this install, so the filtered video has no sound."
+
+    class DropsTheSound(ImagePlugin):
+        name = "test-drops-the-sound"
+        supports_videos = True
+        reports_notices = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, notice_callback=None, **_):
+            self.report_notice(notice_callback, message="Kept the colours.", index=0)
+            notice_callback("not a notice")
+            notice_callback({"message": "  ", "details": object()})
+            return [image.copy() for image in images]
+
+        def run_video(self, source_path, parameters=None, notice_callback=None, **_):
+            self.report_notice(notice_callback, message=no_sound)
+            return still.copy()
+
+    class Quiet(ImagePlugin):
+        name = "test-quiet"
+        supports_videos = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(
+            self,
+            images,
+            parameters=None,
+            progress_callback=None,
+            error_callback=None,
+            captions=None,
+        ):
+            return [image.copy() for image in images]
+
+        def run_video(
+            self,
+            source_path,
+            parameters=None,
+            progress_callback=None,
+            error_callback=None,
+        ):
+            return still.copy()
+
+    result = service.apply_plugin_to_pictures(None, DropsTheSound(), [1, 2, 3], {})
+    assert result["notices"] == [
+        {"plugin": "test-drops-the-sound", "message": no_sound, "index": 0},
+        # The still is the third picture: its index counts the run, not run()'s batch.
+        {"plugin": "test-drops-the-sound", "message": "Kept the colours.", "index": 2},
+    ]
+    assert result["errors"] == []
+    assert result["output_picture_ids"] == [1, 2, 3]
+
+    quiet = service.apply_plugin_to_pictures(None, Quiet(), [1, 2, 3], {})
+    assert quiet["notices"] == []
+
+
 def test_a_transparent_plugin_output_is_stored_as_a_png_with_its_alpha():
     """A background-removal plugin returns RGBA. On a JPEG source the cut-out
     is stored as a PNG with its alpha, and an opaque output stays a JPEG."""
