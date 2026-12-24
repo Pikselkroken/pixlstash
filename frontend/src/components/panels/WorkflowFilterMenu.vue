@@ -52,7 +52,7 @@
           :aria-controls="sub === kind ? submenuId : undefined"
           @click="toggle(kind)"
           @keydown.right.prevent="openKind(kind)"
-          @keydown.enter.prevent="openKind(kind)"
+          @keydown.enter.prevent.stop="openKind(kind)"
           @keydown.down.prevent="stepRow(kind, 1)"
           @keydown.up.prevent="stepRow(kind, -1)"
         >

@@ -81,7 +81,8 @@ export function keepsTheSameLook(recipe, look) {
  * **A different question from `keepsTheSameLook`, asked by one surface.** The
  * look's key is prompt and LoRA file names, because that is what the server
  * groups credit by; a recipe also holds a negative prompt, the LoRA
- * strengths, the parameters the owner changed and whether it keeps a seed, and
+ * strengths, the parameters the owner changed, the models it pins and whether
+ * it keeps a seed, and
  * none of those are part of the look. On a read-only surface the distinction
  * is idle - the lightbox's Recipe tab cannot edit any of them - but the Run
  * popup is a form, and there an inert **Saved** keyed on the look alone
@@ -93,21 +94,22 @@ export function keepsTheSameLook(recipe, look) {
  * owner ticks it and the two are then different recipes.
  *
  * @param {Object} recipe - a saved recipe row, as the API serves it.
- * @param {Object} save - `{prompt, negative, loras, overrides}` as the form
- *   would send them: `loras` are `{filename, strength}`, `overrides` is the
- *   `{"<slot>/<input>": value}` map.
+ * @param {Object} save - `{prompt, negative, loras, overrides, models}` as the
+ *   form would send them: `loras` are `{filename, strength}`, `overrides` is
+ *   the `{"<slot>/<input>": value}` map, `models` the pins.
  * @returns {boolean}
  */
 export function wouldDuplicate(recipe, save) {
   if (!keepsTheSameLook(recipe, save)) return false;
   if (recipe?.keep_seed) return false;
-  if ((recipe?.negative || "").trim() !== (save?.negative || "").trim()) {
+  // An emptied negative prompt is not the same as one the recipe leaves alone.
+  if ((recipe?.negative?.trim() ?? null) !== (save?.negative?.trim() ?? null)) {
     return false;
   }
   return extrasKey(recipe) === extrasKey(save);
 }
 
-/** The strengths and the overrides, in one comparable string. */
+/** The strengths, the overrides and the pins, in one comparable string. */
 function extrasKey(side) {
   const strengths = (side?.loras || [])
     .map((lora) => [
@@ -118,5 +120,17 @@ function extrasKey(side) {
   const overrides = Object.entries(side?.overrides || {})
     .map(([address, value]) => [address, JSON.stringify(value)])
     .sort();
-  return JSON.stringify([strengths, overrides]);
+  // A pin keeps its folders: two folders can hold checkpoints of one name.
+  const models = (side?.models || [])
+    .map((pin) => [pin.address, pin.sha256 || pinnedFile(pin.filename)])
+    .sort();
+  return JSON.stringify([strengths, overrides, models]);
+}
+
+/** A pinned file as a pin compares: case and slashes folded, folders kept. */
+function pinnedFile(filename) {
+  return String(filename || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\\/g, "/");
 }

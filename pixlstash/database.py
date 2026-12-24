@@ -14,6 +14,7 @@ import threading
 import queue
 import re
 import time
+import unicodedata
 import traceback
 from contextlib import contextmanager
 from pathlib import Path
@@ -57,6 +58,7 @@ from pixlstash.db_models import PictureProjectMember, PictureSetMember
 from pixlstash.db_models import LibrarySettings, ReferenceFolder  # noqa: F401
 from pixlstash.db_models.picture_move import CHECK_DEBOUNCE_S
 from pixlstash.db_models.picture_move import PictureMove  # noqa: F401
+from pixlstash.db_models.tag import description_caption_content
 
 
 # ---------------------------------------------------------------------------
@@ -781,9 +783,10 @@ def levenshtein_with_id(concatenated_tags, query, picture_id):
     return _levenshtein_internal(concatenated_tags, query, picture_id)
 
 
-# The most a text-in-picture match adds to a search score (#1197). A match is
-# worth about as much as a good caption match, never enough on its own to lift a
-# picture over one that matches in both.
+# The most a text-in-picture match, or a match of the words in a picture's
+# description, adds to a search score (#1197). A match is worth about as much
+# as a good caption match, never enough on its own to lift a picture over one
+# that matches in both.
 OCR_TEXT_MATCH_WEIGHT = 0.35
 
 # The least each search signal reaches when a picture answers the query: the
@@ -796,6 +799,17 @@ SEARCH_MATCH_FLOORS = {"clip": 0.25, "sbert": 0.45, "tags": 0.45}
 
 
 @functools.lru_cache(maxsize=64)
+def _query_words(query: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The lower-cased words of a query: all of them, and the significant ones.
+
+    A significant word is no stopword and has more than two letters.
+    """
+    words = re.findall(r"\w+", str(query or "").lower())
+    return tuple(words), tuple(
+        word for word in words if len(word) > 2 and word not in LEVENSHTEIN_STOPWORDS
+    )
+
+
 def ocr_query_terms(query: str) -> tuple[str, ...]:
     """Return the query words text in a picture is matched against.
 
@@ -806,11 +820,8 @@ def ocr_query_terms(query: str) -> tuple[str, ...]:
         Lower-cased words, without stopwords and words of two letters or fewer
         unless that would leave none.
     """
-    words = re.findall(r"\w+", str(query or "").lower())
-    significant = [
-        word for word in words if len(word) > 2 and word not in LEVENSHTEIN_STOPWORDS
-    ]
-    return tuple(significant or words)
+    words, significant = _query_words(query)
+    return significant or words
 
 
 def _ocr_term_matches_token(term: str, token: str) -> bool:
@@ -873,6 +884,37 @@ def ocr_text_match(ocr_text, query) -> float:
         for term in terms
     )
     return 1.0 if matched else 0.0
+
+
+def _folded(text) -> str:
+    """*text* without case, and with each accented letter as one character."""
+    return unicodedata.normalize("NFC", str(text or "")).casefold()
+
+
+def description_text_match(description, query) -> float:
+    """SQLite scalar: 1.0 when every query term is a word of the description.
+
+    The caption embedding finds a description by its meaning, and misses a
+    single word that does not carry it ("savanna" in a caption about a lion).
+    Words must match exactly here: a captioner writes a description, so there
+    are no misread letters to forgive, and "bench" must not answer "beach".
+    Only significant words count. "the" is in nearly every caption, so a query
+    without a significant word matches no description.
+
+    Args:
+        description: ``Picture.description``; NULL, empty or a pending-caption
+            sentinel never matches.
+        query: The search text.
+
+    Returns:
+        1.0 on a match, else 0.0.
+    """
+    text = _folded(description_caption_content(description))
+    terms = _query_words(_folded(query))[1]
+    if not text or not terms or not all(term in text for term in terms):
+        return 0.0
+    tokens = set(re.findall(r"\w+", text))
+    return 1.0 if all(term in tokens for term in terms) else 0.0
 
 
 def character_face_likeness(candidate_blob: bytes, refs_blob: bytes) -> float:
@@ -980,6 +1022,7 @@ def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None
     dbapi_conn.create_function("cosine_similarity", 2, ImageUtils.cosine_similarity)
     dbapi_conn.create_function("character_face_likeness", 2, character_face_likeness)
     dbapi_conn.create_function("ocr_text_match", 2, ocr_text_match)
+    dbapi_conn.create_function("description_text_match", 2, description_text_match)
 
     cursor = dbapi_conn.cursor()
     if wal:
