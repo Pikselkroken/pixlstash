@@ -788,6 +788,43 @@ class TestATokenThatCoversEveryLibrary:
         assert _cover(owner, 987654321, True).status_code == 404
 
 
+class TestAFullRestore:
+    def test_it_revokes_only_the_tokens_that_work_in_the_restored_library(
+        self, server, other_library
+    ):
+        """Another library's tokens stay. One set to cover every library works
+        in the restored one as well, so it goes wherever it was minted."""
+        owner = _owner_client(server)
+        for description in ("restored library", "other library", "every library"):
+            minted = owner.post(
+                "/users/me/token", json={"description": description, "scope": "ALL"}
+            )
+            assert minted.status_code == 200, minted.text
+        snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+        def _move_to_other_library(session: Session):
+            for description in ("other library", "every library"):
+                token = session.exec(
+                    select(UserToken).where(UserToken.description == description)
+                ).one()
+                token.library_uuid = other_library
+                token.all_libraries = description == "every library"
+                session.add(token)
+            session.commit()
+
+        server.hub_engine.run_task(_move_to_other_library)
+
+        report = server.vault.restore_service.restore_full(snapshot.id)
+        assert not report.errors, report.errors
+
+        remaining = server.hub_engine.run_immediate_read_task(
+            lambda session: {
+                token.description for token in session.exec(select(UserToken))
+            }
+        )
+        assert remaining == {"other library"}
+
+
 class TestLibraryIndependentRoutes:
     def test_auth_info_answers_even_for_a_non_active_library_token(
         self, server, other_library

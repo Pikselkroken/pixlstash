@@ -18,6 +18,7 @@ These tests pin both directions:
 * the buckets are disjoint and sum to the file total, on every path.
 """
 
+from datetime import datetime, timezone
 import io
 import os
 import tempfile
@@ -38,11 +39,14 @@ from pixlstash.db_models import (
     PictureSetMember,
     Tag,
 )
+from pixlstash.database import _compute_picture_metadata_hash
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.server import Server
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
 from pixlstash.services.import_dedup_service import _has_fine_timestamps
+from pixlstash.services.library_settings_service import set_caption_sync
+from pixlstash.tasks import TaskType
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -980,7 +984,10 @@ def test_file_the_scan_indexed_first_keeps_one_row(owner_server, monkeypatch, pa
     in between. The import must adopt the scan's row, not add a second one."""
     srv, client = owner_server
     data = _png_bytes(color=(66, 133, 199))
-    real = ImageUtils.create_picture_from_bytes
+    builder = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, builder)
     scanned: list[int] = []
 
     def scan_gets_there_first(*args, **kwargs):
@@ -999,9 +1006,7 @@ def test_file_the_scan_indexed_first_keeps_one_row(owner_server, monkeypatch, pa
         scanned.append(srv.vault.db.run_task(index))
         return picture
 
-    monkeypatch.setattr(
-        ImageUtils, "create_picture_from_bytes", staticmethod(scan_gets_there_first)
-    )
+    monkeypatch.setattr(ImageUtils, builder, staticmethod(scan_gets_there_first))
 
     if path == "comfy":
         new_ids, _duplicates = _import_comfyui_outputs(srv, [(data, ".png")])
@@ -1016,11 +1021,18 @@ def test_file_the_scan_indexed_first_keeps_one_row(owner_server, monkeypatch, pa
     assert stored.full_sha == ImageUtils.calculate_full_hash_from_bytes(data)
 
 
-def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch):
+@pytest.mark.parametrize("tagger_adds", [False, True], ids=["captions", "and-tagger"])
+def test_adopted_row_takes_the_staged_sidecar_captions(
+    owner_server, monkeypatch, tagger_adds
+):
     """The scan's row has the pending sentinel but cannot see a sidecar that
-    sits in staging; adopting it must give it the captions instead."""
+    sits in staging; adopting it must give it the captions instead, and keep
+    the sentinel only when the tagger also runs on captioned pictures."""
     srv, client = owner_server
-    real = ImageUtils.create_picture_from_bytes
+    srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
+    srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
+    set_caption_sync(srv.vault.db, sync_tags=True, tagger_adds_to_captions=tagger_adds)
+    real = ImageUtils.create_picture_from_file
     scanned: list[int] = []
 
     def scan_gets_there_first(*args, **kwargs):
@@ -1042,7 +1054,7 @@ def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch
         return picture
 
     monkeypatch.setattr(
-        ImageUtils, "create_picture_from_bytes", staticmethod(scan_gets_there_first)
+        ImageUtils, "create_picture_from_file", staticmethod(scan_gets_there_first)
     )
     status = _staging_import(
         client,
@@ -1054,7 +1066,192 @@ def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch
     tags = srv.vault.db.run_task(
         lambda s: set(s.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
     )
+    assert tags == {"hat", "sky"} | (
+        {TAG_PENDING_SENTINEL} if tagger_adds else set()
+    ), tags
+    stored = srv.vault.db.run_task(lambda s: s.get(Picture, scanned[0]))
+    assert stored.original_file_name == "a.png"
+
+
+def _tags_of(srv, picture_ids):
+    def read(session):
+        return {
+            pid: set(session.exec(select(Tag.tag).where(Tag.picture_id == pid)))
+            for pid in picture_ids
+        }
+
+    return srv.vault.db.run_task(read)
+
+
+def _lock_in_a_set(session, picture_id):
+    picture_set = PictureSet(name="frozen", locked=True)
+    session.add(picture_set)
+    session.flush()
+    session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture_id))
+
+
+@pytest.mark.parametrize("path", ["staging", "one_shot"])
+def test_an_import_leaves_the_tags_of_a_locked_adopted_row_alone(
+    owner_server, monkeypatch, path
+):
+    """A locked set freezes its pictures' tags, the pending sentinel included,
+    so a caption does not reach a scan's row that is in one; the other adopted
+    row still takes its caption."""
+    srv, client = owner_server
+    set_caption_sync(srv.vault.db, sync_tags=True)
+    real = ImageUtils.create_picture_from_bytes
+    scanned: list[int] = []
+    locked: list[int] = []
+
+    def scan_gets_there_first(*args, **kwargs):
+        picture = real(*args, **kwargs)
+
+        def index(session):
+            row = Picture(
+                file_path=picture.file_path,
+                pixel_sha=picture.pixel_sha,
+                size_bytes=picture.size_bytes,
+            )
+            session.add(row)
+            session.flush()
+            session.add(Tag(picture_id=row.id, tag=TAG_PENDING_SENTINEL))
+            if not locked:
+                _lock_in_a_set(session, row.id)
+                locked.append(row.id)
+            session.commit()
+            return row.id
+
+        scanned.append(srv.vault.db.run_task(index))
+        return picture
+
+    monkeypatch.setattr(
+        ImageUtils, "create_picture_from_bytes", staticmethod(scan_gets_there_first)
+    )
+    run_import = _staging_import if path == "staging" else _one_shot_import
+    status = run_import(
+        client,
+        [
+            ("a.png", _png_bytes(color=(12, 34, 56))),
+            ("a.txt", b"hat, sky"),
+            ("b.png", _png_bytes(color=(65, 43, 21))),
+            ("b.txt", b"hat, sky"),
+        ],
+    )
+    assert status["imported_count"] == 2, status
+    assert sorted(_picture_ids(srv)) == sorted(scanned)
+
+    tags = _tags_of(srv, scanned)
+    (frozen,) = locked
+    (unlocked,) = set(scanned) - {frozen}
+    assert tags[frozen] == {TAG_PENDING_SENTINEL}, tags
+    assert tags[unlocked] == {"hat", "sky"}, tags
+
+
+def test_a_duplicate_upload_leaves_the_tags_of_a_locked_picture_alone(owner_server):
+    """A duplicate's caption replaces the picture's tags, unless a locked set
+    freezes them."""
+    srv, client = owner_server
+    set_caption_sync(srv.vault.db, sync_tags=True)
+    frozen_png = _png_bytes(color=(10, 200, 30))
+    unlocked_png = _png_bytes(color=(200, 10, 30))
+    frozen = _one_shot_import(client, [("frozen.png", frozen_png)])["results"][0][
+        "picture_id"
+    ]
+    unlocked = _one_shot_import(client, [("unlocked.png", unlocked_png)])["results"][0][
+        "picture_id"
+    ]
+
+    def tag_both_and_lock_one(session):
+        session.add(Tag(picture_id=frozen, tag="legacy"))
+        session.add(Tag(picture_id=unlocked, tag="legacy"))
+        _lock_in_a_set(session, frozen)
+        session.commit()
+
+    srv.vault.db.run_task(tag_both_and_lock_one)
+    before = _tags_of(srv, [frozen])[frozen]
+    assert "legacy" in before
+
+    status = _one_shot_import(
+        client,
+        [
+            ("frozen.png", frozen_png),
+            ("frozen.txt", b"hat, sky"),
+            ("unlocked.png", unlocked_png),
+            ("unlocked.txt", b"hat, sky"),
+        ],
+    )
+    assert status["duplicate_count"] == 2, status
+
+    tags = _tags_of(srv, [frozen, unlocked])
+    assert tags[frozen] == before, tags
+    assert tags[unlocked] == {"hat", "sky"}, tags
+
+
+@pytest.mark.parametrize("path", ["staging", "one_shot"])
+def test_adopted_row_that_already_has_its_captions_is_rehashed(
+    owner_server, monkeypatch, path
+):
+    """When the scan's row already carries every caption tag, adopting it
+    removes only the pending sentinel. The sentinel is hashed, so the stored
+    hash must not keep describing the row with it."""
+    srv, client = owner_server
+    # A background pass that writes the picture would rehash it and hide the
+    # import's own write, so none runs. Face extraction stays registered, or
+    # the import is refused, but finds nothing.
+    finders = [
+        task_type
+        for task_type in srv.vault._planner_work_finders
+        if task_type != TaskType.FACE_EXTRACTION
+    ]
+    srv.vault._work_planner.detach_finders(finders)
+    for task_type in finders:
+        srv.vault._planner_work_finders.pop(task_type)
+    monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
+    set_caption_sync(srv.vault.db, sync_tags=True, tagger_adds_to_captions=False)
+    builder = (
+        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
+    )
+    real = getattr(ImageUtils, builder)
+    scanned: list[int] = []
+
+    def scan_gets_there_first(*args, **kwargs):
+        picture = real(*args, **kwargs)
+
+        def index(session):
+            # The scan stamps the import time, as the library scan does.
+            row = Picture(
+                file_path=picture.file_path,
+                pixel_sha=picture.pixel_sha,
+                size_bytes=picture.size_bytes,
+                imported_at=datetime.now(timezone.utc),
+            )
+            session.add(row)
+            session.flush()
+            for tag in (TAG_PENDING_SENTINEL, "hat", "sky"):
+                session.add(Tag(picture_id=row.id, tag=tag))
+            session.commit()
+            return row.id
+
+        scanned.append(srv.vault.db.run_task(index))
+        return picture
+
+    monkeypatch.setattr(ImageUtils, builder, staticmethod(scan_gets_there_first))
+    run_import = _staging_import if path == "staging" else _one_shot_import
+    status = run_import(
+        client,
+        [("a.png", _png_bytes(color=(21, 43, 65))), ("a.txt", b"hat, sky")],
+    )
+    assert status["imported_count"] == 1, status
+    assert _picture_ids(srv) == scanned
+
+    def _read(session):
+        tags = set(session.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
+        stored = session.get(Picture, scanned[0]).metadata_hash
+        return tags, stored, _compute_picture_metadata_hash(session, scanned[0])
+
+    tags, stored, current = srv.vault.db.run_task(_read)
     assert tags == {"hat", "sky"}, tags
+    assert stored in (None, current), "the stored hash still counts the sentinel"
 
 
 def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
