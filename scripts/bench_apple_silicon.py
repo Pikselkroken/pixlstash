@@ -308,6 +308,14 @@ def _providers_stage(args, work: Path) -> dict:
                 results[model][variant]["reload"] = _child(
                     args, work, "reload", model=model, variant=variant
                 )
+                # The compiled model ONNX Runtime cached, loaded by Core ML
+                # itself, twice in a row: what a start costs without ONNX
+                # Runtime, and whether Core ML's own cache makes the second
+                # one quick.
+                results[model][variant]["direct"] = [
+                    _child(args, work, "direct", model=model, variant=variant)
+                    for _ in range(2)
+                ]
     return results
 
 
@@ -448,6 +456,8 @@ def _run_child(args) -> None:
             )
         elif spec["kind"] == "concurrency":
             data = _measure_concurrency(args, spec["variant"], spec["threads"])
+        elif spec["kind"] == "direct":
+            data = _measure_direct(args, spec["model"], spec["variant"])
         elif spec["kind"] == "reload":
             data = _measure_reload(args, spec["model"], spec["variant"])
         elif spec["kind"] == "decode":
@@ -558,6 +568,65 @@ def _measure_reload(args, model_name: str, variant: str) -> dict:
     )
     data["mb_peak"] = _memory()["peak_footprint_mb"]
     return data
+
+
+def _measure_direct(args, model_name: str, variant: str) -> dict:
+    """Load the ``.mlmodelc`` ONNX Runtime compiled for *variant* with Core ML
+    itself (``coremltools``), and time the load and the first two calls.
+
+    The model is ONNX Runtime's CoreML part of the graph: everything but the
+    few nodes left on the CPU, which the report's node count shows.
+    """
+    try:
+        # Local import: an optional diagnostic, installed by hand on a Mac.
+        import coremltools as ct  # noqa: PLC0415
+    except ImportError:
+        return {"skipped": "coremltools is not installed (pip install coremltools)"}
+    cache = args.work / f"coreml-{model_name}-{variant}"
+    compiled = list(cache.rglob("*.mlmodelc"))
+    if not compiled:
+        return {"skipped": "no compiled model in the cache"}
+    # A fixed-shape setting has a folder per batch size: take the first
+    # compiled (batch 1), then its largest part, the main CoreML partition.
+    first = min(compiled, key=lambda p: p.stat().st_mtime)
+    group = [p for p in compiled if p.is_relative_to(_shape_folder(cache, first))]
+
+    def size(p: Path) -> int:
+        return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+
+    path = max(group, key=size)
+    units = {
+        "CPUAndGPU": ct.ComputeUnit.CPU_AND_GPU,
+        "CPUAndNeuralEngine": ct.ComputeUnit.CPU_AND_NE,
+        "ALL": ct.ComputeUnit.ALL,
+    }[VARIANTS[variant]["units"]]
+    data: dict = {"mlmodelc_mb": round(size(path) / 2**20, 1)}
+    started = time.perf_counter()
+    model = ct.models.CompiledMLModel(str(path), compute_units=units)
+    data["load_s"] = round(time.perf_counter() - started, 2)
+    meta = json.loads((path / "metadata.json").read_text())
+    entries = meta[0]["inputSchema"] if isinstance(meta, list) else meta["inputSchema"]
+    rng = np.random.default_rng(0)
+    dtypes = {"Float32": np.float32, "Float16": np.float16, "Int32": np.int32}
+    inputs = {}
+    for entry in entries:
+        shape = json.loads(entry["shape"])
+        dtype = dtypes.get(entry.get("dataType"), np.float32)
+        inputs[entry["name"]] = rng.standard_normal(shape).astype(dtype)
+    for key in ("first_ms", "second_ms"):
+        started = time.perf_counter()
+        model.predict(inputs)
+        data[key] = round((time.perf_counter() - started) * 1000, 1)
+    data["mb_peak"] = _memory()["peak_footprint_mb"]
+    return data
+
+
+def _shape_folder(cache: Path, path: Path) -> Path:
+    """The ``shape-*`` folder under *cache* holding *path*, or *cache*."""
+    for parent in path.parents:
+        if parent.parent == cache and parent.name.startswith("shape-"):
+            return parent
+    return cache
 
 
 def _measure_parallel(
@@ -1373,12 +1442,13 @@ def _report(run: dict) -> str:
                 f"| {data['max_memory_pressure']} |"
             )
         lines.append("")
-    reloads = [
-        (model, variant, data["reload"])
-        for model, variants in run.get("providers", {}).items()
-        for variant, data in variants.items()
-        if isinstance(data.get("reload"), dict)
-    ]
+    reloads = []
+    for model, variants in run.get("providers", {}).items():
+        for variant, data in variants.items():
+            if isinstance(data.get("reload"), dict):
+                reloads.append((f"{model}/{variant}", data["reload"]))
+            for i, direct in enumerate(data.get("direct") or [], 1):
+                reloads.append((f"{model}/{variant}, Core ML direct #{i}", direct))
     if reloads:
         lines += [
             "## CoreML on the next start (fresh process, cache filled)",
@@ -1387,14 +1457,15 @@ def _report(run: dict) -> str:
             "| cache MB | in the cache | peak MB |",
             "|---|---|---|---|---|---|---|",
         ]
-        for model, variant, data in reloads:
+        for label, data in reloads:
             if "load_s" not in data:
-                lines.append(f"| {model}/{variant} | {_one_line(data)[:90]} ||||||")
+                lines.append(f"| {label} | {_one_line(data)[:90]} ||||||")
                 continue
+            kinds = " ".join(data.get("cache_kinds", []))
+            size = data.get("cache_mb", data.get("mlmodelc_mb", ""))
             lines.append(
-                f"| {model}/{variant} | {data['load_s']} | {data['first_ms']} "
-                f"| {data['second_ms']} | {data['cache_mb']} "
-                f"| {' '.join(data['cache_kinds'])} | {data['mb_peak']} |"
+                f"| {label} | {data['load_s']} | {data['first_ms']} "
+                f"| {data['second_ms']} | {size} | {kinds} | {data['mb_peak']} |"
             )
         lines.append("")
     if "parallel" in run:
