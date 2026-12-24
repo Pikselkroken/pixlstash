@@ -24,12 +24,15 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
     PixlStashTaggerService,
     UnknownAnomalyLabel,
 )
+from pixlstash.utils.accelerator import ShapeCompileError
 from tests.test_onnx_graphs import REFERENCE, seeded_weights
 
 CASE = json.loads(REFERENCE.read_text())["dinov3_tagger"]
 LABELS = ["malformed_hand", "waxy skin", "1girl", "blocky", "flux chin"]
 SIZE = 64
 CPU = ["CPUExecutionProvider"]
+COREML = [("CoreMLExecutionProvider", {}), "CPUExecutionProvider"]
+REFUSAL = "CoreMLExecutionProvider could not build the graph: error code: -14"
 
 
 def _pictures(count: int) -> list[tuple[str, Image.Image]]:
@@ -127,7 +130,7 @@ def test_only_a_cpu_session_gets_the_int8_graph(
 
     def from_files(weights, config, given, int8=False):
         asked.append((given, int8))
-        return SimpleNamespace(providers=given)
+        return SimpleNamespace(providers=given, prepare=lambda height, width: None)
 
     monkeypatch.setattr(dinov3.Dinov3Tagger, "from_files", from_files)
 
@@ -250,6 +253,71 @@ def test_another_failure_ends_the_run_without_moving_to_the_cpu(model_dir, monke
 
     assert service.score_items(_pictures(3)) == {}
     assert service._device == "cuda"
+
+
+@pytest.mark.filterwarnings("ignore:Specified provider 'CoreMLExecutionProvider'")
+def test_a_graph_coreml_refuses_loads_the_tagger_on_the_cpu(
+    model_dir, monkeypatch, caplog
+):
+    """CoreML failed to build the tagger at load on a Mac, and the tagger was
+    switched off. Wrong if the load fails, or if a later load asks CoreML to
+    compile it again."""
+    refused = []
+    real_prepare = dinov3.Dinov3Tagger.prepare
+
+    def prepare(self, height, width):
+        if self._fixed is not None:
+            refused.append((height, width))
+            raise ShapeCompileError(REFUSAL)
+        real_prepare(self, height, width)
+
+    monkeypatch.setattr(dinov3.Dinov3Tagger, "prepare", prepare)
+    service = PixlStashTaggerService(
+        device="mps", model_dir=str(model_dir), batch_size_fn=lambda: 2
+    )
+    service._image_size_full = SIZE
+    monkeypatch.setattr(
+        service, "_providers", lambda device: CPU if device == "cpu" else COREML
+    )
+
+    service.init()
+
+    assert refused == [(SIZE, SIZE)]
+    assert service.is_loaded() and service._device == "cpu"
+    assert service._model.int8  # the CPU's graph
+    assert "error code: -14" in caplog.text
+    service.unload()
+    service.init()
+    assert refused == [(SIZE, SIZE)]
+    assert service._device == "cpu"
+
+
+def test_a_size_coreml_refuses_mid_run_reruns_the_batch_on_the_cpu(
+    model_dir, monkeypatch
+):
+    """A crop size CoreML cannot build: the batch runs again on the CPU and
+    no picture is lost. Wrong if the run ends, or a later load asks CoreML."""
+    items = _pictures(3)
+    expected = _probabilities(model_dir, items)
+    service = _service(model_dir)
+    built = []
+    real_build = service._build_model
+    monkeypatch.setattr(
+        service,
+        "_build_model",
+        lambda device: built.append(device) or real_build(device),
+    )
+    service._device = service._configured_device = "mps"
+    failing = _FailingModel(ShapeCompileError(REFUSAL))
+    service._model = failing
+
+    scores = service.score_items(items, min_confidence=0.0)
+
+    assert built == ["cpu"]
+    assert failing.calls == 1
+    assert scores["p2.png"]["malformed hand"] == pytest.approx(expected[2][0], abs=1e-5)
+    service.unload()
+    assert service._device == "cpu"
 
 
 class _RecordingModel:

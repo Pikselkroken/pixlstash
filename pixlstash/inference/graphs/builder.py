@@ -8,8 +8,11 @@ into an ONNX Runtime session without writing it to disk.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import math
+import threading
+from collections import OrderedDict
 from typing import Sequence
 
 import numpy as np
@@ -17,7 +20,7 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
-from pixlstash.utils.accelerator import coreml_session_arguments
+from pixlstash.utils.accelerator import ShapeCompileError, coreml_session_arguments
 
 #: Every graph is written for this opset; LayerNormalization needs 17.
 OPSET = 17
@@ -353,3 +356,121 @@ def session(model: onnx.ModelProto, providers: list, options=None):
         providers=providers,
         **coreml_session_arguments(providers),
     )
+
+
+class FixedShapeSessions:
+    """Sessions of one graph, each built for one set of input sizes.
+
+    CoreML could not build the tagger with its sizes left open: it failed
+    with "error code: -14" on an M1, with float32 and float16 weights alike.
+    With every size fixed it built, and ran a 576 px picture in 216 ms against
+    1,041 ms on the CPU. So each set of sizes gets its own session, with
+    ``RequireStaticInputShapes`` so CoreML never takes a node whose shape is
+    still open.
+
+    ONNX Runtime keys CoreML's compiled-model cache, for a graph built in
+    memory, on its node and input names, not on its weights. A new checkpoint
+    of the same network would then load the old one's compiled model. So each
+    session's graph carries ``COREML_CACHE_KEY``: a digest of the graph's
+    bytes and the sizes it was built for.
+
+    Only the most recent *kept* sessions are held. Each holds a compiled copy
+    of the weights; one built again comes from the compiled cache.
+
+    Attributes:
+        kept: How many sessions are held at once.
+    """
+
+    #: The metadata entry ONNX Runtime's CoreML provider reads its cache key from.
+    CACHE_KEY = "COREML_CACHE_KEY"
+
+    def __init__(self, model: onnx.ModelProto, providers: list, kept: int = 2) -> None:
+        """Keep *model* to build sessions from; build none yet.
+
+        Args:
+            model: The graph. Its ``COREML_CACHE_KEY`` entry is set per build.
+            providers: The provider list, from ``onnx_execution_providers``.
+                The first provider's options gain ``RequireStaticInputShapes``.
+            kept: How many sessions to hold at once.
+        """
+        if kept < 1:
+            raise ValueError(f"kept must be at least 1, got {kept}")
+        self.kept = kept
+        self._model = model
+        self._providers = [_static_shapes(provider) for provider in providers]
+        self._digest = hashlib.sha256(model.SerializeToString()).hexdigest()[:32]
+        self._sessions: OrderedDict[tuple, object] = OrderedDict()
+        self._lock = threading.Lock()
+
+    @property
+    def held(self) -> list[tuple]:
+        """The sizes of the sessions held now, least recently used first."""
+        with self._lock:
+            return list(self._sessions)
+
+    def cache_key(self, sizes: dict[str, int]) -> str:
+        """The ``COREML_CACHE_KEY`` for *sizes*.
+
+        Letters and digits, under 64 characters: the form the provider
+        documents for a key it uses as given.
+        """
+        shape = "x".join(str(int(sizes[name])) for name in sorted(sizes))
+        return f"{self._digest}s{shape}"
+
+    def get(self, sizes: dict[str, int]):
+        """The session for *sizes*, built on first use.
+
+        Args:
+            sizes: Each free dimension of the graph's inputs and its size.
+
+        Raises:
+            ShapeCompileError: The session could not be built. The cause is
+                chained.
+        """
+        key = tuple(sorted(sizes.items()))
+        with self._lock:
+            held = self._sessions.pop(key, None)
+            if held is None:
+                # Dropped first, so a build never holds one session too many.
+                while len(self._sessions) >= self.kept:
+                    self._sessions.popitem(last=False)
+                held = self._build(sizes)
+            self._sessions[key] = held
+            return held
+
+    def _build(self, sizes: dict[str, int]):
+        # Local import: see backend_architecture §3, "ML import discipline".
+        import onnxruntime as ort
+
+        options = ort.SessionOptions()
+        for name, size in sizes.items():
+            options.add_free_dimension_override_by_name(name, int(size))
+        _set_metadata(self._model, self.CACHE_KEY, self.cache_key(sizes))
+        try:
+            return session(self._model, self._providers, options)
+        except Exception as exc:
+            raise ShapeCompileError(
+                f"{_name(self._providers[0])} could not build the graph for "
+                f"{sizes}: {exc}"
+            ) from exc
+
+
+def _name(provider) -> str:
+    return provider if isinstance(provider, str) else provider[0]
+
+
+def _static_shapes(provider):
+    """CoreML's entry with ``RequireStaticInputShapes``; any other unchanged."""
+    if _name(provider) != "CoreMLExecutionProvider":
+        return provider
+    options = dict(provider[1]) if isinstance(provider, tuple) else {}
+    options["RequireStaticInputShapes"] = "1"
+    return ("CoreMLExecutionProvider", options)
+
+
+def _set_metadata(model: onnx.ModelProto, key: str, value: str) -> None:
+    for entry in model.metadata_props:
+        if entry.key == key:
+            entry.value = value
+            return
+    model.metadata_props.add(key=key, value=value)

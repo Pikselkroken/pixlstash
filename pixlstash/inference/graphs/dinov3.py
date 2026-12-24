@@ -31,8 +31,13 @@ import numpy as np
 import onnx
 from PIL import Image
 
-from pixlstash.inference.graphs import quantize
-from pixlstash.inference.graphs.builder import GraphBuilder, Weights, session
+from pixlstash.inference.graphs import float16, quantize
+from pixlstash.inference.graphs.builder import (
+    FixedShapeSessions,
+    GraphBuilder,
+    Weights,
+    session,
+)
 from pixlstash.inference.graphs.dinov3_rotation import ROTATION_SEED, rotated_weights
 from pixlstash.utils.accelerator import SHAPE_COMPILING_PROVIDERS, runs_on_cpu
 
@@ -47,6 +52,10 @@ HEAD_LAYER_NORM_EPS = 1e-5
 #: whole batch: 650 MB for eight 576 px pictures, twice over around the
 #: softmax. The CPU runs two at a time no slower per picture than eight.
 CPU_BATCH = 2
+
+#: Fixed-size CoreML sessions a tagger holds: the full picture and one crop
+#: size, the two a tag task runs in turn.
+COREML_SESSIONS = 2
 
 
 def prefix_tokens(config: dict) -> int:
@@ -65,6 +74,11 @@ class Dinov3Tagger:
     With ``int8`` the graph is :func:`build_int8_tagger`'s, and runs one
     picture per call: an int8 multiply scales its input by the whole tensor's
     range, so in a batch one picture's scores would depend on the others'.
+
+    With CoreML first the graph has float16 weights and gets one session per
+    picture size, each for one picture (:class:`FixedShapeSessions`). CoreML
+    could not build it with the sizes left open. The attention scores stay
+    float32 (:func:`~pixlstash.inference.graphs.float16.float16_copy`).
 
     Attributes:
         config: The checkpoint's config.
@@ -99,7 +113,17 @@ class Dinov3Tagger:
         self._patch = int(config["patch_size"])
         self._rope: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
         build = build_int8_tagger if self.int8 else build_dinov3_tagger
-        self._session = session(build(config, tensors), providers, _options(providers))
+        proto = build(config, tensors)
+        self._session = None
+        self._fixed: FixedShapeSessions | None = None
+        self._fixed_providers: list[str] = []
+        if _provider_name(providers[0]) == "CoreMLExecutionProvider":
+            self._fixed = FixedShapeSessions(
+                float16.float16_copy(proto), providers, COREML_SESSIONS
+            )
+            self._fixed_providers = [_provider_name(p) for p in providers]
+        else:
+            self._session = session(proto, providers, _options(providers))
 
     @classmethod
     def from_files(
@@ -115,17 +139,38 @@ class Dinov3Tagger:
 
     @property
     def providers(self) -> list[str]:
-        """The providers ONNX Runtime gave the session."""
+        """The providers ONNX Runtime gave the session.
+
+        With a session per size, those of the last one built, or the ones
+        asked for before any is built.
+        """
+        if self._fixed is not None:
+            return list(self._fixed_providers)
         return self._session.get_providers()
 
     @property
     def compiles_per_shape(self) -> bool:
-        """Whether the session's first provider compiles once per input shape.
+        """Whether one session compiles once per batch shape.
 
-        CoreML and MIGraphX do. A caller can then pad its batches, so the
-        provider sees one shape per picture size instead of one per batch size.
+        MIGraphX does. A caller can then pad its batches, so the provider sees
+        one shape per picture size instead of one per batch size. CoreML gets
+        a session per picture size that takes one picture, so padding would
+        only add work.
         """
-        return self.providers[0] in SHAPE_COMPILING_PROVIDERS
+        return self._fixed is None and self.providers[0] in SHAPE_COMPILING_PROVIDERS
+
+    def prepare(self, height: int, width: int) -> None:
+        """Build the session for *height* x *width* pictures now.
+
+        Does nothing where one session takes every size. Where a size needs
+        its own session, a failure to build it then shows at load, not at the
+        first picture.
+
+        Raises:
+            ShapeCompileError: The provider could not build that size.
+        """
+        if self._fixed is not None:
+            self._fixed_session(height, width)
 
     def logits(self, values: np.ndarray, pad_to: int | None = None) -> np.ndarray:
         """The logits for a batch from :func:`pixel_values`.
@@ -136,17 +181,19 @@ class Dinov3Tagger:
                 padding's logits are dropped.
         """
         count = len(values)
-        if pad_to is not None and pad_to > count:
+        # A session per picture size runs one picture per call: padding
+        # would only be more calls.
+        if self._fixed is None and pad_to is not None and pad_to > count:
             padding = np.zeros((pad_to - count, *values.shape[1:]), values.dtype)
             values = np.concatenate([values, padding])
-        if self.int8:
+        if self.int8 or self._fixed is not None:
             step = 1
         elif runs_on_cpu(self.providers):
             step = CPU_BATCH
         else:
             step = len(values)
         parts = [
-            self._session.run(["logits"], self._feed(values[start : start + step]))[0]
+            self._run(["logits"], values[start : start + step])[0]
             for start in range(0, len(values), step)
         ]
         return np.concatenate(parts)[:count]
@@ -158,7 +205,7 @@ class Dinov3Tagger:
             values: ``(1, 3, H, W)`` from :func:`pixel_values`.
             label: The label's index.
         """
-        (tokens,) = self._session.run(["tokens"], self._feed(values))
+        (tokens,) = self._run(["tokens"], values)
         height, width = values.shape[-2:]
         return gradcam(
             tokens[0],
@@ -168,11 +215,29 @@ class Dinov3Tagger:
             grid=(height // self._patch, width // self._patch),
         )
 
-    def _feed(self, values: np.ndarray) -> dict[str, np.ndarray]:
-        size = (int(values.shape[-2]), int(values.shape[-1]))
+    def _run(self, outputs: list[str], values: np.ndarray) -> list[np.ndarray]:
+        feed = self._feed(values)
+        if self._fixed is None:
+            return self._session.run(outputs, feed)
+        height, width = values.shape[-2:]
+        return self._fixed_session(height, width, len(values)).run(outputs, feed)
+
+    def _fixed_session(self, height: int, width: int, batch: int = 1):
+        patches = self._rope_for((int(height), int(width)))[0].shape[0]
+        built = self._fixed.get(
+            {"batch": batch, "height": height, "width": width, "patches": patches}
+        )
+        self._fixed_providers = built.get_providers()
+        return built
+
+    def _rope_for(self, size: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
         tables = self._rope.get(size)
         if tables is None:
             tables = self._rope[size] = rope_tables(self.config, *size)
+        return tables
+
+    def _feed(self, values: np.ndarray) -> dict[str, np.ndarray]:
+        tables = self._rope_for((int(values.shape[-2]), int(values.shape[-1])))
         return {"pixel_values": values, "rope_cos": tables[0], "rope_sin": tables[1]}
 
 
@@ -540,6 +605,10 @@ def _rotate(
     rotated = g.op("Concat", flipped, first_half, axis=-1)
     turned = g.op("Add", g.op("Mul", patches, cos), g.op("Mul", rotated, sin))
     return g.op("Concat", head, turned, axis=2)
+
+
+def _provider_name(provider) -> str:
+    return provider if isinstance(provider, str) else provider[0]
 
 
 def _options(providers: list):

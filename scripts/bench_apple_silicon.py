@@ -65,12 +65,12 @@ import onnxruntime as ort
 import pillow_heif
 from huggingface_hub import hf_hub_download
 from onnxruntime.quantization import QuantType, quantize_dynamic
-from onnxruntime.transformers.float16 import convert_float_to_float16
 from PIL import Image, features
 
 import bench_quant
 
 from pixlstash.utils.accelerator import coreml_session_arguments
+from pixlstash.inference.graphs.float16 import float16_copy
 from pixlstash.inference.graphs.dinov3 import (
     build_dinov3_tagger,
     pixel_values,
@@ -969,47 +969,6 @@ def _model_mb(source) -> float:
     return round(size / 2**20, 1)
 
 
-def _attention_scores(proto: onnx.ModelProto) -> list[str]:
-    """The nodes that compute attention scores, to keep in float32.
-
-    One score in the tagger reaches about 120,000 after scaling, past float16's
-    65,504: it became infinity and the softmax NaN. The rest of the network
-    stays under 7,000. A score is ``MatMul(query, Transpose(key))``; its
-    scaling ``Mul`` and the ``Softmax`` after it are kept with it. Nodes
-    without a name are named after their output, which the converter needs.
-    """
-    for node in proto.graph.node:
-        if not node.name:
-            node.name = node.output[0]
-    made_by = {out: node for node in proto.graph.node for out in node.output}
-    used_by: dict[str, list] = {}
-    for node in proto.graph.node:
-        for name in node.input:
-            used_by.setdefault(name, []).append(node)
-    keep = []
-    for node in proto.graph.node:
-        if node.op_type != "MatMul" or len(node.input) < 2:
-            continue
-        key = made_by.get(node.input[1])
-        # The key turned on its last two axes; the values are turned on others.
-        perm = (
-            next((list(a.ints) for a in key.attribute if a.name == "perm"), None)
-            if key is not None and key.op_type == "Transpose"
-            else None
-        )
-        if perm is None or perm[-2:] != [len(perm) - 1, len(perm) - 2]:
-            continue
-        keep.append(node.name)
-        frontier = used_by.get(node.output[0], [])
-        while frontier:
-            nxt = frontier.pop()
-            if nxt.op_type in ("Mul", "Div", "Add", "Softmax"):
-                keep.append(nxt.name)
-                if nxt.op_type != "Softmax":
-                    frontier.extend(used_by.get(nxt.output[0], []))
-    return keep
-
-
 def _precision_copy(model_name: str, precision: str, work: Path) -> None:
     """Write *model_name* with *precision* weights, once per run."""
     target = _precision_path(work, model_name, precision)
@@ -1025,9 +984,7 @@ def _precision_copy(model_name: str, precision: str, work: Path) -> None:
     if precision == "fp16":
         # Inputs and outputs stay float32, so the feeds and the comparison
         # with the CPU's outputs are unchanged.
-        proto = convert_float_to_float16(
-            proto, keep_io_types=True, node_block_list=_attention_scores(proto)
-        )
+        proto = float16_copy(proto)
         onnx.save(proto, target)
     elif precision == "int8":
         # 8-bit weights, one scale per output column; each activation is

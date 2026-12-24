@@ -865,6 +865,15 @@ def coreml_session_arguments(providers: list) -> dict:
     return {}
 
 
+class ShapeCompileError(RuntimeError):
+    """A provider that compiles per input shape could not build one shape.
+
+    Raised by ``graphs.builder.FixedShapeSessions``. CoreML refuses some
+    graphs it is given, such as the tagger with its sizes left open ("error
+    code: -14"). A model that gets this moves to the CPU rather than stop.
+    """
+
+
 #: Providers that compile the graph for each input shape: Apple's CoreML and
 #: AMD's MIGraphX. A graph whose input shape changes from call to call would
 #: recompile on every call under them.

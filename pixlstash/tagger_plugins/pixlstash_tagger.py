@@ -27,6 +27,7 @@ if TYPE_CHECKING:  # annotations only - see the function-local import note below
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE, VramBudget
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import (
+    ShapeCompileError,
     coreml_cache_dir,
     is_accelerated,
     onnx_execution_providers,
@@ -159,7 +160,9 @@ class PixlStashTaggerService:
         self._device = device
         self._cpu_int8 = cpu_int8
         # What ``unload`` puts back: an out-of-memory error moves ``_device``
-        # to the CPU, and the next load would otherwise stay there.
+        # to the CPU, and the next load would otherwise stay there. A graph
+        # the provider refused (``ShapeCompileError``) sets it to the CPU too:
+        # the next load would be refused the same way, after the same compile.
         self._configured_device = device
         self._model_path = os.path.join(model_dir, PIXLSTASH_TAGGER_FILENAME)
         self._meta_path = os.path.join(model_dir, PIXLSTASH_TAGGER_META_FILENAME)
@@ -363,7 +366,21 @@ class PixlStashTaggerService:
             raise FileNotFoundError(
                 f"PixlStash tagger DINOv3 config not found: {self._config_path}"
             )
-        model = self._build_model(self._device)
+        try:
+            model = self._build_model(self._device)
+        except ShapeCompileError as exc:
+            if not is_accelerated(self._device):
+                raise
+            # The tagger stays on: the CPU runs it, slower. Logged with the
+            # provider's own message, which names what it refused.
+            logger.warning(
+                "PixlStash tagger could not be built for %s; running it on the "
+                "CPU instead: %s",
+                self._device,
+                exc,
+            )
+            self._device = self._configured_device = "cpu"
+            model = self._build_model("cpu")
         if model.num_labels != len(labels):
             raise ValueError(
                 f"PixlStash tagger checkpoint has {model.num_labels} outputs but "
@@ -730,7 +747,15 @@ class PixlStashTaggerService:
     # ------------------------------------------------------------------ #
 
     def _build_model(self, device: str) -> Dinov3Tagger:
-        """Load the checkpoint into a session for *device*."""
+        """Load the checkpoint into a session for *device*.
+
+        Where the provider needs a session per picture size (CoreML), the
+        full-picture size is built here, so a provider that refuses the graph
+        fails the load and not the first batch.
+
+        Raises:
+            ShapeCompileError: The provider could not build the graph.
+        """
         # Local import: see the note at the top of this module.
         from pixlstash.inference.graphs.dinov3 import Dinov3Tagger
 
@@ -741,6 +766,7 @@ class PixlStashTaggerService:
             providers,
             int8=self._cpu_int8 and runs_on_cpu(providers),
         )
+        model.prepare(self._image_size_full, self._image_size_full)
         if is_accelerated(device) and model.providers[0] == "CPUExecutionProvider":
             logger.warning(
                 "PixlStash tagger asked for %s but ONNX Runtime gave it only the "
@@ -813,8 +839,8 @@ class PixlStashTaggerService:
         """Yield ``(keys, probabilities)`` for each batch of *items*.
 
         A picture that cannot be read is logged and left out. On a GPU out of
-        memory the session is rebuilt on the CPU and the batch run again
-        there; any other failure ends the run, as before.
+        memory, or a size CoreML cannot build, the session is rebuilt on the
+        CPU and the batch run again there; any other failure ends the run.
 
         Args:
             items: ``(key, PIL.Image)`` pairs.
@@ -846,16 +872,20 @@ class PixlStashTaggerService:
             try:
                 logits = self._run(values, batch_size)
             except Exception as exc:
-                if not (is_vram_oom(exc) and is_accelerated(device)):
+                moves = is_vram_oom(exc) or isinstance(exc, ShapeCompileError)
+                if not (moves and is_accelerated(device)):
                     logger.error("%s inference failed: %s", name, exc)
                     return
                 logger.warning(
-                    "%s ran out of memory on %s; falling back to the CPU for "
-                    "this run: %s",
+                    "%s failed on %s (%s); falling back to the CPU for this run: %s",
                     name,
                     device,
+                    "out of memory" if is_vram_oom(exc) else "could not build",
                     exc,
                 )
+                if isinstance(exc, ShapeCompileError):
+                    # See ``_configured_device`` in __init__.
+                    self._configured_device = "cpu"
                 if not self.reload_on_cpu():
                     logger.error("%s CPU fallback failed.", name)
                     return

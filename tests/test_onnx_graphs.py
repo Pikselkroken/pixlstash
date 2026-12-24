@@ -39,12 +39,26 @@ from pixlstash.inference.graphs.dinov3_rotation import (
     rotated_weights,
 )
 from pixlstash.inference.graphs.bisenet import build_bisenet
-from pixlstash.inference.graphs.builder import GraphBuilder, session
+from pixlstash.inference.graphs import builder as graph_builder
+from pixlstash.inference.graphs.builder import (
+    FixedShapeSessions,
+    GraphBuilder,
+    session,
+)
 from pixlstash.inference.graphs.segformer import build_segformer, upsample_argmax
-from pixlstash.utils.accelerator import COREML_DISABLED_OPTIMIZERS
+from pixlstash.utils.accelerator import COREML_DISABLED_OPTIMIZERS, ShapeCompileError
 
 REFERENCE = Path(__file__).parent / "regression" / "onnx_graphs_reference.json"
 CPU = ["CPUExecutionProvider"]
+#: CoreML first. Linux has no CoreML, so ONNX Runtime runs these sessions on
+#: the CPU and warns; what is tested is what the tagger asks CoreML for.
+COREML = [
+    ("CoreMLExecutionProvider", {"MLComputeUnits": "CPUAndGPU"}),
+    "CPUExecutionProvider",
+]
+NO_COREML_HERE = pytest.mark.filterwarnings(
+    "ignore:Specified provider 'CoreMLExecutionProvider'"
+)
 
 
 @pytest.fixture(scope="module")
@@ -271,6 +285,140 @@ def test_dinov3_tagger_runs_the_cpu_in_pairs_without_the_arena_or_prepacking(
 
     assert batches == [2, 2, 1]
     assert np.allclose(logits, whole, atol=1e-5)
+
+
+def _sizes(case, height: int, width: int) -> dict[str, int]:
+    patches = dinov3.rope_tables(case["config"], height, width)[0].shape[0]
+    return {"batch": 1, "height": height, "width": width, "patches": patches}
+
+
+@NO_COREML_HERE
+def test_a_coreml_tagger_runs_each_picture_alone_at_a_fixed_size(
+    reference, monkeypatch
+):
+    """CoreML could not build the tagger with its sizes open ("error code:
+    -14" on an M1). Wrong if a session is asked for with more than one picture
+    or for another size, or if the batch is padded."""
+    case, tensors = _dinov3(reference)
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, COREML)
+    built = []
+    real_build = tagger._fixed._build
+    monkeypatch.setattr(
+        tagger._fixed, "_build", lambda sizes: built.append(sizes) or real_build(sizes)
+    )
+    runs = []
+    real_run = tagger._run
+    monkeypatch.setattr(
+        tagger, "_run", lambda names, v: runs.append(len(v)) or real_run(names, v)
+    )
+    x = seeded_input([3, 3, 64, 64], 21)
+
+    logits = tagger.logits(x, pad_to=5)
+
+    assert built == [_sizes(case, 64, 64)]
+    assert runs == [1, 1, 1]
+    # What a Mac's session reports; here ONNX Runtime fell back to the CPU.
+    tagger._fixed_providers = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+    assert not tagger.compiles_per_shape
+    expected = dinov3.Dinov3Tagger(case["config"], tensors, CPU).logits(x)
+    assert logits.shape == expected.shape
+    assert np.allclose(logits, expected, atol=1e-2)  # float16 weights
+
+
+@NO_COREML_HERE
+def test_a_coreml_tagger_has_float16_weights_and_float32_attention_scores(reference):
+    """One score reached about 120,000, past float16's 65,504, and the softmax
+    gave NaN. Wrong if a weight matrix stays float32 or a softmax runs in
+    float16."""
+    case, tensors = _dinov3(reference)
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, COREML)
+    model = onnx.shape_inference.infer_shapes(tagger._fixed._model)
+    types = {v.name: v.type.tensor_type.elem_type for v in model.graph.value_info}
+
+    matrices = {t.data_type for t in model.graph.initializer if len(t.dims) == 2}
+    assert matrices == {TensorProto.FLOAT16}
+    softmaxes = [n for n in model.graph.node if n.op_type == "Softmax"]
+    assert softmaxes
+    for node in softmaxes:
+        assert types[node.input[0]] == TensorProto.FLOAT, node.name
+    for value in [*model.graph.input, *model.graph.output]:
+        assert value.type.tensor_type.elem_type == TensorProto.FLOAT, value.name
+
+
+@NO_COREML_HERE
+def test_a_coreml_tagger_holds_two_sizes_and_drops_the_oldest_first(
+    reference, monkeypatch
+):
+    """Each session holds a compiled copy of the weights. Wrong if a third
+    size is held, or if a build starts while two are still held."""
+    case, tensors = _dinov3(reference)
+    tagger = dinov3.Dinov3Tagger(case["config"], tensors, COREML)
+    held_at_build = []
+    real_build = tagger._fixed._build
+    monkeypatch.setattr(
+        tagger._fixed,
+        "_build",
+        lambda sizes: (
+            # ``held`` takes the lock ``get`` holds while it builds.
+            held_at_build.append(len(tagger._fixed._sessions)) or real_build(sizes)
+        ),
+    )
+
+    for side in (64, 48, 64, 32):
+        tagger.logits(seeded_input([1, 3, side, side], side))
+
+    assert [dict(key)["height"] for key in tagger._fixed.held] == [64, 32]
+    assert held_at_build == [0, 1, 1]
+
+
+@NO_COREML_HERE
+def test_fixed_shape_sessions_key_the_coreml_cache_by_weights_and_size(reference):
+    """ONNX Runtime keys CoreML's cache, for a graph built in memory, on its
+    names. Wrong if two checkpoints of one network, or two sizes, share a key:
+    the second would load the first's compiled model."""
+    case, tensors = _dinov3(reference)
+    changed = dict(tensors)
+    changed["classifier.2.weight"] = tensors["classifier.2.weight"] * 2
+    first = FixedShapeSessions(
+        dinov3.build_dinov3_tagger(case["config"], tensors), COREML
+    )
+    second = FixedShapeSessions(
+        dinov3.build_dinov3_tagger(case["config"], changed), COREML
+    )
+    square, wide = _sizes(case, 64, 64), _sizes(case, 48, 80)
+
+    keys = {first.cache_key(square), second.cache_key(square), first.cache_key(wide)}
+
+    assert len(keys) == 3
+    assert all(key.isalnum() and len(key) < 64 for key in keys)
+    for sizes in (square, wide):
+        built = first.get(sizes).get_modelmeta().custom_metadata_map
+        assert built["COREML_CACHE_KEY"] == first.cache_key(sizes)
+    coreml_options = {"MLComputeUnits": "CPUAndGPU", "RequireStaticInputShapes": "1"}
+    assert first._providers[0] == ("CoreMLExecutionProvider", coreml_options)
+    assert COREML[0][1] == {"MLComputeUnits": "CPUAndGPU"}  # the caller's own
+
+
+def test_a_size_the_provider_cannot_build_is_a_shape_compile_error(
+    reference, monkeypatch
+):
+    """The tagger moves to the CPU on this error. Wrong if the provider's own
+    error escapes as something else, or a failed build is held."""
+    case, tensors = _dinov3(reference)
+    fixed = FixedShapeSessions(
+        dinov3.build_dinov3_tagger(case["config"], tensors), COREML
+    )
+    refusal = RuntimeError("Failed to create MLModel, error code: -14")
+
+    def refuse(*args, **kwargs):
+        raise refusal
+
+    monkeypatch.setattr(graph_builder, "session", refuse)
+
+    with pytest.raises(ShapeCompileError, match="error code: -14") as raised:
+        fixed.get(_sizes(case, 64, 64))
+    assert raised.value.__cause__ is refusal
+    assert fixed.held == []
 
 
 def test_a_rotation_keeps_the_ones_vector_and_every_length():
