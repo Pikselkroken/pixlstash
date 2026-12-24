@@ -486,7 +486,7 @@ def _measure_provider(args, model_name: str, variant: str) -> dict:
     feeds = {b: model["feed"](b) for b in batches}
 
     started = time.perf_counter()
-    session, coreml = _session(model, settings, feeds[batches[0]], cache)
+    session, coreml = _session(model, settings, feeds[batches[0]], cache, verbose=True)
     data["load_cold_s"] = round(time.perf_counter() - started, 2)
     data["providers"] = session.get_providers()
     data.update(coreml)
@@ -571,11 +571,14 @@ def _measure_reload(args, model_name: str, variant: str) -> dict:
 
 
 def _measure_direct(args, model_name: str, variant: str) -> dict:
-    """Load the ``.mlmodelc`` ONNX Runtime compiled for *variant* with Core ML
-    itself (``coremltools``), and time the load and the first two calls.
+    """Load the Core ML models ONNX Runtime compiled for *variant* with Core
+    ML itself (``coremltools``), and time the loads and two calls.
 
-    The model is ONNX Runtime's CoreML part of the graph: everything but the
-    few nodes left on the CPU, which the report's node count shows.
+    ONNX Runtime splits a graph into one Core ML model per run of nodes it
+    can hand over, with the rest on the CPU between them. Every part is
+    loaded here, as ONNX Runtime loads them at a start; the largest is also
+    called. Their inputs come from the model description ONNX Runtime keeps
+    beside each compiled model, which carries no ``metadata.json``.
     """
     try:
         # Local import: an optional diagnostic, installed by hand on a Mac.
@@ -587,35 +590,52 @@ def _measure_direct(args, model_name: str, variant: str) -> dict:
     if not compiled:
         return {"skipped": "no compiled model in the cache"}
     # A fixed-shape setting has a folder per batch size: take the first
-    # compiled (batch 1), then its largest part, the main CoreML partition.
+    # compiled, batch 1.
     first = min(compiled, key=lambda p: p.stat().st_mtime)
     group = [p for p in compiled if p.is_relative_to(_shape_folder(cache, first))]
 
     def size(p: Path) -> int:
         return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
 
-    path = max(group, key=size)
     units = {
         "CPUAndGPU": ct.ComputeUnit.CPU_AND_GPU,
         "CPUAndNeuralEngine": ct.ComputeUnit.CPU_AND_NE,
         "ALL": ct.ComputeUnit.ALL,
     }[VARIANTS[variant]["units"]]
-    data: dict = {"mlmodelc_mb": round(size(path) / 2**20, 1)}
+    data: dict = {
+        "parts": len(group),
+        "mlmodelc_mb": round(sum(size(p) for p in group) / 2**20, 1),
+    }
+    loads = []
+    models = {}
     started = time.perf_counter()
-    model = ct.models.CompiledMLModel(str(path), compute_units=units)
+    for path in group:
+        one = time.perf_counter()
+        models[path] = ct.models.CompiledMLModel(str(path), compute_units=units)
+        loads.append(time.perf_counter() - one)
     data["load_s"] = round(time.perf_counter() - started, 2)
-    meta = json.loads((path / "metadata.json").read_text())
-    entries = meta[0]["inputSchema"] if isinstance(meta, list) else meta["inputSchema"]
+    data["slowest_part_load_s"] = round(max(loads), 2)
+    largest = max(group, key=size)
+    data["largest_part_mb"] = round(size(largest) / 2**20, 1)
+    descriptions = [
+        f for f in largest.parent.rglob("*.mlmodel") if not f.is_relative_to(largest)
+    ]
+    if not descriptions:
+        data["skipped_calls"] = "no model description beside the compiled model"
+        data["mb_peak"] = _memory()["peak_footprint_mb"]
+        return data
+    spec = ct.utils.load_spec(str(descriptions[0]))
+    kinds = ct.proto.FeatureTypes_pb2.ArrayFeatureType.ArrayDataType
+    dtypes = {"FLOAT32": np.float32, "FLOAT16": np.float16, "INT32": np.int32}
     rng = np.random.default_rng(0)
-    dtypes = {"Float32": np.float32, "Float16": np.float16, "Int32": np.int32}
     inputs = {}
-    for entry in entries:
-        shape = json.loads(entry["shape"])
-        dtype = dtypes.get(entry.get("dataType"), np.float32)
-        inputs[entry["name"]] = rng.standard_normal(shape).astype(dtype)
+    for feature in spec.description.input:
+        array = feature.type.multiArrayType
+        dtype = dtypes.get(kinds.Name(array.dataType), np.float32)
+        inputs[feature.name] = rng.standard_normal(list(array.shape)).astype(dtype)
     for key in ("first_ms", "second_ms"):
         started = time.perf_counter()
-        model.predict(inputs)
+        models[largest].predict(inputs)
         data[key] = round((time.perf_counter() - started) * 1000, 1)
     data["mb_peak"] = _memory()["peak_footprint_mb"]
     return data
@@ -1060,7 +1080,9 @@ def _face_detector() -> str:
     return str(found[0])
 
 
-def _session(model: dict, settings: dict, feed: dict, cache: Path):
+def _session(
+    model: dict, settings: dict, feed: dict, cache: Path, verbose: bool = False
+):
     """The session for *settings*, and what CoreML said it took of the graph."""
     options = ort.SessionOptions()
     if settings.get("threads"):
@@ -1089,8 +1111,9 @@ def _session(model: dict, settings: dict, feed: dict, cache: Path):
         coreml["RequireStaticInputShapes"] = "1"
         for name, size in _free_dimensions(model["source"], feed).items():
             options.add_free_dimension_override_by_name(name, size)
-    # CoreML reports how much of the graph it takes at INFO, on stderr.
-    options.log_severity_level = 1
+    # CoreML reports how much of the graph it takes at INFO, on stderr, and
+    # each node it refuses at VERBOSE.
+    options.log_severity_level = 0 if verbose else 1
     with _captured_stderr() as captured:
         session = ort.InferenceSession(
             model["source"],
@@ -1126,9 +1149,23 @@ def _coreml_coverage(log: str) -> dict:
         log,
         re.S,
     )
+    refused: dict[str, int] = {}
+    for op in re.findall(r"Operator type: \[(\w+)\][^\n]*supported: \[0\]", log):
+        refused[op] = refused.get(op, 0) + 1
     if match:
         partitions, nodes, taken = map(int, match.groups())
-        return {"coreml_partitions": partitions, "coreml_nodes": f"{taken}/{nodes}"}
+        result = {"coreml_partitions": partitions, "coreml_nodes": f"{taken}/{nodes}"}
+        if refused:
+            result["coreml_refused"] = refused
+        else:
+            # The pattern above did not match this build's wording: keep the
+            # raw lines about refused nodes, to read them by hand.
+            result["coreml_refusal_lines"] = [
+                line
+                for line in log.splitlines()
+                if re.search(r"(?i)not supported|supported: \[0\]|unsupported", line)
+            ][:30]
+        return result
     lines = [line for line in log.splitlines() if "CoreML" in line]
     return {"coreml_log": lines[:12]}
 
@@ -1391,6 +1428,22 @@ def _system_line(system: dict) -> str:
     )
 
 
+def _coreml_cell(data: dict) -> str:
+    """CoreML's share of the graph: its nodes, the parts they make, and the
+    node types it refused, which are what split the graph."""
+    if "coreml_nodes" not in data:
+        return ""
+    cell = data["coreml_nodes"]
+    if data.get("coreml_partitions"):
+        cell += f" in {data['coreml_partitions']} parts"
+    refused = data.get("coreml_refused")
+    if refused:
+        cell += "; CPU: " + ", ".join(
+            f"{op} x{n}" for op, n in sorted(refused.items(), key=lambda kv: -kv[1])
+        )
+    return cell
+
+
 def _one_line(data: dict) -> str:
     if "error" in data or "skipped" in data:
         return data.get("error") or data["skipped"]
@@ -1437,7 +1490,7 @@ def _report(run: dict) -> str:
             ]
             lines.append(
                 f"| {variant} | {data['load_cold_s']} | {data['load_cached_s']} "
-                f"| {per_item} | {data['mb_peak']} | {data.get('coreml_nodes', '')} "
+                f"| {per_item} | {data['mb_peak']} | {_coreml_cell(data)} "
                 f"| {min(cosines) if cosines else ''} "
                 f"| {data['max_memory_pressure']} |"
             )
@@ -1462,10 +1515,17 @@ def _report(run: dict) -> str:
                 lines.append(f"| {label} | {_one_line(data)[:90]} ||||||")
                 continue
             kinds = " ".join(data.get("cache_kinds", []))
+            if "parts" in data:
+                kinds = (
+                    f"{data['parts']} Core ML models, slowest "
+                    f"{data['slowest_part_load_s']} s, largest "
+                    f"{data['largest_part_mb']} MB"
+                )
             size = data.get("cache_mb", data.get("mlmodelc_mb", ""))
             lines.append(
-                f"| {label} | {data['load_s']} | {data['first_ms']} "
-                f"| {data['second_ms']} | {size} | {kinds} | {data['mb_peak']} |"
+                f"| {label} | {data['load_s']} "
+                f"| {data.get('first_ms', data.get('skipped_calls', ''))} "
+                f"| {data.get('second_ms', '')} | {size} | {kinds} | {data['mb_peak']} |"
             )
         lines.append("")
     if "parallel" in run:
