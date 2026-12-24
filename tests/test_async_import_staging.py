@@ -1277,6 +1277,26 @@ def test_staging_zip_member_over_the_budget_leaves_nothing(owner_server, monkeyp
     assert os.listdir(srv.staging_sessions[staging_id]["staging_dir"]) == []
 
 
+def test_staging_zip_member_that_fails_part_way_leaves_nothing(owner_server):
+    """A bad checksum is only seen at the end, with the bytes already written."""
+    srv, client = owner_server
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("bundle.zip", _broken_zip_bytes("bad checksum", (1,))))],
+    )
+    assert r.status_code == 200, r.text
+    session = srv.staging_sessions[staging_id]
+    assert [f["original_file_name"] for f in session["staged_files"]] == [
+        "0.png",
+        "2.png",
+        "1.png",
+    ]
+    assert len(os.listdir(session["staging_dir"])) == 2
+
+
 def test_staging_txt_sidecar_sets_tags(owner_server):
     srv, client = owner_server
     _read_captions(srv)
