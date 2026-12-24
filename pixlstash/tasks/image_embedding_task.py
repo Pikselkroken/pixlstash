@@ -22,6 +22,7 @@ from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
 from pixlstash.utils.atomic_write import replace_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import require_regular_file
@@ -175,7 +176,9 @@ class ImageEmbeddingTask(BaseTask):
                         raise ValueError("no frames could be read")
                 else:
                     require_regular_file(full_path)
-                    images = [eight_bit(Image.open(full_path)).convert("RGB")]
+                    # Embedded, scored and hashed as shown, not as stored.
+                    shown = eight_bit(exif_transposed(Image.open(full_path)))
+                    images = [shown.convert("RGB")]
             except Exception as exc:
                 # A file the machine cannot read just now, MemoryError
                 # included, is left out of the batch, so nothing is written or

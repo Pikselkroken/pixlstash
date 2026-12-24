@@ -67,26 +67,64 @@ def face_app():
         return _app
 
 
+def own_face(faces: list, near: list[list[float]] | None):
+    """Of InsightFace's *faces*, the person's. *near* holds their stored face
+    boxes ``[x0, y0, x1, y1]`` in the picture as shown: the first box with a
+    face's centre in it gives the face whose centre is nearest the box's
+    centre. With no *near*, the biggest. None when no box has a face in it.
+
+    In a group picture the biggest face can be someone else's. A stored box
+    this detector finds nothing in (drawn by hand, or found at a lower
+    detector threshold) gives nothing: the faces around it are other people's.
+    A picture can show the person more than once (a character sheet), so each
+    of their boxes is tried.
+    """
+    if near is None:
+        if not faces:
+            return None
+        return max(
+            faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])
+        )
+    for box in near:
+        inside = [
+            f
+            for f in faces
+            if box[0] <= (f.bbox[0] + f.bbox[2]) / 2 <= box[2]
+            and box[1] <= (f.bbox[1] + f.bbox[3]) / 2 <= box[3]
+        ]
+        if inside:
+            cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            return min(
+                inside,
+                key=lambda f: (
+                    ((f.bbox[0] + f.bbox[2]) / 2 - cx) ** 2
+                    + ((f.bbox[1] + f.bbox[3]) / 2 - cy) ** 2
+                ),
+            )
+    return None
+
+
 def biggest_face(im: Image.Image) -> list[float] | None:
     """The biggest face's box in *im*, ``[x0, y0, x1, y1]`` pixels, or None."""
-    faces = face_app().get(np.asarray(im.convert("RGB"))[:, :, ::-1].copy())
-    if not faces:
-        return None
-    f = max(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
-    return [float(v) for v in f.bbox[:4]]
+    f = own_face(face_app().get(np.asarray(im.convert("RGB"))[:, :, ::-1].copy()), None)
+    return None if f is None else [float(v) for v in f.bbox[:4]]
 
 
-def head_picture(path: Path, side: int = HEAD_SIDE) -> Image.Image:
+def head_picture(
+    path: Path, side: int = HEAD_SIDE, *, near: list[list[float]] | None
+) -> Image.Image:
     """The person's head from their reference picture: a square 2.6 faces
-    wide, a little above the face's centre, at *side* px.
+    wide, a little above the face's centre, at *side* px. Their face is the
+    one at their stored boxes *near* (:func:`own_face`).
 
     Raises:
         ValueError: no face in the picture.
     """
     im = eight_bit(exif_transposed(Image.open(path))).convert("RGB")
-    f = biggest_face(im)
-    if f is None:
+    found = own_face(face_app().get(np.asarray(im)[:, :, ::-1].copy()), near)
+    if found is None:
         raise ValueError(f"No face found in the reference picture {path}.")
+    f = [float(v) for v in found.bbox[:4]]
     fh = f[3] - f[1]
     crop = min(2.6 * fh, im.width, im.height)
     cx, cy = (f[0] + f[2]) / 2, (f[1] + f[3]) / 2 - 0.25 * fh

@@ -373,16 +373,22 @@ class Florence2Service:
                     pil_img = _resize_to_max_dim(pil_img, max_dim=512)
                     caption = self._infer_single(pil_img)
                     if caption:
-                        logger.debug("Florence-2 caption (frame %d): %s", idx, caption)
+                        logger.debug(
+                            "Florence-2 caption (frame %d): %d characters",
+                            idx,
+                            len(caption),
+                        )
                         break
             else:
                 image = eight_bit(Image.open(image_path)).convert("RGB")
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self._infer_single(image)
                 if caption:
-                    logger.debug("Florence-2 caption: %s", caption)
+                    logger.debug("Florence-2 caption: %d characters", len(caption))
 
-            logger.debug("Final Florence-2 caption returned: %s", caption)
+            logger.debug(
+                "Final Florence-2 caption returned: %d characters", len(caption or "")
+            )
             return caption
 
         except Exception as e:

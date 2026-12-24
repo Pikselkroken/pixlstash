@@ -212,6 +212,32 @@ def _project_holding(client, pid) -> int:
     return project_id
 
 
+def test_a_picture_dated_before_1980_is_exported():
+    """A ZIP cannot hold a date before 1980. A file with one, such as a copy that
+    lost its date and reads 1970, is exported with the earliest date instead of
+    failing the whole export."""
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        project_id = _project_holding(client, pid)
+        path = os.path.join(
+            server.vault.image_root,
+            server.vault.db.run_immediate_read_task(
+                lambda session: session.get(Picture, pid).file_path
+            ),
+        )
+        os.utime(path, (86400, 86400))
+        stored = Path(path).read_bytes()
+
+        exported = _exported_pictures(client, project_id)
+
+        assert exported == {"zip": stored, "project": stored}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def _pixels(data: bytes) -> bytes:
     with Image.open(BytesIO(data)) as img:
         return img.convert("RGBA").tobytes()

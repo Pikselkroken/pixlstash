@@ -154,7 +154,7 @@ import { useSubmitGuard } from "../../composables/useSubmitGuard";
 import { errorDetail } from "../../utils/apiError";
 import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
-import { API_BASE_URL } from "../../utils/apiClient";
+import { API_BASE_URL, appendShareToken } from "../../utils/apiClient";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { isModelFile } from "../../utils/media.js";
 import { isImeKey } from "../../utils/keyboard";
@@ -295,7 +295,7 @@ function openFile(file) {
 function downloadFile(file) {
   const url = `${props.backendUrl}/projects/${props.projectId}/attachments/${file.id}`;
   const a = document.createElement("a");
-  a.href = url;
+  a.href = appendShareToken(url);
   a.download = file.original_filename;
   a.click();
 }
