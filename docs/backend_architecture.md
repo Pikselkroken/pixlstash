@@ -15604,7 +15604,11 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   two built-in workflows (*Qwen-Image 2.1 3D Figures Scene* and *Face Edit*,
   so the routes live in `routes/workflows.py` for that helper), and starts
   one background job (`shoot.start`, one at a time, kept in memory). The job:
-  each person's first reference picture with a face, found before anything slow;
+  each person's first reference picture with a face, found before anything slow,
+  their face in it the detection nearest the centre of the first of their
+  stored face boxes (a character sheet can show them twice) with one in it,
+  none when the detector finds nothing there (in a group picture the biggest
+  face can be someone else's; `swap.own_face`, also for the gender vote);
   the location frame cut to `camera.aspect`, long side 2560; the room read
   once per frame and cached under the user cache dir (`room`: vanishing-point
   horizon with the camera centre at the frame centre, ADE20K floor with
