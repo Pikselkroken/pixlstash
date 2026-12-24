@@ -2906,13 +2906,22 @@ describe("the manual stack verb", () => {
     expect(unstackStack).not.toHaveBeenCalled();
 
     confirmSpy.mockReturnValue(true);
-    unstackStack.mockResolvedValue({ released: 2 });
+    const answers = [];
+    unstackStack.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
     await ungroup().trigger("click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The second waits for the first: sent together they refuse each other.
+    expect(unstackStack).toHaveBeenCalledTimes(1);
+    answers[0]({ released: 2 });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     // One call per STACK, not per selected row: the two selected rows cover
     // two stacks, and a stack is what the verb acts on.
     expect(unstackStack).toHaveBeenCalledTimes(2);
+    answers[1]({ released: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(unstackStack.mock.calls.map((c) => c[0]).sort()).toEqual([7, 8]);
     confirmSpy.mockRestore();
   });
@@ -4060,6 +4069,44 @@ describe("acting inside a run", () => {
     expect(removeStackMember).toHaveBeenCalledTimes(2);
     expect(removeStackMember).toHaveBeenCalledWith(7, 2);
     expect(removeStackMember).toHaveBeenCalledWith(7, 3);
+    confirmSpy.mockRestore();
+    wrapper.unmount();
+  });
+
+  it("takes files out one at a time, and gives the server's reason once", async () => {
+    // The server refuses a request while another one holds the shelf, so two
+    // sent together would refuse each other.
+    const wrapper = await openRun([member(1, 0), member(2, 1), member(3, 2)]);
+    const store = useModelShelfStore();
+    store.selectFromClick(2, {});
+    store.selectFromClick(3, { ctrl: true });
+    await wrapper.vm.$nextTick();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const refusals = [];
+    removeStackMember.mockImplementation(
+      () => new Promise((_, reject) => refusals.push(reject)),
+    );
+    const refuse = () =>
+      refusals.at(-1)({
+        response: { status: 409, data: { detail: "An import is running." } },
+      });
+
+    wrapper
+      .findComponent({ name: "ShelfSelectionBar" })
+      .vm.$emit("remove-from-stack");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(removeStackMember).toHaveBeenCalledTimes(1);
+    refuse();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(removeStackMember).toHaveBeenCalledTimes(2);
+    refuse();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.level).toBe("error");
+    expect(notice.text).toBe(
+      "Nothing was taken out. 2 files could not be, and the runs are unchanged. An import is running.",
+    );
     confirmSpy.mockRestore();
     wrapper.unmount();
   });

@@ -538,17 +538,32 @@ class WatchFolderImportTask(BaseTask):
             plan = caption_plan()
 
             def insert_pictures(session: Session, pictures: list[Picture]):
-                session.add_all(pictures)
-                session.flush()
-                for pic in pictures:
+                # A file the library scan indexed while this batch was still
+                # copying keeps the scan's row.
+                fresh = import_dedup_service.insert_or_adopt_in_session(
+                    session, pictures
+                )
+                for pic in fresh:
                     for tag_str in plan.tags_to_write(
                         getattr(pic, "_sidecar_tags", None)
                     ):
                         session.add(Tag(picture_id=pic.id, tag=tag_str))
+                fresh_ids = {id(pic) for pic in fresh}
+                for pic in pictures:
+                    sidecar_tags = getattr(pic, "_sidecar_tags", None)
+                    if sidecar_tags and id(pic) not in fresh_ids:
+                        # Adopted: the scan's row could not see the sidecar,
+                        # which stays in the watch folder.
+                        import_dedup_service.add_caption_tags(
+                            session,
+                            pic.id,
+                            sidecar_tags,
+                            keep_pending=plan.tagger_adds_to_captions,
+                        )
                 session.commit()
                 # Saved: a failure from here on must not remove their files.
                 self._unsaved = []
-                for pic in pictures:
+                for pic in fresh:
                     session.refresh(pic)
                 return pictures
 
