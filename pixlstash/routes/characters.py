@@ -1555,13 +1555,13 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 15: a CMYK picture keeps the colours its profile gives, not neon.
-            # (14 took a share link's crop only from a picture whose links stay
-            # inside the library; 12 cut a photo stored on its side as shown; 11
-            # made the automatic crop the best-ranked picture's face; 10
-            # tightened it to the detector's face box; 9 made it WebP; 8 added
-            # ``pinned_picture_id``.)
-            thumbnail_cache_version = 15
+            # 17: a CMYK picture keeps the colours its profile gives, not neon.
+            # (16 is the 16-bit grey fix's, #3924; 14 took a share link's crop
+            # only from a picture whose links stay inside the library; 12 cut a
+            # photo stored on its side as shown; 11 made the automatic crop the
+            # best-ranked picture's face; 10 tightened it to the detector's face
+            # box; 9 made it WebP; 8 added ``pinned_picture_id``.)
+            thumbnail_cache_version = 17
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures

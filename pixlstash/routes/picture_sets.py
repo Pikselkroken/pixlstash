@@ -1171,10 +1171,10 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        # 21: a CMYK picture keeps the colours its profile gives, not neon. (20
-        # left a picture whose links lead outside the library out of a share
-        # link's collage.)
-        thumbnail_cache_version = 21
+        # 23: a CMYK picture keeps the colours its profile gives, not neon. (22
+        # is the 16-bit grey fix's, #3924; 20 left a picture whose links lead
+        # outside the library out of a share link's collage.)
+        thumbnail_cache_version = 23
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)

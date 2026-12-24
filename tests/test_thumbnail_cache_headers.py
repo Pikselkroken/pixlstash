@@ -317,9 +317,9 @@ def test_picture_set_thumbnail_revalidates_instead_of_going_stale():
         assert regenerated.status_code == 200
         assert Image.open(io.BytesIO(regenerated.content)).size == (256, 256)
 
-        # A collage cached before version 21 can hold a picture read in the
+        # A collage cached before version 23 can hold a picture read in the
         # wrong colours, so it is drawn again too.
-        _age_the_cached_thumbnail(server, "set_thumbnails", f"picture_set_{set_id}", 20)
+        _age_the_cached_thumbnail(server, "set_thumbnails", f"picture_set_{set_id}", 22)
         redrawn = client.get(f"/picture_sets/{set_id}/thumbnail")
         assert redrawn.status_code == 200
         assert Image.open(io.BytesIO(redrawn.content)).size == (256, 256)

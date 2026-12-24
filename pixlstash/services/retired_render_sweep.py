@@ -25,6 +25,7 @@ logger = get_logger(__name__)
 #: Every suffix the picture route has cached a render under and no longer
 #: reads, newest first. A suffix retired from ``image_utils`` belongs here.
 RETIRED_RENDER_SUFFIXES = (
+    "_watermarked-v4",
     "_watermarked-v3",
     "_watermarked-v2",
     "_watermarked",
