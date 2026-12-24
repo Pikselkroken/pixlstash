@@ -2378,6 +2378,111 @@ def test_a_library_carrying_dangling_rows_still_opens():
             db.close()
 
 
+def _rows_by_table(conn):
+    """Every row of every table, without the column migration 0052 drops."""
+    conn.row_factory = sqlite3.Row
+    tables = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    rows = {}
+    for (table,) in tables.fetchall():
+        rows[table] = [dict(row) for row in conn.execute(f'SELECT * FROM "{table}"')]
+        for row in rows[table]:
+            row.pop("import_excluded", None)
+    return rows
+
+
+def test_a_library_with_deleted_protected_pictures_opens():
+    """0052 takes the rows of the pictures it converts along, and no others.
+
+    v1.1.0 to v1.5.3 kept a picture that was deleted for good from a protected
+    reference folder as a hidden row, with its tags, faces and scores. 0052
+    turns such a row into a deletion record. Foreign keys are off during a
+    migration run, so the child rows stayed behind, the check at the end of the
+    run refused them, and the library could not be opened.
+
+    Both directions: every other row is the same after 0052, and a library that
+    is past 0052 keeps what the person entered when it goes on to head.
+
+    The committed fixture is a library of that age with rows in the tables that
+    point at ``picture``, all but the likeness queue.
+    """
+    from pixlstash.database import VaultDatabase
+
+    converted = {123, 133}
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        result = run_alembic(
+            ["upgrade", "0051_deleted_file_log_path_sha"], db_url, MIGRATIONS_DIR
+        )
+        assert result.returncode == 0, result.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "UPDATE picture SET deleted = 1, import_excluded = 1 "
+                "WHERE id IN (123, 133)"
+            )
+            # In the Scrapheap, but not deleted for good: it stays.
+            conn.execute("UPDATE picture SET deleted = 1 WHERE id = 127")
+            conn.execute("UPDATE picture SET source_picture_id = 133 WHERE id = 134")
+            insert_minimal_row(conn, "picturelikenessqueue", picture_id=133)
+            conn.commit()
+            before = _rows_by_table(conn)
+
+        expected = {}
+        for table, rows in before.items():
+            link = "id" if table == "picture" else "picture_id"
+            expected[table] = [
+                row
+                for row in rows
+                if converted.isdisjoint(
+                    {row.get(link), row.get("picture_id_a"), row.get("picture_id_b")}
+                )
+            ]
+            if rows and {"picture_id", "picture_id_a"} & rows[0].keys():
+                assert len(expected[table]) < len(rows), (
+                    f"no {table} row of a converted picture, so it tests nothing"
+                )
+        for row in expected["picture"]:
+            if row["source_picture_id"] in converted:
+                row["source_picture_id"] = None
+
+        result = run_alembic(
+            ["upgrade", "0052_drop_import_excluded_sentinel"], db_url, MIGRATIONS_DIR
+        )
+        assert result.returncode == 0, result.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            after = _rows_by_table(conn)
+        logged = {row["path_sha"] for row in after.pop("deleted_file_log")}
+        assert {
+            hashlib.sha256(row["file_path"].encode()).hexdigest()
+            for row in before["picture"]
+            if row["id"] in converted
+        } <= logged
+        del expected["deleted_file_log"], expected["alembic_version"]
+        del after["alembic_version"]
+        assert after.keys() == expected.keys()
+        for table, rows in expected.items():
+            assert after[table] == rows, f"0052 changed other rows of {table}"
+
+        VaultDatabase(db_path).close()
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            at_head = _rows_by_table(conn)
+        for table, columns in {
+            "picture": "id file_path description score deleted source_picture_id",
+            "tag": "id picture_id tag",
+            "face": "id picture_id character_id",
+            "picturesetmember": "set_id picture_id",
+            "pictureprojectmember": "project_id picture_id",
+        }.items():
+            past, head = (
+                [[row[column] for column in columns.split()] for row in rows[table]]
+                for rows in (after, at_head)
+            )
+            assert head == past, f"a library past 0052 lost or changed {table} rows"
+
+
 _BREAKING_MIGRATION = '''"""Orphan a character by deleting its project (test fixture only)."""
 
 from alembic import op
