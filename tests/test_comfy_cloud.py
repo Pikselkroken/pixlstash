@@ -934,6 +934,9 @@ def test_a_long_reason_is_cut_before_it_is_searched():
     said = comfy_cloud._quoted("a" * 1_000_000, KEY)
     assert time.monotonic() - began < 1
     assert said == "a" * comfy_cloud.MAX_ERROR_CHARS
+    began = time.monotonic()
+    comfy_cloud._quoted("?" * 60_000, KEY)
+    assert time.monotonic() - began < 1
     # The key is looked for in all of it.
     assert comfy_cloud._quoted("a " * 50_000 + KEY, KEY) is None
     began = time.monotonic()
