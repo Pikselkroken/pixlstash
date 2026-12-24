@@ -742,7 +742,7 @@ class ExportUtils:
         # Strip unless asked to keep (#2417): the export is a way out like any
         # other share.
         keep_generation_data = bool(background_data.get("keep_generation_data", False))
-        # A stack exports its cover alone unless asked for all of it.
+        # A view's stack exports its cover alone unless asked for all of it.
         include_stack_members = bool(
             background_data.get("include_stack_members", False)
         )
@@ -953,8 +953,9 @@ class ExportUtils:
         written straight into a folder.
 
         Returns:
-            The pictures to export, scope-filtered and stack-deduplicated
-            (each stack whole instead with ``include_stack_members``).
+            The pictures to export, scope-filtered; a view's stacks are
+            deduplicated, pictures named by id are kept as named (each stack
+            whole instead with ``include_stack_members``).
             Empty when nothing matched or the caller's token cannot see any of
             it.
         """
@@ -1080,8 +1081,10 @@ class ExportUtils:
         )
 
         # The Scrapheap lists every binned picture on its own, so only live
-        # stacks collapse to their cover.
-        if not params.get("include_stack_members"):
+        # stacks collapse to their cover. Pictures named by id stay as named:
+        # the grid names a collapsed stack by its cover, and each member
+        # picked from an expanded one.
+        if not params.get("include_stack_members") and not picture_ids:
             binned = [p for p in pics if p.deleted]
             live = [p for p in pics if not p.deleted]
             pics = ExportUtils._deduplicate_stacks(live) + binned
