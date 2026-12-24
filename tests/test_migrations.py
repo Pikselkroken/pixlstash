@@ -3342,7 +3342,7 @@ def test_0174_hands_back_a_filed_picture_whose_generation_columns_are_empty():
             )
             insert_minimal_row(conn, "picture", file_path="photo.jpg", **scanned)
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0173_rescore_text_where_it_scored_zero'"
+                "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
             )
             conn.commit()
 
@@ -3401,7 +3401,7 @@ def test_0174_hands_back_a_never_scanned_picture_whose_columns_are_empty():
                 **empty,
             )
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0173_rescore_text_where_it_scored_zero'"
+                "UPDATE alembic_version SET version_num = '0173_add_undesired_tags'"
             )
             conn.commit()
 
