@@ -128,10 +128,12 @@ replaces the "move it manually + symlink" workaround users were doing. The chose
 persisted to `userData/backends-location.json`; when it equals the computed default the
 override is cleared, so the default keeps tracking the install dir across updates.
 
-> Caveat: on Windows an in-place app update runs the NSIS uninstaller, which can remove
-> files under `<installDir>`. If that wipes an overlay the marker disappears and the user
-> re-installs it (no data loss — model weights and the library live elsewhere). Users who
-> want update-proof overlays can point the location at a folder outside the install dir.
+> Caveat: on Windows an in-place app update runs the NSIS uninstaller, which removes the
+> app's own entries under `<installDir>`, the overlays in `backends` included. The marker
+> goes with the overlay and the user re-installs it. Anything else in `<installDir>` stays,
+> such as a library kept there; the list is `pixlForEachAppEntry` in
+> `electron/assets/installer.nsh`. Users who want update-proof overlays can point the
+> location at a folder outside the install dir.
 
 ## Code changes
 
