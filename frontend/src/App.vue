@@ -1375,7 +1375,6 @@ defineExpose({
                 v-else
                 ref="gridContainer"
                 :activeCategoryLabel="activeCategoryLabel"
-                @clear-search="handleClearSearch"
                 @search-all="handleSearchAllPictures"
                 @refresh-sidebar="refreshSidebar"
                 @reset-to-all="handleResetToAll"
