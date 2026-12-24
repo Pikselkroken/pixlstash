@@ -92,6 +92,8 @@ def cloud(tmp_path, monkeypatch):
     monkeypatch.setattr(comfy_cloud, "ORIGIN", server.origin)
     monkeypatch.setattr(comfy_cloud, "URL", f"{server.origin}/")
     monkeypatch.setattr(comfy_cloud, "POLL_S", 0.01)
+    monkeypatch.setattr(comfy_cloud, "_unknown_states", {})
+    monkeypatch.setattr(comfy_cloud, "_stop_asked", set())
     monkeypatch.setattr(comfy_cloud, "_key_path", None)
     comfy_cloud.keep_key_in(str(tmp_path))
     comfy_cloud.store_key(KEY)
@@ -291,9 +293,8 @@ def test_a_run_or_picture_without_a_usable_id_is_refused(
     assert KEY not in caplog.text + run.value.detail + picture.value.detail
 
 
-def test_a_run_in_a_state_not_known_here_is_still_waited_for(cloud, monkeypatch):
+def test_a_run_in_a_state_not_known_here_is_still_waited_for(cloud):
     """A newer Cloud's state is not an ending: the run is billed and goes on."""
-    monkeypatch.setattr(comfy_cloud, "POLL_S", 0.01)
     cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
         *[_job("paused")] * 6,
         _job("succeeded", outputs=[_output("asset-1")]),
@@ -302,6 +303,39 @@ def test_a_run_in_a_state_not_known_here_is_still_waited_for(cloud, monkeypatch)
         cloud.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
     )
     assert [image["subfolder"] for image in images] == ["asset-1"]
+
+
+def test_an_ending_not_known_here_is_not_waited_for_for_ever(
+    cloud, monkeypatch, caplog
+):
+    monkeypatch.setattr(comfy_cloud, "UNKNOWN_STATE_LIMIT_S", 0.2)
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = _job("timed_out")
+    with pytest.raises(RuntimeError, match="no longer says") as ended:
+        comfyui_service._wait_for_comfyui_outputs(
+            cloud.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
+        )
+    assert not isinstance(ended.value, comfyui_service.ComfyUIRunStopped)
+    assert len(cloud.asked) > 4
+    assert caplog.text.count("unknown state") == 1
+
+
+@pytest.mark.parametrize("answer", [(200, {}), (409, {})])
+def test_abort_ends_the_wait_for_a_run_in_a_state_not_known_here(
+    live, monkeypatch, answer
+):
+    """And only for the run it names: the other one is still followed."""
+    for job in ("job-1", "job-2"):
+        live.answers[("GET", f"/api/v2/jobs/{job}")] = _job("paused")
+    live.answers[("POST", "/api/v2/jobs/job-1/cancel")] = answer
+    assert comfy_cloud.going("job-1")
+    asked = threading.Timer(0.2, comfyui_service.cancel_runs, [["job-1"]])
+    asked.start()
+    with pytest.raises(comfyui_service.ComfyUIRunStopped):
+        comfyui_service._wait_for_comfyui_outputs(
+            live.origin, "job-1", ["9"], timeout_s=60.0, poll_s=0.01
+        )
+    asked.join()
+    assert comfy_cloud.going("job-2")
 
 
 @pytest.mark.parametrize("status", [*sorted(comfy_cloud._JOB_ENDED), None, [], ""])
@@ -641,7 +675,6 @@ def lora(cloud, tmp_path, monkeypatch):
         comfy_cloud_uploads, "_shelf_file", lambda _hub, _sha: (str(path), path.name)
     )
     monkeypatch.setattr(comfy_cloud_uploads, "_uploads", {})
-    monkeypatch.setattr(comfy_cloud, "POLL_S", 0.01)
     cloud.answers[("POST", "/api/assets/uploads")] = (
         200,
         {

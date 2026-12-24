@@ -1598,6 +1598,15 @@ def _wait_for_comfyui_outputs(
             raise RuntimeError(error_text)
         if gone:
             if not _extract_history_entry(history_payload, prompt_id):
+                if comfy_cloud.is_cloud(base_url):
+                    said = (
+                        "Comfy Cloud no longer says how this run is going. It may "
+                        "still go on there and cost credits: look on the Comfy "
+                        "Cloud page."
+                    )
+                    if comfy_cloud.stop_asked(prompt_id):
+                        raise ComfyUIRunStopped(said)
+                    raise RuntimeError(said)
                 raise ComfyUIRunStopped(
                     "ComfyUI no longer has this run: it was taken off the "
                     "queue, or ComfyUI restarted"

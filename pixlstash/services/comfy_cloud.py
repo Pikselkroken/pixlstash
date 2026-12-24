@@ -80,6 +80,14 @@ _KEY_RE = re.compile(r"[!-~]{8,512}")
 
 _JOB_GOING = {"queued", "running", "canceling"}
 _JOB_ENDED = {"succeeded", "failed", "canceled", "expired"}
+# A state neither of them names may be an ending as well, so a run is not
+# followed through one for ever.
+UNKNOWN_STATE_LIMIT_S = 1800.0
+# By job: the unknown state it was last seen in and since when, and the jobs
+# the owner asked to stop. Dropped as the job ends in a state known here; one
+# that never does leaves its id until a restart.
+_unknown_states: dict[str, tuple[str, float]] = {}
+_stop_asked: set[str] = set()
 
 _key_path: Optional[str] = None
 _key_lock = threading.Lock()
@@ -766,6 +774,22 @@ def _failure(job: dict) -> tuple[str, list]:
     ]
 
 
+def _unknown_since(job_id: str, status) -> float:
+    """When the job was first seen in a state not known here; logged once for
+    each state, as a run is polled every few seconds."""
+    said = _quoted(str(status), read_key()) or "(not shown)"
+    seen, since = _unknown_states.get(job_id, (None, time.monotonic()))
+    if seen != said:
+        logger.warning("Comfy Cloud job %s is in an unknown state: %r", job_id, said)
+        _unknown_states[job_id] = (said, since)
+    return since
+
+
+def stop_asked(job_id: str) -> bool:
+    """Whether the owner asked for this job to be stopped."""
+    return job_id in _stop_asked
+
+
 def history(job_id: str) -> tuple[dict, dict]:
     """``(history, job)``: the job as ``GET /history/{id}`` would tell it, empty
     while it goes on, and the job as Cloud has it.
@@ -779,6 +803,7 @@ def history(job_id: str) -> tuple[dict, dict]:
         raise _as_http(exc) from exc
     status = job.get("status")
     if status in _JOB_GOING:
+        _unknown_states.pop(job_id, None)
         return {}, job
     if status == "succeeded":
         said, messages = "success", []
@@ -786,12 +811,10 @@ def history(job_id: str) -> tuple[dict, dict]:
         said, messages = _failure(job)
     else:
         # A state from a newer Cloud: neither an ending nor a run to give up on.
-        logger.warning(
-            "Comfy Cloud job %s is in an unknown state: %r",
-            job_id,
-            _quoted(str(status), read_key()),
-        )
+        _unknown_since(job_id, status)
         return {}, job
+    _unknown_states.pop(job_id, None)
+    _stop_asked.discard(job_id)
     outputs: dict[str, dict] = {}
     for output in job.get("outputs") or []:
         if not isinstance(output, dict) or output.get("type") not in {"image", "video"}:
@@ -810,12 +833,20 @@ def history(job_id: str) -> tuple[dict, dict]:
 
 
 def going(job_id: str) -> bool:
-    """Whether the job has still to end; True when Cloud cannot be asked, and in
-    a state from a newer Cloud, as `history` has it."""
+    """Whether the job has still to end; True when Cloud cannot be asked.
+
+    A state from a newer Cloud counts as going, as `history` has it, but not
+    once the owner has asked for a stop or past ``UNKNOWN_STATE_LIMIT_S``.
+    """
     try:
         status = _job(job_id).get("status")
         # No state at all is not one from a newer Cloud.
-        return isinstance(status, str) and bool(status) and status not in _JOB_ENDED
+        if not isinstance(status, str) or not status or status in _JOB_ENDED:
+            return False
+        if status in _JOB_GOING:
+            return True
+        waited = time.monotonic() - _unknown_since(job_id, status)
+        return not stop_asked(job_id) and waited < UNKNOWN_STATE_LIMIT_S
     except CloudRefused as exc:
         if exc.status == 404:
             return False
@@ -840,6 +871,7 @@ def progress(job: dict) -> tuple[bool, Optional[float]]:
 def cancel(job_id: str) -> bool:
     """Ask Cloud to stop this one job; whether it took the request. Never
     ``/api/interrupt``, which stops everything the account runs."""
+    _stop_asked.add(job_id)
     try:
         _call(
             "POST",
