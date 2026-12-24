@@ -617,22 +617,24 @@ def _measure_direct(args, model_name: str, variant: str) -> dict:
     data["slowest_part_load_s"] = round(max(loads), 2)
     largest = max(group, key=size)
     data["largest_part_mb"] = round(size(largest) / 2**20, 1)
-    descriptions = [
-        f for f in largest.parent.rglob("*.mlmodel") if not f.is_relative_to(largest)
-    ]
-    if not descriptions:
-        data["skipped_calls"] = "no model description beside the compiled model"
+    # The inputs are in the signature of the compiled program's main
+    # function: "func main<ios15>(tensor<fp32, [1, 3, 576, 576]> x, ...)".
+    program = largest / "model.mil"
+    signature = re.search(
+        r"func main<[^>]*>\((.*?)\)\s*[\[{]", program.read_text(), re.S
+    )
+    if signature is None:
+        data["skipped_calls"] = "no main function in the compiled program"
         data["mb_peak"] = _memory()["peak_footprint_mb"]
         return data
-    spec = ct.utils.load_spec(str(descriptions[0]))
-    kinds = ct.proto.FeatureTypes_pb2.ArrayFeatureType.ArrayDataType
-    dtypes = {"FLOAT32": np.float32, "FLOAT16": np.float16, "INT32": np.int32}
+    dtypes = {"fp32": np.float32, "fp16": np.float16, "int32": np.int32}
     rng = np.random.default_rng(0)
     inputs = {}
-    for feature in spec.description.input:
-        array = feature.type.multiArrayType
-        dtype = dtypes.get(kinds.Name(array.dataType), np.float32)
-        inputs[feature.name] = rng.standard_normal(list(array.shape)).astype(dtype)
+    for dtype, shape, name in re.findall(
+        r"tensor<(\w+), \[([\d, ]*)\]> (\w+)", signature.group(1)
+    ):
+        dims = [int(d) for d in shape.split(",") if d.strip()]
+        inputs[name] = rng.standard_normal(dims).astype(dtypes.get(dtype, np.float32))
     for key in ("first_ms", "second_ms"):
         started = time.perf_counter()
         models[largest].predict(inputs)
