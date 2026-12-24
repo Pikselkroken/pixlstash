@@ -1,0 +1,1 @@
+- Fixed: moving a stack of models on the Models page now moves every file in it. Before, only the cover file moved and the rest stayed in the old folder. Questions before forgetting models or clearing thumbnails now count every file too.

@@ -483,7 +483,7 @@ const countTitle = computed(() => {
  * pressing a button that would come back refused.
  */
 const forgettable = computed(() =>
-  store.selectedRows.filter(
+  store.selectedModels.filter(
     (row) => row.locState === "missing" || row.locState === "forgotten",
   ),
 );
@@ -501,7 +501,7 @@ const iconTitle = computed(() =>
 );
 
 const withIcons = computed(() =>
-  store.selectedRows.filter((row) => row.icon_sha256),
+  store.selectedModels.filter((row) => row.icon_sha256),
 );
 
 const clearIconTitle = computed(() =>
@@ -585,7 +585,7 @@ const forgetTitle = computed(() => {
   if (!forgettable.value.length) {
     return "Only models whose files are gone can be removed from the shelf";
   }
-  if (forgettable.value.length === store.selectedRows.length) {
+  if (forgettable.value.length === store.selectedModels.length) {
     return "Forget these models and everything recorded about them";
   }
   return `Forget the ${forgettable.value.length} whose files are gone`;
