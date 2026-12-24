@@ -1408,6 +1408,26 @@ describe("the receipt's second sentence", () => {
     await store.refresh();
     expect(store.receipt.note).toBe("");
   });
+
+  // A rotate of a large selection is several requests under one batch. A
+  // picture event from an early request can narrate the batch before the last
+  // request has answered, so the note arrives for a pill already up.
+  it("reaches a pill its batch already raised", async () => {
+    const ROTATE = { op_type: "pictures.rotate", batch_id: "cli-rot" };
+    const store = await primed([op()]);
+    serve([op({ ...ROTATE, id: 2 }), op()]);
+    await store.refresh();
+    expect(store.receipt.note).toBe("");
+
+    store.noteNextReceipt("pictures.rotate", "3 left as they are.", "cli-rot");
+    await store.refresh();
+    expect(store.receipt.note).toBe("3 left as they are.");
+
+    // A later request of the same batch grows the pill and keeps the note.
+    serve([op({ ...ROTATE, id: 3 }), op({ ...ROTATE, id: 2 }), op()]);
+    await store.refresh();
+    expect(store.receipt.note).toBe("3 left as they are.");
+  });
 });
 
 describe("useOperationStore - an undo that is not the newest step", () => {
