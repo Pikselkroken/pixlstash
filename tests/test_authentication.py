@@ -1,15 +1,18 @@
 import ipaddress
 import logging
+import sqlite3
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from pixlstash import auth as auth_module
 from pixlstash.auth import _MAX_LOGIN_SOURCES
@@ -834,24 +837,34 @@ def test_owner_with_only_a_username_sets_the_password_for_it(server, monkeypatch
     assert _stored_credentials(server)[1]
 
 
-@pytest.mark.parametrize("password_first", [False, True])
+@pytest.mark.parametrize(
+    "password_first, new_name, new_hash",
+    [
+        pytest.param(False, "winner", "test-newer-hash", id="empty-account-claimed"),
+        pytest.param(True, None, "test-newer-hash", id="password-replaced"),
+        pytest.param(True, "winner", None, id="username-stored"),
+    ],
+)
 def test_a_change_made_while_a_claim_is_checked_is_kept(
-    server, monkeypatch, password_first
+    server, monkeypatch, password_first, new_name, new_hash
 ):
     """The row is written only if it is still the one the claim was checked on.
 
-    Without a password set, another client claims the account meanwhile. With
-    one set, the password is replaced after the old one was verified.
+    Another client claims the empty account meanwhile, replaces the password
+    after the old one was verified, or stores its own username with the same
+    password.
     """
+    stored_hash = None
     if password_first:
-        _set_first_password(server, monkeypatch, "test-first-password")
+        stored_hash = _set_first_password(server, monkeypatch, "test-first-password")
     real_bcrypt = auth_module.bcrypt
 
     def _change_the_row_then(work):
         def _run(*args):
-            if not password_first:
-                server.auth.set_username("winner")
-            server.auth.set_password_hash("test-newer-hash")
+            if new_name:
+                server.auth.set_username(new_name)
+            if new_hash:
+                server.auth.set_password_hash(new_hash)
             return work(*args)
 
         return _run
@@ -868,8 +881,43 @@ def test_a_change_made_while_a_claim_is_checked_is_kept(
     response = _login(server, monkeypatch, "127.0.0.1", "loser", "test-first-password")
     assert response.status_code == 401
     assert "session_id" not in response.cookies
-    winner = None if password_first else "winner"
-    assert _stored_credentials(server) == (winner, "test-newer-hash")
+    assert _stored_credentials(server) == (new_name, new_hash or stored_hash)
+
+
+def test_two_claims_at_once_have_one_winner(server, monkeypatch):
+    """A claim cannot land between another claim's last read and its write.
+
+    The hub runs every login in its own thread, so nothing but the database
+    lock keeps the second claim out of that gap.
+    """
+    rival_won = []
+
+    def _rival_claims(_conn, _cursor, statement, *_rest):
+        if rival_won or not statement.startswith("UPDATE user "):
+            return
+        # No wait for the lock: the claim that holds it runs in this thread.
+        with closing(sqlite3.connect(server.hub_engine.path, timeout=0)) as rival:
+            try:
+                with rival:
+                    rival.execute(
+                        "UPDATE user SET username = 'rival', "
+                        "password_hash = 'test-rival-hash'"
+                    )
+                rival_won.append(True)
+            except sqlite3.OperationalError as exc:
+                assert "locked" in str(exc)
+                rival_won.append(False)
+
+    engine = server.hub_engine.engine
+    event.listen(engine, "before_cursor_execute", _rival_claims)
+    try:
+        response = _login(server, monkeypatch, "127.0.0.1", "first", "test-password")
+    finally:
+        event.remove(engine, "before_cursor_execute", _rival_claims)
+
+    first_won = response.status_code == 200
+    assert rival_won == [not first_won]
+    assert _stored_credentials(server)[0] == ("first" if first_won else "rival")
 
 
 def test_a_refused_password_change_does_not_echo_the_passwords_sent(server):

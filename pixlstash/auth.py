@@ -2007,12 +2007,16 @@ class AuthService:
             hashed_password = bcrypt.hash(password)
 
         def set_credentials(session: Session):
+            # The hub runs this in the caller's thread, and SQLite takes no
+            # lock for a read. Taking the write lock first makes the compare
+            # and the write one step: a second claim waits here, then reads
+            # what the first one stored.
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             db_user = session.exec(select(User)).first()
             if db_user is None:
                 db_user = User(max_vram_gb=default_max_vram_gb())
-            # Compared INSIDE the transaction: of two concurrent claims the
-            # first commit wins, and a password changed since the check above
-            # has not been proven.
+            # Another claim was first, or the password changed since the check
+            # above and has not been proven.
             if (db_user.username, db_user.password_hash) != checked:
                 return None
             db_user.username = username
