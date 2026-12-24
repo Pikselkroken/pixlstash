@@ -415,7 +415,7 @@
     v-if="saveOpen"
     :workflow-id="recipe?.workflowId || ''"
     :prompt="recipe?.positive_prompt || ''"
-    :negative="recipe?.negativePrompt || ''"
+    :negative="recipe?.negativePrompt || null"
     :loras="saveLoras"
     :seed="recipe?.seedText || ''"
     :settings-aside="settingsAside"
