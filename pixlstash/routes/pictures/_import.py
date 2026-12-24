@@ -62,6 +62,7 @@ from pixlstash.db_models.picture_set import PictureSet
 from pixlstash.db_models.project import Project
 from pixlstash.services.set_lock_service import locked_picture_ids, locked_set_ids
 from pixlstash.services.library_settings_service import caption_read_plan
+from pixlstash.utils.caption_file_utils import _decode_caption
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
@@ -605,7 +606,7 @@ def register_routes(router, server):
                                 if inner_ext in allowed_caption_exts:
                                     sidecar_text_by_key.setdefault(
                                         sidecar_key,
-                                        data.decode("utf-8", errors="ignore"),
+                                        _decode_caption(data, info.filename),
                                     )
                                     continue
                                 uploaded_files.append((data, inner_ext, base_name))
@@ -638,7 +639,7 @@ def register_routes(router, server):
                     if ext in allowed_caption_exts:
                         sidecar_text_by_key.setdefault(
                             ("", _normalise_sidecar_stem(upload.filename)),
-                            contents.decode("utf-8", errors="ignore"),
+                            _decode_caption(contents, upload.filename),
                         )
                         continue
                     if ext not in STAGING_ALLOWED_MEDIA_EXTS:
@@ -1692,7 +1693,7 @@ def register_routes(router, server):
                                     _zip_member_folder(current_folder, info.filename),
                                     _normalise_sidecar_stem(base_name),
                                 ),
-                                data.decode("utf-8", errors="ignore"),
+                                _decode_caption(data, info.filename),
                             )
                         continue
                     if _stage_media_bytes(data, inner_ext, info.filename):
@@ -1743,7 +1744,7 @@ def register_routes(router, server):
                     raw = await upload.read()
                     sidecar_text_by_key.setdefault(
                         (current_folder, _normalise_sidecar_stem(upload.filename)),
-                        raw.decode("utf-8", errors="ignore"),
+                        _decode_caption(raw, upload.filename),
                     )
                     received.append(upload.filename)
                 except Exception as exc:

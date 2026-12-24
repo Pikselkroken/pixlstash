@@ -1887,12 +1887,16 @@ class ReferenceFolderScanTask(BaseTask):
         Returns:
             An unsaved Picture instance ready for insertion.
         """
-        with open(file_path, "rb") as fh:
-            image_bytes = fh.read()
-
-        created_at = ImageUtils.extract_created_at_from_metadata(
-            image_bytes, fallback_file_path=file_path
-        )
+        if VideoUtils.is_video_file(file_path):
+            created_at = VideoUtils.extract_created_at_from_file(
+                file_path
+            ) or datetime.fromtimestamp(os.path.getmtime(file_path), tz=timezone.utc)
+        else:
+            with open(file_path, "rb") as fh:
+                image_bytes = fh.read()
+            created_at = ImageUtils.extract_created_at_from_metadata(
+                image_bytes, fallback_file_path=file_path
+            )
 
         width = height = None
         img_format = None
