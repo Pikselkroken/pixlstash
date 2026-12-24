@@ -72,6 +72,13 @@ describe("the remove-metadata box", () => {
     expect(stripBox(next).attributes("aria-checked")).toBe("false");
   });
 
+  it("is offered for a TIFF, which is sent as a PNG without metadata", async () => {
+    const wrapper = await dialog({ resourceFormat: "TIF" });
+    expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");
+    expect(wrapper.text()).not.toMatch(/exactly as stored/);
+    expect((await create(wrapper)).strip_metadata).toBe(true);
+  });
+
   it("is greyed and off for a video, which is sent as stored", async () => {
     const wrapper = await dialog({ resourceFormat: "mp4" });
     expect(stripBox(wrapper).attributes("disabled")).toBeDefined();

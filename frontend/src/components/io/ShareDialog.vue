@@ -39,8 +39,11 @@ function rememberedStrip() {
   }
 }
 // Formats the server can clean without touching the pixels. A HEIC/HEIF goes
-// out as a JPEG, which it can. Anything else (a video, a GIF) goes as stored.
-const STRIPPABLE_FORMATS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'])
+// out as a JPEG and a TIFF as a PNG, which it can. Anything else (a video, a
+// GIF) goes as stored.
+const STRIPPABLE_FORMATS = new Set([
+  'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'tif', 'tiff',
+])
 const canStrip = computed(
   () => !props.resourceFormat || STRIPPABLE_FORMATS.has(props.resourceFormat.toLowerCase()),
 )

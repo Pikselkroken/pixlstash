@@ -71,12 +71,9 @@ BROWSER_TRANSCODED_FORMATS = {
 #: Transcoded formats whose download (``original=1``) stays in the stored
 #: format when it has to be encoded again for a watermark or a turn. Pillow
 #: writes a TIFF, so the saved file matches its ``.tiff`` name. A HEIC
-#: download keeps the JPEG render, as before TIFF was transcoded.
+#: download keeps the JPEG render, as before TIFF was transcoded. A link that
+#: strips metadata never gets a TIFF: only the PNG can be stripped.
 DOWNLOAD_KEEPS_FORMAT = {"tiff", "tif"}
-
-#: Modes Pillow saves as PNG as they are. Any other (a CMYK or YCbCr TIFF, say)
-#: is converted to RGB, or RGBA when it has alpha.
-PNG_WRITABLE_MODES = {"1", "L", "LA", "I;16", "I;16B", "P", "RGB", "RGBA"}
 
 #: Added to the ETag of a response sent without its metadata, so a browser that
 #: holds the same file as stored cannot be told 304 when the owner changes the
@@ -176,9 +173,8 @@ def derived_render(
             save_kwargs = {"quality": 92}
         else:
             save_kwargs = {}
-            if out_fmt.upper() == "PNG" and pil_img.mode not in PNG_WRITABLE_MODES:
-                has_alpha = "A" in pil_img.getbands()
-                pil_img = pil_img.convert("RGBA" if has_alpha else "RGB")
+            if out_fmt.upper() == "PNG":
+                pil_img = ImageUtils.png_writable(pil_img)
             if out_fmt.upper() == "PNG" and png_text:
                 png_info = PngInfo()
                 for text_key, text_value in png_text.items():
@@ -453,12 +449,14 @@ def register_routes(router, server):
         # and the media type of a cache hit is taken from it.
         # A download (`original=1`) gets the stored bytes only when they can go
         # out as stored. A watermark, a turn or a metadata strip needs a
-        # re-encode. A TIFF download stays a TIFF through it (its strip is a
-        # no-op, as the share dialog says). Pillow cannot strip a HEIC, so a
-        # HEIC download that needs one keeps the JPEG browser render.
+        # re-encode. A TIFF download stays a TIFF through a watermark or a turn.
+        # Neither a TIFF nor a HEIC can be stripped as it is, so a download
+        # that needs that, and any re-encoded HEIC, is the browser render.
         orientation = int(getattr(pic, "orientation", None) or 1)
         as_stored = original and not (apply_wm or strip or orientation != 1)
-        keeps_format = as_stored or (original and fmt_lower in DOWNLOAD_KEEPS_FORMAT)
+        keeps_format = as_stored or (
+            original and not strip and fmt_lower in DOWNLOAD_KEEPS_FORMAT
+        )
         transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS and not keeps_format
 
         # Does this response have to arrive already turned?

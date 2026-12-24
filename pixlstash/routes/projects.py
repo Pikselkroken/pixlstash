@@ -1030,7 +1030,9 @@ def create_router(server) -> APIRouter:
             # A share link that removes metadata (#3143) holds its export to
             # the same. Wrapped first, so a watermarked render is stripped too.
             if token_scope is not None and token_scope.strip_metadata:
-                pictures_sink = _StripGenerationDataSink(pictures_sink)
+                pictures_sink = _StripGenerationDataSink(
+                    pictures_sink, tiff_as_png=True
+                )
             if watermark_required:
                 pictures_sink = _WatermarkSink(pictures_sink, watermark_bytes)
             # project.json

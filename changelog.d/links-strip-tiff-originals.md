@@ -1,0 +1,4 @@
+- A share link that removes metadata now always sends a TIFF picture as a PNG without its metadata
+- The share dialog can now remove the metadata of a single TIFF picture
+- Saving a HEIC or TIFF picture that a link sends as a JPEG or PNG now gives the file the matching ending
+- The box file next to a picture in an export now names the picture as it is called in the ZIP, also when a watermark or a share link changed its format

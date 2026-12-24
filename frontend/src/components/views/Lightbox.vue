@@ -8800,13 +8800,29 @@ async function fetchOriginalMedia(info) {
   });
 }
 
+/** The formats the server can send as a JPEG or a PNG; see `savedMediaInfo`. */
+const RE_ENCODED_FORMATS = new Set(["heic", "heif", "tif", "tiff"]);
+
+/**
+ * *info* with the format and file name to save *blob* under. The server can
+ * send a HEIC as a JPEG and a TIFF as a PNG (a share link that removes
+ * metadata does), so both follow what came.
+ */
+function savedMediaInfo(info, blob) {
+  const format = { "image/jpeg": "jpg", "image/png": "png" }[blob.type];
+  if (!format || blob.type === mediaMimeType(info)) return info;
+  const filename = `${info.filename.replace(/\.[^.]*$/, "")}.${format}`;
+  return { ...info, format, filename };
+}
+
 async function saveMedia(target = null) {
   const info = mediaActionInfo(target);
   if (!info) return false;
   try {
     const blob = await fetchOriginalMedia(info);
-    triggerMediaDownload(blob, info.filename);
-    noticeStore.success(`Download started for ${info.filename}.`, {
+    const { filename } = savedMediaInfo(info, blob);
+    triggerMediaDownload(blob, filename);
+    noticeStore.success(`Download started for ${filename}.`, {
       key: "save-lightbox-media",
     });
     return true;
@@ -8827,7 +8843,8 @@ async function savePictures(rows) {
   let saved = 0;
   for (const info of infos) {
     try {
-      triggerMediaDownload(await fetchOriginalMedia(info), info.filename);
+      const blob = await fetchOriginalMedia(info);
+      triggerMediaDownload(blob, savedMediaInfo(info, blob).filename);
       saved += 1;
     } catch (err) {
       console.error("Failed to save a picture from the filmstrip", info.id, err);
@@ -8868,11 +8885,18 @@ function savePickerOptions(info) {
 }
 
 async function saveMediaAs(target = null) {
-  const info = mediaActionInfo(target);
+  let info = mediaActionInfo(target);
   if (!info) return false;
   const desktop = window.pixlstashDesktop;
   let pickerOpened = false;
+  let blob = null;
   try {
+    // Fetched before the dialog opens, which then offers the name and type of
+    // what came.
+    if (RE_ENCODED_FORMATS.has(info.format)) {
+      blob = await fetchOriginalMedia(info);
+      info = savedMediaInfo(info, blob);
+    }
     if (desktop?.beginMediaSaveAs && desktop?.completeMediaSaveAs) {
       const choice = await desktop.beginMediaSaveAs(info.filename);
       if (choice?.canceled) return false;
@@ -8881,7 +8905,7 @@ async function saveMediaAs(target = null) {
           "The desktop save dialog did not return a save request.",
         );
       try {
-        const blob = await fetchOriginalMedia(info);
+        blob ??= await fetchOriginalMedia(info);
         const result = await desktop.completeMediaSaveAs(
           choice.saveId,
           await blob.arrayBuffer(),
@@ -8898,13 +8922,17 @@ async function saveMediaAs(target = null) {
       return true;
     }
 
-    if (typeof window.showSaveFilePicker === "function") {
-      // The picker must be opened before the media fetch: the web API requires
-      // transient user activation, while the later writable stream does not.
+    // The picker must be opened before a long media fetch: the web API requires
+    // transient user activation, while the later writable stream does not. When
+    // the fetch above outlasted it, our own dialog asks for the name.
+    if (
+      typeof window.showSaveFilePicker === "function" &&
+      navigator.userActivation?.isActive !== false
+    ) {
       const handle = await window.showSaveFilePicker(savePickerOptions(info));
       pickerOpened = true;
       const savedFilename = safeDownloadName(handle?.name, info.filename);
-      const blob = await fetchOriginalMedia(info);
+      blob ??= await fetchOriginalMedia(info);
       const writable = await handle.createWritable();
       await writable.write(blob);
       await writable.close();
@@ -8919,7 +8947,7 @@ async function saveMediaAs(target = null) {
     // A direct backend URL can override the anchor's download name through its
     // response headers (observed in Firefox). Reuse regular Save's authenticated
     // blob path so the filename chosen in our dialog remains authoritative.
-    const blob = await fetchOriginalMedia(info);
+    blob ??= await fetchOriginalMedia(info);
     triggerMediaDownload(blob, fallbackFilename);
     noticeStore.info(
       `Download started as ${fallbackFilename}. Your browser controls the download folder.`,

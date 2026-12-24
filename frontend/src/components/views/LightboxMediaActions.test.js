@@ -205,6 +205,20 @@ describe("Lightbox local media commands", () => {
     expect(document.querySelector("a")?.download).toBe("holiday.jpg");
   });
 
+  // A HEIC, or a TIFF through a link that removes metadata, comes as a render.
+  it("Save names a picture after the format the server sent it in", async () => {
+    const wrapper = await openLightbox();
+    const scan = { id: 7, format: "tif", original_file_name: "scan.v2.tif" };
+    for (const [type, name] of [
+      ["image/png", "scan.v2.png"],
+      ["image/tiff", "scan.v2.tif"],
+    ]) {
+      apiGet.mockResolvedValueOnce({ data: new Blob(["pixels"], { type }) });
+      expect(await wrapper.vm.saveMedia(scan)).toBe(true);
+      expect([...document.querySelectorAll("a[download]")].at(-1).download).toBe(name);
+    }
+  });
+
   it("reports regular Save download failures without claiming success", async () => {
     const wrapper = await openLightbox();
     apiGet.mockRejectedValueOnce(new Error("network unavailable"));
@@ -312,6 +326,83 @@ describe("Lightbox local media commands", () => {
     expect(noticeStore.notices.at(-1)?.text).toBe(
       "Saved renamed-in-chrome.jpg.",
     );
+  });
+
+  describe("Save As of a picture that can come in another format", () => {
+    const scan = { id: 7, format: "tif", original_file_name: "scan.tif" };
+    const serve = (type) =>
+      apiGet.mockResolvedValueOnce({ data: new Blob(["pixels"], { type }) });
+    const lastNotice = async () => {
+      const { useNoticeStore } = await import("../../stores/useNoticeStore");
+      return useNoticeStore().notices.at(-1)?.text;
+    };
+    const cases = [
+      ["image/png", "png"],
+      ["image/tiff", "tif"],
+    ];
+
+    it.each(cases)("offers the desktop dialog the name for %s", async (type, ending) => {
+      const beginMediaSaveAs = vi.fn(async () => ({ canceled: false, saveId: "save-1" }));
+      window.pixlstashDesktop = {
+        beginMediaSaveAs,
+        completeMediaSaveAs: vi.fn(async () => ({ saved: true })),
+      };
+      const wrapper = await openLightbox();
+      serve(type);
+      expect(await wrapper.vm.saveMediaAs(scan)).toBe(true);
+      expect(beginMediaSaveAs).toHaveBeenCalledWith(`scan.${ending}`);
+      expect(await lastNotice()).toBe(`Saved scan.${ending}.`);
+    });
+
+    it.each(cases)("offers the browser picker the name and type for %s", async (type, ending) => {
+      const write = vi.fn();
+      window.showSaveFilePicker = vi.fn(async () => ({
+        name: "my own name.tif",
+        createWritable: async () => ({ write, close: vi.fn() }),
+      }));
+      const wrapper = await openLightbox();
+      serve(type);
+      expect(await wrapper.vm.saveMediaAs(scan)).toBe(true);
+      expect(window.showSaveFilePicker).toHaveBeenCalledWith({
+        suggestedName: `scan.${ending}`,
+        types: [{ description: "Picture", accept: { [type]: [`.${ending}`] } }],
+      });
+      expect(write.mock.calls[0][0].type).toBe(type);
+      expect(await lastNotice()).toBe("Saved my own name.tif.");
+    });
+
+    // The browser refuses its picker once the click is too long ago.
+    it.each([
+      ["without a picker", false],
+      ["when the fetch outlasted the click", true],
+    ])("asks for the name itself %s", async (_when, hasPicker) => {
+      const picker = vi.fn();
+      if (hasPicker) {
+        window.showSaveFilePicker = picker;
+        Object.defineProperty(navigator, "userActivation", {
+          configurable: true,
+          value: { isActive: false },
+        });
+      }
+      try {
+        const wrapper = await openLightbox();
+        serve("image/png");
+        const result = wrapper.vm.saveMediaAs(scan);
+        await flush();
+        const input = document.querySelector("#lightbox-save-as-name");
+        expect(input?.value).toBe("scan");
+        input.value = "my own name";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        [...document.querySelectorAll("button")]
+          .find((button) => button.textContent.trim() === "Download")
+          .click();
+        expect(await result).toBe(true);
+        expect(document.querySelector("a[download]").download).toBe("my own name.png");
+        expect(picker).not.toHaveBeenCalled();
+      } finally {
+        delete navigator.userActivation;
+      }
+    });
   });
 
   it("falls back honestly to a named download when no save picker exists", async () => {
