@@ -15,7 +15,8 @@ but a root of its own: share copies are swept after 12 h, which would delete a
 file still open in an editor. A session lives 24 h after the last change to its
 folder or any file in it (a launch, an import, a save), and
 :func:`sweep_edit_sessions` removes older ones at start-up, after the
-start-up import, and before each new session.
+start-up import, and before each new session. One that still holds an edit not
+imported yet, such as one for a library that is not active, stays.
 
 **The edit is the person's work.** It is never imported half-written (a 2 s
 debounce, then a full decode), never imported twice (``seen`` holds the hash
@@ -135,8 +136,10 @@ def read_session(session_dir: str) -> dict | None:
     try:
         with open(path, encoding="utf-8") as handle:
             session = json.load(handle)
-        if not isinstance(session.get("picture_id"), int) or not isinstance(
-            session.get("seen"), dict
+        if (
+            not isinstance(session, dict)
+            or not isinstance(session.get("picture_id"), int)
+            or not isinstance(session.get("seen"), dict)
         ):
             raise ValueError("missing picture_id or seen")
         return session
@@ -242,14 +245,26 @@ def process_session(server, session_dir: str) -> list[int]:
         return created
 
 
+def _holds_unimported_edit(session_dir: str) -> bool:
+    """Whether *session_dir* holds an edit :func:`process_session` would import."""
+    session = read_session(session_dir)
+    if session is None:
+        return False
+    return any(
+        changed_file(os.path.join(session_dir, name), session["seen"].get(name))
+        for name in os.listdir(session_dir)
+    )
+
+
 def sweep_edit_sessions(
     root: str, max_age_seconds: float = EDIT_COPY_MAX_AGE_SECONDS
 ) -> int:
     """Remove sessions untouched for *max_age_seconds*; how many were removed.
 
     Untouched means the folder and every file in it: a save over the copy
-    changes the file's time, not the folder's, and an edit not yet imported
-    (the server was down, another library was active) must survive.
+    changes the file's time, not the folder's. An edit not imported yet
+    (another library was active, the import failed) is the only copy of the
+    person's work, so its session is kept however old it is.
 
     Never raises on a filesystem error: it runs at start-up and before each
     new session, and a cleanup that cannot finish is logged and retried then.
@@ -275,6 +290,13 @@ def sweep_edit_sessions(
                 ]
             )
             if newest >= cutoff:
+                continue
+            if _holds_unimported_edit(entry.path):
+                logger.info(
+                    "Kept edit copy session %s past its age: it holds an edit "
+                    "that is not imported yet.",
+                    entry.path,
+                )
                 continue
             shutil.rmtree(entry.path)
             removed += 1

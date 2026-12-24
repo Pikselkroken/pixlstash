@@ -63,7 +63,10 @@ from pixlstash.server import Server
 from pixlstash.services import operation_log_service
 from pixlstash.tasks import TaskType
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.image_processing.orientation import read_orientation
+from pixlstash.utils.image_processing.orientation import (
+    read_orientation,
+    write_orientation,
+)
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from tests.utils import (
     closure_vars,
@@ -467,6 +470,36 @@ def test_undo_restores_the_boxes_without_ever_recording_them(client, server):
     assert _face_detail_bbox(server, face_id) == detail_bbox
     assert _detection_bbox(server, detection_id) == detection_bbox
     assert read_orientation(_file_path(server, picture_id)) == 1
+
+
+def test_old_segment_boxes_are_turned_with_the_first_orientation(client, server):
+    """A photo whose orientation was never read still has its Segment boxes in
+    the file's own frame. Rotate reads it first, so it turns them first too, and
+    undo goes back to the boxes as shown."""
+    picture_id = _upload(client)
+    path = _file_path(server, picture_id)
+    row = _picture_row(server, picture_id)
+    width, height = row["width"], row["height"]
+    write_orientation(path, 6)
+    detection_id = _seed_detection(server, picture_id, [0, 0, 8, 4])
+
+    def _clear(session):
+        picture = session.get(Picture, picture_id)
+        picture.orientation = None
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_clear)
+
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    assert _detection_bbox(server, detection_id) == [
+        width - 8,
+        height - 4,
+        width,
+        height,
+    ]
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _detection_bbox(server, detection_id) == [height - 4, 0, height, 8]
 
 
 def test_detail_face_reads_the_turned_box_without_detecting(

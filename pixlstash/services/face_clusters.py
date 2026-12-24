@@ -490,6 +490,27 @@ def model_pack_of(vault) -> str | None:
     )
 
 
+def comparable_faces(faces: list, model_pack: str | None) -> list:
+    """The faces among *faces* whose embeddings compare with *model_pack*'s.
+
+    Embeddings of two InsightFace packs are not comparable. Faces without
+    features never count (extraction sentinels and drawn faces record a pack
+    too). The embedded faces of *model_pack* are kept; when no embedded face
+    records a pack, all of them are kept as one pack, with a warning;
+    otherwise none are.
+    """
+    embedded = [face for face in faces if face.features]
+    same = [face for face in embedded if face.model_pack == model_pack]
+    if same or any(face.model_pack is not None for face in embedded):
+        return same
+    if embedded:
+        logger.warning(
+            "%d face embedding(s) record no model pack; comparing them as one pack",
+            len(embedded),
+        )
+    return embedded
+
+
 def reference_first(
     clusters: list[Cluster], reference: list[int]
 ) -> tuple[list[int], int | None, list[float]]:
@@ -586,10 +607,11 @@ def most_central(rows: list, vector_of) -> list:
 
 
 def reference_cluster_faces(
-    session: Session, character_id: int, max_refs: int
+    session: Session, character_id: int, max_refs: int, model_pack: str | None = None
 ) -> list[Face]:
     """The person's faces on their reference cluster, most central first.
 
+    With *model_pack*, only :func:`comparable_faces` are ranked and capped.
     Empty when the person has no reference cluster (or none of it is left).
     """
     ids = reference_cluster_ids(session, character_id)
@@ -604,6 +626,8 @@ def reference_cluster_faces(
         )
         .order_by(Face.picture_id, Face.id)
     ).all()
+    if model_pack:
+        faces = comparable_faces(faces, model_pack)
     # The first usable face of each picture, as person_faces takes it.
     first = {}
     for face in faces:
