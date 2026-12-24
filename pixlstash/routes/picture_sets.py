@@ -1171,9 +1171,10 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        # 20: a share link's collage leaves out a picture whose links lead outside
-        # the library.
-        thumbnail_cache_version = 20
+        # 24: a transparent picture is laid over white. (22 is the 16-bit grey
+        # fix's, #3924, and 23 the CMYK fix's, #4252; 20 left a picture whose
+        # links lead outside the library out of a share link's collage.)
+        thumbnail_cache_version = 24
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
