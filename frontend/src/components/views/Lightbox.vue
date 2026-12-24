@@ -9054,13 +9054,22 @@ function canvasToBlob(canvas, type) {
  * reads it from the original at the video's current time, as a JPEG dated
  * like the video, in this video's stack. The plugin counts that time from the
  * clip's first frame, so the time sent is from `videoOrigin`; without it the
- * frame on screen cannot be named, and nothing is extracted.
+ * frame on screen cannot be named, and nothing is extracted. A browser that
+ * never reports a frame's time counts from 0, where most clips start.
  */
 function extractFrame(target = null) {
   const info = mediaActionInfo(target);
   if (info?.mediaKind !== "video") return;
   if (String(info.id) !== String(image.value?.id)) return;
-  if (videoOrigin.value === null) {
+  const video = videoRef.value;
+  let origin = videoOrigin.value;
+  if (origin === null && video && !("requestVideoFrameCallback" in video)) {
+    console.warn(
+      "Extract frame: this browser cannot report a video frame's time, so the clip is taken to start at 0 s; if it starts later, a later frame is extracted",
+    );
+    origin = 0;
+  }
+  if (origin === null) {
     console.warn(
       "Extract frame: the video's first frame time is not known, so the frame on screen cannot be named",
     );
@@ -9070,7 +9079,7 @@ function extractFrame(target = null) {
     );
     return;
   }
-  const time = Math.max(0, (videoRef.value?.currentTime || 0) - videoOrigin.value);
+  const time = Math.max(0, (video?.currentTime || 0) - origin);
   emit("run-plugin", {
     pluginName: "extract_frame",
     pictureIds: [info.id],

@@ -451,6 +451,25 @@ describe("Lightbox Extract frame", () => {
     expect(payload.parameters.time).toBeCloseTo(1.5);
   });
 
+  it("counts from 0 in a browser that cannot report a frame's time, and logs it", async () => {
+    delete HTMLVideoElement.prototype.requestVideoFrameCallback;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { wrapper, video } = await openClip();
+      showing(video, 2);
+      wrapper.vm.extractFrame({ id: 7, format: "mp4" });
+
+      const [payload] = wrapper.emitted("run-plugin").at(-1);
+      expect(payload.pluginName).toBe("extract_frame");
+      expect(payload.parameters.time).toBe(2);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("the clip is taken to start at 0 s"),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("extracts nothing before the clip has shown its first frame, and says so", async () => {
     const { useNoticeStore } = await import("../../stores/useNoticeStore");
     const noticeStore = useNoticeStore();
