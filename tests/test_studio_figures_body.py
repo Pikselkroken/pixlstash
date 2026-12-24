@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 from PIL import Image
@@ -206,6 +207,25 @@ def test_hair_style_rules(hair, kind, side, crown):
     assert style["crown_cm"] == pytest.approx(crown)
 
 
+def test_the_gender_vote_is_the_person_s_own_face_in_a_group_picture(
+    monkeypatch, tmp_path: Path
+):
+    """Someone else's bigger face is on the left; the person's stored face box
+    says theirs is the small one on the right."""
+    path = tmp_path / "group.png"
+    cv2.imwrite(str(path), np.zeros((600, 1000, 3), np.uint8))
+    faces = [
+        SimpleNamespace(bbox=np.array([100.0, 100.0, 300.0, 300.0]), sex="M", age=40),
+        SimpleNamespace(bbox=np.array([800.0, 200.0, 860.0, 260.0]), sex="F", age=30),
+    ]
+    monkeypatch.setattr(F, "_face_app", lambda: SimpleNamespace(get=lambda im: faces))
+    boxes = {path: [[768.0, 128.0, 896.0, 320.0]]}
+    assert F._gender_votes([path], boxes) == [("f", 30)]
+    assert F._gender_votes([path], {}) == [("m", 40)]
+    # Their face was not detected (a box drawn by hand): no vote, not a neighbour's.
+    assert F._gender_votes([path], {path: [[384.0, 384.0, 512.0, 512.0]]}) == []
+
+
 def test_unique_refs_drops_a_repeated_path_and_refuses_two_names_alike(tmp_path: Path):
     a = tmp_path / "a" / "ann_ref.png"
     b = tmp_path / "b" / "ann_ref.png"
@@ -382,5 +402,5 @@ def test_the_gender_check_reads_no_picture_past_pillows_limit(
 
     monkeypatch.setattr(F, "_face_app", lambda: SimpleNamespace(get=get))
 
-    assert F._gender_votes([small, large]) == []
+    assert F._gender_votes([small, large], {}) == []
     assert read == [((10, 10, 3), [0, 0, 255])]
