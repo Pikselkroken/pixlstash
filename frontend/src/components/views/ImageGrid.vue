@@ -3807,6 +3807,9 @@ async function removeFromGroup() {
       return;
     }
 
+    // Read once: another set can be opened while the stacks below are read.
+    const setId = selectionStore.selectedSet;
+
     // Build a fast lookup of id → grid image for stack info.
     const imageById = new Map(
       (allGridImages.value || [])
@@ -3873,25 +3876,28 @@ async function removeFromGroup() {
     }
 
     try {
-      // Remove from picture set (all affected IDs in parallel).
-      await Promise.all(
-        [...idsToRemoveFromSet].map((id) =>
-          removePictureFromSet(selectionStore.selectedSet, id).catch((err) => {
-            // Expected when the picture was not in the set (the selection can
-            // span sets); log rather than drop it so a real failure is visible.
-            console.debug(
-              `Could not remove picture ${id} from set ${selectionStore.selectedSet}`,
-              err,
-            );
-          }),
-        ),
+      // Remove from picture set (all affected IDs in parallel). A refusal waits
+      // for the others, so the refresh below reads what the server ended with.
+      const removalIds = [...idsToRemoveFromSet];
+      const removals = await Promise.allSettled(
+        removalIds.map((id) => removePictureFromSet(setId, id)),
+      );
+      const refused = removals.find((r) => r.status === "rejected");
+      const left = new Set(
+        removalIds
+          .filter((_, i) => removals[i].status === "fulfilled")
+          .map(String),
       );
 
-      // For expanded stacks: also remove the selected picture(s) from the
-      // stack itself so they become standalone images.
-      if (stackRemovalsForExpanded.size) {
+      // For expanded stacks: also remove the selected picture(s) that left the
+      // set from the stack itself, so they become standalone images. A refusal
+      // of another picture does not keep these in their stack.
+      const unstacks = [...stackRemovalsForExpanded.entries()]
+        .map(([stackId, ids]) => [stackId, ids.filter((id) => left.has(String(id)))])
+        .filter(([, ids]) => ids.length);
+      if (unstacks.length) {
         await Promise.all(
-          [...stackRemovalsForExpanded.entries()].map(([stackId, ids]) =>
+          unstacks.map(([stackId, ids]) =>
             removeStackMembers(stackId, ids).catch(
               (err) => {
                 console.error("Failed to remove from stack:", err);
@@ -3914,10 +3920,10 @@ async function removeFromGroup() {
       }
 
       // Optimistic grid update: remove everything that left the set.
-      const removedSet = new Set([...idsToRemoveFromSet].map(String));
       allGridImages.value = allGridImages.value.filter(
-        (img) => !removedSet.has(String(img?.id)),
+        (img) => !left.has(String(img?.id)),
       );
+      if (refused) throw refused.reason;
     } catch (err) {
       console.error("Failed to remove pictures from set", err);
       noticeStore.error(
@@ -8064,16 +8070,21 @@ function closeLightbox(returnToOrigin = true) {
     preserveScrollOnNextFetch.value = true;
     debouncedFetchAllGridImages();
   }
-  if (returnToOrigin) selectAndRevealPicture(lastShown);
+  // The lightbox's element, and the control in it that had focus, go with
+  // it, and the browser drops focus to <body>. It comes back to the grid: the
+  // revealed tile once it is in the render window, or else the cursor's tile.
+  const revealed = returnToOrigin && selectAndRevealPicture(lastShown);
+  if (!revealed) void focusGridIfDropped(cursorIdx.value);
 }
 
 /**
  * Back on the grid with the picture the lightbox ended on selected and in
  * view (#2163): the reader walked to it, so it is where they are. A member of
- * a stack folded here is shown by its stack's card.
+ * a stack folded here is shown by its stack's card, and its tile takes the
+ * focus the closed lightbox dropped. True when a card was found.
  */
 function selectAndRevealPicture(picture) {
-  if (picture?.id == null) return;
+  if (picture?.id == null) return false;
   const list = rawRows(allGridImages.value);
   let idx = list.findIndex((img) => String(img?.id) === String(picture.id));
   const stackId = getPictureStackId(picture);
@@ -8081,7 +8092,7 @@ function selectAndRevealPicture(picture) {
     idx = list.findIndex((img) => getPictureStackId(img) === stackId);
   }
   const card = list[idx];
-  if (!card?.id || isImageGhosted(card)) return;
+  if (!card?.id || isImageGhosted(card)) return false;
   selectedImageIds.value = [card.id];
   lastSelectedImageId.value = card.id;
   cursorIdx.value = idx;
@@ -8090,7 +8101,31 @@ function selectAndRevealPicture(picture) {
     // Move the render window and its thumbnail fetch now, rather than after
     // the scroll handler's debounce shows a screenful of blank tiles.
     recalculateVisibleRange();
+    // After the window moves, so the tile is rendered by the time it is asked.
+    void focusGridIfDropped(idx);
   });
+  return true;
+}
+
+/**
+ * Focus the tile at `index`, or the grid's tab stop when that tile is not
+ * rendered, but only when focus has nowhere else to be: on <body>, or on
+ * another tile of this grid. A sidebar entry the reader clicked to close the
+ * lightbox, or a dialog the close opened, keeps it.
+ */
+async function focusGridIfDropped(index) {
+  await nextTick();
+  const grid = gridContainer.value;
+  const active = document.activeElement;
+  const dropped =
+    !active ||
+    active === document.body ||
+    (grid?.contains(active) && active.classList.contains("image-card"));
+  if (!dropped) return;
+  const tile =
+    (index != null && imageCardRefs.get(Number(index))) ||
+    grid?.querySelector('.image-card[tabindex="0"]');
+  tile?.focus({ preventScroll: true });
 }
 
 // ============================================================

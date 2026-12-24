@@ -122,6 +122,48 @@ describe("SmartScoreSection: Penalised Tags edits", () => {
     expect(labels(wrapper)).toEqual(["test-a", "test-b", "test-x"]);
   });
 
+  it("a tag added after a failed read joins the stored list", async () => {
+    getUserConfig
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(config({ "test-a": 3 }, { hidden: ["test-h"] }));
+    patchUserConfig.mockResolvedValue({});
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const [penalised, hidden] = wrapper.findAllComponents(SettingsAddTagRow);
+    penalised.vm.$emit("update:modelValue", "test-x");
+    penalised.vm.$emit("add");
+    await flushPromises();
+    hidden.vm.$emit("update:modelValue", "test-y");
+    hidden.vm.$emit("add");
+    await flushPromises();
+
+    expect(patchUserConfig.mock.calls.map(([partial]) => partial)).toEqual([
+      { smart_score_penalised_tags: { "test-a": 3, "test-x": 3 } },
+      { hidden_tags: ["test-h", "test-y"] },
+    ]);
+  });
+
+  it("saves nothing, and keeps the typed tags, while the lists cannot be read", async () => {
+    getUserConfig.mockRejectedValue(new Error("offline"));
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const rows = wrapper.findAllComponents(SettingsAddTagRow);
+    for (const row of rows) {
+      row.vm.$emit("update:modelValue", "test-x");
+      row.vm.$emit("add");
+      await flushPromises();
+    }
+    expect(rows.map((row) => row.props("modelValue"))).toEqual([
+      "test-x",
+      "test-x",
+    ]);
+    expect(patchUserConfig).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("Failed to load smart score settings.");
+    expect(wrapper.text()).toContain("Failed to load the tag filter.");
+  });
+
   it("a removal still saving when the pane closes is read back on reopen", async () => {
     let stored = { "test-a": 3, "test-b": 4 };
     getUserConfig.mockImplementation(async () => config({ ...stored }));
