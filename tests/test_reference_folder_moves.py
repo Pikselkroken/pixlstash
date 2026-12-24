@@ -12,6 +12,7 @@ work onto another picture's file.
 """
 
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -812,9 +813,6 @@ def test_a_name_that_cannot_be_stored_is_left_out_of_the_scan(server, tmp_path, 
     renamed = _make_image(os.path.join(folder_dir, "renamed.png"), (10, 20, 30))
     _make_image(os.path.join(folder_dir, "sub", "deep", "moved.png"), (90, 5, 60), 9)
     _make_image(os.path.join(folder_dir, "sub", "both.png"), (30, 90, 220), 17)
-    gone = _make_image(
-        os.path.join(folder_dir, "plain", "gone.png"), (200, 100, 50), 30
-    )
     _run_scan(server, folder_id, folder_dir)
     before = {os.path.basename(p.file_path): p for p in _pictures(server, folder_dir)}
 
@@ -825,7 +823,6 @@ def test_a_name_that_cannot_be_stored_is_left_out_of_the_scan(server, tmp_path, 
         os.path.join(raw, b"\xe9t\xe9", b"both.png"),
         os.path.join(raw, b"\xe9t\xe9", b"b\xe9.png"),
     )
-    os.remove(gone)
     _make_image(os.path.join(folder_dir, "new.png"), (7, 200, 90))
     caplog.clear()
     _run_scan(server, folder_id, folder_dir)
@@ -840,6 +837,52 @@ def test_a_name_that_cannot_be_stored_is_left_out_of_the_scan(server, tmp_path, 
     ) == ["both.png", "moved.png", "new.png", "renamed.png"]
     left_out = [m for m in caplog.messages if "cannot be stored; rename" in m]
     assert len(left_out) == 1 and r"caf\xe9.png" in left_out[0], left_out
+
+
+@pytest.mark.parametrize("removal", ["scan", "purge", "startup", "restore"])
+def test_a_move_to_a_name_that_cannot_be_stored_keeps_the_picture(
+    server, tmp_path, caplog, removal
+):
+    """No scan lists a file under such a name, so a picture moved to one looks
+    deleted. Nothing removes its row while the library folder holds one, however
+    far from the old path; once no such name is left, a missing file is a
+    deleted one again."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    moved = _make_image(os.path.join(folder_dir, "sub", "a.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "sub", "stays.png"), (200, 100, 50), 30)
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == moved]
+    odd = os.path.join(os.fsencode(folder_dir), b"caf\xe9.png")
+    os.rename(os.fsencode(moved), odd)
+    restore, root = server.vault.restore_service, server.vault.image_root
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _is_removed():
+        if removal == "restore":
+            opened = restore._upgrade_snapshot_schema(
+                os.path.join(root, snapshot.relative_path)
+            )
+            missing, total = restore._find_missing_file_ids(opened, root)
+            shutil.rmtree(os.path.dirname(opened))
+            preview = restore.preview_full(snapshot.id)
+            assert total and preview.summary["missing_files"] == len(missing)
+            return pic.id in missing
+        if removal == "scan":
+            _run_scan(server, folder_id, folder_dir)
+        elif removal == "purge":
+            _purge_with(server, server.vault.db, [pic])
+        else:
+            server._cleanup_missing_pictures()
+        return server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+
+    caplog.clear()
+    assert not _is_removed()
+    kept = [m for m in caplog.messages if "Keeping the pictures missing" in m]
+    assert any(folder_dir in m and r"caf\xe9.png" in m for m in kept), kept
+
+    os.remove(odd)
+    assert _is_removed()
 
 
 def test_a_sampled_hash_collision_of_a_different_size_is_not_a_move(server, tmp_path):

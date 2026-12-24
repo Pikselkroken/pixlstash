@@ -175,32 +175,53 @@ def is_storable_name(name: str) -> bool:
     return True
 
 
+def _shown(names: list[str]) -> str:
+    """The first of *names* for the log, escaped: a UTF-8 log refuses them raw."""
+    shown = [os.fsencode(n).decode("utf-8", "backslashreplace") for n in names[:5]]
+    return ", ".join(shown) + (", ..." if len(names) > 5 else "")
+
+
 def warn_unstorable(folder: str, names: Iterable[str]) -> None:
     """Log the entries of *folder* left out for a name that cannot be stored."""
-    # Escaped: a log handler that writes UTF-8 refuses the raw names as well.
-    shown = [os.fsencode(n).decode("utf-8", "backslashreplace") for n in names]
-    if shown:
+    names = list(names)
+    if names:
         logger.warning(
             "Leaving out %d file(s) or folder(s) in %s whose names are not valid "
             "UTF-8 and cannot be stored; rename them to use them: %s",
-            len(shown),
+            len(names),
             folder,
-            ", ".join(shown[:5]) + (", ..." if len(shown) > 5 else ""),
+            _shown(names),
         )
 
 
+def warn_missing_kept(root: str, left_out: list[str]) -> None:
+    """Log why the pictures missing from *root* are not removed from the library."""
+    logger.warning(
+        "Keeping the pictures missing from %s: one of them may have been moved to "
+        "a name that is not valid UTF-8. Rename or remove: %s",
+        root,
+        _shown(left_out),
+    )
+
+
 def walk_storable(
-    root: str, onerror: Callable[[OSError], None] | None = None
+    root: str,
+    onerror: Callable[[OSError], None] | None = None,
+    left_out: list[str] | None = None,
 ) -> Iterator[tuple[str, list[str], list[str]]]:
     """``os.walk`` without the entries whose names cannot be stored.
 
     For every walk of a picture folder, so one odd name costs that file (or that
-    folder) and not the whole walk.
+    folder) and not the whole walk. Their paths are added to *left_out*: a caller
+    that removes what the walk did not find must remove nothing then, since a
+    missing picture may be one of them.
     """
     for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
-        left_out = [n for n in dirnames + filenames if not is_storable_name(n)]
-        if left_out:
-            warn_unstorable(dirpath, left_out)
+        unstorable = [n for n in dirnames + filenames if not is_storable_name(n)]
+        if unstorable:
+            warn_unstorable(dirpath, unstorable)
+            if left_out is not None:
+                left_out.extend(os.path.join(dirpath, n) for n in unstorable)
             dirnames[:] = [n for n in dirnames if is_storable_name(n)]
             filenames = [n for n in filenames if is_storable_name(n)]
         yield dirpath, dirnames, filenames

@@ -61,6 +61,7 @@ from pixlstash.utils.media_files import (
     is_hidden_entry,
     is_supported_media_file,
     walk_storable,
+    warn_missing_kept,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
@@ -452,7 +453,10 @@ class ReferenceFolderScanTask(BaseTask):
         if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
             found_mounts.add(".")
 
-        for root, dirs, files in walk_storable(resolved, onerror=_walk_error):
+        unstorable: list[str] = []
+        for root, dirs, files in walk_storable(
+            resolved, onerror=_walk_error, left_out=unstorable
+        ):
             # Prune subdirectories that are roots of other reference folders so
             # their files are only indexed by their own scan task; dot-folders,
             # which are nobody's pictures - a vault's own caches or something
@@ -937,6 +941,10 @@ class ReferenceFolderScanTask(BaseTask):
                     self._folder_path,
                     deferred,
                 )
+            if still_missing and unstorable:
+                # After move matching and the journal, as with ``settling`` below.
+                warn_missing_kept(resolved, unstorable)
+                still_missing = []
             if still_missing and settling:
                 # After move matching and after the journal, so a rename is
                 # still followed and our own move is still repaired: what is

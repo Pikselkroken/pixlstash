@@ -107,6 +107,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from typing import Callable, Optional
 
 from sqlalchemy import and_, delete, or_, update
@@ -134,6 +135,11 @@ from pixlstash.services.workflow_ghost_service import (
     surviving_instance_hashes_in_session,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.media_files import (
+    is_hidden_entry,
+    is_storable_name,
+    warn_missing_kept,
+)
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, path_is_within
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.source_links import clear_links_to_source_pictures
@@ -1605,6 +1611,49 @@ def picture_file_is_gone(
     return not os.path.isfile(file_path) and not file_location_is_unreachable(
         file_path, roots, mount_points
     )
+
+
+def unstorable_rename_check(roots: tuple[str, ...]) -> Callable[[str], bool]:
+    """A test for a picture that reads as gone but may only have been moved.
+
+    No scan lists a file under a name that cannot be stored (``walk_storable``),
+    so a picture moved to such a name, or into a folder with one, looks deleted.
+    Which picture it was cannot be told, so every picture missing from a library
+    folder is kept while there is such a name anywhere below that folder.
+
+    For the callers that do not walk the library themselves. Ask only about a
+    picture that would be removed otherwise, and after every file was looked for:
+    the first ask in a library folder walks it, and later asks reuse the answer.
+
+    Args:
+        roots: As for :func:`file_location_is_unreachable`.
+    """
+
+    def _log(exc: OSError) -> None:
+        logger.warning("Could not look for renamed pictures: %s", exc)
+
+    @cache
+    def holds_unstorable(root: str) -> bool:
+        # The folders its scan goes into: not a hidden one, not another root.
+        for folder, dirs, files in os.walk(root, onerror=_log):
+            unstorable = [n for n in dirs + files if not is_storable_name(n)]
+            if unstorable:
+                warn_missing_kept(root, [os.path.join(folder, n) for n in unstorable])
+                return True
+            dirs[:] = [
+                name
+                for name in dirs
+                if not is_hidden_entry(name) and os.path.join(folder, name) not in roots
+            ]
+        return False
+
+    def may_be_renamed(file_path: str) -> bool:
+        within = [root for root in roots if path_is_within(file_path, root)]
+        return holds_unstorable(
+            max(within, key=len, default=os.path.dirname(file_path))
+        )
+
+    return may_be_renamed
 
 
 def _reference_original_is_the_row_file(
