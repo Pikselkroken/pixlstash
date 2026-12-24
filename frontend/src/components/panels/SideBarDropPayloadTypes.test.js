@@ -593,6 +593,23 @@ describe("a picture file dropped on a set or person row", () => {
     wrapper.vm.setTreeMode("library");
   });
 
+  it("on a person row keeps the project of the drop, though another is opened during the read", async () => {
+    const wrapper = await mountSidebar({
+      attachTo: document.body,
+      stubs: { ImageImporter: ImporterStub },
+    });
+    mounted.push(wrapper);
+    wrapper.vm.selectedProjectId = PROJECT.id;
+    const dropped = wrapper.vm.onCharacterDrop(ADA.id, fileDrop());
+    wrapper.vm.selectedProjectId = null;
+    await dropped;
+
+    expect(startImport.mock.calls[0][1]).toEqual({
+      characterId: ADA.id,
+      projectId: PROJECT.id,
+    });
+  });
+
   it.each([
     ["a set row", `${SET.name} (`],
     ["a person row", `${ADA.name} (`],

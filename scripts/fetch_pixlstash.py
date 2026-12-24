@@ -201,7 +201,8 @@ class PixlStashClient:
         return result
 
     def download_picture(self, picture_id: int, ext: str, dest_path: str) -> None:
-        url = f"{self.base_url}/api/v1/pictures/{picture_id}.{ext}"
+        # original=1: the stored file, not the PNG or JPEG a browser is sent.
+        url = f"{self.base_url}/api/v1/pictures/{picture_id}.{ext}?original=1"
         req = urllib.request.Request(url)
         with self._opener.open(req, timeout=120) as resp:
             with open(dest_path, "wb") as f:

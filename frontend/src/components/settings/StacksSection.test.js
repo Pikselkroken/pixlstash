@@ -60,14 +60,39 @@ describe("StacksSection", () => {
   });
 
   it("does not let a late load overwrite a save made meanwhile", async () => {
+    const w = mountSection();
+    await flushPromises();
     let resolveLoad;
     getUserConfig.mockReturnValue(new Promise((r) => (resolveLoad = r)));
-    const w = mountSection();
+    await w.setProps({ open: false });
+    await w.setProps({ open: true });
     await w.find('[aria-label="Move Star rating up"]').trigger("click");
     await flushPromises();
     resolveLoad({ stack_cover_order: DEFAULT });
     await flushPromises();
     expect(labels(w)[0]).toBe("Star rating");
+  });
+
+  it("does not save over an order it could not read", async () => {
+    getUserConfig.mockRejectedValueOnce(new Error("offline"));
+    const w = mountSection();
+    await flushPromises();
+    await w.find('[aria-label="Move Star rating up"]').trigger("click");
+    await flushPromises();
+    expect(patchUserConfig).not.toHaveBeenCalled();
+    expect(w.find("[role=alert]").text()).toContain("Couldn't read");
+
+    const stored = ["newest", "stars", "favourite", "smart_score", "resolution"];
+    getUserConfig.mockResolvedValue({ stack_cover_order: stored });
+    await w.setProps({ open: false });
+    await w.setProps({ open: true });
+    await flushPromises();
+    expect(w.find("[role=alert]").exists()).toBe(false);
+    await w.find('[aria-label="Move Star rating up"]').trigger("click");
+    await flushPromises();
+    expect(patchUserConfig).toHaveBeenCalledWith({
+      stack_cover_order: ["stars", "newest", "favourite", "smart_score", "resolution"],
+    });
   });
 
   it("disables the date direction while a save runs", async () => {

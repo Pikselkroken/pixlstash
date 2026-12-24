@@ -194,6 +194,7 @@
         :locked="locked"
         :lock-note="lockNote"
         @update-description="onDescriptionUpdated"
+        @reread-description="emit('refresh')"
       />
     </slot>
 

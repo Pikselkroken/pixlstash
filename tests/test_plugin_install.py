@@ -19,6 +19,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -418,6 +419,19 @@ def test_a_zip_holding_a_symlink_is_refused(tmp_path, capsys):
     assert "symlink" in capsys.readouterr().err
 
 
+def test_a_zip_past_the_size_cap_is_refused(tmp_path, plugin_root, monkeypatch, capsys):
+    # Cap lowered so a small, otherwise valid plugin zip crosses it.
+    monkeypatch.setattr(plugin_install, "_ZIP_MAX_UNCOMPRESSED_BYTES", 4096)
+    too_large = tmp_path / "large.zip"
+    with zipfile.ZipFile(too_large, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("my_captioner/__init__.py", CAPTIONER)
+        bundle.writestr("my_captioner/README.md", "x" * 4096)
+
+    assert _install(too_large) == cli.EXIT_REFUSED
+    assert "capped" in capsys.readouterr().err
+    assert not (plugin_root / "tagger-plugins").exists()
+
+
 # ----------------------------------------------------------------------
 # The plugins repository
 # ----------------------------------------------------------------------
@@ -427,8 +441,18 @@ class _FakeResponse:
     def __init__(self, content: bytes) -> None:
         self.content = content
 
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        pass
+
     def raise_for_status(self) -> None:
         pass
+
+    def iter_content(self, chunk_size: int):
+        for start in range(0, len(self.content), chunk_size):
+            yield self.content[start : start + chunk_size]
 
 
 # A published plugin as the repository actually ships one: a header declaring
@@ -478,7 +502,7 @@ def fake_repository(monkeypatch, tmp_path):
             CAPTIONER,
         )
 
-    def fake_get(url, timeout=None):
+    def fake_get(url, timeout=None, stream=False):
         requested["url"] = url
         return _FakeResponse(archive.getvalue())
 
@@ -508,7 +532,7 @@ def published(monkeypatch):
         monkeypatch.setattr(
             requests,
             "get",
-            lambda url, timeout=None: _FakeResponse(archive.getvalue()),
+            lambda url, timeout=None, stream=False: _FakeResponse(archive.getvalue()),
         )
 
     return serve
@@ -621,6 +645,21 @@ def test_a_ref_cannot_steer_the_download_at_another_repository(
     assert _install("my_filter", "--ref", ref) == cli.EXIT_REFUSED
     assert "url" not in fake_repository
     assert not (plugin_root / "image-plugins").exists()
+
+
+def test_a_repository_download_past_the_cap_is_refused_and_leaves_nothing(
+    fake_repository, monkeypatch, tmp_path, capsys
+):
+    # Cap lowered below the fake repository's zip; temporary folders moved to
+    # where the test can see that the partial download went with them.
+    monkeypatch.setattr(plugin_install, "_REPOSITORY_MAX_DOWNLOAD_BYTES", 512)
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+
+    assert _install("my_filter") == cli.EXIT_REFUSED
+    assert "512 bytes" in capsys.readouterr().err
+    assert list(scratch.iterdir()) == []
 
 
 # ----------------------------------------------------------------------

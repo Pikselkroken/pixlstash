@@ -428,12 +428,13 @@ def _import_output_images(
     def persist(session: Session):
         if not new_pictures:
             return []
-        session.add_all(new_pictures)
-        session.flush()
-        for pic in new_pictures:
+        # An edit a reference folder's scan indexed after it was written
+        # keeps the scan's row.
+        fresh = import_dedup_service.insert_or_adopt_in_session(session, new_pictures)
+        for pic in fresh:
             session.add(Tag(tag=TAG_PENDING_SENTINEL, picture_id=pic.id))
         session.commit()
-        for pic in new_pictures:
+        for pic in fresh:
             session.refresh(pic)
         return new_pictures
 
