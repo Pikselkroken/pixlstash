@@ -190,6 +190,26 @@ self.report_error(error_callback, index=idx, message="Failed",
 
 Both are no-ops when the callback is `None`, so they are always safe to call.
 
+**A run that worked but left something out is a notice, not an error.** An error
+marks its output as failed: the Studio drops that take. When the output is good
+but missing something, such as the sound of a video, set `reports_notices = True`
+and declare a `notice_callback` keyword in `run` (and `run_video`, if you have it):
+
+```python
+class MyPlugin(ImagePlugin):
+    reports_notices = True
+
+    def run_video(self, source_path, parameters=None, progress_callback=None,
+                  error_callback=None, notice_callback=None):
+        ...
+        self.report_notice(notice_callback, message=(
+            "No ffmpeg on this install, so the filtered video has no sound."))
+```
+
+The person sees the sentence as it is, once per run however often you report it,
+and the output still counts as done. Plugins that leave `reports_notices` at its
+default `False` are called without the keyword.
+
 `run()` executes on a worker thread (`asyncio.to_thread`), so it may block; it must not
 assume an event loop.
 
