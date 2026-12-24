@@ -93,6 +93,7 @@ import {
   writePrivateFileAtomically,
 } from './config';
 import { inspectFolder } from './setup/InspectFolder';
+import { activeLibraryFolder } from './backend/ActiveLibraryFolder';
 import { readLibraryFolder } from './setup/ReadLibraryFolder';
 import { overlayStateFor, runFirstRunSetup } from './setup/RunSetup';
 import { prepareLegacyIdentity } from './setup/LegacyIdentityPreparation';
@@ -543,10 +544,31 @@ async function toggleServerEnabled(enabled: boolean): Promise<void> {
   }
 }
 
-/** Reveal the active library (image_root) in the OS file manager. */
-function openLibraryFolder(): void {
-  const cfg = existsSync(serverConfigPath()) ? readJsonFile(serverConfigPath()) : null;
-  const imageRoot = typeof cfg?.image_root === 'string' ? cfg.image_root : null;
+/**
+ * Reveal the active library in the OS file manager.
+ *
+ * The running server names it. `image_root` in `server-config.json` is only the
+ * library the first run chose, and a library switch does not change it.
+ */
+async function openLibraryFolder(): Promise<void> {
+  let imageRoot: string | null = null;
+  if (runningServer) {
+    try {
+      imageRoot = await activeLibraryFolder(
+        (url, init) => net.fetch(url, init),
+        runningServer.url,
+        session.defaultSession.cookies,
+      );
+    } catch (e) {
+      console.warn(`[library] could not ask ${runningServer.url} for the active library:`, e);
+      void dialog.showMessageBox({
+        type: 'warning',
+        message: 'Could not open the library folder',
+        detail: 'The PixlStash server could not be reached.',
+      });
+      return;
+    }
+  }
   if (!imageRoot || !existsSync(imageRoot)) {
     void dialog.showMessageBox({
       type: 'info',
