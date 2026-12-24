@@ -143,6 +143,11 @@ async function finish() {
         { key: "studio-finish-failed" },
       );
     }
+    // What a step that worked left out: said once, and the take is still finished.
+    for (const notice of answer?.notices ?? []) {
+      const text = String(notice?.message || "").trim();
+      if (text) noticeStore.info(text, { key: `studio-finish-notice:${text}` });
+    }
     // A take the step leaves as it was comes back as itself: nothing to file.
     const takes = outputs.filter((t) => t.picture_id != null && t.picture_id !== t.from_picture_id);
     if (!takes.length) {

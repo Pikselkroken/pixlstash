@@ -16,7 +16,7 @@ was. NULL on every existing suggestion, whose reopen keeps working as before.
 Schema-only and additive.
 
 Revision ID: 0174_add_tag_source
-Revises: 0173_rescore_text_where_it_scored_zero
+Revises: 0173_add_undesired_tags
 Create Date: 2026-12-19
 """
 
@@ -27,7 +27,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "0174_add_tag_source"
-down_revision: Union[str, None] = "0173_rescore_text_where_it_scored_zero"
+down_revision: Union[str, None] = "0173_add_undesired_tags"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
