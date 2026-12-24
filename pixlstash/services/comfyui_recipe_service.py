@@ -64,6 +64,10 @@ _MAX_SEED_LINK_DEPTH = 4
 # randomize width/height primitives.
 SEED_PASSTHROUGH_CLASSES = frozenset({"PrimitiveInt", "SeedNode", "Seed"})
 
+# ComfyUI's nodes that write a picture. ``SaveImageWebsocket`` is not one: it
+# writes no file and leaves nothing in the prompt's history.
+PICTURE_SAVE_CLASSES = frozenset({"SaveImage", "SaveImageAdvanced"})
+
 # Nodes that write a video or an animation: ComfyUI's own four, and
 # VideoHelperSuite's combine. Each takes a ``filename_prefix`` and reports the
 # file it wrote in the prompt's history, as ``SaveImage`` does.
@@ -77,21 +81,19 @@ VIDEO_SAVE_CLASSES = frozenset(
     }
 )
 
+# The savers that write a file under their own ``filename_prefix`` and report
+# it in the prompt's history, for PixlStash to download.
+FILE_SAVE_NODE_CLASSES = PICTURE_SAVE_CLASSES | VIDEO_SAVE_CLASSES
+
 # Nodes that end a graph with a picture or video PixlStash can end up owning:
 # either a written file it collects from ComfyUI's history, or a
 # ComfyUI-PixlStash saver that uploads into the vault itself. A graph with none
-# of these produces no importable output no matter how long it runs.
-SAVE_IMAGE_CLASSES = (
-    frozenset(
-        {
-            "SaveImage",
-            "SaveImageWebsocket",
-            "PixlStashPictureSaver",
-            "PixlStashVideoSaver",
-        }
-    )
-    | VIDEO_SAVE_CLASSES
-)
+# of these produces no importable output no matter how long it runs. The one
+# list for "does this graph save anything" and "whose files are collected".
+SAVE_NODE_CLASSES = FILE_SAVE_NODE_CLASSES | {
+    "PixlStashPictureSaver",
+    "PixlStashVideoSaver",
+}
 
 # Fields naming a file in ComfyUI's *input* directory rather than a model.
 # Kept separate from MODEL_FILENAME_FIELDS: ComfyUI validates these by file
@@ -614,7 +616,7 @@ def preflight_prompt(prompt_graph: dict, object_info: dict) -> dict:
         class_type = node.get("class_type")
         if not isinstance(class_type, str) or not class_type:
             continue
-        if class_type in SAVE_IMAGE_CLASSES:
+        if class_type in SAVE_NODE_CLASSES:
             has_save_image = True
 
         if class_type not in object_info:

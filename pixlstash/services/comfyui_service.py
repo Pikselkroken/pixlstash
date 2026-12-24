@@ -62,7 +62,7 @@ from pixlstash.services.comfyui_recipe_service import (
     PICTURE_LOADER_LIBRARY,
     PIXLSTASH_CHECKPOINT_LOADER,
     PIXLSTASH_PICTURE_LOADER,
-    VIDEO_SAVE_CLASSES,
+    SAVE_NODE_CLASSES,
     format_prompt_rejection,
 )
 from pixlstash.services.edit_copies import PinnedVaultServer
@@ -72,6 +72,7 @@ from pixlstash.services import skin_detail_service
 from pixlstash.services import vram_history
 from pixlstash.stacking import place_at_stack_front
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.vram_utils import is_vram_oom
 
 from pixlstash.pixl_logging import get_logger
@@ -95,14 +96,6 @@ PIXLSTASH_IDS_KEY = "picture_ids"
 
 # Every class in the ComfyUI-PixlStash pack starts with this.
 PIXLSTASH_NODE_PREFIX = "PixlStash"
-
-# The savers that write a file under their own ``filename_prefix`` and report
-# it in the prompt's history, for PixlStash to download.
-FILE_SAVE_NODE_CLASSES = frozenset({"SaveImage"}) | VIDEO_SAVE_CLASSES
-
-# Every class that ends a graph with a picture or video PixlStash can end up
-# owning.
-SAVE_NODE_CLASSES = FILE_SAVE_NODE_CLASSES | PIXLSTASH_SAVER_CLASSES
 
 # Where VideoHelperSuite's combine lists the file it wrote; every ComfyUI saver
 # lists its own, a video included, under ``images``.
@@ -2188,6 +2181,27 @@ def _duplicates_notice(added: int, duplicates: int) -> str:
     return f"The run also made {made} this library already has, not added again."
 
 
+def _unsupported_ext(entry: dict) -> str | None:
+    """The extension of a file no library can hold, else None."""
+    ext = os.path.splitext(entry["filename"])[1].lower()
+    return ext if ext and ext not in SUPPORTED_MEDIA_EXTS else None
+
+
+def _unsupported_notice(entries: list[dict]) -> str:
+    """What to say of files a run saved that no library can hold."""
+    kinds = " or ".join(sorted({_unsupported_ext(entry) for entry in entries}))
+    made, are = (
+        ("a file", "it is")
+        if len(entries) == 1
+        else (f"{len(entries)} files", "they are")
+    )
+    return (
+        f"PixlStash cannot import {kinds} files. The run saved {made} of that "
+        f"kind; {are} still in ComfyUI's output folder. Choose PNG in the save "
+        "node to get the picture here."
+    )
+
+
 def _faces_done(
     base_url: str, prompt_id: str, face_nodes: list[str]
 ) -> tuple[list[dict], int]:
@@ -2518,6 +2532,18 @@ def _process_comfyui_outputs(
             logger.warning("ComfyUI produced no outputs for prompt %s", prompt_id)
             emit_failure(rejected or "ComfyUI finished without outputs.")
             return
+        unsupported = [entry for entry in images if _unsupported_ext(entry)]
+        if unsupported:
+            logger.warning(
+                "Prompt %s saved files no library can hold, so they are not "
+                "imported: %s",
+                prompt_id,
+                [entry["filename"] for entry in unsupported],
+            )
+            images = [entry for entry in images if entry not in unsupported]
+            if not images and pixlstash_ids is None:
+                emit_failure(_unsupported_notice(unsupported))
+                return
         entries = []
         for entry in images:
             img_bytes, ext = _download_comfyui_image(base_url, entry)
@@ -2667,7 +2693,10 @@ def _process_comfyui_outputs(
                     prompt_id,
                     exc,
                 )
-        notice = _duplicates_notice(len(new_ids), len(held)) if held else None
+        notices = [_duplicates_notice(len(new_ids), len(held))] if held else []
+        if unsupported:
+            notices.append(_unsupported_notice(unsupported))
+        notice = " ".join(notices) or None
         if failed is not None:
             emit_failure(failed[0], code=failed[1], picture_ids=new_ids)
             return

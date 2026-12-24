@@ -21,6 +21,7 @@ import pytest
 
 import pixlstash.services.comfyui_service as comfyui_service
 from pixlstash.services import comfyui_recipe_service
+from pixlstash.services import face_passes
 from pixlstash.services import workflow_run_service
 from pixlstash.event_types import EventType
 from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
@@ -43,6 +44,19 @@ def _history(outputs: dict) -> dict:
 class TestGraphInspection:
     def test_the_saver_counts_as_an_output_node(self):
         assert comfyui_service._extract_output_node_ids(SAVER_GRAPH, {}) == ["9"]
+
+    def test_the_advanced_saver_is_collected_beside_a_plain_one(self):
+        graph = {
+            "9": _node("SaveImage", images=["5", 0], filename_prefix="x"),
+            "10": _node(
+                "SaveImageAdvanced",
+                images=["6", 0],
+                filename_prefix="x",
+                format="png",
+                **{"format.bit_depth": "8-bit"},
+            ),
+        }
+        assert comfyui_service._extract_output_node_ids(graph, {}) == ["9", "10"]
 
 
 def _node(class_type: str, **inputs) -> dict:
@@ -964,6 +978,34 @@ class TestOutputProcessing:
             ("comfyui-prompt-1", "completed")
         ]
 
+    @staticmethod
+    def _files(*names):
+        return [{"filename": n, "subfolder": "", "type": "output"} for n in names]
+
+    def test_a_file_no_library_holds_is_told_and_not_imported(self, monkeypatch):
+        """``SaveImageAdvanced`` writes EXR on request. Taken as it came, it
+        became a video that never plays."""
+        server, calls = self._run(
+            monkeypatch, images=self._files("a_00001_.exr"), pixlstash_ids=None
+        )
+        assert calls["downloads"] == 0
+        [event] = server.vault.events
+        assert self._ending(event) == ("comfyui-prompt-1", "failed")
+        assert "cannot import .exr files" in event[1]["message"]
+
+    def test_a_run_that_saved_both_keeps_the_picture_and_tells(self, monkeypatch):
+        server, calls = self._run(
+            monkeypatch,
+            images=self._files("a_00001_.png", "a_00001_.exr", "a_00002_.EXR"),
+            pixlstash_ids=None,
+            imported=[40],
+        )
+        assert calls["downloads"] == 1
+        ending = server.vault.events[-1]
+        assert self._ending(ending) == ("comfyui-prompt-1", "completed")
+        assert "cannot import .exr files" in ending[1]["notice"]
+        assert "2 files" in ending[1]["notice"]
+
     def test_a_genuinely_empty_run_still_reports_failure(self, monkeypatch):
         # No saver ran and nothing was written: the pre-existing failure path
         # must not be swallowed by the new "ids is not None" branch.
@@ -1735,6 +1777,20 @@ class TestARunOfSeveralFaces:
         assert outcome["message"].endswith(
             "The face done before it is kept as a new picture."
         )
+
+    def test_a_detailer_that_ends_in_the_advanced_saver_runs_once_per_face(self):
+        def one(mask):
+            return {
+                "1": _node("LoadImage", image=mask),
+                "2": _node("FaceDetailer", image=["1", 0], mask=["1", 1]),
+                "3": _node("SaveImageAdvanced", images=["2", 0], format="png"),
+            }
+
+        graph, ends = face_passes.chain([(one("a.png"), {"1"}), (one("b.png"), {"1"})])
+        assert [graph[node]["class_type"] for node in ends] == [
+            "PreviewImage",
+            "SaveImageAdvanced",
+        ]
 
     def test_the_task_counts_the_face_it_is_on(self):
         """ "Detail faces · face 2 of 3", off the node ComfyUI says it runs. A
