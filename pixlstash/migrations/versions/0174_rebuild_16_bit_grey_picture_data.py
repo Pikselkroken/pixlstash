@@ -82,8 +82,12 @@ def upgrade() -> None:
             " AND id NOT IN (SELECT picture_id FROM quality"
             " WHERE colorfulness > 0 AND picture_id IS NOT NULL)"
         )
+    rows = bind.execute(sa.text(candidates)).fetchall()
     grey, absent = [], 0
-    for picture_id, file_path in bind.execute(sa.text(candidates)).fetchall():
+    for checked, (picture_id, file_path) in enumerate(rows):
+        if checked and checked % 5000 == 0:
+            # Slow on a network drive, so say that the upgrade still moves.
+            logger.info("16-bit grey: checked %d of %d files", checked, len(rows))
         path = os.path.join(image_root, file_path or "")
         if not os.path.isfile(path):
             absent += 1
