@@ -828,7 +828,7 @@ class FaceExtractionTask(BaseTask):
             else:
                 need_faces = not self._has_faces(pic.id)
             precheck_s += time.time() - check_start
-            logger.debug("Looking for faces in picture %s %s", pic.id, pic.description)
+            logger.debug("Looking for faces in picture %s", pic.id)
 
             face_objects = []
             nothing_read = False
