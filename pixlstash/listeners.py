@@ -42,6 +42,36 @@ GRACEFUL_SHUTDOWN_TIMEOUT_S = 5
 # (``UpgradeMarkerReader`` in electron/src/backend/ServerProcess.ts).
 REMOTE_ACCESS_OFF_PREFIX = "PIXLSTASH_REMOTE_ACCESS_OFF="
 
+# What a wildcard bind address is reached by from this computer.
+_LOOPBACK_FOR_WILDCARD = {"0.0.0.0": "127.0.0.1", "::": "::1"}
+
+
+def listen_address(server_config: dict) -> tuple[str, int]:
+    """The host and port this process serves on.
+
+    ``PIXLSTASH_HOST`` and ``PIXLSTASH_PORT`` (set by ``docker run -e`` and the
+    desktop shell) win over the config; a blank one leaves the config's value.
+    Everything that names or checks the address asks here, so none of it can
+    describe an address the server is not on. In the desktop app this is the
+    window's loopback listener; remote access binds the config's own port.
+    """
+    host = os.environ.get("PIXLSTASH_HOST", "").strip() or str(
+        server_config.get("host", "localhost")
+    )
+    port = os.environ.get("PIXLSTASH_PORT", "").strip()
+    if port:
+        try:
+            return host, int(port)
+        except ValueError:
+            logger.warning("Ignoring invalid PIXLSTASH_PORT=%r (not an integer).", port)
+    return host, int(server_config.get("port", 9537))
+
+
+def local_url(scheme: str, host: str, port: int) -> str:
+    """The URL that reaches a server listening on *host* from this computer."""
+    host = _LOOPBACK_FOR_WILDCARD.get(host, host)
+    return f"{scheme}://{f'[{host}]' if ':' in host else host}:{port}"
+
 
 def _stop_when_the_shell_is_gone(fd, loop, stop):
     """Read *fd* until the shell's end closes, then run *stop* on *loop*.
@@ -302,11 +332,6 @@ class ListenersMixin:
 
         servers = [uvicorn.Server(config) for config in configs]
         self._uvicorn_servers = servers
-        for server in servers:
-            # We install one combined signal handler below so a single
-            # SIGTERM/SIGINT stops *both* listeners; uvicorn's per-server
-            # handlers would only stop the server that registered last.
-            server.install_signal_handlers = False
 
         # ``banner`` rows are produced in the same order as ``configs`` by
         # ``_build_electron_configs`` (loopback first, optional external second),
@@ -324,6 +349,9 @@ class ListenersMixin:
                 for server in servers:
                     server.should_exit = True
 
+            # Each uvicorn server also installs its own handler while it serves,
+            # but the last one installed stops only its own server. This handler
+            # still runs beside it, so one signal stops them all.
             for sig in (signal.SIGINT, signal.SIGTERM):
                 try:
                     running_loop.add_signal_handler(sig, _stop)

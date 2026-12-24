@@ -15,6 +15,7 @@ import math
 import os
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 import time
@@ -36,10 +37,12 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.routes.reference_folders import _validate_sidecar_suffix
+from pixlstash.routes.pictures import _crud as crud_routes
 from pixlstash.server import Server
 from pixlstash.services.model_mover import publish_no_clobber, unlink_source
 from pixlstash.tasks import TaskType, reference_folder_scan_task
 from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils import caption_file_utils, reference_folder_validator
@@ -178,6 +181,121 @@ def test_write_sidecar_does_not_compare_through_a_link_out_of_its_folder(tmp_pat
     assert not link.is_symlink()
     assert link.read_text(encoding="utf-8") == "test-hunter2"
     assert (tmp_path / "secret.txt").read_text(encoding="utf-8") == "test-hunter2"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_write_sidecar_leaves_a_caption_other_users_can_read(tmp_path):
+    """A new caption gets the mode any new file gets here, and a rewritten one
+    keeps its own, so a trainer or a share run by another user still reads it."""
+    beside = tmp_path / "beside.txt"
+    beside.write_text("")
+    shared = tmp_path / "photo_tags.txt"
+    shared.write_text("cat")
+    shared.chmod(0o664)
+    private = tmp_path / "private_tags.txt"
+    private.write_text("cat")
+    private.chmod(0o600)
+
+    new = tmp_path / "new_tags.txt"
+    for path in (new, shared, private):
+        assert write_sidecar(str(path), "cat, dog", str(tmp_path)) is not None
+
+    def mode(path):
+        return stat.S_IMODE(path.stat().st_mode)
+
+    assert mode(new) == mode(beside)
+    assert mode(shared) == 0o664
+    assert mode(private) == 0o600
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux access lists")
+def test_write_sidecar_keeps_a_caption_access_list(tmp_path):
+    """Wrong if a caption shared with one user through an access list loses the
+    list: that user can no longer read it, and the file's group can."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    caption.chmod(0o600)
+    # What ``setfacl -m u:1234:r`` stores: (tag, permissions, user id) for the
+    # owner, user 1234, the group (nothing), the mask and everyone else.
+    no_id = 0xFFFFFFFF
+    entries = [(1, 6, no_id), (2, 4, 1234), (4, 0, no_id), (16, 4, no_id)]
+    access_list = struct.pack("<I", 2) + b"".join(
+        struct.pack("<HHI", *entry) for entry in [*entries, (32, 0, no_id)]
+    )
+    try:
+        os.setxattr(caption, "system.posix_acl_access", access_list)
+    except OSError as exc:
+        pytest.skip(f"this file system has no access lists: {exc}")
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+
+    assert os.getxattr(caption, "system.posix_acl_access") == access_list
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file groups")
+def test_write_sidecar_keeps_the_group_of_a_caption(tmp_path):
+    """Wrong if a caption shared through its group ends up in another group: the
+    people it was shared with can no longer read it, and others can."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    others = [gid for gid in os.getgroups() if gid != caption.stat().st_gid]
+    if not others:
+        pytest.skip("this user is in one group only")
+    os.chown(caption, -1, others[0])
+    caption.chmod(0o640)
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+
+    after = caption.stat()
+    assert (after.st_gid, stat.S_IMODE(after.st_mode)) == (others[0], 0o640)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file groups")
+@pytest.mark.parametrize(("before", "after"), [(0o640, 0o600), (0o644, 0o644)])
+def test_write_sidecar_gives_another_group_only_what_everyone_had(
+    tmp_path, monkeypatch, before, after
+):
+    """Wrong if a caption that cannot keep its group gives that group's access
+    to the group the new file is in: those people could not read it before."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    caption.chmod(before)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("not a member of the group")
+
+    monkeypatch.setattr(os, "chown", refuse)
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+
+    assert stat.S_IMODE(caption.stat().st_mode) == after
+
+
+def test_write_sidecar_gives_an_emptied_caption_a_new_time(tmp_path):
+    """Wrong if a caption that loses its last tag keeps its old modification
+    time, so a backup or another tool misses the change."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+    os.utime(caption, (1_000_000_000, 1_000_000_000))
+
+    assert write_sidecar(str(caption), "", str(tmp_path)) > 1_000_000_000
+
+
+def test_write_sidecar_writes_on_a_drive_that_refuses_permissions(
+    tmp_path, monkeypatch
+):
+    """Some network and FAT drives refuse ``chmod``. The text is still written."""
+    caption = tmp_path / "photo_tags.txt"
+    caption.write_text("cat")
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("chmod refused")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+
+    assert write_sidecar(str(caption), "cat, dog", str(tmp_path)) is not None
+    assert caption.read_text() == "cat, dog"
 
 
 def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
@@ -1453,8 +1571,10 @@ def test_a_description_edit_reads_in_a_description_file_changed_outside(
     assert _picture(server, pic_id).description == "A black cat."
     assert (
         f"Picture {pic_id}: read in description file {paths['description']} "
-        "changed outside PixlStash: 'A black cat.'"
+        "changed outside PixlStash: 12 characters"
     ) in caplog.messages
+    # The owner's text stays out of the INFO log.
+    assert not [m for m in caplog.messages if "black cat" in m]
     assert _read(paths["description"]) == "A black cat."
 
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
@@ -1513,6 +1633,384 @@ def test_a_description_edit_reads_in_a_changed_file_in_a_mapped_folder(
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
     assert resp.status_code == 409, resp.text
     assert _picture(server, pic_id).description == "A black cat."
+
+
+def test_a_description_edit_started_from_an_older_description_is_refused(
+    server, tmp_path, caplog
+):
+    """A captioner wrote a description after the editor opened: the edit is
+    refused with the description now stored, and nothing it carries is saved.
+    The INFO log names the lengths, never the owner's text."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="A black cat."
+    )
+
+    # The database logger names a refused task too.
+    with (
+        caplog.at_level(logging.INFO, logger="pixlstash.routes.pictures._crud"),
+        caplog.at_level(logging.INFO, logger="pixlstash.database"),
+    ):
+        resp = client.patch(
+            f"/pictures/{pic_id}",
+            json={
+                "description": "A tabby.",
+                "base_description": "A cat.",
+                "tags": ["tabby"],
+            },
+        )
+
+    assert resp.status_code == 409, resp.text
+    assert (
+        f"Picture {pic_id}: refused a description edit started from "
+        "6 characters; the description now has 12"
+    ) in caplog.messages
+    assert not [m for m in caplog.messages if "cat." in m]
+    assert resp.json()["detail"] == {
+        "code": "description_changed",
+        "message": "This description changed after you started editing.",
+        "description": "A black cat.",
+    }
+    assert _picture(server, pic_id).description == "A black cat."
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
+def test_a_description_written_while_an_edit_is_saved_is_kept(
+    server, tmp_path, monkeypatch
+):
+    """A caption committed after the route first read the picture, and before
+    it writes, is compared in the write's own transaction: the edit is refused
+    with the caption, and the caption stays."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["cat"])
+
+    def _caption_lands(srv, picture_id):
+        def _write(session: Session):
+            session.get(Picture, picture_id).description = "A black cat."
+            session.commit()
+
+        srv.vault.db.run_task(_write)
+        return False
+
+    monkeypatch.setattr(crud_routes, "read_in_outside_description", _caption_lands)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": "", "tags": ["tabby"]},
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "description_changed"
+    assert resp.json()["detail"]["description"] == "A black cat."
+    assert _picture(server, pic_id).description == "A black cat."
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
+def test_an_edit_whose_text_was_saved_while_it_ran_is_no_conflict(
+    server, tmp_path, monkeypatch
+):
+    """The same text saved by another tab after the route first read the
+    picture is no conflict: the change the edit asks for is already made."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img)
+
+    def _same_text_lands(srv, picture_id):
+        def _write(session: Session):
+            session.get(Picture, picture_id).description = "A tabby."
+            session.commit()
+
+        srv.vault.db.run_task(_write)
+        return False
+
+    monkeypatch.setattr(crud_routes, "read_in_outside_description", _same_text_lands)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": ""},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+def test_a_description_edit_with_repeated_tags_saves_both_at_once(server, tmp_path):
+    """A request that names a tag twice saves the tag once, with its
+    description, and an undo takes the whole request back in one step."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="A black cat."
+    )
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={
+            "description": "A tabby.",
+            "base_description": "A black cat.",
+            "tags": ["tabby", "striped", "tabby"],
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+    assert _picture_tags(server, pic_id) == ["striped", "tabby"]
+
+    resp = client.post("/operations/undo")
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A black cat."
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"tags": ["tabby"]},
+        {"description": "A tabby."},
+        {"description": "A tabby.", "tags": ["tabby"]},
+    ],
+    ids=["tags", "fields", "fields-and-tags"],
+)
+def test_a_saved_edit_answers_with_the_whole_picture(server, tmp_path, body):
+    """The answer to a saved edit carries the picture as it is now."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat"], description="A black cat."
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json=body)
+
+    assert resp.status_code == 200, resp.text
+    picture = resp.json()["picture"]
+    assert picture["id"] == pic_id
+    assert picture["description"] == body.get("description", "A black cat.")
+
+
+@pytest.mark.parametrize(
+    ("stored", "base"),
+    [
+        ("A black cat.", "A black cat."),
+        (None, ""),
+        ("", None),
+        ("__description::florence", None),
+        (None, "__description::florence"),
+    ],
+)
+def test_a_description_edit_started_from_the_stored_description_is_saved(
+    server, tmp_path, stored, base
+):
+    """A base that matches is saved. NULL, "" and a pending caption are all
+    "no description", so an edit started from one saves over another."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description=stored)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A tabby.", "base_description": base},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+def _newest_operation(client):
+    resp = client.get("/operations", params={"limit": 1})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["unlocked", "locked"])
+@pytest.mark.parametrize("base", ["A black cat.", ""], ids=["same-base", "older-base"])
+def test_a_save_of_the_stored_description_writes_nothing(
+    server, tmp_path, monkeypatch, base, locked
+):
+    """A save that sends the description already stored has nothing to do:
+    the change was made already (RFC 9110 §13.1.1). It answers 200, even from
+    an older base and on a locked picture, and records, announces and writes
+    nothing."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description="A black cat.")
+    description_file = os.path.splitext(img)[0] + "_description.txt"
+    _write(description_file, "A black cat.")
+    _set_picture_sidecars(server, pic_id, description_file=description_file)
+    if locked:
+        _lock_picture(server, pic_id)
+    file_mtime = os.stat(description_file).st_mtime_ns
+    newest = _newest_operation(client)
+    announced = _announced_descriptions(server, monkeypatch)
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": "A black cat.", "base_description": base},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A black cat."
+    assert announced == []
+    assert _newest_operation(client) == newest
+    assert os.stat(description_file).st_mtime_ns == file_mtime
+
+
+def test_a_description_edit_without_a_base_is_saved_over_any_description(
+    server, tmp_path
+):
+    """An older client sends no base and saves as before."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description="A black cat.")
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+@pytest.mark.parametrize("draft", ["A tabby.", "A cat."], ids=["edited", "as-started"])
+def test_a_description_edit_with_a_base_over_a_file_changed_outside_is_refused_once(
+    server, tmp_path, draft
+):
+    """The file read in is newer than the editor's base: one 409 that names
+    it, not the file's 409 and then a second one on the next save. A draft
+    still holding the base is compared with the text read in, not with the
+    picture as it was before."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
+    )
+
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"description": draft, "base_description": "A cat."},
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "description_changed"
+    assert resp.json()["detail"]["description"] == "A black cat."
+    assert _picture(server, pic_id).description == "A black cat."
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": draft})
+    assert resp.status_code == 200, resp.text
+    assert _read(paths["description"]) == draft
+
+
+def _waiting_for_a_caption(server, pic_ids):
+    """Which of *pic_ids* the captioner's finder would hand out."""
+    rows = server.vault.db.run_immediate_read_task(
+        lambda s: MissingDescriptionFinder._fetch_missing_descriptions(s, 100)
+    )
+    return sorted(pic.id for pic in rows if pic.id in pic_ids)
+
+
+def test_a_cleared_description_stays_cleared_through_its_description_file(
+    server, tmp_path
+):
+    """A clear is stored as "", which the captioner leaves alone, and the
+    metadata import reads the emptied file it writes back as cleared too.
+    A picture with no description (NULL) is still captioned."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, description="A cat.")
+    description_file = os.path.splitext(img)[0] + "_description.txt"
+    _write(description_file, "A cat.")
+    _set_picture_sidecars(server, pic_id, description_file=description_file)
+    never_captioned = _index_picture(
+        server, folder_id, _make_image(folder_dir, "dog.png")
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": ""})
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == ""
+    assert _read(description_file) == ""
+    assert _waiting_for_a_caption(server, {pic_id, never_captioned}) == [
+        never_captioned
+    ]
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/metadata/import",
+        json={"scope_path": folder_dir, "types": ["descriptions"]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture(server, pic_id).description == ""
+    assert _waiting_for_a_caption(server, {pic_id, never_captioned}) == [
+        never_captioned
+    ]
+
+
+def test_scan_reads_an_emptied_description_file_as_cleared(server, tmp_path):
+    """A description file the picture tracks, emptied outside PixlStash, is a
+    clear: the scan stores "", not NULL, so the captioner leaves it alone."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    pic_id, _ = _changed_outside(server, folder_id, folder_dir, None, ("A cat.", ""))
+
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture(server, pic_id).description == ""
+    assert _waiting_for_a_caption(server, {pic_id}) == []
+
+
+def test_scan_leaves_the_description_for_an_empty_file_it_did_not_track(
+    server, tmp_path
+):
+    """An empty caption file the picture never read in is no clear, even
+    when the file the description was read from is gone: the scan keeps the
+    description rather than wiping it."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A cat.")
+    )
+    os.remove(paths["description"])
+    stem = os.path.splitext(paths["description"])[0][: -len("_description")]
+    _write(stem + ".caption", "")
+
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture(server, pic_id).description == "A cat."
+
+
+def test_a_description_edit_reads_in_an_emptied_description_file_as_cleared(
+    server, tmp_path
+):
+    """The edit's read-in of a file emptied outside stores "", not NULL."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, _ = _changed_outside(server, folder_id, folder_dir, None, ("A cat.", ""))
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+
+    assert resp.status_code == 409, resp.text
+    assert _picture(server, pic_id).description == ""
+    assert _waiting_for_a_caption(server, {pic_id}) == []
 
 
 def _mapped_folder(server, tmp_path, monkeypatch):

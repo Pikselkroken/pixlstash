@@ -167,6 +167,19 @@ OP_TYPE_STACK = "dedup.stack"
 OP_TYPE_KEEP_SEPARATE = "dedup.keep_separate"
 OP_TYPE_REOPEN = "dedup.reopen"
 
+# The decision a clear belongs to, as its operation keeps it.
+_STATE_VERDICT_KEY = "dedup_verdict"
+_VERDICT_DECISION_FIELDS = (
+    "signature",
+    "verdict",
+    "picture_ids",
+    "excluded_picture_ids",
+    "cover_picture_id",
+    "stack_id",
+    "batch_id",
+    "reopen_batch_id",
+)
+
 # Per-group outcome vocabulary for a bulk auto-stack. Closed set; the response
 # reports every group under exactly one of these, so a partial run is legible
 # rather than inferred from a count mismatch.
@@ -1470,6 +1483,9 @@ def reopen_verdict_in_session(
             session.add(row)
             clear_batch = None
             unstacked = []
+        else:
+            recorded.before_state = _with_verdict(recorded.before_state, row)
+            session.add(recorded)
     session.commit()
     logger.info(
         "[dedup-verdict] reopened verdict for signature=%s (previous=%s, "
@@ -1488,6 +1504,60 @@ def reopen_verdict_in_session(
         "unstacked_picture_ids": unstacked,
         "event_picture_ids": sorted(event_ids),
     }
+
+
+def _with_verdict(state_json: Optional[str], row: DedupVerdict) -> str:
+    """Return a clear operation's state with the decision on *row* added to it.
+
+    There is one verdict row per signature, so deciding a cleared group again
+    overwrites the decision the clear belongs to. The clear keeps its own copy,
+    inside one of its stack facets, where a restore of the pictures ignores it.
+    """
+    state = json.loads(state_json or "{}")
+    for facets in state.values():
+        stack = facets.get(operation_log_service.FACET_STACK)
+        if isinstance(stack, dict):
+            stack[_STATE_VERDICT_KEY] = {
+                name: getattr(row, name) for name in _VERDICT_DECISION_FIELDS
+            }
+            break
+    return json.dumps(state)
+
+
+def _verdict_in_state(state_json: Optional[str]) -> Optional[dict[str, Any]]:
+    """The decision :func:`_with_verdict` added, or None on an older operation."""
+    for facets in json.loads(state_json or "{}").values():
+        stack = facets.get(operation_log_service.FACET_STACK)
+        if isinstance(stack, dict) and _STATE_VERDICT_KEY in stack:
+            return stack[_STATE_VERDICT_KEY]
+    return None
+
+
+def _swap_verdict_of_clear(
+    session: Session, operation: Operation, is_undo: bool
+) -> None:
+    """Put back the decision *operation* cleared, or on redo the one after it.
+
+    Without this, undoing past a clear leaves the row describing the later
+    decision. The undo of the first decision then finds no verdict to reopen,
+    and the group never returns to the queue.
+    """
+    recorded = _verdict_in_state(
+        operation.before_state if is_undo else operation.after_state
+    )
+    if recorded is None:
+        return
+    row = session.exec(
+        select(DedupVerdict).where(DedupVerdict.signature == recorded["signature"])
+    ).first()
+    if row is None:
+        return
+    if is_undo:
+        operation.after_state = _with_verdict(operation.after_state, row)
+        session.add(operation)
+    for name, value in recorded.items():
+        setattr(row, name, value)
+    session.add(row)
 
 
 def restore_verdicts_in_session(
@@ -1611,7 +1681,9 @@ def restore_reopens_in_session(
     Correlation is by ``DedupVerdict.reopen_batch_id`` - stamped by
     :func:`reopen_verdict_in_session` whenever a clear records an operation -
     NOT by ``batch_id``, which keeps pointing at the verdict's own operation
-    so undoing the original stack still finds its verdict.
+    so undoing the original stack still finds its verdict. A group decided again
+    after the clear carries the later decision, so the cleared one is put back
+    from the operation first (:func:`_swap_verdict_of_clear`).
 
     On undo, ``decided_at`` is re-stamped to now, matching the redo semantics
     of the verdict hook (§22.10): the stamp means "when this decision last
@@ -1635,6 +1707,9 @@ def restore_reopens_in_session(
 
     is_undo = direction == operation_log_service.RESTORE_UNDO
     now = datetime.now(timezone.utc)
+    if is_undo:
+        for operation in operations:
+            _swap_verdict_of_clear(session, operation, is_undo)
     signatures: list[str] = []
     for start in range(0, len(batch_ids), ID_CHUNK):
         chunk = batch_ids[start : start + ID_CHUNK]
@@ -1663,6 +1738,10 @@ def restore_reopens_in_session(
         ).all():
             group.resolved = is_undo
             session.add(group)
+    if not is_undo:
+        # After the lookup above, which needs the row to still name this clear.
+        for operation in operations:
+            _swap_verdict_of_clear(session, operation, is_undo)
     logger.info(
         "[dedup-verdict] %s of clear returned %d verdict(s) to %s across batch(es) %s",
         direction,
