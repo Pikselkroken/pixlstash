@@ -936,14 +936,16 @@ class Picture(LibraryScoped, table=True):
         Text read out of a picture adds ``text_match_weight`` when every query
         word appears in it (``ocr_text_match``), and nothing otherwise, so a
         picture full of words gains nothing on searches its words do not answer.
-        The search route passes ``database.OCR_TEXT_MATCH_WEIGHT``.
+        So does a description that holds every query word
+        (``description_text_match``). The search route passes
+        ``database.OCR_TEXT_MATCH_WEIGHT``.
 
         ``match_floors`` keeps only the pictures that answer the query: a row
         stays when its CLIP cosine, SBERT cosine or tag match reaches that
-        signal's floor, or its text matches. No floor on the combined score
-        can do this, because a tagged or captioned picture scores more for
-        nonsense than an untagged one does for a true visual match. The search
-        route passes ``database.SEARCH_MATCH_FLOORS``.
+        signal's floor, or its text or description words match. No floor on
+        the combined score can do this, because a tagged or captioned picture
+        scores more for nonsense than an untagged one does for a true visual
+        match. The search route passes ``database.SEARCH_MATCH_FLOORS``.
 
         The query embeddings come in as values, not as encoder callables,
         because this runs inside a database task: an encode here would hold the
@@ -1030,7 +1032,12 @@ class Picture(LibraryScoped, table=True):
         fuzzy_score = func.pow(raw_fuzzy_score, 1.5)
         # Skipped outright at weight 0 rather than evaluated and multiplied away.
         text_match_score = (
-            func.ocr_text_match(cls.ocr_text, query) if text_match_weight else 0.0
+            func.max(
+                func.ocr_text_match(cls.ocr_text, query),
+                func.description_text_match(cls.description, query),
+            )
+            if text_match_weight
+            else 0.0
         )
 
         # Main query: join pictures with tag_subq, compute combined score

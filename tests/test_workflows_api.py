@@ -3609,6 +3609,34 @@ def test_an_ipv6_comfyui_is_routed_over_ipv6_on_the_scheme_port(tmp_path, monkey
     assert url == "https://[fd00::5]:9537"
 
 
+def test_a_network_link_uses_the_address_set_in_the_environment(tmp_path, monkeypatch):
+    """PIXLSTASH_HOST and PIXLSTASH_PORT decide where the server listens, so
+    the config's own address says neither whether another computer can reach it
+    nor on which port."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.setenv("PIXLSTASH_HOST", "0.0.0.0")
+    monkeypatch.setenv("PIXLSTASH_PORT", "61234")
+    monkeypatch.setattr(comfyui_link_service, "_address_toward", lambda h, p: LAN_IPV4)
+    certfile = _self_signed(tmp_path / "cert.pem", LAN_IPV4)
+    config = {
+        "host": "localhost",
+        "port": 9537,
+        "require_ssl": True,
+        "ssl_certfile": certfile,
+    }
+    server = SimpleNamespace(_server_config=config)
+    comfyui = f"http://{LAN_IPV4}:8188/"
+
+    url, _ = comfyui_link_service.link_target(server, "local_network", comfyui)
+    assert url == f"https://{LAN_IPV4}:61234"
+
+    config["host"] = "0.0.0.0"
+    monkeypatch.setenv("PIXLSTASH_HOST", "127.0.0.1")
+    with pytest.raises(comfyui_link_service.LinkRefused) as refused:
+        comfyui_link_service.link_target(server, "local_network", comfyui)
+    assert refused.value.reason == "remote_access_off"
+
+
 def test_the_desktop_needs_remote_access_and_a_password_for_a_network_link(
     tmp_path,
     monkeypatch,
@@ -20213,6 +20241,7 @@ def test_a_copy_keeps_the_picture_inputs_its_file_opted_out_of(cloneable, verb):
         graph=json.loads(json.dumps(cloneable.graph)),
         origin=run_service.FROM_FILE,
         bindings=[],
+        hints={"pixlstash_prompt_input": {"node": "5", "input": "text"}},
     )
     cloneable.monkeypatch.setattr(
         run_service, "resolve_source", lambda *args, **kwargs: (source, None)
@@ -20225,6 +20254,7 @@ def test_a_copy_keeps_the_picture_inputs_its_file_opted_out_of(cloneable, verb):
     assert r.status_code == 201, r.text
     written = _written(cloneable, r.json())
     assert written["pixlstash_bindings"] == []
+    assert written["pixlstash_prompt_input"] == {"node": "5", "input": "text"}
 
 
 def test_the_base_slot_is_offered_only_what_its_loader_could_load(cloneable):
@@ -24542,6 +24572,49 @@ def test_a_graph_with_its_own_upscale_is_left_alone(upscalable, monkeypatch):
     assert [n["class_type"] for n in graph.values()].count("ImageScaleBy") == 1
 
 
+def test_a_graph_resizing_its_input_still_gets_the_added_upscale(
+    upscalable, monkeypatch
+):
+    """A resize before the sampler fits the input to the model: it is not an
+    upscale of the graph's own, so the run's upscale is added, not dropped."""
+    resized = json.loads(json.dumps(RUN_DOCUMENT))
+    resized["1"]["inputs"]["ckpt_name"] = "realvisxl.safetensors"
+    resized["2"]["inputs"]["lora_name"] = "add_detail.safetensors"
+    resized["6"] = {"class_type": "EmptyImage", "inputs": {"width": 768, "height": 768}}
+    resized["7"] = {
+        "class_type": "ImageScale",
+        "inputs": {"image": ["6", 0], "width": 512, "height": 512},
+    }
+    resized["8"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0]}}
+    resized["3"]["inputs"]["latent_image"] = ["8", 0]
+    monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, picture_id, object_info=None: (
+            json.loads(json.dumps(resized)),
+            [],
+        ),
+    )
+    info = {**RUN_OBJECT_INFO, **UPSCALE_OBJECT_INFO}
+    size = {"width": ["INT", {}], "height": ["INT", {}]}
+    info["EmptyImage"] = {"input": {"required": size}, "output": ["IMAGE"]}
+    info["ImageScale"] = {
+        "input": {"required": {"image": ["IMAGE"], **size}},
+        "output": ["IMAGE"],
+    }
+    info["VAEEncode"] = {
+        "input": {"required": {"pixels": ["IMAGE"]}},
+        "output": ["LATENT"],
+    }
+    monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url, **_: (json.loads(json.dumps(info)), None),
+    )
+    graph = _run(upscalable, workflow_id=RUN_WF, upscale={"factor": 1.5})
+    assert _fed(graph, "4")["class_type"] == "ImageScaleBy", graph
+
+
 def test_an_upscale_a_graph_cannot_take_is_refused_not_dropped(upscalable, monkeypatch):
     """A run asked to upscale never comes out at 1x without a word."""
     video = json.loads(json.dumps(RUN_DOCUMENT))
@@ -25831,6 +25904,74 @@ def test_a_run_of_a_workflow_with_twin_loaders_keeps_each_ones_checkpoint(saving
         "realvisxl.safetensors",
         "krea.safetensors",
     )
+
+
+@pytest.mark.parametrize(
+    "verb",
+    [
+        "save",
+        "save-as-new",
+        "duplicate",
+        "duplicate-version",
+        "edit-loras",
+        "edit-loras-over",
+        "graph",
+        "graph-as-new",
+        "extract",
+    ],
+)
+def test_a_face_detailer_is_still_one_after_every_way_to_store_it(saving, verb):
+    """A face detailer's file says what it is and where typed words go.
+
+    Wrong if any of those keys is gone from what was stored: the workflow then
+    lists as an inpaint one, and a typed prompt cuts its describer out."""
+    owner, hub = saving.owner, saving.server.hub
+    said = {
+        "pixlstash_bindings": [],
+        "pixlstash_prompt_input": {"node": "3", "input": "text"},
+        "pixlstash_expression_input": {"node": "3", "input": "text"},
+        "pixlstash_workflow_type": "detailer",
+    }
+    detailer = workflows_routes.store_manual_workflow(
+        hub, "Detailer", {**json.loads(json.dumps(CHAIN_DOCUMENT)), **said}, "import"
+    )
+    url = f"{API}/workflows/{detailer}"
+    weaker = {"entries": [{"node_id": "2", "strength": 0.4}]}
+    edited = json.loads(json.dumps(CHAIN_DOCUMENT))
+    edited["2"]["inputs"]["strength_model"] = 0.4
+    if verb == "extract":
+        recipe = owner.post(
+            f"{API}/recipes", json={"workflow_id": detailer, "name": "A look"}
+        )
+        assert recipe.status_code == 201, recipe.text
+        r = owner.post(f"{API}/recipes/{recipe.json()['id']}/extract-workflow")
+    else:
+        r = {
+            "save": lambda: _save(saving, detailer, changes=SKIP_FIVE),
+            "save-as-new": lambda: _save(
+                saving, detailer, as_new=True, name="Mine", changes=SKIP_FIVE
+            ),
+            "duplicate": lambda: owner.post(f"{url}/duplicate"),
+            "duplicate-version": lambda: owner.post(f"{url}/duplicate?version=1"),
+            "edit-loras": lambda: owner.put(f"{url}/lora-chain", json=weaker),
+            "edit-loras-over": lambda: owner.put(
+                f"{url}/lora-chain", json={**weaker, "overwrite": True}
+            ),
+            "graph": lambda: owner.put(
+                f"{url}/graph", json={"workflow": edited, "source": "comfyui"}
+            ),
+            "graph-as-new": lambda: owner.put(
+                f"{url}/graph",
+                json={"workflow": edited, "source": "comfyui", "as_new": True},
+            ),
+        }[verb]()
+    assert r.status_code in (200, 201), r.text
+    landed = r.json()["workflow_id"]
+    assert (landed == detailer) == (verb in ("save", "edit-loras-over", "graph"))
+    stored = manual_document(hub, landed)
+    if landed == detailer:
+        assert workflow_versions.current_version(hub, detailer) == 2
+    assert {key: stored.get(key) for key in said} == said
 
 
 def test_a_save_refuses_a_change_it_could_not_make(saving):

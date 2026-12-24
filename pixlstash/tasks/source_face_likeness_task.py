@@ -7,6 +7,7 @@ from sqlmodel import select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.face_clusters import comparable_faces
 from pixlstash.tasks.base_task import BaseTask
 
 logger = get_logger(__name__)
@@ -89,11 +90,10 @@ class SourceFaceLikenessTask(BaseTask):
         if not source_faces or not target_faces:
             return 0
 
-        # Build character_id -> list[embedding] map from source faces.
-        char_embeddings: dict = defaultdict(list)
+        # Build character_id -> list[Face] map from source faces.
+        char_faces: dict = defaultdict(list)
         for face in source_faces:
-            emb = np.frombuffer(face.features, dtype=np.float32).copy()
-            char_embeddings[face.character_id].append(emb)
+            char_faces[face.character_id].append(face)
 
         assignments: dict = {}  # face_id -> character_id
         for target_face in target_faces:
@@ -102,8 +102,10 @@ class SourceFaceLikenessTask(BaseTask):
             target_emb = np.frombuffer(target_face.features, dtype=np.float32).copy()
             best_char = None
             best_sim = self.SIMILARITY_THRESHOLD - 1e-9
-            for char_id, emb_list in char_embeddings.items():
-                for src_emb in emb_list:
+            for char_id, faces in char_faces.items():
+                # Embeddings of two packs are not comparable.
+                for src_face in comparable_faces(faces, target_face.model_pack):
+                    src_emb = np.frombuffer(src_face.features, dtype=np.float32)
                     sim = _cosine_sim(target_emb, src_emb)
                     if sim > best_sim:
                         best_sim = sim

@@ -1788,6 +1788,34 @@ describe("a scene", () => {
     expect(api.fileFinishedTakes).not.toHaveBeenCalled();
   });
 
+  it("files a take whose step left something out, and says what was left out", async () => {
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    api.listPicturePlugins.mockResolvedValue({
+      plugins: [{ name: "saturation_match", display_name: "Saturation Match", parameters: [] }],
+    });
+    const sentence = "No ffmpeg on this install, so the filtered video has no sound.";
+    api.runPicturePlugin.mockResolvedValue({
+      output_picture_ids: [950, 901],
+      errors: [],
+      notices: [{ plugin: "saturation_match", message: sentence, index: 0 }],
+    });
+    api.fileFinishedTakes.mockResolvedValue({ ...SCENE, takes: TAKES });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const notices = useNoticeStore();
+    const error = vi.spyOn(notices, "error");
+    const info = vi.spyOn(notices, "info");
+
+    await select(900, 901);
+    await wrapper.find('[data-testid="scene-takes-bar"] [data-verb="finish"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-testid="studio-finish-run"]').trigger("click");
+    await flushPromises();
+
+    expect(error).not.toHaveBeenCalled();
+    expect(info.mock.calls.filter(([text]) => text === sentence)).toHaveLength(1);
+    expect(api.fileFinishedTakes).toHaveBeenCalledWith(1, [{ picture_id: 950, from_picture_id: 900 }]);
+  });
+
   it("takes the selected takes out of the scene, and deletes from the menu the sidebar asks for", async () => {
     api.confirm.mockResolvedValue(true);
     api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });

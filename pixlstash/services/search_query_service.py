@@ -303,7 +303,9 @@ def fetch_character_reference_embeddings(
 
         faces = [
             face
-            for face in select_reference_faces_for_character(session, char_id)
+            for face in select_reference_faces_for_character(
+                session, char_id, model_pack=model_pack
+            )
             if face.features
         ]
         if model_pack:
