@@ -124,3 +124,11 @@ def test_manifest_covers_every_data_file():
         "pixlstash/data files not matched by MANIFEST.in, so they would be "
         f"missing from the sdist: {missing}"
     )
+
+
+def test_the_windows_installer_clears_out_the_previous_wheel():
+    """``install-pixlstash.bat`` installs the newest-dated wheel in ``dist``, so
+    an older release run over a newer one reinstalled the newer wheel."""
+    script = (REPO_ROOT / "installer/windows/PixlStash.iss").read_text("utf-8")
+    cleared = script.split("[InstallDelete]", 1)[-1].split("[Files]", 1)[0]
+    assert r'Name: "{app}\dist\pixlstash-*.whl"' in cleared
