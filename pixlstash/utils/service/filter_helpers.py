@@ -75,16 +75,19 @@ def text_search_arguments(vault, request, query: str) -> dict:
     run on the caller's thread; see ``Picture.semantic_search`` for why never
     in a database task.
 
-    A token that must not receive the picture's metadata searches without the
-    text embedding, which is made from the prompt, the models and the LoRAs as
-    well as the description: a match alone would confirm a guessed name. Tags,
-    the picture itself and the text read in it still answer.
+    A token that must not receive the picture's metadata, or is tied to one
+    object, searches without the text embedding. It is made from the prompt, the
+    models, the LoRAs and the names of the people on the picture as well as the
+    description: a match alone would confirm a guessed name. Tags, the picture
+    itself and the text read in it still answer.
 
     Raises:
         CpuQueryEncodersNotReadyError: The query encoders failed to load.
     """
     query_embedding = None
-    if not request_requires_metadata_strip(request):
+    if not (
+        request_requires_metadata_strip(request) or is_resource_scoped_request(request)
+    ):
         query_embedding = vault.generate_text_embedding(query)
         if query_embedding is None:
             # Without the query: the search text has no business in the log.
