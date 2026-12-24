@@ -63,6 +63,7 @@ class ColourFilterPlugin(ImagePlugin):
     models = []
     supports_images = True
     supports_videos = True
+    transparency = "restore"
 
     FILTER_MODES = {
         "black_and_white",

@@ -33,12 +33,11 @@ vi.mock("../api/modelShelf", () => ({
 }));
 
 const startLocalImport = vi.fn();
+const sidebar = ref({ startLocalImport, currentProjectId: null });
 
 const Host = {
   setup() {
-    useWindowFileImport({
-      sidebarRef: ref({ startLocalImport, currentProjectId: null }),
-    });
+    useWindowFileImport({ sidebarRef: sidebar });
     return () => null;
   },
 };
@@ -216,6 +215,14 @@ describe("useWindowFileImport", () => {
     expect(startLocalImport.mock.calls[0][0].map((f) => f.name)).toEqual([
       "holiday.jpg",
     ]);
+  });
+
+  it("files a drop in the project it was made in, though another is opened during the read", async () => {
+    sidebar.value.currentProjectId = 3;
+    const done = drop("holiday.jpg");
+    sidebar.value.currentProjectId = null;
+    await done;
+    expect(startLocalImport.mock.calls[0][1]).toBe(3);
   });
 
   it("does not import a file the staging route would refuse", async () => {

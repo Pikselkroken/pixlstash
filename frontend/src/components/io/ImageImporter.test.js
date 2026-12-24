@@ -715,6 +715,28 @@ describe("ImageImporter staging", () => {
     expect(importRow().status).toBe("failed");
   });
 
+  it("asks before the tab closes until the upload ends, the grid open or not", async () => {
+    // How many uploads ask to stay. Earlier tests leave uploads hanging, so
+    // only the difference this one makes counts.
+    const asking = () => {
+      const leave = new Event("beforeunload", { cancelable: true });
+      const stay = vi.spyOn(leave, "preventDefault");
+      window.dispatchEvent(leave);
+      return stay.mock.calls.length;
+    };
+    const before = asking();
+    hangAfter(40);
+    await startImport();
+    wrapper.unmount();
+    wrapper = null;
+    expect(asking()).toBe(before + 1);
+
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(asking()).toBe(before);
+  });
+
   it("does not count a batch waiting for a connection as stalled", async () => {
     // Queued 20 s for one of the browser's connections to the host, sending
     // nothing, then sent whole.

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Body, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
-from sqlalchemy import delete, exists, func
+from sqlalchemy import delete, exists, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from starlette.background import BackgroundTask
@@ -659,6 +659,17 @@ def create_router(server) -> APIRouter:
                 session.add(picture_set)
 
             session.exec(
+                update(Picture)
+                .where(
+                    Picture.id.in_(
+                        select(PictureProjectMember.picture_id).where(
+                            PictureProjectMember.project_id == pid
+                        )
+                    )
+                )
+                .values(metadata_hash=None)
+            )
+            session.exec(
                 delete(PictureProjectMember).where(
                     PictureProjectMember.project_id == pid
                 )
@@ -963,7 +974,11 @@ def create_router(server) -> APIRouter:
         # reaches. Closing a TemporaryFile deletes it, and it has no name to
         # leave behind if the export fails.
         buf = tempfile.TemporaryFile()
-        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        # A ZIP holds dates from 1980 to 2107. A file outside that range gets the
+        # nearest one instead of failing the export.
+        with zipfile.ZipFile(
+            buf, mode="w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False
+        ) as zf:
             pictures_sink = zf
             # A share link that removes metadata (#3143) holds its export to
             # the same. Wrapped first, so a watermarked render is stripped too.

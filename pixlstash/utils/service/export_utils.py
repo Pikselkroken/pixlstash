@@ -1887,8 +1887,12 @@ class ExportUtils:
                 if is_resource_scoped_request(request)
                 else nullcontext()
             )
+            # A ZIP holds dates from 1980 to 2107. A file outside that range gets
+            # the nearest one instead of failing the export.
             with (
-                zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file,
+                zipfile.ZipFile(
+                    zip_path, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False
+                ) as zip_file,
                 copies as copy_dir,
             ):
                 if copy_dir is not None:

@@ -5,11 +5,11 @@ extension while no format is stored, with a suggested name a header can carry.
 A cached render is only served under the name this version writes.
 """
 
-import io
 import json
 import os
 import tempfile
 import time
+from io import BytesIO
 
 import cv2
 import numpy as np
@@ -129,12 +129,12 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
     unnamed one unsniffed too."""
     folder = tmp_path / "refs"
     folder.mkdir()
-    tif = folder / "scan.tif"
-    Image.new("RGB", (8, 8), (10, 20, 30)).save(tif, format="TIFF")
+    bmp = folder / "scan.bmp"
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(bmp, format="BMP")
     unknown = folder / "blob.xyz"
     unknown.write_bytes(b"<html><script>alert(1)</script></html>")
     rf_id = _add_reference_folder(server, str(folder))
-    tif_id = _add_picture(server, str(tif), rf_id)
+    bmp_id = _add_picture(server, str(bmp), rf_id)
     unknown_id = _add_picture(server, str(unknown), rf_id)
     owner = TestClient(server.api)
     try:
@@ -143,7 +143,7 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
         )
         assert login.status_code == 200, login.text
 
-        served_tif = owner.get(f"/pictures/{tif_id}.tif")
+        served_bmp = owner.get(f"/pictures/{bmp_id}.bmp")
         served_unknown = owner.get(f"/pictures/{unknown_id}.xyz")
         link = mint_read_token(
             owner,
@@ -161,14 +161,246 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
     finally:
         visitor.close()
 
-    assert served_tif.status_code == 200
-    assert served_tif.headers["content-type"] == "image/tiff"
+    assert served_bmp.status_code == 200
+    assert served_bmp.headers["content-type"] == "image/bmp"
     assert served_unknown.status_code == 200
     assert served_unknown.headers["content-type"] == "application/octet-stream"
     assert shared_unknown.status_code == 200
     assert shared_unknown.headers["content-type"] == "application/octet-stream"
-    for served in (served_tif, served_unknown, shared_unknown):
+    for served in (served_bmp, served_unknown, shared_unknown):
         assert served.headers["x-content-type-options"] == "nosniff"
+
+
+def test_a_tiff_is_served_as_a_png_a_browser_can_draw(server, tmp_path):
+    """Browsers cannot decode TIFF, so the lightbox showed nothing for one. A
+    TIFF goes out as a PNG of the same pixels, to its owner and through a share
+    link; a CMYK scan is converted, and transparency is kept."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    sources = {
+        "rgb": Image.new("RGB", (8, 6), (10, 20, 30)),
+        "rgba": Image.new("RGBA", (8, 6), (10, 20, 30, 128)),
+        "cmyk": Image.new("CMYK", (8, 6), (0, 255, 255, 0)),
+    }
+    rf_id = _add_reference_folder(server, str(folder))
+    ids = {}
+    for name, img in sources.items():
+        path = folder / f"{name}.tif"
+        img.save(path, format="TIFF")
+        ids[name] = _add_picture(server, str(path), rf_id)
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        served = {name: owner.get(f"/pictures/{i}.tif") for name, i in ids.items()}
+        link = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=ids["rgb"],
+            watermark=False,
+        )
+    finally:
+        owner.close()
+    visitor = TestClient(server.api)
+    try:
+        # Absolute, so the conftest leaves the path unprefixed.
+        served["shared"] = visitor.get(f"http://testserver/share/{link}.tif")
+    finally:
+        visitor.close()
+
+    decoded = {}
+    for name, response in served.items():
+        assert response.status_code == 200, (name, response.text)
+        assert response.headers["content-type"] == "image/png", name
+        with Image.open(BytesIO(response.content)) as img:
+            assert img.format == "PNG", name
+            assert img.size == (8, 6), name
+            decoded[name] = (img.mode, img.getpixel((0, 0)))
+    assert decoded["rgb"] == ("RGB", (10, 20, 30))
+    assert decoded["shared"] == ("RGB", (10, 20, 30))
+    assert decoded["rgba"] == ("RGBA", (10, 20, 30, 128))
+    assert decoded["cmyk"] == ("RGB", (255, 0, 0))
+
+
+def test_a_download_of_a_tiff_gets_the_stored_tiff(server, tmp_path):
+    """Save and Save As ask with ``original=1`` and must get the TIFF itself,
+    not the PNG the lightbox draws: a CMYK scan keeps its CMYK pixels."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    stored = folder / "scan.tif"
+    Image.new("CMYK", (8, 6), (0, 255, 255, 0)).save(stored, format="TIFF")
+    pic_id = _add_picture(
+        server, str(stored), _add_reference_folder(server, str(folder))
+    )
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        download = owner.get(f"/pictures/{pic_id}.tif?original=1")
+    finally:
+        owner.close()
+
+    assert download.status_code == 200, download.text
+    assert download.headers["content-type"] == "image/tiff"
+    assert download.content == stored.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("who", "name", "pil_format", "served_type"),
+    [
+        ("stripping link", "photo.heic", "HEIF", "image/jpeg"),
+        ("watermark link", "photo.heic", "HEIF", "image/jpeg"),
+        ("watermark link", "scan.tif", "TIFF", "image/tiff"),
+        ("turned", "scan.tif", "TIFF", "image/tiff"),
+    ],
+)
+def test_an_original_that_needs_a_re_encode(
+    server, tmp_path, who, name, pil_format, served_type
+):
+    """``original=1`` sends the stored bytes only when they can go out as
+    stored. Pillow cannot strip a HEIC, so a stripping link and a watermark
+    link get the JPEG render, without the metadata a stripping link must not
+    receive. A TIFF is encoded again as a TIFF, so the saved file matches its
+    ``.tiff`` name, and a turned one arrives upright. Before the row is turned
+    or a link made, the owner gets the stored file."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    stored = folder / name
+    exif = Image.Exif()
+    exif[0x0110] = "PixlCam 9000"
+    if who == "turned":
+        # What an in-place rotate leaves: the tag in the file, and on the row.
+        exif[0x0112] = 6
+    Image.new("RGB", (16, 8), (30, 90, 150)).save(stored, format=pil_format, exif=exif)
+    pic_id = _add_picture(
+        server, str(stored), _add_reference_folder(server, str(folder))
+    )
+    url = f"/pictures/{pic_id}{stored.suffix}?original=1"
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        as_stored = owner.get(url)
+        if who == "turned":
+
+            def _turn(session):
+                pic = session.get(Picture, pic_id)
+                pic.orientation = 6
+                session.add(pic)
+                session.commit()
+
+            server.vault.db.run_task(_turn)
+            served = owner.get(url)
+        else:
+            link = mint_read_token(
+                owner,
+                who,
+                resource_type="picture",
+                resource_id=pic_id,
+                watermark=who == "watermark link",
+                strip_metadata=who == "stripping link",
+            )
+    finally:
+        owner.close()
+    if who != "turned":
+        visitor = bearer_client(server, link)
+        try:
+            served = visitor.get(url)
+        finally:
+            visitor.close()
+
+    assert (as_stored.status_code, as_stored.content) == (200, stored.read_bytes())
+    assert served.status_code == 200, served.text
+    assert served.headers["content-type"] == served_type
+    with Image.open(BytesIO(served.content)) as img:
+        if who == "turned":
+            assert img.size == (8, 16)
+        if who == "stripping link":
+            assert img.getexif().get(0x0110) is None
+
+
+def test_a_turned_tiff_sent_as_png_never_uses_the_turned_picture_cache(server):
+    """The turned-picture cache file keeps the original's ``.tif`` name, and a
+    cache hit is sent with the type that name maps to. A TIFF sent as a PNG,
+    to its owner or through a share link, is rendered from the stored file
+    every time: the cache is not filled with PNG bytes, and a TIFF already in
+    it (as a download leaves) is not read."""
+    rel = os.path.join("render-cache", "tiff", "scan.tif")
+    path = os.path.join(server.vault.image_root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # Left half red, right half blue: turned upright (orientation 6, a quarter
+    # turn clockwise) the red half is on top.
+    stored = Image.new("RGB", (16, 8), (200, 0, 0))
+    stored.paste((0, 0, 200), (8, 0, 16, 8))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    stored.save(path, format="TIFF", exif=exif)
+    upright = list(stored.transpose(Image.Transpose.ROTATE_270).getdata())
+    pic_id = _add_picture(server, rel)
+
+    def _turn(session):
+        pic = session.get(Picture, pic_id)
+        pic.orientation = 6
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn)
+    cache = os.path.splitext(path)[0] + ORIENTED_CACHE_SUFFIX + ".tif"
+
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        link = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=pic_id,
+            watermark=False,
+        )
+        visitor = TestClient(server.api)
+        try:
+
+            def _both():
+                return {
+                    "owner": owner.get(f"/pictures/{pic_id}.tif"),
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    "shared": visitor.get(f"http://testserver/share/{link}.tif"),
+                }
+
+            first = _both()
+            assert not os.path.exists(cache)
+            # A newer TIFF of other pixels in the cache, which a read of it
+            # would send.
+            decoy = BytesIO()
+            Image.new("RGB", (8, 16), (0, 200, 0)).save(decoy, format="TIFF")
+            with open(cache, "wb") as fh:
+                fh.write(decoy.getvalue())
+            future = time.time() + 60
+            os.utime(cache, (future, future))
+            second = _both()
+        finally:
+            visitor.close()
+    finally:
+        owner.close()
+
+    with open(cache, "rb") as fh:
+        assert fh.read() == decoy.getvalue()
+    for name, response in [*first.items(), *second.items()]:
+        assert response.status_code == 200, (name, response.text)
+        assert response.headers["content-type"] == "image/png", name
+        with Image.open(BytesIO(response.content)) as img:
+            assert img.format == "PNG", name
+            assert list(img.convert("RGB").getdata()) == upright, name
 
 
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
@@ -248,27 +480,33 @@ def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
 
 
-@pytest.mark.parametrize("turn,watermarked", [(True, False), (False, True)])
-def test_a_cmyk_render_shows_the_colours_its_profile_gives(tmp_path, turn, watermarked):
-    """A turned or watermarked CMYK JPEG is sent as an sRGB render in the
-    colours its embedded profile gives, not tagged with the CMYK profile."""
+@pytest.mark.parametrize(
+    "fmt,turn,watermarked",
+    [("jpg", True, False), ("jpg", False, True), ("tif", False, False)],
+)
+def test_a_cmyk_render_shows_the_colours_its_profile_gives(
+    tmp_path, fmt, turn, watermarked
+):
+    """A turned or watermarked CMYK JPEG, and a CMYK TIFF sent as a PNG, is an
+    sRGB render in the colours its embedded profile gives, not tagged with the
+    CMYK profile."""
     profile = cmyk_profile()
-    data = cmyk_picture(profile)
-    path = tmp_path / "print.jpg"
+    data = cmyk_picture(profile, "TIFF" if fmt == "tif" else "JPEG")
+    path = tmp_path / f"print.{fmt}"
     path.write_bytes(data)
-    clear = io.BytesIO()
+    clear = BytesIO()
     Image.new("RGBA", (64, 16), (0, 0, 0, 0)).save(clear, format="PNG")
 
     encoded, media_type = derived_render(
         str(path),
-        "jpg",
+        fmt,
         turn=turn,
         watermark=clear.getvalue() if watermarked else None,
         cache_path=None,
     )
 
-    assert media_type == "image/jpeg"
-    with Image.open(io.BytesIO(encoded)) as render:
+    assert media_type == ("image/png" if fmt == "tif" else "image/jpeg")
+    with Image.open(BytesIO(encoded)) as render:
         assert render.mode == "RGB"
         assert "icc_profile" not in render.info
         assert_shows_through_profile(render, data, profile)
@@ -295,6 +533,6 @@ def test_an_uploaded_cmyk_watermark_keeps_the_colours_its_profile_gives(server):
         owner.close()
 
     assert uploaded.status_code == 200, uploaded.text
-    with Image.open(io.BytesIO(stored.content)) as mark:
+    with Image.open(BytesIO(stored.content)) as mark:
         assert "icc_profile" not in mark.info
         assert_shows_through_profile(mark, data, profile)
