@@ -68,6 +68,8 @@ from onnxruntime.quantization import QuantType, quantize_dynamic
 from onnxruntime.transformers.float16 import convert_float_to_float16
 from PIL import Image, features
 
+import bench_quant
+
 from pixlstash.utils.accelerator import coreml_session_arguments
 from pixlstash.inference.graphs.dinov3 import (
     build_dinov3_tagger,
@@ -90,7 +92,7 @@ else:
 REPO = Path(__file__).resolve().parent.parent
 TEST_PICTURES = REPO / "test-data" / "images"
 
-STAGES = ("providers", "parallel", "concurrency", "decode", "app")
+STAGES = ("providers", "parallel", "concurrency", "decode", "app", "quant")
 MODELS = ("clip_image", "clip_text", "sbert", "wd14", "tagger", "face_detect")
 
 #: The tagger's full-picture input side, as the app runs it.
@@ -225,7 +227,20 @@ class _RusageInfoV4(ctypes.Structure):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--stages", nargs="+", default=list(STAGES), choices=STAGES)
+    parser.add_argument(
+        "--stages",
+        nargs="+",
+        # The quantization study takes about 20 minutes; ask for it by name.
+        default=[s for s in STAGES if s != "quant"],
+        choices=STAGES,
+    )
+    parser.add_argument(
+        "--quant-models",
+        nargs="+",
+        default=list(bench_quant.MODELS),
+        choices=bench_quant.MODELS,
+        help="models for the quant stage (default: all)",
+    )
     parser.add_argument("--models", nargs="+", default=list(MODELS), choices=MODELS)
     parser.add_argument(
         "--variants",
@@ -282,6 +297,11 @@ def main() -> None:
             run["decode"] = _child(args, work, "decode")
         if "app" in args.stages:
             run["app"] = _app_stage(work)
+        if "quant" in args.stages:
+            run["quant"] = {
+                model: _child(args, work, "quant", model=model, timeout=7200)
+                for model in args.quant_models
+            }
     finally:
         shutil.rmtree(work, ignore_errors=True)
     run = json.loads(_scrub(json.dumps(run)))
@@ -384,6 +404,7 @@ def _app_stage(work: Path) -> dict:
 
 def _child(args, work: Path, kind: str, **params) -> dict:
     """Run one measurement in a fresh interpreter, watching the system."""
+    limit = params.pop("timeout", None) or args.child_timeout
     label = " ".join([kind] + [f"{k}={v}" for k, v in params.items()])
     print(f"... {label}", file=sys.stderr, flush=True)
     result = work / f"result-{os.getpid()}-{time.monotonic_ns()}.json"
@@ -406,6 +427,8 @@ def _child(args, work: Path, kind: str, **params) -> dict:
     ]
     if args.pictures:
         command += ["--pictures", str(args.pictures)]
+    if args.quick:
+        command.append("--quick")
     started = time.perf_counter()
     swap_before = _swap_used_mb()
     pressure = 0
@@ -415,7 +438,7 @@ def _child(args, work: Path, kind: str, **params) -> dict:
         timed_out = False
         try:
             while process.poll() is None:
-                if time.perf_counter() - started > args.child_timeout:
+                if time.perf_counter() - started > limit:
                     process.kill()
                     process.wait()
                     timed_out = True
@@ -433,7 +456,7 @@ def _child(args, work: Path, kind: str, **params) -> dict:
             process.wait()
             raise
     if timed_out:
-        data = {"error": f"timed out after {args.child_timeout:.0f} s; stopped"}
+        data = {"error": f"timed out after {limit:.0f} s; stopped"}
     else:
         try:
             data = json.loads(result.read_text())
@@ -470,6 +493,8 @@ def _run_child(args) -> None:
             )
         elif spec["kind"] == "concurrency":
             data = _measure_concurrency(args, spec["variant"], spec["threads"])
+        elif spec["kind"] == "quant":
+            data = bench_quant.study(spec["model"], args.quick, args.repeats)
         elif spec["kind"] == "direct":
             data = _measure_direct(args, spec["model"], spec["variant"])
         elif spec["kind"] == "reload":
@@ -1604,6 +1629,8 @@ def _report(run: dict) -> str:
                 f"| {data.get('second_ms', '')} | {size} | {kinds} | {data['mb_peak']} |"
             )
         lines.append("")
+    if "quant" in run:
+        lines += bench_quant.report_lines(run["quant"])
     if "parallel" in run:
         lines += [
             "## CLIP on the CPU: pictures at once x threads each",
