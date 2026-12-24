@@ -7007,7 +7007,7 @@ The manifest JSON contains: `library_uuid`, `picture_count`, `picture_ids`, `pic
 
 Delete and GFS prune find a snapshot's files through its row, so neither ever removes a file with no row. `create_snapshot` therefore removes the archive, both sidecars and the `<uuid>.skin_detail` map copy when any step before the row's commit fails (a disk that fills during compression, a sidecar write, the map copy, the insert), then re-raises.
 
-An app that is killed runs no clean-up, so `Vault.__init__` calls `SnapshotService.settle_unlisted_files` once, before a snapshot can start. It looks only at names `create_snapshot` gives, in the date folders, and never at a uuid a row names. If the rows cannot be read it does nothing.
+An app that is killed runs no clean-up, so `Vault.__init__` calls `SnapshotService.settle_unlisted_files` once, before a snapshot can start. It looks only at names `create_snapshot` gives, in the date folders, and never at a uuid a row names. If the rows cannot be read it does nothing. Two processes can open one library, so this pass and `create_snapshot` both look for a second row of the same archive inside their own write: one archive has one row.
 
 | Files with no row | What happens |
 |---|---|

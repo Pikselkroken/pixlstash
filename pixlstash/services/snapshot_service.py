@@ -19,8 +19,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import bindparam as sa_bindparam, update as sa_update
-from sqlmodel import select
+from sqlalchemy import bindparam as sa_bindparam, func, update as sa_update
+from sqlmodel import delete, select
 
 from pixlstash.database import DBPriority, _compute_picture_metadata_hashes
 from pixlstash.db_models import (
@@ -335,6 +335,14 @@ class SnapshotService:
                 identity_scrubbed_at=now,
             )
             session.add(cp)
+            session.flush()
+            # Another process that opened this library since the files were
+            # written has listed them already: one archive has one row.
+            session.exec(
+                delete(Snapshot).where(
+                    Snapshot.relative_path == rel_snapshot, Snapshot.id != cp.id
+                )
+            )
             session.commit()
             recorded = True
             session.refresh(cp)
@@ -479,13 +487,27 @@ class SnapshotService:
         if not found:
             return
 
-        def _list_again(session):
-            session.add_all(found)
-            session.commit()
-
         names = [row.relative_path for row in found]
+
+        def _list_again(session):
+            # Added first, so the write has begun: a row another process saved
+            # for the same archive is visible now, and none can follow.
+            session.add_all(found)
+            session.flush()
+            listed_twice = session.exec(
+                select(Snapshot.relative_path)
+                .where(Snapshot.relative_path.in_(names))
+                .group_by(Snapshot.relative_path)
+                .having(func.count() > 1)
+            ).all()
+            for row in found:
+                if row.relative_path in listed_twice:
+                    session.delete(row)
+            session.commit()
+            return [name for name in names if name not in listed_twice]
+
         try:
-            self._vault.db.run_task(_list_again, priority=DBPriority.IMMEDIATE)
+            names = self._vault.db.run_task(_list_again, priority=DBPriority.IMMEDIATE)
         except Exception as exc:
             logger.error(
                 "SnapshotService: could not list %s again; the files stay: %s",
@@ -494,7 +516,8 @@ class SnapshotService:
                 exc_info=True,
             )
             return
-        logger.warning("SnapshotService: listed %s again; no row named them", names)
+        if names:
+            logger.warning("SnapshotService: listed %s again; no row named them", names)
 
     def _settle_unlisted_set(
         self,
@@ -1021,7 +1044,7 @@ class SnapshotService:
             ``.hashes.json`` sidecar so the list endpoint's manifest reads stay
             lean).
         """
-        from sqlalchemy import func, text
+        from sqlalchemy import text
 
         # Pull id + metadata_hash together. The hash map lets the interactive
         # restore preview and hash-compare read hashes from the sidecar and

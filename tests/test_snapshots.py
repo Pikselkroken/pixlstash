@@ -533,6 +533,47 @@ def test_settling_leaves_files_that_are_not_its_own_to_remove(
     assert [row.id for row in service.list_snapshots()] == [listed.id]
 
 
+@pytest.mark.parametrize("other_process", ["starts too", "is saving its row"])
+def test_two_processes_list_one_archive_once(server, monkeypatch, other_process):
+    service = server.vault.snapshot_service
+    if other_process == "starts too":
+        cp = service.create_snapshot("MANUAL")
+        _drop_row(server, cp)
+        settle_set = service._settle_unlisted_set
+
+        def _listed_there_first(*args):
+            row = settle_set(*args)
+            twin = Snapshot(**row.model_dump())
+
+            def _save(session):
+                session.add(twin)
+                session.commit()
+
+            server.vault.db.run_task(_save)
+            return row
+
+        monkeypatch.setattr(service, "_settle_unlisted_set", _listed_there_first)
+        service.settle_unlisted_files()
+    else:
+        fsync = os.fsync
+        listed_there: list[int] = []
+
+        def _start_here(fd):
+            # The manifest is the last file that makes a snapshot whole.
+            fsync(fd)
+            service.settle_unlisted_files()
+            listed_there.append(_count_db_snapshots(server))
+
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "fsync", _start_here)
+            cp = service.create_snapshot("MANUAL", label="test-label")
+        assert listed_there[-1] == 1, "the files were not listed before their row"
+
+    rows = service.list_snapshots()
+    assert [row.relative_path for row in rows] == [cp.relative_path]
+    assert rows[0].label == cp.label
+
+
 def test_a_delete_that_stops_halfway_is_finished_at_the_next_start(server, monkeypatch):
     service = server.vault.snapshot_service
     layer = _write_test_map(server)
