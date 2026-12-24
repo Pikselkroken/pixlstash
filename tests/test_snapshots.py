@@ -608,17 +608,15 @@ def test_a_snapshot_is_on_disk_before_its_row_is_saved(server, monkeypatch):
         fsync(fd)
         flushed.add(os.fstat(fd).st_ino)
 
-    def _record_row(**fields):
+    def _record_row(*_args):
         flushed_before_row.append(set(flushed))
-        return Snapshot(**fields)
 
     monkeypatch.setattr(os, "fsync", _record_fsync)
-    with monkeypatch.context() as patched:
-        patched.setattr(snapshot_service, "Snapshot", _record_row)
-        patched.setattr(
-            server.vault.snapshot_service, "_apply_gfs_retention", lambda *_args: None
-        )
+    event.listen(Snapshot, "before_insert", _record_row)
+    try:
         cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    finally:
+        event.remove(Snapshot, "before_insert", _record_row)
 
     for rel_path in (cp.relative_path, cp.manifest_relative_path):
         path = os.path.join(server.vault.image_root, rel_path)
