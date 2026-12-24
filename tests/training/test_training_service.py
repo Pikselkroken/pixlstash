@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import copy
 import json
 import os
 import shutil
@@ -43,6 +44,7 @@ from pixlstash.training.backend import TrainingProgress
 from pixlstash.training_plugins.ai_toolkit import adapter as ai_toolkit_adapter
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils import reference_folder_validator
+from pixlstash.utils.training_run_folder import read_run
 from pixlstash.vault import Vault
 from tests.arbiter_fakes import StubLease
 from tests.training.fake_run import _init_loss_db, _log_step
@@ -2235,6 +2237,57 @@ def test_the_ram_guard_stops_a_probe(hub, repo_dir, watched, monkeypatch):
     assert lease.release_count == 1
 
 
+@pytest.mark.parametrize("cover, kept", [(None, [4, 6, 8, 10]), (2, [2, 4, 6, 8, 10])])
+def test_a_finished_run_drops_its_early_saves(hub, repo_dir, monkeypatch, cover, kept):
+    """Every other save of the first half goes before the import, except the
+    one chosen as the cover while it trained."""
+    # The recipe's own values, not pins, which are never thinned.
+    recipe = copy.deepcopy(_ZIT)
+    recipe["effort"]["standard"].update(min_steps=12, max_steps=12)
+    recipe["defaults"].update({"save.save_every": 2, "sample.sample_every": 2})
+    monkeypatch.setattr(presets, "get_preset", lambda pid: recipe)
+    resolution = presets.resolve(
+        recipe,
+        subject="person",
+        effort="standard",
+        fit="auto",
+        picture_count=2,
+        vram_mb=22_800,
+        ram_mb=60_000,
+    )
+    importer = _RecordingImport()
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+        importer=importer,
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="thinned",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=12, save_every=2),
+        config_overrides=presets.to_patch(presets.resolved_values(resolution)),
+        locked=presets.to_patch(_ZIT["locked"]),
+        resolution=resolution,
+    )
+    if cover is not None:
+        training_runs.update_run(hub, job["uuid"], cover_step=cover)
+
+    row = _run_to_end(hub, service, job)
+
+    assert row.status == "completed", row.error
+    run_dir = importer.calls[0][0]
+    stem = os.path.basename(run_dir)
+    names = {n for n in os.listdir(run_dir) if n.endswith(".safetensors")}
+    assert names == {f"{stem}.safetensors"} | {
+        f"{stem}_{step:09d}.safetensors" for step in kept
+    }
+
+
 @pytest.mark.parametrize("id_prefix", [None, "09960682"])
 def test_deferred_previews_are_drawn_from_each_checkpoint_after_training(
     hub, repo_dir, watched, monkeypatch, id_prefix
@@ -2279,10 +2332,7 @@ def test_deferred_previews_are_drawn_from_each_checkpoint_after_training(
     # shares its step with the last save).
     assert watched() == ["steps=4", "steps=2", "steps=4"]
     run_dir = importer.calls[0][0]
-    assert sorted(os.listdir(os.path.join(run_dir, "samples"))) == [
-        "sample_000000002_0.jpg",
-        "sample_000000004_0.jpg",
-    ]
+    assert [sample.step for sample in read_run(run_dir).samples] == [2, 4]
     work_dir = os.path.join(os.path.dirname(hub.path), "training", job["uuid"])
     assert not os.listdir(os.path.join(work_dir, "after"))
     # Each preview pass put its pid on the run while it drew, and was checked
@@ -2299,6 +2349,52 @@ def test_deferred_previews_are_drawn_from_each_checkpoint_after_training(
     assert measured["source"] == "run"
     assert measured["phase_peaks"]["previews"]["vram_mb"] == 30000
     assert _resolve_small(hub)["previews_deferred"] is True
+
+
+def test_deferred_previews_are_drawn_for_a_run_a_restart_interrupted(
+    hub, repo_dir, watched, monkeypatch
+):
+    """PixlStash is closed while the trainer works and started again before it
+    ends: the run re-attached still draws each checkpoint's previews."""
+    for profile in _ZIT["fit"]["auto"]:
+        _record_big_previews(hub, profile)
+    monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.5")
+    importer = _RecordingImport()
+    parts = dict(
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+        importer=importer,
+    )
+    service = _make_service(hub, repo_dir, lease=StubLease(), **parts)
+    job = _enqueue_resolved(
+        service,
+        _resolve_small(hub),
+        _write_template(repo_dir, steps=4, save_every=2),
+    )
+    service.start()
+    try:
+        assert _poll_until(
+            lambda: (
+                _job_status(hub, job["uuid"]).status == "running"
+                and _job_status(hub, job["uuid"]).pid is not None
+            )
+        )
+    finally:
+        service.stop()
+    assert _job_status(hub, job["uuid"]).status == "running"
+
+    monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0")
+    restarted = _make_service(hub, repo_dir, lease=StubLease(), **parts)
+    restarted.reconcile_on_startup()
+    assert _poll_until(lambda: _job_status(hub, job["uuid"]).completed_at)
+
+    assert watched() == ["steps=4", "steps=2", "steps=4"]
+    samples = os.listdir(os.path.join(importer.calls[0][0], "samples"))
+    assert len(samples) == 2
+    # The spec is kept only until the run has ended.
+    assert _poll_until(
+        lambda: not os.path.exists(restarted._pending_sidecar_path(job["uuid"]))
+    )
 
 
 def test_the_lease_shrinks_to_the_peak_once_the_first_checkpoint_is_saved(
@@ -2934,13 +3030,15 @@ def test_training_longer_from_an_earlier_step_sets_the_later_ones_aside(
     service.train_longer(run["id"], from_step=2, more_steps=4)
 
     take = os.path.join(save_root, "take-1")
-    # Set aside, never deleted: the final, the optimizer that belongs to it
-    # and the loss logged on the way there.
+    # Set aside, never deleted: the final, the optimizer that belongs to it,
+    # the previews of its step and the loss logged on the way there.
     assert sorted(os.listdir(take)) == [
         "loss_log.db",
         "optimizer.pt",
         f"{stem}.safetensors",
+        "samples",
     ]
+    assert [sample.step for sample in read_run(take).samples] == [4]
     assert _job_status(hub, run["uuid"]).set_aside_take == "take-1"
 
     _run_to_finished(hub, service, run["uuid"], total=6)
@@ -3039,6 +3137,48 @@ def test_a_run_trained_longer_draws_deferred_previews_only_for_its_new_steps(
 
     # The run carried on from 4, then one preview pass: step 6 alone.
     assert watched()[3:] == ["steps=6 from=4 optimizer=optimizer at 4", "steps=6"]
+
+
+def test_a_stopped_run_trained_longer_draws_the_previews_it_never_had(
+    hub, repo_dir, watched, monkeypatch
+):
+    """A run stopped before its deferred previews were drawn has none, so the
+    checkpoints it kept are drawn once it has been trained longer."""
+    for profile in _ZIT["fit"]["auto"]:
+        _record_big_previews(hub, profile)
+    monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.5")
+    importer = _RecordingImport()
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+        importer=importer,
+    )
+    job = _enqueue_resolved(
+        service,
+        _resolve_small(hub),
+        _write_template(repo_dir, steps=4, save_every=2),
+    )
+    save_root = os.path.join(repo_dir, "output", f"{job['name']}_{job['uuid'][:8]}")
+    service.start()
+    try:
+        assert _poll_until(
+            lambda: os.path.isdir(save_root) and read_run(save_root).steps
+        )
+        service.cancel(job["id"])
+        assert _poll_until(lambda: _job_status(hub, job["uuid"]).completed_at)
+    finally:
+        service.stop()
+    assert _job_status(hub, job["uuid"]).status == "stopped"
+    assert read_run(save_root).samples == []
+
+    monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0")
+    service.train_longer(job["id"], from_step=2, more_steps=2)
+    _run_to_finished(hub, service, job["uuid"], total=4)
+
+    assert [sample.step for sample in read_run(save_root).samples] == [2, 4]
 
 
 def test_a_run_trained_longer_waits_behind_the_runs_queued_before_it(hub):

@@ -23,6 +23,7 @@ import Tooltip from "../widgets/Tooltip.vue";
 import SettingsSection from "./SettingsSection.vue";
 import ConnectAgentDialog from "./ConnectAgentDialog.vue";
 import { errorDetail } from "../../utils/apiError";
+import { expiryDayError, expiryTime } from "../../utils/expiryDay";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
@@ -227,22 +228,8 @@ async function copyShareLink() {
 }
 
 async function createUserToken() {
-  tokensError.value = "";
-  if (tokenExpiresAt.value) {
-    const chosen = new Date(tokenExpiresAt.value);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    if (chosen < today) {
-      tokensError.value = "Expiry date must be in the future.";
-      return;
-    }
-    const maxDate = new Date();
-    maxDate.setFullYear(maxDate.getFullYear() + 1);
-    if (chosen > maxDate) {
-      tokensError.value = "Expiry date cannot be more than 1 year from now.";
-      return;
-    }
-  }
+  tokensError.value = expiryDayError(tokenExpiresAt.value);
+  if (tokensError.value) return;
   const description = tokenDescription.value.trim() || null;
   tokensLoading.value = true;
   try {
@@ -252,7 +239,7 @@ async function createUserToken() {
       resource_type:
         tokenScope.value === "READ" ? tokenResourceType.value : null,
       resource_id: tokenScope.value === "READ" ? tokenResourceId.value : null,
-      expires_at: tokenExpiresAt.value || null,
+      expires_at: expiryTime(tokenExpiresAt.value),
       include_attachments:
         tokenScope.value === "READ" && tokenResourceType.value === "project"
           ? tokenIncludeAttachments.value

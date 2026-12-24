@@ -16,12 +16,14 @@ import Lightbox from "./Lightbox.vue";
 
 enableAutoUnmount(afterEach);
 
-const getMock = vi.fn(async (url) => {
+async function readsOldText(url) {
   if (typeof url === "string" && url.includes("/metadata")) {
     return { data: { id: 7, description: "old text", tags: [] } };
   }
   return { data: [] };
-});
+}
+
+const getMock = vi.fn(readsOldText);
 
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
@@ -49,8 +51,8 @@ const STUBS = {
   },
   LightboxDescriptionPanel: {
     name: "LightboxDescriptionPanel",
-    props: ["image"],
-    emits: ["update-description"],
+    props: ["image", "readFailed"],
+    emits: ["update-description", "reread-description", "retry-read"],
     template: "<div class='desc'></div>",
   },
 };
@@ -61,6 +63,7 @@ describe("Lightbox description update", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     getMock.mockClear();
+    getMock.mockImplementation(readsOldText);
   });
 
   it.each([
@@ -118,5 +121,170 @@ describe("Lightbox description update", () => {
     await flush();
 
     expect(panel.props("image").description).toBeNull();
+  });
+
+  it("reads the description again when the panel keeps the stored one", async () => {
+    const wrapper = mount(Lightbox, {
+      props: {
+        open: false,
+        initialImageId: 7,
+        allImages: [{ id: 7, description: "old text", tags: [] }],
+        backendUrl: "http://test",
+        tagUpdate: { key: 0, pictureIds: [] },
+        descriptionUpdate: { key: 0, pictureIds: [] },
+        smartScoreUpdate: { key: 0, pictureIds: [] },
+      },
+      global: { stubs: STUBS },
+    });
+    await wrapper.setProps({ open: true });
+    await flush();
+    await flush();
+    const panel = wrapper.findComponent({ name: "LightboxDescriptionPanel" });
+    getMock.mockImplementationOnce(async () => ({
+      data: { id: 7, description: "newest text", tags: [] },
+    }));
+
+    panel.vm.$emit("reread-description", 7);
+    await flush();
+    await flush();
+
+    expect(panel.props("image").description).toBe("newest text");
+  });
+
+  it("marks a description it could not read, and reads it again on resync", async () => {
+    getMock.mockImplementation(async (url) => {
+      if (typeof url === "string" && url.includes("/metadata")) {
+        throw Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+      }
+      return { data: [] };
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    // A grid row: no description field at all.
+    const wrapper = mount(Lightbox, {
+      props: {
+        open: false,
+        initialImageId: 7,
+        allImages: [{ id: 7, tags: [] }],
+        backendUrl: "http://test",
+        resync: { key: 0 },
+      },
+      global: { stubs: STUBS },
+    });
+    await wrapper.setProps({ open: true });
+    await flush();
+    await flush();
+    const panel = wrapper.findComponent({ name: "LightboxDescriptionPanel" });
+    expect(panel.props("readFailed")).toBe(true);
+
+    getMock.mockImplementation(readsOldText);
+    // The live stream reopened.
+    await wrapper.setProps({ resync: { key: 1 } });
+    await flush();
+    await flush();
+
+    expect(panel.props("readFailed")).toBe(false);
+    expect(panel.props("image").description).toBe("old text");
+    errorSpy.mockRestore();
+  });
+
+  /** Open picture 7, a grid row with no description, with `/metadata` answered by `answer`. */
+  async function openWithMetadata(answer) {
+    getMock.mockImplementation(async (url) => {
+      if (typeof url === "string" && url.includes("/metadata")) return answer();
+      return { data: [] };
+    });
+    const wrapper = mount(Lightbox, {
+      props: {
+        open: false,
+        initialImageId: 7,
+        allImages: [{ id: 7, tags: [] }],
+        backendUrl: "http://test",
+        resync: { key: 0 },
+      },
+      global: { stubs: STUBS },
+    });
+    await wrapper.setProps({ open: true });
+    await flush();
+    await flush();
+    return wrapper;
+  }
+
+  it.each([
+    ["an empty body", ""],
+    ["no body", null],
+    ["a body without a description", { id: 7, tags: [] }],
+  ])("marks the description unread on %s", async (_, body) => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const wrapper = await openWithMetadata(async () => ({ data: body }));
+    const panel = wrapper.findComponent({ name: "LightboxDescriptionPanel" });
+    expect(panel.props("readFailed")).toBe(true);
+    expect(panel.props("image").description).toBeUndefined();
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it("reads a picture with no description as empty, not as failed", async () => {
+    const wrapper = await openWithMetadata(async () => ({
+      data: { id: 7, description: null, tags: [] },
+    }));
+    const panel = wrapper.findComponent({ name: "LightboxDescriptionPanel" });
+    expect(panel.props("readFailed")).toBe(false);
+    expect(panel.props("image").description).toBeNull();
+
+    // A grid repaint brings back the row, which carries no description.
+    await wrapper.setProps({ allImages: [{ id: 7, tags: [] }] });
+    await flush();
+    await flush();
+    expect(panel.props("image").description).toBeNull();
+  });
+
+  it("Try again reads the description again", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const wrapper = await openWithMetadata(async () => {
+      throw Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+    });
+    const panel = wrapper.findComponent({ name: "LightboxDescriptionPanel" });
+    expect(panel.props("readFailed")).toBe(true);
+
+    getMock.mockImplementation(readsOldText);
+    panel.vm.$emit("retry-read");
+    await flush();
+    await flush();
+
+    expect(panel.props("readFailed")).toBe(false);
+    expect(panel.props("image").description).toBe("old text");
+    errorSpy.mockRestore();
+  });
+
+  it("reads as loading while Try again reads, and as failed again if it fails", async () => {
+    // The panel holds Try again busy until the read it asked for lands, which
+    // it learns from the state moving on: a failure that stayed marked through
+    // the retry would never move it.
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const offline = async () => {
+      throw Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+    };
+    const wrapper = await openWithMetadata(offline);
+    const panel = wrapper.findComponent({ name: "LightboxDescriptionPanel" });
+    expect(panel.props("readFailed")).toBe(true);
+
+    let fail;
+    getMock.mockImplementation((url) =>
+      typeof url === "string" && url.includes("/metadata")
+        ? new Promise((_, reject) => {
+            fail = () =>
+              reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
+          })
+        : Promise.resolve({ data: [] }),
+    );
+    panel.vm.$emit("retry-read");
+    await flush();
+    expect(panel.props("readFailed")).toBe(false);
+
+    fail();
+    await flush();
+    await flush();
+    expect(panel.props("readFailed")).toBe(true);
+    errorSpy.mockRestore();
   });
 });
