@@ -1271,6 +1271,7 @@
                 :text-read-busy="pictureText.readAgainBusy.value"
                 :read-failed="descriptionUnread"
                 @update-description="handleDescriptionUpdate"
+                @reread-description="rereadDescription"
                 @retry-read="image && fetchLightboxMetadata(image.id)"
                 @editing-finished="focusLightboxCanvas"
                 @pick-tab="pictureText.pickTab"
@@ -8562,6 +8563,13 @@ function onTextBoxClick(index, event) {
 /** Return the keyboard to the overlay once a sidebar edit ends. */
 function focusLightboxCanvas() {
   lightboxCanvasRef.value?.focus?.();
+}
+
+/** The panel dropped an edit for the stored description: read it again. */
+function rereadDescription(imageId) {
+  if (String(imageId) === String(image.value?.id)) {
+    void fetchLightboxMetadata(image.value.id);
+  }
 }
 
 function handleDescriptionUpdate(imageId, newDescription) {

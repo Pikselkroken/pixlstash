@@ -1244,7 +1244,7 @@ class ReferenceFolderScanTask(BaseTask):
                             pic_db.description_file_mtime = u["description_file_mtime"]
                         if "new_description" in u:
                             # Presence, not truthiness: the key is set only after
-                            # a successful read, and None there is the owner
+                            # a successful read, and "" there is the owner
                             # having emptied a sidecar this picture tracks.
                             pic_db.description = u["new_description"]
                         session.add(pic_db)
@@ -1401,8 +1401,8 @@ class ReferenceFolderScanTask(BaseTask):
         already had. The root reconciles per kind, not per folder: with
         descriptions on and tags off, a prompt ``.txt`` beside a managed
         picture is not the tag set. A file that will not open is left for the
-        next pass rather than imported as empty, and an empty file the picture
-        was not already tracking is nothing to import, not a cleared caption.
+        next pass rather than imported as empty, and an empty file other than
+        the one the picture tracks is nothing to import, not a cleared caption.
         """
         if self._is_root and not sync:
             return
@@ -1420,7 +1420,10 @@ class ReferenceFolderScanTask(BaseTask):
                 if raw is None:
                     return
                 content = raw.strip()
-                if not content and stored_path is None:
+                # An empty file is a clear only when it is the one the picture
+                # tracks: another one, found because that file is gone, was
+                # never read in.
+                if not content and current_path != stored_path:
                     return
                 update[path_key] = current_path
                 update[mtime_key] = current_mtime
@@ -1434,7 +1437,10 @@ class ReferenceFolderScanTask(BaseTask):
                         # indexing, so a new file there is a reset (#1361).
                         update["merge_tags"] = True
                 else:
-                    update["new_description"] = content or None
+                    # Empty only when the picture tracks this file: an emptied
+                    # one is a cleared description, not NULL ("caption it
+                    # again"), and PixlStash writes one for a clear.
+                    update["new_description"] = content
             return
 
         # No sidecar on disk. Drop a stale stored reference (keep the DB data).
