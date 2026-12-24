@@ -488,6 +488,29 @@ def _tag_sources(server, pic_id):
     return server.vault.db.run_task(read)
 
 
+def test_a_saved_tag_list_keeps_the_source_of_the_tags_it_keeps(ledger):
+    """The new tag is the person's, so Reset leaves it; the kept one is not."""
+    client, server, _live, _scrapped = ledger
+    pic_id = _upload_named(client, "TaggerTest7.png")
+
+    def seed(session):
+        session.add(Tag(picture_id=pic_id, tag="rt-kept", source="model"))
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    resp = client.patch(
+        f"/pictures/{pic_id}",
+        json={"score": 4, "tags": ["rt-kept", "rt-new"]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert _tag_sources(server, pic_id) == {"rt-kept": "model", "rt-new": "human"}
+
+    _reset_tags(client, pic_id)
+
+    names = _tag_names(client, pic_id)
+    assert "rt-new" in names and "rt-kept" not in names
+
+
 def test_undoing_a_confirm_gives_the_tag_back_to_the_tagger(ledger):
     client, server, _live, _scrapped = ledger
     pic_id = _upload_named(client, "TaggerTest3.png")
