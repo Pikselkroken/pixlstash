@@ -14,7 +14,6 @@ import shutil
 import tempfile
 import time
 from datetime import datetime, timezone
-from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -100,18 +99,15 @@ def _make_image(path, color, *, settled=True):
     return path
 
 
-def _run_root_scan(server, changed_paths=frozenset()):
-    """Scan the root; *changed_paths* are the files the watcher reported, and
-    ``unread`` in the result the ones this scan leaves for the next."""
+def _run_root_scan(server):
     root = server.vault.image_root
     task = ReferenceFolderScanTask(
         database=server.vault.db,
         folder_id=None,
         folder_path=root,
         resolved_path=root,
-        changed_paths=changed_paths,
     )
-    return {**task._run_task(), "unread": task.changed_paths}
+    return task._run_task()
 
 
 def _managed(server, prefix):
@@ -221,132 +217,6 @@ def test_a_rename_in_the_root_keeps_the_row_and_carries_the_thumbnail(server):
     assert os.path.isfile(new_thumb), "the bitmap moved with the picture"
     assert not os.path.exists(old_thumb)
     assert after.thumbnail_width is not None, "carried, so nothing to re-render"
-
-
-def test_a_folder_renamed_in_other_capitals_keeps_its_rows(server, monkeypatch):
-    """On a disk that ignores capitals both spellings are the same files. A
-    binned picture and identical copies must not come in a second time."""
-    root = server.vault.image_root
-    names = ("binned.png", "one.png", "twin_a.png", "twin_b.png")
-    for name, red in zip(names, (201, 202, 203, 203)):
-        _make_image(os.path.join(root, "holiday", name), (red, 7, 7))
-    _run_root_scan(server)
-    before = {p.id: os.path.basename(p.file_path) for p in _managed(server, "holiday/")}
-    assert sorted(before.values()) == sorted(names)
-    for picture_id, name in before.items():
-        _tag(server, picture_id, f"tag of {name}")
-    binned = next(i for i, name in before.items() if name == "binned.png")
-    _bin(server, binned)
-
-    os.rename(os.path.join(root, "holiday"), os.path.join(root, "Holiday"))
-    _ignore_capitals(monkeypatch, root)
-    _run_root_scan(server)
-    _run_root_scan(server)
-
-    after = _managed(server, "Holiday/")  # LIKE: finds rows in either spelling
-    assert {p.id: p.file_path for p in after} == {
-        picture_id: f"Holiday/{name}" for picture_id, name in before.items()
-    }
-    assert [p.id for p in after if p.deleted] == [binned]
-    for picture_id, name in before.items():
-        assert _tags(server, picture_id) == [f"tag of {name}"]
-
-
-@pytest.mark.parametrize("first_scan", ["settled", "still-settling", "unreadable"])
-def test_an_edit_is_read_when_its_folder_is_renamed_in_other_capitals(
-    server, monkeypatch, first_scan
-):
-    """The watcher names the edited file in either spelling. The scan that
-    follows the rename stores the new hash, or the one after it if the file
-    could not be read yet. So the next real rename is followed too, and a binned
-    picture keeps the hash it was binned with."""
-    root = server.vault.image_root
-    old, new = (f"edited-{first_scan}", f"Edited-{first_scan}")
-    settled, green = first_scan != "still-settling", len(first_scan)
-    names = ("reported_old.png", "reported_new.png", "binned.png")
-    for name, red in zip(names, (205, 206, 207)):
-        _make_image(os.path.join(root, old, name), (red, green, 1))
-    _run_root_scan(server)
-    before = {os.path.basename(p.file_path): p for p in _managed(server, f"{old}/")}
-    assert sorted(before) == sorted(names)
-    for name, picture in before.items():
-        _tag(server, picture.id, name)
-    _bin(server, before["binned.png"].id)
-
-    for name, red in zip(names, (208, 209, 210)):
-        _make_image(os.path.join(root, old, name), (red, green, 1), settled=settled)
-    os.rename(os.path.join(root, old), os.path.join(root, new))
-    reported = frozenset(
-        os.path.join(root, folder, name) for folder, name in zip((old, new, old), names)
-    )
-    with monkeypatch.context() as patch:
-        _ignore_capitals(patch, root)
-        for refuse in (first_scan == "unreadable", False):  # two scans
-            with monkeypatch.context() as unreadable:
-                if refuse:
-                    unreadable.setattr(
-                        ImageUtils,
-                        "calculate_hash_from_file_path",
-                        Mock(side_effect=PermissionError("held by another program")),
-                    )
-                reported = _run_root_scan(server, reported)["unread"]
-            for name in names:
-                os.utime(os.path.join(root, new, name), (1_700_000_000,) * 2)
-    assert not reported
-
-    edited = {os.path.basename(p.file_path): p for p in _managed(server, f"{new}/")}
-    assert {name: p.id for name, p in edited.items()} == {
-        name: p.id for name, p in before.items()
-    }
-    for name, picture in edited.items():
-        assert picture.file_path == f"{new}/{name}"
-        read = ImageUtils.calculate_hash_from_file_path(os.path.join(root, new, name))
-        expected = before[name].pixel_sha if name == "binned.png" else read
-        assert picture.pixel_sha == expected, name
-
-    os.rename(os.path.join(root, new), os.path.join(root, f"moved-{first_scan}"))
-    _run_root_scan(server)
-    after = {
-        os.path.basename(p.file_path): p.id
-        for p in _managed(server, f"moved-{first_scan}/")
-        if p.id in {picture.id for picture in before.values()}
-    }
-    for name in names[:2]:
-        assert after[name] == before[name].id, "the edited picture was deleted"
-        assert _tags(server, after[name]) == [name]
-
-
-def test_names_in_other_capitals_stay_two_pictures_on_a_case_sensitive_disk(server):
-    """There ``X.png`` and ``x.png`` are two files: neither takes the other's
-    row when one goes, and deleting one for good leaves the other."""
-    root = server.vault.image_root
-    folder = os.path.join(root, "two-cases")
-    upper = _make_image(os.path.join(folder, "X.png"), (204, 1, 1))
-    lower = os.path.join(folder, "x.png")
-    if os.path.exists(lower):
-        pytest.skip("this disk ignores capitals")
-    _make_image(os.path.join(folder, "keep.png"), (204, 2, 2))
-    _run_root_scan(server)
-    first_id = {p.file_path: p.id for p in _managed(server, "two-cases/")}[
-        "two-cases/X.png"
-    ]
-
-    os.remove(upper)
-    _make_image(lower, (204, 3, 3))
-    _run_root_scan(server)
-    ids = {p.file_path: p.id for p in _managed(server, "two-cases/")}
-    assert ids.keys() == {"two-cases/keep.png", "two-cases/x.png"}
-    assert ids["two-cases/x.png"] != first_id, "another file is another picture"
-
-    _make_image(upper, (204, 4, 4))
-    _run_root_scan(server)
-    ids = {p.file_path: p.id for p in _managed(server, "two-cases/")}
-    assert ids.keys() == {"two-cases/keep.png", "two-cases/x.png", "two-cases/X.png"}
-
-    _bin(server, ids["two-cases/X.png"])
-    purge_scrapheap_pictures(server.vault, [ids["two-cases/X.png"]], False)
-    assert not os.path.exists(upper), "its own file goes"
-    assert os.path.isfile(lower)
 
 
 def test_a_move_keeps_the_pictures_at_its_old_render_names(server):

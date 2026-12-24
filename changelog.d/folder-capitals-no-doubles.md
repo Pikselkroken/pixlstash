@@ -1,1 +1,0 @@
-- On Windows and macOS, renaming a folder so that only its capitals change (`holiday` to `Holiday`) no longer brings pictures back from the Scrapheap or shows identical pictures twice. Deleting a picture forever now keeps the file when another picture still uses it under different capitals.

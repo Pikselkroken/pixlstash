@@ -64,16 +64,11 @@ from pixlstash.utils.media_files import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
     claim_own_moves,
-    is_same_path,
     pictures_at_renders,
     prune_move_journal,
 )
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
-from pixlstash.utils.library_layout import (
-    DEFAULT_LAYOUT,
-    _match_key,
-    parse_layout,
-)
+from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS, _DEBOUNCE_S
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.reference_folder_validator import folder_unreadable
@@ -571,6 +566,9 @@ class ReferenceFolderScanTask(BaseTask):
                 if not path_is_within(key, resolved):
                     continue
             existing_by_path[key] = p
+        self.changed_paths = self._rehash_changed_files(
+            existing_by_path, disk_paths, unscanned_roots
+        )
 
         # Fetch the permanent-deletion ledger.  When a user empties the
         # scrapheap and the reference folder forbids file deletion
@@ -743,15 +741,8 @@ class ReferenceFolderScanTask(BaseTask):
         #
         # Runs before the removal block by necessity: the delete is what
         # destroys the row being rescued.
-        respelled = self._match_respelled_paths(new_paths, removed_paths)
-        # Before the pairing by hash, which reads what this stores.
-        self.changed_paths = self._rehash_changed_files(
-            existing_by_path, disk_paths, respelled, settling, unscanned_roots
-        )
-        moved_paths = respelled | self._match_moved_paths(
-            existing_by_path,
-            new_paths - set(respelled.values()),
-            removed_paths - respelled.keys(),
+        moved_paths = self._match_moved_paths(
+            existing_by_path, new_paths, removed_paths
         )
         moved_picture_ids: list[int] = []
         # The moves this scan attributes to the OWNER, i.e. everything the move
@@ -1569,22 +1560,19 @@ class ReferenceFolderScanTask(BaseTask):
         self,
         existing_by_path: dict[str, Picture],
         disk_paths: set[str],
-        respelled: dict[str, str],
-        settling: set[str],
         unscanned_roots: list[str],
     ) -> frozenset[str]:
         """Store the current ``pixel_sha`` and ``size_bytes`` of the indexed
         files the watcher reported as changed, and return the ones it could not
-        read, that are still settling under another name, or that lie under a
-        subtree this scan did not enter, for the folder's next scan.
+        read or that lie under a subtree this scan did not enter, for the
+        folder's next scan.
 
         A rename is paired with its row by those two columns
         (:meth:`_match_moved_paths`), so a file saved over after it was indexed
         would match nothing at its next rename, and its row would be deleted.
         Each reported file is hashed again, size changed or not: the hash
         reads at most 128 KiB of a file. An edit made while nothing was
-        watching is not reported, and is not seen here. A file in *respelled*
-        may be reported in either spelling.
+        watching is not reported, and is not seen here.
 
         A picture in the scrapheap keeps the hash it was binned with: Delete
         forever removes a reference-folder file only while its content still
@@ -1592,22 +1580,14 @@ class ReferenceFolderScanTask(BaseTask):
         """
         found: list[tuple[Picture, str, int]] = []
         unread: set[str] = set()
-        indexed_as = {new: old for old, new in respelled.items()}
-        for reported in sorted(self.changed_paths):
-            indexed = indexed_as.get(reported, reported)
-            picture = existing_by_path.get(indexed)
-            path = respelled.get(indexed, indexed)
-            if picture is None or path not in disk_paths:
-                # While its row is kept, its edit waits too: it was not looked
-                # for, or it may be the settling file under its former name.
-                if reported in settling or (
-                    picture is not None
-                    and (
-                        settling
-                        or any(path_is_within(path, root) for root in unscanned_roots)
-                    )
-                ):
-                    unread.add(reported)
+        for path in sorted(self.changed_paths):
+            picture = existing_by_path.get(path)
+            if picture is None:
+                continue
+            if path not in disk_paths:
+                # Not looked for, so its row is kept and its edit waits too.
+                if any(path_is_within(path, root) for root in unscanned_roots):
+                    unread.add(path)
                 continue
             try:
                 size_bytes = os.path.getsize(path)
@@ -1619,7 +1599,7 @@ class ReferenceFolderScanTask(BaseTask):
                     path,
                     exc,
                 )
-                unread.add(path)  # its row takes this spelling before that scan
+                unread.add(path)
                 continue
             if (pixel_sha, size_bytes) != (picture.pixel_sha, picture.size_bytes):
                 found.append((picture, pixel_sha, size_bytes))
@@ -1657,40 +1637,6 @@ class ReferenceFolderScanTask(BaseTask):
                 len(stored),
             )
         return frozenset(unread)
-
-    def _match_respelled_paths(
-        self, new_paths: set[str], removed_paths: set[str]
-    ) -> dict[str, str]:
-        """Pair indexed paths with disk paths that are the same file respelled.
-
-        On a disk that ignores capitals, renaming ``holiday`` to ``Holiday``
-        changes every path below it as text and none of them as a file. The
-        disk says which pairs are one file, so binned rows and identical copies
-        are followed too: neither is a guess here, as it is for
-        :meth:`_match_moved_paths`. Where capitals count, two such names are
-        two files and nothing is paired.
-
-        Args:
-            new_paths: Disk paths not yet indexed, after ledger filtering.
-            removed_paths: Indexed paths the walk did not list.
-
-        Returns:
-            ``{old_path: new_path}``, each new path used once.
-        """
-        if not removed_paths or not new_paths:
-            return {}
-        arrived: dict[str, list[str]] = {}
-        for path in sorted(new_paths):
-            arrived.setdefault(_match_key(path), []).append(path)
-        respelled: dict[str, str] = {}
-        for old_path in sorted(removed_paths):
-            candidates = arrived.get(_match_key(old_path), [])
-            for new_path in candidates:
-                if is_same_path(old_path, new_path):
-                    respelled[old_path] = new_path
-                    candidates.remove(new_path)
-                    break
-        return respelled
 
     def _match_moved_paths(
         self,

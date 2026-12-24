@@ -7175,12 +7175,6 @@ and updates `file_path` on the existing row instead.
   than the bug being fixed — a lost row is visible, one picture's curation
   silently rebound onto another picture's file is not — so every ambiguous group
   logs and falls through to the previous delete-and-re-add.
-- **A path that differs only in capitals is settled by the disk, not by the
-  hash.** On a disk that ignores capitals, renaming `holiday` to `Holiday`
-  changes every stored path below it and no file. `_match_respelled_paths` runs
-  first and pairs two such paths when `is_same_path` says they reach one file.
-  So binned rows and identical copies are followed too. Where capitals count,
-  the two names are two files and stay two pictures.
 - **Confirmation stops at the size.** Import de-dup follows a candidate match
   with a full-byte hash of *both* sides; here one side is a file that no longer
   exists, so the stored columns are all there is to compare.
