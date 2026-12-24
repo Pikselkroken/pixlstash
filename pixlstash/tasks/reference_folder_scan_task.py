@@ -59,9 +59,11 @@ from pixlstash.utils.media_files import (
     has_hidden_component,
     is_cached_render,
     is_hidden_entry,
+    is_in_system_folder,
     is_supported_media_file,
     walk_storable,
     warn_missing_kept,
+    warn_search_incomplete,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
@@ -432,12 +434,17 @@ class ReferenceFolderScanTask(BaseTask):
         # REMEMBERED, not merely skipped: a kept row costs one stale record
         # until the next scan, a wrong delete costs the pictures.
         unscanned_roots: list[str] = []
+        # Of those, the ones that belong to this folder and should have been
+        # looked at. A picture missing from anywhere in it may be in there now.
+        unsearched: list[str] = []
 
         def _walk_error(exc: OSError) -> None:
             # os.walk swallows listdir/scandir failures silently by default,
             # which turns an unreadable directory into an empty one.
             failed = getattr(exc, "filename", None) or resolved
             unscanned_roots.append(failed)
+            if not is_in_system_folder(failed, resolved):
+                unsearched.append(failed)
             logger.warning(
                 "Reference folder %s: could not list %s (%s); the records under "
                 "it are kept rather than removed.",
@@ -944,6 +951,9 @@ class ReferenceFolderScanTask(BaseTask):
             if still_missing and unstorable:
                 # After move matching and the journal, as with ``settling`` below.
                 warn_missing_kept(resolved, unstorable)
+                still_missing = []
+            if still_missing and unsearched:
+                warn_search_incomplete(resolved, unsearched[:5])
                 still_missing = []
             if still_missing and settling:
                 # After move matching and after the journal, so a rename is

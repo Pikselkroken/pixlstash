@@ -162,6 +162,29 @@ def is_supported_media_file(name_or_path: str) -> bool:
     return os.path.splitext(name_or_path)[1].lower() in SUPPORTED_MEDIA_EXTS
 
 
+#: Folders a file system or a NAS keeps for itself at the top of a drive or a
+#: share. Often nobody may list them, and no one moves a picture into one.
+_SYSTEM_FOLDERS = frozenset(
+    {
+        "lost+found",
+        "system volume information",
+        "$recycle.bin",
+        "#recycle",
+        "@recycle",
+    }
+)
+
+
+def is_in_system_folder(path: str, root: str) -> bool:
+    """True when *path* is, or lies under, a system's own folder below *root*.
+
+    For a caller that must know whether it could look at all of *root*: one of
+    these that cannot be listed is no part of the library it missed.
+    """
+    parts = os.path.relpath(path, root).split(os.sep)
+    return any(part.lower() in _SYSTEM_FOLDERS for part in parts)
+
+
 def is_storable_name(name: str) -> bool:
     """True when *name* can go into the database and into a JSON answer.
 
@@ -201,6 +224,16 @@ def warn_missing_kept(root: str, left_out: list[str]) -> None:
         "a name that is not valid UTF-8. Rename or remove: %s",
         root,
         _shown(left_out),
+    )
+
+
+def warn_search_incomplete(root: str, unseen: object) -> None:
+    """Log that pictures missing from *root* stay, since *unseen* was not looked at."""
+    logger.warning(
+        "Keeping the pictures missing from %s: one of them may have been moved to "
+        "a place that could not be looked at: %s",
+        root,
+        unseen,
     )
 
 
