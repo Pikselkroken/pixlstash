@@ -166,6 +166,38 @@ def normalize_hidden_tags(value):
     return cleaned
 
 
+def normalize_undesired_tags(value):
+    """Parse and normalise an undesired-tags value to a sorted de-duped list.
+
+    Each tag is written the way tags are stored (:func:`normalise_tag`), so
+    ``male_focus``, ``Male Focus`` and ``male  focus`` all become
+    ``male focus`` and match the tag they name.
+
+    Returns an empty list for None/empty, None for unparseable input.
+    """
+    tags = normalize_hidden_tags(value)
+    if tags is None:
+        return None
+    return sorted({normalise_tag(tag) for tag in tags} - {""})
+
+
+def stored_undesired_tags(raw) -> list[str]:
+    """The undesired tags a stored ``User.undesired_tags`` value holds.
+
+    A value that does not parse reads as none, and the next save replaces it.
+    That is logged, so a list that seems to have vanished can be traced.
+    """
+    tags = normalize_undesired_tags(raw)
+    if tags is None:
+        _logger.warning(
+            "Stored undesired_tags is not a JSON list; auto-tagging drops no "
+            "tags until it is saved again. value=%r",
+            raw,
+        )
+        return []
+    return tags
+
+
 def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
     """The settings a picture's sidecars follow, and the picture's file path.
 
@@ -254,16 +286,20 @@ def read_in_outside_description(server, pic_id: int) -> bool:
         raw = read_caption_text(recorded, owner[2])
         if raw is None:
             return False
-        content = raw.strip() or None
-        changed = content != (description_caption_content(pic_db.description) or None)
+        # An emptied file is a cleared description, which the captioner
+        # leaves alone; NULL would ask it to caption the picture again.
+        content = raw.strip()
+        changed = content != description_caption_content(pic_db.description)
         if changed:
             pic_db.description = content
+            # Its length, not its text: a description is the owner's own
+            # text, and a log is what gets pasted into a bug report.
             _logger.info(
                 "Picture %s: read in description file %s changed outside "
-                "PixlStash: %.80r",
+                "PixlStash: %d characters",
                 _pic_id,
                 recorded,
-                content,
+                len(content),
             )
         pic_db.description_file_mtime = mtime
         session.add(pic_db)

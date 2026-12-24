@@ -11,7 +11,7 @@
       <AppButton
         size="sm"
         variant="secondary"
-        :disabled="isDefault || saving"
+        :disabled="isDefault || saving || !loaded"
         @click="save([...DEFAULT_ORDER])"
       >
         Reset to default
@@ -23,7 +23,7 @@
         :key="signalKey(signal)"
         class="sc-row"
         :class="{ 'sc-row--over': dragOver === idx }"
-        :draggable="!saving"
+        :draggable="!saving && loaded"
         @dragstart="dragFrom = idx"
         @dragover.prevent="dragOver = idx"
         @dragleave="dragOver = dragOver === idx ? null : dragOver"
@@ -54,7 +54,7 @@
             icon-only
             icon-left="chevron-up"
             :aria-label="`Move ${SIGNALS[signalKey(signal)].label} up`"
-            :disabled="idx === 0 || saving"
+            :disabled="idx === 0 || saving || !loaded"
             @click="move(idx, -1)"
           />
           <AppButton
@@ -63,7 +63,7 @@
             icon-only
             icon-left="chevron-down"
             :aria-label="`Move ${SIGNALS[signalKey(signal)].label} down`"
-            :disabled="idx === order.length - 1 || saving"
+            :disabled="idx === order.length - 1 || saving || !loaded"
             @click="move(idx, 1)"
           />
         </span>
@@ -102,6 +102,9 @@ const DATE_OPTIONS = [
 
 const order = ref([...DEFAULT_ORDER]);
 const saving = ref(false);
+// False until the stored order was read once. A move saves the whole order, so
+// one made over the default would replace what is stored.
+const loaded = ref(false);
 const error = ref("");
 const dragFrom = ref(null);
 const dragOver = ref(null);
@@ -112,7 +115,7 @@ let saveCount = 0;
 
 // Disabled while a save runs, like the move buttons and drag.
 const dateOptions = computed(() =>
-  DATE_OPTIONS.map((o) => ({ ...o, disabled: saving.value })),
+  DATE_OPTIONS.map((o) => ({ ...o, disabled: saving.value || !loaded.value })),
 );
 
 const isDefault = computed(
@@ -135,8 +138,14 @@ watch(
       if (Array.isArray(config?.stack_cover_order)) {
         order.value = config.stack_cover_order;
       }
+      loaded.value = true;
+      error.value = "";
     } catch (err) {
       console.warn("Could not read the default stack order", err);
+      if (!loaded.value) {
+        error.value =
+          "Couldn't read the saved order. Close Settings and open it again to change it.";
+      }
     }
   },
   { immediate: true },

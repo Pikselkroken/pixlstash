@@ -11,6 +11,7 @@ The playable copy is not: one per picture, named by its id, with a
 """
 
 import asyncio
+import builtins
 import gc
 import io
 import json
@@ -21,6 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tracemalloc
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +41,8 @@ from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
 from pixlstash.server import Server
 from pixlstash.services import layout_move_service, library_backup_service
+from pixlstash.services.folder_structure_commit_service import _build_managed_picture
+from pixlstash.services.library_settings_service import CaptionReadPlan
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
@@ -549,6 +553,156 @@ def test_a_movie_date_counted_from_1970_or_in_the_future(caplog):
         with caplog.at_level(logging.WARNING):
             assert date(_FTYP + movie) is None
         assert "in the future" in caplog.text
+
+
+@pytest.mark.parametrize("build", ["reference_scan", "folder_import"])
+def test_an_indexed_video_is_dated_without_reading_its_media(
+    tmp_path, monkeypatch, build
+):
+    """A video indexed in place is dated off its movie header; its media
+    data, which can be larger than memory, is not read."""
+    when = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    recorded = int((when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds())
+    header = bytes(4) + struct.pack(">I", recorded) + bytes(92)
+    media = 8 * 1024 * 1024
+    clip = tmp_path / "clip.mp4"
+    with open(clip, "wb") as fh:
+        fh.write(_box(b"ftyp", b"isom" + bytes(4)))
+        fh.write(struct.pack(">I4s", 8 + media, b"mdat"))
+        fh.seek(media, os.SEEK_CUR)
+        fh.write(_box(b"moov", _box(b"mvhd", header)))
+
+    reads = []
+    real_open = builtins.open
+
+    class _CountedReads:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def read(self, size=-1):
+            data = self._handle.read(size)
+            reads.append(len(data))
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._handle, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+
+    def counting_open(file, *args, **kwargs):
+        handle = real_open(file, *args, **kwargs)
+        return _CountedReads(handle) if str(file) == str(clip) else handle
+
+    monkeypatch.setattr(builtins, "open", counting_open)
+    if build == "reference_scan":
+        task = ReferenceFolderScanTask(None, 1, str(tmp_path), str(tmp_path))
+        # `_run_task` loads the caption plan before any build; this calls the
+        # builder alone, so it sets one that reads no captions.
+        task._caption_plan = CaptionReadPlan(None, None, False)
+        picture = task._build_picture(str(clip), "sha-for-test", 1)
+    else:
+        picture = _build_managed_picture(str(clip), "clip.mp4", str(tmp_path))
+
+    assert picture.created_at == when
+    assert reads and max(reads) < media
+
+
+@pytest.mark.parametrize(
+    "header",
+    [bytes([1]) + bytes(3) + struct.pack(">Q", 2**63) + bytes(100), b""],
+    ids=["time_out_of_range", "empty"],
+)
+def test_a_video_with_an_unreadable_movie_header_is_dated_by_its_file(tmp_path, header):
+    """A version 1 movie header can record a time past what a datetime holds,
+    and a header can be empty; such a video is dated by its file's modified
+    time and still imported."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(
+        _box(b"ftyp", b"isom" + bytes(4)) + _box(b"moov", _box(b"mvhd", header))
+    )
+    os.utime(clip, (1_600_000_000, 1_600_000_000))
+
+    picture = _build_managed_picture(str(clip), "clip.mp4", str(tmp_path))
+
+    assert picture.created_at == datetime.fromtimestamp(1_600_000_000, tz=timezone.utc)
+
+
+def test_a_video_with_a_large_moov_box_is_dated_from_its_header(tmp_path):
+    """Long recordings carry sample tables that can make ``moov`` larger than
+    the tag reader takes in; the movie header inside it still dates them."""
+    when = datetime(2021, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    recorded = int((when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds())
+    mvhd = _box(b"mvhd", bytes(4) + struct.pack(">I", recorded) + bytes(92))
+    tables = video_utils._MAX_TAG_BYTES
+    clip = tmp_path / "clip.mp4"
+    with open(clip, "wb") as fh:
+        fh.write(_box(b"ftyp", b"isom" + bytes(4)))
+        fh.write(struct.pack(">I4s", 8 + len(mvhd) + 8 + tables, b"moov") + mvhd)
+        fh.write(struct.pack(">I4s", 8 + tables, b"free"))
+        fh.truncate(fh.tell() + tables)
+
+    assert VideoUtils.extract_created_at_from_file(str(clip)) == when
+
+
+def test_a_large_video_is_imported_from_its_file_in_pieces(tmp_path):
+    """A staged upload can be larger than memory, so importing it from its
+    file reads and copies it a piece at a time."""
+    padding = 64 * 1024 * 1024
+    clip = _write_clip(str(tmp_path / "clip.mp4"), 3)
+    with open(clip, "r+b") as fh:
+        fh.seek(0, os.SEEK_END)
+        fh.write(struct.pack(">I4s", 8 + padding, b"free"))
+        fh.truncate(fh.tell() + padding)
+
+    tracemalloc.start()
+    try:
+        ImageUtils.create_picture_from_file(str(tmp_path / "library"), clip)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < padding // 4
+
+
+def test_a_large_video_is_written_to_the_library_in_large_pieces(tmp_path, monkeypatch):
+    """The library folder is watched, and every write is one more event for the
+    watcher, so a copy in small pieces makes a large import slower."""
+    size = 16 * 1024 * 1024
+    clip = Path(_write_clip(str(tmp_path / "clip.mp4"), 3)).read_bytes()
+    clip += struct.pack(">I4s", 8 + size, b"free") + bytes(size)
+    library = tmp_path / "library"
+
+    writes = []
+    real_open = builtins.open
+
+    class _CountedWrites:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def write(self, data):
+            writes.append(len(data))
+            return self._handle.write(data)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+
+    def counting_open(file, mode="r", *args, **kwargs):
+        handle = real_open(file, mode, *args, **kwargs)
+        return _CountedWrites(handle) if mode == "xb" else handle
+
+    monkeypatch.setattr(builtins, "open", counting_open)
+    picture = ImageUtils.create_picture_from_bytes(str(library), clip)
+
+    assert (library / picture.file_path).read_bytes() == clip
+    assert sum(writes) == len(clip)
+    assert len(writes) <= size // (1024 * 1024) + 1
 
 
 def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
