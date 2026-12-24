@@ -269,6 +269,34 @@ def test_launch_puts_the_file_in_argv_and_detaches(monkeypatch):
     assert "shell" not in kwargs
 
 
+def test_windows_launch_waits_for_the_helper_and_reports_its_failure(monkeypatch):
+    """#3316: detached, the helper never started the app and nobody knew.
+
+    Waited for, its exit status (Invoke's HRESULT) decides: a failure raises,
+    which the route turns into a refusal instead of "Opened in ...".
+    """
+    runs = []
+    monkeypatch.setattr(
+        open_with.subprocess,
+        "Popen",
+        lambda *a, **kw: pytest.fail("the Windows helper must not be detached"),
+    )
+    monkeypatch.setattr(open_with.sys, "platform", "win32")
+    app = OpenWithApp(id="C:\\Apps\\paint.exe", name="Paint")
+
+    monkeypatch.setattr(
+        open_with, "_run_tool", lambda argv, env=None: runs.append(env) or ""
+    )
+    open_with.launch(app, "C:\\pics\\a, b.png")
+    assert runs[0]["PIXL_MODE"] == "open"
+    assert runs[0]["PIXL_FILE"] == "C:\\pics\\a, b.png"
+    assert runs[0]["PIXL_HANDLER"] == "C:\\Apps\\paint.exe"
+
+    monkeypatch.setattr(open_with, "_run_tool", lambda argv, env=None: None)
+    with pytest.raises(OSError, match="Paint"):
+        open_with.launch(app, "C:\\pics\\a, b.png")
+
+
 # ---- edit-copy sessions ----------------------------------------------------------
 
 
@@ -374,6 +402,55 @@ def test_the_sweep_keeps_a_session_an_import_or_a_save_touched(tmp_path):
 
     assert edit_copies.sweep_edit_sessions(root) == 1
     assert sorted(os.listdir(root)) == sorted([imported["session"], saved["session"]])
+
+
+def test_the_sweep_keeps_an_old_edit_until_its_library_is_active_again(tmp_path):
+    picture, image_root = _picture(tmp_path)
+    root = str(tmp_path / "edit-copies")
+    made = create_session(
+        picture,
+        image_root,
+        root,
+        library_uuid="first",
+        app_name=None,
+        resolve_source=_resolver(image_root),
+    )
+    folder = os.path.dirname(made["path"])
+    with open(made["path"], "wb") as fh:
+        fh.write(_png((1, 2, 3)))
+    day_ago = time.time() - edit_copies.EDIT_COPY_MAX_AGE_SECONDS - 60
+
+    def age():
+        for path in [folder, *(os.path.join(folder, n) for n in os.listdir(folder))]:
+            os.utime(path, (day_ago, day_ago))
+
+    # The other library is open, so the edit cannot be imported yet.
+    other = SimpleNamespace(vault=SimpleNamespace(library_uuid="second"))
+    assert edit_copies.process_session(other, folder) == []
+    age()
+    assert edit_copies.sweep_edit_sessions(root) == 0
+    assert os.path.isfile(made["path"])
+
+    # Once the edit is imported, its old session goes as before.
+    session = read_session(folder)
+    with open(made["path"], "rb") as fh:
+        session["seen"]["sunset.png"] = ImageUtils.calculate_full_hash_from_bytes(
+            fh.read()
+        )
+    edit_copies.write_session(folder, session)
+    age()
+    assert edit_copies.sweep_edit_sessions(root) == 1
+
+
+def test_the_sweep_removes_an_old_session_whose_file_is_not_a_record(tmp_path):
+    folder = tmp_path / ("c" * 32)
+    folder.mkdir()
+    (folder / SESSION_FILE).write_text("[]")
+    day_ago = time.time() - edit_copies.EDIT_COPY_MAX_AGE_SECONDS - 60
+    for path in (folder / SESSION_FILE, folder):
+        os.utime(path, (day_ago, day_ago))
+
+    assert edit_copies.sweep_edit_sessions(str(tmp_path)) == 1
 
 
 def test_a_sweep_that_cannot_read_a_session_logs_and_carries_on(tmp_path, monkeypatch):

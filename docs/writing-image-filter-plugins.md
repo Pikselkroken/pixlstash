@@ -152,8 +152,18 @@ def run(self, images, parameters=None, progress_callback=None,
 ```
 
 - `images` are PIL images, already EXIF-oriented (`ImageOps.exif_transpose`) and
-  **converted to RGB** — there is no alpha channel on the way in, whatever the source
-  file had.
+  **converted to RGB** by default — there is no alpha channel on the way in, whatever
+  the source file had, and the output of a transparent picture is opaque. Set the
+  class attribute `transparency` to keep it:
+  - `transparency = "restore"`: `images` are still RGB, and PixlStash puts the
+    source's alpha back on each output of the input's size. Use it for a filter that
+    changes colours and never moves a pixel (Brightness, Blur, Colour filter).
+  - `transparency = "rgba"`: a picture with transparency comes in `RGBA`, and the
+    plugin must return it with the alpha moved the way it moved the pixels. Use it for
+    a plugin that moves pixels (Crop, Scaling, Rotate). Opaque pictures still come in
+    RGB.
+
+  Any other value is a load error.
 - **The returned list must be the same length as `images`, in the same order.** A
   mismatch raises and the whole run fails, so on a per-image failure append a fallback
   (usually `image.copy()`) and report the error rather than dropping the entry.
@@ -162,6 +172,10 @@ def run(self, images, parameters=None, progress_callback=None,
   it as "the text for this image".
 - Return a **different size** freely; nothing downstream assumes the output matches the
   input.
+- Return an image **with alpha** (`RGBA`, `LA`, or `P` with transparency) and it is
+  saved as a PNG that keeps the alpha. Anything else is flattened to RGB in the source's
+  format. Thumbnails ignore the alpha, so put a plain colour under the fully transparent
+  pixels if the grid should not show the old background there.
 
 Report progress and failures through the two helpers rather than by hand, so the payload
 shape stays consistent — they become `PLUGIN_PROGRESS` WebSocket events that drive the
@@ -221,7 +235,8 @@ picture's own id in `output_picture_ids` and lists it in `duplicate_picture_ids`
 that finds nothing to change makes no copy. Per output imported:
 
 - **Format follows the source** — a JPEG in, a JPEG out — unless you returned
-  `(bytes, ".ext")`, which is taken as-is.
+  `(bytes, ".ext")`, which is taken as-is, or an image with alpha, which is saved as a
+  PNG (§4).
 - **Placed in the source's stack** by default; the caller can pass `stack=false` to skip
   the stack placement while keeping every association below.
 - **Set and project memberships are copied** from the source.

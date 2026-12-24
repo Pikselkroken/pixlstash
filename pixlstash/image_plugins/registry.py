@@ -12,6 +12,7 @@ from platformdirs import user_data_dir
 
 from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.pixl_logging import get_logger
+from pixlstash.tagger_plugins.registry import _describe_failure
 
 logger = get_logger(__name__)
 
@@ -57,10 +58,10 @@ class ImagePluginManager:
                     if entry in IGNORED_PLUGIN_FILES:
                         continue
                     path = os.path.join(folder, entry)
-                    plugin = self._load_plugin_from_path(path)
-                    if plugin is None:
+                    loaded = self._load_plugin_from_path(path)
+                    if loaded is None:
                         continue
-                    plugin_name = (plugin.name or "").strip()
+                    plugin_name, plugin = loaded
                     if not plugin_name:
                         self._errors.append(
                             PluginLoadError(
@@ -111,7 +112,7 @@ class ImagePluginManager:
         with self._lock:
             return self._plugins.get(name)
 
-    def _load_plugin_from_path(self, path: str) -> ImagePlugin | None:
+    def _load_plugin_from_path(self, path: str) -> tuple[str, ImagePlugin] | None:
         module = self._load_module(path)
         if module is None:
             return None
@@ -133,9 +134,15 @@ class ImagePluginManager:
             # `GET /pictures/plugins` down for all of them. The tagger registry
             # probes at load for the same reason (`_register_user_plugin`).
             plugin.plugin_schema()
-            return plugin
-        except Exception as exc:
-            message = f"Failed to initialize plugin: {exc}"
+            # The name is read inside the try as well: one that is not text (a
+            # trailing comma makes it a tuple) fails `.strip()`, and that should
+            # cost this file only, not the reload.
+            return (plugin.name or "").strip(), plugin
+        # SystemExit as well as Exception, here and in `_load_module`: a
+        # sys.exit() in plugin code would otherwise stop the server.
+        # KeyboardInterrupt is still allowed through.
+        except (Exception, SystemExit) as exc:
+            message = f"Failed to initialize plugin: {_describe_failure(exc)}"
             self._errors.append(PluginLoadError(file=path, message=message))
             logger.warning("%s (%s)", message, path)
             return None
@@ -154,8 +161,8 @@ class ImagePluginManager:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             return module
-        except Exception as exc:
-            message = f"Failed to import plugin module: {exc}"
+        except (Exception, SystemExit) as exc:
+            message = f"Failed to import plugin module: {_describe_failure(exc)}"
             self._errors.append(PluginLoadError(file=path, message=message))
             logger.warning("%s (%s)", message, path)
             return None

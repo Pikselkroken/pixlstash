@@ -7,7 +7,6 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import delete
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -15,15 +14,11 @@ from pixlstash.db_models.character import Character
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
-from pixlstash.db_models.tag import (
-    TAG_PENDING_SENTINEL,
-    TAG_SENTINEL_ESCAPE_CHAR,
-    TAG_SENTINEL_LIKE_PATTERN,
-    Tag,
-)
+from pixlstash.db_models.tag import Tag
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
+from pixlstash.services.library_settings_service import CaptionReadPlan
 from pixlstash.services.project_membership_service import (
     character_project_ids,
     picture_set_project_ids,
@@ -121,6 +116,7 @@ class PictureImportTask(BaseTask):
         set_id: Optional[int] = None,
         character_id: Optional[int] = None,
         sidecar_tags_by_key: Optional[dict[tuple[str, str], list[str]]] = None,
+        tagger_adds_to_captions: bool = False,
         staging_id: str,
         staging_dir: Optional[str] = None,
         origin_client_id: Optional[str] = None,
@@ -142,7 +138,12 @@ class PictureImportTask(BaseTask):
             sidecar_tags_by_key: Optional map of ``(folder, basename stem) ->
                 [tags]`` parsed from ``.txt`` caption sidecars, applied to the
                 imported picture with that stem whose staged entry has that
-                ``sidecar_folder``. Mirrors the one-shot import.
+                ``sidecar_folder``. Mirrors the one-shot import. Empty when
+                the library's tags switch is off: the commit route reads no
+                caption then.
+            tagger_adds_to_captions: The library's setting to run the tagger
+                on a captioned picture too: its caption tags then keep the
+                pending-tag sentinel beside them.
             staging_id: The staging-session id this task finishes.
             staging_dir: Absolute path of the staging directory to remove on
                 completion (best-effort cleanup).
@@ -172,6 +173,11 @@ class PictureImportTask(BaseTask):
         self._set_id = set_id
         self._character_id = character_id
         self._sidecar_tags_by_key = sidecar_tags_by_key or {}
+        self._caption_plan = CaptionReadPlan(
+            tags_suffixes=None,
+            description_suffixes=None,
+            tagger_adds_to_captions=tagger_adds_to_captions,
+        )
         self._staging_id = staging_id
         self._staging_dir = staging_dir
         self._origin_client_id = origin_client_id
@@ -181,6 +187,10 @@ class PictureImportTask(BaseTask):
         self._processed_count = 0
         self.outcomes: list[dict] = []
         self._stop_event = threading.Event()
+        # Set by the vault once it has announced the imported pictures. The
+        # task is COMPLETED before that (BaseTask.run, then the runner's
+        # callbacks), so the staging status waits for this to say "completed".
+        self.announced = threading.Event()
         # The planner this import holds, so a renewal reaches the same one.
         self._yield_planner = None
         self._library_lease_release = library_lease_release
@@ -412,6 +422,7 @@ class PictureImportTask(BaseTask):
                     source_file_path=file_path,
                     pixel_sha=pixel_sha,
                     subfolder=subfolder,
+                    move_source=True,
                 )
                 create_s.append(time.perf_counter() - create_started)
                 pic.imported_at = datetime.now(timezone.utc)
@@ -560,6 +571,7 @@ class PictureImportTask(BaseTask):
             The batch's picture ids, adopted ones included.
         """
         sidecar_tags_by_key = self._sidecar_tags_by_key
+        plan = self._caption_plan
         folder_of = {id(pic): folder for pic, folder in pictures}
 
         def caption_tags(pic: Picture) -> Optional[list[str]]:
@@ -574,36 +586,24 @@ class PictureImportTask(BaseTask):
                 # Apply sidecar caption tags when the picture matches one by
                 # folder and basename stem; otherwise seed the pending sentinel
                 # so the tagger picks it up (mirrors WatchFolderImportTask).
-                tags = caption_tags(pic)
-                if tags:
-                    for tag_str in tags:
-                        session.add(Tag(picture_id=pic.id, tag=tag_str))
-                else:
-                    session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
+                for tag_str in plan.tags_to_write(caption_tags(pic)):
+                    session.add(Tag(picture_id=pic.id, tag=tag_str))
             fresh_ids = {id(pic) for pic in fresh}
             for pic in batch:
                 if id(pic) in fresh_ids or pic.id is None:
                     continue
                 # Adopted: the scan's row already has the pending sentinel, but
                 # it could not see this import's sidecar, which sits in staging.
-                # Captions replace the sentinel, as on a fresh row.
+                # Captions replace the sentinel, as on a fresh row, unless the
+                # tagger also runs on captioned pictures.
                 tags = caption_tags(pic)
-                if not tags:
-                    continue
-                session.exec(
-                    delete(Tag).where(
-                        Tag.picture_id == pic.id,
-                        Tag.tag.like(
-                            TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-                        ),
+                if tags:
+                    import_dedup_service.add_caption_tags(
+                        session,
+                        pic.id,
+                        tags,
+                        keep_pending=plan.tagger_adds_to_captions,
                     )
-                )
-                existing = set(
-                    session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()
-                )
-                for tag_str in tags:
-                    if tag_str not in existing:
-                        session.add(Tag(picture_id=pic.id, tag=tag_str))
             session.commit()
             for pic in fresh:
                 session.refresh(pic)

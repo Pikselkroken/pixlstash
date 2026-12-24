@@ -5,19 +5,23 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from sqlmodel import Session, delete, select, text
 
 from pixlstash.database import (
     OCR_TEXT_MATCH_WEIGHT,
     SEARCH_MATCH_FLOORS,
+    description_text_match,
     ocr_query_terms,
     ocr_text_match,
     ocr_word_matches,
 )
 from pixlstash.db_models import Picture, Tag
+from pixlstash.db_models.quality import Quality
+from pixlstash.db_models.tag import make_description_sentinel
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.server import Server
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS
@@ -102,6 +106,34 @@ def test_every_query_word_must_appear():
     assert ocr_text_match("", "coffee") == 0.0
 
 
+def test_a_description_matches_on_its_exact_words():
+    caption = "A male lion lying on dry grass in the savanna."
+    assert description_text_match(caption, "savanna") == 1.0
+    assert description_text_match(caption, "lion on the grass") == 1.0
+    assert description_text_match(caption, "lion beach") == 0.0
+    # No edits: a caption has no misread letters to forgive.
+    assert description_text_match("A bench in a park.", "beach") == 0.0
+    assert description_text_match(caption, "savannas") == 0.0
+    assert (
+        description_text_match(make_description_sentinel("joycaption"), "joycaption")
+        == 0.0
+    )
+    assert description_text_match(None, "lion") == 0.0
+
+
+@pytest.mark.parametrize("query", ["the", "in", "on the", "of a", "!"])
+def test_a_query_of_common_words_matches_no_description(query):
+    caption = "A male lion lying on top of the dry grass in a savanna."
+    assert description_text_match(caption, query) == 0.0
+
+
+def test_a_description_word_matches_in_either_unicode_form():
+    composed, decomposed = "caf\u00e9", "cafe\u0301"
+    assert description_text_match(f"A small {decomposed}.", composed) == 1.0
+    assert description_text_match(f"A small {composed}.", decomposed) == 1.0
+    assert description_text_match("A sign that says STRASSE.", "stra\u00dfe") == 1.0
+
+
 @pytest.mark.parametrize("query", MUST_NOT_MATCH)
 def test_known_text_heavy_pictures_do_not_answer_unrelated_queries(query):
     for page in (RECEIPT, MENU, SCREENSHOT):
@@ -141,6 +173,108 @@ def test_line_regions_split_into_word_boxes_by_character_share():
     coffee, _ = lines[1]
     assert coffee["box"][0] == 0.05
     assert coffee["box"][2] == round(6 * 238 / 11 / 800, 4)
+
+
+# ── which pictures are worth reading ─────────────────────────────────────────
+
+INVOICE_LINE = "Invoice 2026-114  Total due 1,284.50  Payment within 30 days"
+
+
+def _page(width, height, font_px, line=INVOICE_LINE, two_tone=False):
+    """A rendered page of black text on white, as a PDF export or scan gives."""
+    page = Image.new("L", (width, height), 255)
+    draw = ImageDraw.Draw(page)
+    if two_tone:
+        draw.fontmode = "1"  # no anti-aliasing: a 1-bit scan or fax
+    font = ImageFont.load_default(size=font_px)
+    y = int(height * 0.06)
+    while y < height * 0.94:
+        draw.text((int(width * 0.08), y), line, fill=0, font=font)
+        y += int(font_px * 1.5)
+    return np.array(page.convert("RGB"))
+
+
+def _screenshot(width, height, font_px):
+    """A settings window: dark title bar, grey sidebar, rows of text."""
+    shot = Image.new("RGB", (width, height), (250, 250, 250))
+    draw = ImageDraw.Draw(shot)
+    font = ImageFont.load_default(size=font_px)
+    draw.rectangle([0, 0, width, font_px * 3], fill=(32, 33, 36))
+    draw.text((font_px, font_px), "Settings", fill=(230, 230, 230), font=font)
+    sidebar = width // 5
+    draw.rectangle([0, font_px * 3, sidebar, height], fill=(238, 240, 244))
+    y = font_px * 4
+    while y < height - font_px * 2:
+        draw.text((font_px, y), "Notifications", fill=(40, 40, 40), font=font)
+        draw.text(
+            (sidebar + font_px * 2, y),
+            "Allow notifications from this application",
+            fill=(20, 20, 20),
+            font=font,
+        )
+        y += font_px * 2
+    return np.array(shot)
+
+
+@pytest.mark.parametrize(
+    "picture",
+    [
+        pytest.param(lambda: _page(512, 724, 12), id="page-512px"),
+        pytest.param(lambda: _page(1024, 1448, 20), id="page-1024px"),
+        pytest.param(lambda: _page(1240, 1754, 25), id="a4-150dpi-12pt"),
+        pytest.param(lambda: _screenshot(1920, 1080, 14), id="screenshot-1080p"),
+        pytest.param(lambda: _page(1240, 1754, 25, two_tone=True), id="a4-two-tone"),
+        pytest.param(lambda: _page(1024, 1448, 90, line="OPEN"), id="large-text"),
+    ],
+)
+def test_a_sharp_page_or_screenshot_is_worth_reading(picture):
+    """Sharp letters are thin: their ink is a tiny share of a large page."""
+    score = Quality._calculate_text_score(picture())
+    assert score >= OCR_MIN_TEXT_SCORE
+
+
+def _gradient(width, height):
+    ramp = np.linspace(60, 240, width, dtype=np.float32)[None, :]
+    grey = np.broadcast_to(ramp, (height, width)).astype(np.uint8)
+    return np.dstack([grey, grey, grey])
+
+
+def _photo(width, height):
+    """Soft patches of colour with sensor noise, like an out-of-focus scene."""
+    rng = np.random.default_rng(0)
+    coarse = rng.integers(0, 256, (6, 8, 3), dtype=np.uint8)
+    scene = Image.fromarray(coarse).resize((width, height), Image.BICUBIC)
+    noisy = np.asarray(scene, dtype=np.float32) + rng.normal(0, 6, (height, width, 3))
+    return np.clip(noisy, 0, 255).astype(np.uint8)
+
+
+def _fine_grit(width, height):
+    """Dark specks 5 px across on a bright surface, too small to be letters
+    on a 12 MP picture: the speck floor grows with the picture."""
+    yy, xx = np.mgrid[:24, :24] - 12
+    tile = np.where(xx * xx + yy * yy <= 4, 60, 235).astype(np.uint8)
+    grey = np.tile(tile, (height // 24 + 1, width // 24 + 1))[:height, :width]
+    return np.dstack([grey, grey, grey])
+
+
+@pytest.mark.parametrize(
+    "picture",
+    [
+        pytest.param(lambda: _gradient(1024, 768), id="gradient"),
+        pytest.param(
+            lambda: np.random.default_rng(0).integers(
+                0, 256, (512, 512, 3), dtype=np.uint8
+            ),
+            id="noise",
+        ),
+        pytest.param(lambda: _photo(1024, 768), id="photo"),
+        pytest.param(lambda: _fine_grit(4000, 3000), id="fine-grit-12mp"),
+        pytest.param(lambda: np.full((1754, 1240, 3), 245, np.uint8), id="blank"),
+    ],
+)
+def test_a_picture_without_text_is_not_worth_reading(picture):
+    score = Quality._calculate_text_score(picture())
+    assert score < OCR_MIN_TEXT_SCORE
 
 
 # ── the server: search, the text routes, the task ────────────────────────────
@@ -254,6 +388,70 @@ def test_search_does_not_return_text_heavy_pictures_for_unrelated_queries(
     assert not any(row["text_match"] for row in rows.values())
 
 
+@pytest.mark.parametrize(
+    ("tag", "query"),
+    [("x-ray", "x-ray"), ("it's", "it's"), ("🐱", "🐱"), ("x-ray", "(x-ray),")],
+)
+def test_search_finds_a_tag_typed_as_it_is_written(
+    server, client, pictures, tag, query
+):
+    """Tags are compared whole, so the query words must keep their punctuation.
+
+    Split on punctuation, "x-ray" became "x" and "ray", "it's" became "it"
+    and "s", and an emoji became no word at all, so none matched its own tag.
+    Punctuation around a word, as in "(x-ray),", is not part of it.
+    """
+
+    def add_tag(session: Session):
+        session.add(Tag(picture_id=pictures["photo"], tag=tag))
+        session.commit()
+
+    server.vault.db.run_task(add_tag)
+
+    response = client.get("/pictures/search", params={"query": query})
+
+    assert response.status_code == 200, response.text
+    assert pictures["photo"] in {row["id"] for row in response.json()}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "woman,beach",
+        "woman;beach",
+        "woman/beach",
+        "woman, beach",
+        "woman\uff0cbeach",  # full-width comma
+        "woman\u3001beach",  # ideographic comma
+        "woman\uff1bbeach",  # full-width semicolon
+        "woman\u060cbeach",  # Arabic comma
+    ],
+)
+def test_search_splits_words_joined_by_a_comma_semicolon_or_slash(
+    server, client, pictures, query
+):
+    """A comma, semicolon or slash between two words separates them.
+
+    Kept as one word, "woman,beach" is too far from both "woman" and "beach"
+    for the tag match to find a picture tagged with the two. The same holds
+    for the commas and semicolons of other scripts.
+    """
+
+    def add_tags(session: Session):
+        session.add_all(
+            Tag(picture_id=pictures["photo"], tag=tag)
+            for tag in ("woman", "beach", "sunset", "sand", "sea", "summer")
+        )
+        session.commit()
+
+    server.vault.db.run_task(add_tags)
+
+    response = client.get("/pictures/search", params={"query": query})
+
+    assert response.status_code == 200, response.text
+    assert pictures["photo"] in {row["id"] for row in response.json()}
+
+
 @pytest.fixture(scope="module")
 def engine():
     """The real CLIP and SBERT models, on the CPU."""
@@ -363,6 +561,10 @@ def described(server, pictures, engine, monkeypatch):
         ("clementine", {"clementine"}),
         # By its tag: the prompt takes the text cosine from 0.39 to 0.13.
         ("graffiti", {"clementine"}),
+        # By one word of the caption that its embedding does not carry.
+        ("savanna", {"lion"}),
+        ("fins", {"whale"}),
+        ("leaning", {"clementine"}),
         ("blorptastic wuzzle", set()),
         ("submarine", set()),
     ],
@@ -526,6 +728,7 @@ def test_a_picture_the_reader_skipped_in_a_good_batch_is_stored_empty(
 ):
     lines = _lines("OPEN 8-18")
     shop = str(tmp_path / "shop.png")
+    Path(shop).write_bytes(b"a picture")
     # In a folder that is there: one on an unplugged drive is held instead.
     bad = tmp_path / "bad.png"
     bad.write_bytes(b"not a picture")
@@ -642,6 +845,23 @@ def test_a_batch_the_reader_returns_nothing_for_stays_unread(
         return session.get(Picture, pictures["unread"]).ocr_text
 
     assert server.vault.db.run_immediate_read_task(fetch) is None
+
+
+def test_a_batch_of_only_deleted_files_is_stored_empty(server, pictures, tmp_path):
+    class Engine:
+        def read_text(self, paths):
+            # The reader leaves out every file it cannot open.
+            return {path: [] for path in paths if Path(path).exists()}
+
+    # The folder is there and lists a file, so the picture's file was deleted.
+    (tmp_path / "kept.png").write_bytes(b"a picture")
+    pics = _set_files(server, {pictures["unread"]: str(tmp_path / "gone.png")})
+    OcrTask(server.vault.db, Engine(), list(pics)).run()
+
+    def fetch(session: Session):
+        return session.get(Picture, pictures["unread"]).ocr_text
+
+    assert server.vault.db.run_immediate_read_task(fetch) == ""
 
 
 def _token(client, scope, picture_id):

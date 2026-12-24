@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from "vue";
 import { getUserConfig, patchUserConfig } from "../../api/config";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { VSwitch } from "vuetify/components";
 import SettingsSection from "./SettingsSection.vue";
 import SettingsChipGrid from "./SettingsChipGrid.vue";
@@ -21,7 +22,16 @@ const emit = defineEmits(["update:hidden-tags", "update:apply-tag-filter"]);
 // no-op on screen until the maintainer's design pass mounts the notice host.
 const noticeStore = useNoticeStore();
 
+// Reads and edits run one at a time, in order. Each save sends a whole list, so
+// an edit builds its list at its turn from the one the last read or save left,
+// not from the list on screen when it was clicked.
+const inTurn = useUserPrefsStore().inSmartScoreTurn;
+
 // ── Tag filter (hidden tags) - moved here from Behaviour ──────────────────────
+// True while both lists below are the stored ones. A save replaces a whole
+// list, so it must never start from one a failed read left empty.
+let listsRead = false;
+
 const hiddenTags = ref([]);
 const hiddenTagInput = ref("");
 const hiddenTagsLoading = ref(false);
@@ -73,16 +83,23 @@ async function saveHiddenTags(nextTags) {
 async function addHiddenTag() {
   const trimmed = hiddenTagInput.value.trim().toLowerCase();
   if (!trimmed) return;
-  const next = normalizeHiddenTags([...hiddenTags.value, trimmed]);
   hiddenTagInput.value = "";
-  await saveHiddenTags(next);
+  await inTurn(async () => {
+    const ran = await editHiddenTags(() =>
+      saveHiddenTags(normalizeHiddenTags([...hiddenTags.value, trimmed])),
+    );
+    if (!ran) hiddenTagInput.value ||= trimmed;
+  });
 }
 
 async function removeHiddenTag(tag) {
-  const next = normalizeHiddenTags(
-    hiddenTags.value.filter((entry) => entry !== tag),
+  await inTurn(() =>
+    editHiddenTags(() =>
+      saveHiddenTags(
+        normalizeHiddenTags(hiddenTags.value.filter((entry) => entry !== tag)),
+      ),
+    ),
   );
-  await saveHiddenTags(next);
 }
 
 async function setApplyTagFilter(value) {
@@ -166,8 +183,8 @@ function serializeSmartScoreTags(entries) {
 async function fetchData() {
   smartScoreTagsLoading.value = true;
   smartScoreTagsError.value = "";
-  smartScoreTagInput.value = "";
   smartScoreTagsSuccess.value = "";
+  listsRead = false;
   try {
     const config = await getUserConfig();
     smartScorePenalisedTags.value = SmartScoreTags(
@@ -177,11 +194,29 @@ async function fetchData() {
     emit("update:hidden-tags", hiddenTags.value);
     applyTagFilter.value = Boolean(config?.apply_tag_filter);
     emit("update:apply-tag-filter", applyTagFilter.value);
-  } catch {
+    listsRead = true;
+  } catch (err) {
+    console.warn("Could not read the smart score settings", err);
     smartScoreTagsError.value = "Failed to load smart score settings.";
   } finally {
     smartScoreTagsLoading.value = false;
   }
+}
+
+/** Run an edit on the stored lists. After a failed read they are read again
+ *  first; false, with nothing saved, when that fails too. */
+async function editLists(edit) {
+  if (!listsRead) await fetchData();
+  if (!listsRead) return false;
+  await edit();
+  return true;
+}
+
+/** `editLists` for the tag filter, which has its own error line. */
+async function editHiddenTags(edit) {
+  const ran = await editLists(edit);
+  if (!ran) hiddenTagsError.value = "Failed to load the tag filter.";
+  return ran;
 }
 
 async function saveSmartScoreTags(nextTags) {
@@ -210,36 +245,50 @@ async function saveSmartScoreTags(nextTags) {
 async function addSmartScoreTag() {
   const trimmed = smartScoreTagInput.value.trim().toLowerCase();
   if (!trimmed) return;
-  const next = SmartScoreTags([
-    ...smartScorePenalisedTags.value,
-    { tag: trimmed, weight: 3 },
-  ]);
   smartScoreTagInput.value = "";
-  await saveSmartScoreTags(next);
+  await inTurn(async () => {
+    const ran = await editLists(() =>
+      saveSmartScoreTags([
+        ...smartScorePenalisedTags.value,
+        { tag: trimmed, weight: 3 },
+      ]),
+    );
+    if (!ran) smartScoreTagInput.value ||= trimmed;
+  });
 }
 
 async function removeSmartScoreTag(tag) {
-  const next = SmartScoreTags(
-    smartScorePenalisedTags.value.filter((t) => t.tag !== tag),
+  await inTurn(() =>
+    editLists(() =>
+      saveSmartScoreTags(
+        smartScorePenalisedTags.value.filter((t) => t.tag !== tag),
+      ),
+    ),
   );
-  await saveSmartScoreTags(next);
 }
 
 async function updateSmartScoreTagWeight(tag, weight) {
-  const next = SmartScoreTags(
-    smartScorePenalisedTags.value.map((entry) =>
-      entry.tag === tag ? { ...entry, weight: clampImportance(weight) } : entry,
+  await inTurn(() =>
+    editLists(() =>
+      saveSmartScoreTags(
+        smartScorePenalisedTags.value.map((entry) =>
+          entry.tag === tag
+            ? { ...entry, weight: clampImportance(weight) }
+            : entry,
+        ),
+      ),
     ),
   );
-  await saveSmartScoreTags(next);
 }
 
-onMounted(fetchData);
+onMounted(() => inTurn(fetchData));
 
 watch(
   () => props.open,
   (isOpen) => {
-    if (isOpen) fetchData();
+    if (!isOpen) return;
+    smartScoreTagInput.value = "";
+    inTurn(fetchData);
   },
 );
 </script>
@@ -306,7 +355,9 @@ watch(
           hide-details
           :disabled="applyTagFilterLoading"
           label="Apply tag filter to all pictures and videos"
-          @update:model-value="setApplyTagFilter"
+          @update:model-value="
+            (value) => inTurn(() => setApplyTagFilter(value))
+          "
         />
       </div>
       <SettingsChipGrid class="smart-score__capped" empty="No hidden tags yet.">

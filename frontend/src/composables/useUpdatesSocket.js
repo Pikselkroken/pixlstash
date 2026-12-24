@@ -2,6 +2,7 @@ import { onUnmounted, watch } from "vue";
 import {
   API_BASE_URL,
   appendShareToken,
+  bootEpoch,
   checkSession,
   isReadOnly,
   toBackendWebSocketUrl,
@@ -19,6 +20,7 @@ import { useDedupStore } from "../stores/useDedupStore";
 import { useMovesStore } from "../stores/useMovesStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useReviewSessionsStore } from "../stores/useReviewSessionsStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
@@ -162,6 +164,8 @@ export function vramOomNotice({
  * @param {Function} deps.refreshSidebar
  * @param {Function} deps.refreshSidebarDebounced
  * @param {Function} deps.refreshSidebarPicturesDebounced
+ * @param {() => void} [deps.onCharactersChanged] - a person's pictures or
+ *   faces changed: the Studio re-reads its cast cards.
  * @param {(modelId: number) => void} [deps.openModel] - opens the shelf on that
  *   model, the "Show" of the notice a Downloads arrival raises.
  */
@@ -170,6 +174,7 @@ export function useUpdatesSocket({
   refreshSidebar,
   refreshSidebarDebounced,
   refreshSidebarPicturesDebounced,
+  onCharactersChanged,
   openModel,
 }) {
   const wsStore = useWsStore();
@@ -185,6 +190,7 @@ export function useUpdatesSocket({
   const movesStore = useMovesStore();
   const importFoldersStore = useImportFoldersStore();
   const inboxStore = useInboxStore();
+  const reviewSessionsStore = useReviewSessionsStore();
   const noticeStore = useNoticeStore();
   const workflowsStore = useWorkflowsStore();
   const modelShelfStore = useModelShelfStore();
@@ -260,6 +266,9 @@ export function useUpdatesSocket({
     // A text search reads it, but the results are fetched once per query, so
     // a re-read must not reload the grid or raise the "view changed" pill.
     if (field === "ocr_text") return false;
+    // A stack's own order. No sort reads it and no filter selects on it; which
+    // member a closed stack shows is the stack branch's to repair (#4015).
+    if (field === "stack_position") return false;
     // Where the file lives. Only a folder view selects on it; anywhere else a
     // moved file is the same card in the same place. A layout move of a fresh
     // workflow output arrives with no origin, so treating this as "unknown"
@@ -300,6 +309,7 @@ export function useUpdatesSocket({
       gridContainer.value?.insertGridImagesById?.(ids, options),
     refreshGridImage: (id) => gridContainer.value?.refreshGridImage?.(id),
     refreshStackFacets: (ids) => gridContainer.value?.refreshStackFacets?.(ids),
+    refreshSetIds: (ids) => gridContainer.value?.refreshSetIds?.(ids),
     applyRotatedCards: (ids) => gridContainer.value?.applyRotatedCards?.(ids),
     hasPendingGridImages: () =>
       gridContainer.value?.hasPendingGridImages?.() === true,
@@ -385,6 +395,14 @@ export function useUpdatesSocket({
       if (payload?.type === "connected") {
         if (epoch === null) {
           epoch = payload.epoch;
+          // The session check before the tab's first reads saw another
+          // epoch: a library switch landed before this socket opened, so
+          // those reads may be the old library's.
+          const booted = bootEpoch();
+          if (booted !== null && booted !== payload.epoch) {
+            disconnectUpdatesSocket();
+            window.location.reload();
+          }
         } else if (payload.epoch !== epoch) {
           // A library switch or a full restore happened while the socket was
           // down, so every id this tab holds may be gone. The tab's own full
@@ -437,6 +455,11 @@ export function useUpdatesSocket({
       ) {
         inboxStore.refreshSoon();
       }
+      // An arrival outdates every open review's scan: its "Vault changed
+      // since scan" hint follows.
+      if (payload?.type === "picture_imported" && !isReadOnly.value) {
+        reviewSessionsStore.refreshSoon();
+      }
       if (isPictureChange) {
         // An arrival from an import folder: the Settings table's counts and
         // the Filter menu's "Imported from" follow.
@@ -473,6 +496,20 @@ export function useUpdatesSocket({
             const nextKey = (wsStore.wsDetectionUpdate?.key || 0) + 1;
             wsStore.wsDetectionUpdate = { key: nextKey, pictureIds };
           }
+          // A rating, a heart, or the undo of one: none of them names its
+          // field, so every unnamed change counts. Only one a client made:
+          // background work names no origin and rates nothing. Nor does a
+          // delete or a restore.
+          if (
+            payload.origin_client_id &&
+            payload.change_kind === "updated" &&
+            changedFields.length === 0
+          ) {
+            wsStore.wsRatingUpdate = {
+              key: (wsStore.wsRatingUpdate?.key || 0) + 1,
+              pictureIds,
+            };
+          }
           // Same for the text read from a picture: the lightbox re-reads it.
           if (changedFields.includes("ocr_text")) {
             const nextKey = (wsStore.wsTextUpdate?.key || 0) + 1;
@@ -502,6 +539,28 @@ export function useUpdatesSocket({
             const nextKey = (wsStore.wsOrientationUpdate?.key || 0) + 1;
             wsStore.wsOrientationUpdate = { key: nextKey, pictureIds };
           }
+          // New bytes or a moved file: the open lightbox re-reads the picture and its `?v=` moves.
+          if (changedFields.includes("pixels") || changedFields.includes("file_path")) {
+            const nextKey = (wsStore.wsPixelsUpdate?.key || 0) + 1;
+            wsStore.wsPixelsUpdate = { key: nextKey, pictureIds };
+          }
+          // Stacked, merged, unstacked or reordered in another tab or window,
+          // or by an undo in any (which names no tab): an open
+          // lightbox folds its filmstrip, which the grid's deferred re-read
+          // never reaches while it is up. Not for this tab's own change, which
+          // was folded where it was made, and not for background work, which
+          // the grid too keeps from moving cards under the reader.
+          if (
+            (changedFields.includes("stack_id") ||
+              changedFields.includes("stack_position")) &&
+            payload.source === "ui" &&
+            payload.origin_client_id !== wsStore.clientId
+          ) {
+            wsStore.wsStackUpdate = {
+              key: (wsStore.wsStackUpdate?.key || 0) + 1,
+              pictureIds,
+            };
+          }
         }
         if (
           pictureIds.length > 0 &&
@@ -529,6 +588,9 @@ export function useUpdatesSocket({
       } else if (payload?.type === "characters_changed") {
         // A face auto-assignment arrives as two of these back to back.
         refreshSidebarDebounced();
+        // A sheet's panels join their person only once face extraction has
+        // read them, after the Studio's own re-read: its cast card follows.
+        onCharactersChanged?.();
         // The open Skin detail section re-reads its person (useSkinDetail).
         window.dispatchEvent(new Event(SKIN_DETAIL_CHANGED_EVENT));
       } else if (payload?.type === "tags_changed") {
@@ -825,10 +887,12 @@ export function useUpdatesSocket({
     dedupStore.resync();
     inboxStore.refreshSoon();
     importFoldersStore.refreshSoon();
+    reviewSessionsStore.refreshSoon();
     tasksStore.nudge();
     movesStore.fetchPending();
     workflowsStore.onWorkflowsChanged({ reason: "recipes" });
-    if (modelShelfStore.loaded) modelShelfStore.fetchRows();
+    // As a scan does: a model that arrived while the socket was down is New.
+    if (modelShelfStore.loaded) modelShelfStore.fetchRows({ markNew: true });
     useWorkflowTemplatesStore().onModelsArrived();
     const modelFolders = useModelFoldersStore();
     if (modelFolders.loaded) modelFolders.refresh({ quiet: true });
@@ -921,6 +985,7 @@ export function useUpdatesSocket({
       () => selectionStore.selectedSet,
       () => selectionStore.selectedSetIds,
       () => searchStore.searchQuery,
+      () => wsStore.clientId,
     ],
     () => {
       sendUpdatesFilters();

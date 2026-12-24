@@ -44,6 +44,9 @@ _WEBM_WRITER_CANDIDATES = [
     (".mp4", "mp4v"),
 ]
 
+# The values ``ImagePlugin.transparency`` may take; see its docstring.
+TRANSPARENCY_MODES = frozenset({"", "restore", "rgba"})
+
 
 class ImagePlugin(ABC):
     """Base class for image transformation plugins.
@@ -80,6 +83,18 @@ class ImagePlugin(ABC):
             service: it carries whatever the picture's database rows say the
             plugin needs, so the plugin itself never opens the database.
             False (the default) leaves the call exactly as it was.
+        keeps_faces: Whether every output has its input's faces where they
+            were, at the same size (it draws on them, never moves them). The
+            service then gives a new output a copy of the input's face rows,
+            people included, at once, instead of detecting them again.
+        transparency: What happens to a picture's transparency. ``""`` (the
+            default) hands ``run`` an RGB image, so the output is opaque.
+            ``"restore"`` also hands ``run`` RGB, and the service puts the
+            source's alpha back on each output of the input's size: for a
+            filter that changes colours and never moves a pixel.
+            ``"rgba"`` hands ``run`` an RGBA image when the source has
+            transparency, for a plugin that moves pixels (crop, scale,
+            rotate) and so must carry the alpha itself.
     """
 
     name: str = ""
@@ -93,6 +108,8 @@ class ImagePlugin(ABC):
     supports_images: bool = True
     supports_videos: bool = False
     needs_picture_context: bool = False
+    keeps_faces: bool = False
+    transparency: str = ""
 
     def plugin_schema(self) -> dict[str, Any]:
         """Return the JSON-serialisable metadata dict for this plugin.
@@ -106,8 +123,9 @@ class ImagePlugin(ABC):
             ``supports_videos``, and ``parameters``.
 
         Raises:
-            TypeError: If ``models`` is not a list of dicts. The registry
-                probes this at load, so the plugin is refused with the message
+            TypeError: If ``models`` is not a list of dicts, or
+                ``transparency`` is not one of ``TRANSPARENCY_MODES``. The
+                registry probes this at load, so the plugin is refused with the message
                 below rather than the shape reaching a caller.
         """
         models = self.models or []
@@ -118,6 +136,11 @@ class ImagePlugin(ABC):
                 f"{type(self).__name__}.models must be a list of "
                 "{'name': ..., 'license': ...} dicts - one entry per model, "
                 "a list even when there is only one"
+            )
+        if self.transparency not in TRANSPARENCY_MODES:
+            raise TypeError(
+                f"{type(self).__name__}.transparency must be one of "
+                f"{sorted(TRANSPARENCY_MODES)}, not {self.transparency!r}"
             )
         return {
             "name": self.name,

@@ -24,6 +24,7 @@ if TYPE_CHECKING:  # annotations only - see the function-local import note below
 
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import is_accelerated, supports_fp16
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
 from pixlstash.utils.service.caption_utils import naturalize_tags, sanitise_tag
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
@@ -206,6 +207,10 @@ class PixlStashTaggerService:
         import torch
 
         self._device = device
+        # What ``unload`` puts back: an out-of-memory error moves ``_device``
+        # to the CPU, and the next load would otherwise stay there. The load
+        # sets ``_dtype`` from the device, so that needs no restoring.
+        self._configured_device = device
         self._model_path = os.path.join(model_dir, PIXLSTASH_TAGGER_FILENAME)
         self._meta_path = os.path.join(model_dir, PIXLSTASH_TAGGER_META_FILENAME)
         self._rev_path = os.path.join(model_dir, PIXLSTASH_TAGGER_REV_FILENAME)
@@ -517,6 +522,7 @@ class PixlStashTaggerService:
             self._label_to_idx = None
             self._transform = None
             self._transform_cache = {}
+            self._device = self._configured_device
 
     # ------------------------------------------------------------------ #
     # Inference
@@ -1352,7 +1358,7 @@ class PixlStashTaggerPlugin(TaggerPlugin):
                     img = frames[0].convert("RGB")
                 else:
                     try:
-                        img = PILImage.open(path_str).convert("RGB")
+                        img = exif_transposed(PILImage.open(path_str)).convert("RGB")
                     except Exception as exc:
                         logger.warning(
                             "Could not load %s for tagging: %s", path_str, exc

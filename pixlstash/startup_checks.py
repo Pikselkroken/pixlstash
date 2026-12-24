@@ -11,7 +11,11 @@ from typing import Any
 
 from pixlstash.resources.arbiter import safety_margin_mb
 from pixlstash.resources.ledger import ledger
-from pixlstash.startup_permissions import mkdir_private
+from pixlstash.startup_permissions import (
+    HUB_READ_ERRORS,
+    active_library_root,
+    mkdir_private,
+)
 from pixlstash.utils.accelerator import (
     CUDA,
     MPS,
@@ -103,9 +107,11 @@ class StartupChecks:
         outcome = StartupCheckOutcome()
 
         self._check_config_sanity(outcome)
-        self._check_image_root(outcome)
-        self._check_database_path(outcome)
-        self._check_free_disk_space(outcome)
+        library_folder = self._library_folder(outcome)
+        if library_folder:
+            self._check_library_folder(library_folder, outcome)
+            self._check_database_path(library_folder, outcome)
+        self._check_free_disk_space(library_folder, outcome)
         self._check_port_bindable(outcome)
         self._check_migration_assets(outcome)
         self._check_optional_dependencies(outcome)
@@ -204,12 +210,53 @@ class StartupChecks:
                 "onnxruntime is required but could not be imported."
             )
 
-    def _check_image_root(self, outcome: StartupCheckOutcome) -> None:
+    def _library_folder(self, outcome: StartupCheckOutcome) -> str | None:
+        """Return the folder of the library this start will open.
+
+        The hub names it. ``image_root`` is only the folder the first start was
+        given, so it answers only while the hub has no active library yet.
+
+        ``None`` when the active library's folder is missing or empty, which is
+        how an unplugged drive looks, or when it or the hub cannot be read.
+        Nothing is created there: the hub start-up runs next and offers the ways
+        out.
+        """
         image_root = str(self._server_config.get("image_root") or "").strip()
         if not image_root:
             outcome.hard_failures.append("image_root is missing from config.")
-            return
+            return None
 
+        config_dir = os.path.realpath(os.path.dirname(self._server_config_path))
+        hub_path = os.path.join(config_dir, "hub.db")
+        try:
+            active = active_library_root(hub_path)
+        except HUB_READ_ERRORS as exc:
+            outcome.warnings.append(
+                f"The active library cannot be read from '{hub_path}': {exc}"
+            )
+            return None
+        if active is None:
+            return image_root
+        vault_path = os.path.join(active, "vault.db")
+        try:
+            if os.path.isfile(vault_path):
+                with open(vault_path, "rb"):
+                    return active
+            if os.path.isdir(active) and os.listdir(active):
+                return active
+        except OSError as exc:
+            outcome.warnings.append(
+                f"The active library in '{active}' cannot be read: {exc}"
+            )
+            return None
+        outcome.warnings.append(
+            f"The active library's folder '{active}' is missing or empty."
+        )
+        return None
+
+    def _check_library_folder(
+        self, image_root: str, outcome: StartupCheckOutcome
+    ) -> None:
         try:
             # Missing library paths must satisfy the SQLite namespace guard
             # even under umask 0002. Existing paths remain an explicit user
@@ -223,11 +270,9 @@ class StartupChecks:
 
         self._assert_dir_writable(image_root, "image_root", outcome)
 
-    def _check_database_path(self, outcome: StartupCheckOutcome) -> None:
-        image_root = str(self._server_config.get("image_root") or "").strip()
-        if not image_root:
-            return
-
+    def _check_database_path(
+        self, image_root: str, outcome: StartupCheckOutcome
+    ) -> None:
         db_path = os.path.join(image_root, "vault.db")
         parent = os.path.dirname(db_path)
         self._assert_dir_writable(parent, "database directory", outcome)
@@ -236,24 +281,20 @@ class StartupChecks:
             if os.path.exists(db_path):
                 with open(db_path, "ab"):
                     pass
-            else:
-                with open(db_path, "ab"):
-                    pass
-                os.remove(db_path)
         except Exception as exc:
             outcome.hard_failures.append(
                 f"Database file '{db_path}' is not writable: {exc}"
             )
 
-    def _check_free_disk_space(self, outcome: StartupCheckOutcome) -> None:
-        image_root = str(self._server_config.get("image_root") or "").strip()
-        if not image_root:
-            return
-
+    def _check_free_disk_space(
+        self, image_root: str | None, outcome: StartupCheckOutcome
+    ) -> None:
         min_free_gb = float(
             self._server_config.get("min_free_disk_gb", self.MIN_FREE_DISK_GB_DEFAULT)
         )
         self._server_config["min_free_disk_gb"] = min_free_gb
+        if not image_root:
+            return
 
         try:
             usage = shutil.disk_usage(image_root)

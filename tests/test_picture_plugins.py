@@ -815,6 +815,165 @@ def test_two_edits_of_one_picture_at_once_keep_both_files(monkeypatch, import_ed
             ]
 
 
+def test_an_edit_the_reference_scan_indexed_first_is_one_picture(monkeypatch):
+    """A reference folder's scan indexes a new file at once, so it can index
+    an edit written beside its original before the edit's row is saved.
+    Wrong if the save adds a second picture for the same file."""
+    from pixlstash.db_models import Picture, ReferenceFolder
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            folder_dir = os.path.join(temp_dir, "refs")
+            os.makedirs(folder_dir)
+            path = os.path.join(folder_dir, "photo.png")
+            with open(path, "wb") as f:
+                f.write(_make_png_bytes((90, 60, 30)))
+
+            def add_source(session: Session) -> int:
+                folder = ReferenceFolder(folder=folder_dir, label="refs")
+                session.add(folder)
+                session.commit()
+                pic = Picture(
+                    file_path=path,
+                    reference_folder_id=folder.id,
+                    pixel_sha=ImageUtils.calculate_hash_from_file_path(path),
+                    format="PNG",
+                    original_file_name="photo.png",
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+            real_create = ImageUtils.create_picture_from_bytes
+
+            def the_scan_indexes_the_edit_once_written(*args, **kwargs):
+                edit = real_create(*args, **kwargs)
+
+                def index_as_the_scan_does(session: Session) -> None:
+                    session.add(
+                        Picture(
+                            file_path=edit.file_path,
+                            reference_folder_id=source.reference_folder_id,
+                            pixel_sha=edit.pixel_sha,
+                            format=edit.format,
+                            width=edit.width,
+                            height=edit.height,
+                            size_bytes=edit.size_bytes,
+                            original_file_name=os.path.basename(edit.file_path),
+                        )
+                    )
+                    session.commit()
+
+                server.vault.db.run_task(index_as_the_scan_does)
+                return edit
+
+            monkeypatch.setattr(
+                ImageUtils,
+                "create_picture_from_bytes",
+                staticmethod(the_scan_indexes_the_edit_once_written),
+            )
+            _plugin_edit(server, source, _make_png_bytes((200, 0, 0)))
+            edit_paths = server.vault.db.run_task(
+                lambda session: session.exec(
+                    select(Picture.file_path).where(Picture.id != source_id)
+                ).all()
+            )
+
+    assert [os.path.basename(p) for p in edit_paths] == ["photo_edit1.png"]
+
+
+def test_an_edit_that_reuses_a_deleted_files_name_is_a_new_picture():
+    """The owner deleted two earlier edits by hand, and the folder has not been
+    rescanned, so their rows still name ``photo_edit1`` and ``photo_edit2``.
+    Wrong if an edit written under one of those names takes the old row: its
+    tags and score belong to another picture, and a row in the Scrapheap would
+    hide the edit."""
+    from pixlstash.db_models import Picture, ReferenceFolder, Tag
+
+    first = _make_png_bytes((200, 0, 0))
+    second = _make_png_bytes((0, 0, 200))
+
+    def old_row(folder_dir: str, folder_id: int, name: str, data: bytes, **columns):
+        return Picture(
+            file_path=os.path.join(folder_dir, name),
+            reference_folder_id=folder_id,
+            pixel_sha=ImageUtils.calculate_hash_from_bytes(data),
+            size_bytes=len(data),
+            format="PNG",
+            original_file_name=name,
+            score=5,
+            **columns,
+        )
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            folder_dir = os.path.join(temp_dir, "refs")
+            os.makedirs(folder_dir)
+            path = os.path.join(folder_dir, "photo.png")
+            photo = _make_png_bytes((90, 60, 30))
+            with open(path, "wb") as f:
+                f.write(photo)
+
+            def add_rows(session: Session) -> tuple[int, list[int]]:
+                folder = ReferenceFolder(folder=folder_dir, label="refs")
+                session.add(folder)
+                session.flush()
+                source = old_row(folder_dir, folder.id, "photo.png", photo)
+                old = [
+                    old_row(
+                        folder_dir,
+                        folder.id,
+                        "photo_edit1.png",
+                        _make_png_bytes((1, 2, 3)),
+                    ),
+                    # The same bytes as the second edit, but in the Scrapheap.
+                    old_row(
+                        folder_dir, folder.id, "photo_edit2.png", second, deleted=True
+                    ),
+                ]
+                session.add_all([source, *old])
+                session.flush()
+                session.add_all(Tag(picture_id=row.id, tag="old") for row in old)
+                session.commit()
+                return source.id, [row.id for row in old]
+
+            source_id, old_ids = server.vault.db.run_task(add_rows)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+            new_ids = [
+                picture_id
+                for data in (first, second)
+                for picture_id in _plugin_edit(server, source, data)
+            ]
+
+            def read(session: Session) -> list[tuple]:
+                rows = [session.get(Picture, pid) for pid in new_ids]
+                return [
+                    (
+                        os.path.basename(row.file_path),
+                        row.deleted,
+                        row.score,
+                        [tag.tag for tag in row.tags if tag.tag == "old"],
+                    )
+                    for row in rows
+                ]
+
+            stored = server.vault.db.run_task(read)
+
+    assert not set(new_ids) & set(old_ids)
+    assert stored == [
+        ("photo_edit1.png", False, None, []),
+        ("photo_edit2.png", False, None, []),
+    ]
+
+
 def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
     """With no captions in the request each picture's stored description is
     its caption, and a description that is only pending holds PixlStash's
@@ -880,6 +1039,160 @@ def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
             )
 
     assert seen == [["", "a red square"], ["", "a blue square"]]
+
+
+def test_a_transparent_plugin_output_is_stored_as_a_png_with_its_alpha():
+    """A background-removal plugin returns RGBA. On a JPEG source the cut-out
+    is stored as a PNG with its alpha, and an opaque output stays a JPEG."""
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.base import ImagePlugin
+    from pixlstash.image_plugins.service import apply_plugin_to_pictures
+
+    class CutsOutTheFirst(ImagePlugin):
+        name = "test-cuts-out-the-first"
+        display_name = "test-cuts-out-the-first"
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **_):
+            cut_out = images[0].convert("RGBA")
+            cut_out.putalpha(Image.new("L", cut_out.size, 40))
+            return [cut_out, Image.new("RGB", images[1].size, (200, 10, 10))]
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_jpeg_sources(session: Session) -> list[int]:
+                pics = []
+                for color in ((30, 90, 150), (150, 90, 30)):
+                    buf = BytesIO()
+                    Image.new("RGB", (24, 24), color).save(buf, format="JPEG")
+                    pics.append(
+                        ImageUtils.create_picture_from_bytes(
+                            image_root_path=server.vault.image_root,
+                            image_bytes=buf.getvalue(),
+                        )
+                    )
+                session.add_all(pics)
+                session.commit()
+                return [pic.id for pic in pics]
+
+            result = apply_plugin_to_pictures(
+                server,
+                CutsOutTheFirst(),
+                server.vault.db.run_task(add_jpeg_sources),
+                {},
+            )
+            cut_out, opaque = server.vault.db.run_task(
+                lambda session: [
+                    session.get(Picture, pid) for pid in result["output_picture_ids"]
+                ]
+            )
+
+            assert (cut_out.format, opaque.format) == ("PNG", "JPEG")
+            with Image.open(server.vault.library_picture_path(cut_out.file_path)) as im:
+                assert im.mode == "RGBA"
+                assert im.getpixel((5, 5))[3] == 40
+
+
+@pytest.mark.parametrize(
+    ("plugin_name", "params", "alpha_at"),
+    [
+        # Filters that change colours keep the alpha where it was.
+        ("brightness_contrast", {"brightness": 1.4}, {(2, 5): 0, (20, 5): 255}),
+        ("blur_sharpen", {"mode": "blur"}, {(2, 5): 0, (20, 5): 255}),
+        ("colour_filter", {"mode": "sepia"}, {(2, 5): 0, (20, 5): 255}),
+        ("camera_filter", {}, {(2, 5): 0, (20, 5): 255}),
+        ("pixelate", {}, {(2, 5): 0, (20, 5): 255}),
+        # Plugins that move pixels move the alpha with them: the clear left
+        # half is the top half once turned right.
+        ("rotate", {"direction": "90_right"}, {(5, 2): 0, (5, 20): 255}),
+        ("crop", {"left": 0.0, "right": 0.5}, {(2, 5): 0, (10, 5): 255}),
+        ("scaling", {"scale_factor": "2.0"}, {(4, 10): 0, (40, 10): 255}),
+    ],
+)
+def test_a_built_in_filter_keeps_a_transparent_pictures_transparency(
+    monkeypatch, plugin_name, params, alpha_at
+):
+    """A picture with a clear left half, run through each built-in still
+    filter, is stored as a PNG whose clear pixels are still clear."""
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    captured = {}
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "cut-out.png")
+        image = Image.new("RGBA", (24, 24), (200, 120, 40, 255))
+        image.paste((200, 120, 40, 0), (0, 0, 8, 24))
+        # Detail for blur and pixelate to change.
+        image.paste((20, 60, 220, 255), (14, 0, 16, 24))
+        image.save(source, format="PNG")
+        pic = SimpleNamespace(
+            id=7, file_path=source, format="PNG", created_at=None, description=""
+        )
+        server = SimpleNamespace(
+            vault=SimpleNamespace(
+                db=SimpleNamespace(run_task=lambda _fn, _ids: [pic]),
+                library_picture_path=lambda path: path,
+            )
+        )
+
+        def fake_import(_server, _sources, entries, **_kwargs):
+            captured["entries"] = entries
+            return [8], [], [8]
+
+        monkeypatch.setattr(service, "import_derived_outputs", fake_import)
+        plugin = get_image_plugin_manager().get_plugin(plugin_name)
+        service.apply_plugin_to_pictures(server, plugin, [7], params)
+
+    [(data, ext)] = captured["entries"]
+    assert ext == ".png"
+    with Image.open(BytesIO(data)) as out:
+        assert out.mode == "RGBA"
+        assert {xy: out.getpixel(xy)[3] for xy in alpha_at} == alpha_at
+
+
+def test_a_plugin_that_does_not_keep_transparency_still_gets_rgb():
+    """A third-party plugin that does not set ``transparency`` is handed RGB,
+    as before, and a value it cannot mean is refused when it loads."""
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    seen: list[str] = []
+
+    class Records(ImagePlugin):
+        name = "test-records-modes"
+        display_name = "test-records-modes"
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **_):
+            seen.extend(image.mode for image in images)
+            return [image.copy() for image in images]
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "cut-out.png")
+        Image.new("RGBA", (8, 8), (1, 2, 3, 0)).save(source, format="PNG")
+        pic = SimpleNamespace(id=7, file_path=source, format="PNG", description="")
+        server = SimpleNamespace(
+            vault=SimpleNamespace(
+                db=SimpleNamespace(run_task=lambda _fn, _ids: [pic]),
+                library_picture_path=lambda path: path,
+            )
+        )
+        result = service.apply_plugin_to_pictures(server, Records(), [7], {})
+
+    assert seen == ["RGB"]
+    assert result["created_picture_ids"] == []
+
+    class Misspelt(Records):
+        transparency = "keep"
+
+    with pytest.raises(TypeError, match="transparency"):
+        Misspelt().plugin_schema()
 
 
 def test_encoded_plugin_output_is_returned_untouched():
@@ -961,7 +1274,7 @@ def test_extracted_frame_is_saved_as_a_jpeg_dated_like_the_video(monkeypatch):
             lambda _server, _ids: [(video, first_frame, "MP4", source)],
         )
 
-        def fake_import(_server, sources, entries, *, stack=True):
+        def fake_import(_server, sources, entries, *, stack=True, **_kwargs):
             captured["entries"] = entries
             captured["stack"] = stack
             return [8], [], [8]
@@ -1157,6 +1470,72 @@ class WellFormed(ImagePlugin):
         # The neighbour is still listed, which is the whole point: one bad
         # header costs its own plugin, not the endpoint.
         assert [schema["name"] for schema in manager.list_plugins()] == ["wellformed"]
+
+
+def test_a_user_plugin_calling_sys_exit_is_a_load_error_not_a_server_exit():
+    """A sys.exit() at import or in the schema costs only that one file."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        user_dir = os.path.join(temp_dir, "user")
+        on_import = _write(user_dir, "exits_on_import.py", "import sys\nsys.exit(3)\n")
+        in_schema = _write(
+            user_dir,
+            "exits_in_schema.py",
+            """
+import sys
+
+from pixlstash.image_plugins.base import ImagePlugin
+
+
+class Quitter(ImagePlugin):
+    name = "quitter"
+
+    def parameter_schema(self):
+        sys.exit(3)
+
+    def run(self, images, parameters=None, **kwargs):
+        return images
+""",
+        )
+        _write(
+            os.path.join(temp_dir, "built-in"),
+            "neighbour.py",
+            _CONCRETE_PLUGIN.format(cls="Neighbour", name="neighbour"),
+        )
+        manager = _manager(temp_dir)
+        manager.reload()
+
+        errors = {error["file"]: error["message"] for error in manager.list_errors()}
+        assert errors == {
+            on_import: "Failed to import plugin module: SystemExit: 3",
+            in_schema: "Failed to initialize plugin: SystemExit: 3",
+        }
+        assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
+
+
+def test_a_plugin_whose_name_is_not_text_is_a_load_error_not_a_failed_reload():
+    """A trailing comma makes ``name`` a tuple; that costs only its own file."""
+    source = _CONCRETE_PLUGIN.format(cls="Trailing", name="trailing").replace(
+        '    name = "trailing"\n', '    name = "trailing",\n'
+    )
+    assert 'name = "trailing",' in source, "the trailing comma did not take"
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = _write(os.path.join(temp_dir, "user"), "trailing.py", source)
+        _write(
+            os.path.join(temp_dir, "built-in"),
+            "neighbour.py",
+            _CONCRETE_PLUGIN.format(cls="Neighbour", name="neighbour"),
+        )
+        manager = _manager(temp_dir)
+        manager.reload()
+
+        assert manager.list_errors() == [
+            {
+                "file": path,
+                "message": "Failed to initialize plugin: "
+                "'tuple' object has no attribute 'strip'",
+            }
+        ]
+        assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
 
 
 def test_registry_ignores_a_plugin_class_the_file_only_imported():
@@ -1414,6 +1793,28 @@ def test_a_cancelled_plugin_run_still_ends_its_progress(monkeypatch):
     assert [
         data["ids"] for event, data in events if event == EventType.PICTURE_IMPORTED
     ] == [[7]]
+
+
+def test_a_plugin_that_calls_sys_exit_fails_its_run_not_the_server(monkeypatch):
+    """A SystemExit leaving the worker thread stops the event loop."""
+    from pixlstash.event_types import EventType
+
+    def apply(*_args, **_kwargs):
+        sys.exit(3)
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    events = []
+    server = _leased_server(lambda event, data: events.append((event, data)))
+
+    with pytest.raises(RuntimeError, match="^SystemExit: 3$"):
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+
+    progress = [data for event, data in events if event == EventType.PLUGIN_PROGRESS]
+    assert [data["status"] for data in progress] == ["started", "failed"]
+    assert progress[-1]["message"] == "SystemExit: 3"
 
 
 def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(

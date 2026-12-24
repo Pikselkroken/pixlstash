@@ -43,6 +43,7 @@ from pixlstash.db_models import (
     is_tag_sentinel,
 )
 from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.tasks.task_type import TaskType
 from tests.authz_guard import no_spa_fallback  # noqa: F401
@@ -213,14 +214,42 @@ def test_reset_tags_scope(env):
     assert r.status_code == 200, r.text
 
 
-def test_reset_description_scope(env):
+def _announced_descriptions(server, monkeypatch):
+    """The picture ids of each descriptions_changed event sent from now on.
+
+    The grid's rail and an open lightbox re-read a picture's description on
+    that event, so a reset shows its pending state straight away.
+    """
+    announced: list = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        # A caption run still going from the import sends a bare id list; a
+        # reset sends a dict. Only the reset's announcement is under test.
+        if event_type == EventType.CHANGED_DESCRIPTIONS and isinstance(data, dict):
+            announced.append(sorted(data["picture_ids"]))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    return announced
+
+
+def test_reset_description_scope(env, monkeypatch):
     server, client, anon, picture_ids, scoped = env
     target = picture_ids[0]
+    # No caption run: its own announcement would satisfy the one asserted here.
+    _detach_finders(server, [TaskType.DESCRIPTION])
+    monkeypatch.setattr(
+        server.vault, "redescribe_picture_interactive", lambda *a, **k: None
+    )
+    announced = _announced_descriptions(server, monkeypatch)
 
     r = anon.post(f"/pictures/{target}/reset_description", headers=_bearer(scoped))
     assert r.status_code == 403, r.text
+    assert announced == []
     r = client.post(f"/pictures/{target}/reset_description")
     assert r.status_code == 200, r.text
+    assert announced == [[target]]
 
 
 def _descriptions(server, picture_ids):
@@ -250,7 +279,7 @@ def _detach_finders(server, task_types):
     server.vault._work_planner.detach_finders(task_types)
 
 
-def test_bulk_reset_description_scope_and_count(env):
+def test_bulk_reset_description_scope_and_count(env, monkeypatch):
     """The multi-picture reset (#1162): a scoped token is refused, the owner's
     one call marks every picture with the sentinel, and the task manager counts
     those sentinels as remaining work - it used to count NULL only, so a
@@ -268,6 +297,7 @@ def test_bulk_reset_description_scope_and_count(env):
     assert workers[remaining_key]["remaining"] == 0
     # A stale id must be skipped, not fail the batch.
     body = {"picture_ids": [*picture_ids, 999_999]}
+    announced = _announced_descriptions(server, monkeypatch)
 
     r = anon.post("/pictures/reset_description", json=body, headers=_bearer(scoped))
     assert r.status_code == 403, r.text
@@ -278,6 +308,7 @@ def test_bulk_reset_description_scope_and_count(env):
     r = client.post("/pictures/reset_description", json=body)
     assert r.status_code == 200, r.text
     assert r.json()["count"] == len(picture_ids)
+    assert announced == [sorted(picture_ids)]
     descriptions = _descriptions(server, picture_ids)
     assert all(is_description_sentinel(d) for d in descriptions.values()), descriptions
 

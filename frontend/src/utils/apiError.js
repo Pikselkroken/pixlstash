@@ -17,8 +17,10 @@ import { isLockedRefusal, lockedSetsSentence } from "./dedup";
  * The server's sentence for a rejection, or "" when it did not give one.
  *
  * Always a string. A structured locked-set refusal becomes the sentence naming
- * the sets; any other non-string detail becomes "", so the caller's own
- * fallback is what the user reads.
+ * the sets. Any other structured refusal that carries its own `message` (the
+ * purged-picture 410, the not-the-newest-step undo 409) gives that message.
+ * Any other non-string detail becomes "", so the caller's own fallback is what
+ * the user reads.
  *
  * @param {*} err - the rejection a catch block received.
  * @returns {string}
@@ -27,6 +29,7 @@ export function errorDetail(err) {
   const detail = err?.response?.data?.detail;
   if (typeof detail === "string") return detail.trim();
   if (isLockedRefusal(err)) return lockedSetsSentence(detail?.sets);
+  if (typeof detail?.message === "string") return detail.message.trim();
   return "";
 }
 
@@ -43,4 +46,20 @@ export function errorDetail(err) {
  */
 export function errorMessage(err, fallback) {
   return errorDetail(err) || err?.message || fallback;
+}
+
+/**
+ * Whether a request got no answer from PixlStash itself: the connection
+ * dropped or timed out, or a proxy in front answered 502-504 in its place.
+ * The server may still have done the work, so ask it again before giving up.
+ * PixlStash's own 503 (no open library) carries a `detail`; a proxy's does
+ * not.
+ *
+ * @param {*} err
+ * @returns {boolean}
+ */
+export function noServerAnswer(err) {
+  const status = err?.response?.status;
+  if (status === undefined) return true;
+  return status >= 502 && status <= 504 && !errorDetail(err);
 }

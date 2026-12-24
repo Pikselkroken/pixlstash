@@ -2,7 +2,10 @@
 and on an upgrade from the pre-snapshots (v1.4.1) schema with real data."""
 
 import contextlib
+import copy
 import hashlib
+import json
+import math
 import os
 import re
 import shutil
@@ -2167,6 +2170,139 @@ def test_a_populated_library_upgrades_through_the_picture_table_rebuild():
             db.close()
 
 
+def test_an_upgrade_needs_room_for_the_database_and_half_again(monkeypatch):
+    """A migration rewrites the only copy of the library, so it is refused
+    before any step runs unless the database's volume holds its size and half
+    again. A database at the newest revision is not checked."""
+    from pixlstash.database import VaultDatabase
+    from pixlstash.startup_checks import StartupCheckError
+
+    asked = []
+    free = {"bytes": 0}
+
+    def disk_usage(path):
+        asked.append(path)
+        return shutil._ntuple_diskusage(total=1, used=1, free=free["bytes"])
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        size = os.path.getsize(db_path)
+        needed = size + size // 2
+
+        def revision():
+            with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                return conn.execute(
+                    "SELECT version_num FROM alembic_version"
+                ).fetchone()
+
+        before = revision()
+        free["bytes"] = needed - 1
+        with pytest.raises(StartupCheckError) as refused:
+            VaultDatabase(db_path)
+        assert f"requires >= {math.ceil(needed / 2**20)} MB" in str(refused.value)
+        assert asked == [tmp]
+        assert revision() == before
+
+        free["bytes"] = needed
+        VaultDatabase(db_path).close()
+
+        free["bytes"] = 0
+        asked.clear()
+        VaultDatabase(db_path).close()
+        assert asked == []
+
+
+def test_an_upgrade_counts_committed_pages_still_in_the_wal(monkeypatch):
+    """Pages that no checkpoint has copied into the database file yet are
+    part of the database a migration rewrites, so they count towards its
+    size."""
+    from pixlstash.database import VaultDatabase
+    from pixlstash.startup_checks import StartupCheckError
+
+    free = {"bytes": 0}
+    monkeypatch.setattr(
+        shutil,
+        "disk_usage",
+        lambda path: shutil._ntuple_diskusage(total=1, used=1, free=free["bytes"]),
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        # The open holder keeps the writer's close from checkpointing.
+        with contextlib.closing(sqlite3.connect(db_path)) as holder:
+            holder.execute("PRAGMA journal_mode=WAL")
+            with contextlib.closing(sqlite3.connect(db_path)) as writer:
+                writer.execute("PRAGMA wal_autocheckpoint=0")
+                writer.execute("CREATE TABLE ballast (data BLOB)")
+                writer.execute("INSERT INTO ballast VALUES (zeroblob(8388608))")
+                writer.commit()
+            (page_size,) = holder.execute("PRAGMA page_size").fetchone()
+            (pages,) = holder.execute("PRAGMA page_count").fetchone()
+            size = page_size * pages
+            needed = size + size // 2
+            free["bytes"] = needed - 1
+            file_size = os.path.getsize(db_path)
+            assert file_size + file_size // 2 <= free["bytes"]
+
+            with pytest.raises(
+                StartupCheckError, match=f"requires >= {math.ceil(needed / 2**20)} MB"
+            ):
+                VaultDatabase(db_path)
+
+
+def test_a_newer_vault_opens_on_a_full_volume(monkeypatch):
+    """A vault a newer build left at a revision this one does not know opens
+    as it is, without migrating (``schema_compat``), so the free space a
+    migration needs does not stop it."""
+    from pixlstash.database import VaultDatabase
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        VaultDatabase(db_path).close()
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '9999_from_a_newer_build'"
+            )
+            conn.commit()
+        monkeypatch.setattr(
+            shutil,
+            "disk_usage",
+            lambda path: shutil._ntuple_diskusage(total=1, used=1, free=0),
+        )
+
+        VaultDatabase(db_path).close()
+
+
+def test_a_vault_without_a_version_table_needs_room_too(monkeypatch):
+    """A database without an Alembic version table is stamped and upgraded
+    through every migration, so it needs the same free space first."""
+    from pixlstash.database import VaultDatabase
+    from pixlstash.startup_checks import StartupCheckError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("DROP TABLE alembic_version")
+            conn.commit()
+        size = os.path.getsize(db_path)
+        needed = size + size // 2
+        monkeypatch.setattr(
+            shutil,
+            "disk_usage",
+            lambda path: shutil._ntuple_diskusage(total=1, used=1, free=needed - 1),
+        )
+
+        with pytest.raises(
+            StartupCheckError, match=f"requires >= {math.ceil(needed / 2**20)} MB"
+        ):
+            VaultDatabase(db_path)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert not _has_table(conn, "alembic_version")
+
+
 def test_a_library_carrying_dangling_rows_still_opens():
     """Orphan rows that predate the run must not stop a library opening.
 
@@ -2230,6 +2366,28 @@ def downgrade() -> None:
 '''
 
 
+_FAILING_MIGRATION = '''"""Add a column, then fail (test fixture only)."""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "9999_fail_after_a_column"
+down_revision = "{head}"
+branch_labels = None
+depends_on = None
+__all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
+
+
+def upgrade() -> None:
+    op.add_column("project", sa.Column("half_applied", sa.Integer()))
+    raise RuntimeError("the step after the column failed")
+
+
+def downgrade() -> None:
+    op.drop_column("project", "half_applied")
+'''
+
+
 def _database_at_head_with_a_character_in_a_project(db_path):
     """Upgrade *db_path* to head and give it one valid character -> project row."""
     result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", MIGRATIONS_DIR)
@@ -2246,10 +2404,13 @@ def _database_at_head_with_a_character_in_a_project(db_path):
 
 
 @contextlib.contextmanager
-def _migration_tree_that_breaks_a_foreign_key(db_path):
-    """A copy of the real migration tree with one FK-breaking migration on top."""
-    with contextlib.closing(sqlite3.connect(db_path)) as conn:
-        head = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+def _migration_tree_with(source):
+    """A copy of the real migration tree with the migration *source* on top."""
+    from alembic.script import ScriptDirectory
+
+    head = ScriptDirectory(
+        os.path.join(MIGRATIONS_DIR, "migrations")
+    ).get_current_head()
 
     with tempfile.TemporaryDirectory() as tree:
         shutil.copytree(
@@ -2261,11 +2422,11 @@ def _migration_tree_that_breaks_a_foreign_key(db_path):
             os.path.join(tree, "alembic.ini"),
         )
         with open(
-            os.path.join(tree, "migrations", "versions", "9999_break_a_foreign_key.py"),
+            os.path.join(tree, "migrations", "versions", "9999_on_top.py"),
             "w",
             encoding="utf-8",
         ) as handle:
-            handle.write(_BREAKING_MIGRATION.format(head=head))
+            handle.write(source.format(head=head))
         yield tree
 
 
@@ -2286,7 +2447,7 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
         db_path = os.path.join(tmp, "vault.db")
         _database_at_head_with_a_character_in_a_project(db_path)
 
-        with _migration_tree_that_breaks_a_foreign_key(db_path) as tree:
+        with _migration_tree_with(_BREAKING_MIGRATION) as tree:
             config = Config(os.path.join(tree, "alembic.ini"))
             config.set_main_option("script_location", os.path.join(tree, "migrations"))
             config.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
@@ -2324,6 +2485,48 @@ def test_a_migration_that_orphans_a_row_is_refused_and_the_run_rolled_back():
             )
 
 
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "new"])
+def test_a_migration_that_fails_part_way_leaves_no_schema_change_behind(existing):
+    """A schema change made before a run fails must be rolled back with it.
+
+    Otherwise the next start runs the same migration on a half-changed schema
+    and fails at the statement that already went through, on every start.
+    Only a data change makes the SQLite driver open a transaction, so the run
+    under test changes only the schema before it fails. A new library runs
+    every migration, so its failure comes after many that succeeded.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    from pixlstash.database import create_configured_engine
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        if existing:
+            _database_at_head_with_a_character_in_a_project(db_path)
+
+        with _migration_tree_with(_FAILING_MIGRATION) as tree:
+            config = Config(os.path.join(tree, "alembic.ini"))
+            config.set_main_option("script_location", os.path.join(tree, "migrations"))
+
+            engine = create_configured_engine(db_path)
+            try:
+                with engine.connect() as conn:
+                    if existing:
+                        # As database._run_migrations hands an existing library
+                        # over: inspected, with its transaction left open.
+                        conn.exec_driver_sql("SELECT 1")
+                    config.attributes["connection"] = conn
+                    with pytest.raises(RuntimeError, match="the step after the column"):
+                        command.upgrade(config, "head")
+            finally:
+                engine.dispose()
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(project)")}
+        assert "half_applied" not in columns, "the failed run's column was committed"
+
+
 def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
     """The guard must not be gated on enforcement having been on.
 
@@ -2338,7 +2541,7 @@ def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
         db_path = os.path.join(tmp, "vault.db")
         _database_at_head_with_a_character_in_a_project(db_path)
 
-        with _migration_tree_that_breaks_a_foreign_key(db_path) as tree:
+        with _migration_tree_with(_BREAKING_MIGRATION) as tree:
             result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", tree)
 
         assert result.returncode != 0, (
@@ -2536,6 +2739,7 @@ def _schema_and_rows(conn, known=None):
                 "WHERE type IN ('index', 'trigger', 'view')"
             ).fetchall()
             if not names_a_new_table(row)
+            and (known is None or row[1] not in _DEPENDENTS_ADDED_AFTER_0156)
         ),
         "columns": columns,
         "foreign_keys": {
@@ -2547,7 +2751,11 @@ def _schema_and_rows(conn, known=None):
             t: repr(
                 conn.execute(
                     "SELECT rowid, "
-                    + ", ".join(f'"{col[1]}"' for col in columns[t])
+                    + ", ".join(
+                        f'"{col[1]}"'
+                        for col in columns[t]
+                        if (t, col[1]) not in _VALUES_RESET_AFTER_0156
+                    )
                     + f' FROM "{t}" ORDER BY rowid'
                 ).fetchall()
             )
@@ -2560,6 +2768,17 @@ def _schema_and_rows(conn, known=None):
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
+_COLUMNS_ADDED_AFTER_0156 |= {("library_settings", "tagger_adds_to_captions")}
+
+# Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
+_DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
+_DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
+
+# Columns whose values a data-only migration after 0156 clears, so that a
+# finder computes them again. The 0156 test leaves their values out of its row
+# comparison; their schema is still compared. Each migration adds its columns
+# on a line of its own, beside its own test.
+_VALUES_RESET_AFTER_0156: set[tuple[str, str]] = set()
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
@@ -2717,3 +2936,329 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
             "unread.tif": kept,
             "turned.jpg": kept,
         }
+
+
+_REVISION_BEFORE_BOX_TURN = "0163_add_face_detail_bbox"
+
+
+def _seed_segment_boxes(db_path, pictures, box):
+    """Give each picture in *pictures* (``file_path`` -> column overrides) one
+    Segment row carrying *box*, and set the vault back to before 0164.
+    """
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        for path, columns in pictures.items():
+            insert_minimal_row(conn, "picture", file_path=path, **columns)
+            (picture_id,) = conn.execute(
+                "SELECT id FROM picture WHERE file_path = ?", (path,)
+            ).fetchone()
+            insert_minimal_row(
+                conn, "detection", picture_id=picture_id, bbox=json.dumps(box)
+            )
+        conn.execute(
+            "UPDATE alembic_version SET version_num = ?", (_REVISION_BEFORE_BOX_TURN,)
+        )
+        conn.commit()
+
+
+def _segment_boxes(db_path):
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        return {
+            path: json.loads(bbox)
+            for path, bbox in conn.execute(
+                "SELECT picture.file_path, detection.bbox FROM detection "
+                "JOIN picture ON picture.id = detection.picture_id"
+            )
+        }
+
+
+def test_0164_turns_segment_boxes_onto_the_picture_as_shown():
+    """For each orientation 2-8, a photo's Segment box lands on the same pixels
+    of the image ``exif_transpose`` turns; a TIFF, a video, an upright photo and
+    a photo with no stored size keep the box as stored.
+    """
+    from PIL import Image, ImageOps
+
+    width, height = 40, 24
+    stored_box = [5, 3, 17, 9]
+    photo = dict(format="JPEG", is_video=0, width=width, height=height)
+    pictures = {f"o{o}.jpg": dict(photo, orientation=o) for o in range(2, 9)}
+    pictures.update(
+        {
+            "turned.tif": dict(photo, format="TIFF", orientation=6),
+            "turned.mp4": dict(photo, format="MP4", is_video=1, orientation=6),
+            "upright.jpg": dict(photo, orientation=1),
+            "unsized.jpg": dict(photo, width=None, orientation=6),
+        }
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        _seed_segment_boxes(db_path, pictures, stored_box)
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        boxes = _segment_boxes(db_path)
+
+    expected = dict.fromkeys(
+        ("turned.tif", "turned.mp4", "upright.jpg", "unsized.jpg"), stored_box
+    )
+    for orientation in range(2, 9):
+        stored = Image.new("L", (width, height))
+        stored.paste(255, stored_box)
+        stored.getexif()[0x0112] = orientation
+        shown = ImageOps.exif_transpose(stored)
+        expected[f"o{orientation}.jpg"] = list(shown.getbbox())
+    assert boxes == expected
+
+
+def test_0164_downgrade_turns_the_boxes_back_and_a_second_upgrade_matches_the_first():
+    """Downgrading puts each turned box back where it was stored, so the build
+    before 0164 draws it right and upgrading again does not turn it twice.
+    """
+    stored_box = [5, 3, 17, 9]
+    photo = dict(format="JPEG", is_video=0, width=40, height=24)
+    pictures = {f"o{o}.jpg": dict(photo, orientation=o) for o in range(1, 9)}
+    pictures["turned.tif"] = dict(photo, format="TIFF", orientation=6)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        _seed_segment_boxes(db_path, pictures, stored_box)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        turned = _segment_boxes(db_path)
+
+        down = run_alembic(
+            ["downgrade", _REVISION_BEFORE_BOX_TURN], db_url, MIGRATIONS_DIR
+        )
+        assert down.returncode == 0, down.stderr
+        assert _segment_boxes(db_path) == dict.fromkeys(pictures, stored_box)
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        assert _segment_boxes(db_path) == turned
+
+
+def test_0164_leaves_a_segment_row_with_no_box_alone():
+    """A Segment row with a NULL box, on a photo whose boxes 0164 turns, is
+    kept as it is and does not stop the upgrade.
+    """
+    photo = dict(format="JPEG", is_video=0, width=40, height=24, orientation=6)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        _seed_segment_boxes(db_path, {"unboxed.jpg": photo}, [5, 3, 17, 9])
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("UPDATE detection SET bbox = NULL")
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute("SELECT bbox FROM detection").fetchall() == [(None,)]
+
+
+def test_0164_deletes_the_segment_boxes_of_a_rotated_picture():
+    """A picture named by a rotate in the operation log loses its Segment rows,
+    whatever its orientation; a picture no rotate names keeps its row.
+    """
+    box = [5, 3, 17, 9]
+    photo = dict(format="JPEG", is_video=0, width=40, height=24)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        _seed_segment_boxes(
+            db_path,
+            {
+                "rotated.jpg": dict(photo, orientation=6),
+                "rotated_upright.jpg": dict(photo, orientation=1),
+                "kept.jpg": dict(photo, orientation=1),
+            },
+            box,
+        )
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rotated_ids = [
+                picture_id
+                for (picture_id,) in conn.execute(
+                    "SELECT id FROM picture WHERE file_path LIKE 'rotated%' ORDER BY id"
+                )
+            ]
+            insert_minimal_row(
+                conn,
+                "operation",
+                op_type="pictures.rotate",
+                target_ids=json.dumps(rotated_ids),
+                status="applied",
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        assert _segment_boxes(db_path) == {"kept.jpg": box}
+
+
+# 0173 clears the text score of every fixture picture that scored 0.
+_VALUES_RESET_AFTER_0156 |= {("picture", "text_score")}
+
+
+def test_0173_scores_text_again_only_where_it_scored_zero():
+    """A text score of exactly 0 goes back to NULL, which the text score finder
+    selects; a failed score, a positive one and an unscored picture keep theirs.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        seeded = {
+            "page.png": 0.0,
+            "failed.png": -1.0,
+            "sign.jpg": 0.4,
+            "faint.jpg": 0.0001,
+            "unscored.jpg": None,
+        }
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, score in seeded.items():
+                insert_minimal_row(conn, "picture", file_path=path, text_score=score)
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0172_update_saved_freckle_rules'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            scores = dict(conn.execute("SELECT file_path, text_score FROM picture"))
+        assert scores == {
+            "page.png": None,
+            "failed.png": -1.0,
+            "sign.jpg": 0.4,
+            "faint.jpg": 0.0001,
+            "unscored.jpg": None,
+        }
+
+
+def test_0165_clears_every_stored_metadata_hash():
+    """The hash leaves out the columns PixlStash recalculates, so a hash stored
+    before 0165 is cleared and computed again with the current skip set."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn, "picture", file_path="hashed.png", metadata_hash="ab" * 32
+            )
+            conn.execute(
+                "UPDATE alembic_version "
+                "SET version_num = '0164_turn_segment_boxes_upright'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            stored = conn.execute("SELECT metadata_hash FROM picture").fetchall()
+        assert stored == [(None,)]
+
+
+def _freckle_layer_json(draw):
+    """A saved freckle layer around a drawing rule, complete enough for apply.check_layer."""
+    from pixlstash.skin_detail import (
+        apply as A,
+        layers as L,
+    )  # heavy: the face model loads on import
+
+    return json.dumps(
+        dict(
+            kind="freckles",
+            schema=A.LAYER_SCHEMA,
+            draw=draw,
+            seeds={"nose": 1, "face": 2, "face_thin": 3, "map_thin": 4},
+            map={"sha256": "test-sha", "master_blur_map_px": 1.0},
+            **L.FRECKLE_PRESETS["subtle"],
+        )
+    )
+
+
+def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
+    """A freckle layer saved with the nose rules (nose_fit, underside, part_share, the old density) is rewritten
+    to today's shape and draws again, keeping its own by_skin. A layer already in today's shape, a mole layer
+    and a row that is not JSON are left as they were."""
+    from pixlstash.skin_detail import (
+        apply as A,
+        layers as L,
+    )  # heavy: the face model loads on import
+
+    today = L.default_rule("freckles")
+    old = copy.deepcopy(today)
+    del old["by_skin"]
+    old["nose_fit"] = {
+        "density": {"bridge": 1.05, "tip": 1.0},
+        "size": {"bridge": 1.18, "tip": 1.0},
+        "by_skin": 0.8,
+    }
+    old["underside"] = {"density": 0.59, "share": 0.52}
+    parts = old["nose_scatter"].pop("parts")
+    old["nose_scatter"]["part_share"] = {p: 1.0 for p in parts}
+    del old["measured"]["density"]["regular_mm"]
+    old["measured"]["density"]["coef"] = [
+        c + 0.1 for c in old["measured"]["density"]["coef"]
+    ]
+    with pytest.raises(ValueError, match="not shaped like"):
+        A.check_layer(json.loads(_freckle_layer_json(old)))
+
+    kept = {
+        "current": ("freckles", _freckle_layer_json(today)),
+        "moles": ("moles", json.dumps({"kind": "moles", "moles": []})),
+        "broken": ("freckles", "not json"),
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "skin_detail_layer",
+                name="old",
+                kind="freckles",
+                layer_json=_freckle_layer_json(old),
+            )
+            for name, (kind, text) in kept.items():
+                insert_minimal_row(
+                    conn, "skin_detail_layer", name=name, kind=kind, layer_json=text
+                )
+            conn.execute(
+                "UPDATE alembic_version "
+                "SET version_num = '0171_add_tagger_adds_to_captions'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = dict(conn.execute("SELECT name, layer_json FROM skin_detail_layer"))
+
+    layer = json.loads(rows.pop("old"))
+    A.check_layer(layer)
+    assert layer["draw"]["by_skin"] == 0.8
+    assert "nose_fit" not in layer["draw"] and "underside" not in layer["draw"]
+    assert layer["draw"]["nose_scatter"]["parts"] == parts
+    assert layer["draw"]["measured"]["density"] == today["measured"]["density"]
+    assert rows == {name: text for name, (_, text) in kept.items()}

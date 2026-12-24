@@ -70,11 +70,15 @@
 </template>
 
 <script setup>
+import { onMounted, watch } from "vue";
 import { NEEDS } from "../../guide/catalogue";
 import { firstConceptFor, useGuideStore } from "../../stores/useGuideStore";
+import { reducedMotion } from "../../utils/reducedMotion.js";
 
 const props = defineProps({
   concept: { type: Object, required: true },
+  /** The task a link asked for (`?task=`): the page opens on it. */
+  focusTask: { type: String, default: null },
 });
 const emit = defineEmits(["first"]);
 
@@ -101,9 +105,20 @@ const number = (i) => String(i + 1).padStart(2, "0");
 
 function jump(task) {
   const heading = document.getElementById(`guide-docs-${task.id}-name`);
-  heading?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+  heading?.scrollIntoView?.({
+    block: "start",
+    behavior: reducedMotion.value ? "auto" : "smooth",
+  });
   heading?.focus?.({ preventScroll: true });
 }
+
+/** Open on the linked task, its number and figure with it. */
+function openOnTask() {
+  const task = props.concept.tasks.find((t) => t.id === props.focusTask);
+  if (task) document.getElementById(`guide-docs-${task.id}`)?.scrollIntoView?.();
+}
+onMounted(openOnTask);
+watch(() => [props.concept.id, props.focusTask], openOnTask, { flush: "post" });
 </script>
 
 <style scoped>

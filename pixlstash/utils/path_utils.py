@@ -14,10 +14,16 @@ try:  # Windows-only; turns a file descriptor into the handle Windows checks.
 except ImportError:  # POSIX
     msvcrt = None
 
+from pixlstash.utils.win32_api import win32
+
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
 _EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"
 _DRIVE_PATH = re.compile(r"[A-Za-z]:\\")
+# A Win32 namespace prefix (``\\?\`` or ``\\.\``) before a drive or a UNC
+# share, as ``ntpath.normpath`` leaves it. Case-insensitive, as Windows is.
+_NAMESPACE_DRIVE = re.compile(r"^\\\\[?.]\\(?=[A-Za-z]:(?:\\|$))")
+_NAMESPACE_UNC = re.compile(r"^\\\\[?.]\\UNC\\", re.IGNORECASE)
 
 
 class LibraryRootsUnavailable(RuntimeError):
@@ -118,6 +124,43 @@ def resolve_path_within(base_dir: str, *segments: str) -> str:
     return resolved
 
 
+def strip_windows_namespace(path: str) -> str:
+    """*path* in its plain Windows spelling, without a namespace prefix.
+
+    ``\\\\?\\C:\\x`` and ``\\\\.\\C:\\x`` become ``C:\\x``;
+    ``\\\\?\\UNC\\srv\\share`` becomes ``\\\\srv\\share``. Windows' ``realpath``
+    keeps a prefix the caller wrote, and ``commonpath`` reads ``\\\\?\\C:`` as
+    another drive than ``C:``, so a folder spelled with the prefix was never
+    "within" the same folder spelled plainly. A guard that refuses an overlap
+    then let it through. A path with no plain spelling (a volume GUID,
+    ``GLOBALROOT``, a device) is returned as given.
+
+    A pure ``ntpath`` string operation, so it behaves the same on any platform;
+    callers apply it only on Windows (`plain_path`).
+    """
+    normalised = ntpath.normpath(path)
+    unc = _NAMESPACE_UNC.match(normalised)
+    if unc:
+        return "\\\\" + normalised[unc.end() :]
+    match = _NAMESPACE_DRIVE.match(normalised)
+    if match:
+        plain = normalised[match.end() :]
+        # ``\\?\C:`` names the drive's root; a bare ``C:`` is its working folder.
+        return plain + "\\" if len(plain) == 2 else plain
+    return path
+
+
+def plain_path(path: str) -> str:
+    """*path* without a Windows namespace prefix; unchanged on other systems.
+
+    For comparing two folders, where one spelling must not hide that they
+    are the same folder or one holds the other.
+    """
+    if os.name != "nt" or not path:
+        return path
+    return strip_windows_namespace(path)
+
+
 def path_is_within(path: str, base: str) -> bool:
     """Whether *path* lies within *base*, lexically or after symlink resolution.
 
@@ -143,12 +186,14 @@ def path_is_within(path: str, base: str) -> bool:
     if not path or not base:
         return False
     try:
-        norm_path = os.path.normcase(os.path.normpath(path))
-        norm_base = os.path.normcase(os.path.normpath(base))
+        # Both spellings plain first: a ``\\?\`` prefix on one side read as
+        # another drive, so "not within", and an overlap guard let it through.
+        norm_path = os.path.normcase(os.path.normpath(plain_path(path)))
+        norm_base = os.path.normcase(os.path.normpath(plain_path(base)))
         if os.path.commonpath([norm_path, norm_base]) == norm_base:
             return True
-        resolved_path = os.path.normcase(real_path(path))
-        resolved_base = os.path.normcase(real_path(base))
+        resolved_path = os.path.normcase(plain_path(real_path(path)))
+        resolved_base = os.path.normcase(plain_path(real_path(base)))
         return os.path.commonpath([resolved_path, resolved_base]) == resolved_base
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.
@@ -202,6 +247,23 @@ def require_regular_file(path: str) -> None:
         raise shutil.SpecialFileError(f"{path} is not a regular file")
 
 
+# The reparse tag of a Windows junction. ``stat`` names it only on Windows.
+JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def is_junction(path: str) -> bool:
+    """Whether *path* is a Windows junction, which ``os.path.islink`` does not see.
+
+    What ``os.path.isjunction`` does on 3.12, spelled out so 3.11 gets it too.
+    Only the junction tag counts, not every reparse point: a cloud placeholder
+    directory is one too.
+
+    Raises:
+        OSError: *path* cannot be read.
+    """
+    return getattr(os.lstat(path), "st_reparse_tag", 0) == JUNCTION_TAG
+
+
 # Windows has no O_NONBLOCK, and opening a named pipe there does not wait.
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
@@ -219,15 +281,17 @@ def open_unchanged(path: str, size: int, mtime_ns: int) -> BinaryIO:
     handle = open(
         path, "rb", opener=lambda name, flags: os.open(name, flags | _NONBLOCK)
     )
-    status = os.fstat(handle.fileno())
-    if not stat.S_ISREG(status.st_mode):
+    try:
+        status = os.fstat(handle.fileno())
+        if not stat.S_ISREG(status.st_mode):
+            raise shutil.SpecialFileError(f"{path} is not a regular file")
+        if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
+            raise OSError(f"{path} has changed since it was recorded")
+        if _NONBLOCK:
+            os.set_blocking(handle.fileno(), True)
+    except BaseException:
         handle.close()
-        raise shutil.SpecialFileError(f"{path} is not a regular file")
-    if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
-        handle.close()
-        raise OSError(f"{path} has changed since it was recorded")
-    if _NONBLOCK:
-        os.set_blocking(handle.fileno(), True)
+        raise
     return handle
 
 
@@ -241,9 +305,10 @@ def is_within(resolved: str, folder: str) -> bool:
 
 # O_PATH needs only search permission, so a folder on the way that can be
 # passed through but not listed (another user's 0711 home) does not stop a
-# walk. Where there is no O_PATH (macOS) each folder must be readable.
+# walk. macOS has no O_PATH, but from macOS 13 O_SEARCH asks for the same. On an
+# older macOS each folder must be readable.
 _WALK_FLAGS = (
-    getattr(os, "O_PATH", os.O_RDONLY)
+    getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
     | getattr(os, "O_DIRECTORY", 0)
     | getattr(os, "O_NOFOLLOW", 0)
 )
@@ -273,10 +338,7 @@ def open_folder_nofollow(folder: str) -> int:
 def final_path_of_handle(handle: int) -> str:
     """The path Windows resolves an open *handle* to, spelled as ``realpath``
     spells it, so it compares with a path resolved that way."""
-    # Windows-only, and it would pull the database stack into every importer.
-    from pixlstash.trusted_sqlite import _win32
-
-    api = _win32()
+    api = win32()
     buffer = ctypes.create_unicode_buffer(32768)
     if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
         raise ctypes.WinError(ctypes.get_last_error())

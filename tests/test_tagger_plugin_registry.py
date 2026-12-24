@@ -3,10 +3,17 @@
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from PIL import Image
 
 from pixlstash.db_models.tag_prediction import feeds_anomaly_score
+from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.routes import taggers as taggers_routes
+from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
+from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
 
 
@@ -283,6 +290,71 @@ def test_plugin_confidences_reach_the_caller(monkeypatch):
     assert scores["/tmp/a.png"] == {"watermark": 0.8, "sunset": 0.25}
 
 
+def test_a_plugin_that_cannot_load_fails_rather_than_finding_no_tags(monkeypatch):
+    """Wrong if the failure reads as "no tags": the pictures keep their pending
+    mark and the plugin is loaded again on every planner sweep."""
+
+    class _Unloadable(_StubTagger):
+        def init(self, parameters) -> None:
+            raise OSError("weights missing")
+
+    workflow = _workflow(monkeypatch, _Unloadable())
+    with pytest.raises(OSError, match="weights missing"):
+        workflow.tag_images(["/tmp/a.png"])
+
+
+def test_a_missing_tagger_plugin_fails_rather_than_finding_no_tags(monkeypatch):
+    """Wrong if a plugin that is gone reads as "no tags": the finder never
+    pauses on it, and hands the same pictures out on every planner sweep."""
+    workflow = _workflow(monkeypatch, _StubTagger(), active="removed_tagger")
+    with pytest.raises(RuntimeError, match="removed_tagger"):
+        workflow.tag_images(["/tmp/a.png"])
+
+
+class _ThreadThatRunsAtOnce:
+    def __init__(self, target, **_kwargs):
+        self._target = target
+
+    def start(self):
+        self._target()
+
+
+@pytest.mark.parametrize("download_fails", [False, True])
+def test_a_finished_tagger_download_resumes_its_tagging(monkeypatch, download_fails):
+    """Wrong if a download that brings a paused tagger's files leaves its
+    tagging waiting out the rest of the pause, or if a failed one ends it."""
+
+    class _Plugin:
+        def needs_download(self):
+            return True
+
+        def download(self):
+            if download_fails:
+                raise OSError("the network is down")
+
+    resumed = []
+    server = SimpleNamespace(
+        auth=SimpleNamespace(ensure_secure_when_required=lambda _request: None),
+        vault=SimpleNamespace(resume_tagging=resumed.append),
+    )
+    monkeypatch.setattr(
+        taggers_routes,
+        "get_tagger_plugin_manager",
+        lambda: SimpleNamespace(get_plugin=lambda _name: _Plugin()),
+    )
+    monkeypatch.setattr(
+        taggers_routes, "threading", SimpleNamespace(Thread=_ThreadThatRunsAtOnce)
+    )
+    app = FastAPI()
+    # Under the server's prefix: the test client adds it to every path.
+    app.include_router(taggers_routes.create_router(server), prefix="/api/v1")
+
+    response = TestClient(app).post("/taggers/wd14/download")
+
+    assert response.json() == {"status": "started"}
+    assert resumed == ([] if download_fails else ["wd14"])
+
+
 def test_plugin_predictions_are_stamped_with_the_plugin_and_version(monkeypatch):
     workflow = _workflow(monkeypatch, _StubTagger("2026-01"))
     assert workflow.active_model_version() == "stub_tagger@2026-01"
@@ -301,6 +373,24 @@ def test_a_plugin_whose_version_raises_does_not_break_tagging(monkeypatch):
     assert workflow.active_model_version() == "stub_tagger@unknown"
 
 
+def test_a_plugin_that_exits_fails_like_one_that_raises(monkeypatch):
+    """Wrong if the workflow answers "no tags": the pictures keep their pending
+    mark and are handed out again on every planner sweep. The task runner fails
+    the task on a SystemExit as on any error, and tagging then pauses."""
+
+    def _exit(*_args, **_kwargs):
+        raise SystemExit(3)
+
+    plugin = _StubTagger()
+    monkeypatch.setattr(plugin, "tag_images", _exit, raising=False)
+    monkeypatch.setattr(plugin, "model_version", _exit, raising=False)
+    workflow = _workflow(monkeypatch, plugin)
+
+    with pytest.raises(SystemExit):
+        workflow.tag_images(["/tmp/a.png"])
+    assert workflow.active_model_version() == "stub_tagger@unknown"
+
+
 def test_the_built_in_tagger_keeps_its_bare_version(monkeypatch):
     """Unqualified on purpose: it is what feeds_anomaly_score() lets through, and
     changing it would orphan every prediction row already in a vault."""
@@ -309,3 +399,117 @@ def test_the_built_in_tagger_keeps_its_bare_version(monkeypatch):
     )
     assert workflow.active_model_version() == "v43"
     assert feeds_anomaly_score(workflow.active_model_version())
+
+
+class _WholePictureBoxProcessor:
+    """A Florence-2 processor stand-in: it records the size of each image it
+    is fed, reads no text, and detects one box over the whole picture at the
+    size it is told."""
+
+    tokenizer = SimpleNamespace(pad_token_id=0)
+
+    def __init__(self):
+        self.fed = []
+
+    def __call__(self, text, images, **_kwargs):
+        self.fed.extend(image.size for image in images)
+        return {"input_ids": None, "pixel_values": None}
+
+    def batch_decode(self, generated, **_kwargs):
+        return [""] * len(generated)
+
+    def post_process_generation(self, _text, task, image_size):
+        return {task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}}
+
+
+def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
+    """Detection reads a photo stored on its side upright, and measures its
+    boxes in the upright picture's pixels, as face boxes are."""
+    path = str(tmp_path / "sideways.jpg")
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored landscape, shown portrait
+    Image.new("RGB", (2560, 1920), "white").save(path, quality=90, exif=exif)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._processor = processor = _WholePictureBoxProcessor()
+    florence._model = SimpleNamespace(generate=lambda **_kwargs: [0])
+
+    boxes = florence.detect_objects([path])
+
+    assert (processor.fed, boxes) == (
+        [(768, 1024)],
+        {path: [("page", [0, 0, 1920, 2560], None)]},
+    )
+
+
+@pytest.fixture
+def sideways_photo(tmp_path):
+    """A photo stored 40x20 with EXIF orientation 6, so it is shown 20x40."""
+    path = str(tmp_path / "sideways.jpg")
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored landscape, shown portrait
+    Image.new("RGB", (40, 20), "black").save(path, quality=90, exif=exif)
+    return path
+
+
+def test_a_picture_tagged_outside_the_preload_is_turned_upright(sideways_photo):
+    """A picture the tag preload did not hold is loaded by the built-in
+    tagger's own fallback or the WD14 dataset; both turn a photo stored on its
+    side upright, as the preload does."""
+    path = sideways_photo
+    seen = []
+
+    def tag_items(items, **_kwargs):
+        seen.extend(image.size for _key, image in items)
+        return {}
+
+    workflow = TaggingWorkflow(
+        engine=SimpleNamespace(
+            pixlstash_tagger_service=SimpleNamespace(
+                is_loaded=lambda: True, tag_items=tag_items, _image_size_full=448
+            )
+        ),
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+    )
+
+    workflow._tag_images_custom([path])
+    prepped, _path = ImageLoadingDatasetPrepper([path])[0]
+
+    assert seen == [(20, 40)]
+    # A portrait picture is padded to a square at its sides, not above and below.
+    white = prepped == 255
+    assert white.all(axis=(0, 2)).any() and not white.all(axis=(1, 2)).any()
+
+
+def test_tag_scores_and_the_tagger_plugin_turn_a_picture_upright(sideways_photo):
+    """The tag score pass and the built-in tagger plugin load a picture the
+    preload did not hold themselves; both turn a photo stored on its side
+    upright, as the preload does."""
+    seen = []
+
+    def record(items, **_kwargs):
+        seen.extend(image.size for _key, image in items)
+        return {}
+
+    service = SimpleNamespace(
+        is_loaded=lambda: True,
+        score_items=record,
+        tag_and_score_items=lambda items, **_kwargs: (record(items), {}),
+        _image_size_full=448,
+    )
+    workflow = TaggingWorkflow(
+        engine=SimpleNamespace(
+            pixlstash_tagger_service=service,
+            wd14_service=None,
+            lifecycle=SimpleNamespace(ensure_tagging_ready=lambda *_args: True),
+        ),
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+    )
+    plugin = PixlStashTaggerPlugin()
+    plugin.bind_service(service)
+
+    workflow.score_images_custom([sideways_photo])
+    plugin.tag_images([sideways_photo], {})
+
+    assert seen == [(20, 40), (20, 40)]

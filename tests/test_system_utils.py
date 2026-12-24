@@ -1,4 +1,3 @@
-import ctypes
 import subprocess
 import sys
 import types
@@ -79,10 +78,25 @@ def test_a_windows_volume_label_that_fills_its_buffer_is_read(monkeypatch):
         buffer.value = "L" * (size - 1)
         return 1
 
-    kernel32 = types.SimpleNamespace(GetVolumeInformationW=get_volume_information)
-    monkeypatch.setattr(
-        ctypes, "windll", types.SimpleNamespace(kernel32=kernel32), raising=False
-    )
+    api = types.SimpleNamespace(GetVolumeInformationW=get_volume_information)
+    monkeypatch.setattr(system_utils, "win32", lambda: api)
     monkeypatch.setattr(sys, "platform", "win32")
 
     assert system_utils.volume_label("D:") == "L" * 260
+
+
+def test_a_windows_drive_type_is_read_through_the_shared_binding(monkeypatch):
+    """GetDriveTypeW goes through the one ctypes binding, asked about the
+    drive's root."""
+    asked = []
+
+    def get_drive_type(root):
+        asked.append(root)
+        return 2
+
+    api = types.SimpleNamespace(GetDriveTypeW=get_drive_type)
+    monkeypatch.setattr(system_utils, "win32", lambda: api)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert system_utils.device_kind("E:") == system_utils.DEVICE_KIND_REMOVABLE
+    assert asked == ["E:\\"]

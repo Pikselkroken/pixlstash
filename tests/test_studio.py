@@ -1,12 +1,15 @@
 """The Studio (#2819): scene shots, the scene routes, takes and items."""
 
 import gc
+import io
 import json
+import math
 import os
 import re
 import tempfile
 import uuid
 import zlib
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -14,10 +17,12 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlmodel import select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Picture, PictureSetMember
+from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.db_models.studio import Scene
+from pixlstash.routes import workflows as workflow_routes
 from pixlstash.server import Server
 from pixlstash.services import comfyui_service, location_angles
 from pixlstash.services import studio as studio_service
@@ -32,6 +37,9 @@ from pixlstash.services.studio import (
     sheet_tile,
     sheet_tiles,
 )
+from pixlstash.studio_figures import extra as figure_extra
+from pixlstash.studio_figures import shoot as figure_shoot
+from pixlstash.studio_figures import swap as figure_swap
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -137,6 +145,152 @@ def test_a_three_person_shot_names_everyone_in_their_outfit_with_the_prop_held()
     assert shot["loras"] == []
 
 
+def test_a_word_that_holds_side_is_not_the_side_angle():
+    people, outfits, cast = _three_people()
+    basket = {32: Item("Basket", "a wicker basket", [81, 82, 83, 84])}
+    mira = {**cast[0], "pose": "from_side"}
+    juno = {**cast[1], "pose": "standing beside the taxi"}
+    theo = {**cast[2], "pose": "turned sideways"}
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[{"set_id": 32, "state": "with bread and fruit inside", "box": None}],
+    )
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props=basket
+    )
+    # Juno's and the basket's Front angles; Mira's and Theo's Side.
+    assert shot["references"] == [10, 100, 43, 51, 63, 81]
+
+
+def test_people_standing_side_by_side_are_seen_from_the_front():
+    people, outfits, cast = _three_people()
+    mira = {**cast[0], "pose": "standing side  by\nside with them"}
+    juno = {**cast[1], "pose": "standing side by side with Theo"}
+    theo = {**cast[2], "pose": "side-by-side with Juno"}
+    scene = _scene(cast=[mira, juno, theo])
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props={}
+    )
+    # All three outfits' Front angles.
+    assert shot["references"] == [10, 100, 41, 51, 61]
+
+
+def test_three_quarter_written_with_a_space_is_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    juno = {**cast[1], "pose": "three quarter view"}
+    shot = compose_shot(
+        _scene(cast=[juno]), location=STREET, people=people, outfits=outfits, props={}
+    )
+    # Juno's ¾ angle.
+    assert shot["references"] == [10, 52]
+
+
+def test_a_fill_level_or_a_sleeve_length_is_not_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    props = {
+        32: Item("Basket", "a wicker basket", [81, 82, 83, 84]),
+        33: Item("Jug", "a glass jug", [91, 92, 93, 94]),
+        34: Item("Glass", "a wine glass", [111, 112, 113, 114]),
+        35: Item("Cup", "a tea cup", [121, 122, 123, 124]),
+    }
+    mira = {**cast[0], "pose": "in three quarter length sleeves"}
+    juno = {**cast[1], "pose": "in a three-quarter-length coat"}
+    theo = {**cast[2], "pose": "turned three quarters to the left"}
+    states = ["three quarters full", "three quarter full of water"]
+    states += ["three-quarters empty", "¾ full"]
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[
+            {"set_id": set_id, "state": state, "box": None}
+            for set_id, state in zip(props, states)
+        ],
+    )
+    shot = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=props,
+        max_references=9,
+    )
+    # Theo's ¾ angle; every other outfit's and prop's Front.
+    assert shot["references"] == [10, 100, 41, 51, 62, 81, 91, 111, 121]
+
+
+def test_a_three_quarter_turn_in_a_full_body_shot_is_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    mira = {**cast[0], "pose": "three-quarter full-body pose"}
+    juno = {**cast[1], "pose": "3/4 full body view"}
+    theo = {**cast[2], "pose": "three quarter full-length portrait"}
+    scene = _scene(cast=[mira, juno, theo])
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props={}
+    )
+    # All three outfits' ¾ angles.
+    assert shot["references"] == [10, 100, 42, 52, 62]
+
+
+def test_a_sleeve_an_amount_or_a_longer_number_is_not_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    props = {
+        32: Item("Basket", "a wicker basket", [81, 82, 83, 84]),
+        33: Item("Jug", "a glass jug", [91, 92, 93, 94]),
+        34: Item("Glass", "a wine glass", [111, 112, 113, 114]),
+        35: Item("Cup", "a tea cup", [121, 122, 123, 124]),
+        36: Item("Book", "a paperback", [131, 132, 133, 134]),
+    }
+    mira = {**cast[0], "pose": "in three-quarter sleeves"}
+    juno = {**cast[1], "pose": "in a 3/4 sleeve top"}
+    theo = {**cast[2], "pose": "wearing number 13/4"}
+    states = ["three quarters eaten", "three-quarters filled"]
+    states += ["three quarters drunk", "three quarters of the way full"]
+    states += ["open at page 3/45"]
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[
+            {"set_id": set_id, "state": state, "box": None}
+            for set_id, state in zip(props, states)
+        ],
+    )
+    shot = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=props,
+        max_references=10,
+    )
+    # Every outfit's and prop's Front angle.
+    assert shot["references"] == [10, 100, 41, 51, 61, 81, 91, 111, 121, 131]
+
+
+def test_a_dash_or_a_spaced_slash_is_read_as_a_hyphen_or_a_slash():
+    people, outfits, cast = _three_people()
+    basket = {32: Item("Basket", "a wicker basket", [81, 82, 83, 84])}
+    mira = {**cast[0], "pose": "standing side\u2014by\u2014side with Juno"}
+    juno = {**cast[1], "pose": "three\u2013quarter view"}
+    theo = {**cast[2], "pose": "3 / 4 view"}
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[{"set_id": 32, "state": "turned threequarter", "box": None}],
+    )
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props=basket
+    )
+    # Mira's Front angle; Juno's, Theo's and the basket's ¾.
+    assert shot["references"] == [10, 100, 41, 52, 62, 82]
+
+
+def test_a_non_breaking_hyphen_parts_words_as_a_hyphen_does():
+    people, outfits, cast = _three_people()
+    juno = {**cast[1], "pose": "three\u2011quarter view"}
+    shot = compose_shot(
+        _scene(cast=[juno]), location=STREET, people=people, outfits=outfits, props={}
+    )
+    # Juno's ¾ angle.
+    assert shot["references"] == [10, 52]
+
+
 def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
     people, outfits, cast = _three_people()
     shot = compose_shot(
@@ -198,6 +352,30 @@ def test_the_reverse_view_takes_the_location_s_reverse_and_the_outfits_backs():
     )
     assert "(picture 1), seen from the same camera viewpoint" in plain["prompt"]
     assert plain["prompt"].startswith("A wide shot")
+
+
+def test_a_reverse_view_the_location_has_no_picture_for_takes_the_fronts():
+    people, outfits, cast = _three_people()
+    umbrella = {31: Item("Red umbrella", "a red stick umbrella", [71, 72, 73, 74])}
+    # Juno: no pose, a LoRA rather than a reference, boxed; the umbrella unheld.
+    scene = _scene(
+        cast=cast[1:2],
+        props=[{"set_id": 31, "state": "open", "box": [0.6, 0.2, 0.2, 0.5]}],
+        camera={"shot": "wide", "view": 1},
+    )
+    one_view = Item(STREET.name, STREET.description, [10])
+    forms = ({}, {"grounded": True}, {"kind": "clip", "picture_tag": "<Picture {n}>"})
+    for location, place in ((one_view, [10]), (None, [])):
+        for form in forms:
+            shot = compose_shot(
+                scene,
+                location=location,
+                people=people,
+                outfits=outfits,
+                props=umbrella,
+                **form,
+            )
+            assert shot["references"] == [*place, 51, 71], (location, form)
 
 
 @pytest.mark.parametrize(
@@ -538,6 +716,59 @@ def test_a_grounded_request_with_nothing_boxed_is_the_ordinary_shot():
     scene = _scene(cast=cast)
     args = dict(location=STREET, people=people, outfits=outfits, props={})
     assert compose_shot(scene, grounded=True, **args) == compose_shot(scene, **args)
+
+
+def test_a_weather_and_time_keep_the_capitals_they_were_written_with():
+    people, outfits, cast = _three_people()
+    scene = _scene(
+        cast=cast, setting={"weather": "drizzle over Paris", "time": "LED-lit evening"}
+    )
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    still = compose_shot(scene, **args)["prompt"]
+    grounded = compose_shot(scene, grounded=True, **args)["prompt"]
+    assert "pe:1[" in grounded
+    for prompt in (still, grounded):
+        assert "Drizzle over Paris, LED-lit evening." in prompt
+    clip = compose_shot(scene, kind="clip", picture_tag="<Picture {n}>", **args)
+    assert "in <Subject 1>, drizzle over Paris, LED-lit evening." in clip["prompt"]
+    assert "Neon rain street, drizzle over Paris, LED-lit evening." in clip["prompt"]
+
+
+def test_a_time_after_the_weather_starts_lower_case():
+    people, outfits, cast = _three_people()
+    scene = _scene(cast=cast, setting={"weather": "Light rain", "time": "Late evening"})
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    for prompt in (
+        compose_shot(scene, **args)["prompt"],
+        compose_shot(scene, grounded=True, **args)["prompt"],
+    ):
+        assert "Light rain, late evening." in prompt
+    clip = compose_shot(scene, kind="clip", picture_tag="<Picture {n}>", **args)
+    assert "in <Subject 1>, light rain, late evening." in clip["prompt"]
+    assert "Neon rain street, light rain, late evening." in clip["prompt"]
+
+
+def test_a_clip_keeps_an_acronym_that_opens_a_scene_s_text():
+    people, outfits, cast = _three_people()
+    cast[0]["pose"] = "TV-ready smile"
+    cast[1]["pose"] = "N95 mask pulled down"
+    scene = _scene(
+        cast=cast, setting={"time": "LED-lit evening", "light": "LED strips overhead"}
+    )
+    prompt = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+        picture_tag="<Picture {n}>",
+    )["prompt"]
+    assert "in <Subject 1>, LED-lit evening." in prompt
+    assert "live-action video: LED strips overhead." in prompt
+    assert "; TV-ready smile." in prompt
+    assert "; N95 mask pulled down." in prompt
+    assert "ambience of Neon rain street, LED-lit evening." in prompt
 
 
 def test_a_collage_has_a_figure_for_a_person_without_a_reference():
@@ -899,6 +1130,12 @@ def test_only_stills_are_references_and_views_count_them_first(env, monkeypatch)
     listed = env.client.get(f"{API_PREFIX}/studio/overview").json()
     [location] = [loc for loc in listed["locations"] if loc["id"] == set_id]
     assert location["picture_ids"] == [*stills, ids["video"]]
+    assert location["video_ids"] == [ids["video"]]
+    filtered = env.client.get(
+        f"{API_PREFIX}/studio/overview", params={"stills_only": True}
+    ).json()
+    [location] = [loc for loc in filtered["locations"] if loc["id"] == set_id]
+    assert location["picture_ids"] == stills
 
 
 def test_a_scene_is_made_cast_and_listed_in_its_project(env, monkeypatch):
@@ -1600,7 +1837,7 @@ def test_a_describer_that_fails_is_a_refusal_not_a_crash(tmp_path):
 
     server = SimpleNamespace(
         vault=SimpleNamespace(
-            image_root=str(tmp_path),
+            library_picture_path=lambda stored: str(tmp_path / stored),
             db=SimpleNamespace(
                 run_immediate_read_task=lambda _fn, ids: [
                     SimpleNamespace(id=ids[0], file_path="wide.png")
@@ -1694,6 +1931,151 @@ def test_the_shots_routes_take_frames_out_of_a_video_and_check_them(env):
         json={"video_picture_id": status["results"][0]["picture_id"], "shots": 3},
     )
     assert refused.status_code == 409 and "no cut" in refused.json()["detail"]
+
+
+def _ramp(width=256, height=144):
+    """A picture whose every column has its own colour, to find it again."""
+    x = np.tile(np.arange(width), (height, 1))
+    return np.dstack([x % 256, (x * 3) % 256, np.full((height, width), 90)]).astype(
+        np.uint8
+    )
+
+
+def test_a_turned_view_is_the_photo_where_the_turned_camera_sees_it():
+    photo, focal, horizon = _ramp(), 180.0, 72.0
+    width = photo.shape[1]
+    # No turn: the photo itself, all of it kept.
+    still = location_angles.turn_window(photo, focal, horizon, 0.0)
+    assert np.array_equal(still[..., :3], photo) and still[..., 3].min() == 255
+
+    right = location_angles.turn_window(photo, focal, horizon, 30.0)
+    # The photo's middle column is now left of the middle, by f tan 30.
+    middle = round(width / 2 - focal * math.tan(math.radians(30)))
+    assert np.array_equal(right[72, middle, :3], photo[72, width // 2])
+    # Past where the photo's right edge lands, it is new: white, alpha 0.
+    edge = width / 2 + focal * math.tan(math.atan(width / 2 / focal) - math.radians(30))
+    assert right[72, int(edge) + 3, 3] == 0
+    assert np.array_equal(right[72, int(edge) + 3, :3], [255, 255, 255])
+    # The photo fades into the new part over the feather, and is whole past it.
+    assert 0 < right[72, int(edge) - 10, 3] < 255
+    assert right[72, int(edge) - location_angles.TURN_FEATHER - 2, 3] == 255
+
+    left = location_angles.turn_window(photo, focal, horizon, -30.0)
+    mirrored = round(width / 2 + focal * math.tan(math.radians(30)))
+    assert np.array_equal(left[72, mirrored, :3], photo[72, width // 2])
+    assert left[72, 0, 3] == 0 and left[72, width - 1, 3] == 255
+
+
+def test_the_turn_built_in_keeps_the_photo_and_takes_qwen_where_it_is_new():
+    graph = json.loads(
+        (
+            Path(location_angles.__file__).parent.parent
+            / "data/comfyui-workflows/built-in"
+            / "Qwen-Image 2.1 Location Turn (PixlStash).json"
+        ).read_text(encoding="utf-8")
+    )
+    keep = graph["17"]["inputs"]
+    # LoadImage's mask is 1 - alpha: 1 where the turned picture is new, so
+    # Qwen's picture (source) goes there and the photo (destination) stays.
+    assert graph["1"]["class_type"] == "LoadImage"
+    assert keep["mask"] == ["1", 1]
+    assert keep["destination"] == ["2", 0] and keep["source"] == ["16", 0]
+    assert graph["18"]["inputs"]["images"] == ["17", 0]
+    pad = graph["2"]["inputs"]
+    assert pad["image"] == ["1", 0]
+    assert [pad[k] for k in ("left", "top", "right", "bottom")] == [0, 0, 0, 0]
+
+
+def test_a_location_picture_is_turned_into_pictures_in_no_set(env, monkeypatch):
+    client = env.client
+    path = os.path.join(env.temp_dir, "turn-me.png")
+    # Past the room's 2560 px: the camera is read smaller, the turn is not.
+    Image.fromarray(_ramp(2880, 1620)).save(path)
+    with open(path, "rb") as f:
+        status = upload_pictures_and_wait(
+            client, [("file", ("turn-me.png", f.read(), "image/png"))]
+        )
+    picture_id = status["results"][0]["picture_id"]
+    location = _item(client, "location")
+    added = client.post(
+        f"{API_PREFIX}/picture_sets/{location}/members",
+        json={"picture_ids": [picture_id]},
+    )
+    assert added.status_code == 200, added.text
+    # The room reading runs Depth Pro: its camera is given here instead.
+    read_at = []
+
+    def camera(frame):
+        read_at.append(frame.size)
+        return 0.7 * frame.width, frame.height / 2
+
+    monkeypatch.setattr(location_angles, "_room_camera", camera)
+
+    made = client.post(
+        f"{API_PREFIX}/item-sheets/turns",
+        json={"picture_id": picture_id, "sides": ["left", "right"]},
+    )
+    assert made.status_code == 200, made.text
+    left_id, right_id = made.json()["picture_ids"]
+    assert len({left_id, right_id, picture_id}) == 3
+
+    def read(session):
+        files = {
+            pid: session.get(Picture, pid).file_path for pid in (left_id, right_id)
+        }
+        members = session.exec(
+            select(PictureSetMember).where(
+                PictureSetMember.picture_id.in_([left_id, right_id])
+            )
+        ).all()
+        return files, members
+
+    files, members = env.server.vault.db.run_immediate_read_task(read)
+    # Not the location's: the Studio must not show a half-drawn view.
+    assert members == []
+    for pid, new_side, kept_side in ((left_id, 0, -1), (right_id, -1, 0)):
+        stored = env.server.vault.library_picture_path(files[pid])
+        with Image.open(stored) as window:
+            assert window.mode == "RGBA" and window.size == (2880, 1620)
+            alpha = np.asarray(window)[..., 3]
+        assert alpha[810, new_side] == 0 and alpha[810, kept_side] == 255
+    assert read_at == [(2560, 1440)]
+
+    missing = client.post(
+        f"{API_PREFIX}/item-sheets/turns",
+        json={"picture_id": 999999, "sides": ["left"]},
+    )
+    assert missing.status_code == 404
+    wrong = client.post(
+        f"{API_PREFIX}/item-sheets/turns",
+        json={"picture_id": picture_id, "sides": ["up"]},
+    )
+    assert wrong.status_code == 422
+
+
+def test_a_location_picture_whose_exif_does_not_parse_is_turned(env, monkeypatch):
+    """The library imports such a picture as stored. Wrong if the turn fails."""
+    buffer = io.BytesIO()
+    Image.fromarray(_ramp(320, 180)).save(
+        buffer, "PNG", exif=b"XX*\x00\x08\x00\x00\x00"
+    )
+    status = upload_pictures_and_wait(
+        env.client, [("file", ("damaged-exif.png", buffer.getvalue(), "image/png"))]
+    )
+    picture_id = status["results"][0]["picture_id"]
+    monkeypatch.setattr(
+        location_angles,
+        "_room_camera",
+        lambda frame: (0.7 * frame.width, frame.height / 2),
+    )
+
+    made = env.client.post(
+        f"{API_PREFIX}/item-sheets/turns",
+        json={"picture_id": picture_id, "sides": ["left"]},
+    )
+
+    assert made.status_code == 200, made.text
+    assert len(made.json()["picture_ids"]) == 1
 
 
 def test_only_an_item_that_exists_is_starred(env):
@@ -1808,3 +2190,170 @@ def test_a_person_s_card_carries_their_slots_in_the_overview(env):
     assert row["headshot_ids"] == []
     assert row["body_ids"] == []
     assert row["picture_count"] == 0
+
+
+# ── the 3D-figure route (studio_figures) ────────────────────────────────────
+
+
+def _figure_scene(env, monkeypatch, *, boxed=True):
+    """A scene with a pictured location and one person whose reference is
+    that picture; their box only when *boxed*."""
+    client = env.client
+    path = os.path.join(env.temp_dir, f"figure-room-{uuid.uuid4().hex[:6]}.png")
+    Image.new("RGB", (160, 90), (90, 80, 70)).save(path)
+    with open(path, "rb") as f:
+        status = upload_pictures_and_wait(
+            client, [("file", (os.path.basename(path), f.read(), "image/png"))]
+        )
+    picture_id = status["results"][0]["picture_id"]
+    location = _item(client, "location", description="a quiet office")
+    client.post(
+        f"{API_PREFIX}/picture_sets/{location}/members",
+        json={"picture_ids": [picture_id]},
+    )
+    person = _person(client)
+    monkeypatch.setattr(
+        studio_service,
+        "select_reference_faces_for_character",
+        lambda _s, _c: [SimpleNamespace(picture_id=picture_id)],
+    )
+    monkeypatch.setattr(figure_extra, "activate", lambda: True)
+    scene = client.post(
+        f"{API_PREFIX}/studio/scenes",
+        json={"name": _name("Figures"), "location_set_id": location},
+    ).json()
+    member = {"character_id": person, "doing": "reading a letter"}
+    if boxed:
+        member["box"] = [0.4, 0.2, 0.2, 0.7]
+    resp = client.patch(
+        f"{API_PREFIX}/studio/scenes/{scene['id']}", json={"cast": [member]}
+    )
+    assert resp.status_code == 200, resp.text
+    return scene["id"], picture_id
+
+
+def test_the_figure_route_says_whether_it_can_shoot_and_refuses_until_installed(
+    env, monkeypatch
+):
+    client = env.client
+    monkeypatch.setattr(figure_extra, "installed", lambda: False)
+    status = client.get(f"{API_PREFIX}/studio/figures")
+    assert status.status_code == 200, status.text
+    assert status.json() == {
+        "installed": False,
+        "installing": False,
+        "error": None,
+        "size_mb": figure_extra.INSTALL_SIZE_MB,
+        "running": False,
+    }
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": _name("F")}).json()
+    resp = client.post(f"{API_PREFIX}/studio/scenes/{scene['id']}/figure-shoot")
+    assert resp.status_code == 409, resp.text
+    assert "Install" in resp.json()["detail"]
+    resp = client.get(f"{API_PREFIX}/studio/figure-shoots/nope")
+    assert resp.status_code == 404, resp.text
+
+
+def test_the_figure_install_runs_for_the_owner_and_never_for_a_read_token(
+    env, monkeypatch
+):
+    started = []
+    monkeypatch.setattr(figure_extra, "start_install", lambda: started.append(1))
+    monkeypatch.setattr(figure_extra, "installed", lambda: False)
+    reader = bearer_client(env.server, mint_read_token(env.client, "figures"))
+    assert reader.get(f"{API_PREFIX}/studio/figures").status_code == 403
+    assert reader.post(f"{API_PREFIX}/studio/figures/install").status_code == 403
+    assert started == []
+    resp = env.client.post(f"{API_PREFIX}/studio/figures/install")
+    assert resp.status_code == 200, resp.text
+    assert started == [1]
+
+
+def test_a_figure_shoot_finds_a_small_face_at_the_picture_s_edge(env, monkeypatch):
+    """The stored box of a small face at the edge is rounded up over the person
+    beside them, whose face is then the nearer one to its centre."""
+    scene_id, picture_id = _figure_scene(env, monkeypatch)
+    vault = env.server.vault
+    own, beside = [2, 12, 54, 78], [62, 8, 118, 82]
+
+    def add_face(session):
+        person = session.get(Scene, scene_id).cast[0]["character_id"]
+        session.add(
+            Face(
+                picture_id=picture_id,
+                # The module's figure scenes share one picture; 0 to 2 are taken.
+                face_index=3,
+                character_id=person,
+                bbox=Face.expand_face_bbox(own, 160, 90, 0.25),
+                detail_bbox=Face.widen_face_bbox(own, 160, 90, 0.25),
+            )
+        )
+        session.commit()
+
+    vault.db.run_task(add_face, priority=DBPriority.IMMEDIATE)
+    plan = vault.db.run_immediate_read_task(
+        lambda session: figure_shoot.plan_scene(
+            session, vault, session.get(Scene, scene_id)
+        )
+    )
+    [boxes] = plan.cast[0].face_boxes.values()
+    found = [SimpleNamespace(bbox=beside), SimpleNamespace(bbox=own)]
+    assert figure_swap.own_face(found, boxes).bbox == own
+
+
+def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
+    client = env.client
+    scene_id, _picture = _figure_scene(env, monkeypatch, boxed=False)
+    resp = client.post(f"{API_PREFIX}/studio/scenes/{scene_id}/figure-shoot")
+    assert resp.status_code == 422, resp.text
+    assert "on the stage first" in resp.json()["detail"]
+    empty = client.post(f"{API_PREFIX}/studio/scenes", json={"name": _name("F")}).json()
+    resp = client.post(f"{API_PREFIX}/studio/scenes/{empty['id']}/figure-shoot")
+    assert resp.status_code == 422, resp.text
+    assert "location" in resp.json()["detail"]
+    resp = client.post(f"{API_PREFIX}/studio/scenes/987654/figure-shoot")
+    assert resp.status_code == 404, resp.text
+
+
+def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatch):
+    scene_id, picture_id = _figure_scene(env, monkeypatch)
+    # The person's face in their reference picture, beside someone else's,
+    # and once more (a second view of them).
+    box, again = [96, 8, 128, 40], [96, 80, 128, 112]
+
+    def faces(session):
+        person = session.get(Scene, scene_id).cast[0]["character_id"]
+        session.add(Face(picture_id=picture_id, face_index=0, bbox=[8, 8, 72, 72]))
+        session.add(
+            Face(picture_id=picture_id, face_index=1, character_id=person, bbox=box)
+        )
+        session.add(
+            Face(picture_id=picture_id, face_index=2, character_id=person, bbox=again)
+        )
+        session.commit()
+
+    env.server.vault.db.run_task(faces, priority=DBPriority.IMMEDIATE)
+    monkeypatch.setattr(
+        workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    started = {}
+
+    def start(server, plan, comfyui_url, render, face):
+        started.update(plan=plan, render=render, face=face)
+        return "job-1"
+
+    monkeypatch.setattr(figure_shoot, "start", start)
+    resp = env.client.post(f"{API_PREFIX}/studio/scenes/{scene_id}/figure-shoot")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"job_id": "job-1"}
+    plan = started["plan"]
+    assert plan.scene_id == scene_id
+    assert plan.where == "a quiet office"
+    [member] = plan.cast
+    assert member.box == [0.4, 0.2, 0.2, 0.7]
+    assert member.doing == "reading a letter"
+    assert member.reference_paths and all(p.is_file() for p in member.reference_paths)
+    assert plan.location_path == member.reference_paths[0]
+    assert member.face_boxes == {member.reference_paths[0]: [box, again]}
+    assert started["render"]["cn_apply"]["class_type"] == "QwenImageDiffsynthControlnet"
+    assert "q_lora" not in started["face"] and "enc" in started["face"]

@@ -10,21 +10,24 @@ friendly URL that looks like a normal image link.  No session cookie or
 
 import logging
 import os
-from io import BytesIO
 
-from fastapi import APIRouter
-from fastapi.responses import FileResponse, HTMLResponse, Response
-from PIL import Image
-from PIL.PngImagePlugin import PngInfo
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, Response
 
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
-from pixlstash.routes.pictures._serving import BROWSER_ORIENTED_FORMATS
-from pixlstash.services import share_service
-from pixlstash.utils.image_processing.orientation import (
-    exif_transposed,
-    png_text_after_turn,
+from pixlstash.routes.pictures._serving import (
+    BROWSER_ORIENTED_FORMATS,
+    BROWSER_TRANSCODED_FORMATS,
+    derived_render,
+    shared_file_response,
+    strip_shared_metadata,
 )
-from pixlstash.utils.watermark import apply_watermark
+from pixlstash.services import share_service
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    ImageUtils,
+)
+from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +48,7 @@ def create_router(server) -> APIRouter:
         include_in_schema=False,
         responses={200: {"content": {"image/*": {}}}},
     )
-    def serve_shared_picture(token_slug: str):
+    def serve_shared_picture(token_slug: str, request: Request):
         # Split off the extension to recover the raw token value.
         name, dot_ext = os.path.splitext(token_slug)
         if not name or not dot_ext:
@@ -72,20 +75,29 @@ def create_router(server) -> APIRouter:
 
         pic_id = matched_token.resource_id
         pic = share_service.get_shared_picture(server.vault, pic_id)
-        if not pic:
+        if not pic or not pic.file_path:
             return _not_found
-        fmt_lower = pic.format.lower() if pic.format else ""
+        fmt_lower = (
+            pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")
+        ).lower()
 
         if fmt_lower != ext:
             return _not_found
 
-        # Contained like every other read of a stored original: a row naming a
-        # file outside the library and its reference folders is not served.
-        file_path = server.vault.library_picture_path(pic.file_path)
-        if not file_path or not os.path.isfile(file_path):
+        # Contained like every other read of a stored original, and through
+        # every link in its path (§13): a file outside the library and its
+        # reference folders is not served. Every read below is from this handle.
+        try:
+            handle = server.vault.open_contained_picture(pic.file_path)
+        except OSError as exc:
+            logger.info("Refusing shared picture id=%s: %s", pic_id, exc)
             return _not_found
 
         apply_wm = bool(getattr(matched_token, "watermark", False))
+        if apply_wm and pic.is_video:
+            handle.close()
+            logger.info("Refused shared video id=%s to a watermark link", pic_id)
+            return HTMLResponse(content=VIDEO_WATERMARK_REFUSAL, status_code=403)
         wm_bytes = (
             share_service.get_user_watermark_bytes(
                 server.hub_engine, matched_token.user_id
@@ -94,74 +106,75 @@ def create_router(server) -> APIRouter:
             else None
         )
         if apply_wm and not wm_bytes:
+            handle.close()
             return HTMLResponse(content="503 Service Unavailable", status_code=503)
+        # The owner's choice for this link (#3143), applied as the last step
+        # of both branches below, as on the picture route.
+        strip = bool(getattr(matched_token, "strip_metadata", False))
+        what = f"shared picture id={pic_id}"
 
         # The browser applies the EXIF orientation of a JPEG and of no other
         # format, and a re-encode drops the tag, so a picture stored on its side
         # is turned here unless its bytes go out as stored and are a JPEG.
-        is_heic = fmt_lower in ("heic", "heif")
+        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS
         orientation = int(getattr(pic, "orientation", None) or 1)
         needs_transpose = orientation != 1 and (
-            is_heic or apply_wm or fmt_lower not in BROWSER_ORIENTED_FORMATS
+            transcoded or apply_wm or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
 
-        # Transcode HEIC/HEIF to JPEG - browsers cannot display these natively.
-        # For watermarked images, re-encode in the original format so the URL
-        # extension and Content-Type remain consistent.
-        if is_heic or apply_wm or needs_transpose:
+        # Turned with no watermark, the render is the same for every link, so
+        # a plain link reads and fills the picture route's cache of it, valid
+        # while at least as new as the picture. A watermarked link renders
+        # every time and reads no cache. None for a reference-folder picture,
+        # which renders per request.
+        cache_path = None
+        if needs_transpose and not (transcoded or apply_wm):
+            cache_path = ImageUtils.render_cache_path(
+                server.vault.image_root, pic.file_path, ORIENTED_CACHE_SUFFIX
+            )
+        if cache_path and os.path.isfile(cache_path):
             try:
-                with Image.open(file_path) as pil_img:
-                    pil_img.load()
-                    source_info = pil_img.info
-                    source_text = getattr(pil_img, "text", None) or {}
-                    # Turned first, so the watermark lands the right way up.
-                    if needs_transpose:
-                        pil_img = exif_transposed(pil_img)
-                    # A re-save drops a PNG's text chunks (ComfyUI's workflow
-                    # among them), so they are carried across.
-                    png_text = png_text_after_turn(source_info, pil_img.info)
-                    # Pillow hands a tEXt chunk keyed ``exif`` over as bytes,
-                    # which png_text_after_turn leaves out. An ``eXIf`` chunk
-                    # fills the same ``info`` key but has no ``text`` entry.
-                    if "exif" in source_text and isinstance(
-                        pil_img.info.get("exif"), bytes
-                    ):
-                        png_text["exif"] = pil_img.info["exif"]
-                    if apply_wm:
-                        pil_img = apply_watermark(pil_img, wm_bytes)
+                checked = os.fstat(handle.fileno())
+                if os.path.getmtime(cache_path) >= checked.st_mtime:
+                    # Sent below as a stored file is, stripped if the link
+                    # says so.
+                    cached = open(cache_path, "rb")
+                    handle.close()
+                    handle, needs_transpose = cached, False
+            except OSError as exc:
+                logger.warning(
+                    "Failed to access derived-render cache for shared picture "
+                    "id=%s: %s",
+                    pic_id,
+                    exc,
+                )
 
-                    # Determine output format: HEIC/HEIF → JPEG (browser compat);
-                    # other formats → preserve original so content-type matches URL.
-                    if is_heic:
-                        out_fmt = "JPEG"
-                        out_mime = "image/jpeg"
-                        save_kwargs = {"quality": 92}
-                        pil_img = pil_img.convert("RGB")
-                    else:
-                        out_fmt = pil_img.format or fmt_lower.upper()
-                        if out_fmt.upper() in ("JPG", "JPEG"):
-                            out_fmt = "JPEG"
-                            pil_img = pil_img.convert("RGB")
-                            save_kwargs = {"quality": 92}
-                        else:
-                            save_kwargs = {}
-                            if out_fmt.upper() == "PNG" and png_text:
-                                png_info = PngInfo()
-                                for text_key, text_value in png_text.items():
-                                    png_info.add_text(text_key, text_value)
-                                save_kwargs["pnginfo"] = png_info
-                        out_mime = MEDIA_TYPE_BY_FORMAT.get(
-                            fmt_lower, "application/octet-stream"
-                        )
-
-                    buf = BytesIO()
-                    pil_img.save(buf, format=out_fmt, **save_kwargs)
-                    buf.seek(0)
-                    return Response(
-                        content=buf.read(),
-                        media_type=out_mime,
-                        headers={"Cache-Control": "no-cache, must-revalidate"},
+        # Transcode HEIC/HEIF to JPEG and TIFF to PNG - browsers cannot display
+        # these natively. For watermarked images, re-encode in the original
+        # format so the URL extension and Content-Type remain consistent.
+        if transcoded or apply_wm or needs_transpose:
+            try:
+                with handle:
+                    content, out_mime = derived_render(
+                        handle,
+                        fmt_lower,
+                        turn=needs_transpose,
+                        watermark=wm_bytes,
+                        cache_path=cache_path,
                     )
+                if strip:
+                    # A ValueError (a file that cannot be walked) falls to
+                    # this block's ``except Exception``: logged with the
+                    # picture id and answered 500, never sent unstripped.
+                    content = strip_shared_metadata(content, what)
+                return Response(
+                    content=content,
+                    media_type=out_mime,
+                    headers={
+                        "Cache-Control": "no-cache, must-revalidate",
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                )
             except Exception as exc:
                 logger.error(
                     "Failed to process shared picture id=%s: %s",
@@ -172,21 +185,18 @@ def create_router(server) -> APIRouter:
                     content="500 Internal Server Error", status_code=500
                 )
 
-        from email.utils import formatdate
-
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
-        response = FileResponse(file_path, media_type=media_type)
         try:
-            stat = os.stat(file_path)
-            etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
-            response.headers["ETag"] = etag
-            response.headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)
-            # Use no-cache so that token revocation takes effect on the next request.
-            # The ETag/Last-Modified headers still allow conditional GETs (304) so
-            # bandwidth is not wasted for unchanged files.
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
-        except OSError:
-            response.headers["Cache-Control"] = "no-cache"
+            response = shared_file_response(
+                handle,
+                media_type,
+                request,
+                (lambda data: strip_shared_metadata(data, what)) if strip else None,
+            )
+        except (OSError, ValueError) as exc:
+            logger.error("Refused shared picture id=%s: %s", pic_id, exc)
+            return HTMLResponse(content="500 Internal Server Error", status_code=500)
+        response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
     return router

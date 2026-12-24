@@ -12,6 +12,7 @@
 import { execFile } from 'node:child_process';
 import { posix, win32 } from 'node:path';
 import { promisify } from 'node:util';
+import { SAFE_PATH } from './pythonFlags';
 
 export const LIBRARY_UNAVAILABLE_PREFIX = 'PIXLSTASH_LIBRARY_UNAVAILABLE=';
 
@@ -161,7 +162,7 @@ async function runLibraryVerb(
 ): Promise<void> {
   // The packaged app puts no `pixlstash-cli` on PATH; `-m pixlstash.cli` is
   // the same entry point inside the bundled runtime (see LegacyIdentityPreparation).
-  const args = ['-m', 'pixlstash.cli', '--hub', hubPath, 'libraries', ...verb];
+  const args = [SAFE_PATH, '-m', 'pixlstash.cli', '--hub', hubPath, 'libraries', ...verb];
   try {
     await run(interpreter, args, { timeout: 30_000 });
   } catch (error) {
