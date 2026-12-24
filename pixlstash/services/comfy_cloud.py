@@ -79,6 +79,7 @@ _STORAGE_HEADER_RE = re.compile(
 _KEY_RE = re.compile(r"[!-~]{8,512}")
 
 _JOB_GOING = {"queued", "running", "canceling"}
+_JOB_ENDED = {"succeeded", "failed", "canceled", "expired"}
 
 _key_path: Optional[str] = None
 _key_lock = threading.Lock()
@@ -809,9 +810,12 @@ def history(job_id: str) -> tuple[dict, dict]:
 
 
 def going(job_id: str) -> bool:
-    """Whether the job has still to end; True when Cloud cannot be asked."""
+    """Whether the job has still to end; True when Cloud cannot be asked, and in
+    a state from a newer Cloud, as `history` has it."""
     try:
-        return _job(job_id).get("status") in _JOB_GOING
+        status = _job(job_id).get("status")
+        # No state at all is not one from a newer Cloud.
+        return isinstance(status, str) and bool(status) and status not in _JOB_ENDED
     except CloudRefused as exc:
         if exc.status == 404:
             return False

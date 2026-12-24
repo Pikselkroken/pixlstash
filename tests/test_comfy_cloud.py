@@ -291,6 +291,25 @@ def test_a_run_or_picture_without_a_usable_id_is_refused(
     assert KEY not in caplog.text + run.value.detail + picture.value.detail
 
 
+def test_a_run_in_a_state_not_known_here_is_still_waited_for(cloud, monkeypatch):
+    """A newer Cloud's state is not an ending: the run is billed and goes on."""
+    monkeypatch.setattr(comfy_cloud, "POLL_S", 0.01)
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = [
+        *[_job("paused")] * 6,
+        _job("succeeded", outputs=[_output("asset-1")]),
+    ]
+    images, _ = comfyui_service._wait_for_comfyui_outputs(
+        cloud.origin, "job-1", ["9"], timeout_s=0.0, poll_s=0.01
+    )
+    assert [image["subfolder"] for image in images] == ["asset-1"]
+
+
+@pytest.mark.parametrize("status", [*sorted(comfy_cloud._JOB_ENDED), None, [], ""])
+def test_an_ended_or_stateless_job_is_not_going(cloud, status):
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = _job(status)
+    assert comfy_cloud.going("job-1") is False
+
+
 def test_a_file_or_a_state_with_the_key_in_it_is_not_repeated(cloud, caplog):
     cloud.answers[("GET", "/api/v2/jobs/job-1")] = _job(f"new-{KEY}")
     assert comfy_cloud.history("job-1")[0] == {}
