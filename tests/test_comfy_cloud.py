@@ -268,6 +268,27 @@ def test_a_redirect_from_cloud_is_not_followed_with_the_key(cloud):
 # ── A run ────────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("job_id", [None, "", "../jobs", "a b", f"{KEY} "])
+def test_a_run_or_picture_without_a_usable_id_is_refused(
+    cloud, tmp_path, caplog, job_id
+):
+    """The run is billed, so it must not look as if it never started."""
+    source = tmp_path / "me.png"
+    source.write_bytes(PICTURE)
+    cloud.answers[("POST", "/api/v2/assets")] = (201, {"id": job_id})
+    cloud.answers[("POST", "/api/v2/jobs")] = (201, {"id": job_id})
+
+    with pytest.raises(HTTPException) as picture:
+        comfyui_service._upload_image_to_comfyui(cloud.origin, str(source))
+    with pytest.raises(HTTPException) as run:
+        comfyui_service._submit_comfyui_prompt(cloud.origin, GRAPH)
+
+    assert picture.value.status_code == run.value.status_code == 502
+    assert "started the run but did not name it" in run.value.detail
+    assert "unusable id" in caplog.text
+    assert KEY not in caplog.text + run.value.detail + picture.value.detail
+
+
 def test_a_run_uploads_submits_waits_and_collects(cloud, tmp_path):
     source = tmp_path / "me.png"
     source.write_bytes(PICTURE)

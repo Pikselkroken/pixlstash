@@ -651,7 +651,11 @@ def upload(file_path: str, name: str, mime_type: str) -> str:
         raise _as_http(exc) from exc
     asset_id = str(answer.get("id") or "")
     if not _ID_RE.fullmatch(asset_id):
-        logger.warning("Comfy Cloud named an uploaded picture %r", asset_id[:80])
+        logger.warning(
+            "Comfy Cloud named an uploaded picture with an unusable id of %d "
+            "characters",
+            len(asset_id),
+        )
         raise HTTPException(
             status_code=502, detail="Comfy Cloud took the picture but did not name it."
         )
@@ -694,8 +698,22 @@ def submit(graph: dict) -> dict:
         )
     except CloudRefused as exc:
         raise _as_http(exc) from exc
-    job_id = job.get("id")
-    return {"prompt_id": job_id if _ID_RE.fullmatch(str(job_id or "")) else None}
+    job_id = str(job.get("id") or "")
+    if not _ID_RE.fullmatch(job_id):
+        # Not quoted: these are Cloud's own words and could hold the key.
+        logger.warning(
+            "Comfy Cloud started a run under an unusable id of %d characters, "
+            "so its pictures cannot be fetched",
+            len(job_id),
+        )
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Comfy Cloud started the run but did not name it, so PixlStash "
+                "cannot follow it. Look for it on the Comfy Cloud page."
+            ),
+        )
+    return {"prompt_id": job_id}
 
 
 def _job(job_id: str) -> dict:
