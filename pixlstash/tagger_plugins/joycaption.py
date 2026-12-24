@@ -1012,9 +1012,9 @@ class JoyCaptionPlugin(TaggerPlugin):
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self.service.generate_caption(image, desc_prompt, parameters)
                 logger.debug(
-                    "[JoyCaption] Described %s → %s",
+                    "[JoyCaption] Described %s → %d characters",
                     path_str,
-                    repr(caption[:80]) if caption else None,
+                    len(caption or ""),
                 )
                 results[path_str] = caption
             except Exception as exc:

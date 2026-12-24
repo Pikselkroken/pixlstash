@@ -202,6 +202,10 @@ export function useGridDragDrop(
     // a scrap of text; saying "not supported" there sent the owner hunting a
     // regression in the importer.
     const carriedFiles = isFileDrag(e.dataTransfer);
+    // Read now too: the view can change, or the grid close, during the walk.
+    const importer = imageImporterRef.value;
+    const projectId = projectStore.selectedProjectId ?? null;
+    const target = resolveImportTarget(selectionStore);
     const files = await extractSupportedImportFilesFromDataTransfer(
       e.dataTransfer,
       {
@@ -223,15 +227,15 @@ export function useGridDragDrop(
 
     dragSource.value = null;
     // Trigger import directly in ImageGrid
-    if (imageImporterRef.value && pictures.length) {
+    if (importer && pictures.length) {
       // `startImport` reads `setId` / `characterId` and nothing else. This
       // used to pass `selectedCharacterId` (plus the two sentinel ids), none of
       // which it looks at, so a drop into a character or set view was filed
       // nowhere despite the comment above claiming it threaded the context.
-      imageImporterRef.value.startImport(pictures, {
+      importer.startImport(pictures, {
         backendUrl: props.backendUrl,
-        projectId: projectStore.selectedProjectId ?? null,
-        ...resolveImportTarget(selectionStore),
+        projectId,
+        ...target,
       });
     }
   }
