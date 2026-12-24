@@ -1605,13 +1605,12 @@ def picture_file_is_gone(
     )
 
 
-def _reference_original_is_the_row_file(
-    file_path: str, pixel_sha: Optional[str]
-) -> bool:
+def file_is_the_row_picture(file_path: str, pixel_sha: Optional[str]) -> bool:
     """Whether the file at *file_path* has the content its picture row recorded.
 
     A reference-folder original is the owner's file in a folder PixlStash only
-    indexes, so a row can name a file that is not the picture it stands for. The
+    indexes, so a row can name a file that is not the picture it stands for. So
+    can the row of a snapshot, whose path another file may have by now. The
     row's ``pixel_sha`` is :meth:`ImageUtils.calculate_hash_from_file_path`, the
     same cheap sampled digest the scan wrote, so checking it reads only a few
     chunks of a large file. A row with no hash proves nothing and answers False.
@@ -1622,7 +1621,7 @@ def _reference_original_is_the_row_file(
         return ImageUtils.calculate_hash_from_file_path(file_path) == pixel_sha
     except (OSError, ValueError) as exc:
         logger.warning(
-            "Delete-forever: could not hash %s to check it against its picture row: %s",
+            "Could not hash %s to check it against its picture row: %s",
             file_path,
             exc,
         )
@@ -1699,7 +1698,7 @@ def remove_picture_files(
             file_path
             and os.path.isfile(file_path)
             and not path_is_within(file_path, image_root)
-            and not _reference_original_is_the_row_file(file_path, pixel_sha)
+            and not file_is_the_row_picture(file_path, pixel_sha)
         ):
             logger.error(
                 "Delete-forever: keeping the file for picture id=%s at %s. It is a "

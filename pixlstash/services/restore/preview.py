@@ -96,6 +96,7 @@ class PreviewMixin:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
                 self._follow_live_files(upgraded_snapshot)
+                self._merge_readded_folders(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
                     self._compute_full_preview(
                         snap_session, preview, vault_root, snapshot_id
