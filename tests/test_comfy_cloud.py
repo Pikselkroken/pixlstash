@@ -913,3 +913,10 @@ def test_why_cloud_would_not_add_it_is_said_but_never_the_key(cloud, lora, said,
     assert ended["status"] == "failed"
     assert (said in ended["error"]) is shown
     assert KEY not in ended["error"]
+
+
+def test_the_wait_for_a_file_asks_as_the_account_that_sent_it(cloud, lora):
+    comfy_cloud.store_key("test-another-account")
+    comfy_cloud.take_in_model("up-1", "a.safetensors", "loras", KEY, lambda: False)
+    assert len(cloud.asked) == 4
+    assert {a.headers["x-api-key"] for a in cloud.asked} == {KEY}
