@@ -14,12 +14,14 @@ from sqlmodel import Session, delete, select, text
 from pixlstash.database import (
     OCR_TEXT_MATCH_WEIGHT,
     SEARCH_MATCH_FLOORS,
+    description_text_match,
     ocr_query_terms,
     ocr_text_match,
     ocr_word_matches,
 )
 from pixlstash.db_models import Picture, Tag
 from pixlstash.db_models.quality import Quality
+from pixlstash.db_models.tag import make_description_sentinel
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.server import Server
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS
@@ -102,6 +104,34 @@ def test_every_query_word_must_appear():
     assert ocr_text_match(MENU, "espresso coffee") == 1.0
     assert ocr_text_match(None, "coffee") == 0.0
     assert ocr_text_match("", "coffee") == 0.0
+
+
+def test_a_description_matches_on_its_exact_words():
+    caption = "A male lion lying on dry grass in the savanna."
+    assert description_text_match(caption, "savanna") == 1.0
+    assert description_text_match(caption, "lion on the grass") == 1.0
+    assert description_text_match(caption, "lion beach") == 0.0
+    # No edits: a caption has no misread letters to forgive.
+    assert description_text_match("A bench in a park.", "beach") == 0.0
+    assert description_text_match(caption, "savannas") == 0.0
+    assert (
+        description_text_match(make_description_sentinel("joycaption"), "joycaption")
+        == 0.0
+    )
+    assert description_text_match(None, "lion") == 0.0
+
+
+@pytest.mark.parametrize("query", ["the", "in", "on the", "of a", "!"])
+def test_a_query_of_common_words_matches_no_description(query):
+    caption = "A male lion lying on top of the dry grass in a savanna."
+    assert description_text_match(caption, query) == 0.0
+
+
+def test_a_description_word_matches_in_either_unicode_form():
+    composed, decomposed = "caf\u00e9", "cafe\u0301"
+    assert description_text_match(f"A small {decomposed}.", composed) == 1.0
+    assert description_text_match(f"A small {composed}.", decomposed) == 1.0
+    assert description_text_match("A sign that says STRASSE.", "stra\u00dfe") == 1.0
 
 
 @pytest.mark.parametrize("query", MUST_NOT_MATCH)
@@ -358,6 +388,70 @@ def test_search_does_not_return_text_heavy_pictures_for_unrelated_queries(
     assert not any(row["text_match"] for row in rows.values())
 
 
+@pytest.mark.parametrize(
+    ("tag", "query"),
+    [("x-ray", "x-ray"), ("it's", "it's"), ("🐱", "🐱"), ("x-ray", "(x-ray),")],
+)
+def test_search_finds_a_tag_typed_as_it_is_written(
+    server, client, pictures, tag, query
+):
+    """Tags are compared whole, so the query words must keep their punctuation.
+
+    Split on punctuation, "x-ray" became "x" and "ray", "it's" became "it"
+    and "s", and an emoji became no word at all, so none matched its own tag.
+    Punctuation around a word, as in "(x-ray),", is not part of it.
+    """
+
+    def add_tag(session: Session):
+        session.add(Tag(picture_id=pictures["photo"], tag=tag))
+        session.commit()
+
+    server.vault.db.run_task(add_tag)
+
+    response = client.get("/pictures/search", params={"query": query})
+
+    assert response.status_code == 200, response.text
+    assert pictures["photo"] in {row["id"] for row in response.json()}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "woman,beach",
+        "woman;beach",
+        "woman/beach",
+        "woman, beach",
+        "woman\uff0cbeach",  # full-width comma
+        "woman\u3001beach",  # ideographic comma
+        "woman\uff1bbeach",  # full-width semicolon
+        "woman\u060cbeach",  # Arabic comma
+    ],
+)
+def test_search_splits_words_joined_by_a_comma_semicolon_or_slash(
+    server, client, pictures, query
+):
+    """A comma, semicolon or slash between two words separates them.
+
+    Kept as one word, "woman,beach" is too far from both "woman" and "beach"
+    for the tag match to find a picture tagged with the two. The same holds
+    for the commas and semicolons of other scripts.
+    """
+
+    def add_tags(session: Session):
+        session.add_all(
+            Tag(picture_id=pictures["photo"], tag=tag)
+            for tag in ("woman", "beach", "sunset", "sand", "sea", "summer")
+        )
+        session.commit()
+
+    server.vault.db.run_task(add_tags)
+
+    response = client.get("/pictures/search", params={"query": query})
+
+    assert response.status_code == 200, response.text
+    assert pictures["photo"] in {row["id"] for row in response.json()}
+
+
 @pytest.fixture(scope="module")
 def engine():
     """The real CLIP and SBERT models, on the CPU."""
@@ -467,6 +561,10 @@ def described(server, pictures, engine, monkeypatch):
         ("clementine", {"clementine"}),
         # By its tag: the prompt takes the text cosine from 0.39 to 0.13.
         ("graffiti", {"clementine"}),
+        # By one word of the caption that its embedding does not carry.
+        ("savanna", {"lion"}),
+        ("fins", {"whale"}),
+        ("leaning", {"clementine"}),
         ("blorptastic wuzzle", set()),
         ("submarine", set()),
     ],
