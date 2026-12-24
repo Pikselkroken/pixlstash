@@ -22,6 +22,7 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[dict[str, Any]], None]
+NoticeCallback = Callable[[dict[str, Any]], None]
 
 # Container/codec pairs tried in order when opening the output writer. Which of
 # these OpenCV can actually open depends on how the local build was compiled, so
@@ -101,6 +102,12 @@ class ImagePlugin(ABC):
             ``"rgba"`` hands ``run`` an RGBA image when the source has
             transparency, for a plugin that moves pixels (crop, scale,
             rotate) and so must carry the alpha itself.
+        reports_notices: Whether ``run`` and ``run_video`` take a
+            ``notice_callback`` keyword. A notice is for a run that worked but
+            left something out, such as the sound of a video: the person is
+            told, and the output still counts as a success. Report one with
+            ``self.report_notice``. False (the default) leaves the call
+            exactly as it was.
     """
 
     name: str = ""
@@ -117,6 +124,7 @@ class ImagePlugin(ABC):
     needs_picture_context: bool = False
     keeps_faces: bool = False
     transparency: str = ""
+    reports_notices: bool = False
 
     def plugin_schema(self) -> dict[str, Any]:
         """Return the JSON-serialisable metadata dict for this plugin.
@@ -342,6 +350,35 @@ class ImagePlugin(ABC):
         if details:
             payload["details"] = details
         error_callback(payload)
+
+    def report_notice(
+        self,
+        notice_callback: NoticeCallback | None,
+        *,
+        message: str,
+        index: int | None = None,
+    ) -> None:
+        """Tell the person about something a successful run left out.
+
+        Unlike ``report_error``, a notice does not mark the output as failed:
+        the output is kept and counts as done. Write *message* as a plain
+        sentence the person reads as it is, for example "No ffmpeg on this
+        install, so the filtered video has no sound." The same message is
+        shown once per run, however many times it is reported.
+
+        Does nothing if ``notice_callback`` is ``None``.
+
+        Args:
+            notice_callback: Callback to invoke, or ``None``.
+            message: The sentence shown to the person.
+            index: Zero-based index of the image it is about, if it is about one.
+        """
+        if notice_callback is None:
+            return
+        payload: dict[str, Any] = {"plugin": self.name, "message": message}
+        if index is not None:
+            payload["index"] = index
+        notice_callback(payload)
 
     def transform_video(
         self,

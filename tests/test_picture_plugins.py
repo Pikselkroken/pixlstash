@@ -819,6 +819,165 @@ def test_two_edits_of_one_picture_at_once_keep_both_files(monkeypatch, import_ed
             ]
 
 
+def test_an_edit_the_reference_scan_indexed_first_is_one_picture(monkeypatch):
+    """A reference folder's scan indexes a new file at once, so it can index
+    an edit written beside its original before the edit's row is saved.
+    Wrong if the save adds a second picture for the same file."""
+    from pixlstash.db_models import Picture, ReferenceFolder
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            folder_dir = os.path.join(temp_dir, "refs")
+            os.makedirs(folder_dir)
+            path = os.path.join(folder_dir, "photo.png")
+            with open(path, "wb") as f:
+                f.write(_make_png_bytes((90, 60, 30)))
+
+            def add_source(session: Session) -> int:
+                folder = ReferenceFolder(folder=folder_dir, label="refs")
+                session.add(folder)
+                session.commit()
+                pic = Picture(
+                    file_path=path,
+                    reference_folder_id=folder.id,
+                    pixel_sha=ImageUtils.calculate_hash_from_file_path(path),
+                    format="PNG",
+                    original_file_name="photo.png",
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+            real_create = ImageUtils.create_picture_from_bytes
+
+            def the_scan_indexes_the_edit_once_written(*args, **kwargs):
+                edit = real_create(*args, **kwargs)
+
+                def index_as_the_scan_does(session: Session) -> None:
+                    session.add(
+                        Picture(
+                            file_path=edit.file_path,
+                            reference_folder_id=source.reference_folder_id,
+                            pixel_sha=edit.pixel_sha,
+                            format=edit.format,
+                            width=edit.width,
+                            height=edit.height,
+                            size_bytes=edit.size_bytes,
+                            original_file_name=os.path.basename(edit.file_path),
+                        )
+                    )
+                    session.commit()
+
+                server.vault.db.run_task(index_as_the_scan_does)
+                return edit
+
+            monkeypatch.setattr(
+                ImageUtils,
+                "create_picture_from_bytes",
+                staticmethod(the_scan_indexes_the_edit_once_written),
+            )
+            _plugin_edit(server, source, _make_png_bytes((200, 0, 0)))
+            edit_paths = server.vault.db.run_task(
+                lambda session: session.exec(
+                    select(Picture.file_path).where(Picture.id != source_id)
+                ).all()
+            )
+
+    assert [os.path.basename(p) for p in edit_paths] == ["photo_edit1.png"]
+
+
+def test_an_edit_that_reuses_a_deleted_files_name_is_a_new_picture():
+    """The owner deleted two earlier edits by hand, and the folder has not been
+    rescanned, so their rows still name ``photo_edit1`` and ``photo_edit2``.
+    Wrong if an edit written under one of those names takes the old row: its
+    tags and score belong to another picture, and a row in the Scrapheap would
+    hide the edit."""
+    from pixlstash.db_models import Picture, ReferenceFolder, Tag
+
+    first = _make_png_bytes((200, 0, 0))
+    second = _make_png_bytes((0, 0, 200))
+
+    def old_row(folder_dir: str, folder_id: int, name: str, data: bytes, **columns):
+        return Picture(
+            file_path=os.path.join(folder_dir, name),
+            reference_folder_id=folder_id,
+            pixel_sha=ImageUtils.calculate_hash_from_bytes(data),
+            size_bytes=len(data),
+            format="PNG",
+            original_file_name=name,
+            score=5,
+            **columns,
+        )
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            folder_dir = os.path.join(temp_dir, "refs")
+            os.makedirs(folder_dir)
+            path = os.path.join(folder_dir, "photo.png")
+            photo = _make_png_bytes((90, 60, 30))
+            with open(path, "wb") as f:
+                f.write(photo)
+
+            def add_rows(session: Session) -> tuple[int, list[int]]:
+                folder = ReferenceFolder(folder=folder_dir, label="refs")
+                session.add(folder)
+                session.flush()
+                source = old_row(folder_dir, folder.id, "photo.png", photo)
+                old = [
+                    old_row(
+                        folder_dir,
+                        folder.id,
+                        "photo_edit1.png",
+                        _make_png_bytes((1, 2, 3)),
+                    ),
+                    # The same bytes as the second edit, but in the Scrapheap.
+                    old_row(
+                        folder_dir, folder.id, "photo_edit2.png", second, deleted=True
+                    ),
+                ]
+                session.add_all([source, *old])
+                session.flush()
+                session.add_all(Tag(picture_id=row.id, tag="old") for row in old)
+                session.commit()
+                return source.id, [row.id for row in old]
+
+            source_id, old_ids = server.vault.db.run_task(add_rows)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+            new_ids = [
+                picture_id
+                for data in (first, second)
+                for picture_id in _plugin_edit(server, source, data)
+            ]
+
+            def read(session: Session) -> list[tuple]:
+                rows = [session.get(Picture, pid) for pid in new_ids]
+                return [
+                    (
+                        os.path.basename(row.file_path),
+                        row.deleted,
+                        row.score,
+                        [tag.tag for tag in row.tags if tag.tag == "old"],
+                    )
+                    for row in rows
+                ]
+
+            stored = server.vault.db.run_task(read)
+
+    assert not set(new_ids) & set(old_ids)
+    assert stored == [
+        ("photo_edit1.png", False, None, []),
+        ("photo_edit2.png", False, None, []),
+    ]
+
+
 def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
     """With no captions in the request each picture's stored description is
     its caption, and a description that is only pending holds PixlStash's
@@ -884,6 +1043,79 @@ def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
             )
 
     assert seen == [["", "a red square"], ["", "a blue square"]]
+
+
+def test_a_run_that_leaves_something_out_returns_each_notice_once(monkeypatch):
+    """A notice is for a run that worked: it comes back in ``notices``, once
+    per run however often it is reported, and never as an error. A plugin
+    that does not opt in is called without the keyword."""
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    still = Image.new("RGB", (8, 8), (10, 20, 30))
+    loaded = [
+        (SimpleNamespace(id=1, description=""), still, "MP4", "/home/me/clip-a.mp4"),
+        (SimpleNamespace(id=2, description=""), still, "MP4", "/home/me/clip-b.mp4"),
+        (SimpleNamespace(id=3, description=""), still, "PNG", "/home/me/still.png"),
+    ]
+    monkeypatch.setattr(service, "_load_input_images", lambda _server, _ids: loaded)
+    no_sound = "No ffmpeg on this install, so the filtered video has no sound."
+
+    class DropsTheSound(ImagePlugin):
+        name = "test-drops-the-sound"
+        supports_videos = True
+        reports_notices = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, notice_callback=None, **_):
+            self.report_notice(notice_callback, message="Kept the colours.", index=0)
+            notice_callback("not a notice")
+            notice_callback({"message": "  ", "details": object()})
+            return [image.copy() for image in images]
+
+        def run_video(self, source_path, parameters=None, notice_callback=None, **_):
+            self.report_notice(notice_callback, message=no_sound)
+            return still.copy()
+
+    class Quiet(ImagePlugin):
+        name = "test-quiet"
+        supports_videos = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(
+            self,
+            images,
+            parameters=None,
+            progress_callback=None,
+            error_callback=None,
+            captions=None,
+        ):
+            return [image.copy() for image in images]
+
+        def run_video(
+            self,
+            source_path,
+            parameters=None,
+            progress_callback=None,
+            error_callback=None,
+        ):
+            return still.copy()
+
+    result = service.apply_plugin_to_pictures(None, DropsTheSound(), [1, 2, 3], {})
+    assert result["notices"] == [
+        {"plugin": "test-drops-the-sound", "message": no_sound, "index": 0},
+        # The still is the third picture: its index counts the run, not run()'s batch.
+        {"plugin": "test-drops-the-sound", "message": "Kept the colours.", "index": 2},
+    ]
+    assert result["errors"] == []
+    assert result["output_picture_ids"] == [1, 2, 3]
+
+    quiet = service.apply_plugin_to_pictures(None, Quiet(), [1, 2, 3], {})
+    assert quiet["notices"] == []
 
 
 def test_a_transparent_plugin_output_is_stored_as_a_png_with_its_alpha():
@@ -1470,6 +1702,38 @@ def test_progress_counts_an_animation_as_one_picture(monkeypatch, tmp_path):
     steps = [(event["current"], event["total"]) for event in result["progress"]]
     assert steps == [(1, 4), (2, 4), (3, 4), (4, 4)]
     assert [event["progress"] for event in result["progress"]] == [25, 50, 75, 100]
+
+
+def test_a_notice_about_an_animation_names_its_picture(monkeypatch, tmp_path):
+    """The plugin counts frames; the notice counts the pictures of the run."""
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    class DropsTheProfile(ImagePlugin):
+        name = "test-drops-the-profile"
+        supports_animation = True
+        reports_notices = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, notice_callback=None, **_):
+            self.report_notice(
+                notice_callback, message=f"{len(images)} images.", index=0
+            )
+            return [image.convert("RGB").rotate(180) for image in images]
+
+    still, moving = str(tmp_path / "a.png"), str(tmp_path / "b.gif")
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(still)
+    _write_animation(moving, "GIF")
+
+    result, _entries = _run_on_files(
+        monkeypatch, DropsTheProfile(), [still, moving], {}
+    )
+
+    assert result["notices"] == [
+        {"plugin": "test-drops-the-profile", "message": "3 images.", "index": 1},
+        {"plugin": "test-drops-the-profile", "message": "1 images.", "index": 0},
+    ]
 
 
 def test_encoded_plugin_output_is_returned_untouched():

@@ -1349,6 +1349,7 @@ import {
   onUnmounted,
   toRaw,
 } from "vue";
+import { storeToRefs } from "pinia";
 import { useRoute, useRouter } from "vue-router";
 import {
   colourFilterParams,
@@ -1614,7 +1615,6 @@ const userPrefsStore = useUserPrefsStore();
 const emit = defineEmits([
   "update:lightbox-open",
   "refresh-sidebar",
-  "clear-search",
   "reset-to-all",
   "search-all",
   "update:stack-stats",
@@ -1776,8 +1776,15 @@ const lightboxCtxLockReason = computed(() =>
     ? lockedSetsStore.lockReason(lightboxCtxImage.value.id)
     : null,
 );
-const reverseImageSearchPictureIds = ref([]);
-const faceLikenessSearchFaceId = ref(null);
+// The searches that stand in for the view live in the search store (#4271), so
+// a control outside the grid can end them. The view watcher reloads the grid
+// whenever they change.
+const {
+  imageSearchPictureIds: reverseImageSearchPictureIds,
+  faceSearchFaceId: faceLikenessSearchFaceId,
+  suggestPerson: suggestPersonSubject,
+  suggestSet: suggestSetSubject,
+} = storeToRefs(searchStore);
 // ── "Suggest more pictures of <person>" (#636) ────────────────────────────────
 // The person whose reference faces are the active query. Distinct from
 // `selectionStore.selectedCharacter`: this search deliberately runs across the whole
@@ -1795,6 +1802,7 @@ const FACE_SEARCH_MAX_THRESHOLD = 0.95;
 // must clear the cut; it starts at 1, which is the behaviour the backend's
 // `combine=max` gives on its own, so it only ever tightens.
 const faceSuggest = suggestSearch({
+  subject: suggestPersonSubject,
   key: "characterId",
   threshold: FACE_SEARCH_DEFAULT_THRESHOLD,
   minFloor: 1,
@@ -1827,6 +1835,7 @@ const SET_SUGGEST_MAX_THRESHOLD = 1;
 // members to their centroid) by the fetch. The second knob is the signature
 // tags a suggestion must carry: zero, off until reached for.
 const setSuggest = suggestSearch({
+  subject: suggestSetSubject,
   key: "setId",
   threshold: null,
   minFloor: 0,
@@ -2187,6 +2196,13 @@ async function runPluginWithParameters(
         // then wear a count badge that contradicts it.
         { key: `plugin-run-duplicate:${pluginName}` },
       );
+    }
+    // A run that worked but left something out, such as a video's sound. The
+    // server sends each sentence once per run; the key coalesces a repeat run.
+    for (const notice of Array.isArray(res?.notices) ? res.notices : []) {
+      const text = String(notice?.message || "").trim();
+      if (!text) continue;
+      noticeStore.info(text, { key: `plugin-run-notice:${pluginName}:${text}` });
     }
     if (createdIds.length) {
       const newIds = createdIds
@@ -3707,6 +3723,11 @@ function pauseVideo(id) {
 // ============================================================
 // GROUP / SET MEMBERSHIP
 // ============================================================
+// A restore the server carried out, after which the grid failed to update.
+// The desktop app has no reload key, so the way out is another view.
+const RESTORED_BUT_GRID_STALE =
+  "Restored, but the grid didn't update. Open another view and come back to see the change.";
+
 async function removeFromGroup() {
   if (!selectedImageIds.value.length && !selectedFaceIds.value.length) return;
   const faceIds = selectedFaceIds.value
@@ -3718,28 +3739,42 @@ async function removeFromGroup() {
       clearFaceSelection();
       return;
     }
-    restoreScrapheap(pictureIds)
-      .catch((err) => {
-        console.error("Failed to restore pictures from the scrapheap", err);
-        noticeStore.error(
-          `Couldn't restore those pictures. ${errorDetail(err)}`,
-          { key: "scrapheap-restore-selection" },
-        );
-      })
-      .finally(() => {
-        allGridImages.value = allGridImages.value.filter(
-          (img) => !pictureIds.includes(img.id),
-        );
-        selectedImageIds.value = [];
-        clearFaceSelection();
-        lastSelectedImageId.value = null;
-        fetchAllGridImages().then(() => {
-          loadedRanges.value = [];
-          updateVisibleThumbnails();
-          emit("refresh-sidebar");
-        });
+    // A failed restore keeps the tiles and the selection, so the pictures
+    // stay where the person can try again.
+    try {
+      await restoreScrapheap(pictureIds);
+    } catch (err) {
+      console.error("Failed to restore pictures from the scrapheap", err);
+      noticeStore.error(
+        `Couldn't restore those pictures. ${errorDetail(err)}`,
+        { key: "scrapheap-restore-selection" },
+      );
+      return;
+    }
+    // The pictures are restored from here on: a fault in the grid's own
+    // update must not report the restore as failed.
+    try {
+      allGridImages.value = allGridImages.value.filter(
+        (img) => !pictureIds.includes(img.id),
+      );
+      selectedImageIds.value = [];
+      clearFaceSelection();
+      lastSelectedImageId.value = null;
+      fetchAllGridImages().then(() => {
+        loadedRanges.value = [];
         updateVisibleThumbnails();
+        emit("refresh-sidebar");
       });
+      updateVisibleThumbnails();
+    } catch (err) {
+      console.error(
+        `The grid did not update after restoring pictures ${pictureIds.join(", ")} from the scrapheap`,
+        err,
+      );
+      noticeStore.warning(RESTORED_BUT_GRID_STALE, {
+        key: "scrapheap-restore-selection",
+      });
+    }
     return;
   }
   // Remove from character
@@ -3800,6 +3835,9 @@ async function removeFromGroup() {
       clearFaceSelection();
       return;
     }
+
+    // Read once: another set can be opened while the stacks below are read.
+    const setId = selectionStore.selectedSet;
 
     // Build a fast lookup of id → grid image for stack info.
     const imageById = new Map(
@@ -3867,25 +3905,28 @@ async function removeFromGroup() {
     }
 
     try {
-      // Remove from picture set (all affected IDs in parallel).
-      await Promise.all(
-        [...idsToRemoveFromSet].map((id) =>
-          removePictureFromSet(selectionStore.selectedSet, id).catch((err) => {
-            // Expected when the picture was not in the set (the selection can
-            // span sets); log rather than drop it so a real failure is visible.
-            console.debug(
-              `Could not remove picture ${id} from set ${selectionStore.selectedSet}`,
-              err,
-            );
-          }),
-        ),
+      // Remove from picture set (all affected IDs in parallel). A refusal waits
+      // for the others, so the refresh below reads what the server ended with.
+      const removalIds = [...idsToRemoveFromSet];
+      const removals = await Promise.allSettled(
+        removalIds.map((id) => removePictureFromSet(setId, id)),
+      );
+      const refused = removals.find((r) => r.status === "rejected");
+      const left = new Set(
+        removalIds
+          .filter((_, i) => removals[i].status === "fulfilled")
+          .map(String),
       );
 
-      // For expanded stacks: also remove the selected picture(s) from the
-      // stack itself so they become standalone images.
-      if (stackRemovalsForExpanded.size) {
+      // For expanded stacks: also remove the selected picture(s) that left the
+      // set from the stack itself, so they become standalone images. A refusal
+      // of another picture does not keep these in their stack.
+      const unstacks = [...stackRemovalsForExpanded.entries()]
+        .map(([stackId, ids]) => [stackId, ids.filter((id) => left.has(String(id)))])
+        .filter(([, ids]) => ids.length);
+      if (unstacks.length) {
         await Promise.all(
-          [...stackRemovalsForExpanded.entries()].map(([stackId, ids]) =>
+          unstacks.map(([stackId, ids]) =>
             removeStackMembers(stackId, ids).catch(
               (err) => {
                 console.error("Failed to remove from stack:", err);
@@ -3908,10 +3949,10 @@ async function removeFromGroup() {
       }
 
       // Optimistic grid update: remove everything that left the set.
-      const removedSet = new Set([...idsToRemoveFromSet].map(String));
       allGridImages.value = allGridImages.value.filter(
-        (img) => !removedSet.has(String(img?.id)),
+        (img) => !left.has(String(img?.id)),
       );
+      if (refused) throw refused.reason;
     } catch (err) {
       console.error("Failed to remove pictures from set", err);
       noticeStore.error(
@@ -4571,7 +4612,7 @@ async function deleteSelected(
     // did. The own-origin `removed` echo of this same delete is suppressed by
     // the realtime decision table, so nothing else races to drop them.
     if (!operationStore.markGhosted(removedIds)) {
-      removeImagesById(removedIds);
+      removeImagesById(removedIds, { leftLibrary: true });
     }
     // Overlay path: don't touch the grid selection. removeImagesById already
     // drops any deleted id from it (a no-op when the overlay picture wasn't
@@ -4633,7 +4674,7 @@ async function deleteSelected(
     // for the actual state. Drop the confirmed ones at once, selection too,
     // rather than waiting for the re-read, which leaves the selection alone.
     const confirmedIds = moveTo ? movedIds : deletedIds;
-    removeImagesById([...confirmedIds]);
+    removeImagesById([...confirmedIds], { leftLibrary: true });
     if (confirmedIds.has(String(lastSelectedImageId.value))) {
       lastSelectedImageId.value = null;
     }
@@ -4736,7 +4777,7 @@ async function runKeepCoverOnly() {
     // grid closes the gap. `markGhosted` declines in a read-only session, where
     // there is no undo window at all.
     if (movedIds.length && !operationStore.markGhosted(movedIds)) {
-      removeImagesById(movedIds);
+      removeImagesById(movedIds, { leftLibrary: true });
     }
     selectedImageIds.value = [];
     lastSelectedImageId.value = null;
@@ -6128,6 +6169,18 @@ async function confirmRestoreScrapheap() {
   scrapheapRestoring.value = true;
   try {
     await restoreScrapheap(undefined);
+  } catch (e) {
+    console.error("Failed to restore the scrapheap", e);
+    noticeStore.error(`Couldn't restore the scrapheap. ${errorDetail(e)}`, {
+      key: "scrapheap-restore-all",
+    });
+    return;
+  } finally {
+    scrapheapRestoring.value = false;
+  }
+  // The pictures are restored from here on: a fault in the grid's own update
+  // must not report the restore as failed.
+  try {
     allGridImages.value = [];
     selectedImageIds.value = [];
     selectedFaceIds.value = [];
@@ -6138,12 +6191,10 @@ async function confirmRestoreScrapheap() {
       updateVisibleThumbnails();
     });
   } catch (e) {
-    console.error("Failed to restore the scrapheap", e);
-    noticeStore.error(`Couldn't restore the scrapheap. ${errorDetail(e)}`, {
+    console.error("The grid did not update after restoring the scrapheap", e);
+    noticeStore.warning(RESTORED_BUT_GRID_STALE, {
       key: "scrapheap-restore-all",
     });
-  } finally {
-    scrapheapRestoring.value = false;
   }
 }
 
@@ -6933,6 +6984,7 @@ const detachedLightbox = useDetachedLightbox({
 /** A search display 2's Lightbox asked for: its results belong in this grid. */
 function runDisplay2GridAction(action, id) {
   if (id == null) return;
+  const before = buildGridFetchKey();
   if (action === "reverse-image-search") {
     faceLikenessSearchFaceId.value = null;
     reverseImageSearchPictureIds.value = [id];
@@ -6943,7 +6995,8 @@ function runDisplay2GridAction(action, id) {
     console.warn("[lightbox-window] unknown grid action", action);
     return;
   }
-  emit("clear-search", "");
+  searchStore.clearTextSearch();
+  reloadIfSearchUnchanged(before);
 }
 const lightboxInitialExpandedStackIds = ref([]);
 // Set to true when a tag edit in the lightbox was deferred (applyTagFilter on). Triggers a filtered grid refetch once the lightbox closes.
@@ -7167,6 +7220,7 @@ const {
   totalAllPicturesCountLoaded,
   totalCurrentCategoryCount,
   gridReady,
+  lastFetchKey,
   lastFetchError,
   lastFetchSuccess,
   loadFoldsStacks,
@@ -7424,6 +7478,7 @@ const {
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
   reloadStackMembers,
+  rereadHeldStacks,
   refreshExpandedStacksAfterFetch,
   loadExpandedStacksInView,
   expandAllStacks,
@@ -7597,6 +7652,7 @@ const {
   debouncedFetchAllGridImages,
   fetchImageInfo,
   rebuildGridImagesFromLastFetch,
+  rereadHeldStacks,
   triggerNewImageHighlight,
   updateVisibleThumbnails,
   removeImagesById,
@@ -8046,16 +8102,21 @@ function closeLightbox(returnToOrigin = true) {
     preserveScrollOnNextFetch.value = true;
     debouncedFetchAllGridImages();
   }
-  if (returnToOrigin) selectAndRevealPicture(lastShown);
+  // The lightbox's element, and the control in it that had focus, go with
+  // it, and the browser drops focus to <body>. It comes back to the grid: the
+  // revealed tile once it is in the render window, or else the cursor's tile.
+  const revealed = returnToOrigin && selectAndRevealPicture(lastShown);
+  if (!revealed) void focusGridIfDropped(cursorIdx.value);
 }
 
 /**
  * Back on the grid with the picture the lightbox ended on selected and in
  * view (#2163): the reader walked to it, so it is where they are. A member of
- * a stack folded here is shown by its stack's card.
+ * a stack folded here is shown by its stack's card, and its tile takes the
+ * focus the closed lightbox dropped. True when a card was found.
  */
 function selectAndRevealPicture(picture) {
-  if (picture?.id == null) return;
+  if (picture?.id == null) return false;
   const list = rawRows(allGridImages.value);
   let idx = list.findIndex((img) => String(img?.id) === String(picture.id));
   const stackId = getPictureStackId(picture);
@@ -8063,7 +8124,7 @@ function selectAndRevealPicture(picture) {
     idx = list.findIndex((img) => getPictureStackId(img) === stackId);
   }
   const card = list[idx];
-  if (!card?.id || isImageGhosted(card)) return;
+  if (!card?.id || isImageGhosted(card)) return false;
   selectedImageIds.value = [card.id];
   lastSelectedImageId.value = card.id;
   cursorIdx.value = idx;
@@ -8072,7 +8133,31 @@ function selectAndRevealPicture(picture) {
     // Move the render window and its thumbnail fetch now, rather than after
     // the scroll handler's debounce shows a screenful of blank tiles.
     recalculateVisibleRange();
+    // After the window moves, so the tile is rendered by the time it is asked.
+    void focusGridIfDropped(idx);
   });
+  return true;
+}
+
+/**
+ * Focus the tile at `index`, or the grid's tab stop when that tile is not
+ * rendered, but only when focus has nowhere else to be: on <body>, or on
+ * another tile of this grid. A sidebar entry the reader clicked to close the
+ * lightbox, or a dialog the close opened, keeps it.
+ */
+async function focusGridIfDropped(index) {
+  await nextTick();
+  const grid = gridContainer.value;
+  const active = document.activeElement;
+  const dropped =
+    !active ||
+    active === document.body ||
+    (grid?.contains(active) && active.classList.contains("image-card"));
+  if (!dropped) return;
+  const tile =
+    (index != null && imageCardRefs.get(Number(index))) ||
+    grid?.querySelector('.image-card[tabindex="0"]');
+  tile?.focus({ preventScroll: true });
 }
 
 // ============================================================
@@ -8118,6 +8203,12 @@ function _resetGridState({ keepSelection = false } = {}) {
 // its direction, the person a "Similarity to" sort compares against and the
 // Random sort's seed.
 const SORT_ONLY_WATCH_INDICES = [10, 11, 12, 15];
+// Its sources that say which place the grid is on: the person, the sets, the
+// folder, the project and the people of a multi-person view.
+const VIEW_WATCH_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 14];
+// Its sources for which search is on: the text, then the searches that stand
+// in for the view (#4271).
+const SEARCH_WATCH_INDICES = [9, 16, 17, 18, 19];
 
 const sortMotion = useSortMotion(scrollWrapper, gridContainer);
 const { sortPending, sortHeldId, sortSettled } = sortMotion;
@@ -8230,6 +8321,34 @@ async function swapInNewSort(apply) {
   });
 }
 
+/** The folder facet by value, "" when the view is not a folder. */
+function folderFacetKey() {
+  const f = selectionStore.selectedFolderFilter;
+  return f
+    ? [
+        f.referenceFolderId ?? "",
+        f.pathPrefix ?? "",
+        f.inbox ? `inbox:${inboxStore.period}` : "",
+      ].join("|")
+    : "";
+}
+
+/** The place the grid is on, by value: what `VIEW_WATCH_INDICES` watches. */
+function currentViewKey() {
+  return JSON.stringify([
+    selectionStore.selectedCharacter,
+    selectionStore.selectedSet,
+    (selectionStore.selectedSetIds || []).join(","),
+    folderFacetKey(),
+    selectionStore.characterMultiMode,
+    selectionStore.setMultiMode,
+    selectionStore.setDifferenceBaseId,
+    projectStore.projectViewMode,
+    projectStore.selectedProjectId,
+    (selectionStore.selectedCharacterIds || []).join(","),
+  ]);
+}
+
 /** A new sort with a selection on screen: the old grid stays until it loads. */
 function resortRoundSelection() {
   // As a reset does: a new order starts with its stacks closed.
@@ -8267,16 +8386,7 @@ watch(
     // The folder facet, by value. A sidebar folder click also writes a fresh
     // `selectedSetIds`, which is what used to set this off; a route that only
     // changes the facet (the Inbox, or its period) writes nothing else.
-    () => {
-      const f = selectionStore.selectedFolderFilter;
-      return f
-        ? [
-            f.referenceFolderId ?? "",
-            f.pathPrefix ?? "",
-            f.inbox ? `inbox:${inboxStore.period}` : "",
-          ].join("|")
-        : "";
-    },
+    folderFacetKey,
     () => selectionStore.characterMultiMode,
     () => selectionStore.setMultiMode,
     () => selectionStore.setDifferenceBaseId,
@@ -8292,18 +8402,34 @@ watch(
     () => (selectionStore.selectedCharacterIds || []).join(","),
     // A new Random order (#3822): picking Random again changes only the seed.
     () => sortStore.randomSeed,
+    // The searches that stand in for the view (#4271). Starting or ending one
+    // loads the grid here, at once. It used to wait for a gridVersion bump,
+    // which an import holds back, so the old matches stayed on screen.
+    () => (searchStore.imageSearchPictureIds || []).join(","),
+    () => searchStore.faceSearchFaceId,
+    () => searchStore.suggestPerson?.id ?? null,
+    () => searchStore.suggestSet?.id ?? null,
   ],
   (next, prev) => {
+    // Only the search changed, and a load for exactly this state has already
+    // started: a suggestion search's arm, a clear that reloads by itself, or
+    // the drop below or in the filter watcher, which set this off again.
+    if (
+      changedOnlyAt(next, prev, SEARCH_WATCH_INDICES) &&
+      lastFetchKey.value === buildGridFetchKey()
+    ) {
+      return;
+    }
     // Dropping the armed searches has to happen HERE, before the refetch below,
     // and not in a watcher of its own: `fetchAllGridImages` picks its fetchMode
     // synchronously, so a later watcher would clear the search only after this
     // fetch had already re-run it. See `dropSearchesForViewChange`.
     //
-    // Only on an actual view change. This watcher also fires for sort, search
-    // text and filter changes, none of which are a reason to throw a search
-    // away; indices 0 and 1 are selectedCharacter and selectedSet.
-    if (next[0] !== prev?.[0] || next[1] !== prev?.[1]) {
-      dropSearchesForViewChange(next[0], next[1]);
+    // Only on an actual change of place. This watcher also fires for sort,
+    // search text and search state changes, none of which are a reason to throw
+    // a search away.
+    if (VIEW_WATCH_INDICES.some((i) => next[i] !== prev?.[i])) {
+      dropSearchesForViewChange();
     }
     // A new sort mostly shows the same pictures in a new order, so the
     // selection stays, and the pictures it no longer shows drop out of it once
@@ -8386,6 +8512,12 @@ watch(
     () => filterStore.faceClusterFilter,
   ],
   () => {
+    // The filters do not apply to a search that stands in for the view (#4271),
+    // so a filter change under one, Clear all included, changed nothing on
+    // screen. It ends the search instead, before the load below reads it, and
+    // the grid shows the filtered place. A text search is narrowed by the
+    // filters, and stays.
+    resetFaceAndImageSearches();
     _resetGridState();
     visibleStart.value = 0;
     visibleEnd.value = 0;
@@ -9421,11 +9553,13 @@ function handleLightboxReverseImageSearch() {
     detachedLightbox.store.sendGridAction("reverse-image-search", id);
     return;
   }
+  const before = buildGridFetchKey();
   faceLikenessSearchFaceId.value = null;
   reverseImageSearchPictureIds.value = [id];
   // Reveal the results behind the lightbox and clear any text search.
   closeLightbox(false);
-  emit("clear-search", "");
+  searchStore.clearTextSearch();
+  reloadIfSearchUnchanged(before);
 }
 
 function handleLightboxFindSimilarFaces(faceId) {
@@ -9434,6 +9568,7 @@ function handleLightboxFindSimilarFaces(faceId) {
     detachedLightbox.store.sendGridAction("find-similar-faces", faceId);
     return;
   }
+  const before = buildGridFetchKey();
   reverseImageSearchPictureIds.value = [];
   faceLikenessSearchFaceId.value = faceId;
   // Same contract as the overlay's reverse-image-search sibling: the results
@@ -9441,7 +9576,8 @@ function handleLightboxFindSimilarFaces(faceId) {
   // grid mutation is deferred (§9.1), so without closing it the action looks
   // like it did nothing at all.
   closeLightbox(false);
-  emit("clear-search", "");
+  searchStore.clearTextSearch();
+  reloadIfSearchUnchanged(before);
 }
 
 function openLightboxSegmentDialog() {
@@ -9534,6 +9670,8 @@ async function handleLightboxScrapheapRestore() {
     noticeStore.error(`Couldn't restore that picture. ${errorDetail(err)}`, {
       key: "scrapheap-restore-lightbox",
     });
+    // The picture is still in the scrapheap: keep its tile and the lightbox.
+    return;
   }
   removeImagesById([id]);
   closeLightbox(false);
@@ -10011,7 +10149,8 @@ async function collapseGhostedImages(ids) {
     }
   }
 
-  removeImagesById(ids);
+  // Ghosts are pictures that went to the Scrapheap or another library.
+  removeImagesById(ids, { leftLibrary: true });
 
   if (anchorId === null || !wrapper) return;
   await nextTick();
@@ -10028,8 +10167,62 @@ async function collapseGhostedImages(ids) {
   }
 }
 
-// Remove images by ID (for event-driven removal)
-function removeImagesById(imageIds) {
+/**
+ * The fetched rows without the removed pictures.
+ *
+ * A folded load lists a stack by one row, its cover. When the cover left the
+ * library and the grid holds the stack's other members, the next of them
+ * takes its row, as the server makes it the cover. Dropping the row alone took
+ * every other member of an open stack off screen until a reload. Only for
+ * pictures that left the library: the held members are the whole stack, not
+ * this view's part of it, so after a picture only leaves the view (a person or
+ * a set taken off it) the next member may not belong here. For the same
+ * reason only a row that led its held list hands it on. A filtered view, such
+ * as a person's, lists a stack by its first member in the view, and when that
+ * is not the cover, the next held member may not be in the view either.
+ *
+ * @param {Array<Object>} rows - the fetched rows.
+ * @param {(img: Object) => boolean} isRemoved
+ * @param {Map<string, {ids: Array<string>, images: Array<Object>}>} members -
+ *   the held member lists, without the removed pictures.
+ * @param {Map<string, {ids: Array<string>, images: Array<Object>}>} heldBefore -
+ *   the same lists before the removal.
+ * @returns {Array<Object>}
+ */
+function withoutRemovedRows(rows, isRemoved, members, heldBefore) {
+  const listed = new Set(
+    rows.filter((img) => !isRemoved(img)).map(getPictureStackId),
+  );
+  return rows.flatMap((img) => {
+    if (!isRemoved(img)) return [img];
+    const stackId = getPictureStackId(img);
+    if (!stackId || listed.has(stackId)) return [];
+    const before = heldBefore.get(stackId);
+    const leader = before?.ids?.[0] ?? before?.images?.[0]?.id;
+    if (leader == null || String(leader) !== String(img.id)) return [];
+    const entry = members.get(stackId);
+    const images = entry?.images ?? [];
+    const firstId = entry?.ids?.[0];
+    const cover =
+      firstId == null
+        ? images[0]
+        : images.find((member) => String(member?.id) === String(firstId));
+    if (!cover) return [];
+    listed.add(stackId);
+    const count = entry.ids.length || images.length;
+    return [{ ...cover, stack_count: count, stackCount: count }];
+  });
+}
+
+/**
+ * Remove images by ID (for event-driven removal).
+ *
+ * @param {Array<string|number|Object>} imageIds
+ * @param {{leftLibrary?: boolean}} [options] - `leftLibrary` when the pictures
+ *   went to the Scrapheap or another library, so a removed cover hands its
+ *   row to the stack's next held member (`withoutRemovedRows`).
+ */
+function removeImagesById(imageIds, { leftLibrary = false } = {}) {
   if (!Array.isArray(imageIds) || !imageIds.length) {
     return;
   }
@@ -10040,13 +10233,9 @@ function removeImagesById(imageIds) {
   allGridImages.value = rawRows(allGridImages.value).filter(
     (img) => !removeId(img),
   );
-  if (Array.isArray(lastFetchedGridImages.value)) {
-    lastFetchedGridImages.value = rawRows(lastFetchedGridImages.value).filter(
-      (img) => !removeId(img),
-    );
-  }
+  const heldBefore = expandedStackMembers.value;
   const nextMembers = new Map();
-  for (const [stackId, entry] of expandedStackMembers.value.entries()) {
+  for (const [stackId, entry] of heldBefore.entries()) {
     const ids = Array.isArray(entry?.ids) ? entry.ids : [];
     const images = Array.isArray(entry?.images) ? entry.images : [];
     const nextIds = ids.filter((id) => !dIds.has(getPictureId(id)));
@@ -10056,6 +10245,12 @@ function removeImagesById(imageIds) {
     }
   }
   expandedStackMembers.value = nextMembers;
+  if (Array.isArray(lastFetchedGridImages.value)) {
+    const rows = rawRows(lastFetchedGridImages.value);
+    lastFetchedGridImages.value = leftLibrary
+      ? withoutRemovedRows(rows, removeId, nextMembers, heldBefore)
+      : rows.filter((img) => !removeId(img));
+  }
   selectedImageIds.value = selectedImageIds.value.filter(
     (id) => !dIds.has(getPictureId(id)),
   );
@@ -10500,15 +10695,34 @@ async function exportCurrentViewToFolder(options = {}) {
 // ============================================================
 /** Drop every non-text search mode. Called before arming a new one. */
 function resetFaceAndImageSearches() {
-  reverseImageSearchPictureIds.value = [];
-  faceLikenessSearchFaceId.value = null;
+  searchStore.clearPictureSearches();
   clearCharacterFaceSearch();
   clearSetSuggestSearch();
 }
 
+// The store outlives the grid. App unmounts it for Workflows, Insights and the
+// other screens, and a search still armed there came back on return, over a
+// workflow's "Show N pictures". The grid's own state used to end with it.
+onUnmounted(() => searchStore.clearPictureSearches());
+
+/**
+ * Load the grid when a picture search starts with the state it already had,
+ * such as a retry after a failed load. The view watcher sees no change then.
+ *
+ * @param {string} before - `buildGridFetchKey()` from before the start.
+ */
+function reloadIfSearchUnchanged(before) {
+  if (before !== buildGridFetchKey()) return;
+  fetchAllGridImages({ force: true, showProgress: true });
+}
+
+/**
+ * The result pill's Clear search. Writes state only: the view watcher reloads
+ * the grid for it, at once, also while an import holds back other reloads.
+ */
 function clearSearchQuery() {
   resetFaceAndImageSearches();
-  emit("clear-search", "");
+  searchStore.clearTextSearch();
 }
 
 function handleReverseImageSearch() {
@@ -10521,21 +10735,25 @@ function handleReverseImageSearch() {
     if (!imgId) return;
     ids.push(imgId);
   }
+  const before = buildGridFetchKey();
   faceLikenessSearchFaceId.value = null;
   clearCharacterFaceSearch();
   clearSetSuggestSearch();
   reverseImageSearchPictureIds.value = ids;
   // Clear any active text search so the two modes don't overlap.
-  emit("clear-search", "");
+  searchStore.clearTextSearch();
+  reloadIfSearchUnchanged(before);
 }
 
 function handleFindSimilarFaces(faceId) {
   if (!faceId) return;
+  const before = buildGridFetchKey();
   reverseImageSearchPictureIds.value = [];
   clearCharacterFaceSearch();
   clearSetSuggestSearch();
   faceLikenessSearchFaceId.value = faceId;
-  emit("clear-search", "");
+  searchStore.clearTextSearch();
+  reloadIfSearchUnchanged(before);
 }
 
 /**
@@ -10548,6 +10766,8 @@ function handleFindSimilarFaces(faceId) {
  * the arming click itself from counting as one.
  *
  * @param {Object} options
+ * @param {import("vue").Ref} options.subject - the search store's `{id, name}`
+ *   ref for this search; null when it is off.
  * @param {string} options.key - the subject's id field in `ranked`.
  * @param {?number} options.threshold - the strength cut it starts at.
  * @param {number} options.minFloor - the second knob's lowest value.
@@ -10558,6 +10778,7 @@ function handleFindSimilarFaces(faceId) {
  * @param {string} options.unnamed - the subject's name when it has none.
  */
 function suggestSearch({
+  subject,
   key,
   threshold: startThreshold,
   minFloor,
@@ -10567,7 +10788,6 @@ function suggestSearch({
   noticeKey,
   unnamed,
 }) {
-  const subject = ref(null); // { id, name }
   const ranked = ref(null);
   const threshold = ref(startThreshold);
   const min = ref(minFloor);
@@ -10617,6 +10837,10 @@ function suggestSearch({
     min.value = minFloor;
     armedView.value = null;
   }
+  // Ended from outside the grid, through the search store: forget the rest too.
+  watch(subject, (next) => {
+    if (!next) clear();
+  });
 
   /** Move the strength cut, 0-1. The ref is set now so the count tracks the drag. */
   function setThreshold(value) {
@@ -10654,42 +10878,33 @@ function suggestSearch({
     // "changed from where the search started", not "a selection watcher
     // fired". Otherwise the view-change clear cancels the search the click
     // just asked for.
-    armedView.value = {
-      character: selectionStore.selectedCharacter,
-      set: selectionStore.selectedSet,
-    };
-    emit("clear-search", "");
-    // The clear-search emit bumps gridVersion, but that watcher throttles
-    // itself to one refresh per 1200ms - and this search is the direct result
-    // of a click, so it must not be the one that gets dropped. Fetching here as
-    // well is safe: the two calls share a fetch key and the second de-dups
-    // against the first.
-    nextTick(() => {
-      void (async () => {
-        const outcome = await fetchAllGridImages({ force: true });
-        if (
-          subject.value?.id === id &&
-          outcome?.error?.gridFetchPhase === phase
-        ) {
-          const failure = outcome.error;
-          clear();
-          await fetchAllGridImages({ force: true });
-          noticeStore.error(
-            `Couldn't load suggestions for ${name}. ${errorDetail(failure)}`,
-            { key: noticeKey },
-          );
-          return;
-        }
-        updateVisibleThumbnails();
-      })();
-    });
+    armedView.value = currentViewKey();
+    searchStore.clearTextSearch();
+    // This load, not the view watcher's, is the one that sees a failed first
+    // load. It starts now, so the watcher finds a load for this very state
+    // already under way and skips its own.
+    void (async () => {
+      const outcome = await fetchAllGridImages({ force: true });
+      if (
+        subject.value?.id === id &&
+        outcome?.error?.gridFetchPhase === phase
+      ) {
+        const failure = outcome.error;
+        clear();
+        await fetchAllGridImages({ force: true });
+        noticeStore.error(
+          `Couldn't load suggestions for ${name}. ${errorDetail(failure)}`,
+          { key: noticeKey },
+        );
+        return;
+      }
+      updateVisibleThumbnails();
+    })();
   }
 
   /** Drop the search when the view is no longer the one it was armed from. */
-  function dropOnViewChange(character, set) {
-    const armed = armedView.value;
-    if (!subject.value) return;
-    if (armed && armed.character === character && armed.set === set) return;
+  function dropOnViewChange() {
+    if (!subject.value || armedView.value === currentViewKey()) return;
     clear();
   }
 
@@ -10869,11 +11084,8 @@ watch(
  * that is still armed and repopulates the grid with it, then the clear runs and
  * unmounts the pill. The result is a grid that keeps showing the old search
  * with no bar to explain or dismiss it, and a view that never changes.
- *
- * @param {string|number|null} character - the newly selected character.
- * @param {string|number|null} set - the newly selected set.
  */
-function dropSearchesForViewChange(character, set) {
+function dropSearchesForViewChange() {
   if (reverseImageSearchPictureIds.value?.length) {
     reverseImageSearchPictureIds.value = [];
   }
@@ -10890,8 +11102,8 @@ function dropSearchesForViewChange(character, set) {
   // Compared against the armed-from view rather than fired on any change:
   // opening the sidebar's person menu can itself select that person, and that
   // selection lands around the same click that arms the search.
-  setSuggest.dropOnViewChange(character, set);
-  faceSuggest.dropOnViewChange(character, set);
+  setSuggest.dropOnViewChange();
+  faceSuggest.dropOnViewChange();
 }
 
 function handleEmptyStateReset() {

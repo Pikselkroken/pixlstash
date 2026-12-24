@@ -12,11 +12,13 @@ import zipfile
 from types import SimpleNamespace
 
 import sqlalchemy as sa
+from PIL import Image, ImageOps
 from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
 from pixlstash.db_models import Detection, Picture
 from pixlstash.tasks.detection_task import DetectionTask
+from pixlstash.tasks.orientation_task import OrientationTask
 from pixlstash.utils.service.export_utils import ExportUtils
 
 
@@ -106,6 +108,16 @@ def test_detection_cascade_deletes_with_picture():
         assert Detection.find(session, picture_id=pic_id) == []
 
 
+def _runner(engine):
+    """``VaultDatabase.run_task`` over *engine*, run in the calling thread."""
+
+    def run_task(func, *args, priority=None):
+        with Session(engine) as session:
+            return func(session, *args)
+
+    return run_task
+
+
 def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
     """A picture the detector answered with no boxes is cleared; a file it
     could not read, a chunk that failed and the pictures left after Stop
@@ -121,13 +133,6 @@ def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
             session.add(Detection(picture_id=pic_id, label="dog", bbox=[1, 2, 3, 4]))
         session.commit()
 
-    class _Db:
-        image_root = "/images"
-
-        def run_task(self, func, *args, priority=None):
-            with Session(engine) as session:
-                return func(session, *args)
-
     def detect_objects(paths, prompt=None):
         name = os.path.splitext(os.path.basename(paths[0]))[0]
         if name == "answered":
@@ -142,15 +147,89 @@ def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
         florence_service=SimpleNamespace(description_batch_size=lambda: 1),
     )
     task = DetectionTask(
-        _Db(),
+        SimpleNamespace(image_root="/images", run_task=_runner(engine)),
         inference,
-        [SimpleNamespace(id=i, file_path=f"{n}.jpg") for i, n in zip(ids, names)],
+        [
+            SimpleNamespace(id=i, file_path=f"{n}.jpg", orientation=1)
+            for i, n in zip(ids, names)
+        ],
     )
 
     assert task.run()["picture_ids"] == [ids[0]]
     with Session(engine) as session:
         kept = [i for i in ids if Detection.find(session, picture_id=i)]
     assert kept == ids[1:]
+
+
+def _seed_photo(engine, folder, orientation, box=None, image_format="JPEG", width=40):
+    """Save a 40x24 photo carrying *orientation* and add its row, with the
+    orientation still unread and, if *box* is given, one Segment row."""
+    name = f"o{orientation}-{width}.{image_format.lower()}"
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    Image.new("RGB", (40, 24)).save(folder / name, format=image_format, exif=exif)
+    with Session(engine) as session:
+        pic = Picture(file_path=name, format=image_format, width=width, height=24)
+        session.add(pic)
+        session.commit()
+        if box is not None:
+            session.add(Detection(picture_id=pic.id, label="dog", bbox=box))
+            session.commit()
+        return SimpleNamespace(id=pic.id, file_path=name, orientation=None)
+
+
+def _stored(engine, pic):
+    """The stored orientation and Segment boxes of *pic*."""
+    with Session(engine) as session:
+        return (
+            session.get(Picture, pic.id).orientation,
+            [d.bbox for d in Detection.find(session, picture_id=pic.id)],
+        )
+
+
+def test_old_boxes_are_turned_when_the_orientation_is_first_read(tmp_path):
+    """Migration 0164 cannot turn the boxes of a photo whose orientation is not
+    known yet, so reading it later turns them. A TIFF, whose boxes were as shown
+    already, and a photo with no stored size keep theirs."""
+    engine = _make_engine()
+    box = [5, 3, 17, 9]
+    turned = {o: _seed_photo(engine, tmp_path, o, box) for o in range(1, 9)}
+    tiff = _seed_photo(engine, tmp_path, 6, box, image_format="TIFF")
+    unsized = _seed_photo(engine, tmp_path, 6, box, width=None)
+    db = SimpleNamespace(image_root=str(tmp_path), run_task=_runner(engine))
+
+    OrientationTask(db, [*turned.values(), tiff, unsized]).run()
+
+    expected = {}
+    for orientation in turned:
+        stored = Image.new("L", (40, 24))
+        stored.paste(255, box)
+        stored.getexif()[0x0112] = orientation
+        expected[orientation] = [list(ImageOps.exif_transpose(stored).getbbox())]
+    assert {o: _stored(engine, pic) for o, pic in turned.items()} == {
+        o: (o, boxes) for o, boxes in expected.items()
+    }
+    assert _stored(engine, tiff) == (6, [box])
+    assert _stored(engine, unsized) == (6, [box])
+
+
+def test_new_boxes_are_not_turned_when_the_orientation_is_first_read(tmp_path):
+    """Segment draws its boxes on the photo as shown, also when it runs before
+    the orientation was stored."""
+    engine = _make_engine()
+    pic = _seed_photo(engine, tmp_path, 6, [5, 3, 17, 9])
+    db = SimpleNamespace(image_root=str(tmp_path), run_task=_runner(engine))
+    inference = SimpleNamespace(
+        detect_objects=lambda paths, prompt=None: {
+            path: [("dog", [2, 4, 20, 30], None)] for path in paths
+        },
+        florence_service=SimpleNamespace(description_batch_size=lambda: 1),
+    )
+
+    DetectionTask(db, inference, [pic]).run()
+    OrientationTask(db, [pic]).run()
+
+    assert _stored(engine, pic) == (6, [[2, 4, 20, 30]])
 
 
 def _read_zip_json(buf, name):

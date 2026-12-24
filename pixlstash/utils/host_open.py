@@ -4,21 +4,29 @@
 with the POSIX opener's exit status read, which is what makes a headless host an
 honest refusal instead of a reported success (below).
 
-:func:`show_in_file_manager` selects a file instead, and on Windows cannot read
-a status (Explorer has none worth reading).
+:func:`show_in_file_manager` selects a file instead.
 
 Every caller of this is on the ``LOOPBACK_OWNER_ONLY`` red line
 (``docs/backend_architecture.md`` §16.3.1) - it drives the server process's own
 shell, which is authority over the host rather than over any row.
 """
 
+import ctypes
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import strip_windows_namespace
+from pixlstash.utils.win32_api import win32
 
 logger = get_logger(__name__)
+
+_COINIT_APARTMENTTHREADED = 0x2
+# Long enough for a file manager to start from cold, since the call is answered
+# only once it has.
+_SHOW_ITEMS_TIMEOUT_S = 10
 
 
 def open_in_file_manager(path: str) -> bool:
@@ -77,34 +85,20 @@ def open_in_file_manager(path: str) -> bool:
 def show_in_file_manager(file_path: str) -> bool:
     """Open the file manager on *file_path*'s folder, the file selected.
 
-    Windows (``explorer /select,``) and macOS (``open -R``) select the file.
-    Linux opens the folder: there is no one call every desktop answers, and the
-    D-Bus ``FileManager1.ShowItems`` many do answer would need a second path for
-    the ones that do not.
+    A desktop that cannot select the file opens its folder instead, and the
+    reason is logged. On Linux that is any file manager without
+    ``org.freedesktop.FileManager1``.
 
     Args:
         file_path: A file on the server's own disk.
 
     Returns:
-        True when the opener accepted the path, False as
+        True when a file manager accepted the path, False as
         :func:`open_in_file_manager` reports it.
     """
     if not file_path or not os.path.isfile(file_path):
         logger.warning("Refusing to show %r: no file is there.", file_path)
         return False
-    if sys.platform.startswith("win"):
-        try:
-            # A command line, not an argv: Explorer splits its own on commas, so
-            # the path must be quoted whatever it holds, and list2cmdline quotes
-            # only for spaces. A Windows path cannot contain '"'. normpath
-            # because folder imports store '/' and /select ignores such a path.
-            # Popen, not run: Explorer's exit status means nothing (1 on
-            # success) and a fresh explorer.exe need not exit soon.
-            subprocess.Popen(f'explorer /select,"{os.path.normpath(file_path)}"')
-            return True
-        except Exception:
-            logger.exception("Failed to show %s in Explorer.", file_path)
-            return False
     if sys.platform == "darwin":
         try:
             completed = subprocess.run(["open", "-R", file_path], check=False)
@@ -117,6 +111,70 @@ def show_in_file_manager(file_path: str) -> bool:
             )
             return False
         return True
-    # ponytail: Linux shows the folder, unselected; FileManager1.ShowItems
-    # when somebody asks for the selection there.
+    try:
+        if sys.platform.startswith("win"):
+            _select_in_explorer(file_path)
+        else:
+            _select_over_dbus(file_path)
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning(
+            "Could not select %s in the file manager, opening its folder: %s %s",
+            file_path,
+            exc,
+            (getattr(exc, "stderr", None) or "").strip()[:500],
+        )
     return open_in_file_manager(os.path.dirname(file_path))
+
+
+def _select_in_explorer(file_path: str) -> None:
+    """Select *file_path* through the Windows shell.
+
+    Not ``explorer /select,``: with a path over 260 characters that selects a
+    folder instead of the file, and it reports nothing.
+
+    Raises:
+        OSError: The shell refused the path.
+    """
+    api = win32()
+    # The shell refuses '/', which folder imports store, and a \\?\ prefix.
+    path = os.path.normpath(strip_windows_namespace(file_path))
+    api.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
+    try:
+        item = ctypes.c_void_p()
+        api.SHParseDisplayName(path, None, ctypes.byref(item), 0, None)
+        try:
+            api.SHOpenFolderAndSelectItems(item, 0, None, 0)
+        finally:
+            api.CoTaskMemFree(item)
+    finally:
+        api.CoUninitialize()
+
+
+def _select_over_dbus(file_path: str) -> None:
+    """Select *file_path* through the desktop's ``FileManager1`` service.
+
+    Raises:
+        OSError: ``gdbus`` is not installed.
+        subprocess.SubprocessError: No file manager answered.
+    """
+    # gdbus comes with gio, which Open with already uses. The URI is percent
+    # encoded, so it holds no quote to end the list literal early.
+    uri = Path(os.path.abspath(file_path)).as_uri()
+    subprocess.run(
+        [
+            "gdbus",
+            "call",
+            "--session",
+            f"--timeout={_SHOW_ITEMS_TIMEOUT_S}",
+            "--dest=org.freedesktop.FileManager1",
+            "--object-path=/org/freedesktop/FileManager1",
+            "--method=org.freedesktop.FileManager1.ShowItems",
+            f"['{uri}']",
+            "",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=_SHOW_ITEMS_TIMEOUT_S + 5,
+        check=True,
+    )

@@ -11,6 +11,7 @@ import tempfile
 import threading
 import unicodedata
 import zipfile
+from contextlib import nullcontext
 from io import BytesIO
 
 from PIL import Image, PngImagePlugin
@@ -34,6 +35,7 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    is_resource_scoped_request,
 )
 from sqlmodel import select
 
@@ -243,7 +245,9 @@ class _FolderSink:
 
     def writestr(self, arcname: str, data) -> None:
         mode = "wb" if isinstance(data, (bytes, bytearray)) else "w"
-        kwargs = {} if mode == "wb" else {"encoding": "utf-8"}
+        # No newline translation: a ZIP member keeps the text as given, so a
+        # caption written here on Windows must keep its LF too.
+        kwargs = {} if mode == "wb" else {"encoding": "utf-8", "newline": ""}
         with open(os.path.join(self.root, arcname), mode, **kwargs) as f:
             f.write(data)
 
@@ -1150,7 +1154,9 @@ class ExportUtils:
         ``params["keep_generation_data"]`` false strips every image member; a
         caller that never sets it (the training dataset) keeps the files as
         they are. ``params["watermark_bytes"]`` (a watermark token's export)
-        watermarks every picture member.
+        watermarks every picture member. With ``params["contained_copy_dir"]``
+        (a share link's export) each picture is read from a copy made there by
+        :meth:`_contained_copy`.
         """
         if not params.get("keep_generation_data", True):
             sink = _StripGenerationDataSink(sink)
@@ -1163,6 +1169,7 @@ class ExportUtils:
         use_original_file_names = params.get("use_original_file_names", False)
         tag_format_d = params.get("tag_format_d", "spaces")
         bbox_mode_d = params.get("bbox_mode_d", "none")
+        copy_dir = params.get("contained_copy_dir")
         # Case-folded stem -> highest suffix tried; see _unique_export_stem.
         used_names: dict = {}
 
@@ -1171,6 +1178,8 @@ class ExportUtils:
             full_path = server.vault.library_picture_path(
                 getattr(pic, "file_path", None)
             )
+            if full_path and copy_dir is not None:
+                full_path = ExportUtils._contained_copy(server, pic, copy_dir)
             if full_path and os.path.exists(full_path):
                 ext = os.path.splitext(full_path)[1]
                 if export_type_d == Picture.ExportType.FULL:
@@ -1349,6 +1358,29 @@ class ExportUtils:
                             full_path,
                             exc,
                         )
+
+    @staticmethod
+    def _contained_copy(server, pic, folder: str) -> str | None:
+        """*pic*'s file copied into *folder* for a share link's recipient, or
+        ``None`` when it is not one of this library's pictures once every link
+        in its path is resolved (§13).
+
+        Copied from the handle ``Vault.open_contained_picture`` checked, so the
+        file exported is the file that was checked. Each copy replaces the last
+        one with the same extension.
+        """
+        stored = getattr(pic, "file_path", None)
+        try:
+            with server.vault.open_contained_picture(stored) as source:
+                copy = os.path.join(folder, f"original{os.path.splitext(stored)[1]}")
+                with open(copy, "wb") as target:
+                    shutil.copyfileobj(source, target)
+        except OSError as exc:
+            logger.warning(
+                "Left picture id=%s out of a share link's export: %s", pic.id, exc
+            )
+            return None
+        return copy
 
     @staticmethod
     def _training_pictures(server, set_id, character_id, params, clips=False):
@@ -1767,7 +1799,23 @@ class ExportUtils:
             export_tasks[task_id]["total"] = total_items
             export_tasks[task_id]["processed"] = 0
 
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            # A share link's recipient is sent a picture only when every link
+            # in its path leads inside the library's folders (§13).
+            copies = (
+                tempfile.TemporaryDirectory(dir=temp_export_dir)
+                if is_resource_scoped_request(request)
+                else nullcontext()
+            )
+            # A ZIP holds dates from 1980 to 2107. A file outside that range gets
+            # the nearest one instead of failing the export.
+            with (
+                zipfile.ZipFile(
+                    zip_path, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False
+                ) as zip_file,
+                copies as copy_dir,
+            ):
+                if copy_dir is not None:
+                    params["contained_copy_dir"] = copy_dir
                 ExportUtils._write_export_pictures(
                     zip_file,
                     server,

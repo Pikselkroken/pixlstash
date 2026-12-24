@@ -6,6 +6,7 @@ import sqlite3
 import json
 import re
 import secrets
+import signal
 import socket
 import asyncio
 import threading
@@ -205,6 +206,7 @@ from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.routes._helpers import RequestBodyLimit, SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
+from pixlstash.utils.service.caption_utils import stored_undesired_tags
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
 from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
 from pixlstash.services.edit_copies import (
@@ -1256,6 +1258,9 @@ class Server(
             else getattr(self._user, "max_vram_gb", None)
         )
         vault.set_max_vram_usage_gb(effective_vram_gb)
+        vault.set_undesired_tags(
+            stored_undesired_tags(getattr(self._user, "undesired_tags", None))
+        )
         # Initialise tagger_settings from the stored JSON (fills defaults for any
         # missing plugin entries so the engine always has a complete config).
         if self._user is not None:
@@ -1547,6 +1552,20 @@ class Server(
         # multi-listener path. ``uvicorn.run`` hides that handle.
         listener = uvicorn.Server(uvicorn.Config(self.api, **uvicorn_kwargs))
         self._uvicorn_servers = [listener]
+        # After its own shutdown, uvicorn raises each signal it caught again
+        # under the handler it found. Under the default action SIGTERM, and
+        # SIGBREAK from Ctrl+Break on Windows, would end the process before
+        # ``finally`` runs, so they raise the same KeyboardInterrupt as Ctrl-C.
+        # Like uvicorn, only the main thread may set handlers; elsewhere
+        # uvicorn captures no signal, so there is none to raise again.
+        stop_signals = []
+        if threading.current_thread() is threading.main_thread():
+            stop_signals = [signal.SIGTERM]
+            if hasattr(signal, "SIGBREAK"):
+                stop_signals.append(signal.SIGBREAK)
+        previous_handlers = {
+            sig: signal.signal(sig, signal.default_int_handler) for sig in stop_signals
+        }
         try:
             listener.run()
         except KeyboardInterrupt:
@@ -1554,10 +1573,11 @@ class Server(
             # must not print a traceback. ``uvicorn.run()`` swallows this for
             # exactly that reason; constructing the listener above to keep its
             # handle opts out of that wrapper, so the suppression has to be
-            # repeated here. SIGTERM is unaffected either way: uvicorn captures
-            # it, sets ``should_exit`` and returns normally.
+            # repeated here. SIGTERM and SIGBREAK arrive here too (see above).
             logger.info("Interrupted; shutting down.")
         finally:
+            for sig, handler in previous_handlers.items():
+                signal.signal(sig, handler)
             if getattr(self, "vault", None) is not None:
                 self._close_active_vault()
             self._close_hub()
