@@ -2778,6 +2778,22 @@ class TestALibraryThisStartRegisteredThatWillNotOpen:
 
         assert not any(n.startswith("vault.db.unusable-") for n in os.listdir(folder))
 
+    def test_an_empty_database_beside_pictures_is_not_in_the_way_of_their_import(
+        self, tmp_path
+    ):
+        """The import builds its own database and then gives it this name."""
+        folder = tmp_path / "library"
+        folder.mkdir()
+        (folder / "holiday.jpg").write_bytes(b"not really a jpeg")
+        (folder / "vault.db").touch()
+
+        with Server(self._config(tmp_path, folder)) as server:
+            library = server.library_registry.active_library()
+            assert library.pending_import_at is not None
+
+        assert not (folder / "vault.db").exists()
+        assert any(n.startswith("vault.db.unusable-") for n in os.listdir(folder))
+
     def test_starting_over_in_the_same_folder_still_works(self, tmp_path, monkeypatch):
         """The other answer to the same question: a new database there."""
         folder = str(tmp_path / "broken")

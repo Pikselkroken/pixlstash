@@ -608,11 +608,11 @@ def _register_first_library(
     # they have not answered the import question for yet, exactly as it would
     # be through `POST /libraries` - and this is the path the desktop's first
     # run takes, so the rule has to live here too or it covers Settings only.
-    return registry.register_pending(
-        image_root,
-        name,
-        pending_import=has_media_files(image_root),
-    )
+    pending_import = has_media_files(image_root)
+    if pending_import and os.path.isfile(vault_path):
+        # The import ends by giving its own database this name.
+        set_aside_unusable_vault(vault_path)
+    return registry.register_pending(image_root, name, pending_import=pending_import)
 
 
 def _identity_payload(
