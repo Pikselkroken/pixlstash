@@ -1,6 +1,6 @@
 {
   "id": "ideogram-4-6",
-  "version": 1,
+  "version": 2,
   "min_ai_toolkit": "0.14.2",
   "label": "Ideogram 4.6",
   "requires_arch": "ideogram4",
@@ -22,6 +22,7 @@
     "train.optimizer": "adamw8bit",
     "train.batch_size": 1,
     "save.save_every": 250,
+    "save.max_step_saves_to_keep": 16,
     "sample.sample_every": 250
   },
   "inference_target": "dev",
@@ -165,6 +166,7 @@
     "preview.dev": "the ui.tsx entry: Ideogram 4.6 dev is a CFG-free 12-step distill, so 12 steps at guidance 1; 1024 x 1024 is ai-toolkit's defaultIdeogramSamplesConfig. Ideogram's own LoRA recipe also compares 48 steps at CFG 3 for LoRAs trained with its 10% caption dropout; previews keep the distill's 12 steps, the way the model is run in PixlStash's workflow",
     "captions": "descriptive sentences, never tags. Ideogram's training README recommends its structured JSON captions, which PixlStash's captioner does not write; OmniChar's Ideogram 4.6 guide trains on plain sentences or JSON alike, and PixlStash's Ideogram 4.6 workflow prompts in prose (as written, or through Ideogram's magic prompt, which expands prose). PixlStash writes no control images, so the run trains text to image; ai-toolkit's 4.6 class edits only when a dataset has them",
     "subject": "heuristic, as for Z-Image Turbo (caption dropout 0.05; content_or_style per jobs/process/BaseSDTrainProcess.py), except style at 0.1, the caption dropout of Ideogram's own whole-image restyle recipe (ideogram-oss/ideogram4.6 examples/lora_training README); Ideogram said in its r/StableDiffusion AMA that dropout with CFG at inference gives the best results",
+    "defaults.save.max_step_saves_to_keep": "16 saves cover a 4000-step run at one per 250 steps, so ai-toolkit prunes none of them; when the run ends PixlStash drops every other save from its first half (presets.early_saves_to_drop). OmniChar's comparison (training-guides/character-lora-training-comparison.md, one run per setting) had likeness peak at step 1000 on several runs of 1500 to 2000 steps, a step the newest four saves of a long run no longer hold",
     "effort": "reported: a 10-photo character run in r/StableDiffusion (OmniChar, bf16, rank 32 at 1024, lr 1e-4) had the likeness at step 500 and started repeating the training outfits after 1000, and OmniChar's guide and SimpleTuner's starter both use rank 32 at lr 1e-4 (rank 16 on small cards). So standard gives 10 pictures 750 steps, gentle 500 and strong 1000, saving every 250 steps to compare. Ideogram's own recipe (rank 256, lr 1e-5, batch 48) is for whole-image restyles, a different regime",
     "fit": "convrot8 for both models, ai-toolkit's UI default and the format the int8 files hold; any other qtype would download the bf16 files and quantise them. No full-precision profile: the 19 GB bf16 transformer would be a second large download for a model released and run in int8",
     "hardware_profiles": "derived from the weights and ideogram46.py's load order, never run here: the 9.6 GB int8 transformer (about 9.5B parameters), the Qwen3-VL-8B int8 text encoder (about 9.4 GB with its bf16 embedding), the 0.3 GB FLUX.2 VAE, about 0.3 GB for ostris's training adapter, about 1.2 GB of LoRA, gradients and 8-bit Adam at rank 32, about 3.5 GB of activations at 1024 and about 1 GB to encode a picture's latents; each vram_mb calibrated as MOSS-Image Base's: the derived peak plus 0.6 GB of CUDA context, x1.08 and x1.1. A cross-check, not a measurement of these setups: OmniChar's reported int8, rank 16 peaks with block swapping are 11.0 GB at 704 and 4.7 GB at 1024 with more blocks in RAM. The probe replaces these seeds with the owner's own measurement",
