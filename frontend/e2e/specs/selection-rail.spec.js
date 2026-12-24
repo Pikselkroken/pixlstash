@@ -46,8 +46,8 @@ test.describe('selection rail', () => {
     )
 
     // The rail's heart is the tile's heart.
-    const railHeart = rail.locator('.star-overlay__heart')
-    const tileHeart = first.locator('.star-overlay__heart')
+    const railHeart = rail.locator('.star-overlay__heart-button')
+    const tileHeart = first.locator('.star-overlay__heart-button')
     await railHeart.click()
     await expect(railHeart).toHaveAttribute('aria-pressed', 'true')
     await expect(tileHeart).toHaveAttribute('aria-pressed', 'true')

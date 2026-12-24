@@ -21,12 +21,14 @@ import threading
 import pytest
 
 from pixlstash.hub.workflows import model_ghost_names
+from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.services.model_shelf_service import fetch_models, resolve_recipe_models
 from pixlstash.services.model_workflow_sets import (
     WorkflowSetRefusedError,
     create_set,
 )
 from pixlstash.task_runner import TaskRunner
+from pixlstash.tasks import checkpoint_hash_task
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 from pixlstash.tasks.missing_checkpoint_hash_finder import MissingCheckpointHashFinder
 from pixlstash.utils.path_utils import open_unchanged
@@ -288,6 +290,77 @@ class TestCollisionIsAMerge:
             hub.fetchone("SELECT id FROM adapter_stack WHERE id = ?", (stack_id,))
             is None
         )
+
+    def test_a_merge_waits_while_an_import_holds_the_shelf(self, hub, tmp_path):
+        # The losing row may be in the stack a running import is filling (#3990).
+        first = write_model(tmp_path / "one" / "a.safetensors")
+        second = write_model(tmp_path / "two" / "b.safetensors")
+        first_id = register(hub, first)
+        second_id = register(hub, second)
+        CheckpointHashTask(hub, [queued(hub, first_id, first)]).run()
+        task = CheckpointHashTask(hub, [queued(hub, second_id, second)])
+        worker = threading.Thread(target=task.run, daemon=True)
+
+        with SHELF_IO_LOCK:
+            worker.start()
+            worker.join(timeout=0.5)
+            assert worker.is_alive()
+            # The import goes on writing: the wait holds no hub transaction.
+            with hub.transaction() as conn:
+                conn.execute(
+                    "UPDATE model SET display_name = 'Kept' WHERE id = ?", (second_id,)
+                )
+            assert len(rows(hub)) == 2
+
+        worker.join(timeout=30)
+        assert task.result == {"hashed": 0, "merged": 1, "deferred": []}
+        assert [(r["id"], r["display_name"]) for r in rows(hub)] == [(first_id, "Kept")]
+
+    @pytest.mark.parametrize("meanwhile", ["cancelled", "other row deleted"])
+    def test_what_happens_during_the_wait_decides_the_merge(
+        self, hub, tmp_path, monkeypatch, meanwhile
+    ):
+        first = write_model(tmp_path / "one" / "a.safetensors")
+        second = write_model(tmp_path / "two" / "b.safetensors")
+        first_id = register(hub, first)
+        second_id = register(hub, second)
+        CheckpointHashTask(hub, [queued(hub, first_id, first)]).run()
+        task = CheckpointHashTask(hub, [queued(hub, second_id, second)])
+
+        class BusyOnce:
+            """The shelf's lock, held by something else for the first try."""
+
+            tries = 0
+
+            def acquire(self, timeout):
+                self.tries += 1
+                if self.tries > 1:
+                    return True
+                if meanwhile == "cancelled":
+                    task.on_cancel()
+                else:
+                    with hub.transaction() as conn:
+                        conn.execute(
+                            "DELETE FROM model_file WHERE model_id = ?", (first_id,)
+                        )
+                        conn.execute("DELETE FROM model WHERE id = ?", (first_id,))
+                return False
+
+            def release(self):
+                pass
+
+        monkeypatch.setattr(checkpoint_hash_task, "SHELF_IO_LOCK", BusyOnce())
+        result = task.run()
+
+        hashes = {row["id"]: row["sha256"] for row in rows(hub)}
+        digest = hashlib.sha256(second.read_bytes()).hexdigest()
+        if meanwhile == "cancelled":
+            # Left as it was, so the next start hashes it again.
+            assert result == {"hashed": 0, "merged": 0, "deferred": []}
+            assert hashes == {first_id: digest, second_id: None}
+        else:
+            assert result == {"hashed": 1, "merged": 0, "deferred": []}
+            assert hashes == {second_id: digest}
 
     def test_the_merge_keeps_what_only_the_dropped_row_knew(self, hub, tmp_path):
         first = write_model(tmp_path / "one" / "a.safetensors")
