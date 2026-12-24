@@ -235,6 +235,31 @@ export async function connectComfyCloud(apiKey) {
 }
 
 /**
+ * Send one LoRA on the model shelf to the connected Comfy Cloud account.
+ * Answers at once; progress is `uploads` on GET /workers/progress.
+ *
+ * @param {string} sha256 - a pre-flight's `upload_sha256`.
+ * @returns {Promise<Object>} the upload: `id`, `file`, `status`, `sent`, `total`.
+ */
+export async function uploadCloudLora(sha256) {
+  return unwrap(apiClient.post(comfyUrl("/connections/cloud/loras"), { sha256 }));
+}
+
+/**
+ * Stop a running upload; nothing is added to the account.
+ *
+ * @param {string} id
+ * @returns {Promise<Object>} `{cancelled}`, false when it was no longer running.
+ */
+export async function cancelCloudLoraUpload(id) {
+  return unwrap(
+    apiClient.post(
+      comfyUrl(`/connections/cloud/loras/${encodeURIComponent(id)}/cancel`),
+    ),
+  );
+}
+
+/**
  * Rename a connection or move it to another address (#2194). Local owner only.
  * Moving a linked connection revokes its key first, since the key is bound to
  * the old address; link it again at the new one. 409 when another connection

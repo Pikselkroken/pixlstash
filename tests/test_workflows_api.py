@@ -124,6 +124,7 @@ from pixlstash.hub import workflow_versions
 from pixlstash.hub import workflow_thumbnails
 from pixlstash.services import (
     comfy_cloud,
+    comfy_cloud_uploads,
     character_sheet,
     comfyui_connections,
     comfyui_link_service,
@@ -17053,6 +17054,90 @@ def _without_lora(names=()):
     info = json.loads(json.dumps(RUN_OBJECT_INFO))
     info["LoraLoader"]["input"]["required"]["lora_name"] = [list(names), {}]
     return info
+
+
+def test_a_shelf_lora_comfy_cloud_lacks_is_offered_for_upload(runnable):
+    """Picked for a slot, it names the shelf file to send, and one on its way is
+    waited for. A ComfyUI of the owner's own is offered none."""
+    info = _without_lora(["something-else.safetensors"])
+    patch = runnable.monkeypatch
+    patch.setattr(workflows_routes, "_read_object_info", lambda url: (info, None))
+    picked = {"loras": [{"node_id": "2", "sha256": RUN_ADAPTER_DIGEST}]}
+
+    def said(code, **body):
+        group = _preflight(runnable.owner, workflow_id=RUN_WF, **body)["groups"][0]
+        return [m for r in group["reasons"] if r["code"] == code for m in r["models"]]
+
+    assert not any("upload_sha256" in m for m in said("missing_models", **picked))
+
+    patch.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+    offered = {
+        "file": RUN_ADAPTER_FILENAME,
+        "folder": "loras",
+        "on_shelf": True,
+        "on_cloud": False,
+        "upload_sha256": RUN_ADAPTER_DIGEST,
+    }
+    assert offered in said("missing_models", **picked)
+    # The workflow's own LoRA is on no shelf here: left out, and not offered.
+    [left_out] = _preflight(runnable.owner, workflow_id=RUN_WF)["groups"][0][
+        "bypassed_loras"
+    ]
+    assert left_out["on_cloud"] is False and "upload_sha256" not in left_out
+
+    def uploading(_file):
+        return {"percent": 40}
+
+    patch.setattr(comfy_cloud_uploads, "running_upload", uploading)
+    patch.setattr(run_service, "running_upload", uploading)
+    coming = said("models_downloading", **picked)
+    assert RUN_ADAPTER_FILENAME in [m["file"] for m in coming]
+    assert all((m["percent"], m["uploading"]) == (40, True) for m in coming)
+    # Not run without the LoRA the owner is sending there.
+    assert [m["file"] for m in said("models_downloading")] == ["add_detail.safetensors"]
+
+
+def test_an_added_lora_comfy_cloud_lacks_is_missing_not_uninstallable(loaderless):
+    """The nodes the splice's own sentence asks for cannot be installed on Comfy
+    Cloud: the LoRA is offered for upload there instead."""
+    patch = loaderless.monkeypatch
+    patch.setattr(workflows_routes, "_comfyui_url", lambda _user: comfy_cloud.URL)
+
+    def said():
+        payload = _preflight(
+            loaderless.owner,
+            workflow_id=RUN_WF,
+            add_loras=[{"sha256": RUN_ADAPTER_DIGEST}],
+        )
+        return {r["code"]: r for r in payload["groups"][0]["reasons"]}
+
+    reasons = said()
+    assert "lora_not_insertable" not in reasons, reasons
+    [model] = reasons["missing_models"]["models"]
+    assert model["file"] == RUN_ADAPTER_FILENAME
+    assert model["upload_sha256"] == RUN_ADAPTER_DIGEST
+
+    patch.setattr(comfy_cloud_uploads, "running_upload", lambda _file: {"percent": 40})
+    [coming] = said()["models_downloading"]["models"]
+    assert (coming["percent"], coming["uploading"]) == (40, True)
+
+
+def test_only_a_shelf_lora_can_be_uploaded_to_comfy_cloud(runnable, cloud_key):
+    path = f"{API}/comfyui/connections/cloud/loras"
+    owner = runnable.owner
+    # Not connected.
+    r = owner.post(path, json={"sha256": RUN_ADAPTER_DIGEST})
+    assert r.status_code == 409, r.text
+    comfy_cloud.store_key(_CLOUD_KEY)
+    assert owner.post(path, json={"sha256": "0" * 64}).status_code == 404
+    assert owner.post(path, json={"sha256": "/etc/hosts"}).status_code == 422
+    r = owner.post(path, json={"sha256": RUN_ADAPTER_DIGEST, "path": "/etc/hosts"})
+    assert r.status_code == 422, r.text
+    # On the shelf's books, with no file behind it in this library.
+    r = owner.post(path, json={"sha256": RUN_ADAPTER_DIGEST})
+    assert r.status_code == 409, r.text
+    r = owner.post(f"{path}/none-such/cancel")
+    assert r.status_code == 200 and r.json() == {"cancelled": False}
 
 
 def test_a_missing_lora_is_bypassed_and_the_run_still_happens(runnable):

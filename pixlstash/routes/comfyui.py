@@ -93,6 +93,7 @@ from pixlstash.services.workflow_inputs import (
 )
 from pixlstash.services import (
     comfy_cloud,
+    comfy_cloud_uploads,
     workflow_bindings,
     workflow_inbox,
     workflow_parameters,
@@ -2122,7 +2123,8 @@ _object_info_reading = threading.Lock()
 
 
 def _forget_cached_object_info() -> None:
-    """Drop the cached maps. For tests, which change what ComfyUI answers."""
+    """Drop the cached maps: Comfy Cloud has a model it lacked, or a test
+    changed what ComfyUI answers."""
     _object_info_cache.clear()
 
 
@@ -2371,6 +2373,36 @@ class ComfyUIConnectionCreate(BaseModel):
 
     url: str = Field(min_length=1, max_length=2048)
     name: Optional[str] = Field(None, max_length=120)
+
+
+class ComfyCloudLora(BaseModel):
+    """Body of ``POST /comfyui/connections/cloud/loras``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sha256: str = Field(
+        pattern=r"^[0-9a-fA-F]{64}$",
+        description="The shelf LoRA's SHA-256 (`upload_sha256` on a pre-flight).",
+    )
+
+
+class ComfyCloudUpload(BaseModel):
+    """One upload, as ``GET /workers/progress`` lists it under ``uploads``."""
+
+    id: str
+    file: str
+    sha256: str
+    status: str = Field(description="`running`, `done`, `failed` or `cancelled`.")
+    sent: int = 0
+    total: int = 0
+    percent: float = 0
+    error: str | None = None
+
+
+class ComfyCloudUploadCancelled(BaseModel):
+    """Body of the cancel's answer."""
+
+    cancelled: bool
 
 
 class ComfyCloudConnect(BaseModel):
@@ -3274,6 +3306,46 @@ def create_router(server) -> APIRouter:
                     comfy_cloud.store_key(before)
                 raise
         return _connection_list(user)
+
+    @router.post(
+        "/comfyui/connections/cloud/loras",
+        summary="Upload a LoRA from the shelf to Comfy Cloud",
+        description=(
+            "Sends one LoRA on the model shelf to the connected Comfy Cloud "
+            "account's own models and answers at once; its progress is "
+            "`uploads` on `GET /workers/progress`. Only the owner's Comfy "
+            "account can see it there. 404 for a digest the shelf does not "
+            "have, 400 for a file that is not a .safetensors LoRA, 409 when "
+            "Comfy Cloud is not connected, no copy can be read, or it is "
+            "already being uploaded."
+        ),
+        response_model=ComfyCloudUpload,
+    )
+    def upload_comfy_cloud_lora(request: Request, payload: ComfyCloudLora = Body(...)):
+        server.auth.ensure_secure_when_required(request)
+        hub = require_hub(server, "No hub is attached, so there is no model shelf.")
+        try:
+            return comfy_cloud_uploads.start_upload(
+                hub, payload.sha256, on_arrived=_forget_cached_object_info
+            )
+        except comfy_cloud_uploads.UploadRefused as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @router.post(
+        "/comfyui/connections/cloud/loras/{upload_id}/cancel",
+        summary="Cancel an upload to Comfy Cloud",
+        description=(
+            "Stops a running upload; nothing is added to the account. "
+            "`cancelled: false` when none is running or Comfy Cloud has the "
+            "whole file already."
+        ),
+        response_model=ComfyCloudUploadCancelled,
+    )
+    def cancel_comfy_cloud_lora(upload_id: str, request: Request):
+        server.auth.ensure_secure_when_required(request)
+        return ComfyCloudUploadCancelled(
+            cancelled=comfy_cloud_uploads.cancel_upload(upload_id)
+        )
 
     def _unlink_then(request: Request, connection_id: str, then, *, kept, doing):
         """Revoke the connection's key, then run *then*, under one hold of the

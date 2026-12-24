@@ -152,6 +152,7 @@ from pixlstash.services.comfyui_recipe_service import (
     detect_model_targets,
     find_input_spec,
     format_prompt_rejection,
+    AdapterNotThere,
     insert_adapter,
     listed_as,
     listed_options,
@@ -202,6 +203,7 @@ from pixlstash.services.comfyui_service import (
 )
 from pixlstash.services import (
     comfy_cloud,
+    comfy_cloud_uploads,
     comfyui_pack_service,
     face_passes,
     run_log,
@@ -2996,19 +2998,44 @@ def _mark_live_downloads(
             entry["downloadable"] = True
 
 
-def _mark_not_on_cloud(groups: list[RunGroup]) -> None:
+def _mark_not_on_cloud(groups: list[RunGroup], hub) -> None:
     """Mark ``on_cloud: false`` each model Comfy Cloud does not have.
 
     Present only on Comfy Cloud: there the notice names it, and no folder of
-    the owner's to put the file in.
+    the owner's to put the file in. A LoRA the shelf has one file of also gets
+    ``upload_sha256``, what ``POST /comfyui/connections/cloud/loras`` takes to
+    send it there.
     """
-    for group in groups:
-        for reason in group.reasons:
-            if reason.get("code") != run_service.MISSING_MODELS:
-                continue
-            for model in reason.get("models") or []:
-                if isinstance(model, dict):
-                    model["on_cloud"] = False
+    missing = [
+        model
+        for group in groups
+        for reason in group.reasons
+        if reason.get("code") == run_service.MISSING_MODELS
+        for model in reason.get("models") or []
+    ]
+    left_out = [
+        lora
+        for group in groups
+        for lora in group.bypassed_loras
+        if not lora.get("requested")
+    ]
+    for model in [*missing, *left_out]:
+        if not isinstance(model, dict) or not model.get("file"):
+            continue
+        model["on_cloud"] = False
+        if model.get("folder") != comfy_cloud_uploads.LORA_FOLDER:
+            continue
+        name = normalized_filename(str(model["file"]))
+        rows = hub.fetchall(
+            "SELECT DISTINCT m.sha256 FROM model m JOIN model_file f "
+            "ON f.model_id = m.id AND f.state = 'present' "
+            "WHERE lower(m.filename) = ? AND m.file_kind IN (?, ?) "
+            "AND m.sha256 IS NOT NULL",
+            (name, FILE_ADAPTER, FILE_UNKNOWN),
+        )
+        # Two files of one name: which was meant is not known, so neither.
+        if len(rows) == 1 and name.endswith(comfy_cloud_uploads.SUFFIX):
+            model["upload_sha256"] = rows[0]["sha256"]
 
 
 # ComfyUI's model folder, as `missing_models` names it -> the shelf's kind of
@@ -6951,6 +6978,22 @@ def create_router(server) -> APIRouter:
             swaps.append(was)
         return True
 
+    def _lora_missing(adapter: dict) -> run_service.Reason:
+        """The shelf LoRA *adapter* as a model the ComfyUI asked lacks, or one
+        still being sent to it."""
+        file = (adapter.get("filenames") or [""])[-1]
+        # The shelf's own LoRA, by digest.
+        model = {"file": file, "folder": "loras", "on_shelf": True}
+        live = comfy_cloud_uploads.running_upload(file)
+        if live is not None and comfy_cloud.is_cloud(
+            _comfyui_url(server.auth.get_user())
+        ):
+            return run_service.Reason(
+                run_service.MODELS_DOWNLOADING,
+                {"models": [{**model, "percent": live["percent"], "uploading": True}]},
+            )
+        return run_service.Reason(run_service.MISSING_MODELS, {"models": [model]})
+
     def _apply_loras(
         graph: dict,
         loras: list[RunLora],
@@ -7041,21 +7084,7 @@ def create_router(server) -> APIRouter:
                         item.field,
                         exc,
                     )
-                    return [
-                        run_service.Reason(
-                            run_service.MISSING_MODELS,
-                            {
-                                "models": [
-                                    {
-                                        "file": (adapter.get("filenames") or [""])[-1],
-                                        "folder": "loras",
-                                        # The shelf's own LoRA, by digest.
-                                        "on_shelf": True,
-                                    }
-                                ]
-                            },
-                        )
-                    ]
+                    return [_lora_missing(adapter)]
             inputs = (graph.get(item.node_id) or {}).get("inputs")
             if not isinstance(inputs, dict):
                 continue
@@ -7085,6 +7114,8 @@ def create_router(server) -> APIRouter:
         object_info: dict | None,
         allow_unchecked: bool,
         swaps: list[dict] | None = None,
+        *,
+        on_cloud: bool = False,
     ) -> list[run_service.Reason]:
         """Splice a loader per LoRA into *graph*, after the model source.
 
@@ -7146,6 +7177,22 @@ def create_router(server) -> APIRouter:
             try:
                 plan = plan_lora_insertion(graph, object_info)
                 loader = insert_adapter(graph, plan, adapter, object_info)
+            except AdapterNotThere as exc:
+                if not on_cloud:
+                    logger.info(
+                        "LoRA %s cannot be added to this workflow: %s", sha256, exc
+                    )
+                    refused.append(
+                        run_service.Reason(
+                            run_service.LORA_NOT_INSERTABLE, {"detail": str(exc)}
+                        )
+                    )
+                    continue
+                # Not "install the nodes", which Comfy Cloud does not take: a
+                # missing model, which can be sent there.
+                logger.info("LoRA %s is not on Comfy Cloud: %s", sha256, exc)
+                refused.append(_lora_missing(adapter))
+                continue
             except LookupError as exc:
                 logger.info("LoRA %s cannot be added to this workflow: %s", sha256, exc)
                 refused.append(
@@ -8842,6 +8889,7 @@ def create_router(server) -> APIRouter:
                     object_info,
                     body.allow_unchecked,
                     lora_swaps,
+                    on_cloud=not downloads_help,
                 )
             # The stages the owner switched off, after the LoRAs are placed:
             # the prune can take out a loader only the stage read, and a LoRA
@@ -9215,7 +9263,7 @@ def create_router(server) -> APIRouter:
         if downloads_help:
             _mark_live_downloads(planned, comfyui_url, object_info)
         else:
-            _mark_not_on_cloud(planned)
+            _mark_not_on_cloud(planned, _hub())
         # Every group, not only a blocked batch: the notice's wording without
         # the mark is "in neither PixlStash nor ComfyUI".
         _mark_shelf_copies(planned, _hub())

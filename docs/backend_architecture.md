@@ -544,6 +544,8 @@ List and import workflow files; read the workflow a picture carries. Running one
 
 **Comfy Cloud is one more connection** (`services/comfy_cloud.py`): the entry whose address is `https://cloud.comfy.org/`. `POST /comfyui/connections/cloud` (`LOCAL_OWNER_ONLY`) checks an API key with Cloud, stores it, adds the entry and makes it current; posting again replaces the key. It is added no other way: `POST /comfyui/connections` and a `comfyui_url` PATCH to that address answer 400. It speaks another API, so `comfyui_service` asks `is_cloud(url)` at each of its calls and hands a Cloud address to this module, which answers in ComfyUI's own shapes. What follows a run (`_wait_for_comfyui_outputs`, the Studio's shoots) does not know the difference.
 
+Cloud loads none of the owner's files, and its `object_info` names only the models it ships. `fetch_object_info` therefore adds the account's own models (`comfy_cloud.own_models`) to the loaders of their folder, so every check that asks whether a model is there sees them. A LoRA on the shelf gets there with `POST /comfyui/connections/cloud/loras {sha256}` (`services/comfy_cloud_uploads.py`), only when the owner asks: Cloud names a signed storage address, the file is put there without the key, and Cloud takes it in. The bytes are digested as they go, and an upload that is not the shelf's file is never completed. One thread per upload, followed in memory; `live_uploads()` is `uploads` on `GET /workers/progress`. The protocol is the one Comfy's own command-line tool uses (`POST /api/assets/uploads`, a `PUT`, `/complete`, then `GET /api/tasks/{id}`); it is not in Comfy's published API description.
+
 - **A run.** A picture is uploaded as an asset, and its graph value becomes an asset reference when the graph is sent. A run is a job, polled every `POLL_S` seconds, with no socket. Files are listed only once the job has ended. Progress is the job's own fraction.
 - **The key** is one file, `comfy-cloud.key`, beside the hub and readable by this account only. It is outside the hub and every library, so no backup or library copy carries it. No route answers with it and no log line holds it. It goes only to Cloud's own origin, in a header, and redirects are never followed with it: a result comes from a signed address on a storage host, which is asked without the key. Removing the connection deletes the file first, and clearing `comfyui_url` while Cloud is current is a 409, because that would leave the key behind. Connect and remove each hold `comfy_cloud.changing` over key and row together, and start-up deletes a key no listed connection stands for (an older hub was restored, or an older build removed the row).
 - **What Cloud cannot do.** It has no PixlStash nodes, so savers and model loaders are swapped for stock ones, and a workflow with a Picture Loader or Adapter Loader node is refused as having missing nodes. It has only its own models and those the owner added there. It does not free memory on request (409), lists no templates (the shipped copies are used), does not improve prompts, and cannot be opened from here.
@@ -13401,7 +13403,9 @@ an address of its choosing.
 On Comfy Cloud nothing is marked `downloadable` and no running download is
 waited for (`judge` and `bypass_missing_loras` with `downloads_help=False`):
 the file would land on the owner's computer, where Cloud cannot load it. Each
-missing model carries `on_cloud: false` instead.
+missing model carries `on_cloud: false` instead, and a LoRA the shelf has one
+file of carries `upload_sha256`. One being uploaded is waited for as a download
+is: `models_downloading`, with `uploading: true`.
 
 - **A model named by digest alone.** ComfyUI-PixlStash's VAE, CLIP, adapter,
   ControlNet and upscale loaders hold a SHA-256 and no file name, so the

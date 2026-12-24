@@ -43,6 +43,7 @@ from pixlstash.services import (
     vram_history,
 )
 from pixlstash.services.comfyui_service import live_runs
+from pixlstash.services.comfy_cloud_uploads import live_uploads
 from pixlstash.services.model_downloads import live_downloads
 from pixlstash.resources.arbiter import arbiter
 from pixlstash.telemetry import mark_install_established
@@ -1384,6 +1385,10 @@ def create_router(server) -> APIRouter:
                 live_downloads()
                 if server.auth.is_unscoped_owner_request(request)
                 else []
+            ),
+            # The owner's LoRAs on their way to their Comfy Cloud account.
+            "uploads": (
+                live_uploads() if server.auth.is_unscoped_owner_request(request) else []
             ),
             "process": hw_monitor.get_usage(),
             # The machine's GPUs and who holds them: the owner's alone, like

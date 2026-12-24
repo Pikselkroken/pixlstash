@@ -27,6 +27,11 @@
             , expected in <span class="rrn-mono">models/{{ file.folder }}</span>
           </template>
           <ModelDownloadButton v-if="file.downloadable" :file="file.file" />
+          <CloudUploadButton
+            v-if="file.upload_sha256"
+            :file="file.file"
+            :sha256="file.upload_sha256"
+          />
         </li>
       </ul>
       <!-- No catch-all "learn more" link. A refusal with no fix has its whole
@@ -209,6 +214,7 @@ import {
 } from "../../utils/runReasons";
 import AppButton from "../widgets/AppButton.vue";
 import DownloadingMark from "../widgets/DownloadingMark.vue";
+import CloudUploadButton from "../widgets/CloudUploadButton.vue";
 import ModelDownloadButton from "../widgets/ModelDownloadButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 

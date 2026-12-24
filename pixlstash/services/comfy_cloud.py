@@ -21,6 +21,7 @@ host, which is asked without it.
 import os
 import re
 import threading
+import time
 from typing import Optional
 from urllib.parse import quote, urlsplit
 
@@ -40,6 +41,11 @@ KEY_FILENAME = "comfy-cloud.key"
 TIMEOUT_S = 30
 # Cloud reads the whole picture before it answers, and allows ten minutes.
 UPLOAD_TIMEOUT_S = 300
+# One write of a model to storage: to connect, then the longest silence.
+MODEL_PUT_TIMEOUT_S = (15, 600)
+# How long Cloud may leave a question about a model it is taking in unanswered.
+TASK_SILENCE_S = 60.0
+MODELS_PER_PAGE = 500
 # How often a job is asked about: Cloud limits how often a caller may ask.
 POLL_S = 2.0
 MAX_ERROR_CHARS = 300
@@ -334,6 +340,179 @@ def object_info_text(timeout: float) -> str:
         return _call("GET", "/api/object_info", "list its nodes", timeout=timeout).text
     except CloudRefused as exc:
         raise RuntimeError(str(exc)) from exc
+
+
+# ── The owner's own models ───────────────────────────────────────────────────
+
+
+def own_models() -> list[tuple[str, str]]:
+    """``(folder, name)`` of every model in the account's own library.
+
+    ``object_info`` lists the models Cloud ships and never these, though a run
+    loads both by name. A refusal (an account with no library) is logged and
+    reads as none; no answer is raised, since the owner's models would
+    otherwise read as missing.
+
+    Raises:
+        RuntimeError: Cloud could not say.
+    """
+    found: list[tuple[str, str]] = []
+    offset = 0
+    while True:
+        try:
+            page = _json(
+                _call(
+                    "GET",
+                    "/api/assets",
+                    "list your models",
+                    params={
+                        "include_tags": "models",
+                        "workspace_library": "true",
+                        "include_public": "false",
+                        "limit": MODELS_PER_PAGE,
+                        "offset": offset,
+                    },
+                ),
+                "list your models",
+            )
+        except CloudRefused as exc:
+            if exc.status in {400, 403, 404}:
+                logger.warning(
+                    "Comfy Cloud lists no models of this account's own, so only "
+                    "the ones it ships are offered: %s",
+                    exc,
+                )
+                return found
+            raise RuntimeError(str(exc)) from exc
+        rows = page.get("assets")
+        rows = rows if isinstance(rows, list) else []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            # What a loader takes for it, where Cloud says so.
+            name = row.get("loader_path") or row.get("name")
+            tags = row.get("tags")
+            if isinstance(name, str) and name and isinstance(tags, list):
+                found += [(t, name) for t in tags if isinstance(t, str)]
+        offset += len(rows)
+        if not rows or page.get("has_more") is not True:
+            return found
+
+
+def _not_said(text: str) -> str:
+    """*text* from Cloud, short, or a stand-in when it has the key in it."""
+    key = read_key()
+    if key and key in text:
+        return "its reason is not shown: it has your API key in it"
+    return " ".join(text.split())[:MAX_ERROR_CHARS]
+
+
+def send_model(name: str, size: int, folder: str, body) -> str:
+    """Put one model file on Cloud's storage; the id to take it in with.
+
+    *body* is read to its end. The storage host gets it at a signed address,
+    without the key, over https only, and may not send us on.
+
+    Raises:
+        CloudRefused: Cloud or its storage did not take it.
+    """
+    doing = "take the file"
+    start = _json(
+        _call(
+            "POST",
+            "/api/assets/uploads",
+            doing,
+            json={
+                "filename": name,
+                "size_bytes": size,
+                "tags": ["models", folder],
+                "resumable": False,
+            },
+        ),
+        doing,
+    )
+    upload_id, signed = start.get("upload_id"), start.get("upload_url")
+    headers = start.get("headers")
+    if (
+        not isinstance(upload_id, str)
+        or not upload_id
+        or not isinstance(signed, str)
+        or not signed.startswith(f"{urlsplit(ORIGIN).scheme}://")
+        or not isinstance(headers, dict)
+        or not all(isinstance(value, str) for value in headers.values())
+    ):
+        logger.warning("Comfy Cloud named no usable address for the file %s", name)
+        raise CloudRefused("Comfy Cloud named no safe address for the file.")
+    try:
+        stored = requests.put(
+            signed,
+            data=body,
+            headers=headers,
+            auth=_KeyHeader(None, False),
+            timeout=MODEL_PUT_TIMEOUT_S,
+            allow_redirects=False,
+        )
+    except (requests.RequestException, ValueError) as exc:
+        # Not the exception: its text holds the signed address.
+        logger.warning(
+            "The file %s could not be sent to Comfy Cloud's storage: %s",
+            name,
+            type(exc).__name__,
+        )
+        raise CloudRefused("Comfy Cloud's storage did not take the file.") from None
+    if not 200 <= stored.status_code < 300:
+        logger.warning(
+            "Comfy Cloud's storage returned %s for the file %s",
+            stored.status_code,
+            name,
+        )
+        raise CloudRefused(f"Comfy Cloud's storage answered HTTP {stored.status_code}.")
+    return upload_id
+
+
+def take_in_model(upload_id: str, name: str, folder: str) -> None:
+    """Have Cloud add a file :func:`send_model` sent to the account's models,
+    and wait until it has.
+
+    Raises:
+        CloudRefused: it did not.
+    """
+    doing = "add the file to your models"
+    task_id = _json(
+        _call(
+            "POST",
+            f"/api/assets/uploads/{quote(upload_id, safe='')}/complete",
+            doing,
+            ok=(200, 201, 202),
+            json={"filename": name, "tags": ["models", folder]},
+        ),
+        doing,
+    ).get("task_id")
+    if not isinstance(task_id, str) or not task_id:
+        raise CloudRefused(f"Comfy Cloud could not {doing}: it named no task.")
+    answered = time.monotonic()
+    while True:
+        try:
+            task = _json(
+                _call("GET", f"/api/tasks/{quote(task_id, safe='')}", doing), doing
+            )
+        except CloudRefused as exc:
+            passing = exc.status is None or exc.status == 429 or exc.status >= 500
+            if not passing or time.monotonic() - answered > TASK_SILENCE_S:
+                raise
+        else:
+            answered = time.monotonic()
+            status = task.get("status")
+            result = task.get("result")
+            result = result if isinstance(result, dict) else {}
+            if status == "completed" and result.get("success") is not False:
+                return
+            if status in {"completed", "failed", "cancelled"}:
+                why = task.get("error_message") or result.get("error") or status
+                raise CloudRefused(
+                    f"Comfy Cloud could not {doing}: {_not_said(str(why))}"
+                )
+        time.sleep(POLL_S)
 
 
 # ── A run ────────────────────────────────────────────────────────────────────

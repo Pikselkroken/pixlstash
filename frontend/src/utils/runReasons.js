@@ -204,7 +204,7 @@ export function readReason(reason) {
       const files = (reason.models || []).filter(Boolean);
       const count = files.length;
       return read(
-        `${count === 1 ? "A LoRA this workflow uses is" : `${count} LoRAs this workflow uses are`} not in this ComfyUI, so ${count === 1 ? "its loader is" : "their loaders are"} skipped and the run goes ahead without ${count === 1 ? "it" : "them"}. The result will look different.`,
+        `${count === 1 ? "A LoRA this workflow uses is" : `${count} LoRAs this workflow uses are`} not ${files.some((file) => file.on_cloud === false) ? "on Comfy Cloud" : "in this ComfyUI"}, so ${count === 1 ? "its loader is" : "their loaders are"} skipped and the run goes ahead without ${count === 1 ? "it" : "them"}. The result will look different.`,
         null,
         files,
         false,
@@ -357,6 +357,13 @@ export function readReason(reason) {
         .filter(Boolean)
         .map((file) => ({ ...file, downloading: true }));
       const one = files.length === 1;
+      if (files.some((file) => file.uploading)) {
+        return read(
+          `${one ? "A LoRA it needs is" : `${files.length} LoRAs it needs are`} still being uploaded to Comfy Cloud. Run it once ${one ? "it is" : "they are"} there: the Tasks list in the title bar shows how far.`,
+          null,
+          files,
+        );
+      }
       return read(
         `${one ? "A model it needs is" : `${files.length} models it needs are`} still downloading. Run it once ${one ? "it has" : "they have"} finished: the Tasks list in the title bar shows how far.`,
         null,

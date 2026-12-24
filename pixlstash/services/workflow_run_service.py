@@ -49,6 +49,7 @@ from pixlstash.services.comfyui_service import (
     pixlstash_node_refusals,
 )
 from pixlstash.services import node_packs
+from pixlstash.services.comfy_cloud_uploads import LORA_FOLDER, running_upload
 from pixlstash.services.face_passes import EXPRESSION_INPUT_KEY, expression_input
 from pixlstash.services.model_downloads import (
     digest_source,
@@ -995,7 +996,8 @@ def judge(
     loader would otherwise only fail on inside ComfyUI.
 
     ``downloads_help`` is False for Comfy Cloud: a download lands on this
-    computer, where Cloud cannot load it, so none is offered or waited for.
+    computer, where Cloud cannot load it, so none is offered or waited for. A
+    LoRA being uploaded there is waited for instead (``uploading``).
 
     Returns:
         ``(reasons, preflight)``. ``reasons`` empty means it would run.
@@ -1038,12 +1040,18 @@ def judge(
     if digest_present is not None:
         models += missing_digest_models(graph, digest_present)
     downloading = []
-    for model in models if downloads_help else []:
-        live = running_download(
-            model["file"], model.get("sha256"), folder=model.get("folder")
+    for model in models:
+        live = (
+            running_download(
+                model["file"], model.get("sha256"), folder=model.get("folder")
+            )
+            if downloads_help
+            else _uploading(model["file"], model.get("folder"))
         )
         if live is not None:
             model["percent"] = live["percent"]
+            if not downloads_help:
+                model["uploading"] = True
             downloading.append(model)
     if downloading:
         # Ahead of the missing ones: it is not missing, only not here yet.
@@ -1246,6 +1254,11 @@ def with_pixlstash_refusals(reasons: list[Reason], nodes: list[dict]) -> list[Re
     return [*reasons, Reason(PIXLSTASH_NODES, {"nodes": nodes})]
 
 
+def _uploading(file: str, folder: Optional[str]) -> Optional[dict]:
+    """The running upload of *file* to Comfy Cloud, or None. LoRAs only."""
+    return running_upload(file) if folder == LORA_FOLDER else None
+
+
 def bypass_missing_loras(
     graph: dict, object_info: dict, downloads_help: bool = True
 ) -> list[dict]:
@@ -1283,7 +1296,8 @@ def bypass_missing_loras(
         object_info: The map this ComfyUI published. Required - with no list of
             what it holds there is no missing file to find.
         downloads_help: As for :func:`judge`: when False, a LoRA on its way to
-            this computer is as missing as any other.
+            this computer is as missing as any other, and one on its way to
+            Comfy Cloud is not.
 
     Returns:
         ``[{file, folder, node_id, class_type, field}, …]``, one per missing
@@ -1304,8 +1318,12 @@ def bypass_missing_loras(
         on_its_way = [
             str(entry.get("value"))
             for entry in missing
-            if downloads_help
-            and running_download(str(entry.get("value")), folder="loras") is not None
+            if (
+                running_download(str(entry.get("value")), folder="loras")
+                if downloads_help
+                else _uploading(str(entry.get("value")), "loras")
+            )
+            is not None
         ]
         if on_its_way:
             # The owner put it in and PixlStash is fetching it: a run without
@@ -1313,7 +1331,7 @@ def bypass_missing_loras(
             # `judge`'s MODELS_DOWNLOADING, which refuses until it lands.
             logger.info(
                 "Node %s (%s) keeps its refusal rather than being bypassed: "
-                "%s is still downloading.",
+                "%s is still on its way.",
                 node_id,
                 item.get("class_type"),
                 ", ".join(on_its_way),

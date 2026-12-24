@@ -4,6 +4,7 @@ import { isReadOnly, onSessionReset } from "../utils/apiClient";
 import { getWorkerProgress } from "../api/workers";
 import { stopRun } from "../api/workflows";
 import { cancelModelDownload } from "../api/modelDownloads";
+import { cancelCloudLoraUpload } from "../api/comfyui";
 import { formatModelSize } from "../utils/modelShelf";
 import { cancelLease, freeComfyui, runLeaseAnyway } from "../api/resources";
 import { listTrainingJobs, quitComfyuiForTrainingJob } from "../api/training";
@@ -272,6 +273,91 @@ export const useTasksStore = defineStore("tasks", () => {
     }
     nudge();
   }
+
+  // ── LoRAs on their way to Comfy Cloud (backend-reported) ──────────────────
+  // As the last poll listed them: [{ id, file, sha256, status, sent, total,
+  // percent, error }], an ended one for a few seconds, as the downloads are.
+  const cloudUploads = ref([]);
+  const seenUploadStatus = new Map();
+
+  /** The running upload of the LoRA *sha256*, or null. */
+  function runningUpload(sha256) {
+    return (
+      cloudUploads.value.find(
+        (u) => u.status === "running" && u.sha256 === sha256,
+      ) ?? null
+    );
+  }
+
+  function noteUploads(list) {
+    cloudUploads.value = list;
+    const notices = useNoticeStore();
+    for (const upload of list) {
+      const before = seenUploadStatus.get(upload.id);
+      seenUploadStatus.set(upload.id, upload.status);
+      if (before !== "running" || upload.status === "running") continue;
+      if (upload.status === "done") {
+        // What a run is missing has changed, as when a download lands.
+        downloadsLanded.value += 1;
+        notices.push({
+          level: "success",
+          text: `Uploaded ${upload.file} to Comfy Cloud.`,
+          key: `cloud-upload-${upload.id}`,
+        });
+      } else if (upload.status === "failed") {
+        notices.error(
+          `Could not upload ${upload.file}: ${upload.error || "it failed."}`,
+          { key: `cloud-upload-${upload.id}` },
+        );
+      }
+    }
+    for (const id of Array.from(seenUploadStatus.keys())) {
+      if (!list.some((upload) => upload.id === id)) seenUploadStatus.delete(id);
+    }
+  }
+
+  /** Record an upload this tab just started, so its ending is told here. */
+  function uploadStarted(upload) {
+    if (!upload?.id) return;
+    seenUploadStatus.set(upload.id, "running");
+    cloudUploads.value = [
+      ...cloudUploads.value.filter((u) => u.id !== upload.id),
+      upload,
+    ];
+    nudge();
+  }
+
+  async function cancelUpload(id) {
+    try {
+      await cancelCloudLoraUpload(id);
+    } catch (e) {
+      console.warn("tasks: the upload could not be cancelled", e);
+      useNoticeStore().error("The upload could not be cancelled.", {
+        key: "cloud-upload-cancel-failed",
+      });
+    }
+    nudge();
+  }
+
+  const uploadEntries = computed(() =>
+    cloudUploads.value
+      .filter((upload) => upload.status === "running")
+      .map((upload) => ({
+        kind: "download",
+        upload: true,
+        key: `upload-${upload.id}`,
+        id: upload.id,
+        run: {
+          status: "running",
+          percent: Number(upload.percent) || 0,
+          label: upload.file,
+          message:
+            upload.total && upload.sent >= upload.total
+              ? "Comfy Cloud is adding it to your models…"
+              : `Uploading to Comfy Cloud… ${formatModelSize(Number(upload.sent) || 0)} of ${formatModelSize(Number(upload.total) || 0)}`,
+        },
+      })),
+  );
 
   const downloadEntries = computed(() =>
     modelDownloads.value
@@ -718,6 +804,7 @@ export const useTasksStore = defineStore("tasks", () => {
   const runningEntries = computed(() => [
     ...comfyuiEntries.value,
     ...downloadEntries.value,
+    ...uploadEntries.value,
     ...aitoolkitEntries.value,
     ...(pixlstashEntry.value ? [pixlstashEntry.value] : []),
     ...importEntries.value,
@@ -841,6 +928,7 @@ export const useTasksStore = defineStore("tasks", () => {
       noteDownloads(
         Array.isArray(progress?.downloads) ? progress.downloads : [],
       );
+      noteUploads(Array.isArray(progress?.uploads) ? progress.uploads : []);
       resources.value = progress?.resources ?? null;
       noteClearPhases(resources.value?.leases ?? []);
       const now = Date.now() / 1000;
@@ -951,6 +1039,8 @@ export const useTasksStore = defineStore("tasks", () => {
     seenClearPhase.clear();
     modelDownloads.value = [];
     seenDownloadStatus.clear();
+    cloudUploads.value = [];
+    seenUploadStatus.clear();
     clearTransientProgress();
   }
 
@@ -989,6 +1079,9 @@ export const useTasksStore = defineStore("tasks", () => {
     downloadsLanded,
     downloadStarted,
     cancelDownload,
+    cancelUpload,
+    runningUpload,
+    uploadStarted,
     // gpu resources (VRAM orchestration)
     resources,
     vramBars,
