@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import time
 from datetime import datetime, timezone
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -251,18 +252,20 @@ def test_a_folder_renamed_in_other_capitals_keeps_its_rows(server, monkeypatch):
         assert _tags(server, picture_id) == [f"tag of {name}"]
 
 
-@pytest.mark.parametrize("settled", [True, False], ids=["settled", "still-settling"])
+@pytest.mark.parametrize("first_scan", ["settled", "still-settling", "unreadable"])
 def test_an_edit_is_read_when_its_folder_is_renamed_in_other_capitals(
-    server, monkeypatch, settled
+    server, monkeypatch, first_scan
 ):
     """The watcher names the edited file in either spelling. The scan that
-    follows the rename stores the new hash, so the next real rename is followed
-    too, and a binned picture keeps the hash it was binned with."""
+    follows the rename stores the new hash, or the one after it if the file
+    could not be read yet. So the next real rename is followed too, and a binned
+    picture keeps the hash it was binned with."""
     root = server.vault.image_root
-    old, new = (f"edited-{settled}", f"Edited-{settled}")
+    old, new = (f"edited-{first_scan}", f"Edited-{first_scan}")
+    settled, green = first_scan != "still-settling", len(first_scan)
     names = ("reported_old.png", "reported_new.png", "binned.png")
     for name, red in zip(names, (205, 206, 207)):
-        _make_image(os.path.join(root, old, name), (red, settled, 1))
+        _make_image(os.path.join(root, old, name), (red, green, 1))
     _run_root_scan(server)
     before = {os.path.basename(p.file_path): p for p in _managed(server, f"{old}/")}
     assert sorted(before) == sorted(names)
@@ -271,15 +274,22 @@ def test_an_edit_is_read_when_its_folder_is_renamed_in_other_capitals(
     _bin(server, before["binned.png"].id)
 
     for name, red in zip(names, (208, 209, 210)):
-        _make_image(os.path.join(root, old, name), (red, settled, 1), settled=settled)
+        _make_image(os.path.join(root, old, name), (red, green, 1), settled=settled)
     os.rename(os.path.join(root, old), os.path.join(root, new))
     reported = frozenset(
         os.path.join(root, folder, name) for folder, name in zip((old, new, old), names)
     )
     with monkeypatch.context() as patch:
         _ignore_capitals(patch, root)
-        for _ in range(2):  # the first one leaves a file that is still settling
-            reported = _run_root_scan(server, reported)["unread"]
+        for refuse in (first_scan == "unreadable", False):  # two scans
+            with monkeypatch.context() as unreadable:
+                if refuse:
+                    unreadable.setattr(
+                        ImageUtils,
+                        "calculate_hash_from_file_path",
+                        Mock(side_effect=PermissionError("held by another program")),
+                    )
+                reported = _run_root_scan(server, reported)["unread"]
             for name in names:
                 os.utime(os.path.join(root, new, name), (1_700_000_000,) * 2)
     assert not reported
@@ -294,11 +304,11 @@ def test_an_edit_is_read_when_its_folder_is_renamed_in_other_capitals(
         expected = before[name].pixel_sha if name == "binned.png" else read
         assert picture.pixel_sha == expected, name
 
-    os.rename(os.path.join(root, new), os.path.join(root, f"moved-{settled}"))
+    os.rename(os.path.join(root, new), os.path.join(root, f"moved-{first_scan}"))
     _run_root_scan(server)
     after = {
         os.path.basename(p.file_path): p.id
-        for p in _managed(server, f"moved-{settled}/")
+        for p in _managed(server, f"moved-{first_scan}/")
         if p.id in {picture.id for picture in before.values()}
     }
     for name in names[:2]:

@@ -1619,7 +1619,7 @@ class ReferenceFolderScanTask(BaseTask):
                     path,
                     exc,
                 )
-                unread.add(reported)
+                unread.add(path)  # its row takes this spelling before that scan
                 continue
             if (pixel_sha, size_bytes) != (picture.pixel_sha, picture.size_bytes):
                 found.append((picture, pixel_sha, size_bytes))
