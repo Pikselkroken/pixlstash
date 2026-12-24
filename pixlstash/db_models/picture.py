@@ -903,6 +903,7 @@ class Picture(LibraryScoped, table=True):
         fuzzy_weight: float = 0.5,
         embedding_weight: float = 0.5,
         text_match_weight: float = 0.0,
+        match_prompts: bool = False,
         match_floors: Optional[dict[str, float]] = None,
         threshold: float = 0.0,
         offset: int = 0,
@@ -937,15 +938,17 @@ class Picture(LibraryScoped, table=True):
         word appears in it (``ocr_text_match``), and nothing otherwise, so a
         picture full of words gains nothing on searches its words do not answer.
         So does a description that holds every query word
-        (``description_text_match``). The search route passes
-        ``database.OCR_TEXT_MATCH_WEIGHT``.
+        (``description_text_match``) and, with ``match_prompts``, a prompt that
+        does (``prompt_text_match``). The search route passes
+        ``database.OCR_TEXT_MATCH_WEIGHT``, and ``match_prompts`` for a request
+        that may read the prompt: a match tells which words it holds.
 
         ``match_floors`` keeps only the pictures that answer the query: a row
         stays when its CLIP cosine, SBERT cosine or tag match reaches that
-        signal's floor, or its text or description words match. No floor on
-        the combined score can do this, because a tagged or captioned picture
-        scores more for nonsense than an untagged one does for a true visual
-        match. The search route passes ``database.SEARCH_MATCH_FLOORS``.
+        signal's floor, or its text, description or prompt words match. No
+        floor on the combined score can do this, because a tagged or captioned
+        picture scores more for nonsense than an untagged one does for a true
+        visual match. The search route passes ``database.SEARCH_MATCH_FLOORS``.
 
         The query embeddings come in as values, not as encoder callables,
         because this runs inside a database task: an encode here would hold the
@@ -1031,14 +1034,15 @@ class Picture(LibraryScoped, table=True):
         )
         fuzzy_score = func.pow(raw_fuzzy_score, 1.5)
         # Skipped outright at weight 0 rather than evaluated and multiplied away.
-        text_match_score = (
-            func.max(
-                func.ocr_text_match(cls.ocr_text, query),
-                func.description_text_match(cls.description, query),
+        text_matches = [
+            func.ocr_text_match(cls.ocr_text, query),
+            func.description_text_match(cls.description, query),
+        ]
+        if match_prompts:
+            text_matches.append(
+                func.prompt_text_match(cls.comfyui_positive_prompt, query)
             )
-            if text_match_weight
-            else 0.0
-        )
+        text_match_score = func.max(*text_matches) if text_match_weight else 0.0
 
         # Main query: join pictures with tag_subq, compute combined score
         stmt = (

@@ -29,7 +29,9 @@ from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
+    _looks_like_tags,
     known_sidecar_suffixes,
+    parse_caption_tags,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.query.predicate_filter import (
@@ -303,8 +305,14 @@ def _match_sidecar_tags(
 
 def _parse_sidecar_tags(raw_text: str) -> list[str]:
     text = (raw_text or "").strip()
-    if not text or "," not in text:
+    # A generator's metadata, markup or a binary file is not a caption; the same
+    # rule as `sniff_caption`.
+    if not text or text[0] in "{[<" or "\x00" in text:
         return []
+    if _looks_like_tags(text):
+        # The same file in a watched or reference folder gives these tags. One
+        # tag alone counts: a LoRA caption is often only its trigger word.
+        return parse_caption_tags(text)
 
     tags_raw = [part.strip() for part in text.replace("\n", ",").split(",")]
     tags_raw = [tag for tag in tags_raw if tag]
@@ -314,7 +322,8 @@ def _parse_sidecar_tags(raw_text: str) -> list[str]:
     seen = set()
     parsed = []
     for raw_tag in tags_raw:
-        # Lenient sanity check: 1-3 words per tag using space/dash/underscore.
+        # Reads as prose: keep only the parts that are plainly a tag, 1-3 words
+        # using space/dash/underscore.
         compact_raw = " ".join(raw_tag.strip().split())
         if not _SIDECAR_TAG_PATTERN.fullmatch(compact_raw):
             continue
