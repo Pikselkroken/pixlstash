@@ -254,16 +254,20 @@ def read_in_outside_description(server, pic_id: int) -> bool:
         raw = read_caption_text(recorded, owner[2])
         if raw is None:
             return False
-        content = raw.strip() or None
-        changed = content != (description_caption_content(pic_db.description) or None)
+        # An emptied file is a cleared description, which the captioner
+        # leaves alone; NULL would ask it to caption the picture again.
+        content = raw.strip()
+        changed = content != description_caption_content(pic_db.description)
         if changed:
             pic_db.description = content
+            # Its length, not its text: a description is the owner's own
+            # text, and a log is what gets pasted into a bug report.
             _logger.info(
                 "Picture %s: read in description file %s changed outside "
-                "PixlStash: %.80r",
+                "PixlStash: %d characters",
                 _pic_id,
                 recorded,
-                content,
+                len(content),
             )
         pic_db.description_file_mtime = mtime
         session.add(pic_db)

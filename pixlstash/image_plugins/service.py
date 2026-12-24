@@ -83,8 +83,59 @@ def _load_input_images(
                 f"Could not convert image/video data to PIL image: {picture_id}"
             ) from exc
         source_format = str(pic.format or "").strip().upper() or "PNG"
+        if source_format not in _VIDEO_FORMATS:
+            frame_image = _with_source_alpha(frame_image, resolved_path)
         loaded.append((pic, frame_image, source_format, resolved_path))
     return loaded
+
+
+def _with_source_alpha(rgb: Image.Image, source_path: str) -> Image.Image:
+    """*rgb* with the still picture's transparency put back, or *rgb* itself.
+
+    ``ImageUtils.load_image_or_video`` flattens every picture to RGB. A picture
+    with a pixel that is not fully opaque comes back RGBA, so a plugin that
+    keeps transparency (``ImagePlugin.transparency``) has the alpha to keep.
+    """
+    try:
+        with Image.open(source_path) as src:
+            if not src.has_transparency_data:
+                return rgb
+            alpha = exif_transposed(src).convert("RGBA").getchannel("A")
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Could not read the transparency of %s, so plugins see it as opaque: %s",
+            source_path,
+            exc,
+        )
+        return rgb
+    if alpha.getextrema()[0] == 255:
+        return rgb
+    rgba = rgb.copy()
+    rgba.putalpha(alpha)
+    return rgba
+
+
+def _opaque(image: Image.Image) -> Image.Image:
+    """*image* as RGB, the input a plugin that does not keep transparency gets."""
+    return image if image.mode == "RGB" else image.convert("RGB")
+
+
+def _restore_alpha(output: Any, source: Image.Image, plugin_name: str) -> Any:
+    """Put *source*'s alpha back on one output of a ``"restore"`` plugin."""
+    if source.mode != "RGBA" or not isinstance(output, Image.Image):
+        return output
+    if output.size != source.size:
+        logger.warning(
+            "Plugin '%s' returned a %s output for a %s input, so its "
+            "transparency cannot be put back; the output is opaque",
+            plugin_name,
+            output.size,
+            source.size,
+        )
+        return output
+    restored = output.convert("RGB")
+    restored.putalpha(source.getchannel("A"))
+    return restored
 
 
 def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
@@ -377,12 +428,13 @@ def _import_output_images(
     def persist(session: Session):
         if not new_pictures:
             return []
-        session.add_all(new_pictures)
-        session.flush()
-        for pic in new_pictures:
+        # An edit a reference folder's scan indexed after it was written
+        # keeps the scan's row.
+        fresh = import_dedup_service.insert_or_adopt_in_session(session, new_pictures)
+        for pic in fresh:
             session.add(Tag(tag=TAG_PENDING_SENTINEL, picture_id=pic.id))
         session.commit()
-        for pic in new_pictures:
+        for pic in fresh:
             session.refresh(pic)
         return new_pictures
 
@@ -973,7 +1025,11 @@ def apply_plugin_to_pictures(
     image_indices: list[int] = []
     image_inputs: list[Image.Image] = []
 
+    # Only an "rgba" plugin is handed the alpha; the others get RGB, as before.
+    keeps_alpha = plugin.transparency == "rgba"
     for idx, (_pic, pil_image, source_format, source_path) in enumerate(loaded):
+        if not keeps_alpha:
+            pil_image = _opaque(pil_image)
         if source_format in _VIDEO_FORMATS and plugin.supports_videos:
             if type(plugin).run_video is not ImagePlugin.run_video:
                 outputs[idx] = plugin.run_video(
@@ -1013,7 +1069,10 @@ def apply_plugin_to_pictures(
                 f"Plugin '{plugin.name}' returned {len(image_outputs)} images for {len(image_inputs)} inputs"
             )
         for out_idx, loaded_idx in enumerate(image_indices):
-            outputs[loaded_idx] = image_outputs[out_idx]
+            output = image_outputs[out_idx]
+            if plugin.transparency == "restore":
+                output = _restore_alpha(output, loaded[loaded_idx][1], plugin.name)
+            outputs[loaded_idx] = output
 
     if any(output is None for output in outputs):
         raise ValueError(
@@ -1024,6 +1083,8 @@ def apply_plugin_to_pictures(
     changed: list[int] = []
     for idx, output in enumerate(outputs):
         pic, pil_image, source_format, source_path = loaded[idx]
+        if not plugin.transparency:
+            pil_image = _opaque(pil_image)
         # A filter that found nothing to change hands back its input. Imported,
         # the re-encoded file would never match the original's bytes and would
         # become a second, pixel-identical picture; the source is the output.
