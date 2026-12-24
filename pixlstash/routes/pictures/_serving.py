@@ -1,8 +1,9 @@
 """Original / watermarked picture file serving.
 
 ``GET /pictures/{id}.{ext}`` streams the original media file for a picture, with
-on-the-fly HEIC->JPEG transcoding for browser compatibility and optional
-watermark compositing (disk-cached) for watermark-scoped tokens.
+on-the-fly transcoding of the formats browsers cannot draw (HEIC to JPEG, TIFF
+to PNG) and optional watermark compositing (disk-cached) for watermark-scoped
+tokens.
 
 Object scope: this is a per-object data endpoint declared ``PICTURE_SCOPED``
 (id_param ``id``) in ``pixlstash/authz/registry.py``; the centralised authz gate
@@ -12,11 +13,13 @@ lives here.
 
 import os
 import re
+from contextlib import ExitStack, nullcontext
 from email.utils import formatdate
 from io import BytesIO
+from typing import BinaryIO, Callable, Iterator
 
 from fastapi import HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
@@ -35,6 +38,7 @@ from pixlstash.utils.image_processing.orientation import (
     png_text_after_turn,
 )
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
+from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
 from pixlstash.utils.watermark import (
     VIDEO_WATERMARK_REFUSAL,
     apply_watermark,
@@ -55,6 +59,25 @@ logger = get_logger(__name__)
 # matching table in `utils/image_processing/orientation.py`.
 BROWSER_ORIENTED_FORMATS = {"jpg", "jpeg"}
 
+#: Formats no browser draws, and the format each is sent as instead. HEIC goes
+#: as JPEG. TIFF goes as PNG, which keeps its transparency and 16-bit grey.
+BROWSER_TRANSCODED_FORMATS = {
+    "heic": "JPEG",
+    "heif": "JPEG",
+    "tiff": "PNG",
+    "tif": "PNG",
+}
+
+#: Transcoded formats whose download (``original=1``) stays in the stored
+#: format when it has to be encoded again for a watermark or a turn. Pillow
+#: writes a TIFF, so the saved file matches its ``.tiff`` name. A HEIC
+#: download keeps the JPEG render, as before TIFF was transcoded.
+DOWNLOAD_KEEPS_FORMAT = {"tiff", "tif"}
+
+#: Modes Pillow saves as PNG as they are. Any other (a CMYK or YCbCr TIFF, say)
+#: is converted to RGB, or RGBA when it has alpha.
+PNG_WRITABLE_MODES = {"1", "L", "LA", "I;16", "I;16B", "P", "RGB", "RGBA"}
+
 #: Added to the ETag of a response sent without its metadata, so a browser that
 #: holds the same file as stored cannot be told 304 when the owner changes the
 #: link's setting.
@@ -67,8 +90,8 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
     The last step of every path that serves a picture to such a token, after
     any watermark or turn, so a cached render and the stored file go through
     the same rule. A format :func:`strip_generation_data` does not handle (a
-    video, a GIF, a TIFF) is sent as stored: the share dialog says so and
-    greys the option for it (#3143).
+    video, a GIF) is sent as stored: the share dialog says so and greys the
+    option for it (#3143). A TIFF reaches this step as the PNG it is sent as.
 
     Raises:
         ValueError: The file claims a handled format but cannot be walked, so
@@ -82,28 +105,32 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
 
 
 def derived_render(
-    file_path: str,
+    source: str | BinaryIO,
     fmt_lower: str,
     *,
     turn: bool,
     watermark: bytes | None,
     cache_path: str | None,
+    transcode: bool = True,
 ) -> tuple[bytes, str]:
-    """The picture at *file_path* encoded again, turned upright if *turn* and
-    with *watermark* drawn on it if given: the render both the picture route
-    and a share link send in place of the stored file.
+    """The picture at *source*, a path or a file open to read, encoded again,
+    turned upright if *turn* and with *watermark* drawn on it if given: the
+    render both the picture route and a share link send in place of the
+    stored file.
 
-    HEIC/HEIF comes out as JPEG, which browsers can show; every other format
-    comes out as itself, so the content type matches the URL. Returns the
-    bytes and their media type. Raises whatever Pillow raises for a file it
+    With *transcode*, a format in :data:`BROWSER_TRANSCODED_FORMATS` comes out
+    in the format it maps to, which browsers can show; every other format, and
+    every format without *transcode*, comes out as itself, so the content type
+    matches the URL. Returns the bytes and their media
+    type. Raises whatever Pillow raises for a file it
     cannot read or write; the caller answers 500.
 
     With *cache_path* the bytes are also written there, for the next request
     to send as they are; a write that fails is logged and the render still
     returned.
     """
-    is_heic = fmt_lower in ("heic", "heif")
-    with Image.open(file_path) as pil_img:
+    transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower) if transcode else None
+    with Image.open(source) as pil_img:
         # ComfyUI provenance rides in the PNG's text chunks
         # (`workflow` / `prompt`), and a PIL re-save drops every one
         # of them. This response is what "Save image as" hands the
@@ -112,6 +139,9 @@ def derived_render(
         # silently lost its graph would be a worse bug than the one
         # this branch exists to fix.
         pil_img.load()
+        # Read before the turn and the watermark: each returns a new image
+        # without a format, and the extension (``tif``) is no Pillow format.
+        source_format = pil_img.format
         source_info = pil_img.info
         source_text = getattr(pil_img, "text", None) or {}
         # Turned FIRST, so anything composited below lands the right
@@ -137,29 +167,27 @@ def derived_render(
                 png_exif = pil_img.info["exif"]
         if watermark:
             pil_img = apply_watermark(pil_img, watermark)
-        # HEIC/HEIF → JPEG (browser compat);
-        # other formats preserve original so content-type matches URL.
-        if is_heic:
+        # A format browsers cannot draw goes out as the one it maps to;
+        # every other format keeps its own, so content-type matches URL.
+        out_fmt = transcode_to or source_format or fmt_lower.upper()
+        if out_fmt.upper() in ("JPG", "JPEG"):
             out_fmt = "JPEG"
-            out_mime = "image/jpeg"
-            save_kwargs = {"quality": 92}
             pil_img = pil_img.convert("RGB")
+            save_kwargs = {"quality": 92}
         else:
-            out_fmt = pil_img.format or fmt_lower.upper()
-            if out_fmt.upper() in ("JPG", "JPEG"):
-                out_fmt = "JPEG"
-                pil_img = pil_img.convert("RGB")
-                save_kwargs = {"quality": 92}
-            else:
-                save_kwargs = {}
-                if out_fmt.upper() == "PNG" and png_text:
-                    png_info = PngInfo()
-                    for text_key, text_value in png_text.items():
-                        png_info.add_text(text_key, text_value)
-                    save_kwargs["pnginfo"] = png_info
-                if out_fmt.upper() == "PNG" and png_exif:
-                    save_kwargs["exif"] = png_exif
-            out_mime = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
+            save_kwargs = {}
+            if out_fmt.upper() == "PNG" and pil_img.mode not in PNG_WRITABLE_MODES:
+                has_alpha = "A" in pil_img.getbands()
+                pil_img = pil_img.convert("RGBA" if has_alpha else "RGB")
+            if out_fmt.upper() == "PNG" and png_text:
+                png_info = PngInfo()
+                for text_key, text_value in png_text.items():
+                    png_info.add_text(text_key, text_value)
+                save_kwargs["pnginfo"] = png_info
+            if out_fmt.upper() == "PNG" and png_exif:
+                save_kwargs["exif"] = png_exif
+        served_fmt = transcode_to.lower() if transcode_to else fmt_lower
+        out_mime = MEDIA_TYPE_BY_FORMAT.get(served_fmt, "application/octet-stream")
         buf = BytesIO()
         pil_img.save(buf, format=out_fmt, **save_kwargs)
     encoded = buf.getvalue()
@@ -172,15 +200,104 @@ def derived_render(
     return encoded, out_mime
 
 
+def _read_chunks(handle: BinaryIO, size: int) -> Iterator[bytes]:
+    """At most *size* bytes of *handle*, a chunk at a time, closing it after."""
+    with handle:
+        while size > 0:
+            chunk = handle.read(min(size, 1 << 20))
+            if not chunk:
+                return
+            size -= len(chunk)
+            yield chunk
+
+
+# Twenty digits count past any file's size; ``int`` raises on a number of
+# thousands of them.
+_ONE_RANGE = re.compile(r"bytes=(\d{0,20})-(\d{0,20})")
+
+
+def _requested_span(request: Request, size: int) -> tuple[int, int] | None:
+    """The one byte span *request* asks for, end exclusive, or ``None`` for the
+    whole file, which a server may always send instead: for several spans, a
+    header it cannot read, or an ``If-Range`` (the ETag here is weak, so it
+    never matches one). A span that starts at or past the end is returned as
+    it is; the caller answers it 416.
+    """
+    match = _ONE_RANGE.fullmatch(request.headers.get("range", "").strip())
+    if match is None or "if-range" in request.headers:
+        return None
+    first, last = match.groups()
+    if not first:
+        return (max(size - int(last), 0), size) if last else None
+    if last and int(last) < int(first):
+        return None
+    return int(first), min(int(last) + 1, size) if last else size
+
+
+def shared_file_response(
+    handle: BinaryIO,
+    media_type: str,
+    request: Request,
+    strip: Callable[[bytes], bytes] | None,
+) -> Response:
+    """The picture open as *handle*, sent to a share link's recipient.
+
+    *handle* is from ``Vault.open_contained_picture``, and the response is read
+    from it, not from the path opened again, so the file sent is the file that
+    was checked. With *strip* the bytes are read whole and passed through it
+    first; without, they are streamed, one byte range at most, which is what a
+    video player seeks with. Takes the handle over and closes it.
+    """
+    with ExitStack() as cleanup:
+        cleanup.enter_context(handle)
+        status = os.fstat(handle.fileno())
+        size, mtime = status.st_size, status.st_mtime
+        etag = f'W/"{size}-{int(mtime)}'
+        etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
+        headers = {
+            "ETag": etag,
+            "Last-Modified": formatdate(mtime, usegmt=True),
+            "Cache-Control": "no-cache, must-revalidate",
+        }
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+        if strip is not None:
+            data = strip(handle.read())
+            return Response(content=data, media_type=media_type, headers=headers)
+        headers["Accept-Ranges"] = "bytes"
+        span = _requested_span(request, size)
+        if span is not None and span[0] >= size:
+            headers["Content-Range"] = f"bytes */{size}"
+            return Response(status_code=416, headers=headers)
+        start, end = span or (0, size)
+        handle.seek(start)
+        cleanup.pop_all()
+    if span is not None:
+        headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
+    headers["Content-Length"] = str(end - start)
+    return StreamingResponse(
+        _read_chunks(handle, end - start),
+        status_code=200 if span is None else 206,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
 def register_routes(router, server):
     @router.get(
         "/pictures/{id}.{ext}",
         summary="Get original picture file",
-        description="Streams the original media file for a picture id when the requested extension matches the stored format.",
+        description=(
+            "Streams the media file for a picture id when the requested extension"
+            " matches the stored format. A format no browser draws (HEIC, TIFF) is"
+            " sent as a JPEG or PNG render. `original=1`, as a download asks, sends"
+            " the stored bytes instead when the response needs no watermark, turn"
+            " or metadata strip."
+        ),
         response_class=FileResponse,
         responses={200: {"content": {"image/*": {}}}},
     )
-    def get_picture(request: Request, id: str, ext: str):
+    def get_picture(request: Request, id: str, ext: str, original: bool = False):
         if not isinstance(id, str):
             logger.error(f"Invalid id type: {type(id)} value: {id}")
             raise HTTPException(status_code=400, detail="Invalid picture id type")
@@ -322,16 +439,27 @@ def register_routes(router, server):
             resp.headers["X-Content-Type-Options"] = "nosniff"
             return resp
 
-        # Browsers (Chrome, Firefox) cannot display HEIC/HEIF natively.
-        # Transcode to JPEG on-the-fly so the overlay image loads correctly.
-        # Watermark compositing also requires PIL, so we share this branch.
+        # Browsers (Chrome, Firefox) cannot display HEIC/HEIF or TIFF natively.
+        # Transcode on-the-fly (BROWSER_TRANSCODED_FORMATS) so the overlay
+        # image loads. Watermark compositing also requires PIL, so we share
+        # this branch.
         #
         # Disk cache for watermarked images: stored as
         # {stem}{WATERMARK_CACHE_SUFFIX}{ext}
         # next to the original. Valid while the cached file is at least as new as
         # the source. Served directly via FileResponse so the browser can also
         # cache it by ETag.
-        is_heic = fmt_lower in ("heic", "heif")
+        # Never disk-cached: the cache file keeps the original's extension,
+        # and the media type of a cache hit is taken from it.
+        # A download (`original=1`) gets the stored bytes only when they can go
+        # out as stored. A watermark, a turn or a metadata strip needs a
+        # re-encode. A TIFF download stays a TIFF through it (its strip is a
+        # no-op, as the share dialog says). Pillow cannot strip a HEIC, so a
+        # HEIC download that needs one keeps the JPEG browser render.
+        orientation = int(getattr(pic, "orientation", None) or 1)
+        as_stored = original and not (apply_wm or strip or orientation != 1)
+        keeps_format = as_stored or (original and fmt_lower in DOWNLOAD_KEEPS_FORMAT)
+        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS and not keeps_format
 
         # Does this response have to arrive already turned?
         #
@@ -351,10 +479,9 @@ def register_routes(router, server):
         # and undoable for the 5-in-6 of a ComfyUI library that is PNG.
         #
         # Re-encoding drops the EXIF block wholesale, so anything on the
-        # HEIC-transcode or watermark path has to be turned here too - including
+        # transcode or watermark path has to be turned here too - including
         # JPEG, which would otherwise lose the tag on its way through PIL.
-        orientation = int(getattr(pic, "orientation", None) or 1)
-        reencoding = is_heic or apply_wm
+        reencoding = transcoded or apply_wm
         needs_transpose = orientation != 1 and (
             reencoding or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
@@ -365,13 +492,36 @@ def register_routes(router, server):
         if apply_wm and not wm_bytes:
             raise HTTPException(status_code=503, detail="No watermark is available")
 
+        # A share link's recipient is sent a picture only when every link in
+        # its path leads inside the library's folders (§13), checked here for
+        # the render cache and again by each read below, whose bytes come from
+        # the handle that check opened.
+        shared = is_resource_scoped_request(request)
+
+        def _open_shared() -> BinaryIO:
+            try:
+                return server.vault.open_contained_picture(pic.file_path)
+            except OSError as exc:
+                logger.warning(
+                    "Refused picture id=%s to share token %s: %s",
+                    pic.id,
+                    getattr(request.state, "token_public_id", None),
+                    exc,
+                )
+                raise HTTPException(
+                    status_code=404, detail=f"File not found for picture id={pic.id}"
+                ) from exc
+
+        if shared:
+            _open_shared().close()
+
         # None for a reference-folder picture, which renders per request.
         wm_cache_path = ImageUtils.render_cache_path(
             server.vault.image_root,
             pic.file_path,
             WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX,
         )
-        if not is_heic and wm_cache_path and (apply_wm or needs_transpose):
+        if not transcoded and wm_cache_path and (apply_wm or needs_transpose):
             if os.path.isfile(wm_cache_path):
                 try:
                     if os.path.getmtime(wm_cache_path) >= os.path.getmtime(file_path):
@@ -406,15 +556,18 @@ def register_routes(router, server):
         else:
             wm_cache_path = None
 
-        if is_heic or apply_wm or needs_transpose:
+        if transcoded or apply_wm or needs_transpose:
+            opened = _open_shared() if shared else nullcontext(file_path)
             try:
-                encoded_bytes, out_mime = derived_render(
-                    file_path,
-                    fmt_lower,
-                    turn=needs_transpose,
-                    watermark=wm_bytes,
-                    cache_path=wm_cache_path,
-                )
+                with opened as source:
+                    encoded_bytes, out_mime = derived_render(
+                        source,
+                        fmt_lower,
+                        turn=needs_transpose,
+                        watermark=wm_bytes,
+                        cache_path=wm_cache_path,
+                        transcode=transcoded,
+                    )
             except Exception as exc:
                 logger.error(
                     "Failed to process picture id=%s: %s",
@@ -439,7 +592,13 @@ def register_routes(router, server):
             return response
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
-        if strip:
+        if shared:
+            response = shared_file_response(
+                _open_shared(), media_type, request, _stripped if strip else None
+            )
+            if response.status_code == 304:
+                return response
+        elif strip:
             response = _stripped_file_response(file_path, media_type)
             if response.status_code == 304:
                 return response

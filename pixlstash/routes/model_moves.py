@@ -570,7 +570,10 @@ def _finish_relocation(
     The old folder's ``missing`` and ``unreachable`` rows are carried across
     rather than dropped. They are tombstones - a file the shelf once saw and can
     re-link by content - and the store moving is not news about whether those
-    files came back.
+    files came back. The exception is a name the new folder already has a row
+    for: that row describes the file that is there, so the old one is dropped.
+
+    The "downloads go here" mark follows the folder too.
 
     Args:
         identity: The ``(kind, owner, movable)`` the folder keeps at its new
@@ -579,6 +582,11 @@ def _finish_relocation(
     kind, owner, movable = identity
     with hub.transaction() as conn:
         conn.execute(
+            "DELETE FROM model_file WHERE model_folder_id = ? AND relpath IN "
+            "(SELECT relpath FROM model_file WHERE model_folder_id = ?)",
+            (old_folder_id, new_folder_id),
+        )
+        conn.execute(
             "UPDATE model_file SET model_folder_id = ? WHERE model_folder_id = ?",
             (new_folder_id, old_folder_id),
         )
@@ -586,7 +594,17 @@ def _finish_relocation(
             "UPDATE model_folder SET kind = ?, owner = ?, movable = ? WHERE id = ?",
             (kind, owner, movable, new_folder_id),
         )
+        takes_downloads = conn.execute(
+            "SELECT is_download_target FROM model_folder WHERE id = ?",
+            (old_folder_id,),
+        ).fetchone()
         conn.execute("DELETE FROM model_folder WHERE id = ?", (old_folder_id,))
+        if takes_downloads is not None and takes_downloads["is_download_target"]:
+            # After the DELETE: only one folder may hold the mark.
+            conn.execute(
+                "UPDATE model_folder SET is_download_target = 1 WHERE id = ?",
+                (new_folder_id,),
+            )
 
 
 def _move_leftovers(source: str, destination: str) -> None:
@@ -609,7 +627,15 @@ def _move_leftovers(source: str, destination: str) -> None:
     could not follow is worth a loud line and a re-download, not an exception
     thrown from a finished job.
     """
-    for root, _dirs, files in os.walk(source):
+    destination = os.path.realpath(destination)
+    for root, dirs, files in os.walk(source):
+        # The new folder may be inside the old one, and what is in it already
+        # arrived.
+        dirs[:] = [
+            name
+            for name in dirs
+            if os.path.realpath(os.path.join(root, name)) != destination
+        ]
         for name in files:
             origin = os.path.join(root, name)
             target = os.path.join(destination, os.path.relpath(origin, source))
