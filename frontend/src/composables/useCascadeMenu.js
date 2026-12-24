@@ -45,6 +45,10 @@ export function useCascadeMenu(isOpen, focusIn) {
     resizeObserver.observe(subRef.value);
   }
 
+  // A row's Enter binding calls this with `.prevent.stop`. Without `.stop`
+  // the key reaches the v-menu's own keydown after focus has moved into the
+  // submenu; it reads Enter as "next tab stop" and closes the whole menu when
+  // the submenu has none (a pick-one group has one tab stop).
   function openKind(kind) {
     sub.value = kind;
     const row = rowRefs[kind];

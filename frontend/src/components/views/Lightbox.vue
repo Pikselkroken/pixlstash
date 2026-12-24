@@ -6,7 +6,9 @@
   <Teleport :to="lightboxHost" :disabled="!lightboxHost">
   <div
     v-if="open"
+    ref="lightboxRootRef"
     class="lightbox"
+    @keydown.tab="keepTabInside"
     @pointerdown.capture="noteRootPointerDown"
     @pointermove.capture="noteRootPointerMove"
     @mousedown.capture="notePressOrigin"
@@ -33,249 +35,313 @@
            the picture sits in the view, then the picture's own tools and the
            rail toggle in the grid's place. No rating here: it heads the rail. -->
       <header class="lightbox-topbar" role="toolbar" aria-label="Picture">
-        <ViewBackButton
-          class="lightbox-back"
-          :label="viewLabel"
-          tooltip="Back to the grid (Esc)"
-          @click="emit('close')"
-        />
-        <span class="bar-separator" aria-hidden="true"></span>
-        <AppBarButton
-          icon="chevron-left"
-          tooltip="Previous (←)"
-          :disabled="!canStep"
-          @click.stop="showPrevImage"
-        />
-        <span class="lightbox-position num" aria-live="polite">{{
-          positionLabel
-        }}</span>
-        <AppBarButton
-          icon="chevron-right"
-          tooltip="Next (→)"
-          :disabled="!canStep"
-          @click.stop="showNextImage"
-        />
-        <!-- Where this picture sits in its stack, arrows to step through it
-             even while it is folded in the filmstrip, and the one-click way
-             to make it the cover. -->
-        <div
-          v-if="image && lightboxStackPlace"
-          class="lightbox-stack-chip"
-          :class="{ 'lightbox-stack-chip--tinted': lightboxStackTint }"
-          :style="
-            lightboxStackTint ? { '--stack-chip-tint': lightboxStackTint } : null
-          "
-        >
-          <button
-            type="button"
-            class="lightbox-stack-chip-step"
-            aria-label="Previous in this stack"
-            @click.stop="stepStack(-1)"
+        <!-- The picture's own tools. When even the folded bar is too wide
+             for them they scroll sideways, as the last link of the shrink
+             chain. The ⋯, undo and the rail toggle sit outside this
+             scroller, so no width or open rail pushes them off the bar. -->
+        <div class="lightbox-topbar-tools">
+          <ViewBackButton
+            class="lightbox-back"
+            :label="viewLabel"
+            tooltip="Back to the grid (Esc)"
+            @click="emit('close')"
+          />
+          <span class="bar-separator" aria-hidden="true"></span>
+          <AppBarButton
+            icon="chevron-left"
+            tooltip="Previous (←)"
+            :disabled="!canStep"
+            @click.stop="showPrevImage"
+          />
+          <span class="lightbox-position num" aria-live="polite">{{
+            positionLabel
+          }}</span>
+          <AppBarButton
+            icon="chevron-right"
+            tooltip="Next (→)"
+            :disabled="!canStep"
+            @click.stop="showNextImage"
+          />
+          <!-- Where this picture sits in its stack, arrows to step through it
+               even while it is folded in the filmstrip, and the one-click way
+               to make it the cover. -->
+          <div
+            v-if="image && lightboxStackPlace"
+            class="lightbox-stack-chip"
+            :class="{ 'lightbox-stack-chip--tinted': lightboxStackTint }"
+            :style="
+              lightboxStackTint ? { '--stack-chip-tint': lightboxStackTint } : null
+            "
           >
-            <Tooltip
-              text="Previous in this stack (Shift+←)"
-              activator="parent"
-              :describe="false"
-            />
-            <v-icon size="16">mdi-chevron-left</v-icon>
-          </button>
-          <v-icon size="16">mdi-layers-outline</v-icon>
-          <span class="lightbox-stack-chip-text num"
-            >{{ lightboxStackPlace.position + 1 }} of
-            {{ lightboxStackPlace.count }} in this stack</span
-          >
-          <button
-            type="button"
-            class="lightbox-stack-chip-step"
-            aria-label="Next in this stack"
-            @click.stop="stepStack(1)"
-          >
-            <Tooltip
-              text="Next in this stack (Shift+→)"
-              activator="parent"
-              :describe="false"
-            />
-            <v-icon size="16">mdi-chevron-right</v-icon>
-          </button>
-          <button
-            v-if="!isReadOnly && lightboxStackPlace.position > 0"
-            type="button"
-            class="lightbox-stack-chip-btn"
-            @click.stop="moveStackMember(image.id, 'cover')"
-          >
-            <Tooltip
-              text="Make this the cover of its stack"
-              activator="parent"
-              :describe="false"
-            />
-            <v-icon size="14" :icon="COVER_OUTLINE" />
-            Make cover
-          </button>
-        </div>
-        <Tooltip
-          v-if="image && isCurrentLocked"
-          location="bottom"
-          :text="currentLockReason"
-          :describe="false"
-        >
-          <template #activator="{ props: lockTipProps }">
-            <div
-              v-bind="lockTipProps"
-              class="lightbox-lock-chip"
-              role="img"
-              :aria-label="currentLockReason"
-            >
-              <v-icon size="16">mdi-lock-outline</v-icon>
-              <span class="lightbox-lock-chip-text">Locked</span>
-            </div>
-          </template>
-        </Tooltip>
-        <span class="lightbox-topbar-spacer"></span>
-
-        <!-- Set and Project float their menus (`float-menu`): the topbar
-             scrolls sideways, so it clips anything drawn in place below it. -->
-        <Tooltip
-          v-if="image && !isReadOnly"
-          :text="stackGroupingLockReason || lastSetHint"
-        >
-          <template #activator="{ props: setTipProps }">
-            <AddToEntityControl
-              v-bind="withRef(setTipProps, (el) => (addToSetControlRef = el))"
-              type="set"
-              float-menu
-              :key="addToSetControlKey"
-              :subject-ids="[image.id]"
-              :include-deleted-members="true"
-              :disabled="!!stackGroupingLockReason"
-              last-set-key="G"
-              :locked-set-ids="lockedSetsStore.lockedSetIds"
-              @added="(payload) => emit('added-to-set', payload)"
-            />
-          </template>
-        </Tooltip>
-        <Tooltip
-          v-if="image && !isReadOnly"
-          :text="stackGroupingLockReason || ''"
-        >
-          <template #activator="{ props: projectTipProps }">
-            <AddToEntityControl
-              v-bind="projectTipProps"
-              type="project"
-              float-menu
-              :subject-ids="[image.id]"
-              :include-deleted-members="true"
-              :expand-stacks="false"
-              :disabled="!!stackGroupingLockReason"
-              @selected="(payload) => emit('set-project', payload)"
-            />
-          </template>
-        </Tooltip>
-        <!-- Segmentation boxes stay on while this is pressed; starting a
-             Segment run presses it (`showSegmentation`). -->
-        <AppBarButton
-          v-if="image"
-          class="lightbox-segmentation-btn"
-          icon="shape-outline"
-          tooltip="Segmentation boxes"
-          :active="showDetections"
-          :aria-pressed="showDetections ? 'true' : 'false'"
-          @click.stop="showDetections = !showDetections"
-        />
-        <!-- Compare two pictures Ctrl-clicked in the filmstrip. Shown greyed
-             until there are two: the tip says how to pick them. -->
-        <AppBarButton
-          v-if="image"
-          class="lightbox-compare-btn"
-          icon="compare-horizontal"
-          :tooltip="filmstripCompareReason || 'Compare the two pictures picked'"
-          :aria-disabled="filmstripCompareReason ? 'true' : undefined"
-          @click.stop="compareFilmstripPicks"
-        />
-        <!-- The zoom readout lives ON the control (owner ruling): a live
-             whole-percent of natural size beside the retained icon. The
-             label width is reserved once (5ch, tabular numerals) so the
-             toolbar never jumps as the value changes. Click semantics match
-             Z: at fit → snap to 100%, otherwise → snap to fit. -->
-        <AppBarButton
-          class="zoom-btn"
-          data-guide="browse-inspect.zoom"
-          icon="magnify"
-          :aria-label="zoomButtonTitle"
-          :tooltip="zoomButtonTitle"
-          @click="toggleZoomSnap"
-        >
-          <span class="zoom-btn-label">{{ zoomButtonLabel }}</span>
-        </AppBarButton>
-        <!-- Full screen (F): the real one, title bar and sidebar gone. In it
-             this bar comes down from the top edge and ends in the way out. -->
-        <AppBarButton
-          v-if="!fullscreen"
-          class="lightbox-fullscreen-btn"
-          icon="fullscreen"
-          tooltip="Full screen (F)"
-          aria-keyshortcuts="F"
-          @click.stop="toggleFullscreen"
-        />
-        <!-- Windows of 720px or less have no rail, so the rating comes back
-             here as a menu. -->
-        <v-menu
-          v-if="image && railDropped"
-          v-model="starMenuOpen"
-          location="bottom end"
-          origin="top end"
-          transition="scale-transition"
-        >
-          <template #activator="{ props: menuProps }">
-            <AppBarButton
-              v-bind="menuProps"
-              class="lightbox-star-mobile-btn"
-              icon="star"
-              tooltip="Set rating (1–5)"
-              :open="starMenuOpen"
-            >
-              <span class="lightbox-star-mobile-label">{{
-                shownScore(image)
-              }}</span>
-            </AppBarButton>
-          </template>
-          <div class="lightbox-star-menu ctx-menu" role="menu" aria-label="Rating">
             <button
-              v-for="n in [0, 1, 2, 3, 4, 5]"
-              :key="n"
-              class="ctx-item"
-              role="menuitemradio"
-              :aria-checked="
-                shownScore(image) === n
-                  ? 'true'
-                  : 'false'
-              "
               type="button"
-              @click.stop="setScore(n)"
+              class="lightbox-stack-chip-step"
+              aria-label="Previous in this stack"
+              @click.stop="stepStack(-1)"
             >
-              <span class="lightbox-star-menu-stars" aria-hidden="true">
-                <v-icon
-                  v-for="s in 5"
-                  :key="s"
-                  size="16"
-                  :color="
-                    s <= n
-                      ? 'rgba(var(--v-theme-accent))'
-                      : 'rgba(var(--v-theme-on-surface), 0.2)'
-                  "
-                  >mdi-star</v-icon
-                >
-              </span>
-              <span class="ctx-label-text">{{
-                n === 0 ? "No rating" : n
-              }}</span>
-              <v-icon
-                v-if="shownScore(image) === n"
-                class="ctx-check"
-                >mdi-check</v-icon
-              >
+              <Tooltip
+                text="Previous in this stack (Shift+←)"
+                activator="parent"
+                :describe="false"
+              />
+              <v-icon size="16">mdi-chevron-left</v-icon>
+            </button>
+            <v-icon size="16">mdi-layers-outline</v-icon>
+            <span class="lightbox-stack-chip-text num"
+              >{{ lightboxStackPlace.position + 1 }} of
+              {{ lightboxStackPlace.count }} in this stack</span
+            >
+            <button
+              type="button"
+              class="lightbox-stack-chip-step"
+              aria-label="Next in this stack"
+              @click.stop="stepStack(1)"
+            >
+              <Tooltip
+                text="Next in this stack (Shift+→)"
+                activator="parent"
+                :describe="false"
+              />
+              <v-icon size="16">mdi-chevron-right</v-icon>
+            </button>
+            <button
+              v-if="!isReadOnly && lightboxStackPlace.position > 0"
+              type="button"
+              class="lightbox-stack-chip-btn"
+              @click.stop="moveStackMember(image.id, 'cover')"
+            >
+              <Tooltip
+                text="Make this the cover of its stack"
+                activator="parent"
+                :describe="false"
+              />
+              <v-icon size="14" :icon="COVER_OUTLINE" />
+              Make cover
             </button>
           </div>
-        </v-menu>
+          <Tooltip
+            v-if="image && isCurrentLocked"
+            location="bottom"
+            :text="currentLockReason"
+            :describe="false"
+          >
+            <template #activator="{ props: lockTipProps }">
+              <div
+                v-bind="lockTipProps"
+                class="lightbox-lock-chip"
+                role="img"
+                :aria-label="currentLockReason"
+              >
+                <v-icon size="16">mdi-lock-outline</v-icon>
+                <span class="lightbox-lock-chip-text">Locked</span>
+              </div>
+            </template>
+          </Tooltip>
+          <span class="lightbox-topbar-spacer"></span>
+
+          <!-- Set and Project float their menus (`float-menu`): the tools
+               scroll sideways, so they clip anything drawn in place below. -->
+          <Tooltip
+            v-if="image && !isReadOnly"
+            :text="stackGroupingLockReason || lastSetHint"
+          >
+            <template #activator="{ props: setTipProps }">
+              <AddToEntityControl
+                v-bind="withRef(setTipProps, (el) => (addToSetControlRef = el))"
+                type="set"
+                float-menu
+                :key="addToSetControlKey"
+                :subject-ids="[image.id]"
+                :include-deleted-members="true"
+                :disabled="!!stackGroupingLockReason"
+                last-set-key="G"
+                :locked-set-ids="lockedSetsStore.lockedSetIds"
+                @added="(payload) => emit('added-to-set', payload)"
+              />
+            </template>
+          </Tooltip>
+          <Tooltip
+            v-if="image && !isReadOnly"
+            :text="stackGroupingLockReason || ''"
+          >
+            <template #activator="{ props: projectTipProps }">
+              <AddToEntityControl
+                v-bind="projectTipProps"
+                type="project"
+                float-menu
+                :subject-ids="[image.id]"
+                :include-deleted-members="true"
+                :expand-stacks="false"
+                :disabled="!!stackGroupingLockReason"
+                @selected="(payload) => emit('set-project', payload)"
+              />
+            </template>
+          </Tooltip>
+          <!-- Segmentation boxes stay on while this is pressed; starting a
+               Segment run presses it (`showSegmentation`). -->
+          <AppBarButton
+            v-if="image"
+            class="lightbox-segmentation-btn"
+            icon="shape-outline"
+            tooltip="Segmentation boxes"
+            :active="showDetections"
+            :aria-pressed="showDetections ? 'true' : 'false'"
+            @click.stop="showDetections = !showDetections"
+          />
+          <!-- Compare two pictures Ctrl-clicked in the filmstrip. Shown greyed
+               until there are two: the tip says how to pick them. -->
+          <AppBarButton
+            v-if="image"
+            class="lightbox-compare-btn"
+            icon="compare-horizontal"
+            :tooltip="filmstripCompareReason || 'Compare the two pictures picked'"
+            :aria-disabled="filmstripCompareReason ? 'true' : undefined"
+            @click.stop="compareFilmstripPicks"
+          />
+          <!-- The zoom readout lives ON the control (owner ruling): a live
+               whole-percent of natural size beside the retained icon. The
+               label width is reserved once (5ch, tabular numerals) so the
+               toolbar never jumps as the value changes. Click semantics match
+               Z: at fit → snap to 100%, otherwise → snap to fit. -->
+          <AppBarButton
+            class="zoom-btn"
+            data-guide="browse-inspect.zoom"
+            icon="magnify"
+            :aria-label="zoomButtonTitle"
+            :tooltip="zoomButtonTitle"
+            @click="toggleZoomSnap"
+          >
+            <span class="zoom-btn-label">{{ zoomButtonLabel }}</span>
+          </AppBarButton>
+          <!-- Full screen (F): the real one, title bar and sidebar gone. In it
+               this bar comes down from the top edge and ends in the way out. -->
+          <AppBarButton
+            v-if="!fullscreen"
+            class="lightbox-fullscreen-btn"
+            icon="fullscreen"
+            tooltip="Full screen (F)"
+            aria-keyshortcuts="F"
+            @click.stop="toggleFullscreen"
+          />
+          <!-- Windows of 720px or less have no rail, so the rating comes back
+               here as a menu. -->
+          <v-menu
+            v-if="image && railDropped"
+            v-model="starMenuOpen"
+            location="bottom end"
+            origin="top end"
+            transition="scale-transition"
+          >
+            <template #activator="{ props: menuProps }">
+              <AppBarButton
+                v-bind="menuProps"
+                class="lightbox-star-mobile-btn"
+                icon="star"
+                tooltip="Set rating (1–5)"
+                :open="starMenuOpen"
+              >
+                <span class="lightbox-star-mobile-label">{{
+                  shownScore(image)
+                }}</span>
+              </AppBarButton>
+            </template>
+            <div class="lightbox-star-menu ctx-menu" role="menu" aria-label="Rating">
+              <button
+                v-for="n in [0, 1, 2, 3, 4, 5]"
+                :key="n"
+                class="ctx-item"
+                role="menuitemradio"
+                :aria-checked="
+                  shownScore(image) === n
+                    ? 'true'
+                    : 'false'
+                "
+                type="button"
+                @click.stop="setScore(n)"
+              >
+                <span class="lightbox-star-menu-stars" aria-hidden="true">
+                  <v-icon
+                    v-for="s in 5"
+                    :key="s"
+                    size="16"
+                    :color="
+                      s <= n
+                        ? 'rgba(var(--v-theme-accent))'
+                        : 'rgba(var(--v-theme-on-surface), 0.2)'
+                    "
+                    >mdi-star</v-icon
+                  >
+                </span>
+                <span class="ctx-label-text">{{
+                  n === 0 ? "No rating" : n
+                }}</span>
+                <v-icon
+                  v-if="shownScore(image) === n"
+                  class="ctx-check"
+                  >mdi-check</v-icon
+                >
+              </button>
+            </div>
+          </v-menu>
+        </div>
+        <!-- The bar's ⋯: the picture tools that fold first when the rail
+             takes the width (`@container lbbar`, Lightbox.css). Outside the
+             scroller, so its in-place panel is not clipped. Each row is its
+             bar button again, with the same v-if. -->
+        <TbOverflowMenu v-if="image" class="lightbox-overflow">
+          <template #default="{ close }">
+            <button
+              type="button"
+              class="ctx-item lightbox-overflow-segmentation"
+              role="menuitemcheckbox"
+              :aria-checked="showDetections ? 'true' : 'false'"
+              @click.stop="
+                showDetections = !showDetections;
+                close();
+              "
+            >
+              <v-icon class="ctx-icon">mdi-shape-outline</v-icon>
+              <span class="ctx-label-text">Segmentation boxes</span>
+              <v-icon v-if="showDetections" class="ctx-check">mdi-check</v-icon>
+            </button>
+            <button
+              type="button"
+              class="ctx-item lightbox-overflow-compare"
+              :class="{ 'ctx-item--disabled': !!filmstripCompareReason }"
+              role="menuitem"
+              :aria-disabled="filmstripCompareReason ? 'true' : undefined"
+              @click.stop="
+                if (!filmstripCompareReason) {
+                  close();
+                  compareFilmstripPicks();
+                }
+              "
+            >
+              <Tooltip
+                v-if="filmstripCompareReason"
+                :text="filmstripCompareReason"
+                activator="parent"
+              />
+              <v-icon class="ctx-icon">mdi-compare-horizontal</v-icon>
+              <span class="ctx-label-text">Compare the two pictures picked</span>
+            </button>
+            <button
+              v-if="!fullscreen"
+              type="button"
+              class="ctx-item lightbox-overflow-fullscreen"
+              role="menuitem"
+              aria-keyshortcuts="F"
+              @click.stop="
+                close({ focusTrigger: false });
+                toggleFullscreen();
+              "
+            >
+              <v-icon class="ctx-icon">mdi-fullscreen</v-icon>
+              <span class="ctx-label-text">Full screen</span>
+              <kbd class="ctx-shortcut" aria-hidden="true">F</kbd>
+            </button>
+          </template>
+        </TbOverflowMenu>
         <!-- The grid's rail toggle, in the grid's place, driving the
              lightbox's own open flag (`lightboxRailOpen`). -->
         <span v-if="!fullscreen" class="lightbox-topbar-sidebar-toggle">
@@ -393,9 +459,18 @@
                     playsinline
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
-                    @loadedmetadata="updateLightboxDims"
+                    @loadedmetadata="handleVideoMetadata"
                     @loadeddata="releaseHolds"
                     @error="handleVideoError"
+                    @pointerover="notePointerOnClip"
+                    @pointermove="notePointerOnClip"
+                    @pointerdown="notePointerOnClip"
+                    @pointerleave="notePointerOffClip"
+                    @play="takeKeysFromVideoControls"
+                    @pause="takeKeysFromVideoControls"
+                    @seeking="takeKeysFromVideoControls"
+                    @volumechange="takeKeysFromVideoControls"
+                    @ratechange="takeKeysFromVideoControls"
                   ></video>
                   <!-- One box for every way a refused clip goes (#2807): a
                        copy being made, a copy offered, or no copy at all. -->
@@ -640,7 +715,7 @@
               <div
                 v-if="compareShown"
                 class="paint-compare"
-                :style="wordLayerStyle(lightboxDims)"
+                :style="wordLayerStyle(compareDims)"
               >
                 <img
                   class="paint-compare-before"
@@ -662,7 +737,7 @@
                   min="0"
                   max="100"
                   step="1"
-                  :aria-label="`Compare: how much of ${compare.beforeLabel || 'the original'} shows`"
+                  :aria-label="`Compare: how much of ${compare.versions ? compareLabel('before') : compare.beforeLabel || 'the original'} shows`"
                   @pointerdown.stop.prevent="onCompareStart"
                   @pointermove="onCompareMove"
                   @pointerup="onCompareEnd"
@@ -673,9 +748,63 @@
                   @touchend.stop
                   @keydown.esc.stop.prevent="closeCompare"
                 />
+                <!-- Between versions of one picture, each side's name opens
+                     their list: another version takes that side. -->
+                <template v-if="compare.versions">
+                  <v-menu
+                    v-for="side in COMPARE_SIDES"
+                    :key="side"
+                    :location="side === 'before' ? 'bottom start' : 'bottom end'"
+                    :offset="4"
+                  >
+                    <template #activator="{ props: menuProps }">
+                      <button
+                        v-bind="menuProps"
+                        type="button"
+                        class="paint-compare-tag"
+                        :class="`paint-compare-tag--${side}`"
+                        aria-haspopup="menu"
+                        :aria-label="`${side === 'before' ? 'Before' : 'After'}: ${compareLabel(side)}. Choose another version`"
+                        @pointerdown.stop
+                        @dblclick.stop
+                      >
+                        {{ compareLabel(side) }}
+                        <span
+                          v-if="compare.going.includes(compareSideId(side))"
+                          class="paint-compare-going"
+                        >
+                          <v-icon size="14">mdi-trash-can-outline</v-icon>
+                          Going
+                        </span>
+                        <v-icon size="14">mdi-chevron-down</v-icon>
+                      </button>
+                    </template>
+                    <div
+                      class="ctx-menu"
+                      role="menu"
+                      :aria-label="side === 'before' ? 'Before' : 'After'"
+                      @keydown="onMenuKeydown"
+                    >
+                      <button
+                        v-for="version in compare.versions"
+                        :key="version.id"
+                        type="button"
+                        class="ctx-item"
+                        role="menuitemradio"
+                        :aria-checked="compareSideId(side) === version.id ? 'true' : 'false'"
+                        @click="pickVersion(version.id, side)"
+                      >
+                        <v-icon v-if="compareSideId(side) === version.id" class="ctx-icon" aria-hidden="true">mdi-check</v-icon>
+                        <span v-else class="ctx-icon" aria-hidden="true"></span>
+                        <span class="ctx-label-text">{{ version.name }}</span>
+                        <span v-if="compare.going.includes(version.id)" class="ctx-meta">Going</span>
+                      </button>
+                    </div>
+                  </v-menu>
+                </template>
                 <!-- Each side's name is also the way out onto that side. -->
                 <button
-                  v-for="side in COMPARE_SIDES"
+                  v-for="side in compare.versions ? [] : COMPARE_SIDES"
                   :key="side"
                   type="button"
                   class="paint-compare-tag"
@@ -733,7 +862,7 @@
               aria-keyshortcuts="Escape"
               @click.stop="leaveCompare('after')"
             >
-              Exit comparison
+              {{ compare.versions ? `Exit, keep all ${compare.versions.length}` : "Exit comparison" }}
               <kbd class="compare-exit-key" aria-hidden="true">Esc</kbd>
             </button>
             <button
@@ -800,6 +929,7 @@
           </div>
 
           <button
+            v-show="!versionsShown"
             class="lightbox-nav lightbox-nav-left"
             :class="{ hidden: chromeHidden }"
             @click.stop="showPrevImage"
@@ -810,6 +940,7 @@
             <v-icon>mdi-chevron-left</v-icon>
           </button>
           <button
+            v-show="!versionsShown"
             class="lightbox-nav lightbox-nav-right"
             :class="{ hidden: chromeHidden }"
             @click.stop="showNextImage"
@@ -1067,7 +1198,18 @@
           ref="receiptRef"
         />
       </div>
+      <LightboxVersionTrays
+        v-if="versionsShown"
+        v-model:going="compare.going"
+        :versions="compare.versions"
+        :before-id="compare.beforeId"
+        :after-id="compare.resultId"
+        :hidden="chromeHidden"
+        @show="showVersion"
+        @tidy="tidyVersions"
+      />
       <LightboxFilmstrip
+        v-else
         ref="filmstripRef"
         :items="filmstripCanvasWindow"
         :offsets="filmstripLayout.offsets"
@@ -1193,7 +1335,10 @@
                 :active-tab="pictureText.activeTab.value"
                 :selected-words="pictureText.selectedWords.value"
                 :text-read-busy="pictureText.readAgainBusy.value"
+                :read-failed="descriptionUnread"
                 @update-description="handleDescriptionUpdate"
+                @reread-description="rereadDescription"
+                @retry-read="image && fetchLightboxMetadata(image.id)"
                 @editing-finished="focusLightboxCanvas"
                 @pick-tab="pictureText.pickTab"
                 @select-word="pictureText.selectWord"
@@ -1452,7 +1597,6 @@
                 :foot="skinFoot"
                 :faces-key="faceBboxes.map((f) => `${f.id}:${f.character_id ?? ''}`).join()"
                 @name-faces="nameFacesFromSkinDetail"
-                @redrawn="onSkinRedrawn"
                 @run-plugin="(request) => emit('run-plugin', request)"
                 @preview="skinPreview = $event"
                 @preview-busy="skinPreviewBusy = $event"
@@ -1503,6 +1647,7 @@ import {
   shallowRef,
   computed,
   nextTick,
+  toRaw,
   toRefs,
   watch,
 } from "vue";
@@ -1539,6 +1684,7 @@ import {
   downloadPicture,
   rotatePictures,
   pictureStoryboardUrl,
+  pictureThumbnailUrl,
   pictureVideoCopyUrl,
   fetchWaveform,
   fetchVideoCopyStatus,
@@ -1557,7 +1703,8 @@ import {
   setStackMemberPosition,
 } from "../../api/stacks";
 import { getPictureRecipe } from "../../api/comfyui";
-import { getSkinDetailOriginal } from "../../api/skinDetail";
+import { getSkinDetailOriginal, getSkinDetailVersions } from "../../api/skinDetail";
+import { versionNames } from "../../utils/skinDetail";
 import { recipeForPanel } from "../../utils/pictureRecipe.js";
 import { listProjects } from "../../api/projects";
 import { useGenStackPrefsStore } from "../../stores/useGenStackPrefsStore";
@@ -1585,6 +1732,7 @@ import {
   letterFromEvent,
 } from "../../utils/shortcutKeys";
 import { isImeKey } from "../../utils/keyboard";
+import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -1593,6 +1741,7 @@ import InspectorEdgeTab from "../widgets/InspectorEdgeTab.vue";
 import CharacterEditor from "../editors/CharacterEditor.vue";
 import LightboxDescriptionPanel from "./LightboxDescriptionPanel.vue";
 import LightboxFilmstrip from "./LightboxFilmstrip.vue";
+import LightboxVersionTrays from "./LightboxVersionTrays.vue";
 import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import PaintLayer from "./PaintLayer.vue";
@@ -1601,6 +1750,7 @@ import PaintOptionsBar from "./PaintOptionsBar.vue";
 import { useFacePick } from "../../composables/useFacePick";
 import { isApplePlatform } from "../../utils/shortcutHints";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
+import TbOverflowMenu from "../panels/TbOverflowMenu.vue";
 import {
   MODE_TOOLS,
   PAINT_TOOLS,
@@ -1657,6 +1807,9 @@ import {
 } from "../../utils/rotate.js";
 import { errorDetail } from "../../utils/apiError";
 import { COVER_OUTLINE } from "../../utils/iconPaths";
+
+/** The dotted op type the backend records for a move to the Scrapheap, so the receipt note can match it. */
+const SCRAPHEAP_MOVE_OP_TYPE = "pictures.scrapheap.move";
 
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
@@ -2067,10 +2220,10 @@ function onFullscreenChange() {
   noteFullscreenActivity();
 }
 
-/** A menu opened from the bar (Set, Project) keeps it down. */
+/** A menu opened from the bar (Set, Project, the ⋯) keeps it down. */
 function barMenuOpen() {
   return !!document.querySelector(
-    ".v-overlay--active.v-menu, .lightbox-topbar .ate.open",
+    ".v-overlay--active.v-menu, .lightbox-topbar .ate.open, .lightbox-topbar .tbo-panel",
   );
 }
 
@@ -2315,7 +2468,9 @@ function setLightboxImageById(nextId) {
       // Preserve the existing description when re-setting the same image from filmstrip
       // data, which may only carry partial fields (no description). The full description
       // is loaded separately by fetchLightboxMetadata and must not be overwritten here.
-      ...(isSameImage && existingDescription != null
+      // A known empty one (null) too: no read follows a re-resolve, and a missing
+      // description is unknown, which the panel will not let anyone edit.
+      ...(isSameImage && existingDescription !== undefined
         ? { description: existingDescription }
         : {}),
       // Preserve smartScore fetched by fetchLightboxMetadata - grid images don't carry it.
@@ -2364,6 +2519,24 @@ function setLightboxImageById(nextId) {
   // Tag state reset is handled by RailTags' picture-id watcher.
 }
 
+/** Puts a picture read by id into the sequence, after *anchorId*, so next/prev and the filmstrip can reach it. */
+function slotRowIn(row, anchorId) {
+  const list = lightboxImages.value.slice();
+  if (list.some((item) => String(item?.id) === String(row.id))) return;
+  const at = list.findIndex((item) => String(item?.id) === String(anchorId));
+  list.splice(at === -1 ? list.length : at + 1, 0, row);
+  frozenAllImages.value = list;
+  // The stack grew by this read, not by a restructure seen on the grid:
+  // re-record its signature, or the next grid repaint reads the change as
+  // one and sends the reader back to the leader.
+  const stackId = getPictureStackId(row);
+  if (stackId && lightboxStackSignatures.value.has(stackId)) {
+    const next = new Map(lightboxStackSignatures.value);
+    next.set(stackId, getLightboxStackSignature(stackId));
+    lightboxStackSignatures.value = next;
+  }
+}
+
 /**
  * The Edit tab's *Show it*: move to the picture its run made. The grid defers
  * `picture_imported` inserts while the lightbox is open (§9.1), so the result
@@ -2398,22 +2571,7 @@ async function showEditResult(id, sourceId) {
       });
       return;
     }
-    const list = lightboxImages.value.slice();
-    if (!list.some((item) => String(item?.id) === idKey)) {
-      const anchor = String(sourceId ?? fromId);
-      const at = list.findIndex((item) => String(item?.id) === anchor);
-      list.splice(at === -1 ? list.length : at + 1, 0, row);
-      frozenAllImages.value = list;
-      // The stack grew by this read, not by a restructure seen on the grid:
-      // re-record its signature, or the next grid repaint reads the change as
-      // one and sends the reader back to the leader.
-      const stackId = getPictureStackId(row);
-      if (stackId && lightboxStackSignatures.value.has(stackId)) {
-        const next = new Map(lightboxStackSignatures.value);
-        next.set(stackId, getLightboxStackSignature(stackId));
-        lightboxStackSignatures.value = next;
-      }
-    }
+    slotRowIn(row, sourceId ?? fromId);
   }
   setLightboxImageById(idKey);
   void ensureLightboxFilmstripForImage();
@@ -3910,6 +4068,7 @@ function previewDelete(ids) {
 function removePictures(ids) {
   const gone = new Set((ids ?? []).map(String));
   if (!gone.size) return true;
+  if (compare.value?.versions?.some((v) => gone.has(v.id))) compare.value = null;
   filmstripPicks.value = filmstripPicks.value.filter((id) => !gone.has(id));
   const currentId = String(image.value?.id ?? "");
   // The reader may have stepped on while the delete was in flight: then the
@@ -4036,6 +4195,10 @@ function handleKeydown(e) {
   // The Run popup the Edit tab opened sits over the lightbox: its keys are its
   // own, and an arrow or Escape must not step or close the lightbox below.
   if (runDialogStore.source || runDialogStore.makeMore) return;
+  // The bar's ⋯ menu moves between its rows with the arrows and presses one
+  // with Enter or Space: those keys are the menu's, not a step or the chrome
+  // toggle. Its Escape never gets here (`TbOverflowMenu` stops it).
+  if (e.target?.closest?.(".lightbox-topbar .tbo-panel")) return;
   // So does a dialog over it (the Scrapheap's Delete forever confirm): an
   // arrow under it would move the picture its confirm is about.
   if (document.querySelector(".v-overlay--active.v-dialog")) return;
@@ -4043,6 +4206,12 @@ function handleKeydown(e) {
     if (e.key === "Escape") closeFilmstripMenu();
     return;
   }
+  // A key pressed inside an open menu or popover (History) is the menu's: an
+  // arrow there moves between its rows, and Delete or a digit on a row must
+  // not act on the picture behind it. A menu has no scrim, so the dialog
+  // check above misses it. The grid and the global shortcuts already stand
+  // down here; Escape was let through to Vuetify before the stop above.
+  if (e.target?.closest?.(".v-overlay__content")) return;
   if (facePick.state.active && !isEditableElement(e.target)) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -4189,6 +4358,16 @@ function handleKeydown(e) {
       }
       return;
     }
+  }
+
+  // Space on a focused clip is the clip's own play and pause. Toggling the
+  // chrome as well made one press do two things.
+  if (
+    (e.key === " " || e.key === "Spacebar") &&
+    !(e.ctrlKey || e.metaKey || e.altKey) &&
+    e.target?.closest?.("video")
+  ) {
+    return;
   }
 
   // With the chrome hidden, Space and Escape only bring it back and the arrows
@@ -4357,7 +4536,8 @@ function handleKeydown(e) {
     // time, never a repeat in the Scrapheap).
     if (!isReadOnly.value && image.value?.id != null) {
       e.preventDefault();
-      deleteSelectedHere(e.repeat);
+      // Between versions only the trays' button moves a picture.
+      if (!versionsShown.value) deleteSelectedHere(e.repeat);
     }
   } else if ((e.key === "z" || e.key === "Z") && !e.ctrlKey && !e.metaKey) {
     // Modifier-blind `z` would make Ctrl+Z and Ctrl+Shift+Z (which reports
@@ -4607,6 +4787,7 @@ function handleLightboxPointerDown(event) {
   menuWasOpenOnPointerDown = !!(
     document.querySelector(".v-overlay--active") ||
     document.querySelector(".lightbox .ate.open") ||
+    document.querySelector(".lightbox-topbar .tbo-panel") ||
     // Our own right-click context menu (teleported to <body>). It closes itself
     // on this pointerdown, so it must be detected now, not at click time.
     document.querySelector(".image-ctx-menu") ||
@@ -4724,7 +4905,7 @@ function pressSortingKey(key) {
   } else if (paintActive.value) {
     return;
   } else if (key === "x") {
-    emit("delete-picture", image.value, { repeat: false });
+    if (!versionsShown.value) emit("delete-picture", image.value, { repeat: false });
   } else if (tagsEditable.value) {
     pressTagKey(key === "q" ? 0 : 1);
   }
@@ -4898,7 +5079,7 @@ function onPanEnd(event) {
 }
 
 function handleMediaDragStart(event) {
-  if (isZoomed.value) {
+  if (isZoomed.value || pressOnControls) {
     event.preventDefault();
     return;
   }
@@ -5422,6 +5603,86 @@ const mediaInnerRef = ref(null);
 const videoMeta = ref({ duration: null });
 const videoError = ref(null); // set to MediaError when browser can't play the video
 
+// The lightbox covers the grid, so the keyboard must not stay behind it:
+// opening moves focus to the stage, the lightbox's focus home, and Tab and
+// Shift+Tab wrap inside it while it is open. On the host as well as `open`,
+// because the teleport into the host moves the element and drops its focus.
+// Focus already inside (a field the open was asked from) stays put.
+const lightboxRootRef = ref(null);
+watch(
+  [open, lightboxHost],
+  ([isOpen]) => {
+    if (!isOpen) {
+      document.removeEventListener("focusin", keepFocusOffCoveredGrid);
+      return;
+    }
+    document.addEventListener("focusin", keepFocusOffCoveredGrid);
+    if (lightboxRootRef.value?.contains(document.activeElement)) return;
+    lightboxCanvasRef.value?.focus({ preventScroll: true });
+  },
+  { flush: "post" },
+);
+onUnmounted(() => {
+  document.removeEventListener("focusin", keepFocusOffCoveredGrid);
+});
+
+/**
+ * The title bar and the sidebar stay in view beside the lightbox, and Tab
+ * from them walks on in page order into the grid under it. Focus that lands
+ * in the covered part of the frame (the host's parent) goes to the stage.
+ * The grid is not made `inert` instead: its status region must still speak.
+ */
+function keepFocusOffCoveredGrid(event) {
+  const covered = lightboxHost.value?.parentElement;
+  const root = lightboxRootRef.value;
+  const target = event.target;
+  if (!covered || !root || !(target instanceof Element)) return;
+  if (!covered.contains(target) || root.contains(target)) return;
+  lightboxCanvasRef.value?.focus({ preventScroll: true });
+}
+
+// A <details>' summary is a native stop too (the Recipe tab's Workflow JSON).
+// Any other <summary> reports tabIndex -1, and the filter below drops it.
+const TAB_STOPS =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+/** The tab stops inside the lightbox, in document order. */
+function lightboxTabStops(root) {
+  return [...root.querySelectorAll(TAB_STOPS)].filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      !el.closest("[inert]") &&
+      (el.checkVisibility?.({ visibilityProperty: true }) ?? true),
+  );
+}
+
+/**
+ * Wrap Tab at the lightbox's edges: past the last stop to the first, before
+ * the first to the last. Inside, the browser's own order runs. Menus the
+ * lightbox teleports out are not inside it, so their keys never come here.
+ * A native player's controls are the exception: focus on any of them reports
+ * as the <video>, so the browser walks them and then the stops after it.
+ */
+function keepTabInside(event) {
+  const root = lightboxRootRef.value;
+  if (!root) return;
+  const active = document.activeElement;
+  if (active instanceof HTMLMediaElement && active.controls) return;
+  const stops = lightboxTabStops(root);
+  const at = stops.indexOf(document.activeElement);
+  const atEdge = event.shiftKey ? at <= 0 : at === stops.length - 1 || at < 0;
+  if (!atEdge) return;
+  event.preventDefault();
+  const ordered = event.shiftKey ? [...stops].reverse() : stops;
+  // A stop the browser refuses (hidden in a way the check above misses) is
+  // skipped: ask whether focus landed, as GridActionPill's focusFirstIn does.
+  for (const candidate of ordered) {
+    candidate.focus();
+    if (document.activeElement === candidate) return;
+  }
+  lightboxCanvasRef.value?.focus({ preventScroll: true });
+}
+
 // On a video the filmstrip's band shows the clip's frames instead (#2147),
 // one switch away from the set's pictures. The choice holds while the
 // lightbox steps: pictures always show the filmstrip, videos what was last
@@ -5636,7 +5897,7 @@ watch(
   },
   { immediate: true },
 );
-// Per picture, moves when the server says that picture's pixels changed (`refreshPicturePixels`): a redraw changes
+// Per picture, moves when the server says that picture's pixels changed (`refreshPicturePixels`): new pixels change
 // the bitmap under the same id and orientation, so the URL alone would be read from the browser's cache. Stepping to
 // another picture moves none, so every other picture is still read from the cache. Nor does a new thumbnail address:
 // the grid swaps its placeholder for the server's own soon after it draws, which says nothing about the pixels.
@@ -6305,8 +6566,18 @@ const comparePosition = ref(50);
 const compareShown = computed(
   () =>
     !!compare.value &&
-    lightboxReady.value &&
+    // Between versions, which are one size, it stays up while the next one loads.
+    (lightboxReady.value || !!compare.value.versions) &&
     String(image.value?.id) === String(compare.value.resultId),
+);
+// The last measure of a picture that had loaded, for the same reason.
+const compareDims = ref({ ...lightboxDims.value });
+watch(
+  [lightboxReady, lightboxDims],
+  ([ready, dims]) => {
+    if (ready) compareDims.value = { ...dims };
+  },
+  { deep: true, immediate: true, flush: "sync" },
 );
 
 // The cut follows the pointer anywhere on the picture. A native range spread
@@ -6341,6 +6612,7 @@ function onCompareEnd(event) {
 function openCompare(next) {
   compare.value = next;
   comparePosition.value = 50;
+  void readCompareVersions(next);
   if (editPanelRef.value?.isDrafting?.()) return;
   if (document.activeElement?.closest?.(".edit-pane, .lightbox-skin-foot")) focusLightboxCanvas();
   sidebarTab.value = "info";
@@ -6354,8 +6626,13 @@ function closeCompare() {
 
 const COMPARE_SIDES = ["before", "after"];
 
+const compareSideId = (side) =>
+  side === "before" ? compare.value?.beforeId : compare.value?.resultId;
+
 function compareLabel(side) {
   const current = compare.value || {};
+  const version = current.versions?.find((v) => v.id === compareSideId(side));
+  if (version) return version.name;
   return side === "before"
     ? current.beforeLabel || "Before"
     : current.afterLabel || "After";
@@ -6367,6 +6644,127 @@ function leaveCompare(side) {
   const beforeId = compare.value?.beforeId;
   closeCompare();
   if (side === "before" && beforeId) setLightboxImageById(beforeId);
+}
+
+// ── Versions: every try made from one original ────────────────────────────
+// A comparison of two of them lists them all, in the trays that take the
+// filmstrip's place (LightboxVersionTrays). `compare.versions` holds them and
+// `compare.going` the ids on their way to the Scrapheap: nothing moves until
+// the trays' button, and every other way out keeps them all.
+const versionsShown = computed(() => compareShown.value && !!compare.value.versions);
+
+// Left by an arrow key: the comparison is over, and nothing its trays held goes.
+watch(
+  () => String(image.value?.id ?? ""),
+  (id) => {
+    if (compare.value?.versions && id !== String(compare.value.resultId)) compare.value = null;
+  },
+);
+
+// The filmstrip is drawn anew after the trays: it starts on the picture now on screen.
+watch(versionsShown, (shown) => {
+  if (shown) return;
+  filmstripPlaced = false;
+  revealInFilmstrip();
+});
+
+/** Reads the versions of the two pictures of a comparison just opened, when they are two of one picture's. */
+async function readCompareVersions(opened) {
+  const { resultId, beforeId } = opened;
+  if (!beforeId || isReadOnly.value || props.inScrapheap) return;
+  let versions;
+  try {
+    const answer = await getSkinDetailVersions(resultId);
+    const listed = answer?.versions ?? [];
+    const ids = listed.map((v) => String(v.picture_id));
+    if (!ids.includes(String(resultId)) || !ids.includes(String(beforeId))) return;
+    const names = versionNames(listed, answer.original_id);
+    // The stack's own listing: a read of several members by id folds them under their cover.
+    const rows = new Map(
+      (await listStackPictures(answer.stack_id)).map((row) => [String(row.id), row]),
+    );
+    versions = listed
+      .filter((v) => rows.has(String(v.picture_id)))
+      .map((v) => {
+        const id = String(v.picture_id);
+        return {
+          id,
+          name: names.get(v.picture_id),
+          original: v.picture_id === answer.original_id,
+          locked: lockedSetsStore.isLocked(v.picture_id),
+          thumb: pictureThumbnailUrl(v.picture_id),
+          row: rows.get(id),
+        };
+      });
+  } catch (err) {
+    // The comparison stays the plain one, which moves no picture.
+    console.warn(`Could not read the versions of picture ${resultId} to compare them:`, err);
+    return;
+  }
+  // Closed, or another comparison opened, meanwhile.
+  if (toRaw(compare.value) !== opened) return;
+  compare.value = { ...opened, versions, going: [] };
+}
+
+/** The newest pick for each side, counted: an older one still loading gives way to it. */
+const newestPick = { before: 0, after: 0 };
+
+/** Puts a version on one side. The one already there, when it is the other side's, trades places with it. */
+async function showVersion(id, side) {
+  const pick = ++newestPick[side];
+  const versions = compare.value?.versions;
+  if (!versions || compareSideId(side) === id) return;
+  const rowOf = (versionId) => versions.find((v) => v.id === versionId).row;
+  // Read anew after the wait below: the other side may have got another version meanwhile.
+  const sides = () => {
+    const { beforeId, resultId } = compare.value;
+    if (id === (side === "before" ? resultId : beforeId)) return [resultId, beforeId];
+    return side === "before" ? [id, resultId] : [beforeId, id];
+  };
+  // Decoded first, so the picture on screen goes straight from one version to the next.
+  const [, loadId] = sides();
+  if (loadId !== compare.value.resultId) {
+    const next = new Image();
+    next.src = buildFullImageSrc(rowOf(loadId));
+    await next.decode?.().catch((err) =>
+      console.warn(`Could not load version ${loadId} ahead of showing it:`, err),
+    );
+    if (compare.value?.versions !== versions || pick !== newestPick[side]) return;
+  }
+  const shownId = compare.value.resultId;
+  const [beforeId, resultId] = sides();
+  if (resultId !== shownId) slotRowIn(rowOf(resultId), shownId);
+  compare.value = {
+    ...compare.value,
+    beforeId,
+    resultId,
+    beforeSrc: buildFullImageSrc(rowOf(beforeId)),
+  };
+  if (resultId !== shownId) setLightboxImageById(resultId);
+}
+
+/** A version picked from a name's menu: the keyboard goes back to the name. */
+async function pickVersion(id, side) {
+  await showVersion(id, side);
+  await nextTick();
+  lightboxCanvasRef.value?.querySelector(`.paint-compare-tag--${side}`)?.focus();
+}
+
+/** The trays' button: leaves on After, or the first version kept, and moves the going ones to the Scrapheap. */
+function tidyVersions() {
+  const { versions, going, resultId } = compare.value;
+  closeCompare();
+  if (!going.length) return;
+  if (going.includes(resultId)) {
+    const kept = versions.find((v) => !going.includes(v.id));
+    slotRowIn(kept.row, resultId);
+    setLightboxImageById(kept.id);
+  }
+  operationStore.noteNextReceipt(
+    SCRAPHEAP_MOVE_OP_TYPE,
+    `Kept ${versions.length - going.length}`,
+  );
+  emit("delete-picture", null, { ids: [...going], exact: true });
 }
 
 /** A picture's row, from the lightbox's lists or else read by id. */
@@ -7005,9 +7403,72 @@ function handleVideoError(event) {
   // MEDIA_ERR_SRC_NOT_SUPPORTED (code 4) is the most common - browser doesn't
   // support the container/codec (e.g. Firefox + .mov/ProRes).
   console.warn(`Video load error (code ${code}): ${msg}`);
+  refuseVideo(err ?? { code, message: msg });
+}
+
+// A browser with no decoder for the clip's picture (ProRes in Chromium, HEVC
+// without a system decoder) but one for its sound does not refuse the file: it
+// plays the sound under a 0 x 0 picture. The library knows the clip has a
+// picture, so this is the same refusal as MEDIA_ERR_SRC_NOT_SUPPORTED.
+function handleVideoMetadata(event) {
+  const video = event.target;
+  const known = image.value;
+  if (video?.videoWidth === 0 && video?.videoHeight === 0 && known?.width > 0) {
+    console.warn(
+      `Video ${known.id} (${video.currentSrc || video.src}) loaded without its ` +
+        `${known.width}x${known.height} picture: the browser cannot decode it`,
+    );
+    refuseVideo({ code: 4, message: "No decoder for the video's picture" });
+    return;
+  }
+  updateLightboxDims();
+}
+
+function refuseVideo(err) {
   releaseHolds();
-  videoError.value = err ?? { code, message: msg };
-  if (code === 4 && !videoCopy.value) void askForCopy(false);
+  videoError.value = err;
+  if (err.code === 4 && !videoCopy.value) void askForCopy(false);
+}
+
+// A mouse click on the clip's own controls (play, the seek bar, volume) leaves
+// focus on that control, inside the browser's part of the <video>. In Chromium,
+// and so in the desktop app, keys pressed there never reach the page: Escape did
+// not close the lightbox and the arrows moved the seek bar. The browser keeps
+// the press itself from the page too (no pointerdown or click comes out of the
+// controls), but the pointer's movement over them reaches the <video>, and so
+// does the media event the press fires. On that pair focus moves back to the
+// <video> itself, so keys reach handleKeydown again and Space still plays the
+// clip. Focus alone never moves it: a screen reader can put focus on the seek
+// bar with no key the page sees (WCAG F55). Focus that came by Tab stays on the
+// control until the pointer is on the clip again, so keyboard seeking works.
+//
+// A drag that starts on a control is the control's own drag, such as moving the
+// seek bar, and not a drag of the clip out of the lightbox. Chromium starts both,
+// and its drag of the clip ends the seek. The page cannot see where the press
+// landed, but a press on a control fires a media event before the pointer moves
+// on, and a press on the picture does not.
+let pointerOnClip = false;
+let pressOnControls = false;
+
+function notePointerOnClip(event) {
+  pointerOnClip = true;
+  if (event.buttons === 0) pressOnControls = false;
+}
+
+function notePointerOffClip() {
+  pointerOnClip = false;
+  pressOnControls = false;
+}
+
+function noteTabFocus(event) {
+  if (event.key === "Tab") pointerOnClip = false;
+}
+
+function takeKeysFromVideoControls(event) {
+  const video = event.currentTarget;
+  if (pointerOnClip) pressOnControls = true;
+  if (!pointerOnClip || document.activeElement !== video) return;
+  video.focus({ preventScroll: true });
 }
 
 // ── The map of a zoomed picture (#3880) ────────────────────────────────────
@@ -7245,6 +7706,7 @@ onMounted(() => {
   document.addEventListener("fullscreenchange", onFullscreenChange);
   document.addEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.addEventListener("pointerdown", handleLightboxPointerDown, true);
+  window.addEventListener("keydown", noteTabFocus, true);
   // Mounted hooks run once App.vue's tree is in the document, so the host is
   // findable here and not during setup.
   lightboxHost.value = document.getElementById(LIGHTBOX_HOST_ID);
@@ -7268,6 +7730,7 @@ onUnmounted(() => {
   clearTimeout(fullscreenIdleTimer);
   document.removeEventListener("keydown", onCreatePersonKeydownCapture, true);
   window.removeEventListener("pointerdown", handleLightboxPointerDown, true);
+  window.removeEventListener("keydown", noteTabFocus, true);
   if (lightboxResizeObserver) {
     lightboxResizeObserver.disconnect();
     lightboxResizeObserver = null;
@@ -7389,6 +7852,17 @@ const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);
 let metadataRequestId = 0;
+// The picture whose last metadata read failed or did not carry the
+// description, as a string id. Until a read lands, a picture opened from the
+// grid has no description at all (the grid rows do not carry it), and an
+// empty box there would let a save write over the one on the server.
+const metadataReadFailedId = ref(null);
+const descriptionUnread = computed(
+  () =>
+    metadataReadFailedId.value !== null &&
+    metadataReadFailedId.value === String(image.value?.id) &&
+    image.value?.description === undefined,
+);
 // The server rating a superseded history read still owes: `{ id, fields,
 // before }`, taken over by the next read of the same picture.
 let pendingServerRating = null;
@@ -7461,13 +7935,31 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
   pendingServerRating = ratingFields.size
     ? { id: String(imageId), fields: ratingFields, before: ratingBefore }
     : null;
+  // Reading again: the description is loading, not failed, until this read
+  // lands. A second failure is then a new message, which is said again.
+  metadataReadFailedId.value = null;
   try {
     const data = await getPictureMetadata(imageId, {
       smartScore: true,
     });
     if (metadataRequestId !== requestId) return;
     if (!image.value || image.value.id !== imageId) return;
-    if (!data || Array.isArray(data)) return;
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      // An empty or malformed answer says nothing about the description.
+      console.error(
+        `Picture ${imageId}'s metadata read returned no metadata:`,
+        data,
+      );
+      metadataReadFailedId.value = String(imageId);
+      return;
+    }
+    // Every metadata answer carries the description, `null` when the picture
+    // has none. One without it leaves the description unknown.
+    if (data.description === undefined) {
+      console.error(
+        `Picture ${imageId}'s metadata read did not carry its description.`,
+      );
+    }
     const merged = { ...data, ...image.value };
     // The picture's own BYTES, where the server is unconditionally
     // authoritative and this component never holds an optimistic value. The
@@ -7531,6 +8023,8 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
       merged.metadata = { ...currentMeta, ...dataMeta };
     }
     image.value = merged;
+    metadataReadFailedId.value =
+      merged.description === undefined ? String(imageId) : null;
     // Carry the orientation into the snapshot frozen on open as well. Every
     // re-resolve of the picture reads that snapshot - the grid's list refresh
     // after a rotate, and moving to a neighbour and back - so a stale entry
@@ -7553,7 +8047,11 @@ async function fetchLightboxMetadata(imageId, { serverRating = [] } = {}) {
     }
     void ensureLightboxFilmstripForImage();
   } catch (e) {
-    console.error("Failed to fetch lightbox metadata:", e);
+    console.error(`Failed to fetch lightbox metadata for picture ${imageId}:`, e);
+    if (metadataRequestId !== requestId) return;
+    if (String(image.value?.id) !== String(imageId)) return;
+    // The reopened live stream's resync reads it again.
+    metadataReadFailedId.value = String(imageId);
   }
 }
 
@@ -8162,14 +8660,6 @@ onPictureSignal(pixelsUpdate, "named", (id) => {
   void refreshPicturePixels(id);
 });
 
-/** A redraw landed: Then reads the spec it now holds, and the bitmap is read again. One that lands after a step to
- * another picture is not that picture's. */
-function onSkinRedrawn({ pictureId, people }) {
-  if (String(image.value?.id) !== String(pictureId)) return;
-  if (resultSkin.value) resultSkin.value = { ...resultSkin.value, people };
-  void refreshPicturePixels(pictureId);
-}
-
 /** The picture's bytes changed under the same id: re-read its metadata, then show the new bitmap. */
 async function refreshPicturePixels(imageId) {
   await fetchLightboxMetadata(imageId);
@@ -8247,6 +8737,13 @@ function onTextBoxClick(index, event) {
 /** Return the keyboard to the overlay once a sidebar edit ends. */
 function focusLightboxCanvas() {
   lightboxCanvasRef.value?.focus?.();
+}
+
+/** The panel dropped an edit for the stored description: read it again. */
+function rereadDescription(imageId) {
+  if (String(imageId) === String(image.value?.id)) {
+    void fetchLightboxMetadata(image.value.id);
+  }
 }
 
 function handleDescriptionUpdate(imageId, newDescription) {

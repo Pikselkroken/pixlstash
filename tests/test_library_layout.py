@@ -1092,6 +1092,87 @@ def test_a_folder_spelled_differently_is_renamed_under_its_real_name(library):
     )
 
 
+@pytest.mark.parametrize(
+    ("on_disk", "stored"),
+    [
+        ("2024 shoots", "2024 Shoots"),
+        ("ørsted", "Ørsted"),
+        # The Kelvin sign, which normalises to a plain K.
+        ("Kelvin", "\u212aelvin"),
+    ],
+)
+def test_a_row_spelled_unlike_its_folder_follows_the_rename(
+    library, monkeypatch, on_disk, stored
+):
+    """A move into a folder already there under another spelling stores the
+    project's spelling, and the rename must still take that row along.
+
+    Windows and macOS read both spellings as one folder; ``_is_same_directory``
+    is replaced so a case-sensitive runner does too.
+    """
+    session, root = library["session"], library["root"]
+    _spell_the_project_folder(library, on_disk)
+    folder = os.path.join(root, on_disk, "Mira", "2026-08")
+    with open(os.path.join(folder, "0412.txt"), "w", encoding="utf-8") as handle:
+        handle.write("a caption")
+    picture = session.get(Picture, library["picture_id"])
+    picture.file_path = f"{stored}/Mira/2026-08/0412.png"
+    picture.description_file = os.path.join(root, stored, "Mira", "2026-08", "0412.txt")
+    project = session.get(Project, library["project_id"])
+    project.name = "Archive"
+    session.add_all([picture, project])
+    monkeypatch.setattr(
+        engine,
+        "_is_same_directory",
+        lambda left, right: left.casefold() == right.casefold(),
+    )
+
+    renamed = engine.rename_entity_folders(
+        session,
+        Facet.PROJECT,
+        stored,
+        "Archive",
+        entity_id=library["project_id"],
+        image_root=root,
+    )
+
+    assert renamed == 1
+    picture = session.get(Picture, library["picture_id"])
+    assert picture.file_path == "Archive/Mira/2026-08/0412.png"
+    assert os.path.isfile(os.path.join(root, picture.file_path))
+    assert os.path.isfile(picture.description_file)
+
+
+def test_a_rename_leaves_rows_of_a_second_folder_spelled_alike(library):
+    """On a case-sensitive filesystem the two spellings are two folders."""
+    session, root = library["session"], library["root"]
+    other = os.path.join(root, "2024 shoots")
+    if os.path.exists(other):
+        pytest.skip("this filesystem reads both spellings as one folder")
+    os.makedirs(other)
+    with open(os.path.join(other, "0500.png"), "wb") as handle:
+        handle.write(b"pixels of another picture")
+    neighbour = Picture(file_path="2024 shoots/0500.png", original_file_name="0500.png")
+    session.add(neighbour)
+    session.commit()
+    neighbour_id = neighbour.id
+
+    engine.rename_entity_folders(
+        session,
+        Facet.PROJECT,
+        "2024 Shoots",
+        "Archive",
+        entity_id=library["project_id"],
+        image_root=root,
+    )
+
+    assert (
+        session.get(Picture, library["picture_id"]).file_path
+        == "Archive/Mira/2026-08/0412.png"
+    )
+    assert session.get(Picture, neighbour_id).file_path == "2024 shoots/0500.png"
+
+
 def test_a_rename_that_only_changes_case_is_made_not_refused(library):
     """``2024 shoots`` -> ``2024 SHOOTS`` is the entity's own folder, not a rival."""
     session, root = library["session"], library["root"]

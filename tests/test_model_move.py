@@ -278,6 +278,68 @@ def test_the_steps_happen_in_the_only_safe_order(
     assert events == ["copy", "verify", "commit", "unlink"], events
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no folder fsync")
+def test_the_copy_is_on_disk_before_the_source_is_unlinked(
+    two_folders, cross_device, monkeypatch
+):
+    """Across drives no journal orders the unlink after the copy's bytes and
+    name reach the disk; only fsync does. A power cut cannot be staged here, so
+    this checks what had been flushed when the unlink ran."""
+    destination = two_folders["destination_path"]
+    flushed: list[tuple[int, int, bool]] = []
+    flushed_at_unlink: list[tuple[int, int, bool]] = []
+    real_fsync = os.fsync
+    real_unlink = mover_module.unlink_source
+
+    def recording_fsync(fd):
+        info = os.fstat(fd)
+        flushed.append((info.st_dev, info.st_ino, os.path.exists(destination)))
+        return real_fsync(fd)
+
+    def recording_unlink(path, copied):
+        flushed_at_unlink.extend(flushed)
+        return real_unlink(path, copied)
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    monkeypatch.setattr(mover_module, "unlink_source", recording_unlink)
+
+    mover = ModelMover(two_folders["hub"])
+    plan = mover.plan(
+        [(two_folders["source_id"], "alice.safetensors")], two_folders["destination_id"]
+    )
+    mover.execute(plan)
+
+    assert not os.path.exists(two_folders["source_path"])
+    copy = os.stat(destination)
+    assert (copy.st_dev, copy.st_ino) in [entry[:2] for entry in flushed_at_unlink]
+    # The folder is flushed once the copy has its final name, not only its
+    # temporary one.
+    folder = os.stat(two_folders["destination_dir"])
+    assert (folder.st_dev, folder.st_ino, True) in flushed_at_unlink
+
+
+def test_a_copy_whose_folder_cannot_be_flushed_leaves_the_name_free(
+    two_folders, cross_device, monkeypatch
+):
+    """The failed move keeps the source, and its copy does not refuse the retry."""
+
+    def refused(path):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+
+    monkeypatch.setattr(mover_module, "_fsync_directory", refused)
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert os.path.exists(two_folders["source_path"])
+    assert not os.path.lexists(two_folders["destination_path"])
+
+
 def test_a_file_put_at_the_source_name_after_the_copy_is_not_unlinked(
     two_folders, cross_device, monkeypatch
 ):

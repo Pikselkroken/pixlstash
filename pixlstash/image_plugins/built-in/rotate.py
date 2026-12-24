@@ -20,6 +20,7 @@ class RotatePlugin(ImagePlugin):
     models = []
     supports_images = True
     supports_videos = True
+    transparency = "rgba"
 
     MODES = {
         "90_left": "90° Left (counter-clockwise)",
@@ -138,12 +139,13 @@ class RotatePlugin(ImagePlugin):
 
     @staticmethod
     def _rotate_image(image: Image.Image, direction: str) -> Image.Image:
-        rgb = image.convert("RGB")
+        # A transparent picture comes in RGBA and keeps its alpha.
+        src = image if image.mode == "RGBA" else image.convert("RGB")
         if direction == "90_left":
             # ROTATE_90 in PIL is counter-clockwise.
-            return rgb.transpose(Image.Transpose.ROTATE_90)
+            return src.transpose(Image.Transpose.ROTATE_90)
         if direction == "90_right":
             # ROTATE_270 in PIL is clockwise.
-            return rgb.transpose(Image.Transpose.ROTATE_270)
+            return src.transpose(Image.Transpose.ROTATE_270)
         # 180°
-        return rgb.transpose(Image.Transpose.ROTATE_180)
+        return src.transpose(Image.Transpose.ROTATE_180)
