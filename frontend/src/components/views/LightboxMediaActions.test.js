@@ -197,7 +197,7 @@ describe("Lightbox local media commands", () => {
     await flush();
 
     expect(event.defaultPrevented).toBe(true);
-    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg", {
+    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg?original=1", {
       responseType: "blob",
       timeout: 0,
     });
@@ -333,7 +333,7 @@ describe("Lightbox local media commands", () => {
     download.click();
     const result = await resultPromise;
     expect(result).toBe(true);
-    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg", {
+    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg?original=1", {
       responseType: "blob",
       timeout: 0,
     });
@@ -400,7 +400,7 @@ describe("Lightbox local media commands", () => {
     await wrapper.vm.saveMediaAs({ id: 7, format: "jpg", original_file_name: "holiday.jpg" });
     await wrapper.vm.copyMedia({ id: 7, format: "jpg" });
 
-    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg", {
+    expect(apiGet).toHaveBeenCalledWith("/pictures/7.jpg?original=1", {
       responseType: "blob",
       timeout: 0,
     });

@@ -20,6 +20,7 @@ class BlurSharpenPlugin(ImagePlugin):
     models = []
     supports_images = True
     supports_videos = True
+    transparency = "restore"
 
     MODES = {"blur", "sharpen", "motion_blur", "camera_shake"}
 
