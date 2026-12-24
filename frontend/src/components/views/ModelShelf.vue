@@ -1714,7 +1714,8 @@ async function askAndDelete(permanent) {
 }
 
 /**
- * Show the selected row's folder in the file manager of the SERVER's desktop.
+ * Show the selected row's file, selected in its folder, in the file manager of
+ * the SERVER's desktop.
  *
  * No confirmation, because it changes nothing - the one verb on the shelf that
  * only looks. The id posted is the ROW's, which for a collapsed stack is the

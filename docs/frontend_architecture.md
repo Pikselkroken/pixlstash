@@ -6585,7 +6585,7 @@ goes through `store.requestVerb` instead of an emit (see *The Models rail*).
   that wants one.
 - **`Open in file manager` is built (#933), and it is the one verb here that
   acts on the machine rather than on the library.** `POST
-  /models/{model_id}/open-location` shows the row's folder in the file manager
+  /models/{model_id}/open-location` shows the row's file, selected, in the file manager
   of the host PixlStash runs on, which is a host-shell capability and therefore
   loopback-only at the gate (`docs/backend_architecture.md` §16.3.1) — a shelf
   opened from a phone on the same LAN cannot drive that desktop, and no setting
