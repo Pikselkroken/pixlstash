@@ -58,12 +58,21 @@ import os
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture
+from pixlstash.db_models.tag import (
+    TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SENTINEL_LIKE_PATTERN,
+    Tag,
+)
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
 from pixlstash.utils.sql_chunking import chunked
 
 
@@ -329,6 +338,34 @@ def store_full_shas_in_session(session: Session, learned: LearnedShas) -> None:
     session.commit()
 
 
+# What an import reads from the source file and its sidecars, which the library
+# scan cannot read from the library copy.
+_IMPORT_READ_COLUMNS = (
+    "original_file_name",
+    "created_at",
+    "description",
+    "description_file",
+    "description_file_mtime",
+    "tags_file",
+    "tags_file_mtime",
+    "import_source_folder",
+    "run_workflow_id",
+)
+# Of those, the description and its sidecar, which a picture that already has
+# a description keeps.
+_DESCRIPTION_COLUMNS = frozenset(
+    {"description", "description_file", "description_file_mtime"}
+)
+# Of those, the name, date, description and caption sidecars, which a picture
+# in a locked set keeps.
+_LOCK_FROZEN_COLUMNS = _DESCRIPTION_COLUMNS | {
+    "original_file_name",
+    "created_at",
+    "tags_file",
+    "tags_file_mtime",
+}
+
+
 def insert_or_adopt_in_session(
     session: Session, pictures: list[Picture]
 ) -> list[Picture]:
@@ -338,10 +375,17 @@ def insert_or_adopt_in_session(
     library root scan indexes any file that has sat there past its settle window
     without one (``reference_folder_scan_task._ROOT_SETTLE_S``). Inserting the
     import's own row after the scan got there would give one file two pictures.
-    So a picture whose ``file_path`` is already taken is not inserted: it takes
-    that row's id, so the caller's project, set and character still apply to
-    it, and its full hash is stored on that row. So is its description, which
-    the scan could not see, unless the row has one by now.
+    So a picture the scan already indexed is not inserted: it takes that row's
+    id, so the caller's project, set and character still apply to it, and its
+    full hash is stored on that row, as is every value the import read and the
+    scan could not (``_IMPORT_READ_COLUMNS``), where it has one. A description
+    already on the picture is kept, and a picture in a locked set also keeps
+    its name, date and caption sidecars.
+
+    The scan's row is one outside the Scrapheap with the file's path, hash and
+    size. A row that shares only the path belongs to an earlier file: an edit
+    in a reference folder takes the first ``<stem>_edit<n>`` free on disk,
+    which can be the name of one the owner deleted by hand.
 
     Args:
         session: The writer session; flushed here, committed by the caller.
@@ -351,20 +395,25 @@ def insert_or_adopt_in_session(
         The pictures actually inserted. Adopted ones carry the existing id.
     """
     paths = [p.file_path for p in pictures if p.file_path]
-    taken: dict[str, int] = {}
+    indexed: dict[tuple[str, str, int], int] = {}
     for chunk in chunked(paths):
-        taken.update(
-            session.exec(
-                select(Picture.file_path, Picture.id).where(
-                    Picture.file_path.in_(chunk)
-                )
-            ).all()
+        rows = session.exec(
+            select(
+                Picture.file_path, Picture.pixel_sha, Picture.size_bytes, Picture.id
+            ).where(Picture.file_path.in_(chunk), Picture.deleted.is_(False))
+        ).all()
+        indexed.update({(path, sha, size): pid for path, sha, size, pid in rows})
+    fresh, adopted = [], []
+    for picture in pictures:
+        picture_id = indexed.get(
+            (picture.file_path, picture.pixel_sha, picture.size_bytes)
         )
-    fresh = [p for p in pictures if p.file_path not in taken]
-    adopted = [p for p in pictures if p.file_path in taken]
+        if picture_id is None:
+            fresh.append(picture)
+        else:
+            picture.id = picture_id
+            adopted.append(picture)
     if adopted:
-        for picture in adopted:
-            picture.id = taken[picture.file_path]
         logger.info(
             "Import: %d new file(s) were indexed by the library scan before the "
             "import saved them; using those picture(s) %s instead of a second row.",
@@ -379,14 +428,67 @@ def insert_or_adopt_in_session(
                 if p.full_sha and p.full_sha_stat
             },
         )
+        # Through the ORM, so the row's metadata hash is brought up to date.
+        locked = locked_picture_ids(session, [p.id for p in adopted])
         for picture in adopted:
-            if picture.description:
-                scanned = session.get(Picture, picture.id)
-                if not scanned.description:
-                    scanned.description = picture.description
+            row = session.get(Picture, picture.id)
+            kept = set(_LOCK_FROZEN_COLUMNS) if picture.id in locked else set()
+            if row.description:
+                # Written on the scan's row (by hand or by the captioner)
+                # while the import ran.
+                kept |= _DESCRIPTION_COLUMNS
+            for column in _IMPORT_READ_COLUMNS:
+                value = getattr(picture, column)
+                if value is not None and column not in kept:
+                    setattr(row, column, value)
     session.add_all(fresh)
     session.flush()
     return fresh
+
+
+def add_caption_tags(
+    session: Session, picture_id: int, tags: list[str], *, keep_pending: bool = False
+) -> None:
+    """Give an existing picture caption *tags* in place of its pending sentinel.
+
+    Tags the picture already has are not added again, a picture in a locked
+    set keeps its tags, and a flaw tag added here clears the picture's stored
+    smart score. Uncommitted.
+
+    Args:
+        session: The writer's session.
+        picture_id: The picture the caption belongs to.
+        tags: The caption's tags.
+        keep_pending: Keep the sentinel too, for a library whose tagger also
+            runs on captioned pictures.
+    """
+    if locked_picture_ids(session, [picture_id]):
+        return
+    with invalidate_on_anomaly_change(
+        session, [picture_id], context="import caption tags"
+    ):
+        if not keep_pending:
+            session.exec(
+                delete(Tag).where(
+                    Tag.picture_id == picture_id,
+                    Tag.tag.like(
+                        TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                    ),
+                )
+            )
+            # The flush hook does not see a Core delete, and a picture that
+            # already has every caption tag gets none added.
+            session.exec(
+                update(Picture)
+                .where(Picture.id == picture_id)
+                .values(metadata_hash=None)
+            )
+        existing = set(
+            session.exec(select(Tag.tag).where(Tag.picture_id == picture_id)).all()
+        )
+        for tag_str in tags:
+            if tag_str not in existing:
+                session.add(Tag(picture_id=picture_id, tag=tag_str))
 
 
 def save_full_shas(db, learned: LearnedShas) -> None:

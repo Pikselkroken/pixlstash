@@ -7,7 +7,6 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import delete, update
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -15,11 +14,7 @@ from pixlstash.db_models.character import Character
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
-from pixlstash.db_models.tag import (
-    TAG_SENTINEL_ESCAPE_CHAR,
-    TAG_SENTINEL_LIKE_PATTERN,
-    Tag,
-)
+from pixlstash.db_models.tag import Tag
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
@@ -609,31 +604,13 @@ class PictureImportTask(BaseTask):
                 # Captions replace the sentinel, as on a fresh row, unless the
                 # tagger also runs on captioned pictures.
                 tags = caption_tags(pic)
-                if not tags:
-                    continue
-                if not plan.tagger_adds_to_captions:
-                    session.exec(
-                        delete(Tag).where(
-                            Tag.picture_id == pic.id,
-                            Tag.tag.like(
-                                TAG_SENTINEL_LIKE_PATTERN,
-                                escape=TAG_SENTINEL_ESCAPE_CHAR,
-                            ),
-                        )
+                if tags:
+                    import_dedup_service.add_caption_tags(
+                        session,
+                        pic.id,
+                        tags,
+                        keep_pending=plan.tagger_adds_to_captions,
                     )
-                    # The flush hook does not see a Core delete, and a row
-                    # that already has every caption tag gets none added.
-                    session.exec(
-                        update(Picture)
-                        .where(Picture.id == pic.id)
-                        .values(metadata_hash=None)
-                    )
-                existing = set(
-                    session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()
-                )
-                for tag_str in tags:
-                    if tag_str not in existing:
-                        session.add(Tag(picture_id=pic.id, tag=tag_str))
             session.commit()
             for pic in fresh:
                 session.refresh(pic)
