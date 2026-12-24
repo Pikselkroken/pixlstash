@@ -25,6 +25,7 @@ import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetecto
 import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
 import { lightboxWindowBounds, restoredWindowSize } from './windowState';
+import { linuxTrayAvailable } from './linuxTray';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
 import {
   WINDOWS_COPY_FILES_SCRIPT,
@@ -487,6 +488,10 @@ function showWindow(): void {
  */
 function createTray(): boolean {
   if (process.platform === 'darwin') return false; // macOS keeps the dock icon
+  if (process.platform === 'linux' && !linuxTrayAvailable()) {
+    console.warn('[tray] this desktop has no system tray; keeping quit-on-close');
+    return false;
+  }
   try {
     tray = new Tray(APP_ICON.isEmpty() ? nativeImage.createEmpty() : APP_ICON);
   } catch (e) {
