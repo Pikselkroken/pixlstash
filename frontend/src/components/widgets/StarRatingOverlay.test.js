@@ -4,13 +4,14 @@
 
 import { describe, it, expect } from "vitest";
 import { mount } from "@vue/test-utils";
-import { h } from "vue";
 
 import StarRatingOverlay from "./StarRatingOverlay.vue";
 
+// Mounted as the grid tile and the rail mount it: listening for both events.
+const LISTENERS = { onSetScore: () => {}, onToggleFavourite: () => {} };
 const mountStrip = (props) =>
   mount(StarRatingOverlay, {
-    props: { score: 3, ...props },
+    props: { score: 3, ...LISTENERS, ...props },
     global: { stubs: { Tooltip: true } },
   });
 
@@ -31,7 +32,9 @@ describe("StarRatingOverlay favourite heart", () => {
 
     await wrapper.setProps({ favourite: true });
     expect(heart.attributes("icon")).toMatch(/^svg:M12,21\.35L/);
-    expect(heart.attributes("aria-pressed")).toBe("true");
+    expect(
+      wrapper.find(".star-overlay__heart-button").attributes("aria-pressed"),
+    ).toBe("true");
     expect(heart.classes()).toContain("star-overlay__heart--on");
     // The host collapses a favourite's strip to its heart off this class.
     expect(wrapper.classes()).toContain("star-overlay--fav-on");
@@ -92,38 +95,122 @@ describe("StarRatingOverlay favourite heart", () => {
   });
 });
 
-// A deleted (Scrapheap) or locked picture shows its rating, but the server
-// takes no new one, so the strip offers none. The icon stand-in follows
-// Vuetify's rule: any click listener makes the icon a focusable button, and an
-// icon without one is hidden from a screen reader.
-const VIconStub = {
-  inheritAttrs: false,
-  setup: (_, { attrs }) => () =>
-    h("i", {
-      ...attrs,
-      role: attrs.onClick ? "button" : undefined,
-      "aria-hidden": String(!attrs.onClick),
-      tabindex: attrs.onClick ? 0 : undefined,
-    }),
-};
-
-const mountReadable = (props) =>
-  mount(StarRatingOverlay, {
-    props: { score: 3, ...props },
-    global: { components: { "v-icon": VIconStub }, stubs: { Tooltip: true } },
+// Every tab stop activates from the keyboard, or it is not a tab stop. A
+// clickable v-icon is a `role="button"` tab stop with no key handler, so each
+// star and the heart is a real button: the platform gives Enter and Space.
+describe("StarRatingOverlay from the keyboard", () => {
+  it("makes the heart and every star a real button", () => {
+    for (const props of [
+      { favouritable: true, shortens: true },
+      { numberMode: true },
+    ]) {
+      const wrapper = mountStrip(props);
+      const buttons = wrapper.findAll("button");
+      const slots = wrapper.findAll(".star-slot");
+      expect(buttons.length).toBeGreaterThan(0);
+      expect(buttons).toHaveLength(slots.length);
+      for (const button of buttons) {
+        expect(button.attributes("type")).toBe("button");
+        expect(button.attributes("aria-label")).toBeTruthy();
+      }
+      // The glyph inside is decoration: no second tab stop, no click of its own.
+      for (const icon of wrapper.findAll("v-icon")) {
+        expect(icon.attributes("role")).toBeUndefined();
+        expect(icon.attributes("aria-label")).toBeUndefined();
+      }
+    }
   });
 
+  // The dedup row's hover strip and the person editor's reference pictures
+  // show a score and take none. A star there that Tab reached would do
+  // nothing.
+  it("draws a strip no host rates through as no tab stops", () => {
+    for (const props of [{ compact: true }, { numberMode: true }]) {
+      const wrapper = mount(StarRatingOverlay, {
+        props: { score: 3, ...props },
+        global: { stubs: { Tooltip: true } },
+      });
+      expect(wrapper.findAll(".star-slot").length).toBeGreaterThan(0);
+      expect(
+        wrapper.findAll("button, [role='button'], [tabindex]"),
+      ).toHaveLength(0);
+    }
+  });
+
+  it("says on the heart button whether the picture is a favourite", async () => {
+    const wrapper = mountStrip({ favouritable: true });
+    const heart = wrapper.find("button.star-overlay__heart-button");
+    expect(heart.attributes("aria-pressed")).toBe("false");
+    await wrapper.setProps({ favourite: true });
+    expect(heart.attributes("aria-pressed")).toBe("true");
+    await heart.trigger("click");
+    expect(wrapper.emitted("toggle-favourite")).toHaveLength(1);
+  });
+
+  // The grid tile draws the strip on hover only. jsdom computes no style, so
+  // what is pinned is the rule that keeps a focused strip drawn, and opens a
+  // favourite's collapsed stars, rather than leaving an invisible tab stop.
+  it("keeps the grid tile's strip drawn while a star or the heart has focus", async () => {
+    const { readFileSync } = await import("node:fs");
+    const grid = readFileSync(
+      `${process.cwd()}/src/components/views/ImageGrid.css`,
+      "utf8",
+    ).replace(/\s+/g, " ");
+    expect(grid).toContain(
+      ".thumbnail-top-right-badges > .star-overlay:has(:focus-visible),",
+    );
+    expect(grid).toContain(
+      ".thumbnail-top-right-badges > .star-overlay--fav-on:has(:focus-visible) :deep(.star-overlay__stars) {",
+    );
+  });
+
+  // The grid's window key handler opens the lightbox on Enter and selects on
+  // Space, and cancels the key: that would also cancel the button's own click.
+  it("keeps Enter and Space on a star or the heart from the grid", () => {
+    const wrapper = mount(StarRatingOverlay, {
+      props: { score: 3, favouritable: true, shortens: true, ...LISTENERS },
+      global: { stubs: { Tooltip: true } },
+      attachTo: document.body,
+    });
+    const reachedWindow = [];
+    const onWindowKey = (e) => reachedWindow.push(e.key);
+    window.addEventListener("keydown", onWindowKey);
+    try {
+      const controls = wrapper.findAll("button, [role='button']");
+      expect(controls.length).toBeGreaterThan(0);
+      for (const button of controls) {
+        for (const key of ["Enter", " "]) {
+          const event = new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+          });
+          button.element.dispatchEvent(event);
+          expect(event.defaultPrevented).toBe(false);
+        }
+      }
+      expect(reachedWindow).toEqual([]);
+    } finally {
+      window.removeEventListener("keydown", onWindowKey);
+      wrapper.unmount();
+    }
+  });
+});
+
+// A deleted (Scrapheap) or locked picture shows its rating, but the server
+// takes no new one, so the strip offers none, whoever listens.
 describe("StarRatingOverlay readonly", () => {
   it("is one labelled picture with no buttons in it", () => {
     for (const props of [{ shortens: true }, { numberMode: true }]) {
-      const wrapper = mountReadable({ readonly: true, ...props });
-      expect(wrapper.findAll("[role='button']")).toHaveLength(0);
-      expect(wrapper.findAll("[tabindex]")).toHaveLength(0);
+      const wrapper = mountStrip({ readonly: true, ...props });
+      expect(
+        wrapper.findAll("button, [role='button'], [tabindex]"),
+      ).toHaveLength(0);
       const image = wrapper.findAll("[role='img']");
       expect(image).toHaveLength(1);
       expect(image[0].attributes("aria-label")).toBe("Rated 3");
     }
-    const unrated = mountReadable({ readonly: true, score: 0 });
+    const unrated = mountStrip({ readonly: true, score: 0 });
     expect(unrated.find("[role='img']").attributes("aria-label")).toBe(
       "Not rated",
     );
@@ -131,35 +218,36 @@ describe("StarRatingOverlay readonly", () => {
 
   it("offers no 'Set rating' and sets none when pressed", async () => {
     for (const props of [{ shortens: true }, { numberMode: true }]) {
-      const wrapper = mountReadable({ readonly: true, ...props });
-      for (const el of wrapper.findAll("i, .star-overlay__short")) {
+      const wrapper = mountStrip({ readonly: true, ...props });
+      for (const el of wrapper.findAll("v-icon, .star-slot, span")) {
         await el.trigger("click");
       }
       expect(wrapper.emitted("set-score")).toBeUndefined();
       expect(wrapper.html()).not.toContain("Set rating");
+      expect(wrapper.html()).not.toContain("click to change");
     }
   });
 
   it("keeps the heart a button, outside the labelled picture", async () => {
-    const wrapper = mountReadable({ readonly: true, favouritable: true });
-    const buttons = wrapper.findAll("[role='button']");
+    const wrapper = mountStrip({ readonly: true, favouritable: true });
+    const buttons = wrapper.findAll("button");
     expect(buttons).toHaveLength(1);
-    expect(wrapper.find("[role='img'] [role='button']").exists()).toBe(false);
+    expect(wrapper.find("[role='img'] button").exists()).toBe(false);
     await buttons[0].trigger("click");
     expect(wrapper.emitted("toggle-favourite")).toHaveLength(1);
   });
 
   it("still gives a live strip its buttons, and no picture role", async () => {
-    const wrapper = mountReadable({});
-    const stars = wrapper.findAll("[role='button']");
+    const wrapper = mountStrip({});
+    const stars = wrapper.findAll("button");
     expect(stars.map((s) => s.attributes("aria-label"))).toEqual(
       [1, 2, 3, 4, 5].map((n) => `Set rating ${n} (${n})`),
     );
     expect(wrapper.find("[role='img']").exists()).toBe(false);
     await stars[4].trigger("click");
 
-    const number = mountReadable({ numberMode: true });
-    await number.find("[role='button']").trigger("click");
+    const number = mountStrip({ numberMode: true });
+    await number.find("button").trigger("click");
     expect(wrapper.emitted("set-score")).toEqual([[5]]);
     expect(number.emitted("set-score")).toEqual([[4]]);
   });

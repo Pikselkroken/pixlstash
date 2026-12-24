@@ -908,11 +908,9 @@ async function startImport(files, options = {}) {
 }
 
 // A run outlives the grid (leaving for another view unmounts it), so its Tasks
-// row keeps Cancel: every way a run ends unregisters it.
-onBeforeUnmount(() => {
-  disarmGuard();
-  clearHideTimer();
-});
+// row keeps Cancel, and an upload its leave-page guard: every way a run ends
+// takes both down.
+onBeforeUnmount(clearHideTimer);
 
 defineExpose({ startImport });
 

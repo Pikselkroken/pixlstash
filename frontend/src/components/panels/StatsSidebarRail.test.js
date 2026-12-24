@@ -695,6 +695,22 @@ describe("the head's title and the description", () => {
     await select(wrapper, [8]);
     expect(wrapper.find(".rail-title__quote").exists()).toBe(false);
   });
+
+  it("keeping the stored description reads the picture again", async () => {
+    const wrapper = mountWithDescription();
+    await select(wrapper, [7]);
+    const reads = getPictureMetadata.mock.calls.length;
+    getPictureMetadata.mockImplementationOnce(async () => ({
+      ...DETAILS[7],
+      description: "Newest text from another tab.",
+    }));
+
+    wrapper.findComponent(DescriptionStub).vm.$emit("reread-description", 7);
+    await flush();
+
+    expect(getPictureMetadata.mock.calls.length).toBe(reads + 1);
+    expect(title(wrapper)).toBe("Newest text from another tab");
+  });
 });
 
 describe("the rail's rating strip", () => {
@@ -714,7 +730,7 @@ describe("the rail's rating strip", () => {
     const after = { ...CARDS[7], favourite: true };
     await wrapper.setProps({ pictures: [after], scoreOf: () => 4 });
     expect(
-      wrapper.find(".star-overlay__heart").attributes("aria-pressed"),
+      wrapper.find(".star-overlay__heart-button").attributes("aria-pressed"),
     ).toBe("true");
     const lit = stars().filter((s) =>
       String(s.attributes("color")).includes("accent"),

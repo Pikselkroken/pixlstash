@@ -1958,7 +1958,12 @@ def create_router(server) -> APIRouter:
                             else None
                         )
                         if raw_description is not None:
-                            pic.description = raw_description.strip() or None
+                            content = raw_description.strip()
+                            # An empty file the picture tracks is a cleared
+                            # description (a clear writes one), so it stays
+                            # cleared rather than NULL, "caption it again".
+                            tracked = pic.description_file == description_path
+                            pic.description = content or ("" if tracked else None)
                             pic.description_file = description_path
                             pic.description_file_mtime = get_sidecar_mtime(
                                 description_path
