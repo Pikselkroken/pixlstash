@@ -256,6 +256,151 @@ describe("the Random sort (#3822)", () => {
   });
 });
 
+describe("removing a selection from the open set", () => {
+  async function openSet() {
+    await prepareGrid();
+    const selection = useSelectionStore();
+    selection.selectedCharacter = null;
+    selection.selectedSet = 5;
+    await flushPromises();
+    wrapper.vm.allGridImages = [
+      { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+    ];
+    wrapper.vm.selectedImageIds = [1];
+    return wrapper.vm.$.setupState;
+  }
+
+  it("takes a stack out of that set when another set is opened meanwhile", async () => {
+    const grid = await openSet();
+    const stack = Promise.withResolvers();
+    apiGet.mockImplementation((url) =>
+      String(url).endsWith("/stacks/7")
+        ? stack.promise
+        : Promise.resolve({ data: [] }),
+    );
+
+    const removing = grid.removeFromGroup();
+    useSelectionStore().selectedSet = 6;
+    stack.resolve({ data: { id: 7, picture_ids: [1, 2] } });
+    await removing;
+
+    expect(apiDelete.mock.calls.map(([url]) => url)).toEqual([
+      "/picture_sets/5/members/1",
+      "/picture_sets/5/members/2",
+    ]);
+  });
+
+  it("reports a refused removal, but not a picture that had already left", async () => {
+    const grid = await openSet();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    wrapper.vm.allGridImages = [{ id: 1, stack_id: null, tags: [] }];
+    const notice = () =>
+      useNoticeStore().notices.find((n) => n.key === "set-remove-pictures");
+
+    apiDelete.mockRejectedValue({ response: { status: 404 } });
+    await grid.removeFromGroup();
+    expect(apiDelete).toHaveBeenCalledTimes(1);
+    expect(notice()).toBeUndefined();
+
+    // The grid is read again only once the other removals have ended too.
+    wrapper.vm.allGridImages = [1, 2].map((id) => ({ id, stack_id: null, tags: [] }));
+    wrapper.vm.selectedImageIds = [1, 2];
+    const second = Promise.withResolvers();
+    apiDelete
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockReturnValueOnce(second.promise);
+    const removing = grid.removeFromGroup();
+    await flushPromises();
+    expect(wrapper.vm.selectedImageIds).toEqual([1, 2]);
+
+    second.resolve({ data: {} });
+    await removing;
+    expect(notice()).toMatchObject({ level: "error" });
+    expect(wrapper.vm.selectedImageIds).toEqual([]);
+  });
+
+  it("still takes a picture that left the set out of its open stack when another is refused", async () => {
+    const grid = await openSet();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    wrapper.vm.allGridImages = [
+      { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+      { id: 3, stack_id: null, tags: [] },
+    ];
+    grid.expandedStackIds = new Set(["7"]);
+    wrapper.vm.selectedImageIds = [1, 3];
+    apiDelete.mockImplementation((url) =>
+      url === "/picture_sets/5/members/3"
+        ? Promise.reject({ response: { status: 503 } })
+        : Promise.resolve({ data: {} }),
+    );
+
+    await grid.removeFromGroup();
+
+    const stackCalls = apiDelete.mock.calls.filter(([url]) => url === "/stacks/7/members");
+    expect(stackCalls).toEqual([["/stacks/7/members", { data: { picture_ids: [1] } }]]);
+    expect(
+      useNoticeStore().notices.find((n) => n.key === "set-remove-pictures"),
+    ).toMatchObject({ level: "error" });
+  });
+});
+
+describe("the Scrapheap button's count", () => {
+  // The pill names how many pictures Scrapheap takes. A collapsed stack's
+  // cover stands for the whole stack, an opened one's tiles for themselves.
+  it("names as many pictures as the delete sends", async () => {
+    await prepareGrid();
+    const grid = wrapper.vm.$.setupState;
+    const pictures = [
+      { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+      { id: 3, stack_id: null, tags: [] },
+    ];
+    wrapper.vm.allGridImages = pictures;
+    grid.lastFetchedGridImages = pictures;
+    wrapper.vm.selectedImageIds = [1];
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url).endsWith("/stacks/7") ? { id: 7, picture_ids: [1, 2] } : [],
+      }),
+    );
+
+    expect(grid.selectedDeleteCount).toBe(2);
+    await wrapper.vm.deleteSelected();
+    expect(apiDelete.mock.calls.at(-1)[1].data.picture_ids).toHaveLength(2);
+
+    // The same stack opened in the grid: its cover tile is one picture.
+    const opened = [
+      { id: 1, stack_id: 7, stack_position: 0, stack_count: 2, tags: [] },
+      { id: 2, stack_id: 7, stack_position: 1, stack_count: 2, tags: [] },
+    ];
+    wrapper.vm.allGridImages = opened;
+    grid.lastFetchedGridImages = opened;
+    grid.expandedStackIds = new Set(["7"]);
+    wrapper.vm.selectedImageIds = [1];
+
+    expect(grid.selectedDeleteCount).toBe(1);
+    await wrapper.vm.deleteSelected();
+    expect(apiDelete.mock.calls.at(-1)[1].data.picture_ids).toEqual([1]);
+  });
+
+  // Export folds a live stack to its cover, but the server exports every
+  // binned picture on its own, so two from one stack in the Scrapheap are two.
+  it("counts Export by the stack in the library and by the picture in the Scrapheap", async () => {
+    await prepareGrid();
+    const grid = wrapper.vm.$.setupState;
+    const opened = [
+      { id: 1, stack_id: 7, stack_position: 0, tags: [] },
+      { id: 2, stack_id: 7, stack_position: 1, tags: [] },
+    ];
+    wrapper.vm.allGridImages = opened;
+    grid.lastFetchedGridImages = opened;
+    wrapper.vm.selectedImageIds = [1, 2];
+    expect(grid.selectedExportCount).toEqual({ covers: 1, all: 2 });
+
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    expect(grid.selectedExportCount).toEqual({ covers: 2, all: 2 });
+  });
+});
+
 describe("rapid lightbox deletes", () => {
   it("previews distinct gestures immediately and commits them in order", async () => {
     await prepareGrid();

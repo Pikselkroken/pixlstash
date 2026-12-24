@@ -1257,6 +1257,8 @@
           ref="selectionBarRef"
           :selected-count="selectedImageIds.length"
           :selected-expanded-count="selectedExpandedCount"
+          :delete-count="selectedDeleteCount"
+          :export-count="selectedExportCount"
           :selected-face-count="selectedFaceIds.length"
           :selected-group-name="selectedGroupName"
           :selected-sort="sortStore.selectedSort"
@@ -2110,8 +2112,6 @@ function handlePluginRunRequest(payload) {
   const stack = payload?.stack !== false;
   // The lightbox's filter menu: its result opens as a before / after.
   const compare = payload?.compare === true && pictureIds.length === 1;
-  // A copy beside the result it was made from: `replace: false` keeps the earlier results.
-  const replace = payload?.replace !== false;
   // The picture on screen when it is not the one drawn on (Skin detail draws on
   // the original of a result): the before / after opens from it.
   const shownId = payload?.shownId ?? null;
@@ -2122,7 +2122,6 @@ function handlePluginRunRequest(payload) {
     stack,
     compare,
     shownId,
-    replace,
   );
 }
 
@@ -2133,7 +2132,6 @@ async function runPluginWithParameters(
   stack = true,
   compare = false,
   shownId = null,
-  replace = true,
 ) {
   if (!pluginName || !Array.isArray(pictureIds) || !pictureIds.length) return;
   try {
@@ -2145,14 +2143,11 @@ async function runPluginWithParameters(
         picture_ids: pictureIds,
         parameters: parameters || {},
         stack,
-        ...(replace ? {} : { replace: false }),
       },
     );
     const createdIds = Array.isArray(res?.created_picture_ids)
       ? res.created_picture_ids
       : [];
-    // The lightbox's move to the new picture, if it makes one.
-    let shown = null;
     // A deterministic filter re-run produces a byte-identical output, which the
     // importer correctly refuses as a duplicate. Nothing is created and nothing
     // moves on screen, so without this the run is indistinguishable from one
@@ -2189,7 +2184,7 @@ async function runPluginWithParameters(
         const newest = newIds[newIds.length - 1];
         if (lightboxOpen.value && compare) {
           // Taken only while the reader is still on the source picture.
-          shown = lightboxRef.value?.showRunResult?.(
+          lightboxRef.value?.showRunResult?.(
             newest,
             shownId ?? pictureIds[0],
             null,
@@ -2197,28 +2192,9 @@ async function runPluginWithParameters(
         } else if (lightboxOpen.value) {
           // Through the lightbox, not the URL alone: the new picture is in
           // neither of its lists yet, and a bare move would find nothing.
-          shown = lightboxRef.value?.showPicture?.(newest);
+          lightboxRef.value?.showPicture?.(newest);
         }
       }
-    }
-    // Skin detail sends the results it replaced to the Scrapheap. The open
-    // lightbox still holds them as stack members, which hides its stack
-    // arrows while the stack's count disagrees. Dropped after the lightbox
-    // has moved to the new picture (or declined to), so dropping the one on
-    // screen does not step away from it first.
-    const replacedIds = Array.isArray(res?.replaced_picture_ids)
-      ? res.replaced_picture_ids
-      : [];
-    if (lightboxOpen.value && replacedIds.length) {
-      void Promise.resolve(shown)
-        .catch((err) =>
-          console.warn(`Could not show the new picture ${createdIds}:`, err),
-        )
-        .then(() => {
-          if (lightboxOpen.value) {
-            lightboxRef.value?.removePictures?.(replacedIds);
-          }
-        });
     }
     preserveScrollOnNextFetch.value = true;
     debouncedFetchAllGridImages();
@@ -3151,7 +3127,9 @@ function getVideoThumbnailSrc(img) {
   // Using buildMediaUrl here would add ?v=pixel_sha, causing two concurrent
   // requests to different URLs for the same file - the browser aborts one,
   // leaving the lightbox's <video> element stuck loading.
-  return `${props.backendUrl}/pictures/${img.id}.${img.format.toLowerCase()}`;
+  return appendShareToken(
+    `${props.backendUrl}/pictures/${img.id}.${img.format.toLowerCase()}`,
+  );
 }
 
 // ============================================================
@@ -3716,6 +3694,11 @@ function pauseVideo(id) {
 // ============================================================
 // GROUP / SET MEMBERSHIP
 // ============================================================
+// A restore the server carried out, after which the grid failed to update.
+// The desktop app has no reload key, so the way out is another view.
+const RESTORED_BUT_GRID_STALE =
+  "Restored, but the grid didn't update. Open another view and come back to see the change.";
+
 async function removeFromGroup() {
   if (!selectedImageIds.value.length && !selectedFaceIds.value.length) return;
   const faceIds = selectedFaceIds.value
@@ -3727,28 +3710,42 @@ async function removeFromGroup() {
       clearFaceSelection();
       return;
     }
-    restoreScrapheap(pictureIds)
-      .catch((err) => {
-        console.error("Failed to restore pictures from the scrapheap", err);
-        noticeStore.error(
-          `Couldn't restore those pictures. ${errorDetail(err)}`,
-          { key: "scrapheap-restore-selection" },
-        );
-      })
-      .finally(() => {
-        allGridImages.value = allGridImages.value.filter(
-          (img) => !pictureIds.includes(img.id),
-        );
-        selectedImageIds.value = [];
-        clearFaceSelection();
-        lastSelectedImageId.value = null;
-        fetchAllGridImages().then(() => {
-          loadedRanges.value = [];
-          updateVisibleThumbnails();
-          emit("refresh-sidebar");
-        });
+    // A failed restore keeps the tiles and the selection, so the pictures
+    // stay where the person can try again.
+    try {
+      await restoreScrapheap(pictureIds);
+    } catch (err) {
+      console.error("Failed to restore pictures from the scrapheap", err);
+      noticeStore.error(
+        `Couldn't restore those pictures. ${errorDetail(err)}`,
+        { key: "scrapheap-restore-selection" },
+      );
+      return;
+    }
+    // The pictures are restored from here on: a fault in the grid's own
+    // update must not report the restore as failed.
+    try {
+      allGridImages.value = allGridImages.value.filter(
+        (img) => !pictureIds.includes(img.id),
+      );
+      selectedImageIds.value = [];
+      clearFaceSelection();
+      lastSelectedImageId.value = null;
+      fetchAllGridImages().then(() => {
+        loadedRanges.value = [];
         updateVisibleThumbnails();
+        emit("refresh-sidebar");
       });
+      updateVisibleThumbnails();
+    } catch (err) {
+      console.error(
+        `The grid did not update after restoring pictures ${pictureIds.join(", ")} from the scrapheap`,
+        err,
+      );
+      noticeStore.warning(RESTORED_BUT_GRID_STALE, {
+        key: "scrapheap-restore-selection",
+      });
+    }
     return;
   }
   // Remove from character
@@ -3809,6 +3806,9 @@ async function removeFromGroup() {
       clearFaceSelection();
       return;
     }
+
+    // Read once: another set can be opened while the stacks below are read.
+    const setId = selectionStore.selectedSet;
 
     // Build a fast lookup of id → grid image for stack info.
     const imageById = new Map(
@@ -3876,25 +3876,28 @@ async function removeFromGroup() {
     }
 
     try {
-      // Remove from picture set (all affected IDs in parallel).
-      await Promise.all(
-        [...idsToRemoveFromSet].map((id) =>
-          removePictureFromSet(selectionStore.selectedSet, id).catch((err) => {
-            // Expected when the picture was not in the set (the selection can
-            // span sets); log rather than drop it so a real failure is visible.
-            console.debug(
-              `Could not remove picture ${id} from set ${selectionStore.selectedSet}`,
-              err,
-            );
-          }),
-        ),
+      // Remove from picture set (all affected IDs in parallel). A refusal waits
+      // for the others, so the refresh below reads what the server ended with.
+      const removalIds = [...idsToRemoveFromSet];
+      const removals = await Promise.allSettled(
+        removalIds.map((id) => removePictureFromSet(setId, id)),
+      );
+      const refused = removals.find((r) => r.status === "rejected");
+      const left = new Set(
+        removalIds
+          .filter((_, i) => removals[i].status === "fulfilled")
+          .map(String),
       );
 
-      // For expanded stacks: also remove the selected picture(s) from the
-      // stack itself so they become standalone images.
-      if (stackRemovalsForExpanded.size) {
+      // For expanded stacks: also remove the selected picture(s) that left the
+      // set from the stack itself, so they become standalone images. A refusal
+      // of another picture does not keep these in their stack.
+      const unstacks = [...stackRemovalsForExpanded.entries()]
+        .map(([stackId, ids]) => [stackId, ids.filter((id) => left.has(String(id)))])
+        .filter(([, ids]) => ids.length);
+      if (unstacks.length) {
         await Promise.all(
-          [...stackRemovalsForExpanded.entries()].map(([stackId, ids]) =>
+          unstacks.map(([stackId, ids]) =>
             removeStackMembers(stackId, ids).catch(
               (err) => {
                 console.error("Failed to remove from stack:", err);
@@ -3917,10 +3920,10 @@ async function removeFromGroup() {
       }
 
       // Optimistic grid update: remove everything that left the set.
-      const removedSet = new Set([...idsToRemoveFromSet].map(String));
       allGridImages.value = allGridImages.value.filter(
-        (img) => !removedSet.has(String(img?.id)),
+        (img) => !left.has(String(img?.id)),
       );
+      if (refused) throw refused.reason;
     } catch (err) {
       console.error("Failed to remove pictures from set", err);
       noticeStore.error(
@@ -4366,6 +4369,23 @@ function showLibraryMoveNotice(library, counts) {
   noticeStore[message.level](message.body, { key: "pictures-move" });
 }
 
+/**
+ * Whether deleting this tile takes its whole stack: a collapsed stack's cover
+ * stands for every member. A loose picture, a stack opened in the grid or in
+ * `expandedStacks`, or a load that keeps every member as its own tile (the
+ * Random sort, #3822) takes the tile alone. The Scrapheap button's count asks
+ * the same question, so it names what the delete will take.
+ */
+function deleteTakesWholeStack(img, expandedStacks = null) {
+  const stackId = getPictureStackId(img);
+  return Boolean(
+    stackId &&
+      loadFoldsStacks.value &&
+      !expandedStackIds.value.has(stackId) &&
+      !expandedStacks?.has(stackId),
+  );
+}
+
 // `idsOverride` scopes the delete to an explicit picture list (the lightbox
 // passes the picture on screen). When set, the grid selection is neither read
 // for the target NOR mutated as a side effect - the lightbox owns its own
@@ -4404,14 +4424,7 @@ async function deleteSelected(
     for (const id of baseIds) {
       const img = imageById.get(String(id));
       const stackId = getPictureStackId(img);
-      if (
-        !stackId ||
-        // The load kept every member as its own tile (the Random sort, #3822),
-        // so no tile stands for a whole stack.
-        !loadFoldsStacks.value ||
-        expandedStackIds.value.has(stackId) ||
-        expandedStacks?.has(stackId)
-      ) {
+      if (!deleteTakesWholeStack(img, expandedStacks)) {
         // No stack, or stack is expanded: delete only this picture.
         resolved.add(id);
         if (stackId && getStackPositionValue(img) === 0) {
@@ -4570,7 +4583,7 @@ async function deleteSelected(
     // did. The own-origin `removed` echo of this same delete is suppressed by
     // the realtime decision table, so nothing else races to drop them.
     if (!operationStore.markGhosted(removedIds)) {
-      removeImagesById(removedIds);
+      removeImagesById(removedIds, { leftLibrary: true });
     }
     // Overlay path: don't touch the grid selection. removeImagesById already
     // drops any deleted id from it (a no-op when the overlay picture wasn't
@@ -4632,7 +4645,7 @@ async function deleteSelected(
     // for the actual state. Drop the confirmed ones at once, selection too,
     // rather than waiting for the re-read, which leaves the selection alone.
     const confirmedIds = moveTo ? movedIds : deletedIds;
-    removeImagesById([...confirmedIds]);
+    removeImagesById([...confirmedIds], { leftLibrary: true });
     if (confirmedIds.has(String(lastSelectedImageId.value))) {
       lastSelectedImageId.value = null;
     }
@@ -4735,7 +4748,7 @@ async function runKeepCoverOnly() {
     // grid closes the gap. `markGhosted` declines in a read-only session, where
     // there is no undo window at all.
     if (movedIds.length && !operationStore.markGhosted(movedIds)) {
-      removeImagesById(movedIds);
+      removeImagesById(movedIds, { leftLibrary: true });
     }
     selectedImageIds.value = [];
     lastSelectedImageId.value = null;
@@ -5751,6 +5764,34 @@ const selectedExpandedCount = computed(() => {
   }
   return total;
 });
+
+// What the Scrapheap button will take, counted the way deleteSelected resolves
+// the selection: a collapsed stack whole, any other tile alone. In the
+// Scrapheap the purge takes the selection as it is.
+const selectedDeleteCount = computed(() => {
+  const ids = selectedImageIds.value;
+  if (isScrapheapView.value) return ids.length;
+  const seenStacks = new Set();
+  let total = 0;
+  for (const id of ids) {
+    const img = gridCardById.value.get(String(id));
+    if (!deleteTakesWholeStack(img)) {
+      total += 1;
+      continue;
+    }
+    const stackId = getPictureStackId(img);
+    if (seenStacks.has(stackId)) continue;
+    seenStacks.add(stackId);
+    total += Math.max(1, getStackBadgeCount(img));
+  }
+  return total;
+});
+
+// What Export will write for the selection, both ways (countExportPictures):
+// the pill names it before the Export panel opens.
+const selectedExportCount = computed(() =>
+  countExportPictures(selectedPictures.value),
+);
 // How many distinct picture ids the grid holds, cached with the grid.
 const gridPictureIdCount = computed(() => {
   let count = 0;
@@ -6099,6 +6140,18 @@ async function confirmRestoreScrapheap() {
   scrapheapRestoring.value = true;
   try {
     await restoreScrapheap(undefined);
+  } catch (e) {
+    console.error("Failed to restore the scrapheap", e);
+    noticeStore.error(`Couldn't restore the scrapheap. ${errorDetail(e)}`, {
+      key: "scrapheap-restore-all",
+    });
+    return;
+  } finally {
+    scrapheapRestoring.value = false;
+  }
+  // The pictures are restored from here on: a fault in the grid's own update
+  // must not report the restore as failed.
+  try {
     allGridImages.value = [];
     selectedImageIds.value = [];
     selectedFaceIds.value = [];
@@ -6109,12 +6162,10 @@ async function confirmRestoreScrapheap() {
       updateVisibleThumbnails();
     });
   } catch (e) {
-    console.error("Failed to restore the scrapheap", e);
-    noticeStore.error(`Couldn't restore the scrapheap. ${errorDetail(e)}`, {
+    console.error("The grid did not update after restoring the scrapheap", e);
+    noticeStore.warning(RESTORED_BUT_GRID_STALE, {
       key: "scrapheap-restore-all",
     });
-  } finally {
-    scrapheapRestoring.value = false;
   }
 }
 
@@ -7324,6 +7375,60 @@ operationStore.$onAction(({ name, args, after }) => {
   });
 });
 
+// The same suppressed echo leaves an undone or redone rating, heart or other
+// in-place change on the cards: nothing local applied it, so the cards keep the
+// value from before the undo. The store names the pictures the history action
+// changed in place; re-read those cards, as a change from another tab would be.
+// Above the realtime layer's per-card cap one refetch is cheaper, and under the
+// open lightbox the refresh waits for close, like the other grid changes.
+const MAX_HISTORY_CARD_REFRESHES = 50;
+
+// A card re-read changes a card's value but not its place. When the undone or
+// redone rating or heart decides the grid's order or which pictures it holds,
+// the picture has to move, leave or come back, so the grid is read again.
+function historyChangeMovesCards(change) {
+  const fields = new Set(Object.values(change?.ratingFields ?? {}).flat());
+  if (
+    fields.has("score") &&
+    (isScoreSortActive() ||
+      isSmartScoreSortActive() ||
+      isCharacterLikenessSortActive() ||
+      filterStore.minScoreFilter != null ||
+      filterStore.maxScoreFilter != null ||
+      filterStore.unscoredOnlyFilter ||
+      filterStore.smartScoreBucketFilter != null)
+  ) {
+    return true;
+  }
+  return fields.has("favourite") && filterStore.favouriteOnlyFilter;
+}
+
+watch(
+  () => operationStore.lastHistoryChange,
+  (change) => {
+    const ids = change?.ids ?? [];
+    if (!ids.length) return;
+    if (lightboxOpen.value) {
+      pendingLightboxGridRefresh.value = true;
+      return;
+    }
+    if (
+      ids.length > MAX_HISTORY_CARD_REFRESHES ||
+      historyChangeMovesCards(change)
+    ) {
+      preserveScrollOnNextFetch.value = true;
+      void fetchAllGridImages({ force: true });
+      return;
+    }
+    for (const id of ids) {
+      void refreshGridImage(id, {
+        force: true,
+        serverRating: change.ratingFields?.[String(id)] ?? [],
+      });
+    }
+  },
+);
+
 // ============================================================
 // STACK ORDERING + EXPAND / COLLAPSE + REORDER DRAG
 // (moved to useStackOrdering composable)
@@ -7341,6 +7446,7 @@ const {
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
   reloadStackMembers,
+  rereadHeldStacks,
   refreshExpandedStacksAfterFetch,
   loadExpandedStacksInView,
   expandAllStacks,
@@ -7482,6 +7588,8 @@ const {
   handleGuestConsentAccepted,
   handleGuestConsentRejected,
   initGuestSession,
+  isScoreSortActive,
+  isCharacterLikenessSortActive,
   isSmartScoreSortActive,
   getGridSmartScoreValue,
   invalidateVisibleThumbnailRanges,
@@ -7512,6 +7620,7 @@ const {
   debouncedFetchAllGridImages,
   fetchImageInfo,
   rebuildGridImagesFromLastFetch,
+  rereadHeldStacks,
   triggerNewImageHighlight,
   updateVisibleThumbnails,
   removeImagesById,
@@ -7602,26 +7711,86 @@ function invalidateThumbnailIndex(index) {
   );
 }
 
+// The newest read started for each card. Reads of one card can finish out of
+// order (two undos in a row each re-read it), so only the latest one may write.
+let cardRefreshSeq = 0;
+const latestCardRefresh = new Map();
+
+/**
+ * Re-read one card from the server and merge it into the grid.
+ *
+ * @param {number|string} imageId - the picture to re-read.
+ * @param {Object} [options]
+ * @param {boolean} [options.force] - bypass the picture-info cache.
+ * @param {boolean} [options.smartScore] - ask for the smart score too.
+ * @param {string[]} [options.serverRating] - when given, the only rating
+ *   fields (`score`, `favourite`) to take from the server: the ones an undo or
+ *   redo set. The card keeps its own value for the others, because a star or
+ *   heart given just before the read may not be saved yet.
+ */
 async function refreshGridImage(imageId, options = {}) {
   if (!imageId) return;
   const dId = getPictureId(imageId);
-  const idx = allGridImages.value.findIndex(
-    (img) => getPictureId(img?.id) === dId,
-  );
-  if (idx === -1) return;
+  const findCard = () =>
+    allGridImages.value.findIndex((img) => getPictureId(img?.id) === dId);
+  const startIdx = findCard();
+  if (startIdx === -1) return;
+  const seq = ++cardRefreshSeq;
+  latestCardRefresh.set(dId, seq);
+  // The card as the read found it, to tell a local edit made during the read
+  // (a star or a heart) from a value the read is meant to replace.
+  const before = { ...allGridImages.value[startIdx] };
   const latestInfo = await fetchImageInfo(imageId, {
     smartScore: options?.smartScore === true || isSmartScoreSortActive(),
     force: options?.force === true,
   });
+  if (latestCardRefresh.get(dId) !== seq) return;
+  latestCardRefresh.delete(dId);
+  // Find the card again: a refetch that landed during the read rebuilt the
+  // grid, so the old index may hold another picture, or this one may be gone.
+  const idx = findCard();
+  if (idx === -1) return;
   if (latestInfo && !Array.isArray(latestInfo)) {
     const current = allGridImages.value[idx] || {};
+    const merged = { ...current, ...latestInfo };
+    // A field changed on the card during the read is newer than the read.
+    for (const key of Object.keys(latestInfo)) {
+      if (key in current && current[key] !== before[key]) {
+        merged[key] = current[key];
+      }
+    }
+    if (Array.isArray(options.serverRating)) {
+      for (const key of ["score", "favourite"]) {
+        if (key in current && !options.serverRating.includes(key)) {
+          merged[key] = current[key];
+        }
+      }
+    }
     const nextImages = allGridImages.value.slice();
     nextImages[idx] = {
-      ...current,
-      ...latestInfo,
+      ...merged,
       idx: current.idx ?? idx,
     };
     allGridImages.value = nextImages;
+    // The fetched row too, as a rating or heart given here does: expanding or
+    // collapsing stacks rebuilds the cards from it, and would put the value
+    // from before an undo back on the card.
+    const rows = lastFetchedGridImages.value;
+    const rowIdx = Array.isArray(rows)
+      ? rows.findIndex((img) => getPictureId(img?.id) === dId)
+      : -1;
+    if (rowIdx !== -1) {
+      const row = rows[rowIdx];
+      const nextRow = { ...row };
+      for (const key of ["score", "favourite"]) {
+        if (key in latestInfo) nextRow[key] = merged[key];
+      }
+      if (nextRow.score !== row.score || nextRow.favourite !== row.favourite) {
+        const nextRows = rows.slice();
+        nextRows[rowIdx] = nextRow;
+        lastFetchedGridImages.value = nextRows;
+      }
+    }
   }
   if (sortStore.selectedSort === LIKENESS_GROUPS_SORT_KEY) {
     const stackIndex = getStackIndexFromItem(allGridImages.value[idx]);
@@ -7901,16 +8070,21 @@ function closeLightbox(returnToOrigin = true) {
     preserveScrollOnNextFetch.value = true;
     debouncedFetchAllGridImages();
   }
-  if (returnToOrigin) selectAndRevealPicture(lastShown);
+  // The lightbox's element, and the control in it that had focus, go with
+  // it, and the browser drops focus to <body>. It comes back to the grid: the
+  // revealed tile once it is in the render window, or else the cursor's tile.
+  const revealed = returnToOrigin && selectAndRevealPicture(lastShown);
+  if (!revealed) void focusGridIfDropped(cursorIdx.value);
 }
 
 /**
  * Back on the grid with the picture the lightbox ended on selected and in
  * view (#2163): the reader walked to it, so it is where they are. A member of
- * a stack folded here is shown by its stack's card.
+ * a stack folded here is shown by its stack's card, and its tile takes the
+ * focus the closed lightbox dropped. True when a card was found.
  */
 function selectAndRevealPicture(picture) {
-  if (picture?.id == null) return;
+  if (picture?.id == null) return false;
   const list = rawRows(allGridImages.value);
   let idx = list.findIndex((img) => String(img?.id) === String(picture.id));
   const stackId = getPictureStackId(picture);
@@ -7918,7 +8092,7 @@ function selectAndRevealPicture(picture) {
     idx = list.findIndex((img) => getPictureStackId(img) === stackId);
   }
   const card = list[idx];
-  if (!card?.id || isImageGhosted(card)) return;
+  if (!card?.id || isImageGhosted(card)) return false;
   selectedImageIds.value = [card.id];
   lastSelectedImageId.value = card.id;
   cursorIdx.value = idx;
@@ -7927,7 +8101,31 @@ function selectAndRevealPicture(picture) {
     // Move the render window and its thumbnail fetch now, rather than after
     // the scroll handler's debounce shows a screenful of blank tiles.
     recalculateVisibleRange();
+    // After the window moves, so the tile is rendered by the time it is asked.
+    void focusGridIfDropped(idx);
   });
+  return true;
+}
+
+/**
+ * Focus the tile at `index`, or the grid's tab stop when that tile is not
+ * rendered, but only when focus has nowhere else to be: on <body>, or on
+ * another tile of this grid. A sidebar entry the reader clicked to close the
+ * lightbox, or a dialog the close opened, keeps it.
+ */
+async function focusGridIfDropped(index) {
+  await nextTick();
+  const grid = gridContainer.value;
+  const active = document.activeElement;
+  const dropped =
+    !active ||
+    active === document.body ||
+    (grid?.contains(active) && active.classList.contains("image-card"));
+  if (!dropped) return;
+  const tile =
+    (index != null && imageCardRefs.get(Number(index))) ||
+    grid?.querySelector('.image-card[tabindex="0"]');
+  tile?.focus({ preventScroll: true });
 }
 
 // ============================================================
@@ -9353,7 +9551,8 @@ async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
     const removed = await deleteSelected(
       ids,
       null,
-      lightboxRef.value?.expandedStackIds?.(),
+      // The comparison's trays name every picture that goes: a folded stack must not take the kept ones too.
+      options?.exact ? { has: () => true } : lightboxRef.value?.expandedStackIds?.(),
       gesture,
     );
     if (!gesture.cancelled && removed.length) {
@@ -9388,6 +9587,8 @@ async function handleLightboxScrapheapRestore() {
     noticeStore.error(`Couldn't restore that picture. ${errorDetail(err)}`, {
       key: "scrapheap-restore-lightbox",
     });
+    // The picture is still in the scrapheap: keep its tile and the lightbox.
+    return;
   }
   removeImagesById([id]);
   closeLightbox(false);
@@ -9865,7 +10066,8 @@ async function collapseGhostedImages(ids) {
     }
   }
 
-  removeImagesById(ids);
+  // Ghosts are pictures that went to the Scrapheap or another library.
+  removeImagesById(ids, { leftLibrary: true });
 
   if (anchorId === null || !wrapper) return;
   await nextTick();
@@ -9882,8 +10084,62 @@ async function collapseGhostedImages(ids) {
   }
 }
 
-// Remove images by ID (for event-driven removal)
-function removeImagesById(imageIds) {
+/**
+ * The fetched rows without the removed pictures.
+ *
+ * A folded load lists a stack by one row, its cover. When the cover left the
+ * library and the grid holds the stack's other members, the next of them
+ * takes its row, as the server makes it the cover. Dropping the row alone took
+ * every other member of an open stack off screen until a reload. Only for
+ * pictures that left the library: the held members are the whole stack, not
+ * this view's part of it, so after a picture only leaves the view (a person or
+ * a set taken off it) the next member may not belong here. For the same
+ * reason only a row that led its held list hands it on. A filtered view, such
+ * as a person's, lists a stack by its first member in the view, and when that
+ * is not the cover, the next held member may not be in the view either.
+ *
+ * @param {Array<Object>} rows - the fetched rows.
+ * @param {(img: Object) => boolean} isRemoved
+ * @param {Map<string, {ids: Array<string>, images: Array<Object>}>} members -
+ *   the held member lists, without the removed pictures.
+ * @param {Map<string, {ids: Array<string>, images: Array<Object>}>} heldBefore -
+ *   the same lists before the removal.
+ * @returns {Array<Object>}
+ */
+function withoutRemovedRows(rows, isRemoved, members, heldBefore) {
+  const listed = new Set(
+    rows.filter((img) => !isRemoved(img)).map(getPictureStackId),
+  );
+  return rows.flatMap((img) => {
+    if (!isRemoved(img)) return [img];
+    const stackId = getPictureStackId(img);
+    if (!stackId || listed.has(stackId)) return [];
+    const before = heldBefore.get(stackId);
+    const leader = before?.ids?.[0] ?? before?.images?.[0]?.id;
+    if (leader == null || String(leader) !== String(img.id)) return [];
+    const entry = members.get(stackId);
+    const images = entry?.images ?? [];
+    const firstId = entry?.ids?.[0];
+    const cover =
+      firstId == null
+        ? images[0]
+        : images.find((member) => String(member?.id) === String(firstId));
+    if (!cover) return [];
+    listed.add(stackId);
+    const count = entry.ids.length || images.length;
+    return [{ ...cover, stack_count: count, stackCount: count }];
+  });
+}
+
+/**
+ * Remove images by ID (for event-driven removal).
+ *
+ * @param {Array<string|number|Object>} imageIds
+ * @param {{leftLibrary?: boolean}} [options] - `leftLibrary` when the pictures
+ *   went to the Scrapheap or another library, so a removed cover hands its
+ *   row to the stack's next held member (`withoutRemovedRows`).
+ */
+function removeImagesById(imageIds, { leftLibrary = false } = {}) {
   if (!Array.isArray(imageIds) || !imageIds.length) {
     return;
   }
@@ -9894,13 +10150,9 @@ function removeImagesById(imageIds) {
   allGridImages.value = rawRows(allGridImages.value).filter(
     (img) => !removeId(img),
   );
-  if (Array.isArray(lastFetchedGridImages.value)) {
-    lastFetchedGridImages.value = rawRows(lastFetchedGridImages.value).filter(
-      (img) => !removeId(img),
-    );
-  }
+  const heldBefore = expandedStackMembers.value;
   const nextMembers = new Map();
-  for (const [stackId, entry] of expandedStackMembers.value.entries()) {
+  for (const [stackId, entry] of heldBefore.entries()) {
     const ids = Array.isArray(entry?.ids) ? entry.ids : [];
     const images = Array.isArray(entry?.images) ? entry.images : [];
     const nextIds = ids.filter((id) => !dIds.has(getPictureId(id)));
@@ -9910,6 +10162,12 @@ function removeImagesById(imageIds) {
     }
   }
   expandedStackMembers.value = nextMembers;
+  if (Array.isArray(lastFetchedGridImages.value)) {
+    const rows = rawRows(lastFetchedGridImages.value);
+    lastFetchedGridImages.value = leftLibrary
+      ? withoutRemovedRows(rows, removeId, nextMembers, heldBefore)
+      : rows.filter((img) => !removeId(img));
+  }
   selectedImageIds.value = selectedImageIds.value.filter(
     (id) => !dIds.has(getPictureId(id)),
   );
@@ -9921,7 +10179,8 @@ function removeImagesById(imageIds) {
 /**
  * How many pictures an export of *images* writes: `covers` counts a stack once,
  * as the server exports it by default; `all` counts every picture in it, by
- * its badge or by the members drawn, whichever is more.
+ * its badge or by the members drawn, whichever is more. The server folds only
+ * live stacks, so in the Scrapheap every binned picture counts on its own.
  */
 function countExportPictures(images) {
   const stacks = new Map();
@@ -9929,7 +10188,7 @@ function countExportPictures(images) {
   for (const img of images) {
     if (!img?.id) continue;
     const stackId = getPictureStackId(img);
-    if (stackId == null) {
+    if (stackId == null || isScrapheapView.value) {
       singles += 1;
       continue;
     }
@@ -9944,15 +10203,8 @@ function countExportPictures(images) {
 }
 
 function getExportCount() {
-  const selected = new Set(
-    selectedImageIds.value.map((id) => String(getPictureId(id))),
-  );
   return {
-    selectedCount: countExportPictures(
-      allGridImages.value.filter((img) =>
-        selected.has(String(getPictureId(img?.id))),
-      ),
-    ),
+    selectedCount: selectedExportCount.value,
     totalCount: countExportPictures(allGridImages.value),
   };
 }

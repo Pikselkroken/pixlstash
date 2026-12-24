@@ -1119,6 +1119,9 @@ describe("unstackReceipt", () => {
       "Nothing was ungrouped. 2 stacks could not be, and the files are unchanged.",
     );
     expect(unstackReceipt(0, 0)).toBe("Nothing to ungroup.");
+    expect(unstackReceipt(1, 1, "An import is running.")).toBe(
+      "Ungrouped 1 stack; the files are still on the shelf. 1 stack could not be ungrouped. An import is running.",
+    );
   });
 });
 
@@ -1150,6 +1153,9 @@ describe("releaseReceipt", () => {
       "Nothing was taken out. 2 files could not be, and the runs are unchanged.",
     );
     expect(releaseReceipt(0, 0, 0)).toBe("Nothing to take out.");
+    expect(releaseReceipt(1, 0, 1, "An import is running.")).toBe(
+      "Took 1 file out; still on the shelf. 1 file could not be taken out. An import is running.",
+    );
   });
 });
 
@@ -1480,6 +1486,25 @@ describe("movableCopies", () => {
       { folderId: 1, path: "" },
     );
     expect(items).toEqual([{ folder_id: 1, relpath: "b.st" }]);
+    expect(stays).toBe(1);
+  });
+
+  it("moves every file of a collapsed stack, not only its cover", () => {
+    // Moving the cover alone would leave the run's steps in the old folder.
+    const step = (id, locations) => ({
+      ...locRow(locations, id * 100),
+      id,
+      stack_id: 7,
+      stack_position: id - 1,
+    });
+    const [stack] = collapseStacks([
+      step(1, [{ folder_id: 1, relpath: "a.st", state: "present" }]),
+      step(2, [{ folder_id: 1, relpath: "a-2.st", state: "present" }]),
+      step(3, [{ folder_id: 1, relpath: "a-3.st", state: "missing" }]),
+    ]);
+    const { items, totalBytes, stays } = movableCopies([stack], folders);
+    expect(items.map((item) => item.relpath)).toEqual(["a.st", "a-2.st"]);
+    expect(totalBytes).toBe(300);
     expect(stays).toBe(1);
   });
 

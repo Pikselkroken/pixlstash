@@ -6,6 +6,7 @@ import sqlite3
 import json
 import re
 import secrets
+import signal
 import socket
 import asyncio
 import threading
@@ -1547,6 +1548,20 @@ class Server(
         # multi-listener path. ``uvicorn.run`` hides that handle.
         listener = uvicorn.Server(uvicorn.Config(self.api, **uvicorn_kwargs))
         self._uvicorn_servers = [listener]
+        # After its own shutdown, uvicorn raises each signal it caught again
+        # under the handler it found. Under the default action SIGTERM, and
+        # SIGBREAK from Ctrl+Break on Windows, would end the process before
+        # ``finally`` runs, so they raise the same KeyboardInterrupt as Ctrl-C.
+        # Like uvicorn, only the main thread may set handlers; elsewhere
+        # uvicorn captures no signal, so there is none to raise again.
+        stop_signals = []
+        if threading.current_thread() is threading.main_thread():
+            stop_signals = [signal.SIGTERM]
+            if hasattr(signal, "SIGBREAK"):
+                stop_signals.append(signal.SIGBREAK)
+        previous_handlers = {
+            sig: signal.signal(sig, signal.default_int_handler) for sig in stop_signals
+        }
         try:
             listener.run()
         except KeyboardInterrupt:
@@ -1554,10 +1569,11 @@ class Server(
             # must not print a traceback. ``uvicorn.run()`` swallows this for
             # exactly that reason; constructing the listener above to keep its
             # handle opts out of that wrapper, so the suppression has to be
-            # repeated here. SIGTERM is unaffected either way: uvicorn captures
-            # it, sets ``should_exit`` and returns normally.
+            # repeated here. SIGTERM and SIGBREAK arrive here too (see above).
             logger.info("Interrupted; shutting down.")
         finally:
+            for sig, handler in previous_handlers.items():
+                signal.signal(sig, handler)
             if getattr(self, "vault", None) is not None:
                 self._close_active_vault()
             self._close_hub()
@@ -2077,12 +2093,18 @@ class Server(
                 favicon_path = os.path.join(os.path.dirname(index_path), "favicon.ico")
                 if os.path.isfile(favicon_path):
                     return FileResponse(
-                        favicon_path, media_type="image/vnd.microsoft.icon"
+                        favicon_path,
+                        media_type="image/vnd.microsoft.icon",
+                        headers={"X-Content-Type-Options": "nosniff"},
                     )
             favicon_path = os.path.join(
                 os.path.dirname(__file__), "..", "frontend", "public", "favicon.ico"
             )
-            return FileResponse(favicon_path, media_type="image/vnd.microsoft.icon")
+            return FileResponse(
+                favicon_path,
+                media_type="image/vnd.microsoft.icon",
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
 
         # The /ws/updates broadcaster route lives in WsBroadcasterMixin; register
         # it here so the WebSocket lifecycle stays owned by the broadcaster.

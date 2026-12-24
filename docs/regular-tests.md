@@ -170,7 +170,7 @@ provides both since #2320; until #2353 runs them for real, they stay manual.
 | a locked set refuses the import and says why | The session open answers 409, nothing is uploaded or imported, and the dialog shows the server's reason | ✅ |
 | unsupported files are left out, and a drop of nothing else is reported | Beside a picture an unsupported file is never uploaded; alone, it opens no session and raises the "None of those files…" notice | ✅ |
 | importing the same picture twice keeps one copy | The second import reports one duplicate and no new picture; the counts stay put | ✅ |
-| a .txt beside an image tags it | A same-stem caption sidecar's comma-separated tags land on the picture | ✅ |
+| a .txt beside an image is not read while caption files are off | With the library's caption tags switch off, a same-stem `.txt` (a ComfyUI prompt) does not become tags; the picture still imports | ✅ |
 | a video imports and plays in the lightbox | A canvas-recorded VP8 clip imports as a video and its playback advances in the lightbox | ✅ |
 
 Every test purges the pictures it imported and deletes the sets, characters and

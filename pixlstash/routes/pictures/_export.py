@@ -768,6 +768,7 @@ def register_routes(router, server):
         return FileResponse(
             task["file_path"],
             filename=filename,
+            headers={"X-Content-Type-Options": "nosniff"},
             background=BackgroundTask(discard_export, task_id, task),
         )
 

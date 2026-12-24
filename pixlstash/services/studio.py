@@ -541,7 +541,7 @@ def _reference_clip(
     """
     tag = PICTURE_TAGS[1]
     camera = scene.camera or {}
-    view = max(0, int(camera.get("view") or 0))
+    view = _view(scene, location)
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
@@ -735,7 +735,7 @@ def _grounded_shot(
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
-    view = max(0, int(camera.get("view") or 0))
+    view = _view(scene, location)
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
@@ -886,7 +886,7 @@ def _compose_shot(
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
-    view = max(0, int(camera.get("view") or 0))
+    view = _view(scene, location)
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []

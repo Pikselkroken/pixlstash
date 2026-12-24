@@ -178,6 +178,7 @@ class CameraFilterPlugin(ImagePlugin):
     models = []
     supports_images = True
     supports_videos = False
+    transparency = "restore"
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [

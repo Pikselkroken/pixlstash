@@ -67,6 +67,8 @@ PixlStash is designed to be served from **one origin**: the FastAPI server hosts
 
 **Random sort (#3822).** `sort=RANDOM` with an optional integer `sort_seed` on `GET /pictures`, `/pictures/stream` and `/pictures/count`; a non-integer seed is HTTP 422, an omitted one is seed 0. The same seed gives the same order on every page, and Random lists every stack member as its own row even under `fields=grid` or `stack_leaders_only=true`. The grid draws the seed in `useSortStore.randomSeed` each time Random is picked or Shuffle is pressed (the sort bar's direction button, which shuffles under Random), sends it on the stream, the count and the id list, and turns off stack folding in the grid (`loadFoldsStacks`) and in the lightbox filmstrip (`foldsStacks` prop). A client that sends no seed, such as the ComfyUI picker, gets the stable seed-0 order.
 
+**Description edits from a base.** `PATCH /pictures/{id}` takes an optional `base_description` beside `description`: the description the editor started from. When it is sent and the stored description is no longer that one, the request is refused with HTTP 409 before any field it carries is changed, with detail `{code: "description_changed", message, description}`, where `description` is the value now stored (it may be a pending `__description::` sentinel). NULL, `""` and a sentinel all count as no description, and surrounding whitespace is ignored. The base is compared with the row inside the transaction that writes the description, so a caption committed while the request runs is caught too. Tags in the same request are written in that transaction too, and the request is recorded as one operation, so a refusal changes nothing and one undo takes back the whole request. A tag named twice is stored once. The comparison also covers a description file changed outside PixlStash and read in by this request, so a client that sends a base gets this one 409 for such a file instead of the file's plain-string 409. A request without `base_description` saves as before. A description that already holds the sent text is not written, with or without a base: the request answers 200 with no operation, no event and no file write, even on a locked picture (RFC 9110 §13.1.1 lets a server answer 2xx for a change already applied). A real change to a locked picture is refused with 423 before the base is compared. The server logs a refused base by the lengths of the two descriptions, never their text. The lightbox's `LightboxDescriptionPanel` sends it on Save; on this 409 it keeps the edit open, holds back Save, Enter and Ctrl+Enter, and offers *Save mine anyway* (the same text without the base) and *Keep the current one* (drop the edit and read the picture's metadata again, since a later save may have replaced `description`). A clear is sent as `description: ""`, which stays cleared: `MissingDescriptionFinder` selects only NULL and the sentinel. `null` is the "caption it again" value, which only the panel's refresh sends; an empty save over a description that was already NULL keeps it NULL.
+
 ### 2.1 The `/dedup` contract
 
 The contract is written in two places: this section holds the full route table
@@ -2142,7 +2144,7 @@ takes (so a reference-folder picture's edit is written beside it as
 `<stem>_edit<n><ext>`); an edit of a picture deleted meanwhile is still
 imported, unstacked. Each pass pins one vault and checks it is the session's
 library; an edit for a library that is not active waits for its next save or a
-restart with that library active. The
+restart with that library active, and the sweep keeps its session until then. The
 grid hears about it as a UI-sourced `PICTURE_IMPORTED` plus `CHANGED_PICTURES`
 with no origin client, so every tab inserts it. The row shows only in the
 desktop shell or on a loopback page (`utils/serverLocation.js`), never for a
@@ -2457,7 +2459,7 @@ the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
 | DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
 | POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?, edges?, paler?, sizes_mm?, darkness?, colours?}` (freckles), `{moles: [{u, v, d_mm}]}` (moles) or `{count?, light_angle?}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
 | GET | `/pictures/{picture_id}/skin-detail/original` | `{original_id, format, people}`: the picture a skin-detail result was drawn on and the `people` it was drawn with (null for a result made before they were kept); all null for any other picture, `original_id` null to a token that cannot see the original, and `people` null to any resource-scoped token |
-| POST | `/pictures/{picture_id}/skin-detail/redraw` | `{picture_id, drawn, skipped}`. Body as the preview's. Draws a result again from its original and writes over the result's own file: the same picture, announced as `updated` with `fields: ["pixels"]`. `people: {}` gives back the original's pixels. 404 for a picture that is not a result, 423 in a locked set, 422 for a reference-folder result. Owner only |
+| GET | `/pictures/{picture_id}/skin-detail/versions` | `{original_id, stack_id, versions: [{picture_id}]}`: the pictures in its stack made from the same original, the original first, then the results in the order they were made. Empty for a picture outside a stack and for a resource-scoped token |
 | GET | `/pictures/{picture_id}/skin-detail/paint` | `{paint: [{character_id, layer_id, selection, hidden}]}`: each person's body freckles on the picture. `selection` is the Mark where document (`{version, steps, refine}`); `layer_id` is null once that layer is deleted. A resource-scoped token gets `[]` |
 | PUT | `/pictures/{picture_id}/skin-detail/paint/{character_id}` | The entry. Body `{layer_id, selection, hidden?}`; the layer must be that person's freckle layer (404 another person's, 422 another kind). Owner only |
 | DELETE | `/pictures/{picture_id}/skin-detail/paint/{character_id}` | 204, or 404 when the person has none there. Owner only |
@@ -2477,15 +2479,8 @@ preview's `X-Skin-Detail-Applied` header lists the named people's layer ids
 already on the picture (comma-separated, empty for none).
 
 **A run draws on the original.** `POST /pictures/plugins/skin_detail` swaps a
-skin-detail result for the picture it was drawn on before it runs, and the new
-result replaces the original's earlier results: they go to the Scrapheap (one
-undoable move), named in the answer's `replaced_picture_ids`. An open
-lightbox drops those from its stack after it has moved to the new result, or
-declined to (`ImageGrid.runPluginWithParameters` → `Lightbox.removePictures`,
-which records the drop like a delete made there, so an undo puts it back). A
-scrapheaped result keeps its `stack_id`, but no stack read lists or counts it:
-`GET /stacks/{id}` and `GET /pictures/{id}/stack` name live members only, as
-`GET /stacks/{id}/pictures` does. The preview and
+skin-detail result for the picture it was drawn on before it runs. The earlier
+results stay: nothing goes to the Scrapheap by itself. The preview and
 the face map draw the picture in their path, so the client asks
 `…/skin-detail/original` first and sends them the original.
 
@@ -2494,22 +2489,51 @@ parameter, so a preview and a saved "Apply" draw the same pixels. A person with
 no face on the picture is ignored.
 
 **Body freckles** are a person's entry's `paint: {layer_id, selection, hidden?}`
-in the preview, the plugin's `people` and a redraw: the selection is filled on
+in the preview and the plugin's `people`: the selection is filled on
 the picture's skin of the face's colour, in that freckle layer's look, unless
 `hidden` (kept in the spec, so a result keeps its area while it is hidden). The
-client saves the area with the original (`…/skin-detail/paint`). A preview or
-redraw names at most 32 people; the plugin's `people` text is at most 1,000,000
+client saves the area with the original (`…/skin-detail/paint`). A preview
+names at most 32 people; the plugin's `people` text is at most 1,000,000
 characters.
 
-**Results are live.** The plugin run keeps its `people` with each result. On a
-result the Edit tab reads them from `…/original` and sends each change to
-`…/redraw`, which updates that picture in place. `"replace": false` in the
-plugin run body (Apply as a new picture) keeps the earlier results.
+**A result's file never changes.** The plugin run keeps its `people` with each
+result. On a result the Edit tab reads them from `…/original` and draws each
+change as a preview of the original; Apply makes a new picture.
+
+**Comparing versions.** When the two pictures of a Lightbox comparison are both
+in `…/skin-detail/versions`, it lists them all in two trays (frontend §8, *Skin
+detail*). The trays' button sends the ones going in one `DELETE /pictures`, so one
+Undo brings them all back.
 
 **Detail face, then the skin detail.** A workflow run's `skin_detail` (the
 people spec as JSON text) makes the server draw it on each output of the
 source's size, as a skin-detail result over it. The client runs Detail face on
 a result's original, so the face is detailed without its freckles.
+
+### 2.14 What an undo or redo skipped
+
+`POST /operations/undo`, `POST /operations/{id}/undo`,
+`POST /operations/batches/{batch_id}/undo` and `POST /operations/redo` return
+`skipped` and `nothing_applied` next to the operations and picture ids. An
+operation whose set, project or person was deleted since is still offered. The
+restore applies what still has a target and lists the rest:
+
+```jsonc
+{ "skipped": [ { "kind": "set", "count": 1, "target_ids": [12] } ],
+  "nothing_applied": true }
+```
+
+- `kind` is `picture` (deleted for good), `face` (no longer exists), or `set`,
+  `project`, `person` or `pending` (a picture waiting for a person), whose
+  target was deleted. `count` is the pictures or faces skipped, and
+  `target_ids` the deleted targets they named (empty for the first two).
+- The server sends counts, not sentences. `skippedNote` in the operation store
+  adds the counts of every response of one gesture per kind and joins the
+  target ids, then words the note. So an `undoTo` over two steps that each
+  skipped one picture says two.
+- `nothing_applied` is true only when something was skipped and the restore
+  changed no picture. The server works it out from what it wrote, without
+  reading the pictures again.
 
 ---
 
@@ -2690,7 +2714,7 @@ Per-type payload specifics (all carry the envelope fields above):
 
 ### 8.1 Client id & origin attribution
 
-Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). It is:
+Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). A tab made with the browser's "Duplicate tab" also starts with that copy, so at load each page posts its id on the `pixlstash:clientId` `BroadcastChannel`; when an open page answers that it holds the id, the new page generates another one. A reload finds no other holder and keeps its id. It is:
 
 - stored in `useWsStore` and mirrored into `apiClient.js` module scope (to dodge Pinia-init timing);
 - sent on **every mutating HTTP request** as the `X-Client-Id` header (≤200 chars — an oversized value is **dropped, not truncated**, so a crafted long value can never collide with a legitimate short one);
@@ -2859,7 +2883,7 @@ Browser-native `<img>` tags **cannot** use the axios interceptor, so the integra
 | `GET /api/v1/pictures/storyboards/{id}.webp` | A video's 11 evenly spaced frames, first to last, left to right in one WebP (#2147). Made on demand and cached beside the thumbnail; picture-scoped; the thumbnail's cache headers; 404 for a still or a clip whose frames cannot all be read. |
 | `GET /api/v1/pictures/waveforms/{id}.json` | A video's audio peaks as JSON (§2.12). Made on demand and cached beside the thumbnail; picture-scoped. |
 | `GET /api/v1/pictures/video-copies/{id}.mp4` | A browser-playable copy of a video the browser refuses (§2.12); 404 until one is made. Build the URL with `appendShareToken` like any other media URL. |
-| `GET /api/v1/pictures/{id}.{ext}` | Original file (optionally watermarked). |
+| `GET /api/v1/pictures/{id}.{ext}` | Original file (optionally watermarked). A format no browser draws comes as a render a browser can show (HEIC as JPEG, TIFF as PNG); `?original=1`, as a download asks (`downloadPicture`), sends the stored bytes instead when the response needs no watermark, turn or metadata strip. A TIFF download that needs a watermark or turn is encoded again as a TIFF; such a HEIC download is the JPEG. |
 
 ### Generated thumbnails: the URL is stable, so the *response* carries the freshness contract
 
@@ -2916,6 +2940,11 @@ so no summary line can overstate what happened):
 order the task decided it, `outcome` one of `new` / `duplicate` / `scrapheaped` / `failed`, `picture_id` the matched
 picture for the two match outcomes. `?outcomes_from=N` returns only the tail, so a poll costs what changed. A zip's
 entries share the zip's key; a cancelled run's unreached files have no entry.
+
+**A damaged file inside a zip.** On the staging path, a picture or caption in a zip that cannot be read or written
+(damaged, password protected, an unknown compression method, a full disk) does not stop the others: it counts in
+`staged` and ends as `failed`. A zip with no readable picture or video is listed in `skipped`. The one-shot import
+refuses the whole request with `400` instead. Both paths leave out the `__MACOSX/` files macOS adds to a zip.
 
 **Captions pair within one folder.** A `.txt` caption tags only the picture with the same stem in the same folder,
 on both import paths. On the staging path each `file` part may also carry a `relpath` form field (same order): the
@@ -4188,10 +4217,14 @@ does next — the in-place indexing this route starts is not something a
 "Cancel and organise later" on a *later* screen can safely stop mid-write, and
 it is also the whole reason the mapping screen stays reachable from the
 sidebar afterwards: the scan and the mapping are two different steps, and
-abandoning the second does not undo the first. `mode: "local_import"` has no
-separate scan to keep running, but the same rule applies for the same
-underlying reason: there is no cancel route on this API in either mode, so a
-commit once started always runs to `completed` or `failed`.
+abandoning the second does not undo the first.
+
+`DELETE /api/v1/folder-structure/commit?task_id=…&stop=abort|defer` stops one at
+its next check, and the status then ends at `abandoned` or `deferred` with no
+`result`. On a library's first import, `defer` ("Organise later") keeps the
+pictures indexed so far and finishes the library before `deferred` is reported,
+and `abort` gives the folder back. A deferred commit applied no mapping, so its
+read can be committed again; an aborted one cannot (409).
 
 `stage` progresses `registering` (creating the reference folder row) →
 `indexing` → `assigning` (creating the accepted entities and linking pictures
@@ -4226,7 +4259,7 @@ The result, once `status` is `completed`:
   follow: the read is marked committed the instant a commit for it starts
   (backend §24.2), and a second `POST` against the same `task_id` — whether the first
   commit is still running or long since `completed` — is refused with a
-  **409**, never re-run. Changing what a folder means afterwards is ordinary
+  **409**, never re-run. A commit that was deferred gives its read back; an aborted one does not. Changing what a folder means afterwards is ordinary
   entity editing (rename a project, move a picture between sets), not a
   second commit.
 - **No placement of *future* pictures.** This writes the accepted mapping onto
@@ -4293,7 +4326,7 @@ even when there is no layout to parse beside it.
 |---|---|---|---|
 | `GET` | `/api/v1/server-config/layout` | `local_owner_only` | `{layout, layout_unfiled, default_layout}` for the library's own picture root |
 | `PATCH` | `/api/v1/server-config/layout` | `local_owner_only` | the same, after recording. `400` with the reason if the layout cannot be read |
-| `GET` | `/api/v1/server-config/captions` | `local_owner_only` | `{sync_tags, sync_descriptions, tags_suffix, description_suffix, default_tags_suffix, default_description_suffix}`: caption-file sync for the library's own picture root, the same four fields a reference folder carries |
+| `GET` | `/api/v1/server-config/captions` | `local_owner_only` | `{sync_tags, sync_descriptions, tagger_adds_to_captions, tags_suffix, description_suffix, default_tags_suffix, default_description_suffix}`: caption-file sync for the library's own picture root, the same four fields a reference folder carries. A kind that is off is not read on import (upload, zip, watch folders, local import, root scan). `tagger_adds_to_captions` runs the tagger on a picture that got tags from a file |
 | `PATCH` | `/api/v1/server-config/captions` | `local_owner_only` | the same, after recording. A toggle sent as `null` is no change; an empty suffix clears it. `400` for a suffix that is not a bare filename fragment, or one suffix for both kinds. Turning a kind on asks for a root rescan, which reads existing caption files in and writes one beside every picture that has content but no file |
 | `PATCH` | `/api/v1/reference-folders/{folder_id}` | `local_owner_only` | the folder, now carrying `layout` / `layout_unfiled`. The same two fields on the folder the owner indexed in place, and they are read back by `GET /reference-folders` too |
 | `GET` | `/api/v1/pictures/{id}/layout` | `picture_scoped` | `{layout, current_folder, suggested_folder}` |
@@ -4678,7 +4711,9 @@ Text read out of a picture is its own data: never `description`, never tags.
 - `pending` means the picture is not in the scrapheap, its `text_score` qualifies and it has not been read yet; `none` covers both "not worth reading" and "read, nothing found".
 - A finished read emits `pictures_changed` with `fields: ["ocr_text"]`. The field affects no sort or filter, so the grid ignores it; the open lightbox refetches.
 - Ranking: a text match adds `OCR_TEXT_MATCH_WEIGHT` (0.35) to the combined score and nothing otherwise, so a page of words gains nothing on a search its words do not answer. Matching: a row is returned only when it answers the query, that is when its CLIP cosine, SBERT cosine or tag match reaches that signal's floor in `database.SEARCH_MATCH_FLOORS`, or its text matches; a text match alone keeps a picture. No floor on the combined score can do this, because a tagged and captioned picture scores more for nonsense than an untagged picture does for a true visual match. The route's `threshold` (default 0) is a further floor on the combined score; the SPA sends none. `text_match` is computed only for the rows a search returns. `tests/test_ocr_text.py` holds the queries that must not match known text-heavy pictures.
+- Tag match: the query is split on whitespace, as the tags are, and on commas, semicolons and slashes (also their Arabic, ideographic and full-width forms), and the punctuation around each word is trimmed; each word is then compared with each whole tag. So a tag with a hyphen, an apostrophe or an emoji ("x-ray", "it's") is found by typing it as it is written, "cat," still finds "cat", and "woman,beach" or "woman/beach" is two words.
 - The result pill's *All · In text* switch filters on `text_match` client-side; nothing is refetched and nothing is remembered.
+- Description words: a description that holds every significant query word as a whole word (`database.description_text_match`, no edits, a pending-caption sentinel never matches, and neither does a query of only stopwords or words of two letters or fewer) counts as a text match does in the ranking and matching above. It adds the same `OCR_TEXT_MATCH_WEIGHT`, once when the read text matches as well, and a description match alone keeps a picture. The caption embedding alone misses a single word that does not carry the caption's meaning. Whole words means exact words after case folding: "lion" does not find a description that says "lions", and "cafe" does not find "café" (no stemming, no accent folding). `text_match` and the *In text* switch stay about the picture's read text only.
 
 ---
 
@@ -4692,7 +4727,7 @@ never composes a prompt: it asks the scene for one.
 
 | Step | Call | Notes |
 |---|---|---|
-| List | `GET /studio/overview?project_id=` | id, `none`, or absent for any project; a person carries `headshot_ids` (≤4), `body_ids` (≤2) and `picture_count` for their card (`studio.sheet_tile`: thumbnail first, a drawn sheet's panels next, then framing from the face box); every item carries `project_ids`, every project it is in (a scene's one or none) |
+| List | `GET /studio/overview?project_id=` | id, `none`, or absent for any project; a person carries `headshot_ids` (≤4), `body_ids` (≤2) and `picture_count` for their card (`studio.sheet_tile`: thumbnail first, a drawn sheet's panels next, then framing from the face box); every item carries `project_ids`, every project it is in (a scene's one or none); an outfit's, location's or prop's `picture_ids` are its stills in angle order, then its videos, and `video_ids` names those videos, which the camera band leaves out |
 | Make, change | `POST /studio/scenes`, `PATCH /studio/scenes/{id}` | `cast` and `props` are replaced whole; a prop's `held_by` must be in the cast (422) |
 | Shot | `POST /studio/scenes/{id}/shot` | `{kind, from_picture_id?, max_references, picture_tag?, composition?, grounded?}` → `{prompt, negative, references, loras, composition}` |
 | Run | `POST /workflows/run` | `inputs` filled in order from `references`, one per non-fixed picture input the pre-flight names |

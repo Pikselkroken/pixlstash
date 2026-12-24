@@ -262,6 +262,10 @@ const open = computed(() => props.modelValue);
           <td>Rotate 90° left / right (JPEG and PNG only)</td>
         </tr>
         <tr>
+          <td>Hold <kbd>B</kbd></td>
+          <td>Show all face and object boxes</td>
+        </tr>
+        <tr>
           <td><kbd>Z</kbd></td>
           <td>Toggle zoom</td>
         </tr>

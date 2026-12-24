@@ -2492,7 +2492,9 @@ def create_router(server) -> APIRouter:
         os.close(fd)
         listed = []
         try:
-            with zipfile.ZipFile(zip_path, "w") as archive:
+            # A ZIP holds dates from 1980 to 2107. A file outside that range gets
+            # the nearest one instead of failing the download.
+            with zipfile.ZipFile(zip_path, "w", strict_timestamps=False) as archive:
                 for item in snapshot["items"]:
                     name = item["file_name"]
                     # The hub row may come from a restored backup, so the name
@@ -2555,6 +2557,7 @@ def create_router(server) -> APIRouter:
             zip_path,
             media_type="application/zip",
             filename=f"{stem}_dataset.zip",
+            headers={"X-Content-Type-Options": "nosniff"},
             background=BackgroundTask(os.remove, zip_path),
         )
 

@@ -55,6 +55,7 @@ from pixlstash.trusted_sqlite import create_private_temp_file
 from pixlstash.services.library_backup_service import (
     human_bytes,
 )
+from pixlstash.utils.atomic_write import replace_file, write_json_atomic
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 
@@ -422,8 +423,10 @@ def _assert_server_not_running(hub_path: str) -> None:
 
     The restore moves ``hub.db`` and its WAL sidecar. Doing that under a live
     server hands it a database that is no longer there, and loses whatever the
-    WAL had not yet checkpointed. ``BEGIN IMMEDIATE`` is the cheap, definite
-    test: it takes the write lock the server holds.
+    WAL had not yet checkpointed. An exclusive lock is the test: every open
+    connection to a WAL database keeps a shared lock on the file, so the lock
+    is refused while the server has the hub open, even when it is idle and
+    holds no write lock.
     """
     if not os.path.isfile(hub_path):
         return
@@ -434,7 +437,8 @@ def _assert_server_not_running(hub_path: str) -> None:
             f"Could not check whether {hub_path} is in use: {exc}"
         ) from exc
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+        conn.execute("BEGIN EXCLUSIVE")
         conn.rollback()
     except sqlite3.OperationalError as exc:
         raise RestoreError(
@@ -860,8 +864,7 @@ def _write_server_config(plan: RestorePlan, preserved: bool) -> None:
     config.pop(RETIRED_RENDER_SWEEP_KEY, None)
     destination = os.path.join(plan.config_dir, SERVER_CONFIG_FILENAME)
     try:
-        with open(destination, "w", encoding="utf-8") as handle:
-            json.dump(config, handle, indent=2)
+        write_json_atomic(destination, config)
     except OSError as exc:
         raise RestoreError(
             f"Could not write {destination}: {exc}. The previous configuration "
@@ -895,6 +898,9 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
         os.path.join(staged_library, VAULT_FILENAME),
     )
 
+    # Checked again: PixlStash may have started while the prompt waited or the
+    # archive unpacked.
+    _assert_server_not_running(os.path.join(plan.config_dir, _HUB_NAME))
     _require_empty_destination(plan.library_folder)
     created_folder = not os.path.isdir(plan.library_folder)
     parent = os.path.dirname(plan.library_folder) or "."
@@ -936,7 +942,7 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
     staged_hub = _stage_hub_beside_config(scratch, plan)
     preserved = _preserve_current_config(plan)
     try:
-        os.replace(staged_hub, os.path.join(plan.config_dir, _HUB_NAME))
+        replace_file(staged_hub, os.path.join(plan.config_dir, _HUB_NAME))
     except OSError as exc:
         raise RestoreError(
             f"Could not install the restored hub: {exc}. The previous "
@@ -972,9 +978,15 @@ def _stage_hub_beside_config(scratch: str, plan: RestorePlan) -> str:
     source = os.path.join(scratch, _HUB_NAME)
     # The temp becomes the live hub: created 0600, and owner-only on Windows
     # where the mode means nothing. copyfile rewrites its content in place.
-    handle, temp_path = create_private_temp_file(
-        plan.config_dir, prefix=".pixlstash-hub-", suffix=".tmp"
-    )
+    try:
+        handle, temp_path = create_private_temp_file(
+            plan.config_dir, prefix=".pixlstash-hub-", suffix=".tmp", strict=True
+        )
+    except OSError as exc:
+        raise RestoreError(
+            f"Could not create a private file for the restored hub in "
+            f"{plan.config_dir}: {exc}. Your installation is unchanged."
+        ) from exc
     os.close(handle)
     try:
         shutil.copyfile(source, temp_path)

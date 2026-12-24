@@ -7,7 +7,9 @@ faces; the app's own skin-colour test calls brown and red hair skin, so it canno
 The network below is facexlib's ``parsing/bisenet.py`` and ``parsing/resnet.py`` (Apache-2.0, after
 zllrunning/face-parsing.PyTorch, MIT), trimmed to what inference reads: the auxiliary heads are kept so the
 weights load strictly, but only the main head runs. The weights are downloaded once into PixlStash's own model
-folder from facexlib's release, checked against their SHA-256 and loaded with ``weights_only``.
+folder from facexlib's release and checked against their SHA-256. They are in torch's format from before 1.6,
+which ``torch.load(weights_only=True)`` no longer reads (torch 2.16), so ``read_state_dict`` reads them: it runs
+no code from the file, the same promise ``weights_only`` makes.
 
 Imported only when a freckle layer fades to the hairline (``apply.parse_hair``): torch stays out of start-up.
 """
@@ -15,8 +17,8 @@ Imported only when a freckle layer fades to the hairline (``apply.parse_hair``):
 from __future__ import annotations
 
 import hashlib
-import io
 import os
+import stat
 import tempfile
 import threading
 import time
@@ -30,6 +32,8 @@ import torch.nn.functional as F
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.builtin_models import builtin_model_dir
+from pixlstash.utils.atomic_write import replace_file
+from pixlstash.utils.torch_checkpoint import read_state_dict
 
 from .colour import HairFinderError
 
@@ -222,7 +226,7 @@ def _download(path: str) -> None:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(body)
-        os.replace(partial, path)
+        replace_file(partial, path)
     except OSError:
         if os.path.exists(partial):
             os.remove(partial)
@@ -241,8 +245,17 @@ def _net() -> BiSeNet:
     try:
         if not os.path.exists(path):
             _download(path)
-        with open(path, "rb") as fh:
-            weights = fh.read()
+        # Only a regular file, and never more than the cap: a pipe or a huge file under the parser's name would
+        # otherwise hang the read or fill the memory. One byte past the cap fails the hash below. Opened without
+        # waiting and checked on the open file, so a pipe swapped in after a check by path cannot hang the open.
+        fd = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0),
+        )
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise ValueError(f"{path} is not a regular file")
+            weights = fh.read(PARSER_MAX_BYTES + 1)
         got = hashlib.sha256(weights).hexdigest()
         if got != PARSER_SHA256:
             os.remove(path)
@@ -250,11 +263,13 @@ def _net() -> BiSeNet:
                 f"{path} has SHA-256 {got}, not the pinned {PARSER_SHA256}; it is deleted and downloaded again"
             )
         net = BiSeNet(19)
-        # Loaded from the bytes that were checked, not from the path again.
-        net.load_state_dict(
-            torch.load(io.BytesIO(weights), map_location="cpu", weights_only=True),
-            strict=True,
-        )
+        # Read from the bytes that were checked, not from the path again. A file the reader refuses raises
+        # CheckpointError, a ValueError.
+        state = {
+            key: torch.from_numpy(array)
+            for key, array in read_state_dict(weights).items()
+        }
+        net.load_state_dict(state, strict=True)
     except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
         _FAILED.update(until=time.monotonic() + RETRY_AFTER_FAILURE_S, reason=str(exc))
         logger.error(

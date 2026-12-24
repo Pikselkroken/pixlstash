@@ -2622,16 +2622,23 @@ describe("useDedupStore - scans and bulk auto-stack", () => {
     expect(startScan).toHaveBeenCalledTimes(1);
   });
 
-  it("rescans when the threshold is lowered, not when it is raised", async () => {
-    // A stricter scan never wrote the looser groups; a raise only narrows the
-    // query over what is already cached.
+  it("rescans when the threshold is lowered and when it is raised", async () => {
+    // A group's confidence is its weakest link. A looser scan joins the
+    // strict groups into one weaker group and drops them from the cache, so
+    // a raise has to rescan to bring them back.
     servePage([]);
     const store = useDedupStore();
     await store.loadPolicy();
     await store.setThreshold(0.8);
     expect(startScan).toHaveBeenCalledTimes(1);
+    expect(startScan.mock.calls[0][0]).toMatchObject({
+      policy: { threshold: 0.8 },
+    });
     await store.setThreshold(0.95);
-    expect(startScan).toHaveBeenCalledTimes(1);
+    expect(startScan).toHaveBeenCalledTimes(2);
+    expect(startScan.mock.calls[1][0]).toMatchObject({
+      policy: { threshold: 0.95 },
+    });
   });
 
   it("keeps the empty queue refreshing while a scan runs, then stops", async () => {
