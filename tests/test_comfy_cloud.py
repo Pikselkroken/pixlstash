@@ -953,9 +953,10 @@ def test_a_signed_address_in_a_reason_opens_nothing(cloud):
     )
     shown = comfy_cloud._quoted(said, KEY)
     assert "Max retries" in shown and "placeholder-signed" not in shown
-    _status, [[_kind, told]] = comfy_cloud._failure(
+    failure = comfy_cloud._failure(
         {"status": "failed", "error": {"message": said, "node_id": 7}}
     )
+    told = failure[1][0][1]
     assert "placeholder-signed" not in told["exception_message"]
     told["exception_message"].encode("utf-8")
     assert (told["node_id"], told["node_type"]) == ("7", None)

@@ -2120,6 +2120,22 @@ def test_clearing_the_address_as_cloud_is_connected_leaves_no_lone_key(
     assert cloud_key.exists()
 
 
+def test_a_new_address_is_added_beside_comfy_cloud_and_becomes_current(
+    workflow_env, cloud_key
+):
+    """Comfy Cloud's own row is not moved to it, nor does the switch get lost."""
+    r = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+    assert r.status_code == 200, r.text
+    r = workflow_env.owner.patch(
+        f"{API}/users/me/config", json={"comfyui_url": _RENDER_BOX}
+    )
+    assert r.status_code == 200, r.text
+    body = _connections(workflow_env)
+    urls = [c["url"] for c in body["connections"]]
+    assert comfy_cloud.URL in urls and _RENDER_BOX in urls
+    assert _current_url(body) == _RENDER_BOX
+
+
 def test_comfy_cloud_is_not_added_by_its_address(workflow_env, cloud_key):
     for url in (comfy_cloud.URL, "https://cloud.comfy.org:443"):
         r = workflow_env.owner.post(f"{API}/comfyui/connections", json={"url": url})
