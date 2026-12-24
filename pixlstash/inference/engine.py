@@ -598,6 +598,7 @@ class InferenceEngine:
         keep_models_in_memory: bool = True,
         insightface_model_pack: str = "buffalo_l",
         tagger_settings: dict | None = None,
+        cpu_int8: bool = True,
         stop_requested: Callable[[], bool] = lambda: False,
     ) -> "InferenceEngine":
         """Construct a fully-wired :class:`InferenceEngine`.
@@ -619,6 +620,9 @@ class InferenceEngine:
             keep_models_in_memory: Whether to keep models loaded between runs.
             insightface_model_pack: Name of the InsightFace model pack used by
                 the face pipeline (e.g. ``"buffalo_l"`` or ``"auraface"``).
+            tagger_settings: Per-tagger settings, see :class:`InferenceEngine`.
+            cpu_int8: Run the PixlStash tagger's int8 graph when it runs on
+                the CPU.
             stop_requested: Answers whether the caller is closing. A download
                 cannot be stopped once it runs, so the WD14 one, which follows
                 the PixlStash tagger's, is not begun after that.
@@ -651,6 +655,7 @@ class InferenceEngine:
         pixlstash_tagger_service = PixlStashTaggerService(
             device=device,
             model_dir=model_dir,
+            cpu_int8=cpu_int8,
             batch_size_fn=lambda: (
                 _engine_cell[0]._effective_pixlstash_tagger_batch_size()
                 if _engine_cell[0] is not None

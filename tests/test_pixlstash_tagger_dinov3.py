@@ -7,7 +7,7 @@ PyTorch model; these tests cover what the service does around it.
 """
 
 import json
-import threading
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -53,21 +53,23 @@ def _write_model(
     return folder
 
 
-def _service(folder, batch=2) -> PixlStashTaggerService:
+def _service(folder, batch=2, **options) -> PixlStashTaggerService:
     service = PixlStashTaggerService(
-        device="cpu", model_dir=str(folder), batch_size_fn=lambda: batch
+        device="cpu", model_dir=str(folder), batch_size_fn=lambda: batch, **options
     )
     service._image_size_full = SIZE
     service.init()
     return service
 
 
-def _probabilities(folder, items) -> np.ndarray:
-    """What the graph alone gives for *items*, without the service."""
+def _probabilities(folder, items, int8=True) -> np.ndarray:
+    """What the graph alone gives for *items*, without the service. On the
+    CPU the service runs the int8 graph unless told not to."""
     model = dinov3.Dinov3Tagger.from_files(
         str(folder / PIXLSTASH_TAGGER_FILENAME),
         str(folder / PIXLSTASH_TAGGER_CONFIG_FILENAME),
         CPU,
+        int8=int8,
     )
     values = dinov3.pixel_values([image for _, image in items], (SIZE, SIZE))
     return 1.0 / (1.0 + np.exp(-model.logits(values).astype(np.float64)))
@@ -89,6 +91,49 @@ def test_scores_are_the_graph_s_sigmoids_across_batches(model_dir):
     for row, (key, _) in zip(expected, items):
         assert scores[key]["malformed hand"] == pytest.approx(row[0], abs=1e-5)
         assert scores[key]["blocky"] == pytest.approx(row[3], abs=1e-5)
+
+
+@pytest.mark.parametrize("cpu_int8", [True, False])
+def test_the_cpu_int8_option_picks_the_graph_the_service_runs(model_dir, cpu_int8):
+    """On by default; off, the CPU runs full precision."""
+    items = _pictures(2)
+    options = {} if cpu_int8 else {"cpu_int8": False}
+    service = _service(model_dir, **options)
+
+    scores = service.score_items(items, min_confidence=0.0)
+
+    assert service._model.int8 is cpu_int8
+    expected = _probabilities(model_dir, items, int8=cpu_int8)
+    for row, (key, _) in zip(expected, items):
+        assert scores[key]["blocky"] == pytest.approx(row[3], abs=1e-5)
+
+
+@pytest.mark.parametrize(
+    "providers, int8",
+    [
+        (["CPUExecutionProvider"], True),
+        (["CUDAExecutionProvider", "CPUExecutionProvider"], False),
+        (["CoreMLExecutionProvider", "CPUExecutionProvider"], False),
+    ],
+    ids=["cpu", "cuda", "coreml"],
+)
+def test_only_a_cpu_session_gets_the_int8_graph(
+    model_dir, monkeypatch, providers, int8
+):
+    """Int8 multiplies are a CPU path: a GPU keeps its float graph."""
+    service = _service(model_dir)
+    monkeypatch.setattr(service, "_providers", lambda device: providers)
+    asked = []
+
+    def from_files(weights, config, given, int8=False):
+        asked.append((given, int8))
+        return SimpleNamespace(providers=given)
+
+    monkeypatch.setattr(dinov3.Dinov3Tagger, "from_files", from_files)
+
+    service._build_model("cuda")
+
+    assert asked == [(providers, int8)]
 
 
 def test_tags_follow_each_label_s_threshold_and_the_offset(tmp_path):

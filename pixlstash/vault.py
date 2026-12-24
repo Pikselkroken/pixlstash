@@ -348,6 +348,7 @@ class Vault:
         fast_captions: bool = False,
         daily_snapshots_enabled: bool = True,
         insightface_model_pack: str = "buffalo_l",
+        cpu_int8: bool = True,
         scrapheap_retention_days: Optional[int] = DEFAULT_RETENTION_DAYS,
         scrapheap_retention_reduced_at: Optional[datetime.datetime] = None,
         db_filename: Optional[str] = None,
@@ -371,6 +372,8 @@ class Vault:
                 the import routes refuse unless FACE_EXTRACTION is registered,
                 and an e2e run must not load models. Only the e2e backend sets
                 it (``e2e_planner_finders``, under ``enable_test_hooks``).
+            cpu_int8 (bool): Run the models that have an int8 graph with it
+                when they run on the CPU (``cpu_int8`` in server-config.json).
             db_filename (Optional[str]): Name of the database file inside
                 *image_root*. ``None`` takes it from the hub registration when
                 the vault is opened through one, which is what puts a library
@@ -451,6 +454,7 @@ class Vault:
         self._force_cpu = force_cpu
         self._fast_captions = fast_captions
         self._insightface_model_pack = insightface_model_pack
+        self._cpu_int8 = cpu_int8
         self._last_aggressive_unload_at = 0.0
         # Two progress polls can reach the sweep at once; one queues it.
         self._aggressive_unload_lock = threading.Lock()
@@ -868,6 +872,7 @@ class Vault:
             keep_models_in_memory=self._keep_models_in_memory,
             insightface_model_pack=self._insightface_model_pack,
             tagger_settings=self._tagger_settings,
+            cpu_int8=self._cpu_int8,
             stop_requested=lambda: self._closed,
         )
         if engine.query_encoders is not None and not self._closed:

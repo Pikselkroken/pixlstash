@@ -30,6 +30,7 @@ from pixlstash.utils.accelerator import (
     coreml_cache_dir,
     is_accelerated,
     onnx_execution_providers,
+    runs_on_cpu,
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.service.caption_utils import naturalize_tags, sanitise_tag
@@ -143,6 +144,9 @@ class PixlStashTaggerService:
             checkpoint, meta.json, and revision sidecar are constructed
             internally from ``model_dir`` and this class's filename constants.
         batch_size_fn: Callable that returns the current batch size cap.
+        cpu_int8: On the CPU, run the int8 graph: 1.3 times faster and a
+            quarter of the weights' memory, at the cost of a few tags near
+            their thresholds changing. See ``build_int8_tagger``.
     """
 
     def __init__(
@@ -150,8 +154,10 @@ class PixlStashTaggerService:
         device: str,
         model_dir: str,
         batch_size_fn: Callable[[], int],
+        cpu_int8: bool = True,
     ) -> None:
         self._device = device
+        self._cpu_int8 = cpu_int8
         # What ``unload`` puts back: an out-of-memory error moves ``_device``
         # to the CPU, and the next load would otherwise stay there.
         self._configured_device = device
@@ -729,7 +735,12 @@ class PixlStashTaggerService:
         from pixlstash.inference.graphs.dinov3 import Dinov3Tagger
 
         providers = self._providers(device)
-        model = Dinov3Tagger.from_files(self._model_path, self._config_path, providers)
+        model = Dinov3Tagger.from_files(
+            self._model_path,
+            self._config_path,
+            providers,
+            int8=self._cpu_int8 and runs_on_cpu(providers),
+        )
         if is_accelerated(device) and model.providers[0] == "CPUExecutionProvider":
             logger.warning(
                 "PixlStash tagger asked for %s but ONNX Runtime gave it only the "

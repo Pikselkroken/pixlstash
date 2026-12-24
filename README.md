@@ -664,6 +664,7 @@ Import Folders UI/API, not in `server-config.json`.
 | -------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------- |
 | `default_device`                 | `"cpu"`        | Device used for AI processing (`"cpu"` or `"cuda"`).                                                        |
 | `insightface_model_pack`         | `"buffalo_l"`  | InsightFace model pack used by the face detection / recognition pipeline. One of `"buffalo_l"` or `"auraface"`. |
+| `cpu_int8`                       | `true`         | On the CPU, run the PixlStash tagger with int8 math: about 1.3 times faster, with less memory. A few tags close to their threshold can differ from full precision. Set to `false` for full precision. Has no effect on a GPU. |
 
 #### Face model pack and licensing
 

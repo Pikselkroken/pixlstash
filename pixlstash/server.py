@@ -1451,6 +1451,7 @@ class Server(
             insightface_model_pack=self._server_config.get(
                 "insightface_model_pack", "buffalo_l"
             ),
+            cpu_int8=bool(self._server_config.get("cpu_int8", True)),
             scrapheap_retention_days=scrapheap_service.read_retention_days(
                 self._server_config
             ),
@@ -1702,6 +1703,7 @@ class Server(
                 "image_root": default_image_root,
                 "default_device": "auto",
                 "insightface_model_pack": "buffalo_l",
+                "cpu_int8": True,
                 "min_free_disk_gb": 1.0,
                 "cors_origins": [],
                 "max_attachment_size_mb": 50,
@@ -1735,6 +1737,8 @@ class Server(
                     server_config["default_device"] = "auto"
                 if "insightface_model_pack" not in server_config:
                     server_config["insightface_model_pack"] = "buffalo_l"
+                if "cpu_int8" not in server_config:
+                    server_config["cpu_int8"] = True
                 if "min_free_disk_gb" not in server_config:
                     server_config["min_free_disk_gb"] = 1.0
                 if "cors_origins" not in server_config:

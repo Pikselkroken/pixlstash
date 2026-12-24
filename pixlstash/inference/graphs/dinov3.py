@@ -12,7 +12,9 @@ One graph then serves every input size.
 
 :func:`build_int8_tagger` makes most layers int8 multiplies for the CPU, after
 folding rotations into the weights (see :mod:`.dinov3_rotation`). It is not
-the default: at 448 px it changed 21 of 1,342 tags on 97 test pictures.
+the graph's default; the app turns it on with ``cpu_int8`` in
+server-config.json, which is on unless set to false. At 448 px it changed 21 of
+1,342 tags on 97 test pictures, all near their thresholds.
 
 Grad-CAM needs no autograd here. It reads the final layer norm's patch tokens,
 and between them and the logits there is only a mean, a layer norm and a
@@ -101,7 +103,7 @@ class Dinov3Tagger:
 
     @classmethod
     def from_files(
-        cls, weights_path: str, config_path: str, providers: list
+        cls, weights_path: str, config_path: str, providers: list, int8: bool = False
     ) -> "Dinov3Tagger":
         """Load a checkpoint from its ``.safetensors`` file and its config."""
         # Local import: see backend_architecture §3, "ML import discipline".
@@ -109,7 +111,7 @@ class Dinov3Tagger:
 
         with open(config_path, encoding="utf-8") as fh:
             config = json.load(fh)
-        return cls(config, load_file(weights_path), providers)
+        return cls(config, load_file(weights_path), providers, int8)
 
     @property
     def providers(self) -> list[str]:
