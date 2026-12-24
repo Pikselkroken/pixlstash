@@ -2525,6 +2525,37 @@ def downgrade() -> None:
 '''
 
 
+_RENUMBERING_MIGRATION = '''"""Rebuild a table, its two keys the other way round (test fixture only)."""
+
+from alembic import op
+
+revision = "9999_renumber_foreign_keys"
+down_revision = "{head}"
+branch_labels = None
+depends_on = None
+__all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
+
+
+def upgrade() -> None:
+    op.execute(
+        "CREATE TABLE rebuilt (id INTEGER PRIMARY KEY,"
+        " second_id REFERENCES project(id), first_id REFERENCES project(id))"
+    )
+    op.execute(
+        "INSERT INTO rebuilt (id, first_id, second_id)"
+        " SELECT id, first_id, second_id FROM two_keys"
+    )
+    op.execute("DROP TABLE two_keys")
+    op.execute("ALTER TABLE rebuilt RENAME TO two_keys")
+    # Row 2 only: mend the key that dangled and break the other one.
+    op.execute("UPDATE two_keys SET first_id = NULL, second_id = 8 WHERE id = 2")
+
+
+def downgrade() -> None:
+    pass
+'''
+
+
 def _database_at_head_with_a_character_in_a_project(db_path):
     """Upgrade *db_path* to head and give it one valid character -> project row."""
     result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", MIGRATIONS_DIR)
@@ -2685,6 +2716,50 @@ def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
             f"the broken migration was accepted:\nstdout: {result.stdout}"
         )
         assert "introduced dangling foreign keys" in result.stderr, result.stderr
+
+
+def test_a_rebuild_that_renumbers_foreign_keys_is_judged_by_the_column():
+    """A dangling row keeps its identity when a rebuild renumbers its key.
+
+    SQLite numbers a table's foreign keys by the order they are written in, and
+    a batch rebuild writes them in any order (0080 does so to ``picture``). A
+    row that dangled before the run must not count as new for that, or its
+    library is refused on some starts and opens on others. Nor may a row the
+    run did break pass for the old one because its key took over the number.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        kept_path = os.path.join(tmp, "kept.db")
+        _database_at_head_with_a_character_in_a_project(kept_path)
+        with contextlib.closing(sqlite3.connect(kept_path)) as conn:
+            conn.execute(
+                "CREATE TABLE two_keys (id INTEGER PRIMARY KEY,"
+                " first_id REFERENCES project(id), second_id REFERENCES project(id))"
+            )
+            conn.execute("INSERT INTO two_keys VALUES (1, 7, 1)")
+            conn.commit()
+            before = conn.execute("PRAGMA foreign_key_check").fetchall()
+        broken_path = os.path.join(tmp, "broken.db")
+        shutil.copyfile(kept_path, broken_path)
+        with contextlib.closing(sqlite3.connect(broken_path)) as conn:
+            conn.execute("UPDATE two_keys SET id = 2")
+            conn.commit()
+
+        with _migration_tree_with(_RENUMBERING_MIGRATION) as tree:
+            kept, broken = (
+                run_alembic(["upgrade", "head"], f"sqlite:///{path}", tree)
+                for path in (kept_path, broken_path)
+            )
+
+        assert kept.returncode == 0, (
+            f"refused for a row the run did not break:\n{kept.stderr}"
+        )
+        with contextlib.closing(sqlite3.connect(kept_path)) as conn:
+            after = conn.execute("PRAGMA foreign_key_check").fetchall()
+        assert [row[:3] for row in after] == [row[:3] for row in before]
+        assert after != before, "the key must be renumbered to test anything"
+
+        assert broken.returncode != 0, "a row the run broke passed for the old one"
+        assert "introduced dangling foreign keys (1 rows)" in broken.stderr
 
 
 def _scope_triggers(conn):
