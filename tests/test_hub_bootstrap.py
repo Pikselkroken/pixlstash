@@ -2754,6 +2754,30 @@ class TestALibraryThisStartRegisteredThatWillNotOpen:
 
         assert os.path.exists(vault), "the folder keeps its database"
 
+    def test_a_first_start_that_ran_out_of_disk_can_be_repeated(
+        self, tmp_path, monkeypatch
+    ):
+        """It leaves a database without a table, and that holds nothing to keep."""
+        folder = str(tmp_path / "library")
+        config_path = self._config(tmp_path, folder)
+
+        def disk_full(*_args, **_kwargs):
+            raise OperationalError(
+                "CREATE TABLE", {}, sqlite3.OperationalError("disk is full")
+            )
+
+        with monkeypatch.context() as patched:
+            patched.setattr("alembic.command.upgrade", disk_full)
+            with pytest.raises(Exception, match="disk is full"):
+                Server(config_path)
+        with closing(sqlite3.connect(os.path.join(folder, "vault.db"))) as left:
+            assert left.execute("SELECT 1 FROM sqlite_master").fetchone() is None
+
+        with Server(config_path) as server:
+            assert server.library_registry.active_library().path == folder
+
+        assert not any(n.startswith("vault.db.unusable-") for n in os.listdir(folder))
+
     def test_starting_over_in_the_same_folder_still_works(self, tmp_path, monkeypatch):
         """The other answer to the same question: a new database there."""
         folder = str(tmp_path / "broken")

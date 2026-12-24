@@ -529,6 +529,16 @@ def _sweep_unfinished_imports(registry: LibraryRegistry) -> None:
             )
 
 
+def _holds_no_table(vault_path: str) -> bool:
+    """Whether *vault_path* is a readable database without a single table."""
+    try:
+        with checked_read_connection(vault_path) as conn:
+            return conn.execute("SELECT 1 FROM sqlite_master").fetchone() is None
+    except (sqlite3.Error, TrustedSQLiteLocationError) as exc:
+        logger.warning("Could not read the schema of %s: %s", vault_path, exc)
+        return False
+
+
 def _register_first_library(
     registry: LibraryRegistry,
     image_root: str,
@@ -547,7 +557,9 @@ def _register_first_library(
     # 0700, and `startup_permissions` offers that repair with their consent.
     makedirs_private(image_root)
     vault_path = os.path.join(image_root, VAULT_FILENAME)
-    exists = os.path.isfile(vault_path)
+    # A start that failed while it created this database leaves the file without
+    # a table. It holds nothing, so it is built again and not attached.
+    exists = os.path.isfile(vault_path) and not _holds_no_table(vault_path)
 
     if exists:
         logger.info(
