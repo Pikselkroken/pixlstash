@@ -42,6 +42,7 @@ from pixlstash.utils.search_models_state import (
     SEARCH_MODELS_FAILED,
     SEARCH_MODELS_READY,
 )
+from pixlstash.utils.watermark import request_requires_metadata_strip
 
 from ._helpers import (
     MAX_LISTING_PAGINATION,
@@ -589,6 +590,7 @@ def find_pictures_by_text(
             query,
             words,
             **search_arguments,
+            match_prompts=not request_requires_metadata_strip(request),
             offset=semantic_offset,
             limit=semantic_limit,
             threshold=threshold,
