@@ -8,6 +8,7 @@ import os
 import piexif
 import piexif.helper
 import re
+import shutil
 import tempfile
 import uuid
 
@@ -1404,6 +1405,9 @@ class ImageUtils:
         """
         Create a Picture from a file path, using metadata for created_at if available.
 
+        A video is read and copied a piece at a time, never whole; a picture
+        is read whole for its EXIF date.
+
         Args:
             subfolder: Relative folder under ``image_root_path`` to write into,
                 for a library whose root has a v1.11 layout. See
@@ -1413,21 +1417,30 @@ class ImageUtils:
         """
         if not os.path.exists(source_file_path):
             raise ValueError(f"Source file path does not exist: {source_file_path}")
-        with open(source_file_path, "rb") as f:
-            image_bytes = f.read()
-        created_at = ImageUtils.extract_created_at_from_metadata(
-            image_bytes, fallback_file_path=source_file_path
-        )
-        return ImageUtils.create_picture_from_bytes(
-            image_root_path=image_root_path,
-            image_bytes=image_bytes,
-            picture_uuid=picture_uuid,
-            pixel_sha=pixel_sha,
-            created_at=created_at,
-            original_file_name=os.path.basename(source_file_path),
-            subfolder=subfolder,
-            move_from=source_file_path if move_source else None,
-        )
+        if VideoUtils.is_video_file(source_file_path):
+            created_at = VideoUtils.extract_created_at_from_file(
+                source_file_path
+            ) or datetime.fromtimestamp(
+                os.path.getmtime(source_file_path), tz=timezone.utc
+            )
+        else:
+            with open(source_file_path, "rb") as f:
+                image_bytes = f.read()
+            created_at = ImageUtils.extract_created_at_from_metadata(
+                image_bytes, fallback_file_path=source_file_path
+            )
+        with open(source_file_path, "rb") as source:
+            return ImageUtils._create_picture(
+                image_root_path,
+                source,
+                pixel_sha=pixel_sha
+                or ImageUtils.calculate_hash_from_file(source, source_file_path),
+                created_at=created_at,
+                picture_uuid=picture_uuid,
+                original_file_name=os.path.basename(source_file_path),
+                subfolder=subfolder,
+                move_from=source_file_path if move_source else None,
+            )
 
     @staticmethod
     def create_picture_from_bytes(
@@ -1440,7 +1453,6 @@ class ImageUtils:
         output_dir: Optional[str] = None,
         reference_folder_id: Optional[int] = None,
         subfolder: Optional[str] = None,
-        move_from: Optional[str] = None,
     ) -> Picture:
         """Create a Picture from raw bytes, deriving metadata and saving the file.
 
@@ -1466,13 +1478,42 @@ class ImageUtils:
                 a library picture and its thumbnail is still a sibling file;
                 only ``output_dir`` makes a path absolute, and that means a
                 reference folder. Ignored when *output_dir* is given.
-            move_from: A file holding *image_bytes* to move into place instead
-                of writing them out again, when it is on the destination's
-                filesystem.
         """
-        if not pixel_sha:
-            pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
+        return ImageUtils._create_picture(
+            image_root_path,
+            BytesIO(image_bytes),
+            pixel_sha=pixel_sha or ImageUtils.calculate_hash_from_bytes(image_bytes),
+            created_at=created_at
+            or ImageUtils.extract_created_at_from_metadata(image_bytes),
+            picture_uuid=picture_uuid,
+            original_file_name=original_file_name,
+            output_dir=output_dir,
+            reference_folder_id=reference_folder_id,
+            subfolder=subfolder,
+        )
 
+    @staticmethod
+    def _create_picture(
+        image_root_path: str,
+        source: BinaryIO,
+        pixel_sha: str,
+        created_at: Optional[datetime],
+        picture_uuid: Optional[str] = None,
+        original_file_name: Optional[str] = None,
+        output_dir: Optional[str] = None,
+        reference_folder_id: Optional[int] = None,
+        subfolder: Optional[str] = None,
+        move_from: Optional[str] = None,
+    ) -> Picture:
+        """:meth:`create_picture_from_bytes`, reading the picture from *source*,
+        a binary file open for reading. A picture with no *created_at* is dated
+        now.
+
+        Args:
+            move_from: The file *source* reads, to move into place instead of
+                copying it when it is on the destination's filesystem.
+                *source* is closed before the move.
+        """
         # A video's container is known only by its name: the staged and
         # watch-folder imports pass no ``picture_uuid``, so the source's name
         # says it. Without one a video falls back to MP4 below.
@@ -1491,7 +1532,7 @@ class ImageUtils:
         thumb_cols: dict = {}
         is_video = False
         try:
-            with Image.open(BytesIO(image_bytes)) as img:
+            with Image.open(source) as img:
                 img_format = img.format or "PNG"
                 width, height = img.size
                 # Read here, from the image that is already open, rather than
@@ -1570,8 +1611,14 @@ class ImageUtils:
         try:
             with claim as f:
                 if not move:
-                    f.write(image_bytes)
+                    source.seek(0)
+                    # The watcher of the library folder takes every write as an
+                    # event, so the default pieces of 64 KiB slow a large copy.
+                    shutil.copyfileobj(source, f, 1024 * 1024)
             if move:
+                # Windows refuses to rename a file that is still open: Python
+                # opens files without FILE_SHARE_DELETE.
+                source.close()
                 replace_file(move_from, full_path)
         except BaseException:
             # An empty or half-written claim would stay in the library as a
@@ -1590,7 +1637,7 @@ class ImageUtils:
             # file younger than its settle window to the import that put
             # it there, until the import has saved the file's row.
             os.utime(full_path)
-        size_bytes = len(image_bytes)
+        size_bytes = os.path.getsize(full_path)
 
         if is_video:
             # The first frame comes from the library copy just written rather
@@ -1631,10 +1678,6 @@ class ImageUtils:
             if not saved_thumb:
                 logger.warning("Failed to persist thumbnail for %s", file_name)
 
-        if not created_at:
-            created_at = ImageUtils.extract_created_at_from_metadata(
-                image_bytes, fallback_file_path=full_path
-            )
         if not created_at:
             created_at = datetime.now(timezone.utc)
 
