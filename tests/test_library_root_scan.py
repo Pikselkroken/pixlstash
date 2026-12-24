@@ -99,15 +99,18 @@ def _make_image(path, color, *, settled=True):
     return path
 
 
-def _run_root_scan(server):
+def _run_root_scan(server, changed_paths=frozenset()):
+    """Scan the root; *changed_paths* are the files the watcher reported, and
+    ``unread`` in the result the ones this scan leaves for the next."""
     root = server.vault.image_root
     task = ReferenceFolderScanTask(
         database=server.vault.db,
         folder_id=None,
         folder_path=root,
         resolved_path=root,
+        changed_paths=changed_paths,
     )
-    return task._run_task()
+    return {**task._run_task(), "unread": task.changed_paths}
 
 
 def _managed(server, prefix):
@@ -246,6 +249,61 @@ def test_a_folder_renamed_in_other_capitals_keeps_its_rows(server, monkeypatch):
     assert [p.id for p in after if p.deleted] == [binned]
     for picture_id, name in before.items():
         assert _tags(server, picture_id) == [f"tag of {name}"]
+
+
+@pytest.mark.parametrize("settled", [True, False], ids=["settled", "still-settling"])
+def test_an_edit_is_read_when_its_folder_is_renamed_in_other_capitals(
+    server, monkeypatch, settled
+):
+    """The watcher names the edited file in either spelling. The scan that
+    follows the rename stores the new hash, so the next real rename is followed
+    too, and a binned picture keeps the hash it was binned with."""
+    root = server.vault.image_root
+    old, new = (f"edited-{settled}", f"Edited-{settled}")
+    names = ("reported_old.png", "reported_new.png", "binned.png")
+    for name, red in zip(names, (205, 206, 207)):
+        _make_image(os.path.join(root, old, name), (red, settled, 1))
+    _run_root_scan(server)
+    before = {os.path.basename(p.file_path): p for p in _managed(server, f"{old}/")}
+    assert sorted(before) == sorted(names)
+    for name, picture in before.items():
+        _tag(server, picture.id, name)
+    _bin(server, before["binned.png"].id)
+
+    for name, red in zip(names, (208, 209, 210)):
+        _make_image(os.path.join(root, old, name), (red, settled, 1), settled=settled)
+    os.rename(os.path.join(root, old), os.path.join(root, new))
+    reported = frozenset(
+        os.path.join(root, folder, name) for folder, name in zip((old, new, old), names)
+    )
+    with monkeypatch.context() as patch:
+        _ignore_capitals(patch, root)
+        for _ in range(2):  # the first one leaves a file that is still settling
+            reported = _run_root_scan(server, reported)["unread"]
+            for name in names:
+                os.utime(os.path.join(root, new, name), (1_700_000_000,) * 2)
+    assert not reported
+
+    edited = {os.path.basename(p.file_path): p for p in _managed(server, f"{new}/")}
+    assert {name: p.id for name, p in edited.items()} == {
+        name: p.id for name, p in before.items()
+    }
+    for name, picture in edited.items():
+        assert picture.file_path == f"{new}/{name}"
+        read = ImageUtils.calculate_hash_from_file_path(os.path.join(root, new, name))
+        expected = before[name].pixel_sha if name == "binned.png" else read
+        assert picture.pixel_sha == expected, name
+
+    os.rename(os.path.join(root, new), os.path.join(root, f"moved-{settled}"))
+    _run_root_scan(server)
+    after = {
+        os.path.basename(p.file_path): p.id
+        for p in _managed(server, f"moved-{settled}/")
+        if p.id in {picture.id for picture in before.values()}
+    }
+    for name in names[:2]:
+        assert after[name] == before[name].id, "the edited picture was deleted"
+        assert _tags(server, after[name]) == [name]
 
 
 def test_names_in_other_capitals_stay_two_pictures_on_a_case_sensitive_disk(server):
