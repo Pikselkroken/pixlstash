@@ -207,6 +207,7 @@ from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.routes._helpers import RequestBodyLimit, SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
+from pixlstash.utils.service.caption_utils import stored_undesired_tags
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
 from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
 from pixlstash.services.edit_copies import (
@@ -1261,6 +1262,9 @@ class Server(
             else getattr(self._user, "max_vram_gb", None)
         )
         vault.set_max_vram_usage_gb(effective_vram_gb)
+        vault.set_undesired_tags(
+            stored_undesired_tags(getattr(self._user, "undesired_tags", None))
+        )
         # Initialise tagger_settings from the stored JSON (fills defaults for any
         # missing plugin entries so the engine always has a complete config).
         if self._user is not None:

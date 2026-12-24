@@ -469,6 +469,7 @@ class Vault:
         self._wd14_threshold = None
         self._pixlstash_tagger_threshold_offset = None
         self._tagger_settings: dict | None = None
+        self._undesired_tags: list[str] = []
         # Single-entry memo for resolve_anomaly_apply_thresholds: (key, resolved_map),
         # keyed on (meta_path, offset, default_threshold) so it self-invalidates when any
         # of those move. Declared before the disable_background_workers early-return so
@@ -920,6 +921,7 @@ class Vault:
             engine.set_tagger_settings(self._tagger_settings)
         engine.set_keep_models_in_memory(self._keep_models_in_memory)
         engine.set_max_vram_usage_gb(self._max_vram_gb)
+        engine.set_undesired_tags(self._undesired_tags)
         engine.set_wd14_tagger_enabled(self._wd14_tagger_enabled)
         engine.set_pixlstash_tagger_enabled(self._pixlstash_tagger_enabled)
         wd14_threshold = self._wd14_threshold
@@ -2180,6 +2182,16 @@ class Vault:
             if finder is not None:
                 finder.resume(tagger)
         self.wake()
+
+    def set_undesired_tags(self, tags: list[str]) -> None:
+        """The tags auto-tagging never adds (the owner's ``undesired_tags``).
+
+        Pictures tagged before keep their tags until they are re-tagged; a
+        re-tag deletes a picture's tags first, so they are gone after it.
+        """
+        self._undesired_tags = list(tags or [])
+        if self._engine:
+            self._engine.set_undesired_tags(self._undesired_tags)
 
     def set_wd14_tagger_enabled(self, enabled: bool):
         self._wd14_tagger_enabled = bool(enabled)

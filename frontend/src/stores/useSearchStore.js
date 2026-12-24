@@ -21,7 +21,33 @@ export const useSearchStore = defineStore("search", () => {
     textMatchesOnly.value = false;
   });
 
+  // The searches that stand in for the view (#4271): by picture, by face, and
+  // "Suggest more pictures" for a person or a set. Their ranked list is the
+  // whole grid, so the open place and the filters do not apply to them. They
+  // live here, not in ImageGrid, so every way out (Clear all, a sidebar
+  // click) can end them, and the grid reloads from the
+  // state itself rather than from a reload request each caller has to send.
+  const imageSearchPictureIds = ref([]);
+  const faceSearchFaceId = ref(null);
+  const suggestPerson = ref(null); // { id, name }
+  const suggestSet = ref(null); // { id, name }
+
   const isSearchActive = computed(() => !!searchQuery.value?.trim());
+
+  /** End every search that stands in for the view. */
+  function clearPictureSearches() {
+    if (imageSearchPictureIds.value.length) imageSearchPictureIds.value = [];
+    faceSearchFaceId.value = null;
+    suggestPerson.value = null;
+    suggestSet.value = null;
+  }
+
+  /** End the text search: the committed query, the typed words, the history. */
+  function clearTextSearch() {
+    searchQuery.value = "";
+    searchInput.value = "";
+    isSearchHistoryOpen.value = false;
+  }
 
   function requestSearchFocus() {
     searchFocusToken.value++;
@@ -56,9 +82,7 @@ export const useSearchStore = defineStore("search", () => {
 
   function commitSearch() {
     const nextQuery =
-      typeof searchInput.value === "string"
-        ? searchInput.value.trim()
-        : "";
+      typeof searchInput.value === "string" ? searchInput.value.trim() : "";
     if (nextQuery === searchQuery.value) {
       // The same words again ask for a new answer: the last one may have come
       // while the search models were still loading.
@@ -77,9 +101,15 @@ export const useSearchStore = defineStore("search", () => {
     isSearchHistoryOpen,
     searchFocusToken,
     textMatchesOnly,
+    imageSearchPictureIds,
+    faceSearchFaceId,
+    suggestPerson,
+    suggestSet,
     isSearchActive,
     filteredSearchHistory,
     requestSearchFocus,
+    clearPictureSearches,
+    clearTextSearch,
     addToSearchHistory,
     clearSearchHistory,
     commitSearch,
