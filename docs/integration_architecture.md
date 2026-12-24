@@ -2144,7 +2144,9 @@ takes (so a reference-folder picture's edit is written beside it as
 `<stem>_edit<n><ext>`); an edit of a picture deleted meanwhile is still
 imported, unstacked. Each pass pins one vault and checks it is the session's
 library; an edit for a library that is not active waits for its next save or a
-restart with that library active, and the sweep keeps its session until then. The
+restart with that library active. The sweep removes only what PixlStash made or
+has imported, so that edit, or a project file the editor saved beside the copy or
+in a folder below, keeps the whole session folder however old it is. The
 grid hears about it as a UI-sourced `PICTURE_IMPORTED` plus `CHANGED_PICTURES`
 with no origin client, so every tab inserts it. The row shows only in the
 desktop shell or on a loopback page (`utils/serverLocation.js`), never for a

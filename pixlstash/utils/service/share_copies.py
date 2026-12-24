@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 import time
 import uuid
 from io import BytesIO
@@ -75,6 +76,14 @@ METADATA_KEPT = "kept"
 # the copy is the original file, whatever it carries.
 METADATA_UNCHANGED = "unchanged"
 
+# What a file manager leaves in any folder it shows (view settings, a thumbnail
+# cache), and an office suite's note of who has a file open. None of it is
+# somebody's work. Anything less certain counts as a person's file.
+_LITTER_NAMES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
+_LOCK_FILE = re.compile(r"\.~lock\..*#")
+# Folders a sweep has said it keeps, so the log names each once per start.
+_logged_kept: set[str] = set()
+
 _REENCODE_FORMATS = {"JPEG", "PNG", "WEBP"}
 _REENCODE_EXT = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
 
@@ -119,6 +128,38 @@ def sweep_share_copies(
         except OSError as exc:
             logger.warning("Could not remove share copies %s: %s", entry.path, exc)
     return removed
+
+
+def files_in(directory: str) -> Iterator[str]:
+    """Every file under *directory*, as a relative path, without the litter.
+
+    Litter is what a file manager or a lock leaves (:data:`_LITTER_NAMES`).
+
+    Raises:
+        OSError: A folder could not be listed, so what is in it is unknown.
+    """
+
+    def refuse(error: OSError) -> None:
+        raise error
+
+    for folder, _dirs, names in os.walk(directory, onerror=refuse):
+        for name in names:
+            if name.lower() not in _LITTER_NAMES and not _LOCK_FILE.fullmatch(name):
+                yield os.path.relpath(os.path.join(folder, name), directory)
+
+
+def log_kept_once(directory: str, name: str) -> None:
+    """Say that a sweep keeps *directory* because of *name*, once per start."""
+    if directory in _logged_kept:
+        return
+    _logged_kept.add(directory)
+    logger.info(
+        "Kept %s past its age: PixlStash neither made nor imported %s in it. "
+        "Move the file somewhere else, or delete the folder, when it is not "
+        "needed there.",
+        directory,
+        name,
+    )
 
 
 def make_share_copies(
