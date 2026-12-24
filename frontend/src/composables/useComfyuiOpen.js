@@ -14,6 +14,7 @@ import { getPixlstashNode } from "../api/comfyui";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { errorMessage } from "../utils/apiError";
+import { isComfyCloud } from "../utils/comfyCloud";
 import { comfyuiLink } from "../utils/comfyuiLink";
 
 /**
@@ -147,9 +148,15 @@ export function useComfyuiOpen() {
   const filterStore = useFilterStore();
   const desktop = desktopBridge();
 
-  /** Whether there is a ComfyUI to open, and a way to open it from here. */
+  /**
+   * Whether there is a ComfyUI to open, and a way to open it from here. Not
+   * Comfy Cloud: it has no PixlStash nodes to read the link that opens there.
+   */
   const canOpenComfyui = computed(
-    () => Boolean(filterStore.comfyuiUrl) && (!desktop || !!desktop.openComfyui),
+    () =>
+      Boolean(filterStore.comfyuiUrl) &&
+      !isComfyCloud(filterStore.comfyuiUrl) &&
+      (!desktop || !!desktop.openComfyui),
   );
 
   /**

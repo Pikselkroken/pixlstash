@@ -28,6 +28,7 @@ from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import (
+    comfy_cloud,
     comfyui_connections,
     comfyui_link_service,
     config_service,
@@ -753,6 +754,14 @@ def create_router(server) -> APIRouter:
             to another listed address leaves the key alone.
             """
             current = comfyui_connections.current_id(user)
+            if value in ("", None, "null") and comfy_cloud.is_cloud(user.comfyui_url):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Workflows run on Comfy Cloud. Remove the connection in "
+                        "Settings › ComfyUI, which deletes its API key too."
+                    ),
+                )
             if not comfyui_link_service.link_record(server, current):
                 return
             if value not in ("", None, "null") and comfyui_connections.is_listed(
@@ -811,6 +820,10 @@ def create_router(server) -> APIRouter:
             install_id_was_enabled = bool(
                 getattr(user, "telemetry_send_install_id", False)
             )
+            if "comfyui_url" in patch_data:
+                # Again on the row being written: the connection may have been
+                # made or linked since the preview.
+                _refuse_orphaning_a_link(user, patch_data["comfyui_url"])
             try:
                 updated = apply_user_config_patch(user, patch_data)
             except ValueError as exc:

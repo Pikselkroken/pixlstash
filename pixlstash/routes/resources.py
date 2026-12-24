@@ -20,6 +20,7 @@ from pixlstash.resources.arbiter import LeaseState, Tenant, arbiter
 from pixlstash.resources.comfyui_tenant import probe as comfyui_probe
 from pixlstash.resources.ledger import ledger
 from pixlstash.server_config_io import persist_server_config
+from pixlstash.services import comfy_cloud
 from pixlstash.services.comfyui_service import (
     RUN_CLIENT_ID,
     cancel_held_runs,
@@ -157,6 +158,11 @@ def create_router(server) -> APIRouter:
         url = (getattr(server._user, "comfyui_url", None) or "").rstrip("/")
         if not url:
             raise HTTPException(status_code=409, detail="No ComfyUI is configured.")
+        if comfy_cloud.is_cloud(url):
+            raise HTTPException(
+                status_code=409,
+                detail="Workflows run on Comfy Cloud, which holds no memory here.",
+            )
         probe = comfyui_probe(RUN_CLIENT_ID, url)
         if probe.stats(max_age_s=0.0) is None:
             raise HTTPException(status_code=503, detail="ComfyUI is not reachable.")

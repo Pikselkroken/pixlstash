@@ -33,6 +33,7 @@ from typing import Any, Callable
 import requests
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import comfy_cloud
 from pixlstash.services.workflow_hash import (
     MODEL_EXTENSIONS,
     SHELF_ID_FIELD,
@@ -319,6 +320,8 @@ def _get_object_info_text(base_url: str) -> str:
     # Here, not at the top: comfyui_service imports this module.
     from pixlstash.services.comfyui_service import NO_PROXY
 
+    if comfy_cloud.is_cloud(base_url):
+        return comfy_cloud.object_info_text(OBJECT_INFO_TIMEOUT_S)
     url = f"{base_url}/object_info"
     try:
         response = requests.get(

@@ -1,0 +1,514 @@
+"""Comfy Cloud as a ComfyUI to run on, against a stand-in Cloud and storage.
+
+Two real HTTP servers, so what is proven is what goes over the wire: which
+requests carry the key, that a picture's bytes are fetched without it, and that
+a run is followed to its end. The routes are in ``test_workflows_api.py``.
+"""
+
+import json
+import os
+import stat
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from pixlstash.resources import comfyui_tenant
+from pixlstash.services import (
+    comfy_cloud,
+    comfyui_connections,
+    comfyui_recipe_service,
+    comfyui_service,
+    comfyui_templates,
+    prompt_llm,
+)
+
+KEY = "test-comfy-cloud-key"
+PICTURE = b"\x89PNG stand-in"
+GRAPH = {
+    "1": {"class_type": "LoadImage", "inputs": {"image": "input.png"}},
+    "9": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+}
+
+
+class _Server:
+    """A server that answers from a table and keeps what it was asked."""
+
+    def __init__(self, answers: dict) -> None:
+        self.answers = answers
+        self.asked: list[SimpleNamespace] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _answer(self):
+                size = int(self.headers.get("Content-Length") or 0)
+                asked = SimpleNamespace(
+                    method=self.command,
+                    path=self.path,
+                    headers={k.lower(): v for k, v in self.headers.items()},
+                    body=self.rfile.read(size),
+                )
+                outer.asked.append(asked)
+                answer = outer.answers.get((self.command, self.path), (404, {}))
+                if isinstance(answer, list):
+                    # One answer per ask, the last one from then on.
+                    answer = answer.pop(0) if len(answer) > 1 else answer[0]
+                status, body = answer[:2]
+                headers = answer[2] if len(answer) > 2 else {}
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = _answer
+
+            def log_message(self, *_args):
+                """Quiet."""
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.origin = f"http://127.0.0.1:{self._httpd.server_port}"
+        threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+
+
+@pytest.fixture
+def cloud(tmp_path, monkeypatch):
+    """A connected Comfy Cloud, and its storage host beside it."""
+    storage = _Server({("GET", "/signed?sig=1"): (200, PICTURE)})
+    server = _Server({("GET", "/api/user"): (200, {"id": "u"})})
+    monkeypatch.setattr(comfy_cloud, "ORIGIN", server.origin)
+    monkeypatch.setattr(comfy_cloud, "URL", f"{server.origin}/")
+    monkeypatch.setattr(comfy_cloud, "POLL_S", 0.01)
+    monkeypatch.setattr(comfy_cloud, "_key_path", None)
+    comfy_cloud.keep_key_in(str(tmp_path))
+    comfy_cloud.store_key(KEY)
+    server.storage = storage
+    yield server
+    server.close()
+    storage.close()
+
+
+def _job(status, **fields):
+    return (200, {"id": "job-1", "status": status, "outputs": [], **fields})
+
+
+def _output(asset="asset-1", node="9", kind="image", name="ComfyUI_1_.png"):
+    return {"node_id": node, "name": name, "type": kind, "id": asset}
+
+
+# ── The address ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("https://cloud.comfy.org", True),
+        ("https://cloud.comfy.org/", True),
+        ("HTTPS://Cloud.Comfy.Org:443/", True),
+        ("http://cloud.comfy.org/", False),
+        ("https://cloud.comfy.org:8443/", False),
+        ("https://cloud.comfy.org.example.com/", False),
+        ("https://user@cloud.comfy.org/", False),
+        ("https://cloud.comfy.org/elsewhere", False),
+        ("https://example.com/cloud.comfy.org", False),
+        ("https://cloud.comfy.org:port/", False),
+        ("http://127.0.0.1:8188/", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_only_comfy_clouds_own_address_is_comfy_cloud(url, expected):
+    assert comfy_cloud.is_cloud(url) is expected
+
+
+# ── The key ──────────────────────────────────────────────────────────────────
+
+
+def test_the_key_is_kept_for_this_account_only_and_goes_when_forgotten(cloud, tmp_path):
+    path = tmp_path / comfy_cloud.KEY_FILENAME
+    assert comfy_cloud.read_key() == KEY
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    comfy_cloud.store_key("test-another-key")
+    assert comfy_cloud.read_key() == "test-another-key"
+    assert [p.name for p in tmp_path.iterdir()] == [comfy_cloud.KEY_FILENAME]
+    comfy_cloud.forget_key()
+    assert comfy_cloud.read_key() is None
+    assert not path.exists()
+    comfy_cloud.forget_key()
+
+
+def test_a_store_that_fails_keeps_the_old_key_and_leaves_no_new_one(
+    cloud, tmp_path, monkeypatch
+):
+    def in_use(*_args):
+        raise PermissionError(13, "in use")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(comfy_cloud.os, "replace", in_use)
+        with pytest.raises(PermissionError):
+            comfy_cloud.store_key("test-another-key")
+    assert [p.name for p in tmp_path.iterdir()] == [comfy_cloud.KEY_FILENAME]
+    assert comfy_cloud.read_key() == KEY
+    # One a killed process left behind goes with the key.
+    (tmp_path / f"{comfy_cloud.KEY_FILENAME}.new").write_text("test-half-a-key")
+    comfy_cloud.forget_key()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_key_file_that_holds_no_key_is_not_sent(cloud, tmp_path):
+    (tmp_path / comfy_cloud.KEY_FILENAME).write_text("test-key\nX-Other: 1")
+    assert comfy_cloud.read_key() is None
+
+
+@pytest.mark.parametrize(
+    "connections, kept",
+    [
+        ('[{"id": "a", "name": "PC", "url": "http://127.0.0.1:8188/"}]', False),
+        ('[{"id": "c", "name": "Comfy Cloud", "url": "%s"}]', True),
+        # Not known to be gone, so its key is left alone.
+        ("not json", True),
+        (None, False),
+    ],
+)
+def test_start_up_deletes_a_key_no_connection_stands_for(cloud, connections, kept):
+    listed = connections.replace("%s", comfy_cloud.URL) if connections else None
+    user = SimpleNamespace(comfyui_url=None, comfyui_connections=listed)
+    comfyui_connections.forget_unlisted_cloud_key(user)
+    assert (comfy_cloud.read_key() == KEY) is kept
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 500])
+def test_an_answer_that_repeats_the_key_is_not_quoted(cloud, caplog, status):
+    cloud.answers[("GET", "/api/user")] = (status, {"message": f"invalid key {KEY}"})
+    with pytest.raises(comfy_cloud.CloudRefused) as refused:
+        comfy_cloud.check_key(KEY)
+    assert KEY not in str(refused.value) + caplog.text
+
+
+def test_a_key_spelled_with_escapes_is_not_quoted(cloud, caplog):
+    body = json.dumps({"message": f"invalid key {KEY}"}).replace("comfy", "c\\u006fmfy")
+    assert KEY not in body
+    cloud.answers[("GET", "/api/user")] = (401, body.encode())
+    with pytest.raises(comfy_cloud.CloudRefused) as refused:
+        comfy_cloud.check_key(KEY)
+    assert KEY not in str(refused.value) + caplog.text
+
+
+def test_a_failed_runs_reason_never_repeats_the_key(cloud):
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = _job(
+        "failed", error={"message": f"auth {KEY}"}
+    )
+    history, _ = comfy_cloud.history("job-1")
+    assert history["job-1"]["status"]["status_str"] == "error"
+    assert KEY not in json.dumps(history)
+
+
+def test_a_malformed_storage_address_is_a_502(cloud):
+    cloud.answers[("GET", "/api/v2/assets/asset-1/content")] = (
+        302,
+        {},
+        {"Location": "http://[bad"},
+    )
+    with pytest.raises(HTTPException) as refused:
+        comfy_cloud.download("asset-1")
+    assert refused.value.status_code == 502
+
+
+def test_without_a_key_nothing_is_sent(cloud):
+    comfy_cloud.forget_key()
+    with pytest.raises(HTTPException) as refused:
+        comfyui_service._submit_comfyui_prompt(cloud.origin, GRAPH)
+    assert "not connected" in refused.value.detail
+    assert cloud.asked == []
+
+
+@pytest.mark.parametrize("key", ["", "short", "two words here", "line\nbreak-key"])
+def test_what_cannot_be_a_key_is_not_sent(cloud, key):
+    with pytest.raises(ValueError):
+        comfy_cloud.check_key(key)
+    assert cloud.asked == []
+
+
+def test_a_refused_key_says_so_and_never_repeats_it(cloud, caplog):
+    cloud.answers[("GET", "/api/user")] = (401, {"message": "bad credentials"})
+    with pytest.raises(comfy_cloud.CloudRefused) as refused:
+        comfy_cloud.check_key("test-wrong-key")
+    assert refused.value.status == 401
+    assert "did not accept the API key" in str(refused.value)
+    assert "test-wrong-key" not in str(refused.value) + caplog.text
+
+
+def test_a_redirect_from_cloud_is_not_followed_with_the_key(cloud):
+    cloud.answers[("GET", "/api/user")] = (
+        302,
+        {},
+        {"Location": f"{cloud.storage.origin}/signed?sig=1"},
+    )
+    with pytest.raises(comfy_cloud.CloudRefused):
+        comfy_cloud.check_key(KEY)
+    assert cloud.storage.asked == []
+
+
+# ── A run ────────────────────────────────────────────────────────────────────
+
+
+def test_a_run_uploads_submits_waits_and_collects(cloud, tmp_path):
+    source = tmp_path / "me.png"
+    source.write_bytes(PICTURE)
+    cloud.answers.update(
+        {
+            ("POST", "/api/v2/assets"): (201, {"id": "input-1"}),
+            ("POST", "/api/v2/jobs"): _job("queued"),
+            ("GET", "/api/v2/jobs/job-1"): [
+                _job("queued"),
+                # Half way: a file is there already, and is not all of them.
+                _job("running", progress={"value": 0.5}, outputs=[_output("early")]),
+                _job(
+                    "succeeded",
+                    outputs=[
+                        _output("asset-1"),
+                        _output("notes", kind="text", name="notes.txt"),
+                    ],
+                ),
+            ],
+            ("GET", "/api/v2/assets/asset-1/content"): (
+                302,
+                {},
+                {"Location": f"{cloud.storage.origin}/signed?sig=1"},
+            ),
+        }
+    )
+
+    name = comfyui_service._upload_image_to_comfyui(cloud.origin, str(source))
+    graph = json.loads(json.dumps(GRAPH))
+    graph["1"]["inputs"]["image"] = name
+    submitted = comfyui_service._submit_comfyui_prompt(
+        cloud.origin, {**graph, "pixlstash_output_nodes": ["9"]}
+    )
+    assert submitted == {"prompt_id": "job-1"}
+    images, own = comfyui_service._wait_for_comfyui_outputs(
+        cloud.origin, "job-1", ["9"], poll_s=0.01
+    )
+    assert own is None
+    assert [i["subfolder"] for i in images] == ["asset-1"]
+    assert comfyui_service._download_comfyui_image(cloud.origin, images[0]) == (
+        PICTURE,
+        ".png",
+    )
+
+    upload = next(a for a in cloud.asked if a.path == "/api/v2/assets")
+    # Cloud reads nothing after the file.
+    assert (
+        upload.body.index(b'name="content_type"')
+        < upload.body.index(b'name="file_path"')
+        < upload.body.index(b'name="file"')
+    )
+    sent = next(a for a in cloud.asked if a.path == "/api/v2/jobs")
+    assert json.loads(sent.body) == {
+        "workflow": {
+            "1": {
+                "class_type": "LoadImage",
+                "inputs": {
+                    "image": {"__type": "core/ASSET", "info": {"id": "input-1"}}
+                },
+            },
+            "9": GRAPH["9"],
+        }
+    }
+    assert all(a.headers["authorization"] == f"Bearer {KEY}" for a in cloud.asked)
+    assert all(KEY not in a.path for a in cloud.asked)
+    # The storage host is somebody else's: it is never handed the key.
+    [fetched] = cloud.storage.asked
+    assert KEY not in json.dumps(fetched.headers)
+    assert "authorization" not in fetched.headers
+
+
+def test_a_netrc_entry_takes_the_keys_place_nowhere(cloud, tmp_path, monkeypatch):
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login me password dummy-password\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = _job("running")
+    assert comfy_cloud.going("job-1")
+    assert cloud.asked[-1].headers["authorization"] == f"Bearer {KEY}"
+    cloud.answers[("GET", "/api/v2/assets/asset-1/content")] = (
+        302,
+        {},
+        {"Location": f"{cloud.storage.origin}/signed?sig=1"},
+    )
+    comfy_cloud.download("asset-1")
+    assert "authorization" not in cloud.storage.asked[-1].headers
+
+
+@pytest.mark.parametrize(
+    "job, stopped, said",
+    [
+        (_job("canceled"), True, ""),
+        (
+            _job(
+                "failed",
+                error={"message": "Out of memory", "class_type": "KSampler"},
+            ),
+            False,
+            "Out of memory",
+        ),
+        (_job("expired"), False, "gave the run up"),
+    ],
+)
+def test_a_run_that_ends_badly_says_how(cloud, job, stopped, said):
+    cloud.answers[("GET", "/api/v2/jobs/job-1")] = job
+    with pytest.raises(RuntimeError) as ended:
+        comfyui_service._wait_for_comfyui_outputs(
+            cloud.origin, "job-1", ["9"], poll_s=0.01
+        )
+    assert isinstance(ended.value, comfyui_service.ComfyUIRunStopped) is stopped
+    assert said in str(ended.value)
+
+
+def test_no_credits_is_said_in_words(cloud):
+    cloud.answers[("POST", "/api/v2/jobs")] = (
+        402,
+        {"error": {"code": "insufficient_credits", "message": "Top up"}},
+    )
+    with pytest.raises(HTTPException) as refused:
+        comfyui_service._submit_comfyui_prompt(cloud.origin, GRAPH)
+    assert refused.value.detail == (
+        "The Comfy Cloud account has no credits left: Top up"
+    )
+
+
+@pytest.fixture
+def live(cloud):
+    """A run in flight on Cloud and one on a ComfyUI of the owner's."""
+    comfyui_service.follow_run("job-1", cloud.origin, label="Mine")
+    assert cloud.origin not in comfyui_service._listening, "it opened a socket"
+    with comfyui_service._run_outcomes_lock:
+        comfyui_service._live_runs["elsewhere"] = {
+            **comfyui_service._live_runs["job-1"],
+            "prompt_id": "elsewhere",
+            "base_url": "http://127.0.0.1:1",
+        }
+    yield cloud
+    with comfyui_service._run_outcomes_lock:
+        comfyui_service._live_runs.pop("job-1", None)
+        comfyui_service._live_runs.pop("elsewhere", None)
+        comfyui_service._run_outcomes.pop("job-1", None)
+
+
+def test_a_poll_says_how_far_the_run_is(live):
+    live.answers[("GET", "/api/v2/jobs/job-1")] = _job(
+        "running", progress={"value": 0.42}
+    )
+    assert comfyui_service._fetch_comfyui_history(live.origin, "job-1") == {}
+    [run] = [r for r in comfyui_service.live_runs(None) if r["prompt_id"] == "job-1"]
+    assert (run["status"], run["percent"]) == ("running", 42.0)
+
+
+def test_abort_stops_pixlstashs_own_jobs_there_and_nothing_else(live):
+    live.answers[("POST", "/api/v2/jobs/job-1/cancel")] = _job("canceling")
+    answer = comfyui_service._comfyui_abort(live.origin)
+    assert answer["interrupted"] is True
+    # Never `/api/interrupt`, which stops all the account runs.
+    assert [a.path for a in live.asked] == ["/api/v2/jobs/job-1/cancel"]
+
+
+def test_a_cancel_cloud_refuses_is_not_counted(live):
+    live.answers[("POST", "/api/v2/jobs/job-1/cancel")] = (500, {})
+    assert comfyui_service.cancel_runs(["job-1"]) == 0
+
+
+@pytest.mark.parametrize("asset", ["", "../user", "a/b", "a?b"])
+def test_only_an_asset_id_is_fetched(cloud, asset):
+    with pytest.raises(HTTPException) as refused:
+        comfy_cloud.download(asset)
+    assert refused.value.status_code == 404
+    assert cloud.asked == []
+
+
+def test_a_picture_is_not_fetched_from_an_address_that_is_not_https(cloud, monkeypatch):
+    monkeypatch.setattr(comfy_cloud, "ORIGIN", "https://cloud.comfy.org")
+    monkeypatch.setattr(
+        comfy_cloud,
+        "_call",
+        lambda *_a, **_k: SimpleNamespace(
+            status_code=302,
+            headers={"Location": f"{cloud.storage.origin}/signed?sig=1"},
+        ),
+    )
+    with pytest.raises(HTTPException) as refused:
+        comfy_cloud.download("asset-1")
+    assert refused.value.status_code == 502
+    assert cloud.storage.asked == []
+
+
+# ── What else asks a ComfyUI ─────────────────────────────────────────────────
+
+
+def test_the_other_readers_know_comfy_cloud(cloud):
+    cloud.answers[("GET", "/api/object_info")] = (200, {"KSampler": {}})
+    assert comfyui_recipe_service.fetch_object_info(cloud.origin) == {"KSampler": {}}
+    assert cloud.asked[-1].headers["x-api-key"] == KEY
+    assert comfyui_service.probe_comfyui(cloud.origin)["reachable"] is True
+    cloud.asked.clear()
+
+    assert comfyui_service.comfyui_can_open_workflows(cloud.origin) is False
+    assert comfyui_service.comfyui_shelf_loader_current(cloud.origin) is False
+    with pytest.raises(comfyui_templates.TemplatesUnavailable):
+        comfyui_templates.read_listing(cloud.origin)
+    with pytest.raises(prompt_llm.PromptLlmUnavailable):
+        prompt_llm.embellish(cloud.origin, {}, "a cat")
+    # Nothing of Cloud's is on a card here, so no memory is asked about.
+    watched = comfyui_tenant.probe("test-client", "http://127.0.0.1:1")
+    assert comfyui_tenant.probe("test-client", cloud.origin) is watched
+    assert watched.base_url is None
+    assert watched.device() is None
+    assert cloud.asked == []
+
+
+# ── The connection list ──────────────────────────────────────────────────────
+
+
+def _owner(url="http://127.0.0.1:8188/"):
+    return SimpleNamespace(comfyui_url=url, comfyui_connections=None)
+
+
+def test_connecting_lists_cloud_once_and_runs_go_there():
+    user = _owner()
+    first = comfyui_connections.add_cloud(user)
+    assert comfyui_connections.add_cloud(user)["id"] == first["id"]
+    assert [e["name"] for e in comfyui_connections.read(user)] == [
+        "This PC",
+        "Comfy Cloud",
+    ]
+    assert comfyui_connections.current_id(user) == first["id"]
+
+
+def test_cloud_is_never_moved_to_another_address_nor_another_to_it():
+    user = _owner()
+    entry = comfyui_connections.add_cloud(user)
+    with pytest.raises(ValueError):
+        comfyui_connections.set_address(user, entry["id"], "http://192.0.2.20:8188/")
+    with pytest.raises(ValueError):
+        comfyui_connections.set_address(user, "saved", "https://cloud.comfy.org:443/")
+    comfyui_connections.set_url(user, "http://192.0.2.20:8188/")
+    assert [e["url"] for e in comfyui_connections.read(user)] == [
+        "http://127.0.0.1:8188/",
+        comfy_cloud.URL,
+        "http://192.0.2.20:8188/",
+    ]
+
+
+def test_cloud_is_not_added_without_its_key():
+    user = _owner()
+    with pytest.raises(ValueError):
+        comfyui_connections.set_url(user, comfy_cloud.URL)
+    assert user.comfyui_url == "http://127.0.0.1:8188/"

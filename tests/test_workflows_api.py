@@ -123,6 +123,7 @@ from pixlstash.hub import workflow_origin
 from pixlstash.hub import workflow_versions
 from pixlstash.hub import workflow_thumbnails
 from pixlstash.services import (
+    comfy_cloud,
     character_sheet,
     comfyui_connections,
     comfyui_link_service,
@@ -1910,6 +1911,7 @@ def test_a_single_saved_address_upgrades_to_one_current_connection(
                 "gpu": None,
                 "vram_mb": None,
                 "nodes": None,
+                "cloud": False,
                 "link": _UNLINKED,
             }
         ],
@@ -1983,6 +1985,171 @@ def test_a_new_address_in_settings_moves_the_current_connection(
     )
     assert [c["url"] for c in body["connections"]][1:] == [_RENDER_BOX]
     assert _current_url(body) == moved
+
+
+_CLOUD_PATH = f"{API}/comfyui/connections/cloud"
+_CLOUD_KEY = "test-comfy-cloud-key"
+
+
+@pytest.fixture
+def cloud_key(workflow_env, saved_address, tmp_path, monkeypatch):
+    """A Comfy Cloud that accepts ``_CLOUD_KEY`` alone; its key file is here."""
+    monkeypatch.setattr(comfy_cloud, "_key_path", None)
+    comfy_cloud.keep_key_in(str(tmp_path))
+
+    def call(_method, _path, _doing, *, key=None, **_kwargs):
+        if key != _CLOUD_KEY:
+            raise comfy_cloud.CloudRefused("Comfy Cloud did not accept it.", 401)
+
+    monkeypatch.setattr(comfy_cloud, "_call", call)
+    return tmp_path / comfy_cloud.KEY_FILENAME
+
+
+def test_connecting_comfy_cloud_lists_it_and_runs_go_there(workflow_env, cloud_key):
+    r = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": f" {_CLOUD_KEY}\n"})
+    assert r.status_code == 200, r.text
+    assert _current_url(r.json()) == comfy_cloud.URL
+    assert [(c["name"], c["cloud"]) for c in r.json()["connections"]] == [
+        ("This PC", False),
+        ("Comfy Cloud", True),
+    ]
+    assert cloud_key.read_text() == _CLOUD_KEY
+    # The key is on the owner's disk and in no answer, nor in the hub.
+    assert _CLOUD_KEY not in r.text
+    assert _CLOUD_KEY not in json.dumps(_connections(workflow_env))
+    config = workflow_env.owner.get(f"{API}/users/me/config")
+    assert config.json()["comfyui_url"] == comfy_cloud.URL
+    assert _CLOUD_KEY not in config.text
+    assert _CLOUD_KEY not in (
+        workflow_env.server.auth.get_user().comfyui_connections or ""
+    )
+
+    # Clearing the address would leave the key behind; removing it does not.
+    r = workflow_env.owner.patch(f"{API}/users/me/config", json={"comfyui_url": None})
+    assert r.status_code == 409, r.text
+    assert cloud_key.exists()
+    current = _connections(workflow_env)["current"]
+    r = workflow_env.owner.delete(f"{API}/comfyui/connections/{current}")
+    assert r.status_code == 200, r.text
+    assert _current_url(r.json()) == _THIS_PC
+    assert not cloud_key.exists()
+
+
+def test_a_key_comfy_cloud_refuses_changes_nothing(workflow_env, cloud_key):
+    workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+    before = _connections(workflow_env)
+    r = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": "test-wrong-key"})
+    # Not a 401, which signs the client out.
+    assert r.status_code == 400, r.text
+    assert "test-wrong-key" not in r.text
+    assert cloud_key.read_text() == _CLOUD_KEY
+    assert _connections(workflow_env) == before
+
+
+def test_no_key_is_left_behind_when_the_connection_cannot_be_saved(
+    workflow_env, cloud_key, monkeypatch
+):
+    def fail(*_args):
+        raise HTTPException(status_code=503, detail="the hub is busy")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(comfyui_connections, "save", fail)
+        r = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+    assert r.status_code == 503
+    assert not cloud_key.exists()
+
+
+def test_connecting_during_a_remove_leaves_no_key_without_its_connection(
+    workflow_env, cloud_key, monkeypatch
+):
+    """The connect waits for the whole remove, key and row, then connects anew."""
+    owner = workflow_env.owner
+    current = owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY}).json()["current"]
+    real, answers = comfyui_link_service.unlink, []
+    again = threading.Thread(
+        target=lambda: answers.append(
+            owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+        )
+    )
+
+    def unlink(*args, **kwargs):
+        # The key is gone and the row is not: connect again right here.
+        again.start()
+        again.join(1.0)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(comfyui_link_service, "unlink", unlink)
+    r = owner.delete(f"{API}/comfyui/connections/{current}")
+    again.join(30)
+    assert r.status_code == 200, r.text
+    assert answers[0].status_code == 200, answers[0].text
+    listed = [c["cloud"] for c in _connections(workflow_env)["connections"]]
+    assert listed == [False, True]
+    assert cloud_key.exists()
+
+
+def test_clearing_the_address_as_cloud_is_connected_leaves_no_lone_key(
+    workflow_env, cloud_key, monkeypatch
+):
+    """Connected between the clear's check and its write: still refused."""
+    owner, real, calls = workflow_env.owner, config_routes.apply_user_config_patch, []
+
+    def patched(user, data):
+        result = real(user, data)
+        calls.append(1)
+        if len(calls) == 1:
+            comfy_cloud.store_key(_CLOUD_KEY)
+            connect = threading.Thread(
+                target=comfyui_connections.save,
+                args=(
+                    workflow_env.server,
+                    user.id,
+                    lambda u: bool(comfyui_connections.add_cloud(u)),
+                ),
+            )
+            connect.start()
+            connect.join(10)
+            assert not connect.is_alive()
+        return result
+
+    monkeypatch.setattr(config_routes, "apply_user_config_patch", patched)
+    r = owner.patch(f"{API}/users/me/config", json={"comfyui_url": None})
+    assert r.status_code == 409, r.text
+    assert _current_url(_connections(workflow_env)) == comfy_cloud.URL
+    assert cloud_key.exists()
+
+
+def test_comfy_cloud_is_not_added_by_its_address(workflow_env, cloud_key):
+    for url in (comfy_cloud.URL, "https://cloud.comfy.org:443"):
+        r = workflow_env.owner.post(f"{API}/comfyui/connections", json={"url": url})
+        assert r.status_code == 400, r.text
+        r = workflow_env.owner.patch(
+            f"{API}/users/me/config", json={"comfyui_url": url}
+        )
+        assert r.status_code == 400, r.text
+    assert [c["url"] for c in _connections(workflow_env)["connections"]] == [_THIS_PC]
+
+
+def test_connecting_comfy_cloud_is_for_a_local_owner(
+    workflow_env, cloud_key, forwarded_for, monkeypatch
+):
+    """Both directions: a remote owner and a live READ token store nothing, the
+    same owner from this computer does."""
+    server, owner = workflow_env.server, workflow_env.owner
+    assert_real_route(server.api, "POST", _CLOUD_PATH)
+    assert ROUTE_POLICIES[("POST", _CLOUD_PATH)].policy is AccessPolicy.LOCAL_OWNER_ONLY
+    monkeypatch.setitem(server.auth._server_config, "allow_remote_host_ops", False)
+    read = bearer_client(server, mint_read_token(owner, "comfy cloud check"))
+    assert read.get(f"{API}/pictures").status_code == 200, (
+        "the READ token is dead; its refusal below would prove nothing"
+    )
+    body = {"api_key": _CLOUD_KEY}
+    r = owner.post(_CLOUD_PATH, json=body, headers={"X-Forwarded-For": "8.8.8.8"})
+    assert r.status_code == 403, r.text
+    assert read.post(_CLOUD_PATH, json=body).status_code == 403
+    assert not cloud_key.exists()
+    assert owner.post(_CLOUD_PATH, json=body).status_code == 200
+    assert cloud_key.exists()
 
 
 def test_picking_a_listed_address_spelled_differently_does_not_move_the_current(

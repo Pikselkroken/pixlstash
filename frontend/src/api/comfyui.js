@@ -204,7 +204,7 @@ export async function probeComfyui(url) {
  *
  * @returns {Promise<{connections: Array<{id: string, name: string, url: string,
  *   status: ?("connected"|"offline"), gpu: ?string, vram_mb: ?number,
- *   nodes: ?boolean, link: Object}>, current: ?string}>}
+ *   nodes: ?boolean, cloud: boolean, link: Object}>, current: ?string}>}
  */
 export async function listComfyuiConnections() {
   return unwrap(apiClient.get(comfyUrl("/connections")));
@@ -218,6 +218,20 @@ export async function listComfyuiConnections() {
  */
 export async function addComfyuiConnection({ url, name }) {
   return unwrap(apiClient.post(comfyUrl("/connections"), { url, name }));
+}
+
+/**
+ * Connect Comfy Cloud, or replace its API key: the server checks the key, keeps
+ * it, and runs go there from then on. It never answers with the key. Local
+ * owner only. Rejects 400 when Comfy Cloud refuses the key, 502 when it does
+ * not answer. Answers as `listComfyuiConnections`.
+ *
+ * @param {string} apiKey
+ */
+export async function connectComfyCloud(apiKey) {
+  return unwrap(
+    apiClient.post(comfyUrl("/connections/cloud"), { api_key: apiKey }),
+  );
 }
 
 /**

@@ -51,6 +51,7 @@ from urllib.parse import quote
 import requests
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import comfy_cloud
 from pixlstash.services.comfyui_service import NO_PROXY
 from pixlstash.services.workflow_hash import normalized_filename
 
@@ -423,6 +424,9 @@ def read_listing(
         kept = _listings.get(base_url)
     if kept is not None and not refresh and now - kept.read_at < LISTING_TTL_S:
         return kept
+    if comfy_cloud.is_cloud(base_url):
+        # Its templates are not served to an API key; the shipped copy is used.
+        raise TemplatesUnavailable("Comfy Cloud does not list its templates")
     problems = []
     index = listed = None
     try:

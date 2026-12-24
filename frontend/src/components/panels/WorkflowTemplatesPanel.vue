@@ -39,6 +39,14 @@
               Templates are read from your ComfyUI at
               <span class="wtp-url">{{ store.comfyuiUrl }}</span>
             </p>
+            <p
+              v-else-if="isComfyCloud(store.comfyuiUrl)"
+              class="wtp-link-text"
+              data-testid="wtp-cloud"
+            >
+              Comfy Cloud does not list its templates, so these are the
+              templates PixlStash ships: ComfyUI's own that download files.
+            </p>
             <p v-else class="wtp-link-text" data-testid="wtp-shipped">
               Nothing is answering at
               <span class="wtp-url">{{ store.comfyuiUrl }}</span>, so these are
@@ -265,6 +273,7 @@ import { useFilterStore } from "../../stores/useFilterStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowTemplatesStore } from "../../stores/useWorkflowTemplatesStore";
 import { isReadOnly } from "../../utils/apiClient";
+import { isComfyCloud } from "../../utils/comfyCloud";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -301,7 +310,9 @@ const listed = computed(
 const sourceLabel = computed(() =>
   store.reachable
     ? `Templates from your ComfyUI at ${store.comfyuiUrl}`
-    : `ComfyUI is not answering at ${store.comfyuiUrl}: the templates PixlStash ships`,
+    : isComfyCloud(store.comfyuiUrl)
+      ? "Comfy Cloud does not list its templates: the templates PixlStash ships"
+      : `ComfyUI is not answering at ${store.comfyuiUrl}: the templates PixlStash ships`,
 );
 const gridEl = ref(null);
 const scrollEl = ref(null);

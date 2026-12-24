@@ -40,7 +40,7 @@ const props = defineProps({
   linking: { type: String, default: null },
 });
 
-const emit = defineEmits(["changed", "link"]);
+const emit = defineEmits(["changed", "link", "key"]);
 
 const SCHEME_OPTIONS = [
   { id: "http", label: "http" },
@@ -89,6 +89,7 @@ function hostPort(url) {
 
 function offlineTip(row) {
   const why = row.detail || `Nothing answered at ${hostPort(row.url)}.`;
+  if (row.cloud) return why;
   return `${why} If ComfyUI is running there, start it with --listen, or edit the address.`;
 }
 
@@ -322,11 +323,16 @@ async function unlink(row) {
   focusMore(row.id);
 }
 
+function changeKey(row) {
+  menuOpen[row.id] = false;
+  emit("key", row);
+}
+
 /** Removing costs something only when runs go there or it holds a key. */
 function askRemove(row) {
   menuOpen[row.id] = false;
   removeError.value = "";
-  if (row.isCurrent || row.link.linked) {
+  if (row.isCurrent || row.link.linked || row.cloud) {
     confirmingRemove.value = row.id;
   } else {
     remove(row);
@@ -483,7 +489,11 @@ function onMenuKey(event, row) {
                 }}</span>
               </td>
               <td>
-                <span v-if="row.nodes === true" class="cct-st cct-st--ok"
+                <!-- Comfy Cloud has no PixlStash nodes and needs none. -->
+                <span v-if="row.cloud" class="cct-muted" aria-label="Not needed"
+                  >—</span
+                >
+                <span v-else-if="row.nodes === true" class="cct-st cct-st--ok"
                   ><v-icon size="16" aria-hidden="true">mdi-check-circle</v-icon
                   >Installed</span
                 >
@@ -494,7 +504,14 @@ function onMenuKey(event, row) {
                 <span v-else class="cct-muted" aria-label="Not known">—</span>
               </td>
               <td>
-                <template v-if="row.link.linked">
+                <span
+                  v-if="row.cloud"
+                  class="cct-keyed"
+                  :data-testid="`comfyui-api-key-${row.id}`"
+                  ><v-icon size="16" aria-hidden="true">mdi-key-variant</v-icon
+                  >API key</span
+                >
+                <template v-else-if="row.link.linked">
                   <span class="cct-keyed" :data-testid="`comfyui-linked-${row.id}`"
                     ><v-icon size="16" aria-hidden="true">mdi-key-variant</v-icon
                     >Linked</span
@@ -559,6 +576,18 @@ function onMenuKey(event, row) {
                       <span class="ctx-shortcut">F2</span>
                     </button>
                     <button
+                      v-if="row.cloud"
+                      type="button"
+                      class="ctx-item"
+                      role="menuitem"
+                      data-testid="comfyui-menu-change-key"
+                      @click="changeKey(row)"
+                    >
+                      <v-icon class="ctx-icon" aria-hidden="true">mdi-key-variant</v-icon>
+                      <span class="ctx-label-text">Change API key…</span>
+                    </button>
+                    <button
+                      v-else
                       type="button"
                       class="ctx-item"
                       role="menuitem"
@@ -695,7 +724,11 @@ function onMenuKey(event, row) {
                       Workflows run on it and it is linked.
                     </template>
                     <template v-else-if="row.isCurrent">Workflows run on it.</template>
-                    <template v-else>It is linked.</template>
+                    <template v-else-if="row.link.linked">It is linked.</template>
+                    <template v-if="row.cloud">
+                      Its API key is deleted from PixlStash. It still works
+                      until you delete it in your Comfy account.
+                    </template>
                     <template v-if="row.link.linked">
                       Its key is revoked first, in ComfyUI and here.
                     </template>

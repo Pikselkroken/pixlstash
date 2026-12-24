@@ -1329,6 +1329,8 @@ The ComfyUI servers workflows run on, on the ComfyUI tab. Props: `open`, `first`
 
 **With connections saved** (#2194), a *Connections* label with *Add connection* (`NewComfyuiConnectionDialog` from `components/panels/`, mounted only while open), a hint, `ComfyuiConnectionsTable.vue`, and one shared *Link keys* info notice: each linked ComfyUI has its own key, bound to its address, covering the open library, unable to delete, change settings or make tokens; switching Run on never touches one; they are listed under Account › API Tokens. The section owns the list (`GET /comfyui/connections`, read on open and after every change a row reports with a null body) and the Link dialog, which it opens on the row the table names (`link`) and closes back to that row's ⋯. Removing the last connection goes back to Looking and emits `update:comfyui-configured(false)`. There is no Access block, *Check again* or *Disconnect* any more: the table's Test, Link column and Remove do those per row, and *Use in every library* lives in the Link dialog's last step and under Account › API Tokens.
 
+**Comfy Cloud** (`ConnectComfyCloudDialog.vue`, `components/panels/`) is one key field and a link to where the key is made. *Connect Comfy Cloud* sits beside *Add connection*, and under the Found and Address cards, until it is connected. The dialog moves `filterStore.comfyuiUrl` itself, because the server has switched already. The table emits `key(row)` for *Change API key…*, which opens the same dialog with `replace`. Its row shows — under Nodes and *API key* under Link, has no Edit address, Link or Unlink, and always confirms Remove, which says the key is deleted.
+
 **The upstream program** (#2521, `SettingsUpstream.vue`): the Address card ends in a "Don't have ComfyUI yet?" strip (maker, licence, what it is, *Get ComfyUI*); with connections saved, the section header's action slot holds a compact link instead. Found shows neither, nor does Address reached by *Use another address*: the person already has it.
 
 #### `ComfyuiConnectionsTable.vue`
@@ -8059,7 +8061,10 @@ the library sidebar docked, both still draw at full width.
   is: `filterStore.comfyuiUrl` follows, and with it the templates and where
   Run… submits. *New ComfyUI connection…* opens `NewComfyuiConnectionDialog`
   (address, optional name; `POST /comfyui/connections`), which adds without
-  switching; *ComfyUI settings…* opens Settings › ComfyUI, which edits the
+  switching; *Connect Comfy Cloud…*, until it is connected, opens
+  `ConnectComfyCloudDialog`, which does switch: Comfy Cloud is then a row like
+  any other. While it is current `canOpenComfyui` is false, so nothing offers
+  Open in ComfyUI. *ComfyUI settings…* opens Settings › ComfyUI, which edits the
   current connection, and whose Disconnect removes it and shows the one that
   takes over when another is saved. A new address re-reads the templates
   with `refresh` (not the config's first read, which only names the address

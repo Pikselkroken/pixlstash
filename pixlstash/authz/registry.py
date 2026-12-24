@@ -1900,6 +1900,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Saves an address the owner names for this server to fetch once chosen; the same reach comfyui_url already has; owner only",
     ),
+    ("POST", "/api/v1/comfyui/connections/cloud"): RoutePolicy(
+        _LOCAL,
+        justification="Stores the owner's Comfy Cloud API key on this machine, where every later run spends that account's credits; no route reads it back; a local owner only, like POST /comfyui/link (§16.3)",
+    ),
     ("PATCH", "/api/v1/comfyui/connections/{connection_id}"): RoutePolicy(
         _LOCAL,
         justification="Renames a ComfyUI connection or moves it, and moving a linked one revokes its key and has this server write into that ComfyUI's settings on its own network; a local owner only, like DELETE /comfyui/link (§16.3, #2194)",

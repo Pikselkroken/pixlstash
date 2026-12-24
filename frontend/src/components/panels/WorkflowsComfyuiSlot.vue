@@ -100,6 +100,17 @@
         <span class="ctx-icon" aria-hidden="true"></span>
         <span class="ctx-label-text">New ComfyUI connection…</span>
       </button>
+      <button
+        v-if="!hasCloud"
+        type="button"
+        class="ctx-item"
+        role="menuitem"
+        data-testid="workflows-comfyui-connect-cloud"
+        @click="connectCloud"
+      >
+        <span class="ctx-icon" aria-hidden="true"></span>
+        <span class="ctx-label-text">Connect Comfy Cloud…</span>
+      </button>
       <button type="button" class="ctx-item" role="menuitem" @click="settings">
         <span class="ctx-icon" aria-hidden="true"></span>
         <span class="ctx-label-text">ComfyUI settings…</span>
@@ -113,17 +124,25 @@
     @close="closeDialog"
     @added="added"
   />
+  <ConnectComfyCloudDialog
+    v-if="connectingCloud"
+    open
+    @close="closeDialog"
+    @connected="added"
+  />
 </template>
 
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { VIcon, VMenu } from "vuetify/components";
 import ComfyuiIcon from "../widgets/ComfyuiIcon.vue";
+import ConnectComfyCloudDialog from "./ConnectComfyCloudDialog.vue";
 import NewComfyuiConnectionDialog from "./NewComfyuiConnectionDialog.vue";
 import { listComfyuiConnections, probeComfyui } from "../../api/comfyui";
 import { patchUserConfig } from "../../api/config";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { errorMessage } from "../../utils/apiError";
+import { isComfyCloud } from "../../utils/comfyCloud";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { withRef } from "../../utils/withRef.js";
 
@@ -132,6 +151,7 @@ const emit = defineEmits(["open-settings"]);
 const filterStore = useFilterStore();
 const open = ref(false);
 const adding = ref(false);
+const connectingCloud = ref(false);
 // The slot button, set through `withRef` beside the menu's own activator ref.
 let trigger = null;
 const pickError = ref("");
@@ -203,6 +223,8 @@ const rows = computed(() => {
   return listed;
 });
 
+const hasCloud = computed(() => rows.value.some((row) => isComfyCloud(row.url)));
+
 const instance = computed(() => {
   const row = rows.value.find((r) => r.current) || { state: "checking" };
   return { ...row, status: STATUS[row.state] };
@@ -269,10 +291,16 @@ function newConnection() {
   adding.value = true;
 }
 
+function connectCloud() {
+  open.value = false;
+  connectingCloud.value = true;
+}
+
 // Opened from a menu item that is gone by the time it closes, so focus goes
 // back to the slot rather than to the page.
 async function closeDialog() {
   adding.value = false;
+  connectingCloud.value = false;
   await nextTick();
   trigger?.focus();
 }

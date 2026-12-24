@@ -18,6 +18,7 @@ import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
 import FieldLabel from "../widgets/FieldLabel.vue";
 import Segmented from "../widgets/Segmented.vue";
+import ConnectComfyCloudDialog from "../panels/ConnectComfyCloudDialog.vue";
 import NewComfyuiConnectionDialog from "../panels/NewComfyuiConnectionDialog.vue";
 import ComfyuiConnectionsTable from "./ComfyuiConnectionsTable.vue";
 import ComfyuiLinkDialog from "./ComfyuiLinkDialog.vue";
@@ -61,6 +62,9 @@ const formError = ref("");
 
 const adding = ref(false);
 const addButton = ref(null);
+const connectingCloud = ref(false);
+// The Comfy Cloud row whose API key is being replaced.
+const replacingKey = ref(null);
 // The row the Link dialog is open on: `{id, name, url}`.
 const linking = ref(null);
 
@@ -200,6 +204,23 @@ async function added(body) {
   await closeAdd();
 }
 
+// Connecting Comfy Cloud removes the button that opened this, so focus goes to
+// the row's ⋯ when there is one.
+async function closeCloud() {
+  const row = replacingKey.value || connections.value.find((c) => c.cloud);
+  connectingCloud.value = false;
+  replacingKey.value = null;
+  await nextTick();
+  if (row) table.value?.focusMore(row.id);
+  else addButton.value?.focus();
+}
+
+async function cloudConnected(body) {
+  show(body);
+  emit("update:comfyui-configured", true);
+  await closeCloud();
+}
+
 // Linking a row removes its Link button, so focus goes to the row's ⋯.
 async function closeLinkDialog() {
   const id = linking.value?.id;
@@ -235,16 +256,28 @@ watch(
     <template v-if="state === 'table'">
       <div class="cf-head">
         <span class="section-label">Connections</span>
-        <AppButton
-          ref="addButton"
-          variant="outline"
-          size="sm"
-          icon-left="plus"
-          data-testid="comfyui-add-connection"
-          @click="adding = true"
-        >
-          Add connection
-        </AppButton>
+        <div class="cf-row">
+          <AppButton
+            v-if="!connections.some((c) => c.cloud)"
+            variant="outline"
+            size="sm"
+            icon-left="cloud-outline"
+            data-testid="comfyui-add-cloud"
+            @click="connectingCloud = true"
+          >
+            Connect Comfy Cloud
+          </AppButton>
+          <AppButton
+            ref="addButton"
+            variant="outline"
+            size="sm"
+            icon-left="plus"
+            data-testid="comfyui-add-connection"
+            @click="adding = true"
+          >
+            Add connection
+          </AppButton>
+        </div>
       </div>
       <ComfyuiConnectionsTable
         ref="table"
@@ -253,6 +286,7 @@ watch(
         :linking="linking?.id || null"
         @changed="changed"
         @link="linking = $event"
+        @key="replacingKey = $event"
       />
       <span class="section-label cf-keys-label">Link keys</span>
       <div class="cf-keys" data-testid="comfyui-link-keys-note">
@@ -389,6 +423,24 @@ watch(
         <SettingsUpstream v-if="!foundUrl" program="comfyui" />
       </template>
 
+      <!-- No ComfyUI of one's own is needed for it. -->
+      <div
+        v-if="state === 'found' || state === 'address'"
+        class="cf-row cf-small"
+      >
+        <span class="cf-muted">No ComfyUI on your own computers?</span>
+        <AppButton
+          variant="ghost"
+          size="sm"
+          icon-left="cloud-outline"
+          :disabled="busy"
+          data-testid="comfyui-connect-cloud"
+          @click="connectingCloud = true"
+        >
+          Connect Comfy Cloud
+        </AppButton>
+      </div>
+
       <p v-if="actionError" class="cf-error" role="alert">
         <v-icon size="16" class="cf-error__icon">mdi-alert-rhombus-outline</v-icon>
         <span>{{ actionError }}</span>
@@ -406,6 +458,13 @@ watch(
       open
       @close="closeAdd"
       @added="added"
+    />
+    <ConnectComfyCloudDialog
+      v-if="connectingCloud || replacingKey"
+      open
+      :replace="Boolean(replacingKey)"
+      @close="closeCloud"
+      @connected="cloudConnected"
     />
   </SettingsSection>
 </template>
