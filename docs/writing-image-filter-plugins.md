@@ -152,8 +152,18 @@ def run(self, images, parameters=None, progress_callback=None,
 ```
 
 - `images` are PIL images, already EXIF-oriented (`ImageOps.exif_transpose`) and
-  **converted to RGB** — there is no alpha channel on the way in, whatever the source
-  file had.
+  **converted to RGB** by default — there is no alpha channel on the way in, whatever
+  the source file had, and the output of a transparent picture is opaque. Set the
+  class attribute `transparency` to keep it:
+  - `transparency = "restore"`: `images` are still RGB, and PixlStash puts the
+    source's alpha back on each output of the input's size. Use it for a filter that
+    changes colours and never moves a pixel (Brightness, Blur, Colour filter).
+  - `transparency = "rgba"`: a picture with transparency comes in `RGBA`, and the
+    plugin must return it with the alpha moved the way it moved the pixels. Use it for
+    a plugin that moves pixels (Crop, Scaling, Rotate). Opaque pictures still come in
+    RGB.
+
+  Any other value is a load error.
 - **The returned list must be the same length as `images`, in the same order.** A
   mismatch raises and the whole run fails, so on a per-image failure append a fallback
   (usually `image.copy()`) and report the error rather than dropping the entry.

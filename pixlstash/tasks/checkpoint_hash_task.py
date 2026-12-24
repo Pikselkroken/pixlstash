@@ -29,7 +29,8 @@ if it was in an ``adapter_stack`` that leaves the same hole Forget and Delete
 leave, so the merge calls
 :func:`~pixlstash.services.stack_detector.repair_stacks` for it. The stack is
 not inherited by the survivor: that row may be in a run of its own, and a model
-belongs to one.
+belongs to one. An import may be filling that stack, so a merge waits for
+:data:`~pixlstash.services.model_mover.SHELF_IO_LOCK` first.
 """
 
 from __future__ import annotations
@@ -40,12 +41,16 @@ from datetime import datetime, timezone
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.services.stack_detector import repair_stacks
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.known_base_models import rank
 from pixlstash.utils.path_utils import open_unchanged
 
 logger = get_logger(__name__)
+
+# How often a merge waiting for the shelf checks whether it was cancelled.
+_CANCEL_CHECK_S = 1.0
 
 
 class CheckpointHashTask(BaseTask):
@@ -96,7 +101,10 @@ class CheckpointHashTask(BaseTask):
                 )
                 deferred.append(checkpoint_id)
                 continue
-            if self._store(checkpoint_id, path, digest, size, deferred):
+            outcome = self._store(checkpoint_id, path, digest, size, deferred)
+            if outcome is None:
+                break
+            if outcome:
                 merged += 1
             else:
                 hashed += 1
@@ -109,33 +117,67 @@ class CheckpointHashTask(BaseTask):
         digest: str,
         size: int,
         deferred: list[int],
-    ) -> bool:
+    ) -> bool | None:
         """Write the digest, merging instead of raising when it is already taken.
 
         Returns:
-            True when the write collided and the two rows were merged.
+            True when the write collided and the two rows were merged, None when
+            the task was cancelled while the merge waited for the shelf.
         """
         hashed_at = datetime.now(timezone.utc).isoformat()
         with self._hub.transaction() as conn:
-            try:
-                conn.execute(
-                    "UPDATE model SET sha256 = ?, hashed_at = ?, file_size = ? "
-                    "WHERE id = ?",
-                    (digest, hashed_at, size, checkpoint_id),
-                )
+            if self._write_digest(conn, checkpoint_id, digest, hashed_at, size):
                 return False
-            except sqlite3.IntegrityError:
-                # The only UNIQUE column here is sha256, so this is the
-                # two-paths-one-file case. SQLite rolls back the statement, not
-                # the transaction, so the merge below runs in the same one.
+        logger.info(
+            "Checkpoint %s at %s hashes to %s, which is already registered. "
+            "Merging the two rows.",
+            checkpoint_id,
+            path,
+            digest,
+        )
+        # Outside the transaction above: an import holds the slot while it
+        # writes to the hub, so waiting for it inside one would block both.
+        while not SHELF_IO_LOCK.acquire(timeout=_CANCEL_CHECK_S):
+            if self._cancel_event.is_set():
                 logger.info(
-                    "Checkpoint %s at %s hashes to %s, which is already "
-                    "registered. Merging the two rows.",
+                    "Checkpoint %s was not merged: the task was cancelled while "
+                    "a move or an import held the shelf. The row keeps sha256 "
+                    "NULL and is hashed again later.",
                     checkpoint_id,
-                    path,
-                    digest,
                 )
-            return self._merge(conn, checkpoint_id, digest, hashed_at, size, deferred)
+                return None
+        try:
+            with self._hub.transaction() as conn:
+                # Tried again first: the other row may have gone in the wait.
+                if self._write_digest(conn, checkpoint_id, digest, hashed_at, size):
+                    return False
+                return self._merge(
+                    conn, checkpoint_id, digest, hashed_at, size, deferred
+                )
+        finally:
+            SHELF_IO_LOCK.release()
+
+    @staticmethod
+    def _write_digest(
+        conn: sqlite3.Connection,
+        checkpoint_id: int,
+        digest: str,
+        hashed_at: str,
+        size: int,
+    ) -> bool:
+        """Store the digest, or return False when another row already has it."""
+        try:
+            conn.execute(
+                "UPDATE model SET sha256 = ?, hashed_at = ?, file_size = ? "
+                "WHERE id = ?",
+                (digest, hashed_at, size, checkpoint_id),
+            )
+        except sqlite3.IntegrityError:
+            # The only UNIQUE column here is sha256, so this is the
+            # two-paths-one-file case. SQLite rolls back the statement, not
+            # the transaction.
+            return False
+        return True
 
     @staticmethod
     def _merge(
