@@ -2184,6 +2184,13 @@ async function runPluginWithParameters(
         { key: `plugin-run-duplicate:${pluginName}` },
       );
     }
+    // A run that worked but left something out, such as a video's sound. The
+    // server sends each sentence once per run; the key coalesces a repeat run.
+    for (const notice of Array.isArray(res?.notices) ? res.notices : []) {
+      const text = String(notice?.message || "").trim();
+      if (!text) continue;
+      noticeStore.info(text, { key: `plugin-run-notice:${pluginName}:${text}` });
+    }
     if (createdIds.length) {
       const newIds = createdIds
         .map((id) => getPictureId(id))
