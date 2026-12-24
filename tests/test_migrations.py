@@ -3264,14 +3264,14 @@ def test_0172_brings_a_saved_freckle_rule_to_the_one_without_nose_rules():
     assert rows == {name: text for name, (_, text) in kept.items()}
 
 
-# 0173 hands back the fixture's pictures, none of which was ever scanned.
+# 0174 hands back the fixture's pictures, none of which was ever scanned.
 _VALUES_RESET_AFTER_0156 |= {
     ("picture", "comfyui_models"),
     ("picture", "workflow_hash_version"),
 }
 
 
-def test_0173_hands_back_a_filed_picture_whose_generation_columns_are_empty():
+def test_0174_hands_back_a_filed_picture_whose_generation_columns_are_empty():
     """An A1111 picture was filed on its recipe with no prompt, model or LoRA
     stored. It is re-offered. One with any of the three stored, and one filed
     on no recipe, keep both markers."""
@@ -3309,7 +3309,7 @@ def test_0173_hands_back_a_filed_picture_whose_generation_columns_are_empty():
             )
             insert_minimal_row(conn, "picture", file_path="photo.jpg", **scanned)
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0172_update_saved_freckle_rules'"
+                "UPDATE alembic_version SET version_num = '0173_rescore_text_where_it_scored_zero'"
             )
             conn.commit()
 
@@ -3332,10 +3332,10 @@ def test_0173_hands_back_a_filed_picture_whose_generation_columns_are_empty():
         }
 
 
-def test_0173_hands_back_a_never_scanned_picture_whose_columns_are_empty():
+def test_0174_hands_back_a_never_scanned_picture_whose_columns_are_empty():
     """A picture checked once without a hub has empty generation columns and
     no scan marker. With a hub, the scan skips columns that are not NULL, so
-    its models and prompt were never read; 0173 clears them. A picture scanned
+    its models and prompt were never read; 0174 clears them. A picture scanned
     on no recipe, such as a photo, keeps both markers."""
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
@@ -3368,7 +3368,7 @@ def test_0173_hands_back_a_never_scanned_picture_whose_columns_are_empty():
                 **empty,
             )
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0172_update_saved_freckle_rules'"
+                "UPDATE alembic_version SET version_num = '0173_rescore_text_where_it_scored_zero'"
             )
             conn.commit()
 

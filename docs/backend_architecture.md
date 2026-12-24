@@ -5227,7 +5227,7 @@ once, as a ComfyUI graph lists each loader's), the LoRA names and the prompt
 with its `<lora:…>` tags taken out (`a1111_recipe.readable_prompt`). Before
 this, both read ComfyUI only, so an A1111 picture had no Model row in Info, was
 in no model or LoRA filter, and its prompt never reached the text embedding
-search reads. Migration `0173` hands back the pictures with all three columns
+search reads. Migration `0174` hands back the pictures with all three columns
 empty that are filed on a recipe or were never scanned
 (`workflow_hash_version IS NULL`: checked once with no hub, and the scan with a
 hub fills only NULL columns, so it kept the empty values), clearing
