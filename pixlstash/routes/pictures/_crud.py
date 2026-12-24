@@ -1391,9 +1391,8 @@ def register_routes(router, server):
                 ),
             )
 
-        logger.debug(
-            f"Updating picture id={id} with params: {params} and json_body: {json_body}"
-        )
+        # Names only: a value can be the owner's description text.
+        logger.debug("Updating picture id=%s, fields: %s", id, sorted(params))
         updated = False
         edited_tags: set[str] = set()
         updated_fields = {}
