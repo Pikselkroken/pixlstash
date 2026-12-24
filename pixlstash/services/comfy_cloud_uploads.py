@@ -7,8 +7,12 @@ there without the API key, and Cloud is told to take it in. After that
 ``comfy_cloud.own_models`` lists it, and a run loads it by name.
 
 **The request names a digest, never a path**: the file is looked up on the
-shelf. The bytes are digested as they are sent, and an upload whose bytes are
-not the shelf's is never completed, so it is not added to the library.
+shelf, and none of it leaves until the open file has that digest. It is digested
+again as it is sent, and an upload that was written to meanwhile is never
+completed, so it is not added to the library.
+
+**An upload is one account's.** It keeps the key it started with, and
+:func:`stop_uploads` ends it when that key is replaced or deleted.
 
 One thread per upload, followed in memory, as ``services/model_downloads``
 follows a download. :func:`live_uploads` is ``uploads`` on
@@ -27,11 +31,12 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfy_cloud
-from pixlstash.services.model_folder_scanner import FILE_ADAPTER, FILE_UNKNOWN
+from pixlstash.services.model_folder_scanner import FILE_ADAPTER
 from pixlstash.services.model_shelf_service import (
     fetch_locations,
     fetch_model_by_hash,
 )
+from pixlstash.utils.path_utils import path_is_within
 
 logger = get_logger(__name__)
 
@@ -48,6 +53,12 @@ FINISHED_KEEP_SECONDS = 30
 
 _uploads: dict[str, dict] = {}
 _lock = threading.Lock()
+
+
+_CHANGED = (
+    "The file has changed since PixlStash last read it, so it was not added to "
+    "Comfy Cloud."
+)
 
 
 class UploadRefused(ValueError):
@@ -92,7 +103,7 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
     row = fetch_model_by_hash(hub, sha256)
     if row is None:
         raise UploadRefused("That LoRA is not on this PixlStash's shelf.", 404)
-    if row["file_kind"] not in {FILE_ADAPTER, FILE_UNKNOWN}:
+    if row["file_kind"] != FILE_ADAPTER:
         raise UploadRefused("Only a LoRA can be uploaded to Comfy Cloud.")
     name = os.path.basename(row["filename"] or "")
     if not name.lower().endswith(SUFFIX):
@@ -102,9 +113,32 @@ def _shelf_file(hub: HubDatabase, sha256: str) -> tuple[str, str]:
     model_id = int(row["id"])
     for copy in fetch_locations(hub, model_id).get(model_id, []):
         path = os.path.join(copy["folder_path"], copy["relpath"])
-        if copy["state"] == "present" and os.path.isfile(path):
+        if copy["state"] != "present":
+            continue
+        if not path_is_within(path, copy["folder_path"]):
+            logger.error(
+                "Not uploading %r: it is outside its model folder %r.",
+                copy["relpath"],
+                copy["folder_path"],
+            )
+            continue
+        if os.path.isfile(path):
             return path, name
     raise UploadRefused("No copy of that LoRA can be read right now.", 409)
+
+
+def _check_file(handle, entry: dict) -> None:
+    """Read *handle* through and back to its start; ValueError unless it is the
+    shelf's file."""
+    digest, size = hashlib.sha256(), 0
+    while chunk := handle.read(1024 * 1024):
+        if entry["_cancel"].is_set():
+            raise _Cancelled()
+        digest.update(chunk)
+        size += len(chunk)
+    if size != entry["total"] or digest.hexdigest() != entry["sha256"]:
+        raise ValueError(_CHANGED)
+    handle.seek(0)
 
 
 def start_upload(
@@ -121,8 +155,6 @@ def start_upload(
         UploadRefused: Nothing was sent; ``status_code`` says why.
     """
     digest = sha256.strip().lower()
-    if comfy_cloud.read_key() is None:
-        raise UploadRefused("Comfy Cloud is not connected.", 409)
     path, name = _shelf_file(hub, digest)
     entry = {
         "id": uuid.uuid4().hex,
@@ -136,7 +168,11 @@ def start_upload(
         "_path": path,
         "_cancel": threading.Event(),
     }
-    with _lock:
+    # With the key held still, so one replaced now finds this upload to stop.
+    with comfy_cloud.changing, _lock:
+        entry["_key"] = comfy_cloud.read_key()
+        if entry["_key"] is None:
+            raise UploadRefused("Comfy Cloud is not connected.", 409)
         # By name as well: a run finds the file by it, so two LoRAs of one name
         # on their way together would leave which one it loads to chance.
         if any(
@@ -163,39 +199,52 @@ def start_upload(
     return _public(entry)
 
 
-def _end(entry: dict, status: str, error: Optional[str] = None) -> None:
-    with _lock:
+def _end_locked(entry: dict, status: str, error: Optional[str] = None) -> None:
+    """End *entry* once: a cancel ends it at once, and its thread, which may
+    still wait on Cloud, has nothing more to say. Call with the lock held."""
+    if entry["status"] == STATUS_RUNNING:
         entry["status"] = status
         entry["error"] = error
         entry["ended_at"] = time.monotonic()
+
+
+def _end(entry: dict, status: str, error: Optional[str] = None) -> None:
+    with _lock:
+        _end_locked(entry, status, error)
 
 
 def _run(entry: dict, on_arrived: Optional[Callable[[], None]]) -> None:
     path = entry["_path"]
     try:
         with open(path, "rb") as handle:
+            _check_file(handle, entry)
             reader = _Reader(handle, entry)
             upload_id = comfy_cloud.send_model(
-                entry["file"], entry["total"], LORA_FOLDER, reader
+                entry["file"], entry["total"], LORA_FOLDER, reader, entry["_key"]
             )
         if reader.digest.hexdigest() != entry["sha256"]:
-            raise ValueError(
-                "the file has changed since PixlStash last read it, so it was "
-                "not added to Comfy Cloud"
-            )
+            raise ValueError(_CHANGED)
         # The last moment a cancel can win: from here Cloud may take it in.
         with _lock:
             if entry["_cancel"].is_set():
                 raise _Cancelled()
             entry["_committed"] = True
-        comfy_cloud.take_in_model(upload_id, entry["file"], LORA_FOLDER)
+        comfy_cloud.take_in_model(
+            upload_id,
+            entry["file"],
+            LORA_FOLDER,
+            entry["_key"],
+            entry["_cancel"].is_set,
+        )
     except _Cancelled:
         logger.info("Upload of %s to Comfy Cloud cancelled.", path)
         _end(entry, STATUS_CANCELLED)
         return
     except (OSError, ValueError, comfy_cloud.CloudRefused) as exc:
         logger.warning("Upload of %s to Comfy Cloud failed: %s", path, exc)
-        _end(entry, STATUS_FAILED, str(exc))
+        # An OSError's own text has the path in it.
+        why = exc.strerror if isinstance(exc, OSError) else str(exc)
+        _end(entry, STATUS_FAILED, why or "The file could not be read.")
         return
     except Exception:
         # A thread's last stop: the entry would otherwise read "running" for ever.
@@ -212,17 +261,38 @@ def _run(entry: dict, on_arrived: Optional[Callable[[], None]]) -> None:
 
 
 def cancel_upload(upload_id: str) -> bool:
-    """Ask a running upload to stop. False when none is, or Cloud has the file."""
+    """Stop a running upload; False when none is. It ends here and now, even
+    where its thread still waits on Cloud."""
     with _lock:
         entry = _uploads.get(upload_id)
-        if (
-            entry is None
-            or entry["status"] != STATUS_RUNNING
-            or entry.get("_committed")
-        ):
+        if entry is None or entry["status"] != STATUS_RUNNING:
             return False
         entry["_cancel"].set()
+        if entry.get("_committed"):
+            _end_locked(
+                entry,
+                STATUS_FAILED,
+                "You cancelled it after the whole file was sent, so Comfy Cloud "
+                "may still add it to your models.",
+            )
+        else:
+            _end_locked(entry, STATUS_CANCELLED)
     return True
+
+
+def stop_uploads(key: Optional[str]) -> None:
+    """End every running upload that did not start with *key*, the one stored
+    now (None once it is deleted). Call with ``comfy_cloud.changing`` held."""
+    with _lock:
+        for entry in _uploads.values():
+            if entry["status"] == STATUS_RUNNING and entry["_key"] != key:
+                entry["_cancel"].set()
+                _end_locked(
+                    entry,
+                    STATUS_FAILED,
+                    "Comfy Cloud was disconnected, or its API key changed, "
+                    "before the file was added.",
+                )
 
 
 def live_uploads() -> list[dict]:

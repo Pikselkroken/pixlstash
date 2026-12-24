@@ -585,6 +585,7 @@ def lora(cloud, tmp_path, monkeypatch):
         comfy_cloud_uploads, "_shelf_file", lambda _hub, _sha: (str(path), path.name)
     )
     monkeypatch.setattr(comfy_cloud_uploads, "_uploads", {})
+    monkeypatch.setattr(comfy_cloud, "POLL_S", 0.01)
     cloud.answers[("POST", "/api/assets/uploads")] = (
         200,
         {
@@ -608,12 +609,15 @@ def lora(cloud, tmp_path, monkeypatch):
 
 
 def _ended(upload):
+    """The entry once its thread is through, which a cancel does not wait for."""
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         now = next(
             u for u in comfy_cloud_uploads.live_uploads() if u["id"] == upload["id"]
         )
-        if now["status"] != "running":
+        if now["status"] != "running" and not any(
+            t.name.endswith(upload["id"][:8]) for t in threading.enumerate()
+        ):
             return now
         time.sleep(0.01)
     raise AssertionError(f"still running: {now}")
@@ -652,11 +656,164 @@ def test_a_shelf_lora_is_sent_to_the_owners_cloud_models(cloud, lora):
 
 
 def test_a_file_that_is_not_the_shelfs_any_more_is_not_added(cloud, lora):
+    """None of it leaves the computer."""
     lora.write_bytes(LORA[:-1] + b"!")
     ended = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
     assert ended["status"] == "failed"
     assert "changed" in ended["error"]
+    assert not cloud.asked and not cloud.storage.asked
+
+
+def test_a_file_written_to_as_it_is_sent_is_not_added(cloud, lora, monkeypatch):
+    real = comfy_cloud.send_model
+
+    def rewritten(*args):
+        lora.write_bytes(b"!" * len(LORA))
+        return real(*args)
+
+    monkeypatch.setattr(comfy_cloud, "send_model", rewritten)
+    ended = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
+    assert ended["status"] == "failed" and "changed" in ended["error"]
     assert not _asked(cloud, "/api/assets/uploads/up-1/complete")
+
+
+def test_a_file_that_cannot_be_opened_is_told_without_its_path(cloud, lora):
+    lora.unlink()
+    lora.mkdir()
+    ended = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
+    assert ended["status"] == "failed" and ended["error"]
+    assert str(lora.parent) not in ended["error"]
+
+
+@pytest.mark.parametrize(
+    "relpath, sent", [("a.safetensors", 1), ("../b.safetensors", 0)]
+)
+def test_only_a_file_inside_its_model_folder_is_the_shelfs(
+    tmp_path, monkeypatch, relpath, sent
+):
+    folder = tmp_path / "models"
+    folder.mkdir()
+    (folder / relpath).write_bytes(LORA)
+    row = {"id": 1, "file_kind": "adapter", "filename": "a.safetensors"}
+    copy = {"folder_path": str(folder), "relpath": relpath, "state": "present"}
+    monkeypatch.setattr(comfy_cloud_uploads, "fetch_model_by_hash", lambda *_a: row)
+    monkeypatch.setattr(comfy_cloud_uploads, "fetch_locations", lambda *_a: {1: [copy]})
+    if sent:
+        assert comfy_cloud_uploads._shelf_file(None, LORA_SHA)[1] == "a.safetensors"
+    else:
+        with pytest.raises(comfy_cloud_uploads.UploadRefused):
+            comfy_cloud_uploads._shelf_file(None, LORA_SHA)
+    # Nor one the shelf has not told is a LoRA.
+    row["file_kind"] = "unknown"
+    with pytest.raises(comfy_cloud_uploads.UploadRefused, match="Only a LoRA"):
+        comfy_cloud_uploads._shelf_file(None, LORA_SHA)
+
+
+@pytest.mark.parametrize("after", ["send_model", "take_in_model"])
+@pytest.mark.parametrize("now", [None, "test-another-account"])
+def test_an_upload_ends_with_the_key_it_started_with(
+    cloud, lora, monkeypatch, after, now
+):
+    """Disconnected or another account, before the bytes go or once they went."""
+    real = getattr(comfy_cloud, after)
+
+    def changed(*args):
+        comfy_cloud.store_key(now) if now else comfy_cloud.forget_key()
+        with comfy_cloud.changing:
+            comfy_cloud_uploads.stop_uploads(now)
+        # At once, whatever its thread waits for.
+        [upload] = comfy_cloud_uploads.live_uploads()
+        assert upload["status"] == "failed" and "disconnected" in upload["error"]
+        return real(*args)
+
+    monkeypatch.setattr(comfy_cloud, after, changed)
+    ended = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
+    assert ended["status"] == "failed" and "disconnected" in ended["error"]
+    if after == "send_model":
+        assert not any(a.body for a in cloud.storage.asked)
+    # No request went out with the other account's key.
+    assert {a.headers["x-api-key"] for a in cloud.asked} <= {KEY}
+
+
+def test_an_upload_goes_on_when_the_same_key_is_stored_again(cloud, lora, monkeypatch):
+    real = comfy_cloud.send_model
+    monkeypatch.setattr(
+        comfy_cloud,
+        "send_model",
+        lambda *args: comfy_cloud_uploads.stop_uploads(KEY) or real(*args),
+    )
+    assert _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))["status"] == "done"
+
+
+def test_a_file_cloud_never_adds_is_not_waited_for_for_ever(cloud, lora, monkeypatch):
+    cloud.answers[("GET", "/api/tasks/t-1")] = (200, {"status": "running"})
+    monkeypatch.setattr(comfy_cloud, "TASK_LIMIT_S", 0.2)
+    ended = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
+    assert ended["status"] == "failed" and "may still" in ended["error"]
+
+
+def test_a_cancel_while_cloud_adds_the_file_says_it_may_still(cloud, lora, monkeypatch):
+    real = comfy_cloud.take_in_model
+
+    def cancelled(*args):
+        [running] = comfy_cloud_uploads.live_uploads()
+        assert comfy_cloud_uploads.cancel_upload(running["id"])
+        return real(*args)
+
+    monkeypatch.setattr(comfy_cloud, "take_in_model", cancelled)
+    ended = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
+    assert ended["status"] == "failed" and "may still" in ended["error"]
+
+
+@pytest.mark.parametrize("limit", [("MAX_MODEL_PAGES", 3), ("OWN_MODELS_S", -1)])
+def test_a_list_of_models_without_an_end_is_refused(cloud, monkeypatch, limit):
+    monkeypatch.setattr(comfy_cloud, *limit)
+    page = {"assets": [{"name": "a", "tags": ["models"]}], "has_more": True}
+    for offset in range(5):
+        cloud.answers[("GET", f"{_OWN}{offset}")] = (200, page)
+    with pytest.raises(RuntimeError, match="no end"):
+        comfy_cloud.own_models()
+    assert len(cloud.asked) <= 3
+
+
+def test_storage_gets_only_the_headers_a_signed_address_asks_for(cloud, lora):
+    answer = cloud.answers[("POST", "/api/assets/uploads")][1]
+    answer["headers"] = {
+        "x-goog-test": "yes",
+        "Content-Type": "application/octet-stream",
+        "Host": "internal",
+        "Transfer-Encoding": "chunked",
+        "X-API-Key": "test-planted",
+    }
+    assert _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))["status"] == "done"
+    [put] = cloud.storage.asked
+    assert put.headers["x-goog-test"] == "yes"
+    assert put.headers["content-type"] == "application/octet-stream"
+    assert put.headers["host"] != "internal"
+    assert "transfer-encoding" not in put.headers
+    assert "x-api-key" not in put.headers
+
+
+def test_an_id_with_the_key_in_it_is_not_used(cloud, lora, caplog):
+    cloud.answers[("POST", "/api/assets/uploads")][1]["upload_id"] = KEY
+    assert (
+        _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))["status"] == "failed"
+    )
+    assert not cloud.storage.asked
+    assert KEY not in caplog.text
+
+
+def test_a_reason_is_shown_without_an_address_or_a_broken_character(cloud, lora):
+    cloud.answers[("GET", "/api/tasks/t-1")] = (
+        200,
+        {
+            "status": "failed",
+            "error_message": "no \ud800 at https://example.com/x?sig=placeholder-1 now",
+        },
+    )
+    ended = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
+    assert "at (address) now" in ended["error"], ended
+    ended["error"].encode("utf-8")
 
 
 def test_a_cancelled_upload_is_not_added(cloud, lora, monkeypatch):
@@ -671,10 +828,26 @@ def test_a_cancelled_upload_is_not_added(cloud, lora, monkeypatch):
 
     monkeypatch.setattr(comfy_cloud, "send_model", cancelled)
     upload = comfy_cloud_uploads.start_upload(None, LORA_SHA)
-    assert _ended(upload)["status"] == "cancelled"
+    ended = _ended(upload)
+    assert (ended["status"], ended["sent"]) == ("cancelled", 0)
     assert not _asked(cloud, "/api/assets/uploads/up-1/complete")
     assert not comfy_cloud_uploads.cancel_upload(upload["id"])
     assert comfy_cloud_uploads.running_upload("mine.safetensors") is None
+
+
+def test_an_upload_cancelled_after_its_last_byte_is_not_added(cloud, lora, monkeypatch):
+    real = comfy_cloud.send_model
+
+    def cancelled(*args):
+        upload_id = real(*args)
+        [running] = comfy_cloud_uploads.live_uploads()
+        assert comfy_cloud_uploads.cancel_upload(running["id"])
+        return upload_id
+
+    monkeypatch.setattr(comfy_cloud, "send_model", cancelled)
+    ended = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
+    assert ended["status"] == "cancelled"
+    assert not _asked(cloud, "/api/assets/uploads/up-1/complete")
 
 
 def test_one_lora_is_uploaded_once_at_a_time(cloud, lora, monkeypatch):
@@ -711,6 +884,7 @@ def test_an_unusable_storage_address_gets_no_file(cloud, lora, start):
     cloud.answers[("POST", "/api/assets/uploads")] = (200, start)
     ended = _ended(comfy_cloud_uploads.start_upload(None, LORA_SHA))
     assert ended["status"] == "failed"
+    assert "no safe address" in ended["error"]
     assert not cloud.storage.asked
 
 

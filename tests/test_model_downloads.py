@@ -33,6 +33,7 @@ from pixlstash.services.model_downloads import (
 )
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.services.model_mover import PARTIAL_SUFFIX, SHELF_IO_LOCK
+from pixlstash.services import workflow_run_service
 from pixlstash.services.workflow_run_service import (
     MISSING_MODELS,
     MODELS_DOWNLOADING,
@@ -856,7 +857,7 @@ def test_a_model_still_downloading_refuses_the_run_until_it_lands():
     )
 
 
-def test_a_lora_still_downloading_is_not_bypassed():
+def test_a_lora_still_downloading_is_not_bypassed(monkeypatch):
     """Wrong if the run quietly goes without a LoRA the owner put in and is
     fetching: it keeps its loader, and the pre-flight refuses on it."""
     lora_spec = {
@@ -893,6 +894,17 @@ def test_a_lora_still_downloading_is_not_bypassed():
         "Coming.safetensors",
         "gone.safetensors",
     ]
+    # One being uploaded there is waited for, beside one that is not.
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            workflow_run_service,
+            "running_upload",
+            lambda file: {"percent": 1} if file == "Coming.safetensors" else None,
+        )
+        bypassed = bypass_missing_loras(
+            copy.deepcopy(graph), object_info, downloads_help=False
+        )
+    assert [entry["file"] for entry in bypassed] == ["gone.safetensors"]
     bypassed = bypass_missing_loras(graph, object_info)
     assert [entry["file"] for entry in bypassed] == ["gone.safetensors"]
     assert graph["4"]["inputs"]["model"] == ["2", 0]

@@ -3029,9 +3029,9 @@ def _mark_not_on_cloud(groups: list[RunGroup], hub) -> None:
         rows = hub.fetchall(
             "SELECT DISTINCT m.sha256 FROM model m JOIN model_file f "
             "ON f.model_id = m.id AND f.state = 'present' "
-            "WHERE lower(m.filename) = ? AND m.file_kind IN (?, ?) "
+            "WHERE lower(m.filename) = ? AND m.file_kind = ? "
             "AND m.sha256 IS NOT NULL",
-            (name, FILE_ADAPTER, FILE_UNKNOWN),
+            (name, FILE_ADAPTER),
         )
         # Two files of one name: which was meant is not known, so neither.
         if len(rows) == 1 and name.endswith(comfy_cloud_uploads.SUFFIX):
@@ -9075,7 +9075,7 @@ def create_router(server) -> APIRouter:
                     stale_pack,
                     can_update=comfyui_pack_service.bundled_pack() is not None,
                 )
-            found += judged
+            found = run_service.with_models_named_once([*found, *judged])
             if object_info is None and not configured:
                 # The URL is the guessed default and nothing answered on it:
                 # "set your ComfyUI address" is the actionable half of that.

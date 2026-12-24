@@ -17097,6 +17097,34 @@ def test_a_shelf_lora_comfy_cloud_lacks_is_offered_for_upload(runnable):
     assert [m["file"] for m in said("models_downloading")] == ["add_detail.safetensors"]
 
 
+def test_a_picked_lora_the_slot_already_holds_is_named_missing_once(runnable):
+    """Found missing as the pick and as the graph's own; one notice, one file."""
+    info = _without_lora(["something-else.safetensors"])
+    runnable.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (info, None)
+    )
+    graph = json.loads(json.dumps(RUN_DOCUMENT))
+    graph["2"]["inputs"]["lora_name"] = RUN_ADAPTER_FILENAME
+    runnable.monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, pid, object_info=None: (graph, []),
+    )
+    payload = _preflight(
+        runnable.owner,
+        workflow_id=RUN_WF,
+        loras=[{"node_id": "2", "sha256": RUN_ADAPTER_DIGEST}],
+    )
+    missing = [
+        reason
+        for reason in payload["groups"][0]["reasons"]
+        if reason["code"] == "missing_models"
+    ]
+    assert [[m["file"] for m in r["models"]] for r in missing] == [
+        [RUN_ADAPTER_FILENAME]
+    ], payload
+
+
 def test_an_added_lora_comfy_cloud_lacks_is_missing_not_uninstallable(loaderless):
     """The nodes the splice's own sentence asks for cannot be installed on Comfy
     Cloud: the LoRA is offered for upload there instead."""
@@ -17138,6 +17166,39 @@ def test_only_a_shelf_lora_can_be_uploaded_to_comfy_cloud(runnable, cloud_key):
     assert r.status_code == 409, r.text
     r = owner.post(f"{path}/none-such/cancel")
     assert r.status_code == 200 and r.json() == {"cancelled": False}
+
+
+def test_replacing_or_removing_the_cloud_key_ends_its_uploads(
+    workflow_env, cloud_key, monkeypatch
+):
+    stopped = []
+    monkeypatch.setattr(comfy_cloud_uploads, "stop_uploads", stopped.append)
+    r = workflow_env.owner.post(_CLOUD_PATH, json={"api_key": _CLOUD_KEY})
+    assert r.status_code == 200, r.text
+    [cloud] = [c for c in r.json()["connections"] if c["cloud"]]
+    r = workflow_env.owner.delete(f"{API}/comfyui/connections/{cloud['id']}")
+    assert r.status_code == 200, r.text
+    assert stopped == [_CLOUD_KEY, None]
+
+
+def test_an_upload_to_comfy_cloud_is_the_owners_alone(
+    workflow_env, cloud_key, monkeypatch
+):
+    entry = {"id": "u-1", "file": "a.safetensors", "status": "running"}
+    monkeypatch.setattr("pixlstash.routes.config.live_uploads", lambda: [entry])
+    path = f"{API}/comfyui/connections/cloud/loras"
+    progress = f"{API}/workers/progress"
+    assert workflow_env.owner.get(progress).json()["uploads"] == [entry]
+    r = workflow_env.owner.post(
+        f"{API}/users/me/token", json={"scope": "READ", "description": "reader"}
+    )
+    assert r.status_code == 200, r.text
+    guest = TestClient(workflow_env.server.api)
+    guest.headers["Authorization"] = f"Bearer {r.json()['token']}"
+    r = guest.get(progress)
+    assert r.status_code == 200 and r.json()["uploads"] == [], r.text
+    assert guest.post(path, json={"sha256": "0" * 64}).status_code == 403
+    assert guest.post(f"{path}/u-1/cancel").status_code == 403
 
 
 def test_a_missing_lora_is_bypassed_and_the_run_still_happens(runnable):

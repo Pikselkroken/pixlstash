@@ -3305,6 +3305,7 @@ def create_router(server) -> APIRouter:
                 else:
                     comfy_cloud.store_key(before)
                 raise
+            comfy_cloud_uploads.stop_uploads(key)
         return _connection_list(user)
 
     @router.post(
@@ -3335,9 +3336,9 @@ def create_router(server) -> APIRouter:
         "/comfyui/connections/cloud/loras/{upload_id}/cancel",
         summary="Cancel an upload to Comfy Cloud",
         description=(
-            "Stops a running upload; nothing is added to the account. "
-            "`cancelled: false` when none is running or Comfy Cloud has the "
-            "whole file already."
+            "Stops a running upload. Nothing is added to the account, unless "
+            "Comfy Cloud already had the whole file: the upload then ends as "
+            "failed and says so. `cancelled: false` when none is running."
         ),
         response_model=ComfyCloudUploadCancelled,
     )
@@ -3467,6 +3468,7 @@ def create_router(server) -> APIRouter:
                             f"kept: {exc.strerror}"
                         ),
                     ) from exc
+                comfy_cloud_uploads.stop_uploads(None)
 
             def drop():
                 return comfyui_connections.save(

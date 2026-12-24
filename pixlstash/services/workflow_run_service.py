@@ -1242,6 +1242,33 @@ def with_pack_outdated(
     )
 
 
+def with_models_named_once(reasons: list[Reason]) -> list[Reason]:
+    """*reasons* with one ``missing_models`` and one ``models_downloading`` each.
+
+    A LoRA the owner picked for the slot already holding it is found missing
+    twice: as the picked file, and again as the graph's own.
+    """
+    first: dict[str, Reason] = {}
+    kept: list[Reason] = []
+    for reason in reasons:
+        if reason.code not in (MISSING_MODELS, MODELS_DOWNLOADING):
+            kept.append(reason)
+            continue
+        models: dict[tuple, dict] = {}
+        earlier = first.get(reason.code)
+        for model in [
+            *(earlier.detail.get("models", []) if earlier else []),
+            *reason.detail.get("models", []),
+        ]:
+            key = (model.get("file"), model.get("folder"), model.get("sha256"))
+            models[key] = {**models.get(key, {}), **model}
+        if earlier is None:
+            earlier = first[reason.code] = Reason(reason.code, dict(reason.detail))
+            kept.append(earlier)
+        earlier.detail["models"] = list(models.values())
+    return kept
+
+
 def with_pixlstash_refusals(reasons: list[Reason], nodes: list[dict]) -> list[Reason]:
     """*reasons* with *nodes* added to its one ``pixlstash_nodes`` reason.
 

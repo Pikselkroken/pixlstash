@@ -22,7 +22,7 @@ import os
 import re
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -46,6 +46,11 @@ MODEL_PUT_TIMEOUT_S = (15, 600)
 # How long Cloud may leave a question about a model it is taking in unanswered.
 TASK_SILENCE_S = 60.0
 MODELS_PER_PAGE = 500
+# Past either, the list is not one an account has: it is refused, not waited on.
+MAX_MODEL_PAGES = 40
+OWN_MODELS_S = 60.0
+# How long Cloud may take to add an uploaded model before we stop asking.
+TASK_LIMIT_S = 1800.0
 # How often a job is asked about: Cloud limits how often a caller may ask.
 POLL_S = 2.0
 MAX_ERROR_CHARS = 300
@@ -57,6 +62,13 @@ MAX_JOB_ERROR_CHARS = 4000
 # what every place that writes a picture into a graph writes.
 _ASSET_PREFIX = "comfy-cloud-asset:"
 _ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{0,127}")
+# Cloud does not say what an upload's id looks like, so a few signs more.
+_UPLOAD_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_.:=~-]{0,511}")
+_ADDRESS_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+_STORAGE_HEADER_RE = re.compile(
+    r"(?i)content-(type|md5|disposition|encoding|language)|cache-control"
+    r"|if-none-match|x-(goog|amz|ms)-[a-z0-9-]+"
+)
 # An API key as it is pasted: printable, no spaces, so it fits one header.
 _KEY_RE = re.compile(r"[!-~]{8,512}")
 
@@ -193,6 +205,16 @@ class _KeyHeader(requests.auth.AuthBase):
         return request
 
 
+def _quoted(text: str, key: str) -> Optional[str]:
+    """Words of Cloud's as the log and the owner's screen may have them: short,
+    without an address (a signed one opens the file), and None when *key* is in
+    them."""
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    if key in text:
+        return None
+    return " ".join(_ADDRESS_RE.sub("(address)", text).split())[:MAX_ERROR_CHARS]
+
+
 def _message_of(response: requests.Response, key: str) -> str:
     """Cloud's own account of a refusal, short, or ``""``.
 
@@ -209,8 +231,7 @@ def _message_of(response: requests.Response, key: str) -> str:
     error = body.get("error")
     said = error.get("message") if isinstance(error, dict) else error
     said = said or body.get("message")
-    text = " ".join(str(said).split()) if isinstance(said, str) else ""
-    return "" if key in text else text[:MAX_ERROR_CHARS]
+    return (_quoted(said, key) or "") if isinstance(said, str) else ""
 
 
 def _refusal(response: requests.Response, doing: str, key: str) -> CloudRefused:
@@ -358,7 +379,10 @@ def own_models() -> list[tuple[str, str]]:
     """
     found: list[tuple[str, str]] = []
     offset = 0
-    while True:
+    began = time.monotonic()
+    for _page in range(MAX_MODEL_PAGES):
+        if time.monotonic() - began > OWN_MODELS_S:
+            break
         try:
             page = _json(
                 _call(
@@ -397,20 +421,23 @@ def own_models() -> list[tuple[str, str]]:
         offset += len(rows)
         if not rows or page.get("has_more") is not True:
             return found
+    logger.warning("Comfy Cloud's list of models did not end after %d rows.", offset)
+    raise RuntimeError("Comfy Cloud could not list your models: the list has no end.")
 
 
-def _not_said(text: str) -> str:
-    """*text* from Cloud, short, or a stand-in when it has the key in it."""
-    key = read_key()
-    if key and key in text:
-        return "its reason is not shown: it has your API key in it"
-    return " ".join(text.split())[:MAX_ERROR_CHARS]
+def _usable_id(value, key: str) -> bool:
+    """Whether *value* can stand in a request's path, and so in the log."""
+    return (
+        isinstance(value, str)
+        and _UPLOAD_ID_RE.fullmatch(value) is not None
+        and key not in value
+    )
 
 
-def send_model(name: str, size: int, folder: str, body) -> str:
+def send_model(name: str, size: int, folder: str, body, key: str) -> str:
     """Put one model file on Cloud's storage; the id to take it in with.
 
-    *body* is read to its end. The storage host gets it at a signed address,
+    *body* is read to its end; *key* is the account it is for. The storage host gets it at a signed address,
     without the key, over https only, and may not send us on.
 
     Raises:
@@ -422,6 +449,7 @@ def send_model(name: str, size: int, folder: str, body) -> str:
             "POST",
             "/api/assets/uploads",
             doing,
+            key=key,
             json={
                 "filename": name,
                 "size_bytes": size,
@@ -434,8 +462,7 @@ def send_model(name: str, size: int, folder: str, body) -> str:
     upload_id, signed = start.get("upload_id"), start.get("upload_url")
     headers = start.get("headers")
     if (
-        not isinstance(upload_id, str)
-        or not upload_id
+        not _usable_id(upload_id, key)
         or not isinstance(signed, str)
         or not signed.startswith(f"{urlsplit(ORIGIN).scheme}://")
         or not isinstance(headers, dict)
@@ -443,15 +470,26 @@ def send_model(name: str, size: int, folder: str, body) -> str:
     ):
         logger.warning("Comfy Cloud named no usable address for the file %s", name)
         raise CloudRefused("Comfy Cloud named no safe address for the file.")
+    # What a signed address can ask for; the rest (Host, the framing, a login)
+    # is not Cloud's to set.
+    sent = {k: v for k, v in headers.items() if _STORAGE_HEADER_RE.fullmatch(k)}
+    if len(sent) < len(headers):
+        logger.info(
+            "%d headers Comfy Cloud named for its storage were not sent.",
+            len(headers) - len(sent),
+        )
     try:
-        stored = requests.put(
+        # Streamed: only the status is read, so an endless answer holds nothing.
+        with requests.put(
             signed,
             data=body,
-            headers=headers,
+            headers=sent,
             auth=_KeyHeader(None, False),
             timeout=MODEL_PUT_TIMEOUT_S,
             allow_redirects=False,
-        )
+            stream=True,
+        ) as stored:
+            status = stored.status_code
     except (requests.RequestException, ValueError) as exc:
         # Not the exception: its text holds the signed address.
         logger.warning(
@@ -460,22 +498,24 @@ def send_model(name: str, size: int, folder: str, body) -> str:
             type(exc).__name__,
         )
         raise CloudRefused("Comfy Cloud's storage did not take the file.") from None
-    if not 200 <= stored.status_code < 300:
+    if not 200 <= status < 300:
         logger.warning(
             "Comfy Cloud's storage returned %s for the file %s",
-            stored.status_code,
+            status,
             name,
         )
-        raise CloudRefused(f"Comfy Cloud's storage answered HTTP {stored.status_code}.")
+        raise CloudRefused(f"Comfy Cloud's storage answered HTTP {status}.")
     return upload_id
 
 
-def take_in_model(upload_id: str, name: str, folder: str) -> None:
+def take_in_model(
+    upload_id: str, name: str, folder: str, key: str, stopped: Callable[[], bool]
+) -> None:
     """Have Cloud add a file :func:`send_model` sent to the account's models,
-    and wait until it has.
+    and wait until it has, or *stopped* says nobody waits any more.
 
     Raises:
-        CloudRefused: it did not.
+        CloudRefused: it did not, or not in time.
     """
     doing = "add the file to your models"
     task_id = _json(
@@ -483,18 +523,25 @@ def take_in_model(upload_id: str, name: str, folder: str) -> None:
             "POST",
             f"/api/assets/uploads/{quote(upload_id, safe='')}/complete",
             doing,
+            key=key,
             ok=(200, 201, 202),
             json={"filename": name, "tags": ["models", folder]},
         ),
         doing,
     ).get("task_id")
-    if not isinstance(task_id, str) or not task_id:
+    if not _usable_id(task_id, key):
         raise CloudRefused(f"Comfy Cloud could not {doing}: it named no task.")
-    answered = time.monotonic()
-    while True:
+    began = answered = time.monotonic()
+    while not stopped():
+        if time.monotonic() - began > TASK_LIMIT_S:
+            raise CloudRefused(
+                "Comfy Cloud has the file but has not added it to your models "
+                f"after {TASK_LIMIT_S / 60:.0f} minutes. It may still do so."
+            )
         try:
             task = _json(
-                _call("GET", f"/api/tasks/{quote(task_id, safe='')}", doing), doing
+                _call("GET", f"/api/tasks/{quote(task_id, safe='')}", doing, key=key),
+                doing,
             )
         except CloudRefused as exc:
             passing = exc.status is None or exc.status == 429 or exc.status >= 500
@@ -509,10 +556,12 @@ def take_in_model(upload_id: str, name: str, folder: str) -> None:
                 return
             if status in {"completed", "failed", "cancelled"}:
                 why = task.get("error_message") or result.get("error") or status
-                raise CloudRefused(
-                    f"Comfy Cloud could not {doing}: {_not_said(str(why))}"
-                )
+                said = _quoted(str(why), key)
+                if said is None:
+                    said = "its reason is not shown: it has your API key in it"
+                raise CloudRefused(f"Comfy Cloud could not {doing}: {said}")
         time.sleep(POLL_S)
+    raise CloudRefused("Nobody waits for the file any more.")
 
 
 # ── A run ────────────────────────────────────────────────────────────────────
