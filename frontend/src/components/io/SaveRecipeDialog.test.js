@@ -279,9 +279,9 @@ describe("SaveRecipeDialog", () => {
   }
 
   /** Open with the taken name in the box, as an owner who typed it gets it. */
-  async function openAndType(typed = "Cinematic portrait") {
+  async function openAndType(typed = "Cinematic portrait", props = {}) {
     alreadySaved();
-    const wrapper = open({ suggestedName: "" });
+    const wrapper = open({ suggestedName: "", ...props });
     await flushPromises();
     await wrapper.find("input[type=text]").setValue(typed);
     await flushPromises();
@@ -400,6 +400,43 @@ describe("SaveRecipeDialog", () => {
       id: 9,
       name: "Cinematic Portrait",
     });
+  });
+
+  it("replaces the row's models with the run's, and leaves them when no model is shown", async () => {
+    const models = [{ address: "core:ckpt/ckpt_name", filename: "new.safetensors" }];
+    for (const [given, sent] of [
+      [models, models],
+      [[], null],
+      [null, undefined],
+    ]) {
+      editSavedRecipe.mockClear();
+      const wrapper = await openAndType(undefined, { models: given });
+      await wrapper
+        .findAll("button")
+        .find((button) => button.text().includes("Replace"))
+        .trigger("click");
+      await flushPromises();
+      expect(editSavedRecipe.mock.calls[0][1].models).toEqual(sent);
+    }
+  });
+
+  it("saves an emptied negative prompt as empty, not as the workflow's own", async () => {
+    for (const [given, sent] of [
+      ["", ""],
+      [null, null],
+      ["blurry", "blurry"],
+    ]) {
+      createSavedRecipe.mockClear();
+      const wrapper = open({ negative: given });
+      await flushPromises();
+      expect(wrapper.text().includes("No negative prompt")).toBe(given === "");
+      await wrapper
+        .findAll("button")
+        .find((button) => button.text().includes("Save recipe"))
+        .trigger("click");
+      await flushPromises();
+      expect(createSavedRecipe.mock.calls[0][0].negative).toBe(sent);
+    }
   });
 
   it("writes nothing when the replace is not confirmed", async () => {
