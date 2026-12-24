@@ -257,9 +257,13 @@ def move_to_stack_front(session: Session, picture_ids) -> list[dict]:
     """
     if not picture_ids:
         return []
+    # Imported lazily: pixlstash.utils.service imports the export utilities,
+    # which import this module.
+    from pixlstash.utils.service.scope_table import scope_id_subquery
+
     targets = session.exec(
         select(Picture).where(
-            Picture.id.in_(list(picture_ids)),
+            Picture.id.in_(scope_id_subquery(session, picture_ids)),
             Picture.deleted.is_(False),
             Picture.stack_id.is_not(None),
         )

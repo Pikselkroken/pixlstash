@@ -1213,6 +1213,35 @@ class TestCreationOverAFakeApi:
         assert _warned(caplog, "Could not prepare an owner-only permission list")
         assert _warned(caplog, "InitializeAcl failed with Windows error")
 
+    def test_a_strict_file_is_refused_when_its_descriptor_cannot_be_built(
+        self, fake_win32, caplog
+    ):
+        """A backup carries the hub: never created with its folder's permissions."""
+        fake = fake_win32()
+        fake.InitializeAcl = lambda acl, size, revision: 0
+
+        with pytest.raises(PermissionError):
+            trusted_sqlite._windows_create_private_file(
+                "C:\\backups\\lib.tar.zst", strict=True
+            )
+
+        assert fake.created == [], "nothing was created"
+        assert any(
+            "refusing to create it with the permissions" in r.getMessage()
+            and r.levelname == "ERROR"
+            for r in caplog.records
+        )
+
+    def test_a_strict_file_on_a_volume_without_acls_is_still_created(self, fake_win32):
+        """FAT32 and exFAT keep no permissions; there is nothing to inherit."""
+        fake = fake_win32(persistent=False)
+
+        trusted_sqlite._windows_create_private_file("E:\\lib.tar.zst", strict=True)
+
+        ((path, *_rest, security),) = fake.created
+        assert path == "E:\\lib.tar.zst"
+        assert security is None
+
 
 class TestSidecarLockDownOverAFakeApi:
     """R3-2: the sidecar is re-DACLed through a handle on the checked file only.

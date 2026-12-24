@@ -1,0 +1,3 @@
+- Fixed: removing a stack from a set and opening another set at once took the pictures out of the other set instead. They now leave the set they were selected in.
+- Fixed: when pictures could not be removed from a set, nothing said so. A message now says why.
+- Fixed: removing several pictures of one stack from a set with the Set menu said it failed, although they were removed.

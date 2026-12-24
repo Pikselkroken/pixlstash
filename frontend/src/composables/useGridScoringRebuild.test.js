@@ -102,6 +102,7 @@ describe("inserting new pictures into the fetched rows", () => {
       debouncedFetchAllGridImages: vi.fn(),
       fetchImageInfo: vi.fn(),
       rebuildGridImagesFromLastFetch: vi.fn(),
+      rereadHeldStacks: vi.fn(),
       triggerNewImageHighlight,
       updateVisibleThumbnails: vi.fn(),
       removeImagesById: vi.fn(),

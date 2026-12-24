@@ -197,6 +197,7 @@
         @retry-read="emit('refresh')"
         @editing-finished="onEditingFinished"
         @update-description="onDescriptionUpdated"
+        @reread-description="emit('refresh')"
       />
     </slot>
 
