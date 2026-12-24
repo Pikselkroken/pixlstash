@@ -8687,7 +8687,10 @@ Every verdict — stack **and** keep-separate — records **exactly one**
   "last became live" semantics above); redo-of-clear reopens again. The hook
   correlates by a dedicated `DedupVerdict.reopen_batch_id` column (migration
   0089, additive) — never by `batch_id`, which keeps pointing at the verdict's
-  own operation so undoing the original stack still finds its verdict. An
+  own operation so undoing the original stack still finds its verdict. A group
+  decided again after the clear overwrites its one verdict row, so the clear's
+  operation also carries the decision it cleared, under `dedup_verdict` inside a
+  stack facet. Its undo puts that decision back and its redo the later one. An
   uncorrelatable stacked verdict (no batch id; ambiguous or missing operation)
   is **refused with a 400** rather than degraded — no fallback may guess at
   pre-verdict state; unstacking by hand in the Stacks view makes the group
