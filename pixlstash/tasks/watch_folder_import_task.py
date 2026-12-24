@@ -52,6 +52,8 @@ from pixlstash.utils.win32_api import win32
 
 logger = get_logger(__name__)
 
+_CHANGED_SINCE_IMPORT = "it was replaced or changed since the import read it"
+
 
 def _resolves_within(path: str, folder: str) -> bool:
     """Whether *path* resolves inside *folder*, the path the scan resolved.
@@ -62,12 +64,21 @@ def _resolves_within(path: str, folder: str) -> bool:
     return is_within(real_path(path), folder)
 
 
-def _remove_within(file_path: str, folder: str, imported: tuple[int, int]) -> None:
+def _file_state(info: os.stat_result) -> tuple[int, int, int, int]:
+    """Which file *info* describes, and its size and modification time: a file
+    still being copied stays the same file while its content grows."""
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _remove_within(
+    file_path: str, folder: str, imported: tuple[int, int, int, int]
+) -> None:
     """Remove *file_path*, found under *folder*, if it is still the file that
     was imported, without following a link.
 
-    *imported* is the ``(st_dev, st_ino)`` of the file the import read. A file
-    put in its place since, or a link, is not that file and is not removed.
+    *imported* is the :func:`_file_state` taken before the import read the
+    file. A file put in its place or changed since, or a link, is not what was
+    imported and is not removed.
 
     Each folder from the root down is opened without following a link, and the
     file is checked and removed relative to the last one. *folder* is resolved,
@@ -81,9 +92,15 @@ def _remove_within(file_path: str, folder: str, imported: tuple[int, int]) -> No
     fd = open_folder_nofollow(os.path.join(folder, *inside))
     try:
         name = os.path.basename(file_path)
-        found = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if (found.st_dev, found.st_ino) != imported:
-            raise OSError("it is no longer the file that was imported")
+        # Opened, not only looked up: an NFS mount can answer a stat with the
+        # size it cached earlier, and asks the server again on an open.
+        opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            found = os.fstat(opened)
+        finally:
+            os.close(opened)
+        if _file_state(found) != imported:
+            raise OSError(_CHANGED_SINCE_IMPORT)
         os.unlink(name, dir_fd=fd)
     finally:
         os.close(fd)
@@ -98,9 +115,11 @@ _FILE_DISPOSITION_INFO = 4
 _INVALID_HANDLE_VALUE = (1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 1
 
 
-def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) -> None:
+def _remove_by_handle(
+    file_path: str, folder: str, imported: tuple[int, int, int, int]
+) -> None:
     """Delete *file_path* through one handle, checked to be inside *folder* and
-    to be the file *imported* names.
+    to be the file *imported* describes.
 
     Windows has no ``dir_fd``. The handle is opened on the name itself, not
     where a link there leads, and the path it resolves to and the file it is
@@ -129,9 +148,8 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
         resolved = final_path_of_handle(handle)
         if not is_within(resolved, folder):
             raise ValueError(f"it now leads to {resolved}, outside {folder}")
-        found = os.fstat(fd)
-        if (found.st_dev, found.st_ino) != imported:
-            raise OSError("it is no longer the file that was imported")
+        if _file_state(os.fstat(fd)) != imported:
+            raise OSError(_CHANGED_SINCE_IMPORT)
         delete = ctypes.c_ubyte(1)
         if not api.SetFileInformationByHandle(
             handle, _FILE_DISPOSITION_INFO, ctypes.byref(delete), ctypes.sizeof(delete)
@@ -367,6 +385,8 @@ class WatchFolderImportTask(BaseTask):
                 continue
             with source:
                 try:
+                    # Before the read, so a write during it counts as a change.
+                    read_state = _file_state(os.fstat(source.fileno()))
                     image_bytes = source.read()
                     pixel_sha = ImageUtils.calculate_hash_from_bytes(
                         image_bytes, file_path
@@ -494,12 +514,11 @@ class WatchFolderImportTask(BaseTask):
                     if stack_id or source_id:
                         stack_assignments.append((pic, stack_id, source_id))
                     if bool(candidate.get("delete_after_import", False)):
-                        opened = os.fstat(source.fileno())
                         delete_paths.append(
                             (
                                 file_path,
                                 folder,
-                                (opened.st_dev, opened.st_ino),
+                                read_state,
                                 ImageUtils.resolve_picture_path(
                                     self._db.image_root, pic.file_path
                                 ),
