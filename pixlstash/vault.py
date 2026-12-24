@@ -10,7 +10,7 @@ import numpy as np
 
 from functools import partial
 from pathlib import Path
-from typing import BinaryIO, Collection, Optional
+from typing import BinaryIO, Callable, Collection, Optional
 from concurrent.futures import Future
 
 from sqlmodel import Session, select
@@ -290,7 +290,9 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
     return cover_row["sha256"]
 
 
-def _load_search_models(engine: InferenceEngine) -> None:
+def _load_search_models(
+    engine: InferenceEngine, stop_requested: Callable[[], bool]
+) -> None:
     """Load the engine's CLIP and SBERT on a CPU host, where searches encode.
 
     Left to the first search after start-up, the load ran on that request's
@@ -302,6 +304,9 @@ def _load_search_models(engine: InferenceEngine) -> None:
     nor on Metal, whose searches use CPU copies that load anyway. A model that
     fails here is logged and stays unloaded; the first search that needs it
     tries the load again, as it did before.
+
+    A first start downloads both here, so neither is begun once
+    *stop_requested* says the library is closing: the close waits for them.
     """
     if normalise_device(engine.device) != CPU or engine.query_encoders is not None:
         return
@@ -309,6 +314,8 @@ def _load_search_models(engine: InferenceEngine) -> None:
         ("CLIP", engine.clip_service),
         ("SBERT", engine.sbert_service),
     ):
+        if stop_requested():
+            return
         try:
             service.ensure_ready()
         except Exception:
@@ -774,7 +781,7 @@ class Vault:
                 return
             engine = self._create_engine()
             if load_search_models:
-                _load_search_models(engine)
+                _load_search_models(engine, lambda: self._closed)
             self._engine = engine
             self._bind_engine_services()
             self._reapply_engine_settings()
@@ -865,8 +872,9 @@ class Vault:
             keep_models_in_memory=self._keep_models_in_memory,
             insightface_model_pack=self._insightface_model_pack,
             tagger_settings=self._tagger_settings,
+            stop_requested=lambda: self._closed,
         )
-        if engine.query_encoders is not None:
+        if engine.query_encoders is not None and not self._closed:
             engine.query_encoders.load()
         return engine
 
@@ -875,6 +883,11 @@ class Vault:
         started = time.perf_counter()
         try:
             self.ensure_ready(load_search_models=True)
+        except KeyboardInterrupt:
+            # huggingface_hub stops its own download on Ctrl-C and raises this
+            # here, on the build thread. The server is stopping too.
+            logger.info("A model download was stopped by Ctrl-C.")
+            return
         except Exception:
             logger.exception(
                 "Could not build the inference engine after %.1fs; the library "
@@ -1502,6 +1515,11 @@ class Vault:
         # own thread). Its models are released here, before a library switch
         # brings up the next library, and never flushed beside that library's
         # model loads, which on Metal kills the process.
+        if self._engine_build_lock.locked():
+            logger.info(
+                "Closing the library: waiting for the AI model that is being "
+                "downloaded or loaded. On a first start this can take minutes."
+            )
         with self._engine_build_lock:
             # Suspended for a training run, releasing a model is a CUDA call
             # that blocks until the run ends; they were unloaded before the
@@ -2621,18 +2639,22 @@ class Vault:
 
         if task.type == "FaceModelRefreshTask" and task.params.get("redetect"):
             picture_ids = result.get("picture_ids") or []
-            if picture_ids:
+            # The asking tab waits for every request of a large selection. A
+            # request that read no picture still answers, with what it asked.
+            asked_ids = picture_ids or task.params.get("picture_ids") or []
+            if asked_ids:
                 # "faces" is card content: the grid re-reads the boxes in place.
                 self.notify(
                     EventType.CHANGED_PICTURES,
                     {
-                        "picture_ids": picture_ids,
+                        "picture_ids": asked_ids,
                         "change_kind": "updated",
                         "fields": ["faces"],
                         "origin_client_id": task.params.get("origin_client_id"),
                         "new_faces": result.get("new_faces", 0),
                     },
                 )
+            if picture_ids:
                 self.notify(EventType.CHANGED_FACES)
             return
 

@@ -1650,6 +1650,37 @@ def test_only_a_redetect_announces_its_faces(redetect):
         assert events == []
 
 
+def test_a_redetect_that_reads_no_picture_still_answers_the_tab():
+    """A large selection is several requests, and the tab waits for each one.
+    A request whose pictures could not be read still says it is done."""
+    events = []
+    vault = types.SimpleNamespace(
+        notify=lambda *args: events.append(args),
+        likeness_rankings=LikenessRankingCache(),
+    )
+    task = types.SimpleNamespace(
+        type="FaceModelRefreshTask",
+        status=TaskStatus.COMPLETED,
+        result={"changed_count": 0, "picture_ids": [], "new_faces": 0},
+        params={"redetect": True, "origin_client_id": "tab-1", "picture_ids": [7, 8]},
+    )
+
+    Vault._on_task_completed(vault, task, None)
+
+    assert events == [
+        (
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": [7, 8],
+                "change_kind": "updated",
+                "fields": ["faces"],
+                "origin_client_id": "tab-1",
+                "new_faces": 0,
+            },
+        ),
+    ]
+
+
 def test_bbox_iou_basics():
     assert _bbox_iou([0, 0, 10, 10], [0, 0, 10, 10]) == 1.0
     assert _bbox_iou([0, 0, 10, 10], [20, 20, 30, 30]) == 0.0
