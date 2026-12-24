@@ -477,7 +477,7 @@ class _HeldTask(BaseTask):
 
     def _run_task(self):
         self.started.set()
-        self.release.wait(10)
+        self.release.wait(120)
 
 
 def test_full_restore_stops_a_running_task_before_the_swap(server, task_runner):
