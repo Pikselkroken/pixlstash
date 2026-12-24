@@ -814,18 +814,22 @@ def _build_managed_picture(
     for the whole import, resolved once by the caller.
     """
     pixel_sha = ImageUtils.calculate_hash_from_file_path(abs_path)
-    with open(abs_path, "rb") as fh:
-        image_bytes = fh.read()
-
-    created_at = ImageUtils.extract_created_at_from_metadata(
-        image_bytes, fallback_file_path=abs_path
-    )
+    is_video = VideoUtils.is_video_file(abs_path)
+    if is_video:
+        created_at = VideoUtils.extract_created_at_from_file(
+            abs_path
+        ) or datetime.fromtimestamp(os.path.getmtime(abs_path), tz=timezone.utc)
+    else:
+        with open(abs_path, "rb") as fh:
+            image_bytes = fh.read()
+        created_at = ImageUtils.extract_created_at_from_metadata(
+            image_bytes, fallback_file_path=abs_path
+        )
 
     width = height = None
     img_format = None
     thumbnail_bytes = None
     thumb_cols: dict = {}
-    is_video = VideoUtils.is_video_file(abs_path)
     # A video is not PIL's to open; MissingThumbnailFinder renders its frame
     # later. Trying anyway logged a WARNING per clip that read as a failure.
     if not is_video:
