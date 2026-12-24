@@ -95,6 +95,7 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
+                self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
                     self._compute_full_preview(
                         snap_session, preview, vault_root, snapshot_id
@@ -171,6 +172,7 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
+                self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
                     self._compute_resource_preview(
                         snap_session,
@@ -243,6 +245,7 @@ class PreviewMixin:
         try:
             snap_engine = snapshot_engine(upgraded_snapshot)
             try:
+                self._follow_live_files(upgraded_snapshot)
                 with Session(snap_engine) as snap_session:
                     for item in resources:
                         self._compute_resource_preview(
@@ -524,9 +527,7 @@ class PreviewMixin:
         with self._snapshot_file_lock(abs_snapshot):
             if not _snapshot_schema_is_current(abs_snapshot):
                 # Upgrade via a temp copy, then atomically replace the original.
-                upgraded = self._upgrade_snapshot_schema(
-                    abs_snapshot, follow_live_files=False
-                )
+                upgraded = self._upgrade_snapshot_schema(abs_snapshot)
                 if upgraded is None:
                     logger.warning(
                         "RestoreService._backfill_snapshot: schema upgrade failed "

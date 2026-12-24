@@ -312,6 +312,7 @@ class ResourceRestoreMixin:
                     raise RuntimeError("Schema upgrade failed; aborting restore.")
 
                 try:
+                    self._follow_live_files(upgraded_snapshot)
                     report = self._restore_resource_from_snapshot(
                         upgraded_snapshot,
                         snapshot_id,
@@ -403,6 +404,7 @@ class ResourceRestoreMixin:
 
                 total = RestoreReport(snapshot_id=snapshot_id, resource_type="batch")
                 try:
+                    self._follow_live_files(upgraded_snapshot)
                     # Pre-flight: compute the union of parents referenced by
                     # any item in the batch but missing from live. Raise once
                     # for the whole batch if the caller hasn't confirmed -

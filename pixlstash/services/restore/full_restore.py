@@ -299,8 +299,10 @@ class FullRestoreMixin:
             shutil.rmtree, os.path.dirname(upgraded_snapshot), ignore_errors=True
         )
 
-        # 2a. The copy becomes the library, so no directory may have two folders,
-        # and no folder may lose a mount point.
+        # 2a. The copy becomes the library: its pictures are looked for where
+        # their files are now, no directory may have two folders, and no folder
+        # may lose a mount point.
+        self._follow_live_files(upgraded_snapshot)
         self._merge_readded_folders(upgraded_snapshot)
 
         # 3. Find missing-file Picture IDs from the snapshot.

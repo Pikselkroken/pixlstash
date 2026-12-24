@@ -504,9 +504,7 @@ class SchemaUpgradeMixin:
         finally:
             engine.dispose()
 
-    def _upgrade_snapshot_schema(
-        self, abs_snapshot: str, *, follow_live_files: bool = True
-    ) -> Optional[str]:
+    def _upgrade_snapshot_schema(self, abs_snapshot: str) -> Optional[str]:
         """Materialize the snapshot to a temp file and alembic-upgrade it.
 
         Decompresses the zstd archive (or copies a legacy plain ``.sqlite``)
@@ -518,9 +516,6 @@ class SchemaUpgradeMixin:
         Args:
             abs_snapshot: Absolute path to the read-only snapshot archive
                 (``.sqlite.zst`` for new snapshots, ``.sqlite`` for legacy).
-            follow_live_files: Give the pictures the place their files are in
-                now (:meth:`_follow_live_files`). False only for a copy that
-                is written back over the snapshot, which must stay as it was.
 
         Returns:
             Path to the upgraded temp file, or None if the upgrade failed.
@@ -553,8 +548,6 @@ class SchemaUpgradeMixin:
                 config = _alembic_config(sqlite_url(tmp_snapshot))
                 with _ALEMBIC_UPGRADE_LOCK:
                     command.upgrade(config, "head")
-            if follow_live_files:
-                self._follow_live_files(tmp_snapshot)
             # The upgraded scratch is the only file eligible for a live swap.
             # Scrub portable identity, checkpoint/delete its journals, VACUUM,
             # and verify it before any restore/preview path can consume it.
