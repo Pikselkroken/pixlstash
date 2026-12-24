@@ -7,7 +7,7 @@ needs no data step.
 Schema-only and additive.
 
 Revision ID: 0173_add_undesired_tags
-Revises: 0172_update_saved_freckle_rules
+Revises: 0173_rescore_text_where_it_scored_zero
 Create Date: 2026-12-21
 """
 
@@ -18,7 +18,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "0173_add_undesired_tags"
-down_revision: Union[str, None] = "0172_update_saved_freckle_rules"
+down_revision: Union[str, None] = "0173_rescore_text_where_it_scored_zero"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
