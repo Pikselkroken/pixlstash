@@ -17424,14 +17424,17 @@ def test_a_seed_node_feeding_two_samplers_keeps_its_refusal():
 def test_a_later_replacement_cannot_strand_an_earlier_ones_seed():
     """Checked on the final graph, not one node at a time.
 
-    KSampler here declares no `control_after_generate` (an older ComfyUI), so
+    KSampler here declares `control_after_generate` off, so
     its seed is only found by the fallback finder - which stops being used the
     moment the second replacement gives `detect_seed_targets` a target of its
     own. Checked alone, each looks safe; together the sampler's seed would
     never be written.
     """
     info = json.loads(json.dumps(SEED_INFO))
-    info["KSampler"]["input"]["required"]["seed"] = ["INT", {"default": 0}]
+    info["KSampler"]["input"]["required"]["seed"] = [
+        "INT",
+        {"default": 0, "control_after_generate": False},
+    ]
     info["Custom Sampler"] = {
         "input": {
             "required": {
