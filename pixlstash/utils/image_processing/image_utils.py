@@ -103,15 +103,19 @@ VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
 # hold changes, and none written by an earlier version is served.
 # "_watermarked" renders could be unmarked (#3047); "_watermarked-v2" and
 # "_oriented" ones could keep an orientation in their XMP or EXIF text, or
-# drop the EXIF (#3023, #3117); "_watermarked-v3" and "_oriented-v2" ones could
-# lose the colour profile.
-WATERMARK_CACHE_SUFFIX = "_watermarked-v4"
+# drop the EXIF (#3023, #3117); "_oriented-v2" and "_watermarked-v3" to
+# "_watermarked-v6" ones could lose the colour profile ("-v4" to "-v6" are the
+# names the fixes in #3924, #4252 and #4114 write).
+WATERMARK_CACHE_SUFFIX = "_watermarked-v7"
 ORIENTED_CACHE_SUFFIX = "_oriented-v3"
 #: Every suffix a cached render has been written under. Only the first two are
 #: served; renders under the others stay on disk from earlier versions.
 RENDER_CACHE_SUFFIXES = (
     WATERMARK_CACHE_SUFFIX,
     ORIENTED_CACHE_SUFFIX,
+    "_watermarked-v6",
+    "_watermarked-v5",
+    "_watermarked-v4",
     "_watermarked-v3",
     "_watermarked-v2",
     "_watermarked",
