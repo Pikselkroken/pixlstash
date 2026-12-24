@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import lzma
 import os
 import posixpath
 import shutil
@@ -7,6 +8,7 @@ import threading
 import time
 import uuid
 import zipfile
+import zlib
 from collections import defaultdict
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -58,8 +60,8 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.character import Character
 from pixlstash.db_models.picture_set import PictureSet
 from pixlstash.db_models.project import Project
+from pixlstash.services.set_lock_service import locked_picture_ids, locked_set_ids
 from pixlstash.services.library_settings_service import caption_read_plan
-from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.service.caption_utils import replace_tags_from_caption_file
 from pixlstash.utils.service.smart_score_invalidation import (
@@ -105,6 +107,22 @@ FILE_NOT_WRITTEN_REASON = "The file could not be written to the library."
 _ZIP_READ_CHUNK_BYTES = 1024 * 1024
 
 
+# What reading a zip or one member of it raises when the file, not the request, is
+# at fault: a bad checksum, damaged compressed data, a member cut short, a name
+# that is not the UTF-8 it claims to be, or a member that needs a password or a
+# compression method Python lacks (``RuntimeError`` and its subclass
+# ``NotImplementedError``).
+_ZIP_MEMBER_ERRORS = (
+    zipfile.BadZipFile,
+    zlib.error,
+    lzma.LZMAError,
+    EOFError,
+    OSError,
+    RuntimeError,
+    UnicodeDecodeError,
+)
+
+
 class _ZipReadBudget:
     """Byte budget for the members of one zip, counted as they decompress.
 
@@ -141,6 +159,18 @@ class _ZipReadBudget:
                 chunks.append(chunk)
         self._remaining -= size
         return b"".join(chunks)
+
+
+def _zip_files(zip_file: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    """Return the zip's files, without the ``__MACOSX`` ones Finder adds.
+
+    Those are named like the pictures beside them but hold only file metadata.
+    """
+    return [
+        info
+        for info in zip_file.infolist()
+        if not info.is_dir() and not info.filename.startswith("__MACOSX/")
+    ]
 
 
 # Reaper bounds. An opened-but-never-committed session leaks its .staging/ dir
@@ -299,7 +329,8 @@ class StagingFilesResponse(BaseModel):
 
     staging_id: str
     staged: int
-    """Total files staged in this session so far."""
+    """Total files staged in this session so far. Counts a zip's files that could
+    not be read, which the import then reports as failed."""
 
     received: list[str]
     """Original filenames accepted in this request (media files staged, zips
@@ -535,7 +566,7 @@ def register_routes(router, server):
                         )
                     try:
                         with zipfile.ZipFile(upload_file) as zip_file:
-                            entries = [i for i in zip_file.infolist() if not i.is_dir()]
+                            entries = _zip_files(zip_file)
                             if len(entries) > _MAX_ZIP_ENTRIES:
                                 raise HTTPException(
                                     status_code=413,
@@ -585,8 +616,8 @@ def register_routes(router, server):
                                     "No valid media files found in zip: %s",
                                     upload.filename,
                                 )
-                    except zipfile.BadZipFile as exc:
-                        logger.error("Invalid zip file: %s", upload.filename)
+                    except _ZIP_MEMBER_ERRORS as exc:
+                        logger.error("Invalid zip file: %s: %s", upload.filename, exc)
                         raise HTTPException(
                             status_code=400,
                             detail="Invalid zip file",
@@ -1018,9 +1049,11 @@ def register_routes(router, server):
                     ):
                         if not mapping:
                             return []
+                        # A picture in a locked set keeps its tags.
+                        locked = locked_picture_ids(session, mapping.keys())
                         pics = session.exec(
                             select(Picture)
-                            .where(Picture.id.in_(list(mapping.keys())))
+                            .where(Picture.id.in_(list(mapping.keys() - locked)))
                             .where(Picture.deleted.is_(False))
                         ).all()
                         changed_ids = []
@@ -1529,11 +1562,9 @@ def register_routes(router, server):
         folders += [""] * (len(file) - len(folders))
         current_folder = ""
 
-        def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
-            """Write already-read media bytes into the staging dir (zip entries)."""
-            if not data:
-                return False
-            if len(staged_files) >= _STAGING_MAX_FILES:
+        def _check_file_limit(adding: int = 1) -> None:
+            """Refuse more staged files than one session may hold."""
+            if len(staged_files) + adding > _STAGING_MAX_FILES:
                 raise HTTPException(
                     status_code=413,
                     detail=(
@@ -1541,6 +1572,12 @@ def register_routes(router, server):
                         f"{_STAGING_MAX_FILES:,} files"
                     ),
                 )
+
+        def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
+            """Write already-read media bytes into the staging dir (zip entries)."""
+            if not data:
+                return False
+            _check_file_limit()
             dest_path = os.path.join(staging_dir, f"{uuid.uuid4()}{ext}")
             try:
                 with open(dest_path, "wb") as out:
@@ -1570,11 +1607,14 @@ def register_routes(router, server):
             meanwhile, and removes the staging dir itself: the cancel's own
             rmtree can lose the race with a file written as it ran.
 
+            An entry that cannot be read or written does not stop the others. It
+            is staged without a file, which the import counts as failed.
+
             Returns:
                 True when at least one media entry was staged.
             """
             with zipfile.ZipFile(upload_file) as zip_file:
-                entries = [i for i in zip_file.infolist() if not i.is_dir()]
+                entries = _zip_files(zip_file)
                 if len(entries) > _STAGING_MAX_ZIP_ENTRIES:
                     raise HTTPException(
                         status_code=413,
@@ -1602,6 +1642,7 @@ def register_routes(router, server):
                     per_member_bytes=_STAGING_MAX_FILE_BYTES,
                 )
                 added = 0
+                unreadable: list[str] = []
                 for info in entries:
                     if session["stage"] != "staging":
                         logger.info(
@@ -1629,8 +1670,22 @@ def register_routes(router, server):
                     session["last_update_epoch_ms"] = int(time.time() * 1000)
                     inner_ext = os.path.splitext(info.filename)[1].lower()
                     base_name = os.path.basename(info.filename)
-                    if inner_ext in STAGING_ALLOWED_CAPTION_EXTS:
+                    is_caption = inner_ext in STAGING_ALLOWED_CAPTION_EXTS
+                    if not is_caption and inner_ext not in STAGING_ALLOWED_MEDIA_EXTS:
+                        continue
+                    try:
                         data = budget.read_member(zip_file, info)
+                    except _ZIP_MEMBER_ERRORS as exc:
+                        logger.error(
+                            "Staging %s: could not read %s in zip %s: %s",
+                            staging_id,
+                            info.filename,
+                            zip_name,
+                            exc,
+                        )
+                        unreadable.append(info.filename)
+                        continue
+                    if is_caption:
                         if data:
                             sidecar_text_by_key.setdefault(
                                 (
@@ -1640,16 +1695,26 @@ def register_routes(router, server):
                                 data.decode("utf-8", errors="ignore"),
                             )
                         continue
-                    if inner_ext not in STAGING_ALLOWED_MEDIA_EXTS:
-                        continue
-                    data = budget.read_member(zip_file, info)
                     if _stage_media_bytes(data, inner_ext, info.filename):
                         added += 1
+                    else:
+                        unreadable.append(info.filename)
             if not added:
                 logger.warning(
                     "Staging %s: no valid media in zip %s", staging_id, zip_name
                 )
-            return added > 0
+                return False
+            _check_file_limit(len(unreadable))
+            staged_files.extend(
+                {
+                    "file_path": None,
+                    "original_file_name": os.path.basename(name),
+                    "client_key": current_key,
+                    "sidecar_folder": _zip_member_folder(current_folder, name),
+                }
+                for name in unreadable
+            )
+            return True
 
         for upload_index, upload in enumerate(file):
             if session["stage"] != "staging":
@@ -1723,11 +1788,12 @@ def register_routes(router, server):
                         skipped.append(upload.filename)
                 except HTTPException:
                     raise
-                except zipfile.BadZipFile:
+                except _ZIP_MEMBER_ERRORS as exc:
                     logger.error(
-                        "Staging %s: invalid zip file %s",
+                        "Staging %s: invalid zip file %s: %s",
                         staging_id,
                         upload.filename,
+                        exc,
                     )
                     skipped.append(upload.filename)
                 continue
@@ -1741,14 +1807,7 @@ def register_routes(router, server):
                 )
                 skipped.append(upload.filename)
                 continue
-            if len(staged_files) >= _STAGING_MAX_FILES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=(
-                        f"Staging session exceeds the maximum of "
-                        f"{_STAGING_MAX_FILES:,} files"
-                    ),
-                )
+            _check_file_limit()
             dest_name = f"{uuid.uuid4()}{ext}"
             dest_path = os.path.join(staging_dir, dest_name)
             written = 0

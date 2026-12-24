@@ -493,9 +493,6 @@ _LABEL_SINK_EXEMPT = {
         "compute an embedding; no persistent label change"
     ),
     # --- New-picture ingest: a not-yet-imported picture cannot be in a locked set ---
-    ("pixlstash/routes/pictures/_import.py", "apply_sidecar_tags"): (
-        "applies sidecar tags to freshly-imported pictures (new pics)"
-    ),
     ("pixlstash/routes/pictures/_library_move.py", "_copy_into"): (
         "score and description carried onto the copy of a picture that is being "
         "created in ANOTHER library (new pic there); the source's own lock is "
