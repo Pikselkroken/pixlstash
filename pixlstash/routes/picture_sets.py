@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
-from sqlalchemy import desc, exists, func, nullslast
+from sqlalchemy import desc, exists, func, nullslast, update
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from pixlstash.authz.membership import (
@@ -50,6 +50,7 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.routes._helpers import picture_path_for
 from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
@@ -1169,7 +1170,9 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        thumbnail_cache_version = 18
+        # 20: a share link's collage leaves out a picture whose links lead outside
+        # the library.
+        thumbnail_cache_version = 20
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(server, request)
@@ -1294,7 +1297,9 @@ def create_router(server) -> APIRouter:
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
             resolved_path = (
-                server.vault.library_picture_path(file_path) if file_path else None
+                picture_path_for(server.vault, request, file_path)
+                if file_path
+                else None
             )
             if not resolved_path:
                 cards.append(build_card(None))
@@ -1976,6 +1981,17 @@ def create_router(server) -> APIRouter:
                 select(PictureSetMember.picture_id).where(PictureSetMember.set_id == id)
             ).all()
             lift_children(session, set_id=id)
+            session.exec(
+                update(Picture)
+                .where(
+                    Picture.id.in_(
+                        select(PictureSetMember.picture_id).where(
+                            PictureSetMember.set_id == id
+                        )
+                    )
+                )
+                .values(metadata_hash=None)
+            )
             session.delete(picture_set)
             session.commit()
             return run_keys, member_ids

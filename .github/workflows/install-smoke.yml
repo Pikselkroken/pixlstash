@@ -127,7 +127,9 @@ jobs:
           else
             VENV_PY=".smokevenv/bin/python"
           fi
-          "$VENV_PY" -m pip install --upgrade pip
+          # Keep the pip that `venv` put there. Most users never upgrade it, and
+          # an older pip can fail on dependencies that a current one resolves.
+          "$VENV_PY" -m pip --version
           wheel=$(ls dist/*.whl)
           echo "Installing ${wheel}"
           "$VENV_PY" -m pip install "$wheel"

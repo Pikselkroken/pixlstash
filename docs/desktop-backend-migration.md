@@ -45,10 +45,18 @@ elevation. So GPU wheels must land in a **writable overlay under `userData/`**.
 <bundled python> -m pip install --no-cache-dir \
     --target <userData>/backends/<accel> \
     torch==<bundled-ver> torchvision==<bundled-ver> --index-url <accel index> \
-    onnxruntime-gpu==<pinned>
+    onnxruntime-gpu[cuda]==<pinned>
 # launch: PYTHONPATH=<userData>/backends/<accel> prepended so the GPU torch
 # shadows the bundled CPU torch (PYTHONPATH precedes base site-packages).
 ```
+On Windows the launch also prepends the overlay's CUDA DLL folders to `PATH`
+(`ServerProcess.overlayDllDirs`). From 2.16 torch's Windows wheel leaves the CUDA
+DLLs to the `nvidia-*` wheels and finds them through cuda-pathfinder, which
+searches the interpreter's own site-packages and `PATH` but not `PYTHONPATH`.
+The `[cuda]` extra brings the libraries only ONNX Runtime needs
+(`nvidia-curand` on Linux). ONNX Runtime does not look for them itself, so
+`onnx_execution_providers` loads them before a CUDA session.
+
 `--target` is chosen over `python -m venv --system-site-packages` because it has
 **no hard-coded path to the base interpreter**, so it survives app updates/moves
 without re-downloading multi-GB torch. (venv is the fallback if `--target` shadowing
@@ -189,6 +197,15 @@ two ephemeral signals come from the launcher:
 - `PIXLSTASH_DEFAULT_DEVICE` — the device the *active runtime* provides (CPU bundle vs
   GPU overlay), so the config's `default_device` can't request a device this runtime
   lacks. (The earlier shared-config + force-SSL-off approach is dropped.)
+
+`image_root` in this file is the library the first run chose, not the library open
+now: switching library in the app changes the hub's active library and leaves the
+file alone. So anything that needs the open library asks the running server.
+Settings → Open library folder reads `GET /api/v1/libraries` with the session
+cookie the window holds at that moment (a password change ends the seeded
+session, and signing in again replaces the cookie), and opens the active entry's `path`, or `importing_path` while a
+first import runs, the same rule the sidebar uses
+(`electron/src/backend/ActiveLibraryFolder.ts`).
 
 Dev (`PIXLSTASH_DESKTOP_DEV=1`) runs the checkout's interpreter against the same
 userData config as a packaged run. With no `server-config.json` it shows first-run

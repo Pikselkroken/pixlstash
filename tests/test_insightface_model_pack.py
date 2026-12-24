@@ -6,6 +6,7 @@ These tests never hit the network or load real models: ``FaceAnalysis`` and
 
 import errno
 import os
+import threading
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +26,10 @@ from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask, _bbox_iou
+from pixlstash.tasks import missing_face_extraction_finder as extraction_finder_module
+from pixlstash.tasks import missing_face_model_refresh_finder as refresh_finder_module
+from pixlstash.tasks.base_task import TaskCancelledError
+from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
 )
@@ -380,7 +385,8 @@ def test_auraface_not_downloaded_when_present(tmp_path, monkeypatch):
     monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
     dest = tmp_path / "models" / "auraface"
     dest.mkdir(parents=True)
-    (dest / "glintr100.onnx").write_bytes(b"onnx")
+    for name in ("scrfd_10g_bnkps.onnx", "glintr100.onnx"):
+        (dest / name).write_bytes(b"onnx")
 
     fake_snapshot = mock.MagicMock()
     with mock.patch.dict(
@@ -463,6 +469,302 @@ def test_auraface_download_backoff_expires_then_retries(tmp_path, monkeypatch):
 
     fake_snapshot.assert_called_once()
     assert "auraface" not in model_utils._download_failures
+
+
+def test_auraface_copy_stopped_part_way_is_downloaded_again(tmp_path, monkeypatch):
+    # A pack folder holding only the files copied before the disk filled would
+    # load without the rest (without the recogniser, every face is stored with
+    # no embedding). It must not count as installed, here or on the shelf.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    for name in ("scrfd_10g_bnkps.onnx", "glintr100.onnx"):
+        (snapshot_dir / name).write_bytes(b"onnx")
+    fake_snapshot = mock.MagicMock(return_value=str(snapshot_dir))
+    real_copy = model_utils.shutil.copy2
+    copies = {"n": 0}
+
+    def _disk_full_on_second_file(src, dst):
+        copies["n"] += 1
+        if copies["n"] == 2:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_copy(src, dst)
+
+    with mock.patch.dict(
+        "sys.modules",
+        {"huggingface_hub": types.SimpleNamespace(snapshot_download=fake_snapshot)},
+    ):
+        with mock.patch.object(model_utils.shutil, "copy2", _disk_full_on_second_file):
+            with pytest.raises(RuntimeError, match="place the pack manually"):
+                model_utils.ensure_model_pack_available("auraface")
+        assert not dest.exists()
+        model_utils._download_failures.clear()  # the backoff window has passed
+
+        model_utils.ensure_model_pack_available("auraface")
+        assert sorted(os.listdir(dest)) == ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+
+        # The complete pack is taken as installed: no third download.
+        model_utils.ensure_model_pack_available("auraface")
+    assert fake_snapshot.call_count == 2
+
+
+def test_auraface_pack_appears_whole_or_not_at_all(tmp_path, monkeypatch):
+    # The process can stop between any two moves, and what the pack folder
+    # holds at that point is what the next start takes as installed.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    dest.mkdir(parents=True)  # left empty by an earlier failed download
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    real_replace = os.replace
+    seen = []
+
+    def _replace_then_look(src, dst):
+        real_replace(src, dst)
+        seen.append(sorted(os.listdir(dest)))
+
+    hub = types.SimpleNamespace(snapshot_download=lambda *_a, **_k: str(snapshot_dir))
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        with mock.patch.object(model_utils.os, "replace", _replace_then_look):
+            model_utils.ensure_model_pack_available("auraface")
+    assert seen == [pack]
+
+
+def test_a_pack_an_older_copy_left_half_done_is_completed(tmp_path, monkeypatch):
+    # Before packs were copied in whole, a copy that stopped part-way left its
+    # first files in the pack folder, here beside a file of the user's. The pack
+    # must be taken as missing and completed, and the user's file kept.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    dest.mkdir(parents=True)
+    (dest / "scrfd_10g_bnkps.onnx").write_bytes(b"part")
+    (dest / "README.md").write_text("notes")
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    fake_snapshot = mock.MagicMock(return_value=str(snapshot_dir))
+    with mock.patch.dict(
+        "sys.modules",
+        {"huggingface_hub": types.SimpleNamespace(snapshot_download=fake_snapshot)},
+    ):
+        model_utils.ensure_model_pack_available("auraface")
+    fake_snapshot.assert_called_once()
+    assert sorted(os.listdir(dest)) == ["README.md", *pack]
+    assert (dest / "scrfd_10g_bnkps.onnx").read_bytes() == b"onnx"
+    assert (dest / "README.md").read_text() == "notes"
+
+
+def test_a_linked_pack_folder_is_filled_where_it_points(tmp_path, monkeypatch):
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    real_dir = tmp_path / "elsewhere" / "auraface"
+    real_dir.mkdir(parents=True)
+    (real_dir / "notes.txt").write_text("the user's")
+    dest = tmp_path / "models" / "auraface"
+    dest.parent.mkdir()
+    try:
+        os.symlink(real_dir, dest, target_is_directory=True)
+    except OSError as exc:  # Windows without the symlink right
+        pytest.skip(f"cannot make a symlink here: {exc}")
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    hub = types.SimpleNamespace(snapshot_download=lambda *_a, **_k: str(snapshot_dir))
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        model_utils.ensure_model_pack_available("auraface")
+    assert dest.is_symlink()
+    assert sorted(os.listdir(real_dir)) == sorted([*pack, "notes.txt"])
+    assert (real_dir / "notes.txt").read_text() == "the user's"
+
+
+def test_a_linked_pack_file_on_another_drive_is_replaced_not_written_through(
+    tmp_path, monkeypatch
+):
+    # The pack folder holds a link to a file outside it, and the detector is
+    # missing. A move across drives copies; the copy must not overwrite the
+    # file the link points at.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    outside = tmp_path / "elsewhere" / "mine.onnx"
+    outside.parent.mkdir()
+    outside.write_bytes(b"keep")
+    dest = tmp_path / "models" / "auraface"
+    dest.mkdir(parents=True)
+    try:
+        os.symlink(outside, dest / "glintr100.onnx")
+    except OSError as exc:  # Windows without the symlink right
+        pytest.skip(f"cannot make a symlink here: {exc}")
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    for name in ("glintr100.onnx", "scrfd_10g_bnkps.onnx"):
+        (snapshot_dir / name).write_bytes(b"onnx")
+    staging = str(dest) + model_utils.PARTIAL_SUFFIX
+    real_rename = os.rename
+
+    def _rename_across_drives(src, dst):
+        if str(src).startswith(staging + os.sep):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_rename(src, dst)
+
+    hub = types.SimpleNamespace(snapshot_download=lambda *_a, **_k: str(snapshot_dir))
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        with mock.patch.object(model_utils.os, "rename", _rename_across_drives):
+            model_utils.ensure_model_pack_available("auraface")
+    assert outside.read_bytes() == b"keep"
+    assert not (dest / "glintr100.onnx").is_symlink()
+    assert (dest / "glintr100.onnx").read_bytes() == b"onnx"
+
+
+def test_a_copy_to_another_drive_cut_short_leaves_the_pack_missing(
+    tmp_path, monkeypatch
+):
+    # An older copy left a short detector in the pack folder, which is on
+    # another drive, so the repair copies both files in. The disk fills
+    # part-way through the detector. Both names holding a file, the short one
+    # among them, would count as installed and never be repaired.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    dest.mkdir(parents=True)
+    (dest / "scrfd_10g_bnkps.onnx").write_bytes(b"on")
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    staging = str(dest) + model_utils.PARTIAL_SUFFIX
+    real_rename = os.rename
+    real_copyfile = model_utils.shutil.copyfile
+
+    def _rename_across_drives(src, dst):
+        if str(src).startswith(staging + os.sep):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_rename(src, dst)
+
+    def _disk_full_part_way(src, dst, **kwargs):
+        if str(src) != os.path.join(staging, "scrfd_10g_bnkps.onnx"):
+            return real_copyfile(src, dst, **kwargs)
+        with open(dst, "wb") as out:
+            out.write(b"on")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    hub = types.SimpleNamespace(snapshot_download=lambda *_a, **_k: str(snapshot_dir))
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        with (
+            mock.patch.object(model_utils.os, "rename", _rename_across_drives),
+            mock.patch.object(model_utils.shutil, "copyfile", _disk_full_part_way),
+        ):
+            with pytest.raises(RuntimeError, match="place the pack manually"):
+                model_utils.ensure_model_pack_available("auraface")
+        assert not model_utils._pack_is_present("auraface")
+        model_utils._download_failures.clear()  # the backoff window has passed
+
+        model_utils.ensure_model_pack_available("auraface")
+    assert sorted(os.listdir(dest)) == pack
+    assert (dest / "scrfd_10g_bnkps.onnx").read_bytes() == b"onnx"
+
+
+def test_a_refused_rename_leaves_the_pack_missing(tmp_path, monkeypatch):
+    # An older copy left a short detector and no recogniser. Of the two
+    # renames into place, the second is refused, as Windows refuses one while
+    # another program has the file open. The new recogniser beside the old
+    # short detector would count as installed and never be repaired.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    dest.mkdir(parents=True)
+    (dest / "scrfd_10g_bnkps.onnx").write_bytes(b"on")
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    real_replace = os.replace
+    renames = []
+
+    def _second_rename_refused(src, dst):
+        renames.append(dst)
+        if len(renames) == 2:
+            raise PermissionError(errno.EACCES, "The file is in use")
+        real_replace(src, dst)
+
+    hub = types.SimpleNamespace(snapshot_download=lambda *_a, **_k: str(snapshot_dir))
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        with mock.patch.object(model_utils.os, "replace", _second_rename_refused):
+            with pytest.raises(RuntimeError, match="place the pack manually"):
+                model_utils.ensure_model_pack_available("auraface")
+        assert not model_utils._pack_is_present("auraface")
+        model_utils._download_failures.clear()  # the backoff window has passed
+
+        model_utils.ensure_model_pack_available("auraface")
+    assert sorted(os.listdir(dest)) == pack
+    assert (dest / "scrfd_10g_bnkps.onnx").read_bytes() == b"onnx"
+
+
+def test_two_callers_at_once_get_the_pack_from_one_download(tmp_path, monkeypatch):
+    # Face extraction's GPU and CPU workers can both ask for the pack on the
+    # first run. The second must wait for the first one's download rather than
+    # copy into the same staging folder.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    errors = []
+
+    def _ask_for_the_pack():
+        try:
+            model_utils.ensure_model_pack_available("auraface")
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    other_worker = threading.Thread(target=_ask_for_the_pack)
+    # Set when the other worker reaches the lock, or, with no lock, once it
+    # has looked for the pack. Either way the first download then goes on.
+    reached = threading.Event()
+    real_lock = model_utils._provision_lock
+    real_is_present = model_utils._pack_is_present
+
+    class _Lock:
+        def __enter__(self):
+            if threading.current_thread() is other_worker:
+                reached.set()
+            return real_lock.__enter__()
+
+        def __exit__(self, *exc_info):
+            return real_lock.__exit__(*exc_info)
+
+    def _is_present(model_pack):
+        present = real_is_present(model_pack)
+        if threading.current_thread() is other_worker:
+            reached.set()
+        return present
+
+    monkeypatch.setattr(model_utils, "_provision_lock", _Lock())
+    monkeypatch.setattr(model_utils, "_pack_is_present", _is_present)
+    downloads = []
+
+    def _download(*_args, **_kwargs):
+        downloads.append(threading.current_thread())
+        if len(downloads) == 1:
+            # The other worker asks while this download is still running.
+            other_worker.start()
+            assert reached.wait(timeout=10)
+        return str(snapshot_dir)
+
+    hub = types.SimpleNamespace(snapshot_download=_download)
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        _ask_for_the_pack()
+        other_worker.join()
+    assert errors == []
+    assert len(downloads) == 1
+    assert sorted(os.listdir(dest)) == pack
 
 
 # --------------------------------------------------------------------------- #
@@ -1345,6 +1647,37 @@ def test_only_a_redetect_announces_its_faces(redetect):
         assert events == []
 
 
+def test_a_redetect_that_reads_no_picture_still_answers_the_tab():
+    """A large selection is several requests, and the tab waits for each one.
+    A request whose pictures could not be read still says it is done."""
+    events = []
+    vault = types.SimpleNamespace(
+        notify=lambda *args: events.append(args),
+        likeness_rankings=LikenessRankingCache(),
+    )
+    task = types.SimpleNamespace(
+        type="FaceModelRefreshTask",
+        status=TaskStatus.COMPLETED,
+        result={"changed_count": 0, "picture_ids": [], "new_faces": 0},
+        params={"redetect": True, "origin_client_id": "tab-1", "picture_ids": [7, 8]},
+    )
+
+    Vault._on_task_completed(vault, task, None)
+
+    assert events == [
+        (
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": [7, 8],
+                "change_kind": "updated",
+                "fields": ["faces"],
+                "origin_client_id": "tab-1",
+                "new_faces": 0,
+            },
+        ),
+    ]
+
+
 def test_bbox_iou_basics():
     assert _bbox_iou([0, 0, 10, 10], [0, 0, 10, 10]) == 1.0
     assert _bbox_iou([0, 0, 10, 10], [20, 20, 30, 30]) == 0.0
@@ -1609,3 +1942,68 @@ def test_commit_reraises_on_unexpected_error(tmp_path):
 
     with pytest.raises(RuntimeError, match="boom"):
         FaceModelRefreshTask._commit(_ExplodingSession(), pic_id)
+
+
+@pytest.mark.parametrize(
+    "finder_cls, finder_module",
+    [
+        (MissingFaceExtractionFinder, extraction_finder_module),
+        (MissingFaceModelRefreshFinder, refresh_finder_module),
+    ],
+)
+def test_a_face_model_that_cannot_load_pauses_its_finder(
+    tmp_path, monkeypatch, finder_cls, finder_module
+):
+    """A face model that cannot load pauses the finder instead of handing the
+    same batch out again on every planner sweep; the pause ends on its timer,
+    and a stop or a full GPU is no pause."""
+    engine = _make_sqlite(tmp_path)
+    with Session(engine) as session:
+        pic = Picture(file_path="missing-on-disk.jpg")
+        session.add(pic)
+        session.commit()
+        session.refresh(pic)
+        if finder_cls is MissingFaceModelRefreshFinder:
+            face = Face(
+                picture_id=pic.id, frame_index=0, face_index=0, bbox=[0, 0, 4, 4]
+            )
+            face.model_pack = "buffalo_l"
+            face.features = np.zeros(512, dtype="float32").tobytes()
+            session.add(face)
+            session.commit()
+    db = _FakeDB(engine, str(tmp_path))
+    db.unprocessable_images = UnprocessableImageRegistry()
+    finder = finder_cls(database=db, engine_getter=lambda: _make_engine("auraface"))
+
+    def _cannot_load(cls, *_args, **_kwargs):
+        raise RuntimeError("test-insightface model pack could not be loaded")
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "get_or_init_insightface", classmethod(_cannot_load)
+    )
+
+    task = finder.find_task()
+    assert task is not None
+    with pytest.raises(RuntimeError, match="could not be loaded"):
+        task.run()
+    assert task.status == TaskStatus.FAILED
+    finder.on_task_complete(task, RuntimeError(task.error))
+    assert finder.find_task() is None, "the same batch is handed out again"
+
+    # The finder module's clock only, not the process's.
+    later = time.monotonic() + finder_module.RETRY_AFTER_FAILURE_S + 1
+    monkeypatch.setattr(
+        finder_module, "time", types.SimpleNamespace(monotonic=lambda: later)
+    )
+    retry = finder.find_task()
+    assert retry is not None, "tried again once the pause ends"
+
+    # A stop to make room on the GPU, or a GPU that was full for a moment,
+    # says nothing about the model.
+    finder.on_task_complete(retry, TaskCancelledError("stopped"))
+    again = finder.find_task()
+    assert again is not None, "a stopped task is no pause"
+    finder.on_task_complete(again, RuntimeError("CUDA out of memory"))
+    assert finder.find_task() is not None, (
+        "a GPU that was full for a moment is no pause"
+    )

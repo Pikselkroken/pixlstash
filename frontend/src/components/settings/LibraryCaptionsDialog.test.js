@@ -33,9 +33,18 @@ function field(wrapper, label) {
   return box ? box.find("input") : wrapper.find("input.no-such-field");
 }
 
+// The checkbox whose label reads `label`.
+function box(wrapper, label) {
+  const found = wrapper.findAll("label").find((el) => el.text() === label);
+  return found ? found.find("input[type=checkbox]") : wrapper.find("input.no-such-box");
+}
+
+const TAGGER_LABEL = "Also run the tagger on pictures that have a tags file";
+
 const STORED = {
   sync_tags: true,
   sync_descriptions: false,
+  tagger_adds_to_captions: false,
   tags_suffix: ".txt",
   description_suffix: null,
   default_tags_suffix: "_tags.txt",
@@ -77,18 +86,20 @@ describe("LibraryCaptionsDialog", () => {
     const wrapper = mountDialog();
     await flushPromises();
 
-    const boxes = wrapper.findAll("input[type=checkbox]");
-    expect(boxes.map((b) => b.element.checked)).toEqual([true, false]);
+    expect(box(wrapper, "Sync tags").element.checked).toBe(true);
+    expect(box(wrapper, "Sync descriptions").element.checked).toBe(false);
+    expect(box(wrapper, TAGGER_LABEL).element.checked).toBe(false);
     expect(field(wrapper, "Suffix for new tags files").element.value).toBe(".txt");
     expect(field(wrapper, "Suffix for new description files").exists()).toBe(false);
     expect(wrapper.text()).toContain("image.txt");
     expect(saveButton(wrapper).attributes("disabled")).toBeUndefined();
   });
 
-  it("saves all four fields and closes", async () => {
+  it("saves all five fields and closes", async () => {
     const wrapper = mountDialog();
     await flushPromises();
-    await wrapper.findAll("input[type=checkbox]")[1].setValue(true);
+    await box(wrapper, "Sync descriptions").setValue(true);
+    await box(wrapper, TAGGER_LABEL).setValue(true);
     await field(wrapper, "Suffix for new description files").setValue(" _caption.txt ");
     await saveButton(wrapper).trigger("click");
     await flushPromises();
@@ -96,10 +107,22 @@ describe("LibraryCaptionsDialog", () => {
     expect(setCaptionSettings).toHaveBeenCalledWith({
       syncTags: true,
       syncDescriptions: true,
+      taggerAddsToCaptions: true,
       tagsSuffix: ".txt",
       descriptionSuffix: "_caption.txt",
     });
     expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("offers the tagger switch only while tags files are read", async () => {
+    getCaptionSettings.mockResolvedValue({ ...STORED, tagger_adds_to_captions: true });
+    const wrapper = mountDialog();
+    await flushPromises();
+    expect(box(wrapper, TAGGER_LABEL).element.checked).toBe(true);
+
+    await box(wrapper, "Sync tags").setValue(false);
+    expect(box(wrapper, TAGGER_LABEL).exists()).toBe(false);
+    expect(wrapper.text()).toContain("not read when pictures are imported");
   });
 
   it("shows a refused save and stays open", async () => {

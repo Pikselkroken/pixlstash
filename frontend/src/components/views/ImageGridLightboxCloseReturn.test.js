@@ -10,7 +10,7 @@
 // the feature is dead while a helper-only suite stays green. So it mounts the
 // real ImageGrid.vue, as ten of its siblings here already do.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { reactive, ref } from "vue";
@@ -75,7 +75,7 @@ vi.mock("vue-router", () => ({
 
 import ImageGrid from "./ImageGrid.vue";
 
-function mountGrid(stubs = {}) {
+function mountGrid(stubs = {}, { attachTo } = {}) {
   const selectionStore = useSelectionStore();
   const projectStore = useProjectStore();
   const sortStore = useSortStore();
@@ -112,6 +112,7 @@ function mountGrid(stubs = {}) {
       },
     },
     props: { backendUrl: "/api/v1" },
+    attachTo,
   });
 }
 
@@ -242,6 +243,112 @@ describe("closing the lightbox selects the picture it ended on", () => {
     shown = { id: 3, stack_id: null };
     wrapper.vm.closeLightbox(false);
     expect(wrapper.vm.selectedImageIds).toEqual([1]);
+  });
+});
+
+// Closing the lightbox removes the element that had focus, and the browser
+// drops focus to <body>: the keyboard then starts again from the top of the
+// page. It goes back to the grid instead, on the tile of the picture the
+// lightbox ended on, or the grid's own tab stop when there is none.
+describe("closing the lightbox gives focus back to the grid", () => {
+  let shown = null;
+  // The real lightbox's root is `v-if="open"`, so its controls go with it.
+  const lightboxStub = {
+    Lightbox: {
+      name: "Lightbox",
+      props: ["open"],
+      template:
+        '<div><button v-if="open" class="lightbox-close">Close</button></div>',
+      methods: { currentPicture: () => shown },
+    },
+  };
+  // `idx` is the slot the grid keys its tiles by.
+  const ROWS = [
+    { id: 1, idx: 0, stack_id: null },
+    { id: 2, idx: 1, stack_id: null },
+    { id: 3, idx: 2, stack_id: null },
+  ];
+  let wrapper = null;
+
+  afterEach(() => {
+    wrapper?.unmount();
+    wrapper = null;
+  });
+
+  async function gridWithFocusInLightbox() {
+    wrapper = mountGrid(lightboxStub, { attachTo: document.body });
+    await flushPromises();
+    wrapper.vm.allGridImages = ROWS.map((row) => ({ ...row }));
+    // jsdom lays nothing out, so the render window is set by hand, and the
+    // scroller gets a viewport height so revealing a tile, which recomputes
+    // the window from it, keeps the tiles drawn as a browser would.
+    Object.defineProperty(wrapper.vm.$refs.scrollWrapper, "clientHeight", {
+      configurable: true,
+      value: 2000,
+    });
+    wrapper.vm.visibleStart = 0;
+    wrapper.vm.visibleEnd = ROWS.length;
+    wrapper.vm.lightboxOpen = true;
+    await flushPromises();
+    expect(document.querySelectorAll(".image-card")).toHaveLength(ROWS.length);
+    const close = wrapper.find(".lightbox-close");
+    expect(close.exists(), "the stub draws a control while open").toBe(true);
+    close.element.focus();
+    expect(document.activeElement).toBe(close.element);
+    return wrapper;
+  }
+
+  it("lands on the tile of the picture it ended on", async () => {
+    await gridWithFocusInLightbox();
+    shown = { id: 3, stack_id: null };
+    wrapper.vm.closeLightbox();
+    await flushPromises();
+    const active = document.activeElement;
+    expect(active.classList).toContain("image-card");
+    expect(active.classList).toContain("image-card-cursor");
+    expect(active.getAttribute("aria-selected")).toBe("true");
+    expect(wrapper.vm.cursorIdx).toBe(2);
+  });
+
+  it("lands on the grid's tab stop when the grid closes it for its own reasons", async () => {
+    await gridWithFocusInLightbox();
+    shown = { id: 3, stack_id: null };
+    wrapper.vm.closeLightbox(false);
+    await flushPromises();
+    const active = document.activeElement;
+    expect(active.classList).toContain("image-card");
+    expect(active.getAttribute("tabindex")).toBe("0");
+  });
+
+  it("lands on the tile of the picture it ended on when the route closes it", async () => {
+    Object.assign(routeQuery, { overlay: "812" });
+    await gridWithFocusInLightbox();
+    shown = { id: 3, stack_id: null };
+    delete routeQuery.overlay;
+    await flushPromises();
+    expect(wrapper.vm.lightboxOpen).toBe(false);
+    const active = document.activeElement;
+    expect(active.classList).toContain("image-card-cursor");
+    expect(wrapper.vm.cursorIdx).toBe(2);
+  });
+
+  it("leaves focus where the reader put it outside the lightbox", async () => {
+    // Re-clicking the view in the sidebar closes the lightbox through the
+    // route: focus is on that sidebar entry, and stays there.
+    Object.assign(routeQuery, { overlay: "812" });
+    await gridWithFocusInLightbox();
+    const sidebarEntry = document.createElement("button");
+    document.body.append(sidebarEntry);
+    try {
+      sidebarEntry.focus();
+      shown = { id: 3, stack_id: null };
+      delete routeQuery.overlay;
+      await flushPromises();
+      expect(wrapper.vm.lightboxOpen).toBe(false);
+      expect(document.activeElement).toBe(sidebarEntry);
+    } finally {
+      sidebarEntry.remove();
+    }
   });
 });
 
