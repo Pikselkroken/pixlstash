@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import tempfile
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -1787,3 +1788,40 @@ def test_a_picture_with_no_prompt_but_a_lora_is_still_a_look(recipe_env):
         and [row["filename"] for row in look["loras"]] == ["lonely.safetensors"]
         for look in looks
     ), looks
+
+
+_DAMAGED_LORAS = '["a very private name'
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda groups: saved_recipe_service.credit_by_recipe([], groups),
+        lambda groups: saved_recipe_service.used_looks(groups, []),
+        lambda _groups: saved_recipe_service.serialize(
+            SavedRecipe(
+                id=7,
+                name="Damaged",
+                prompt="",
+                loras="[]",
+                overrides=_DAMAGED_LORAS,
+                created_at=datetime(2026, 9, 2, tzinfo=timezone.utc),
+            )
+        ),
+    ],
+    ids=["credit", "looks", "saved recipe"],
+)
+def test_a_damaged_column_is_logged_by_length_only(read, caplog):
+    """The log names the row and the sizes, never the prompt or the value."""
+    prompt = "a very private prompt"
+    with caplog.at_level(
+        logging.DEBUG, logger="pixlstash.services.saved_recipe_service"
+    ):
+        read([(prompt, _DAMAGED_LORAS, 1, None)])
+
+    assert f"({len(_DAMAGED_LORAS)} characters)" in caplog.text
+    assert (
+        f"whose prompt has {len(prompt)} characters" in caplog.text
+        or "saved recipe 7" in caplog.text
+    )
+    assert "very private" not in caplog.text

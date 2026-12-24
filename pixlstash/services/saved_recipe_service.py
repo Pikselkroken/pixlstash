@@ -79,7 +79,8 @@ def _decode(value: Optional[str], default: Any, *, field: str, where: Any) -> An
     recipe still lists - losing the whole tab because one row's overrides will
     not parse is the worse answer - but the reason is logged with the column and
     ``where`` (a recipe id, or the picture group being read), because nothing
-    else would say which row went bad.
+    else would say which row went bad. The value itself stays out of the log:
+    a recipe's overrides can hold prompt text.
     """
     if not value:
         return default
@@ -87,14 +88,19 @@ def _decode(value: Optional[str], default: Any, *, field: str, where: Any) -> An
         return json.loads(value)
     except (TypeError, ValueError) as exc:
         logger.warning(
-            "Unreadable %s on %s (%r); serving %r instead: %s",
+            "Unreadable %s on %s (%d characters); serving %r instead: %s",
             field,
             where,
-            value,
+            len(value),
             default,
             exc,
         )
         return default
+
+
+def _group_label(prompt: Optional[str]) -> str:
+    """Name a picture group in the log by its prompt's length, never its text."""
+    return f"the picture group whose prompt has {len(prompt or '')} characters"
 
 
 def lora_key(entries: Iterable[Any]) -> tuple[str, ...]:
@@ -524,7 +530,7 @@ def credit_by_recipe(
                 loras,
                 [],
                 field="comfyui_loras",
-                where=f"the picture group with prompt {prompt_key(prompt)[:60]!r}",
+                where=_group_label(prompt),
             )
         )
         key = (prompt_key(prompt), names)
@@ -580,7 +586,7 @@ def used_looks(
             loras,
             [],
             field="comfyui_loras",
-            where=f"the picture group with prompt {prompt_key(prompt)[:60]!r}",
+            where=_group_label(prompt),
         )
         key = (prompt_key(prompt), lora_key(names))
         # **A look that is neither a prompt nor a LoRA is not a look.** This
