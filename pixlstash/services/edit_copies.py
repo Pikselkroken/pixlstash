@@ -59,6 +59,7 @@ from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
 from pixlstash.utils.service.share_copies import (
+    BATCH_RECORD,
     _is_batch_name,
     files_in,
     log_kept_once,
@@ -277,7 +278,7 @@ def process_session(server, session_dir: str) -> list[int]:
 def _persons_file(session_dir: str) -> str | None:
     """A file in *session_dir* PixlStash neither made nor imported, or None.
 
-    Its own are the session record and every file whose content is the copy it
+    Its own are its records and every file whose content is the copy it
     made or a save it imported, under the same name or as an editor's ``~``
     backup. Without a readable record no content is known, so any other file
     counts. Names are judged before a file is read: this runs on each new
@@ -292,7 +293,7 @@ def _persons_file(session_dir: str) -> str | None:
     known = {*session["seen"].values(), *session.get("replaced", ())}
     to_read = []
     for name in files_in(session_dir):
-        if name == SESSION_FILE or _UNFINISHED_RECORD.fullmatch(name):
+        if name in (SESSION_FILE, BATCH_RECORD) or _UNFINISHED_RECORD.fullmatch(name):
             continue
         if name not in session["seen"] and not name.endswith("~"):
             return name

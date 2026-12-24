@@ -15,12 +15,15 @@ Server on a temp config dir gets its own root for the same reason.
 **How long they live.** A receiving app may read a dropped or pasted file long
 after the gesture, so a batch outlives it; :func:`sweep_share_copies` removes
 batches older than :data:`SHARE_COPY_MAX_AGE_SECONDS` at start-up and before
-every new batch.
+every new batch. The receiving app may also be an editor, which then saves into
+the batch folder: a file PixlStash did not put there (:data:`BATCH_RECORD` says
+what it did) keeps the folder.
 """
 
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import re
 import shutil
@@ -42,6 +45,7 @@ from pixlstash.utils.image_processing.orientation import (
     readable_exif,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 from pixlstash.utils.service.export_utils import (
     safe_archive_stem,
     _unique_export_stem,
@@ -58,6 +62,8 @@ SHARE_COPIES_DIRNAME = "share-copies"
 # read back as a picture. Electron trusts a file by this shape:
 # ``.../.pixlstash-share/<batch>/<name>`` (``requireShareCopyPaths``).
 SHARE_LINKS_DIRNAME = ".pixlstash-share"
+# In each folder of a batch: ``{name: [size, mtime]}`` of the files put in it.
+BATCH_RECORD = ".pixlstash-batch.json"
 
 # ponytail: swept at start-up and on each new batch, not on a timer, so an
 # idle app keeps its last batch until the next share or restart.
@@ -104,7 +110,8 @@ def sweep_share_copies(
     """Remove batches under *root* older than *max_age_seconds*; return how many.
 
     Only directories named like a batch (32 hex digits) are touched, so a root
-    that somehow holds anything else loses nothing.
+    that somehow holds anything else loses nothing. A batch some app saved a
+    file in is kept however old it is, and logged once per start.
     """
     try:
         entries = list(os.scandir(root))
@@ -123,11 +130,63 @@ def sweep_share_copies(
                 continue
             if entry.stat().st_mtime >= cutoff:
                 continue
+            persons_file = _persons_file(entry.path)
+            if persons_file is not None:
+                log_kept_once(entry.path, persons_file)
+                continue
             shutil.rmtree(entry.path)
             removed += 1
         except OSError as exc:
             logger.warning("Could not remove share copies %s: %s", entry.path, exc)
     return removed
+
+
+def _persons_file(batch_dir: str) -> str | None:
+    """A file in *batch_dir* PixlStash did not put there, or None."""
+    try:
+        with open(os.path.join(batch_dir, BATCH_RECORD), encoding="utf-8") as fh:
+            made = json.load(fh)
+    except (OSError, ValueError) as exc:
+        logger.debug("No readable record of share copies %s: %s", batch_dir, exc)
+        made = None
+    for name in files_in(batch_dir):
+        if name == BATCH_RECORD:
+            continue
+        found = os.lstat(os.path.join(batch_dir, name))
+        if found.st_nlink > 1:
+            # A link whose original is still there: nothing goes with this name.
+            continue
+        if made is None:
+            # Handed out by an older build: only a picture or a video can be ours.
+            if (
+                os.path.dirname(name)
+                or os.path.splitext(name)[1].lower() not in SUPPORTED_MEDIA_EXTS
+            ):
+                return name
+            continue
+        size, mtime = made.get(name, (None, 0))
+        # A FAT drive keeps times to 2 s.
+        if size != found.st_size or abs(mtime - found.st_mtime) > 2:
+            return name
+    return None
+
+
+def _record_batch(directory: str) -> None:
+    """Write :data:`BATCH_RECORD`: all that is in a batch not yet handed over.
+
+    That includes what a failed copy left, so half a video never counts as
+    somebody's file.
+    """
+    try:
+        made = {}
+        for entry in os.scandir(directory):
+            put = os.stat(entry.path)
+            made[entry.name] = [put.st_size, put.st_mtime]
+        with open(os.path.join(directory, BATCH_RECORD), "w", encoding="utf-8") as fh:
+            json.dump(made, fh)
+    except OSError as exc:
+        # The copies are good. The sweep then judges the batch by its file types.
+        logger.warning("Could not record the share copies in %s: %s", directory, exc)
 
 
 def files_in(directory: str) -> Iterator[str]:
@@ -242,6 +301,9 @@ def make_share_copies(
             skipped.append({"picture_id": pic["id"], "reason": "unreadable"})
             continue
         files.append(entry)
+    for made_in in link_dirs:
+        if os.path.isdir(made_in):
+            _record_batch(made_in)
     return {"batch": batch, "directory": directory, "files": files, "skipped": skipped}
 
 
